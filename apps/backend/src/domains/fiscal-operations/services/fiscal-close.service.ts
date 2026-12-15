@@ -20,10 +20,12 @@ import {
   calendarMonthsInRange,
   coversByUtcDay,
   monthsNotClosed,
+  periodHasEnded,
   resolveFiscalPeriodRange,
   utcDayStart,
   utcNextDay,
   withinByUtcDay,
+  yearNotEndedMessage,
   type CalendarMonth,
   type FiscalCloseType,
 } from './fiscal-period.util';
@@ -99,6 +101,8 @@ export interface AnnualCloseSimulation {
   fiscal_period: { name: string; status: string } | null;
   checks: FiscalClosePreviewCheck[];
   already_closed: boolean;
+  /** `false` mientras el año no haya terminado en Colombia: no se puede cerrar. */
+  year_ended: boolean;
   store_view_of_entity: boolean;
   can_close: boolean;
   /** `null` when a store reads the organization's NIT (no amounts). */
@@ -651,6 +655,19 @@ export class FiscalCloseService {
       throw new VendixHttpException(ErrorCodes.FISCAL_ANNUAL_CLOSE_FORBIDDEN);
     }
 
+    // P1-2: un año sin terminar (fecha de Colombia) no se cierra: lo que se
+    // venda después quedaría sin asiento ni factura, y no hay reapertura.
+    // Aplica también a superadmin. El cierre mensual no cambia.
+    if (
+      session.close_type === 'annual' &&
+      !periodHasEnded(session.period_end)
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED,
+        yearNotEndedMessage(session.period_year),
+      );
+    }
+
     // Re-validación en caliente: entre approve y close pueden entrar asientos
     // draft u otros cambios que invaliden los resultados persistidos. Se reusa
     // runChecks (evalúa + persiste y preserva overrides manuales auditados)
@@ -1139,6 +1156,7 @@ export class FiscalCloseService {
     const closedPeriod = existing?.fiscal_period ?? null;
     const already_closed = existing?.status === 'closed';
     const cancelled = existing?.status === 'cancelled';
+    const year_ended = periodHasEnded(period.period_end);
     const blocking_failed = checks.some(
       (check) => check.blocking && check.status === 'failed',
     );
@@ -1160,8 +1178,14 @@ export class FiscalCloseService {
         : null,
       checks,
       already_closed,
+      year_ended,
       store_view_of_entity: storeView,
-      can_close: !storeView && !already_closed && !cancelled && !blocking_failed,
+      can_close:
+        !storeView &&
+        !already_closed &&
+        !cancelled &&
+        year_ended &&
+        !blocking_failed,
       results: storeView
         ? null
         : await this.profitAndLossForRange(

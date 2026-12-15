@@ -9,6 +9,7 @@ import { FiscalOperationsComponent } from './fiscal-operations.component';
 import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../shared/components/toast/toast.service';
+import { DialogService } from '../../../shared/components/dialog/dialog.service';
 import { ERROR_MESSAGES } from '../../../core/utils/error-messages';
 import { OrganizationStoresService } from '../organization/stores/services/organization-stores.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
@@ -93,6 +94,8 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
       'attachObligationEvidence',
       'updateObligationStatus',
       'reopenCloseSession',
+      'createCloseSession',
+      'closeSession',
     ]);
     service.getOverview.and.returnValue(of({ success: true, data: {} }) as never);
     service.listObligations.and.returnValue(emptyList as never);
@@ -626,6 +629,70 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     expect(host.querySelector('[data-testid="annual-close-forbidden"]')).toBeNull();
     const close = host.querySelector('[data-testid="close-session"]') as HTMLElement;
     expect(close.querySelector('button')?.disabled).toBeFalse();
+  });
+
+  it('P1-2: en enero se crea desde la pantalla el cierre del año anterior (fecha de Colombia)', async () => {
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date('2027-01-10T15:00:00.000Z'));
+    try {
+      setup('store', 'close');
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    service.createCloseSession.and.returnValue(of({ success: true, data: {} }) as never);
+    const host = fixture.nativeElement as HTMLElement;
+    const component = fixture.componentInstance;
+    expect(host.querySelector('[data-testid="close-year"]')).toBeNull();
+
+    component.onCloseTypeChange('annual');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(host.querySelector('[data-testid="close-year"]')).not.toBeNull();
+    expect(component.closeYearOptions.map((o) => o.value)).toEqual([2027, 2026, 2025, 2024, 2023]);
+
+    component.createCloseSession();
+    expect(service.createCloseSession).toHaveBeenCalledWith('store', {
+      period_year: 2026,
+      close_type: 'annual',
+    });
+
+    component.onCloseYearChange(2025);
+    component.createCloseSession();
+    expect(service.createCloseSession.calls.mostRecent().args[1].period_year).toBe(2025);
+  });
+
+  it('P1-2: cerrar el año pide confirmar que es irreversible; si se cancela no llama al servidor', async () => {
+    const host = await renderClose(
+      'store',
+      { owner: true },
+      { close_type: 'annual', status: 'approved' },
+    );
+    service.closeSession.and.returnValue(of({ success: true, data: {} }) as never);
+    const confirm = spyOn(TestBed.inject(DialogService), 'confirm').and.resolveTo(false);
+    const button = host.querySelector('[data-testid="close-session"] button') as HTMLButtonElement;
+
+    button.click();
+    await fixture.whenStable();
+    expect(confirm.calls.mostRecent().args[0].message).toContain(
+      'Cerrar el año 2026 es irreversible: no se puede reabrir',
+    );
+    expect(service.closeSession).not.toHaveBeenCalled();
+
+    confirm.and.resolveTo(true);
+    button.click();
+    await fixture.whenStable();
+    expect(service.closeSession).toHaveBeenCalledOnceWith('store', 5);
+  });
+
+  it('Cierre mensual: cierra directo, sin confirmación', async () => {
+    await renderClose('store', { owner: true }, { close_type: 'monthly', status: 'approved' });
+    service.closeSession.and.returnValue(of({ success: true, data: {} }) as never);
+    const confirm = spyOn(TestBed.inject(DialogService), 'confirm');
+    await fixture.componentInstance.closeFiscalSession(
+      fixture.componentInstance.closeSessions()[0],
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(service.closeSession).toHaveBeenCalledOnceWith('store', 5);
   });
 
   it('Cierre mensual: sin aviso anual y el contador puede cerrar', async () => {
