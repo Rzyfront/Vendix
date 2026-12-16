@@ -193,7 +193,7 @@ function isNoindexRoute(host, uri) {
 // segmento no es de la app → sin reescribir: S3 da 404 con index.html de
 // cuerpo. Apagado: STORE_UNKNOWN_404 = false deja todo como hoy. La lista la
 // vigila store-routes-drift.test.cjs contra las rutas de Angular.
-var STORE_UNKNOWN_404 = false;
+var STORE_UNKNOWN_404 = true;
 var STORE_SEGMENTS = {
   'account': 1, 'book': 1, 'calificar-estadia': 1, 'cart': 1, 'cartas': 1,
   'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fila': 1,
