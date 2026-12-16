@@ -122,6 +122,10 @@ function isMarketingAppRoute(uri) {
 // apps/frontend/scripts/marketing-host-selector.cjs.
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
+// SEO-TECH-02 (16-dic): estas páginas también van prerenderizadas, en
+// /marketing<ruta>/index.html. Misma regla; ver marketing-host-selector.cjs.
+var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1 };
+
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
 // <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
 // deploy-s3.yml como /noindex/index.html). Así el noindex no depende de que el
@@ -245,6 +249,10 @@ function handler(event) {
 
   if (host === MARKETING_HOST && uri === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     request.uri = MARKETING_ROOT_OBJECT;
+    return request;
+  }
+  if (host === MARKETING_HOST && MARKETING_PRERENDERED[uri] && (request.method === 'GET' || request.method === 'HEAD')) {
+    request.uri = '/marketing' + uri + '/index.html';
     return request;
   }
 

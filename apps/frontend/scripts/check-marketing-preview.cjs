@@ -29,8 +29,31 @@ assert.ok(Array.isArray(org.sameAs) && org.sameAs.length > 0, 'Organization list
 assert.ok(graph.some((n) => n['@type'] === 'WebSite' && n.name === 'Vendix'), 'JSON-LD declares the WebSite name');
 const links = html.match(/<a\b[^>]*href=/gi) || [];
 assert.ok(links.length >= 3, 'Initial HTML needs navigable links');
+// SEO-TECH-02: /pricing y las 4 páginas comerciales también salen prerenderizadas, cada una
+// con su H1, su canonical, index y OG. CloudFront las sirve desde marketing/<ruta>/index.html.
+const PAGES = ['pricing', 'soluciones/software-pos', 'sectores/restaurantes', 'implementacion', 'migracion'];
+const homeTitle = (html.match(/<title>([^<]*)<\/title>/i) || [])[1];
+for (const page of PAGES) {
+  const file = path.join(root, 'dist/marketing-preview/browser', page, 'index.html');
+  assert.ok(fs.existsSync(file), `/${page} is prerendered`);
+  const doc = fs.readFileSync(file, 'utf8');
+  assert.equal((doc.match(/<h1[\s>]/gi) || []).length, 1, `/${page}: exactly one H1`);
+  assert.match(doc, new RegExp(`<link rel="canonical" href="https://vendix\\.online/${page.replace(/\//g, '\\/')}"`), `/${page}: own canonical`);
+  assert.match(doc, /<meta name="robots" content="index, follow"/, `/${page}: indexable`);
+  assert.doesNotMatch(doc, /noindex/, `/${page}: no noindex`);
+  assert.match(doc, new RegExp(`property="og:url" content="https://vendix\\.online/${page.replace(/\//g, '\\/')}"`), `/${page}: own og:url`);
+  const title = (doc.match(/<title>([^<]*)<\/title>/i) || [])[1];
+  assert.ok(title && title !== homeTitle, `/${page}: own title`);
+  assert.ok((doc.match(/<a\b[^>]*href=/gi) || []).length >= 3, `/${page}: navigable links`);
+  assert.doesNotMatch(doc, /<app-vendix-landing[\s>]/i, `/${page}: renders its own page, not the home`);
+  if (page === 'pricing') {
+    const offers = doc.match(/<script[^>]*id="vendix-pricing-offers"[^>]*>([\s\S]*?)<\/script>/i);
+    assert.ok(offers, '/pricing carries the offers JSON-LD in the served HTML');
+    assert.match(offers[1], /"@type":\s*"Offer"/, '/pricing JSON-LD lists offers');
+  }
+}
 const neutral = fs.readFileSync(path.join(root, 'dist/vendix/browser/index.html'), 'utf8');
 assert.doesNotMatch(neutral, /<app-vendix-landing[\s>]/i, 'Shared production root must remain neutral');
 assert.doesNotMatch(neutral, /application\/ld\+json/i, 'Shared shell (also served to tenants) carries no Vendix JSON-LD');
 assert.doesNotMatch(neutral, /data-marketing-prerender/i, 'Shared shell never selects the commercial entry');
-console.log('Marketing HTML is indexable and hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');
+console.log('Marketing HTML (home + ' + PAGES.length + ' pages) is indexable; home is hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');

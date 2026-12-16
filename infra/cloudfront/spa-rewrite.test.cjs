@@ -39,7 +39,15 @@ const cases = [
   ['/blog', 'vendix.online', {}, '/blog'],
   ['/pricingx', 'vendix.online', {}, '/pricingx'],
   ['/administrador', 'vendix.online', {}, '/administrador'],
-  ['/pricing', 'vendix.online', { utm_source: { value: 'ig' } }, '/index.html'],
+  // SEO-TECH-02 (16-dic): /pricing y las 4 páginas comerciales también salen prerenderizadas (la query no cambia la URI).
+  ['/pricing', 'vendix.online', { utm_source: { value: 'ig' } }, '/marketing/pricing/index.html'],
+  ['/soluciones/software-pos', 'vendix.online', {}, '/marketing/soluciones/software-pos/index.html'],
+  ['/sectores/restaurantes', 'vendix.online', {}, '/marketing/sectores/restaurantes/index.html'],
+  ['/implementacion', 'vendix.online', {}, '/marketing/implementacion/index.html'],
+  ['/migracion', 'vendix.online', {}, '/marketing/migracion/index.html'],
+  // Solo en vendix.online: las tiendas y los dominios propios siguen con la shell neutra.
+  ['/pricing', 'tienda-demo.vendix.online', {}, '/index.html'],
+  ['/sectores/restaurantes', 'mesura.beauty', {}, '/index.html'],
   ['/pricing/', 'vendix.online', {}, '/index.html'],
   // SEO-TECH-02: la portada comercial se sirve prerenderizada, también con UTM (la query no cambia la URI).
   ['/', 'vendix.online', {}, '/marketing/index.html'],
@@ -104,6 +112,8 @@ for (const [uri, host] of [['/auth/app.js', 'vendix.online'], ['/cart/logo.png',
 // Solo GET/HEAD; un POST sigue con la shell de siempre. www sigue redirigiendo antes.
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEAD'))), '/noindex/index.html');
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'POST'))), '/index.html');
+assert.strictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'HEAD'))), '/marketing/pricing/index.html');
+assert.notStrictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'POST'))), '/marketing/pricing/index.html');
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
 
@@ -129,5 +139,5 @@ for (const host of STORE_HOSTS) {
 // vendix.online no cambia con el interruptor.
 assert.strictEqual(on('/ruta-que-no-existe-seo-smoke', 'vendix.online'), '/ruta-que-no-existe-seo-smoke');
 assert.strictEqual(on('/', 'vendix.online'), '/marketing/index.html');
-assert.strictEqual(on('/pricing', 'vendix.online'), '/index.html');
+assert.strictEqual(on('/pricing', 'vendix.online'), '/marketing/pricing/index.html');
 console.log('ok SEO-TECH-03 rutas desconocidas en tiendas (interruptor)');

@@ -45,11 +45,11 @@
 
 ## Tasks
 
-1. [ ] Router y rutas del build comercial, con sus interruptores.
-2. [ ] Ampliar `check-marketing-preview.cjs` a las 6 rutas.
-3. [ ] `deploy-s3.yml`: subir las 6 rutas y su respaldo con la shell neutra.
-4. [ ] `spa-rewrite.js`, el selector y sus tests.
-5. [ ] `scripts/seo/seo-smoke.cjs` sin JS.
+1. [x] Router y rutas del build comercial, con sus interruptores.
+2. [x] Ampliar `check-marketing-preview.cjs` a las 6 rutas.
+3. [x] `deploy-s3.yml`: subir las 6 rutas y su respaldo con la shell neutra.
+4. [x] `spa-rewrite.js`, el selector y sus tests.
+5. [x] `scripts/seo/seo-smoke.cjs` sin JS (ya comprobaba H1, canonical y texto en el HTML servido de las 6 rutas; hoy falla en las 5 y pasa con este cambio).
 6. [ ] PR a develop. Después del deploy: reaplicar la función y verificar con curl en las 5 rutas y en una tienda.
 
 **Verificación:**
@@ -61,3 +61,4 @@
 
 - 19-nov: propuesta escrita.
 - 15-dic: revisada contra develop (rutas de archivos, relación con TECH-11 y TECH-04). Espera la aprobación de Rafael.
+- 16-dic: implementación (rama `claude/tech02-prerender-comercial`, sobre TECH-11 #1923 porque comparten `main.marketing-preview.server.ts`). Aprobado: diseño integrado en develop (#1919) y decisión de negocio de Adel (17-nov). El prerender elige la raíz por la URL que renderiza: `/` usa `MarketingRootComponent` (hidrata, TECH-11) y las 5 páginas usan `MarketingPagesRootComponent` (`<router-outlet>`) con las rutas reales de la app (`marketingPrerenderedRoutes`, respeta los interruptores). Como el prerender no tiene host real, `marketingOrigin()` acepta en el servidor el origen que declara `<html data-marketing-origin>` del HTML comercial; así cada página pone su título, canonical, OG y, en /pricing, el JSON-LD de ofertas. En el navegador esas páginas arrancan con la entrada normal y `main.ts` les pone `ngSkipHydration`. `spa-rewrite.js` (10.010/10.240 bytes), selector, `deploy-s3.yml` (con respaldo de shell neutra) y `prerender-routes.marketing.txt` comparten la misma lista; un test los compara. Tests locales: spa-rewrite y marketing-preview 8/8. La shell neutra para tiendas (resto de TECH-04) queda para un PR aparte.

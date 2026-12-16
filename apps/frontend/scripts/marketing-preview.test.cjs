@@ -3,11 +3,27 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { marketingObjectKey } = require('./marketing-host-selector.cjs');
+const { marketingObjectKey, PRERENDERED } = require('./marketing-host-selector.cjs');
 const root = path.resolve(__dirname, '..');
 test('core root GET and HEAD select a separate object (same key as infra/cloudfront/spa-rewrite.js)', () => {
   for (const host of ['vendix.online', 'www.vendix.online', 'VENDIX.ONLINE'])
     for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey(host, '/', method), '/marketing/index.html');
+});
+test('SEO-TECH-02: /pricing and the 4 commercial pages select their prerendered object only on vendix.online', () => {
+  for (const [uri, key] of Object.entries(PRERENDERED)) {
+    assert.equal(key, '/marketing' + uri + '/index.html');
+    for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey('vendix.online', uri, method), key);
+    assert.equal(marketingObjectKey('vendix.online', uri, 'POST'), null);
+    for (const host of ['tienda.vendix.online', 'mesura.beauty']) assert.equal(marketingObjectKey(host, uri), null);
+    assert.equal(marketingObjectKey('vendix.online', uri + '/'), null);
+  }
+  // La CloudFront Function usa la misma lista (infra/cloudfront/spa-rewrite.js).
+  const fn = fs.readFileSync(path.join(root, '../../infra/cloudfront/spa-rewrite.js'), 'utf8');
+  const keys = [...(fn.match(/var MARKETING_PRERENDERED = \{([^}]*)\}/) || [, ''])[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(keys.sort(), Object.keys(PRERENDERED).sort());
+  // Y el build comercial prerenderiza exactamente esas rutas más la portada.
+  const routes = fs.readFileSync(path.join(root, 'prerender-routes.marketing.txt'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+  assert.deepEqual(routes.sort(), ['/', ...Object.keys(PRERENDERED)].sort());
 });
 test('tenants, custom domains, ports and misleading suffixes fail closed', () => {
   for (const host of ['', null, 'tienda.vendix.online', 'vendix.online.evil.test', 'evilvendix.online', 'roma.example', 'vendix.online:443', 'vendix.online.', ' vendix.online'])

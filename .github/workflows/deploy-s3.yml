@@ -10,6 +10,9 @@ env:
   AWS_REGION: us-east-1
   S3_BUCKET: vendix-online-frontend
   CLOUDFRONT_DISTRIBUTION_ID: E1I27OYFJX7VYJ
+  # SEO-TECH-02: páginas comerciales prerenderizadas además de la portada. La misma lista está en
+  # apps/frontend/prerender-routes.marketing.txt, infra/cloudfront/spa-rewrite.js y marketing-host-selector.cjs.
+  MARKETING_PAGES_PRERENDERED: pricing soluciones/software-pos sectores/restaurantes implementacion migracion
 
 # SEO-TECH-15: un solo deploy a la vez sobre el bucket y la función vendix-spa-rewrite.
 concurrency:
@@ -125,12 +128,21 @@ jobs:
             s3://${{ env.S3_BUCKET }}/marketing/index.html \
             --cache-control "public,max-age=0,must-revalidate" \
             --content-type "text/html"
-          else
-            echo "::warning::HTML comercial no generado; /marketing/index.html usa la shell neutra del build actual."
-            aws s3 cp apps/frontend/dist/vendix/browser/index.html \
-              s3://${{ env.S3_BUCKET }}/marketing/index.html \
+          # SEO-TECH-02: /pricing y las 4 páginas comerciales (spa-rewrite.js → marketing/<ruta>/index.html).
+          for page in $MARKETING_PAGES_PRERENDERED; do
+            aws s3 cp "apps/frontend/dist/marketing-preview/browser/$page/index.html" \
+              "s3://${{ env.S3_BUCKET }}/marketing/$page/index.html" \
               --cache-control "public,max-age=0,must-revalidate" \
-            --content-type "text/html"
+              --content-type "text/html"
+          done
+          else
+            echo "::warning::HTML comercial no generado; la portada y las páginas comerciales usan la shell neutra del build actual."
+            for key in marketing/index.html $(for page in $MARKETING_PAGES_PRERENDERED; do echo "marketing/$page/index.html"; done); do
+              aws s3 cp apps/frontend/dist/vendix/browser/index.html \
+                "s3://${{ env.S3_BUCKET }}/$key" \
+                --cache-control "public,max-age=0,must-revalidate" \
+                --content-type "text/html"
+            done
           fi
 
       - name: Invalidate CloudFront cache
