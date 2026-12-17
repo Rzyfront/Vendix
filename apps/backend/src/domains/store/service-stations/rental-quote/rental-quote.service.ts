@@ -12,6 +12,7 @@ import {
   STATION_CHARGE_SELECT,
   STATION_DEPOSIT_TERMS_SELECT,
   stationBookingCharge,
+  stationDepositMinimumCents,
   stationDepositTerms,
   type StationChargeMode,
   type StationDepositTerms,
@@ -94,6 +95,18 @@ export class RentalQuoteService {
       // QUI-1283: only a consumable deposit needs them to be explained; nothing else of the station is exposed.
       ...(charge.mode === 'consumable' ? stationDepositTerms(station) : {}),
     };
+  }
+
+  /**
+   * QUI-1283: least amount of an OPTIONAL deposit for `quotedAmount`, same rule that validates it when the booking
+   * is created. Display only and for the staff quote; null when the deposit of the station is not optional.
+   */
+  async optionalDepositMinimum(stationId: number, quotedAmount: number): Promise<number | null> {
+    const station = await this.prisma.service_stations.findFirst({
+      where: { id: stationId, store_id: this.storeId },
+      select: STATION_CHARGE_SELECT,
+    });
+    return station?.deposit_policy === 'optional' ? stationDepositMinimumCents(station, quotedAmount) / 100 : null;
   }
 
   private async loadStation(stationId: number) {

@@ -77,6 +77,22 @@ describe('RentalQuoteService', () => {
     });
   });
 
+  it('QUI-1283: an optional deposit asks nothing to reserve, but its minimum in pesos is informed', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({
+      deposit_policy: 'optional',
+      deposit_amount: null,
+      deposit_amount_mode: 'percent',
+      deposit_percent: 30,
+    });
+    await expect(run(() => service.bookingCharge(5, 100000))).resolves.toEqual({ mode: 'none', min_amount: 0, max_amount: null });
+    await expect(run(() => service.optionalDepositMinimum(5, 100000))).resolves.toBe(30000);
+    await expect(run(() => service.optionalDepositMinimum(5, 0))).resolves.toBe(0);
+    expect(prisma.service_stations.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 5, store_id: 10 } }));
+
+    prisma.service_stations.findFirst.mockResolvedValue({ deposit_policy: 'required', deposit_amount: 200000 });
+    await expect(run(() => service.optionalDepositMinimum(5, 100000))).resolves.toBeNull();
+  });
+
   it('fixed_price returns the catalog price and ignores windows (A15)', async () => {
     prisma.products.findFirst.mockResolvedValue(product({ rental_pricing_mode: 'fixed_price', base_price: 70000 }));
     const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt }));
