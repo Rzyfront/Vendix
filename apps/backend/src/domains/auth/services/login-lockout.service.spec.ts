@@ -21,7 +21,7 @@ describe('LoginLockoutService (QUI-1264)', () => {
 
   async function failOnce(email = 'ana@x.com', surface: 'panel' | 'customer:1' = 'panel') {
     const attempt = await service.begin(surface, email);
-    return attempt && service.fail(attempt, { ip_address: '190.1.2.3' });
+    return attempt && service.fail(attempt, { ip_address: '203.0.113.7' });
   }
 
   it('el quinto fallo bloquea una sola vez y entrega los 5 intentos', async () => {
@@ -35,7 +35,7 @@ describe('LoginLockoutService (QUI-1264)', () => {
     expect(results[4]!.attempts).toHaveLength(5);
     expect(results[4]!.attempts[0]).toEqual({
       at: new Date('2026-12-17T15:00:00Z'),
-      ip: '190.1.2.3',
+      ip: '203.0.113.7',
       device: null,
     });
     expect(results[4]!.lockedUntil).toEqual(new Date('2026-12-17T15:34:00Z'));

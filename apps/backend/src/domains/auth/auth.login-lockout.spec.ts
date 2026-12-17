@@ -5,6 +5,11 @@ import { bucketHash } from '@common/utils/client-ip.util';
 import { LOGIN_LOCKED_MESSAGE, loginAccountBucketKey } from '@common/utils/login-lockout.util';
 import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
 import { RequestContextService } from '@common/context/request-context.service';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { GeoIpService } from '@common/geoip/geoip.service';
+import { buildMmdbFixture } from '../../testing/mmdb-fixture';
 import { AdminPasswordUnlockService } from './services/admin-password-unlock.service';
 import { UsersService as OrganizationUsersService } from '../organization/users/users.service';
 import { StoreUserManagementService } from '../store/store-users/store-user-management.service';
@@ -23,13 +28,16 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
   const PASSWORD = 'Correcta#2026';
   const NEW_PASSWORD = 'Nueva#Clave2026';
   const CLIENT = {
-    ip_address: '190.1.2.3',
+    ip_address: '203.0.113.7',
     user_agent: 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit Chrome/140.0 Safari/537.36',
   };
   const EDITED_AT = new Date('2026-01-15T10:00:00Z');
   let hash: string;
   let service: AuthService;
   let lockout: TestLoginLockoutService;
+  let geoIp: GeoIpService;
+  let geoIpDir: string;
+  let geoIpPath: string;
   let account: any;
   let accounts: any[];
   let tokens: any[];
@@ -44,7 +52,25 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
 
   beforeAll(async () => {
     hash = await bcrypt.hash(PASSWORD, 4);
+    // Base de ubicación de prueba: solo direcciones de documentación.
+    geoIpDir = mkdtempSync(join(tmpdir(), 'geoip-'));
+    geoIpPath = join(geoIpDir, 'fixture.mmdb');
+    writeFileSync(
+      geoIpPath,
+      buildMmdbFixture([
+        {
+          network: '203.0.113.0/24',
+          data: {
+            city: { names: { en: 'Example City', es: 'Ciudad Ejemplo' } },
+            subdivisions: [{ names: { en: 'Example Region', es: 'Región Ejemplo' } }],
+            country: { names: { en: 'Example Country', es: 'País Ejemplo' } },
+          },
+        },
+      ]),
+    );
   });
+
+  afterAll(() => rmSync(geoIpDir, { recursive: true, force: true }));
 
   beforeEach(() => {
     account = {
@@ -168,6 +194,9 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       }),
     };
     lockout = new TestLoginLockoutService();
+    geoIp = new GeoIpService();
+    jest.spyOn((geoIp as any).logger, 'log').mockImplementation(() => undefined);
+    geoIp.load(geoIpPath);
     service = new AuthService(
       prisma,
       { sign: jest.fn(() => 'jwt') } as never,
@@ -187,6 +216,7 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       { newSessionKey: jest.fn(() => 'sid') } as never,
       {} as never,
       lockout,
+      geoIp,
     );
     jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
     jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
@@ -276,7 +306,13 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       expect(text).toContain(
         surface === 'panel' ? 'la organización Org' : 'la tienda Café Luna',
       );
-      expect(text.match(/190\.1\.2\.3 · Dispositivo: Chrome en Windows/g)).toHaveLength(5);
+      expect(
+        text.match(
+          /203\.0\.113\.7 · Dispositivo: Chrome en Windows · Ubicación: Ciudad Ejemplo, Región Ejemplo, País Ejemplo \(aproximada\)/g,
+        ),
+      ).toHaveLength(5);
+      // La licencia de la base pide atribución, discreta, al pie.
+      expect(text).toContain('IP Geolocation by DB-IP (https://db-ip.com)');
       expect(text).toContain(
         surface === 'panel'
           ? '/auth/reset-owner-password?token='
@@ -643,6 +679,17 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     expect(seen.map((r) => r.status)).toEqual([401, 401, 401, 401, 423]);
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
   });
+  it('sin la base de ubicación, el correo dice «No disponible» y no atribuye', async () => {
+    use('panel');
+    geoIp.load(join(geoIpDir, 'no-existe.mmdb'));
+    jest.spyOn((geoIp as any).logger, 'warn').mockImplementation(() => undefined);
+    await attempts('panel', 'ana@x.com', 5);
+    const text: string = email.sendEmail.mock.calls[0][3];
+    expect(text.match(/Ubicación: No disponible/g)).toHaveLength(5);
+    expect(text).not.toContain('aproximada');
+    expect(text).not.toContain('DB-IP');
+  });
+
   /**
    * Como administrador, cuando le fijo una contraseña nueva a alguien con el
    * ingreso bloqueado, quiero que pueda entrar enseguida con ella.

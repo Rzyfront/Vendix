@@ -21,8 +21,11 @@ export interface AccountLockedEmailData {
     at: Date;
     ip: string | null;
     device: string | null;
+    /** «Ciudad, Región, País (aproximada)». */
     location?: string | null;
   }>;
+  /** Fuente de la ubicación, con la atribución que pide su licencia. */
+  locationSource?: { label: string; url: string } | null;
 }
 
 export const UNKNOWN_VALUE = 'No disponible';
@@ -91,9 +94,12 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
   const unknownNote = unknownCount
     ? `Detalle de los otros intentos (${unknownCount}): ${UNKNOWN_VALUE}.`
     : '';
-  const locationNote = data.attempts.some((attempt) => attempt.location)
+  const located = data.attempts.some((attempt) => attempt.location);
+  const locationNote = located
     ? 'La ubicación se calcula a partir de la dirección IP y es aproximada.'
     : '';
+  const source = located ? data.locationSource : null;
+  const sourceUrl = source && /^https:\/\//.test(source.url) ? source.url : null;
 
   const attemptsHtml = rows
     .map(
@@ -102,7 +108,7 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
                   <strong style="color:#1F2937;">${escapeHtml(row.when)}</strong><br>
                   Dirección IP: ${escapeHtml(row.ip)}<br>
                   Dispositivo: ${escapeHtml(row.device)}<br>
-                  Ubicación aproximada: ${escapeHtml(row.location)}
+                  Ubicación: ${escapeHtml(row.location)}
                 </td></tr>`,
     )
     .join('');
@@ -138,6 +144,7 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
             <strong>¿No fuiste tú?</strong> Cambia tu contraseña ahora con el botón de arriba. Vendix nunca te pide la contraseña por correo ni por teléfono.
           </td></tr></table>
           <p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">Si el botón no funciona, copia este enlace en tu navegador:<br><span style="word-break:break-all;">${escapeHtml(data.resetUrl)}</span></p>
+          ${source ? `<p style="margin:16px 0 0;font-size:11px;line-height:1.5;color:#9CA3AF;">${sourceUrl ? `<a href="${escapeHtml(sourceUrl)}" style="color:#9CA3AF;">${escapeHtml(source.label)}</a>` : escapeHtml(source.label)}</p>` : ''}
         </td></tr>
       </table>
     </td></tr>
@@ -158,12 +165,15 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
     'De dónde vinieron los intentos:',
     ...rows.map(
       (row) =>
-        `- ${row.when} · IP: ${row.ip} · Dispositivo: ${row.device} · Ubicación aproximada: ${row.location}`,
+        `- ${row.when} · IP: ${row.ip} · Dispositivo: ${row.device} · Ubicación: ${row.location}`,
     ),
     ...(unknownNote ? [unknownNote] : []),
     ...(locationNote ? [locationNote] : []),
     '',
     '¿No fuiste tú? Cambia tu contraseña ahora con el enlace de arriba. Vendix nunca te pide la contraseña por correo ni por teléfono.',
+    ...(source
+      ? ['', sourceUrl ? `${source.label} (${sourceUrl})` : source.label]
+      : []),
   ].join('\n');
 
   return {

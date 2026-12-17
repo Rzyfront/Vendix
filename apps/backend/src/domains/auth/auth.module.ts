@@ -10,6 +10,7 @@ import { EnvironmentSwitchService } from './environment-switch.service';
 import { StreamTicketService } from './stream-ticket.service';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { LoginLockoutService } from './services/login-lockout.service';
+import { GeoIpService } from '@common/geoip/geoip.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { EmailModule } from '../../email/email.module';
@@ -77,6 +78,7 @@ import { TOKEN_DEFAULTS } from './constants/token.constants';
     StreamTicketService,
     ConcurrentSessionsService,
     LoginLockoutService,
+    GeoIpService,
     IntendedPlanService,
     JwtStrategy,
   ],

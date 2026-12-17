@@ -16,7 +16,7 @@ describe('accountLockedEmail (QUI-1264)', () => {
     timezone: 'America/Bogota',
     attemptCount: 5,
     attempts: [
-      { at, ip: '190.1.2.3', device: 'Chrome en Windows' },
+      { at, ip: '203.0.113.7', device: 'Chrome en Windows' },
       { at, ip: null, device: null },
     ],
   };
@@ -28,19 +28,43 @@ describe('accountLockedEmail (QUI-1264)', () => {
     expect(body).toMatch(/hasta el 17.*3:35/);
     expect(body).toContain('Cambiar contraseña y desbloquear');
     expect(body).toContain('vence en 1 hora');
-    expect(body).toContain('190.1.2.3');
+    expect(body).toContain('203.0.113.7');
     expect(body).toContain('Chrome en Windows');
     expect(body).toContain('Vendix nunca te pide la contraseña por correo ni por teléfono');
     // 2 ubicaciones + IP y dispositivo del segundo intento + los otros 3.
     expect(body.match(/No disponible/g)).toHaveLength(5);
   });
 
-  it.each(['html', 'text'] as const)('%s: explica la ubicación solo si hay alguna', (kind) => {
-    const note = 'se calcula a partir de la dirección IP';
-    expect(accountLockedEmail(data)[kind]).not.toContain(note);
-    const located = [{ at, ip: '190.1.2.3', device: null, location: 'Bogotá' }];
-    expect(accountLockedEmail({ ...data, attempts: located })[kind]).toContain(note);
-  });
+  const source = { label: 'IP Geolocation by DB-IP', url: 'https://db-ip.com' };
+
+  it.each(['html', 'text'] as const)(
+    '%s: explica la ubicación y atribuye la fuente solo si hay alguna',
+    (kind) => {
+      const note = 'se calcula a partir de la dirección IP';
+      const unlocated = accountLockedEmail({ ...data, locationSource: source })[kind];
+      expect(unlocated).not.toContain(note);
+      expect(unlocated).not.toContain(source.label);
+      const located = [
+        {
+          at,
+          ip: '203.0.113.7',
+          device: null,
+          location: 'Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
+        },
+      ];
+      const body = accountLockedEmail({
+        ...data,
+        attempts: located,
+        locationSource: source,
+      })[kind];
+      expect(body).toContain(note);
+      expect(body).toContain(
+        'Ubicación: Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
+      );
+      expect(body).toContain(source.label);
+      expect(body).toContain('https://db-ip.com');
+    },
+  );
 
   it('escapa los valores variables y descarta colores y logos inválidos', () => {
     const { html } = accountLockedEmail({

@@ -32,6 +32,11 @@ RUN node -e "const {Prisma}=require('@prisma/client'); const models=Prisma.dmmf.
 RUN npm run build:docker
 # Falla el build si algun asset no-TS (nest-cli.json) no quedo en dist: nunca publicar una imagen sin assets.
 RUN node scripts/assert-build-assets.js
+# QUI-1264: base de ubicación por IP para el correo de bloqueo (DB-IP «IP to
+# City Lite», CC BY 4.0, atribución en el correo). No va en git: se descarga
+# aquí, la edición del mes o la anterior. Si falla, la imagen se construye
+# igual y el correo dice «No disponible».
+RUN mkdir -p geoip && (node scripts/download-geoip.js geoip/dbip-city-lite.mmdb || true)
 RUN npm prune --production
 
 # ---- Production Stage ----
@@ -46,6 +51,9 @@ COPY --from=builder /app/dist ./dist
 # Copy Prisma schema and generated client
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/prisma.config.ts ./
+# Base de ubicación por IP (puede estar vacía si la descarga falló).
+COPY --from=builder /app/geoip ./geoip
+ENV GEOIP_CITY_DB_PATH=/app/geoip/dbip-city-lite.mmdb
 # Seeds run with tsx inside this image and import these files from src/.
 # CI checks this list: scripts/assert-seed-docker-copies.js (job Audits).
 COPY --from=builder /app/src/common/constants/lodging-roles.constant.ts ./src/common/constants/

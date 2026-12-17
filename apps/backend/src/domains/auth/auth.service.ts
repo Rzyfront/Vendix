@@ -35,6 +35,7 @@ import {
 import { OnboardingService } from '../organization/onboarding/onboarding.service';
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
 import { toTitleCase } from '@common/utils/format.util';
+import { GEOIP_ATTRIBUTION, GeoIpService } from '@common/geoip/geoip.service';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { mergeUserConfigPanelUi } from '../../common/utils/panel-ui-merge.util';
@@ -198,6 +199,7 @@ export class AuthService {
     // QUI-1196: the store can switch off (or template) the customer welcome.
     private readonly customerFlows: CustomerFlowSenderService,
     private readonly loginLockout: LoginLockoutService,
+    private readonly geoIp: GeoIpService,
   ) {}
 
   /**
@@ -4533,7 +4535,12 @@ export class AuthService {
           lockedUntil: failure.lockedUntil!,
           timezone: resolveTimezoneCascade(place?.timezone),
           attemptCount: failure.count,
-          attempts: failure.attempts,
+          // En memoria y en este servidor: la IP no sale a ningún servicio.
+          attempts: failure.attempts.map((attempt) => ({
+            ...attempt,
+            location: this.geoIp.describe(attempt.ip),
+          })),
+          locationSource: this.geoIp.available ? GEOIP_ATTRIBUTION : null,
         });
         const result = await this.emailService.sendEmail(
           account.email,
