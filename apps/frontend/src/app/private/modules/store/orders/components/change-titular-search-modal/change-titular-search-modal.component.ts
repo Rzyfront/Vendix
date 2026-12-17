@@ -1,7 +1,7 @@
 import { Component, DestroyRef, inject, input, output, signal, computed } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Subject, catchError, distinctUntilChanged, map, of, switchMap } from 'rxjs';
+import { Subject, Subscription, catchError, map, of, switchMap } from 'rxjs';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
@@ -347,6 +347,8 @@ export class ChangeTitularSearchModalComponent {
   /** Consulta en fuentes públicas (RUES, SECOP, RNT; sólo tras un no-encontrado local). */
   readonly externalResult = signal<ExternalCustomerLookupResult | null>(null);
   readonly externalLoading = signal(false);
+  /** Consultas en vuelo de la búsqueda avanzada; se cortan al cambiar el número. */
+  private lookupSub = new Subscription();
 
   readonly modalTitle = computed(() =>
     this.currentStep() === 'search' ? 'Buscar titular' : 'Crear titular',
@@ -363,10 +365,12 @@ export class ChangeTitularSearchModalComponent {
   constructor() {
     this.search$
       .pipe(
-        // Sin debounceTime: app-inputsearch ya debouncea a 300ms.
-        distinctUntilChanged(),
+        // Sin debounceTime: app-inputsearch ya debouncea a 300ms. Sin
+        // distinctUntilChanged (QUI-1266): el stream sobrevive al cierre del
+        // modal y repetir el mismo número no volvía a consultar.
         switchMap((term) => {
           const query = term.trim();
+          this.searchResults.set([]);
           if (query.length < 2) return of([] as Customer[]);
           this.searching.set(true);
           return this.customersService.getCustomers(1, 8, { search: query }).pipe(
@@ -398,11 +402,9 @@ export class ChangeTitularSearchModalComponent {
 
   onSearch(term: string): void {
     if (term.trim().length < 2) {
-      // Release-853 paso 12 — se emite `''` para resetear la cadena de
-      // `distinctUntilChanged`: sin esto, escribir "ab", borrar y volver a
-      // escribir "ab" no reconsulta (el último valor emitido sigue siendo
-      // "ab"). Va ANTES del reseteo local porque el `of([])` del switchMap
-      // corre sincrónico y marcaría `searchPerformed` en true.
+      // Se emite `''` para que el switchMap corte la búsqueda en vuelo. Va
+      // ANTES del reseteo local porque su `of([])` corre sincrónico y marcaría
+      // `searchPerformed` en true.
       this.search$.next('');
       this.searchResults.set([]);
       this.searching.set(false);
@@ -415,10 +417,9 @@ export class ChangeTitularSearchModalComponent {
   onDocumentLookup(): void {
     const doc = this.lookupQuery().trim();
     if (doc.length < 5 || this.lookupLoading()) return;
+    this.clearLookup();
     this.lookupLoading.set(true);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
-    this.customersService
+    const lookup = this.customersService
       .lookupByDocument(doc)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -435,10 +436,21 @@ export class ChangeTitularSearchModalComponent {
           this.lookupExternal(doc);
         },
       });
+    this.lookupSub.add(lookup);
   }
 
   onLookupQueryChange(value: string): void {
     this.lookupQuery.set(value);
+    this.clearLookup();
+  }
+
+  /** QUI-1266 — corta lo que esté en vuelo y borra el resultado anterior de la búsqueda avanzada. */
+  private clearLookup(): void {
+    this.lookupSub.unsubscribe();
+    this.lookupSub = new Subscription();
+    this.lookupResult.set(null);
+    this.lookupPerformed.set(false);
+    this.lookupLoading.set(false);
     this.externalResult.set(null);
     this.externalLoading.set(false);
   }
@@ -446,15 +458,14 @@ export class ChangeTitularSearchModalComponent {
   /** Una sola consulta a fuentes públicas por búsqueda; el service nunca lanza. */
   private lookupExternal(doc: string): void {
     this.externalLoading.set(true);
-    this.customersService
+    const external = this.customersService
       .lookupExternalByDocument(doc)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((res) => {
-        // Descarta respuesta rancia si el operador cambió el texto.
-        if (this.lookupQuery().trim() !== doc) return;
         this.externalResult.set(res);
         this.externalLoading.set(false);
       });
+    this.lookupSub.add(external);
   }
 
   /** "Crear con estos datos": prellenado desde la identidad pública. */
@@ -511,14 +522,11 @@ export class ChangeTitularSearchModalComponent {
 
   private reset(): void {
     this.currentStep.set('search');
+    this.search$.next('');
     this.searchResults.set([]);
     this.searching.set(false);
     this.searchPerformed.set(false);
     this.lookupQuery.set('');
-    this.lookupResult.set(null);
-    this.lookupPerformed.set(false);
-    this.lookupLoading.set(false);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearLookup();
   }
 }

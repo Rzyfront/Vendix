@@ -1813,3 +1813,59 @@ describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
     expect(page.linkingConflictingCustomer()).toBeFalse();
   });
 });
+
+/**
+ * QUI-1266 — Como quien factura, quiero corregir el número buscado sin ver el
+ * resultado anterior ni que el sistema elija un cliente por mí.
+ */
+describe('invoice-create-page · corregir el número buscado (QUI-1266)', () => {
+  interface SearchMethods {
+    onCustomerQuery(event: Event): void;
+    onCustomerSearchResults(term: string, results: Customer[]): void;
+  }
+  const methods = InvoiceCreatePageComponent.prototype as unknown as SearchMethods;
+  const ana = { id: 7, document_number: '10203040' } as Customer;
+  const setup = () => {
+    const page = {
+      customerQuery: signal(''),
+      customerResults: signal<Customer[]>([]),
+      externalResult: signal<unknown>(null),
+      externalLoading: signal(false),
+      customerSearch$: new Subject<string>(),
+      lookupDocumentThenExternal: jasmine.createSpy('lookupDocumentThenExternal'),
+      selectCustomer: jasmine.createSpy('selectCustomer'),
+    };
+    const type = (value: string) =>
+      methods.onCustomerQuery.call(page, { target: { value } } as unknown as Event);
+    const answer = (term: string, results: Customer[]) =>
+      methods.onCustomerSearchResults.call(page, term, results);
+    return { page, type, answer };
+  };
+
+  it('al cambiar el número quita los resultados anteriores e ignora la respuesta tardía', () => {
+    const { page, type, answer } = setup();
+    type('10203040');
+    answer('10203040', [ana]);
+    expect(page.customerResults()).toEqual([ana]);
+
+    type('99999999');
+    expect(page.customerResults()).toEqual([]);
+    answer('10203040', [ana]);
+    expect(page.customerResults()).toEqual([]);
+  });
+
+  it('un número con el mismo prefijo ofrece el cliente en la lista, sin elegirlo', () => {
+    const { page, type, answer } = setup();
+    type('102030');
+    answer('102030', [ana]);
+    expect(page.customerResults()).toEqual([ana]);
+    expect(page.selectCustomer).not.toHaveBeenCalled();
+  });
+
+  it('sin coincidencias sigue consultando el documento exacto', () => {
+    const { page, type, answer } = setup();
+    type('900123456');
+    answer('900123456', []);
+    expect(page.lookupDocumentThenExternal).toHaveBeenCalledOnceWith('900123456');
+  });
+});
