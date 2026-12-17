@@ -25,6 +25,9 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     const same = (a: unknown, filter: any) =>
       String(a ?? '').toLowerCase() === String(filter.equals ?? filter).toLowerCase();
     if (where.organization_id !== undefined && where.organization_id !== ORG) return false;
+    const inStore = where.organizations?.is?.stores?.some?.id;
+    if (inStore !== undefined && (row.org ?? ORG) !== ORG) return false;
+    if (where.user_roles && row.staff) return false;
     if (typeof where.id === 'number' && row.id !== where.id) return false;
     if (where.id?.not !== undefined && row.id === where.id.not) return false;
     if (where.email && !same(row.email, where.email)) return false;
@@ -42,7 +45,7 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     organization_id: ORG,
     addresses: [],
     user_roles: row.staff ? [] : [{ id: 1 }],
-    store_users: row.stores.map((store_id) => ({ store_id, price_tier_id: null })),
+    store_users: row.stores.map((store_id) => ({ store_id, price_tier_id: null, crm_stage_id: store_id * 10 })),
   });
 
   const prisma: any = {
@@ -81,11 +84,11 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     prisma.orders.groupBy.mockResolvedValue([]);
     prisma.orders.findFirst.mockResolvedValue(null);
     prisma.users.findMany.mockResolvedValue([]);
-    prisma.users.findFirst.mockImplementation(async ({ where, select }: any) => {
+    prisma.users.findFirst.mockImplementation(async ({ where, select, include }: any) => {
       const row = rows.find((r) => matches(r, where));
       if (!row) return null;
       const found = view(row);
-      const only = select?.store_users?.where?.store_id;
+      const only = (select ?? include)?.store_users?.where?.store_id;
       return only
         ? { ...found, store_users: found.store_users.filter((l) => l.store_id === only) }
         : found;
@@ -183,6 +186,16 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
       expect(prisma.users.update).not.toHaveBeenCalled();
     });
 
+    it('cliente compartido: si quien tiene la cédula también es de esta tienda, dice su nombre', async () => {
+      rows[0].stores = [A, B];
+      rows[1].stores = [A, B];
+      const error = await fail(service.update(B, 20, doc));
+      expect(error.getResponse()).toMatchObject({
+        message: 'Ya existe un cliente con este documento en esta tienda: Ana Pérez',
+        details: { kind: 'document', existing_customer_id: 10 },
+      });
+    });
+
     it('cliente compartido: no deja la cédula repetida en su otra tienda, y nombra la tienda', async () => {
       rows[1].stores = [A, B];
       const error = await fail(service.update(B, 20, doc));
@@ -217,6 +230,24 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
       });
       expect(prisma.users.update).not.toHaveBeenCalled();
       expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('por correo pide las direcciones de la tienda o sin tienda', async () => {
+      await service.findOrCreateByEmailOrDocument(B, { email: 'ana@x.co' } as any);
+      const reads = prisma.users.findFirst.mock.calls.filter(([args]: any) => args.include?.addresses);
+      expect(reads.length).toBeGreaterThan(0);
+      for (const [args] of reads) {
+        expect(args.include.addresses.where.OR).toEqual([{ store_id: B }, { store_id: null }]);
+      }
+    });
+
+    it('por documento devuelve la membresía de la tienda', async () => {
+      rows[0].stores = [A, B];
+      const result = await service.findOrCreateByEmailOrDocument(A, {
+        document_type: 'CC', document_number: '12345678',
+      } as any);
+      expect(result).toMatchObject({ matched_by: 'document', customer: { id: 10 } });
+      expect(result.customer.store_users).toEqual([expect.objectContaining({ store_id: A })]);
     });
 
     it('no lo agrega si su cédula ya la tiene otro cliente de B', async () => {
@@ -278,6 +309,26 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     });
   });
 
+  describe('linkCustomerToStore()', () => {
+    it('enlaza a un cliente de la organización y no repite el enlace', async () => {
+      await service.linkCustomerToStore(10, B);
+      expect(prisma.store_users.create).toHaveBeenCalledWith({ data: { user_id: 10, store_id: B } });
+      prisma.store_users.findFirst.mockResolvedValue({ id: 1 });
+      await service.linkCustomerToStore(10, B);
+      expect(prisma.store_users.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['organización', { org: 200 }],
+      ['rol', { staff: true }],
+    ])('solo enlaza clientes de la organización (%s)', async (_caso, extra) => {
+      Object.assign(rows[0], extra);
+      await expect(service.linkCustomerToStore(10, B)).rejects.toMatchObject({ status: 404 });
+      expect((await service.findStoreLinkConflict(10, B))?.getStatus()).toBe(404);
+      expect(prisma.store_users.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('alcance de organización: un cliente de otra tienda solo coincide por correo, no por cédula', async () => {
     jest.spyOn(service, 'resolveDuplicateStoreFilter').mockResolvedValue(null);
     const input = { document_type: 'CC', document_number: '12345678', email: 'ana@x.co' };
@@ -296,5 +347,18 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     await expect(lookup.lookupByDocument(B, ORG, '12345678')).resolves.toBeNull();
     expect((await lookup.lookupByDocument(A, ORG, '12345678'))?.customer.id).toBe(10);
     expect(prisma.store_users.create).not.toHaveBeenCalled();
+  });
+
+  it('GET lookup: un cliente de dos tiendas llega con la membresía de la tienda', async () => {
+    rows[0].stores = [A, B];
+    const found = await new CustomerLookupService(service).lookupByDocument(A, ORG, '12345678');
+    expect(found?.customer.store_users).toEqual([expect.objectContaining({ store_id: A, crm_stage_id: 10 })]);
+  });
+
+  it('assertStoreCustomer(): solo acepta clientes de la tienda', async () => {
+    await expect(service.assertStoreCustomer(A, 10)).resolves.toBeUndefined();
+    await expect(service.assertStoreCustomer(B, 10)).rejects.toMatchObject({ status: 404 });
+    rows[0].staff = true;
+    await expect(service.assertStoreCustomer(A, 10)).rejects.toMatchObject({ status: 404 });
   });
 });

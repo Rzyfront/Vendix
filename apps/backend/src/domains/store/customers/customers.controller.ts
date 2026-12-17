@@ -257,15 +257,18 @@ export class CustomersController {
 
   /**
    * Nueva ubicación/establecimiento de un cliente existente (mismo NIT o
-   * cédula, otra sede). Enlaza el cliente a la tienda si hacía falta y no
-   * duplica una dirección ya registrada.
+   * cédula, otra sede). El cliente ya debe estar en la tienda; no duplica una
+   * dirección ya registrada.
    */
   @Post(':id/locations')
   @Permissions('store:customers:update')
   async addLocation(
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateCustomerLocationDto,
   ) {
+    if (!req.user.store_id) throw new Error('Store context required');
+    await this.customersService.assertStoreCustomer(req.user.store_id, id);
     const result = await this.addressesService.addCustomerLocation(id, dto);
     return this.responseService.success(
       result,

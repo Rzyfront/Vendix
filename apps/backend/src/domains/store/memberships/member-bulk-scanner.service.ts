@@ -812,6 +812,8 @@ export class MemberBulkScannerService implements OnModuleInit {
               storeId,
             );
           } catch (err: any) {
+            // Un cliente no válido detiene su fila; un fallo técnico, no.
+            if (err instanceof VendixHttpException) throw err;
             this.logger.warn(
               `[MemberRosterCommit] linkCustomerToStore failed for customer ${customerId}: ${err?.message}`,
             );

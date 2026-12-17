@@ -183,6 +183,19 @@ function withBillingAddress<T extends { addresses?: any[] | null }>(
   };
 }
 
+/** Cliente de la organización a la que pertenece la tienda. */
+const linkableCustomerWhere = (customerId: number, storeId: number) => ({
+  id: customerId,
+  organizations: { is: { stores: { some: { id: storeId } } } },
+  user_roles: { some: { roles: { name: 'customer' } } },
+});
+
+const customerNotInOrganization = () =>
+  new VendixHttpException(
+    ErrorCodes.CUST_FIND_001,
+    'Ese cliente no existe en esta organización.',
+  );
+
 /** Campos de la tarifa del cliente que el POS y el detalle de orden necesitan. */
 const CUSTOMER_PRICE_TIER_SELECT = {
   id: true,
@@ -3243,7 +3256,9 @@ export class CustomersService {
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
         user_roles: true,
-        store_users: true,
+        // Con tienda, solo su membresía: es también lo que `documentConflict`
+        // mira para saber si el dueño del documento está en ella.
+        store_users: onlyStoreId ? { where: { store_id: onlyStoreId } } : true,
         addresses: customerAddressesInclude(onlyStoreId),
       },
     });
@@ -3353,14 +3368,15 @@ export class CustomersService {
   /**
    * QUI-1265: motivo por el que un cliente de otra tienda no se puede agregar
    * a esta (su documento ya es de otro cliente de aquí); `null` si se puede o
-   * si ya está en la tienda. Consultar antes de `linkCustomerToStore`.
+   * si ya está en la tienda. Si no es un cliente de la organización, lo dice.
+   * Consultar antes de `linkCustomerToStore`.
    */
   async findStoreLinkConflict(
     customerId: number,
     storeId: number,
   ): Promise<VendixHttpException | null> {
     const customer = await this.prisma.users.findFirst({
-      where: { id: customerId },
+      where: linkableCustomerWhere(customerId, storeId),
       select: {
         id: true,
         organization_id: true,
@@ -3369,7 +3385,8 @@ export class CustomersService {
         store_users: { where: { store_id: storeId }, select: { id: true } },
       },
     });
-    if (!customer || customer.store_users.length > 0) return null;
+    if (!customer) return customerNotInOrganization();
+    if (customer.store_users.length > 0) return null;
     return this.linkDocumentConflict(storeId, customer);
   }
 
@@ -3418,7 +3435,27 @@ export class CustomersService {
     });
   }
 
+  /** 404 si no es un cliente de esta tienda. */
+  async assertStoreCustomer(storeId: number, customerId: number): Promise<void> {
+    const customer = await this.prisma.users.findFirst({
+      where: {
+        id: customerId,
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true },
+    });
+    if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+  }
+
+  /** Enlaza a un cliente de la organización de la tienda; si no lo es, 404. */
   async linkCustomerToStore(userId: number, storeId: number): Promise<void> {
+    const customer = await this.prisma.users.findFirst({
+      where: linkableCustomerWhere(userId, storeId),
+      select: { id: true },
+    });
+    if (!customer) throw customerNotInOrganization();
+
     const existing = await this.prisma.store_users.findFirst({
       where: {
         user_id: userId,
