@@ -58,7 +58,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     accounting_entry_failures: { create: jest.fn() },
     $queryRaw: jest.fn(),
     refund_items: { create: jest.fn(), findMany: jest.fn() },
-    order_items: { findMany: jest.fn() },
+    order_items: { findFirst: jest.fn(), findMany: jest.fn() },
     payments: {
       update: jest.fn(),
     },
@@ -639,6 +639,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       mockPrisma.refunds.create.mockResolvedValue({ id: 2002, state: 'processing' });
       mockPrisma.refunds.update.mockResolvedValue({ id: 2002, state: 'completed', payment_id: 12, refund_items: [] });
       mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.refund_items.findMany.mockResolvedValue([]);
       mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
       mockPrisma.refund_items.create.mockResolvedValue({ id: 1 });
       mockPrisma.payments.update.mockResolvedValue({});
@@ -693,6 +694,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       refundQty?: number;
       action?: string;
     }) => {
+      mockPrisma.refund_items.findMany.mockResolvedValue([]);
       afterCommit = jest.fn().mockResolvedValue(undefined);
       orderFlowMock = {
         getOrder: jest.fn().mockResolvedValue({ id: 8101, store_id: 10, payments: [] }),

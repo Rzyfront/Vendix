@@ -129,6 +129,7 @@ import { SellableStockAllocator } from '../../inventory/shared/services/sellable
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
+import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
@@ -7643,6 +7644,18 @@ export class OrderFlowService {
             tx,
           );
         }
+      }
+
+      // Las adiciones de una línea de mostrador salieron con la venta: si el
+      // producto vuelve al inventario, ellas también.
+      if (destination === 'restock') {
+        await restockStockLineAddons(tx, this.stockLevelManager, {
+          order_item_id: orderItemId,
+          units: Number(orderItem.quantity),
+          reason: `reversa de entrega: ${trimmedReason}`,
+          source_module: 'order_item_cancel_delivered',
+          user_id: userId,
+        });
       }
 
       // Sincronía cancelado orden↔cocina: la fila KDS (incluso `delivered`)
