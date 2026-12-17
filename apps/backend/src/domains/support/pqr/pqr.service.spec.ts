@@ -261,6 +261,17 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
         errorCode: ErrorCodes.SUP_PQR_002.code,
       });
     });
+
+    it.each(['SUP_PQR_001', 'SUP_PQR_002'] as const)(
+      'QUI-1202: %s never shows internal causes to the visitor',
+      (code) => {
+        const { message } = new VendixHttpException(ErrorCodes[code]).getResponse() as {
+          message: string;
+        };
+        expect(message).toContain('Intenta de nuevo');
+        expect(message).not.toMatch(/seeder|base de datos|usuario anónimo|organización/i);
+      },
+    );
   });
 
   describe('findByTicketNumberPublic()', () => {
