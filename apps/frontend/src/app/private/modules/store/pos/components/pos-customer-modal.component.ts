@@ -1779,7 +1779,61 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         },
         error: (error: unknown) => {
           this.fullCreateLoading.set(false);
-          this.toastService.error(resolveCustomerSaveError(error).message);
+          const resolved = resolveCustomerSaveError(error);
+          if (
+            resolved.duplicateField === 'email' &&
+            resolved.inStore === false &&
+            request.email
+          ) {
+            void this.offerFullCreateAddToStore(
+              request.email,
+              resolved.existingCustomerName,
+            );
+            return;
+          }
+          this.toastService.error(resolved.message);
+        },
+      });
+  }
+
+  /**
+   * QUI-1265 — creación completa con el correo de un cliente de otra tienda:
+   * ofrece agregarlo a esta (sin duplicarlo) y lo selecciona para la venta, con
+   * la dirección que el cajero escribió. Cancelar deja el formulario abierto.
+   */
+  private async offerFullCreateAddToStore(
+    email: string,
+    name: string | null,
+  ): Promise<void> {
+    const accepted = await this.dialogService.confirm({
+      title: 'Este cliente ya existe',
+      message: `El correo ${email} ya es de ${name ?? 'un cliente'} en otra tienda de la organización. Agrégalo a esta tienda para usarlo aquí: no se creará un cliente duplicado.`,
+      confirmText: 'Agregar a esta tienda',
+      cancelText: 'Cancelar',
+    });
+    if (!accepted || this.fullCreateLoading()) return;
+    this.fullCreateLoading.set(true);
+    this.customerService
+      .resolveCustomer({ email } as CreatePosCustomerRequest)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ customer }) =>
+          this.persistFullCreateAddress(customer.id, (address) => {
+            this.fullCreateLoading.set(false);
+            this.selectCustomer(
+              address
+                ? { ...customer, addresses: [...(customer.addresses ?? []), address] }
+                : customer,
+            );
+          }, 'Cliente agregado a esta tienda, pero no se pudo guardar la dirección.'),
+        error: (error: unknown) => {
+          this.fullCreateLoading.set(false);
+          this.toastService.error(
+            resolveCustomerSaveError(
+              error,
+              'No se pudo agregar el cliente a esta tienda. Intenta de nuevo.',
+            ).message,
+          );
         },
       });
   }
@@ -1794,6 +1848,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   private persistFullCreateAddress(
     customerId: number,
     done: (address: PosCustomerAddress | null) => void,
+    failureMessage = 'Cliente creado, pero no se pudo guardar la dirección.',
   ): void {
     const addr = this.pendingFullCreateAddress();
     this.pendingFullCreateAddress.set(null);
@@ -1838,9 +1893,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
           });
         },
         error: () => {
-          this.toastService.warning(
-            'Cliente creado, pero no se pudo guardar la dirección.',
-          );
+          this.toastService.warning(failureMessage);
           done(null);
         },
       });

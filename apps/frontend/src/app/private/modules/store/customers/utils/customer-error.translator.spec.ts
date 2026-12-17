@@ -70,4 +70,26 @@ describe('translateCustomerError — documento repetido en la tienda (QUI-1265)'
       }),
     ).toBe(message);
   });
+
+  it('un correo repetido se anuncia como correo, nunca como documento', () => {
+    const translated = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este correo en la organización',
+        details: { kind: 'email', value: 'ana@test.co' },
+      },
+    });
+    expect(translated).toContain('correo');
+    expect(translated).not.toContain('documento');
+  });
+
+  it('un conflicto que no dice cuál dato choca no culpa al documento', () => {
+    const translated = translateCustomerError({
+      status: 409,
+      error: { error_code: 'SYS_CONFLICT_001', message: 'Resource conflict' },
+    });
+    expect(translated).toContain('Ya existe un cliente');
+    expect(translated).not.toContain('documento');
+  });
 });

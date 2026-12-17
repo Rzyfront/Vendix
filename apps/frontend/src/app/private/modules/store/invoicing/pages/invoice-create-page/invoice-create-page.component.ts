@@ -38,6 +38,7 @@ import {
   debounceTime,
   distinctUntilChanged,
   filter,
+  finalize,
   map,
   switchMap,
 } from 'rxjs/operators';
@@ -2479,7 +2480,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
               </ul>
             }
             @if (conflictingCustomer()) {
-              <button type="button" class="mt-2 min-h-[44px] underline focus-visible:outline" (click)="selectConflictingCustomer()">
+              <button type="button" class="mt-2 min-h-[44px] underline focus-visible:outline disabled:opacity-60" [disabled]="linkingConflictingCustomer()" (click)="selectConflictingCustomer()">
                 {{ conflictingCustomer()?.otherStore ? 'Agregar a esta tienda' : 'Seleccionar el cliente existente' }}
               </button>
             }
@@ -4793,6 +4794,8 @@ export class InvoiceCreatePageComponent implements OnInit {
   private pendingCreatePayload: CreateInvoiceDto | null = null;
   private createResultUncertain = false;
   readonly conflictingCustomer = signal<{ id: number; document: string; customer?: Customer; otherStore?: boolean } | null>(null);
+  /** «Agregar a esta tienda» en curso: evita enviar dos veces. */
+  readonly linkingConflictingCustomer = signal(false);
   /** Keeps every editor control unmounted while a requested invoice is checked. */
   readonly contractInvoiceEditRedirecting = signal(false);
   readonly customerModalOpen = signal(false);
@@ -12116,12 +12119,16 @@ export class InvoiceCreatePageComponent implements OnInit {
 
   selectConflictingCustomer(): void {
     const conflict = this.conflictingCustomer();
-    if (!conflict) return;
+    if (!conflict || this.linkingConflictingCustomer()) return;
     // QUI-1265 — cliente de otra tienda: se enlaza a esta antes de usarlo.
     if (conflict.otherStore && conflict.customer?.email) {
+      this.linkingConflictingCustomer.set(true);
       this.customersService
         .addToStoreByEmail(conflict.customer.email)
-        .pipe(takeUntilDestroyed(this.destroyRef))
+        .pipe(
+          takeUntilDestroyed(this.destroyRef),
+          finalize(() => this.linkingConflictingCustomer.set(false)),
+        )
         .subscribe({
           next: () => {
             if (this.conflictingCustomer() !== conflict) return;
