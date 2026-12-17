@@ -2009,6 +2009,9 @@ export class PosCheckoutShellComponent {
     this.destroyRef.onDestroy(() => {
       if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
       this.clearMainGateTimers();
+      // QUI-1284 — el servicio vive en `root`: salir del POS sin cobrar no deja
+      // el código de vendedor puesto para la siguiente venta.
+      this.sellerCode.clear();
     });
 
     // Capture phase, so it runs before any handler of the section that an

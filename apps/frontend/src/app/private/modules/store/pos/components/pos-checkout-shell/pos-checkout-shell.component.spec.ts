@@ -401,6 +401,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   /** Store industries seen by the industry helper of the menu (QUI-1001). */
   let industryAllowsScheduled: WritableSignal<boolean>;
   /** QUI-576 — certificado de retención del cliente (el real inyecta HttpClient). */
+  // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+  let sellerCodeMock: { ready: () => boolean; payload: () => object; clear: jasmine.Spy };
   let certificateMock: {
     pendingFile: WritableSignal<File | null>;
     finishSale: jasmine.Spy;
@@ -536,6 +538,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       activate: () => scheduledMock.active.set(true),
     };
 
+    sellerCodeMock = { ready: () => true, payload: () => ({}), clear: jasmine.createSpy('clear') };
     certificateMock = {
       pendingFile: signal<File | null>(null),
       finishSale: jasmine.createSpy('finishSale'),
@@ -559,8 +562,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: StoreSettingsFacade, useValue: settingsMock },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
-        // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
-        { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
+        { provide: PosSellerCodeService, useValue: sellerCodeMock },
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
@@ -688,6 +690,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(args[2]).toBe('Portería torre B');
     expect(args[3].shippingAddressId).toBeUndefined();
     expect(args[3].shippingAddress.address_line1).toBe('Calle 1');
+  });
+
+  it('QUI-1284: al salir del cobro sin cobrar, el código de vendedor no pasa a la siguiente venta', () => {
+    sellerCodeMock.clear.calls.reset();
+    fixture.destroy();
+    expect(sellerCodeMock.clear).toHaveBeenCalledTimes(1);
   });
 
   it('→ en paso intermedio llama a Siguiente con source arrows y no cobra', () => {
