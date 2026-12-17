@@ -49,7 +49,10 @@ import {
   type KitchenRow,
 } from './services/product-kitchen-fields.util';
 import {
+  CELL_NULL_MARKER,
   PRODUCT_TYPE_CELL_LABELS,
+  isNullCellText,
+  parseBooleanCell,
   parseProductTypeCell,
   unknownProductTypeMessage,
   type BulkProductType,
@@ -104,7 +107,7 @@ export class ProductsBulkService {
   private readonly logger = new Logger(ProductsBulkService.name);
   private readonly MAX_BATCH_SIZE = 10000;
   private readonly MAX_BARCODE_LENGTH = 64;
-  private readonly NULL_MARKER = '__NULL__';
+  private readonly NULL_MARKER = CELL_NULL_MARKER;
   private readonly CATALOG_ONLY_IGNORED_FIELDS = new Set([
     'stock_by_location',
     'warehouse_code',
@@ -423,36 +426,7 @@ export class ProductsBulkService {
   private normalizeBooleanValue(value: any): boolean {
     if (typeof value === 'boolean') return value;
 
-    const normalized = String(value ?? '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-
-    if (
-      ['si', 'yes', 'true', 'verdadero', '1', 'activo', 'active', 'x'].includes(
-        normalized,
-      )
-    ) {
-      return true;
-    }
-
-    if (
-      [
-        'no',
-        'false',
-        'falso',
-        '0',
-        'inactivo',
-        'inactive',
-        'deshabilitado',
-        'disabled',
-      ].includes(normalized)
-    ) {
-      return false;
-    }
-
-    return Boolean(value);
+    return parseBooleanCell(value) ?? Boolean(value);
   }
 
   private normalizeNullableBooleanValue(value: any): boolean | string {
@@ -585,11 +559,7 @@ export class ProductsBulkService {
 
             const strVal = typeof val === 'string' ? val : String(val);
 
-            if (
-              strVal.toUpperCase() === 'NULL' ||
-              strVal === '-' ||
-              strVal === '--'
-            ) {
+            if (isNullCellText(strVal)) {
               product[key] = this.NULL_MARKER;
               hasData = true;
               return;
@@ -1678,6 +1648,17 @@ export class ProductsBulkService {
         .map((p) => p!.id),
     );
     const typeSummary = { physical: 0, prepared: 0, service: 0 };
+    // Cómo deja el producto cada fila válida: la carga va fila por fila, así
+    // que un SKU repetido parte de lo que dejó la anterior (mismo SKU exacto
+    // que busca la carga).
+    const leftByPreviousRow = new Map<
+      string,
+      {
+        product_type: string | null;
+        kds_id: number | null;
+        track_inventory?: boolean;
+      }
+    >();
 
     // 6. Analyze each product
     const analysisItems: BulkProductAnalysisItemDto[] = [];
@@ -1744,14 +1725,20 @@ export class ProductsBulkService {
 
       // Tipo y estación: el archivo manda; sin «Tipo», un producto existente
       // conserva el suyo y uno nuevo es físico.
-      const existingForType = activeProductBySku(product.sku);
+      const storeProduct = activeProductBySku(product.sku);
+      const skuKey = this.cleanCellText(product.sku);
+      const previousRow = leftByPreviousRow.get(skuKey);
+      const existingForType = previousRow ?? storeProduct;
       const kitchen = resolveKitchenFields(
         this.kitchenRowOf(product),
         existingForType,
         kitchenContext,
       );
       item.product_type = kitchen.type;
-      if (item.product_type) typeSummary[item.product_type]++;
+      // Una variante sin padre se rechaza: no es un producto del resumen.
+      if (item.product_type && !product[this.ORPHAN_VARIANT_KEY]) {
+        typeSummary[item.product_type]++;
+      }
       item.errors.push(...kitchen.errors);
       item.warnings.push(...kitchen.warnings);
       if (kitchen.typeChange) {
@@ -1760,8 +1747,10 @@ export class ProductsBulkService {
       }
       if (
         item.product_type === 'prepared' &&
-        (!existingForType ||
-          (kitchen.typeChange && !productIdsWithRecipe.has(existingForType.id)))
+        (!storeProduct ||
+          (kitchen.typeChange &&
+            storeProduct.product_type !== 'prepared' &&
+            !productIdsWithRecipe.has(storeProduct.id)))
       ) {
         item.warnings.push({
           code: 'PREPARED_WITHOUT_RECIPE',
@@ -1784,7 +1773,9 @@ export class ProductsBulkService {
         );
       } else {
         // Default: services=false, physical=true
-        item.track_inventory = item.product_type === 'service' ? false : true;
+        // En un SKU repetido, lo que dejó la fila anterior.
+        item.track_inventory =
+          previousRow?.track_inventory ?? item.product_type !== 'service';
       }
 
       // Service always false
@@ -2282,6 +2273,16 @@ export class ProductsBulkService {
       } else {
         item.status = 'ready';
         ready++;
+      }
+      if (skuKey && item.status !== 'error') {
+        leftByPreviousRow.set(skuKey, {
+          product_type: item.product_type ?? existingForType?.product_type ?? null,
+          kds_id:
+            kitchen.kdsId !== undefined
+              ? kitchen.kdsId
+              : (existingForType?.kds_id ?? null),
+          track_inventory: item.track_inventory,
+        });
       }
 
       analysisItems.push(item);

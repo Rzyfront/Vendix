@@ -41,6 +41,41 @@ export function normalizeCellText(value: unknown): string {
     .replace(/\s+/g, ' ');
 }
 
+/** Valor interno de una celda que pide quitar el dato. */
+export const CELL_NULL_MARKER = '__NULL__';
+
+/** «NULL», «-» y «--»: la celda pide quitar el dato. */
+export function isNullCellText(text: string): boolean {
+  return text.toUpperCase() === 'NULL' || text === '-' || text === '--';
+}
+
+/** Sí/no escrito en una celda; `null` = texto que no es ninguno de los dos. */
+export function parseBooleanCell(value: unknown): boolean | null {
+  const text = normalizeCellText(value);
+  if (
+    ['si', 'yes', 'true', 'verdadero', '1', 'activo', 'active', 'x'].includes(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if (
+    [
+      'no',
+      'false',
+      'falso',
+      '0',
+      'inactivo',
+      'inactive',
+      'deshabilitado',
+      'disabled',
+    ].includes(text)
+  ) {
+    return false;
+  }
+  return null;
+}
+
 /** `undefined` = celda vacía; `null` = texto que no es un tipo conocido. */
 export function parseProductTypeCell(
   value: unknown,

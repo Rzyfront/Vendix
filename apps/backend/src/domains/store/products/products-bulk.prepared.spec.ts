@@ -414,7 +414,57 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     );
     expect(codes(preview.products[0].errors)).toEqual(['VARIANT_PARENT_NOT_FOUND']);
     expect(codes(preview.products[0].warnings)).not.toContain('PRODUCT_TYPE_CHANGE');
-    expect(preview.type_summary).toEqual({ physical: 0, prepared: 1, service: 0 });
+    // Se rechaza: no cuenta en el resumen.
+    expect(preview.type_summary).toEqual({ physical: 0, prepared: 0, service: 0 });
+  });
+
+  describe('SKU repetido en el archivo: la segunda fila parte de lo que deja la primera', () => {
+    const HD = 'Nombre,SKU,Precio Venta,Tipo,Estación de cocina,Controla Inventario';
+
+    it('físico y luego preparado: avisa el cambio y conserva el control', async () => {
+      const buffer = csv(HD, 'A,A-1,1000,físico,,', 'A,A-1,1000,preparado,,');
+      const [, second] = (await analyze(buffer)).products;
+      expect(second).toMatchObject({
+        product_type: 'prepared',
+        previous_product_type: 'physical',
+        track_inventory: true,
+      });
+      expect(codes(second.warnings)).toEqual(
+        expect.arrayContaining([
+          'DUPLICATE_SKU_IN_BATCH',
+          'PRODUCT_TYPE_CHANGE',
+          'PREPARED_WITHOUT_RECIPE',
+        ]),
+      );
+
+      // La carga encuentra en la segunda fila el producto que creó la primera.
+      productsService.create.mockImplementation(async (dto: any) => {
+        db.push(product({ id: 99, ...dto }));
+        return { id: 99, ...dto };
+      });
+      expect((await load(buffer)).failed).toBe(0);
+      expect(productsService.create.mock.calls[0][0].track_inventory).toBe(true);
+      const dto = productsService.update.mock.calls[0][1];
+      expect(dto.product_type).toBe('prepared');
+      expect(dto).not.toHaveProperty('track_inventory');
+    });
+
+    it('preparado y luego «Tipo» vacío: sigue siendo plato sin control', async () => {
+      const buffer = csv(HD, 'A,A-1,1000,preparado,Parrilla,', 'A,A-1,1000,,,');
+      const [, second] = (await analyze(buffer)).products;
+      expect(second).toMatchObject({
+        product_type: 'prepared',
+        track_inventory: false,
+      });
+      expect(codes(second.warnings)).not.toContain('PRODUCT_TYPE_CHANGE');
+    });
+
+    it('una primera fila con error no cuenta', async () => {
+      const buffer = csv(HD, 'A,A-1,1000,plato,Sushi,', 'A,A-1,1000,físico,,');
+      const [first, second] = (await analyze(buffer)).products;
+      expect(first.status).toBe('error');
+      expect(codes(second.warnings)).not.toContain('PRODUCT_TYPE_CHANGE');
+    });
   });
 
   it('una fila rechazada por su estación no crea marca ni categorías', async () => {
@@ -525,7 +575,7 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     it('escenario C: la cantidad de un plato avisa y no pide confirmar la carga inicial', async () => {
       db = [product({ id: 1, name: 'P0', sku: 'P-0', product_type: 'prepared' })];
       // Uno por el tipo guardado y otro por el archivo.
-      const rows = [
+      const rows: Record<string, string>[] = [
         { stock_quantity: '5' },
         { stock_quantity: '7', product_type: 'plato' },
       ];
@@ -556,6 +606,102 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
       expect(physical.variants_summary).toMatchObject({ variants_with_stock: 2 });
       expect(physical.initial_load_requires_ack).toBe(true);
     });
+
+    describe('qué encabezado es «Tipo»', () => {
+      const map = (headers: string[], row: Record<string, string> = {}) =>
+        mapper.mapHeaders('products', headers, [row]);
+
+      it.each(['Tipo', 'TIPO', 'Tipo producto', 'Tipo de producto', 'Tipo de artículo', 'Product type'])(
+        '«%s» sí',
+        (header) => {
+          const { headerToField } = map(['Nombre', 'Precio', header]);
+          expect(headerToField.get(header)).toBe('product_type');
+        },
+      );
+
+      it('«Tipo de IVA» sin «Tipo» va a impuestos y las filas se pueden cargar', async () => {
+        const row = { Nombre: 'A', Código: 'A-1', Precio: '1000', 'Tipo de IVA': '19%' };
+        const { headerToField } = map(Object.keys(row), row);
+        expect([...headerToField.values()]).not.toContain('product_type');
+        expect(headerToField.get('Tipo de IVA')).toBe('tax_category_names');
+        const out = await dryRun([mapper.applyMappingToRow(row, headerToField)]);
+        expect(out.rows.map((r) => r.action)).toEqual(['create']);
+      });
+
+      it.each(['Detal', '1'])(
+        '«Tipo de precio» («%s») sin «Tipo» queda sin asociar, tampoco como existencias',
+        async (value) => {
+          const row = { Nombre: 'A', Código: 'A-1', Precio: '1000', 'Tipo de precio': value };
+          const { headerToField, unmapped_with_data } = map(Object.keys(row), row);
+          expect(headerToField.has('Tipo de precio')).toBe(false);
+          expect(unmapped_with_data).toEqual(['Tipo de precio']);
+          const out = await dryRun([mapper.applyMappingToRow(row, headerToField)]);
+          expect(out.rows.map((r) => r.action)).toEqual(['create']);
+        },
+      );
+
+      it('con «Tipo» real las demás no lo desplazan y un texto desconocido sigue siendo error', async () => {
+        const row = {
+          'Tipo de precio': 'Detal',
+          'Tipo de IVA': '19%',
+          Tipo: 'bebida',
+          Nombre: 'A',
+          Código: 'A-1',
+          Precio: '1000',
+        };
+        const { headerToField } = map(Object.keys(row), row);
+        expect(headerToField.get('Tipo')).toBe('product_type');
+        expect(headerToField.get('Tipo de IVA')).toBe('tax_category_names');
+        expect(headerToField.has('Tipo de precio')).toBe(false);
+        const out = await dryRun([mapper.applyMappingToRow(row, headerToField)]);
+        expect(codes(out.issues)).toEqual(['UNKNOWN_PRODUCT_TYPE']);
+      });
+
+      it('la persona puede asociar a mano otra columna como «Tipo»', () => {
+        const { headerToField } = mapper.mapHeaders(
+          'products',
+          ['Nombre', 'Precio', 'Tipo de carta'],
+          [],
+          { 'Tipo de carta': 'product_type' },
+        );
+        expect(headerToField.get('Tipo de carta')).toBe('product_type');
+      });
+
+      it('«Estación» o «Tiempo de preparación» no se toman como estación de cocina', () => {
+        const { headerToField } = map(['Nombre', 'Precio', 'Estación', 'Tiempo de preparación']);
+        expect([...headerToField.values()]).not.toContain('kitchen_station');
+      });
+    });
+
+    it.each(['-', '--', 'NULL'])(
+      '«%s» se lee como en la plantilla: sin tipo, y quita la estación',
+      async (mark) => {
+        db = [
+          product({ id: 1, name: 'P0', sku: 'P-0', product_type: 'prepared', kds_id: 10 }),
+        ];
+        const out = await dryRun(
+          [{ product_type: mark, kitchen_station: mark, track_inventory: mark }],
+          'upsert',
+        );
+        expect(out.rows.map((r) => r.action)).toEqual(['update']);
+        expect(out.issues).toEqual([]);
+        await apply(out);
+        const dto = productsService.update.mock.calls[0][1];
+        expect(dto).not.toHaveProperty('product_type');
+        expect(dto).not.toHaveProperty('track_inventory');
+        expect(dto.kds_id).toBeNull();
+      },
+    );
+
+    it.each(['x', 'verdadero'])(
+      '«%s» en «Controla Inventario» de un plato nuevo es «sí», con aviso',
+      async (yes) => {
+        const out = await dryRun([{ product_type: 'plato', track_inventory: yes }]);
+        expect(codes(out.issues)).toEqual(['PREPARED_TRACKS_INVENTORY']);
+        await apply(out);
+        expect(productsService.create.mock.calls[0][0].track_inventory).toBe(true);
+      },
+    );
 
     it('reconoce «Estación de cocina» y la resuelve con la misma regla', async () => {
       const { headerToField, unmapped_with_data } = mapper.mapHeaders(

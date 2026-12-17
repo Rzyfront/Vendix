@@ -3,6 +3,9 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { ProductsBulkService } from '../../products/products-bulk.service';
 import { assertVariantsAllowed } from '../../products/services/tiers-variants-exclusive.util';
 import {
+  CELL_NULL_MARKER,
+  isNullCellText,
+  parseBooleanCell,
   parseProductTypeCell,
   unknownProductTypeMessage,
 } from '../../products/services/product-type-cell.util';
@@ -1047,7 +1050,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       : undefined;
 
     const trackInventory = m['track_inventory']
-      ? (this.mapper.parseBoolean(m['track_inventory']) ?? undefined)
+      ? (this.mapper.parseBoolean(m['track_inventory']) ??
+        parseBooleanCell(m['track_inventory']) ??
+        undefined)
       : undefined;
 
     const isOnSale = m['is_on_sale']
@@ -1062,6 +1067,10 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       ? (this.mapper.parseMoney(m['weight']) ?? undefined)
       : undefined;
 
+    // «-» y «NULL» como en la plantilla: sin tipo, y quitar la estación.
+    const typeText = m['product_type']?.trim() ?? '';
+    const stationText = m['kitchen_station']?.trim() ?? '';
+
     return {
       row_number: rowNumber,
       name,
@@ -1073,8 +1082,10 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       brand_name: m['brand_name']?.trim() || undefined,
       category_names: categories,
       description: m['description']?.trim() || undefined,
-      product_type: m['product_type']?.trim() || undefined,
-      kitchen_station: m['kitchen_station']?.trim() || undefined,
+      product_type: isNullCellText(typeText) ? undefined : typeText || undefined,
+      kitchen_station: isNullCellText(stationText)
+        ? CELL_NULL_MARKER
+        : stationText || undefined,
       track_inventory: trackInventory,
       is_on_sale: isOnSale,
       sale_price: salePrice,
@@ -1222,7 +1233,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
   private kitchenRowOf(node: ParsedProductNode): KitchenRow {
     return {
       type: parseProductTypeCell(node.product_type),
-      station: node.kitchen_station,
+      station:
+        node.kitchen_station === CELL_NULL_MARKER ? null : node.kitchen_station,
       trackInventory: node.track_inventory,
     };
   }
