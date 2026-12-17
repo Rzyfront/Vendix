@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { DefaultPanelUIService } from './default-panel-ui.service';
-import { UserRoleAssignmentService } from './user-role-assignment.service';
+import {
+  AuthorizedRole,
+  UserRoleAssignmentService,
+} from './user-role-assignment.service';
 import { applyRolePanelPreset } from '../constants/lodging-roles.constant';
 import { VendixHttpException, ErrorCodes } from '../errors';
 import { emailEquals } from '../utils/email.util';
@@ -216,6 +219,9 @@ export class StaffProvisioningService {
    *        tienda siempre; `'if-empty'` solo lo fija si actualmente es NULL
    *        (para no pisar el arranque de un owner multi-tienda existente);
    *        `false` no lo toca.
+   * @param input.authorizedRole  rol ya autorizado con
+   *        `UserRoleAssignmentService.authorizeRoleForNewUser` (de sistema, de
+   *        organización o de tienda). Tiene prioridad sobre `roleName`.
    * @throws VendixHttpException AUTH_ROLE_001 (404) si `roleName` no existe.
    */
   async provisionStaffMembership(
@@ -225,6 +231,7 @@ export class StaffProvisioningService {
       storeId: number;
       organizationId: number;
       roleName?: string;
+      authorizedRole?: AuthorizedRole;
       appType?: string;
       setAppType?: boolean;
       setMainStore?: boolean | 'if-empty';
@@ -234,6 +241,7 @@ export class StaffProvisioningService {
       userId,
       storeId,
       roleName,
+      authorizedRole,
       appType = 'STORE_ADMIN',
       setAppType = true,
       setMainStore = true,
@@ -248,7 +256,16 @@ export class StaffProvisioningService {
     });
 
     // 2. Rol en user_roles (idempotente)
-    if (roleName) {
+    if (authorizedRole) {
+      await this.userRoleAssignment.ensureAssignmentUnchecked(
+        {
+          user_id: userId,
+          role_id: authorizedRole.id,
+          store_id: authorizedRole.store_id,
+        },
+        tx,
+      );
+    } else if (roleName) {
       // QUI-473: this helper only ever provisions staff/owner with a system
       // role (e.g. owner / admin / super_admin). After the composite unique
       // on (organization_id, name), name alone is no longer a unique
@@ -316,7 +333,7 @@ export class StaffProvisioningService {
       // Hotel roles (H0.5) start with only their workflow modules visible.
       const defaultConfig = applyRolePanelPreset(
         await this.defaultPanelUIService.generatePanelUI(appType),
-        roleName,
+        authorizedRole?.name ?? roleName,
       );
       await db.user_settings.create({
         data: {

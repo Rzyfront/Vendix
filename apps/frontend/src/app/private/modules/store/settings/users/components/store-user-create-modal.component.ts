@@ -1,5 +1,7 @@
 import {Component,
   computed,
+  effect,
+  untracked,
   output,
   model,
   inject,
@@ -22,8 +24,19 @@ import {
 import type { SelectorOption } from '../../../../../../shared/components/index';
 import { passwordPolicyValidator } from '../../../../../../core/utils/password-policy';
 import * as StoreUsersActions from '../state/actions/store-users.actions';
-import { selectUserSaving } from '../state/selectors/store-users.selectors';
+import {
+  selectAvailableRoles,
+  selectAvailableRolesError,
+  selectAvailableRolesLoading,
+  selectUserSaving,
+} from '../state/selectors/store-users.selectors';
 import { CreateStoreUserDto } from '../interfaces/store-user.interface';
+import {
+  ROLE_SCOPE_LABELS,
+  RoleScope,
+  canAssignRoleScope,
+} from '../../../../../../shared/constants/role-scope.constant';
+import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   whatsappUsernameValidator,
@@ -36,30 +49,17 @@ import {
   USERNAME_INVALID_MESSAGE_STORE,
 } from '../../../../../../shared/utils/username-availability.validator';
 
-/**
- * QUI-581 — Roles asignables al crear, espejo de `ASSIGNABLE_SYSTEM_ROLES.store`
- * (backend: `ASSIGNABLE_STORE_USER_ROLES`, que es lo que valida el `@IsIn` del DTO).
- *
- * `employee` va primero porque es el valor por defecto: quien no toque el campo
- * obtiene exactamente el comportamiento previo al ticket.
- *
- * `carrier` no duplica la derivación de `app_type`: el backend fuerza
- * `STORE_DELIVERY` al detectar ese rol.
- */
-const CREATE_USER_ROLE_OPTIONS: readonly SelectorOption[] = [
-  { value: 'employee', label: 'Empleado' },
-  { value: 'cashier', label: 'Cajero' },
-  { value: 'supervisor', label: 'Supervisor' },
-  { value: 'manager', label: 'Gerente' },
-  // C5 (Parte C) — Contador: contabilidad e impuestos, sin usuarios ni pagos.
-  { value: 'accountant', label: 'Contador' },
-  { value: 'carrier', label: 'Repartidor' },
-];
+/** Rol preseleccionado: quien no toque el campo crea un empleado. */
+const DEFAULT_ROLE = 'employee';
 
 /** H0.5 — roles base de hotelería; sólo se ofrecen en tiendas Hotelería. */
-const HOSPITALITY_ROLE_OPTIONS: readonly SelectorOption[] = [
-  { value: 'receptionist', label: 'Recepcionista' },
-  { value: 'housekeeper', label: 'Camarera' },
+const HOSPITALITY_ROLES: readonly string[] = ['receptionist', 'housekeeper'];
+
+/** Orden de las opciones: de lo más global a lo más local. */
+const ROLE_SCOPE_ORDER: readonly RoleScope[] = [
+  'system',
+  'organization',
+  'store',
 ];
 
 @Component({
@@ -154,13 +154,27 @@ const HOSPITALITY_ROLE_OPTIONS: readonly SelectorOption[] = [
             [control]="userForm.get('password')"
           ></app-password-requirements>
 
-          <app-selector
-            formControlName="role"
-            label="Rol *"
-            [options]="roleOptions()"
-            [disabled]="isCreating()"
-            helpText="Define que puede hacer el usuario. Se puede cambiar después."
-          ></app-selector>
+          <div>
+            <app-selector
+              formControlName="role_id"
+              label="Rol *"
+              [placeholder]="rolesLoading() ? 'Cargando roles…' : 'Selecciona un rol'"
+              [options]="roleOptions()"
+              [disabled]="isCreating() || rolesLoading() || !!rolesError()"
+              [errorText]="rolesError() ? 'No se pudieron cargar los roles.' : ''"
+              helpText="Define qué puede hacer el usuario. Se puede cambiar después."
+            ></app-selector>
+            @if (rolesError()) {
+              <app-button
+                class="mt-2 inline-block"
+                variant="outline"
+                size="sm"
+                (clicked)="loadRoles()"
+              >
+                Reintentar
+              </app-button>
+            }
+          </div>
         </div>
       </form>
 
@@ -218,13 +232,44 @@ export class StoreUserCreateModalComponent {
   readonly usernameState: ReturnType<typeof createUsernameFieldState>;
   private readonly usersService = inject(StoreUsersManagementService);
   private readonly authFacade = inject(AuthFacade);
-  /** Los roles de hotelería se suman sólo si la tienda es un hotel. */
-  readonly roleOptions = computed<SelectorOption[]>(() =>
-    this.authFacade.isHospitality()
-      ? [...CREATE_USER_ROLE_OPTIONS, ...HOSPITALITY_ROLE_OPTIONS]
-      : [...CREATE_USER_ROLE_OPTIONS],
-  );
   private store = inject(Store);
+  private readonly availableRoles = this.store.selectSignal(selectAvailableRoles);
+  readonly rolesLoading = this.store.selectSignal(selectAvailableRolesLoading);
+  readonly rolesError = this.store.selectSignal(selectAvailableRolesError);
+
+  /**
+   * QUI-1276 — Roles reales de la tienda que este usuario puede asignar: misma
+   * fuente y misma matriz (`canAssignRoleScope`) que el modal de edición. Vacío
+   * mientras se recargan, para no ofrecer un catálogo viejo.
+   */
+  private readonly assignableRoles = computed(() => {
+    if (this.rolesLoading() || this.rolesError()) return [];
+    const actorRoles = this.authFacade.userRoles();
+    const isHospitality = this.authFacade.isHospitality();
+    return this.availableRoles().filter(
+      (role) =>
+        canAssignRoleScope(role, 'store', actorRoles) &&
+        (isHospitality ||
+          role.scope !== 'system' ||
+          !HOSPITALITY_ROLES.includes(role.name)),
+    );
+  });
+
+  /** Los roles propios llevan su alcance, por si se llaman igual que uno de sistema. */
+  readonly roleOptions = computed<SelectorOption[]>(() =>
+    ROLE_SCOPE_ORDER.flatMap((scope) =>
+      this.assignableRoles()
+        .filter((role) => role.scope === scope)
+        .map((role) => ({
+          value: role.id,
+          label:
+            scope === 'system'
+              ? roleLabel(role.name)
+              : `${roleLabel(role.name)} (${ROLE_SCOPE_LABELS[scope]})`,
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'es')),
+    ),
+  );
   private actions$ = inject(Actions);
   /** Progreso real de la mutación, tomado del state (no un flag local). */
   readonly isCreating = this.store.selectSignal(selectUserSaving);
@@ -257,9 +302,25 @@ export class StoreUserCreateModalComponent {
       // uno de `@$!%*?&`, así que rechazaba símbolos legítimos como el punto y
       // divergía del resto de la app.
       password: ['', [Validators.required, passwordPolicyValidator]],
-      // QUI-581 — `employee` por defecto: preserva el comportamiento anterior al
-      // ticket para quien no toque el campo.
-      role: ['employee', [Validators.required]]});
+      // Se llena con `employee` al cargar los roles (ver effect de abajo).
+      role_id: [null as number | null, [Validators.required]]});
+
+    // Pedir los roles en cada apertura: uno recién creado debe aparecer.
+    effect(() => {
+      if (this.isOpen()) untracked(() => this.loadRoles());
+    });
+
+    // Preselecciona `employee` si lo elegido no está en la lista vigente.
+    effect(() => {
+      const roles = this.assignableRoles();
+      if (!this.isOpen() || roles.length === 0) return;
+      const control = this.userForm.controls['role_id'];
+      if (roles.some((role) => role.id === control.value)) return;
+      control.setValue(
+        roles.find((r) => r.scope === 'system' && r.name === DEFAULT_ROLE)
+          ?.id ?? null,
+      );
+    });
 
     this.usernameState = createUsernameFieldState(
       this.userForm.controls['username'],
@@ -329,6 +390,10 @@ export class StoreUserCreateModalComponent {
     this.store.dispatch(StoreUsersActions.createUser({ user: userData }));
   }
 
+  loadRoles(): void {
+    this.store.dispatch(StoreUsersActions.loadAvailableRoles());
+  }
+
   onCancel(): void {
     this.isOpen.set(false);
     this.resetForm();
@@ -342,6 +407,6 @@ export class StoreUserCreateModalComponent {
       email: '',
       whatsapp_username: '',
       password: '',
-      role: 'employee'});
+      role_id: null});
   }
 }
