@@ -4,6 +4,11 @@ import { AuditAction } from '../../common/audit/audit.service';
 import { bucketHash } from '@common/utils/client-ip.util';
 import { LOGIN_LOCKED_MESSAGE, loginAccountBucketKey } from '@common/utils/login-lockout.util';
 import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
+import { RequestContextService } from '@common/context/request-context.service';
+import { AdminPasswordUnlockService } from './services/admin-password-unlock.service';
+import { UsersService as OrganizationUsersService } from '../organization/users/users.service';
+import { StoreUserManagementService } from '../store/store-users/store-user-management.service';
+import { UsersService as SuperadminUsersService } from '../superadmin/users/users.service';
 
 // Correo fuera del alcance: se comprueba qué se le pide enviar.
 jest.mock('../../email/email.service', () => ({ EmailService: class {} }));
@@ -637,5 +642,150 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     const seen: any[] = await attempts('panel', 'ana@x.com', 5);
     expect(seen.map((r) => r.status)).toEqual([401, 401, 401, 401, 423]);
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
+  });
+  /**
+   * Como administrador, cuando le fijo una contraseña nueva a alguien con el
+   * ingreso bloqueado, quiero que pueda entrar enseguida con ella.
+   */
+  describe('un administrador cambia la contraseña', () => {
+    const ADMIN_ID = 7;
+    const ADMIN_PASSWORD = 'Admin#Fija2026';
+
+    function unlocker() {
+      return new AdminPasswordUnlockService(lockout, audit as never);
+    }
+
+    const PATHS: Record<string, () => Promise<unknown>> = {
+      'organización · restablecer': () =>
+        new OrganizationUsersService(
+          prisma,
+          {} as never,
+          { logUpdate: jest.fn() } as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          unlocker(),
+        ).resetPassword(41, {
+          new_password: ADMIN_PASSWORD,
+          confirm_password: ADMIN_PASSWORD,
+        }),
+      'organización · editar': () => {
+        const users = new OrganizationUsersService(
+          prisma,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          unlocker(),
+        );
+        jest
+          .spyOn(users, 'findOne')
+          .mockResolvedValue({ organization_id: 12, user_roles: [] } as never);
+        return users.update(41, { password: ADMIN_PASSWORD } as never);
+      },
+      'tienda · restablecer': () => {
+        const users = new StoreUserManagementService(
+          prisma,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          unlocker(),
+        );
+        jest.spyOn(users, 'findOne').mockResolvedValue({} as never);
+        return users.resetPassword(41, {
+          new_password: ADMIN_PASSWORD,
+          confirm_password: ADMIN_PASSWORD,
+        });
+      },
+      'superadmin · editar': () =>
+        new SuperadminUsersService(
+          prisma,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          lockout,
+          audit as never,
+          unlocker(),
+        ).update(41, { password: ADMIN_PASSWORD } as never),
+    };
+
+    async function asAdmin(path: string) {
+      const context = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ user_id: ADMIN_ID } as never);
+      try {
+        await PATHS[path]();
+      } finally {
+        context.mockRestore();
+      }
+    }
+
+    describe.each(SURFACES)('%s', (surface) => {
+      beforeEach(() => use(surface));
+
+      it.each(Object.keys(PATHS))(
+        '%s: desbloquea y se entra de inmediato con la nueva',
+        async (path) => {
+          account.email_verified = false;
+          await attempts(surface, 'ana@x.com', 5);
+          expect(await attempt(surface, 'ana@x.com', PASSWORD)).toMatchObject({
+            status: 423,
+          });
+
+          await asAdmin(path);
+
+          expect(account).toMatchObject({
+            failed_login_attempts: 0,
+            locked_until: null,
+            // Solo el enlace del correo verifica el correo.
+            email_verified: false,
+            state: 'active',
+          });
+          expect(lockout.fakeRedis.keys()).toEqual([]);
+          const unlocked = audited(
+            AuditAction.ACCOUNT_UNLOCKED,
+            'admin_password_change',
+          );
+          expect(unlocked).toHaveLength(1);
+          expect(unlocked[0][0]).toBe(41);
+          expect(unlocked[0][2]).toMatchObject({
+            unlocked_by: ADMIN_ID,
+            organization_id: 12,
+          });
+          expect(await attempt(surface, 'ana@x.com', ADMIN_PASSWORD)).toBe(
+            'dentro',
+          );
+        },
+      );
+    });
+
+    it.each(Object.keys(PATHS))(
+      '%s: una cuenta suspendida o archivada sigue igual',
+      async (path) => {
+        use('panel');
+        for (const state of ['suspended', 'archived']) {
+          account.state = state;
+          await asAdmin(path);
+          expect(account.state).toBe(state);
+        }
+      },
+    );
+
+    it.each(Object.keys(PATHS))(
+      '%s: sin bloqueo no audita ningún desbloqueo',
+      async (path) => {
+        use('panel');
+        await asAdmin(path);
+        expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(0);
+        expect(account.failed_login_attempts).toBe(0);
+      },
+    );
   });
 });
