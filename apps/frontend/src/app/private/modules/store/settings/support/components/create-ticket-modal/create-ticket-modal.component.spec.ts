@@ -57,6 +57,13 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     return btn!.nativeElement as HTMLButtonElement;
   }
 
+  function imageAlertText(): string | null {
+    const alert = fixture.debugElement.query(By.css('p[role="alert"]'));
+    return alert
+      ? (alert.nativeElement as HTMLElement).textContent!.trim()
+      : null;
+  }
+
   it('disables submit when form is invalid and enables it once valid in zoneless mode', async () => {
     const submitButton = findButtonByText('Crear Ticket');
     expect(component.isSubmitDisabled()).toBeTrue();
@@ -326,9 +333,36 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       await fixture.whenStable();
       expect(component.isReadingImage()).toBeFalse();
       expect(component.isSubmitDisabled()).toBeFalse();
+      expect(imageAlertText()).toContain('No se pudo leer la imagen');
+
+      // 5. Choosing another image clears the notice
+      component.onFileSelected({
+        target: { files: [fourthFile], value: 'fourth.png' },
+      } as unknown as Event);
+      await fixture.whenStable();
+      expect(imageAlertText()).toBeNull();
     } finally {
       window.FileReader = originalFileReader;
     }
+  });
+
+  it('shows a notice when the dropped file is not an image and clears it on close', async () => {
+    const pdf = new File(['pdf'], 'evidence.pdf', { type: 'application/pdf' });
+    component.onDrop({
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      dataTransfer: { files: [pdf] },
+    } as unknown as DragEvent);
+    await fixture.whenStable();
+
+    expect(component.selectedImages().length).toBe(0);
+    expect(imageAlertText()).toContain('Solo puedes adjuntar imágenes');
+
+    component.isOpen.set(false);
+    await fixture.whenStable();
+    component.isOpen.set(true);
+    await fixture.whenStable();
+    expect(imageAlertText()).toBeNull();
   });
 
   it('removes attached image and updates preview reactively without detectChanges', async () => {

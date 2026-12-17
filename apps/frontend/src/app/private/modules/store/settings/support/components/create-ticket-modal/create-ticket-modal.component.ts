@@ -159,6 +159,12 @@ import {
               </div>
             </div>
           }
+
+          @if (imageError()) {
+            <p class="text-xs text-destructive mt-2" role="alert">
+              {{ imageError() }}
+            </p>
+          }
         </div>
       </form>
 
@@ -225,6 +231,7 @@ export class CreateTicketModalComponent {
   );
 
   readonly isReadingImage = signal(false);
+  readonly imageError = signal('');
 
   readonly isSubmitDisabled = computed(
     () =>
@@ -352,8 +359,13 @@ export class CreateTicketModalComponent {
 
   private readImageFile(file: File) {
     if (!file.type.startsWith('image/')) {
+      this.imageError.set(
+        'Solo puedes adjuntar imágenes. El archivo no se agregó.',
+      );
       return;
     }
+
+    this.imageError.set('');
 
     const readVersion = ++this.imageReadVersion;
     this.isReadingImage.set(true);
@@ -378,6 +390,9 @@ export class CreateTicketModalComponent {
     reader.onerror = () => {
       if (readVersion === this.imageReadVersion) {
         this.isReadingImage.set(false);
+        this.imageError.set(
+          'No se pudo leer la imagen. Intenta de nuevo o elige otra.',
+        );
       }
     };
     reader.onabort = () => {
@@ -391,6 +406,7 @@ export class CreateTicketModalComponent {
   private resetForm() {
     this.imageReadVersion++;
     this.isReadingImage.set(false);
+    this.imageError.set('');
     this.form.reset(this.defaultFormValues);
     this.selectedImages.set([]);
     this.isDragging.set(false);
