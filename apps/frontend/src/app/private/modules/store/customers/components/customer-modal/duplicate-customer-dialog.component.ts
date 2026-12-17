@@ -128,7 +128,10 @@ export class DuplicateCustomerDialogComponent {
   readonly otherStore = computed(() => this.existing()?.in_store === false);
 
   readonly name = computed(() =>
-    customerDisplayName(this.existing(), 'Cliente existente'),
+    customerDisplayName(
+      this.existing(),
+      this.otherStore() ? 'Cliente de otra tienda' : 'Cliente existente',
+    ),
   );
 
   readonly documentLine = computed(() => {

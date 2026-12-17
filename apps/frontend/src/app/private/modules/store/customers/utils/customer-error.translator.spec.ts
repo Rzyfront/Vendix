@@ -29,6 +29,22 @@ describe('extractDocumentConflict', () => {
     });
   });
 
+  it('cliente de otra tienda: completa con el correo que se escribió (QUI-1281)', () => {
+    const error = conflict('email', { id: 7, in_store: false });
+    Object.assign(error.error.details, { value: 'ana@test.co' });
+    expect(extractDocumentConflict(error)).toEqual({
+      id: 7,
+      in_store: false,
+      email: 'ana@test.co',
+      matched_by: ['email'],
+      other_matches: [],
+    });
+  });
+
+  it('sin ficha en la respuesta no abre el diálogo (QUI-1281)', () => {
+    expect(extractDocumentConflict(conflict('email'))).toBeNull();
+  });
+
   it('ignora otros errores', () => {
     expect(extractDocumentConflict({ status: 500, error: {} })).toBeNull();
     expect(extractDocumentConflict(null)).toBeNull();

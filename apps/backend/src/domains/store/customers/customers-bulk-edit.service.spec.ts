@@ -485,4 +485,16 @@ describe('CustomersBulkEditService', () => {
       expect.objectContaining({ take: 1000 }),
     );
   });
+
+  it('lista y filtros usan las direcciones de la tienda o sin tienda (QUI-1281)', async () => {
+    const { service, prisma } = createService();
+    await service.listPage(2, { city: 'Cali', state_province: 'Valle' });
+
+    const { where, select } = prisma.users.findMany.mock.calls[0][0];
+    const own = { OR: [{ store_id: 2 }, { store_id: null }] };
+    expect(select.addresses.where).toMatchObject(own);
+    const filters = where.AND.filter((f: any) => f.addresses);
+    expect(filters).toHaveLength(2);
+    for (const filter of filters) expect(filter.addresses.some).toMatchObject(own);
+  });
 });
