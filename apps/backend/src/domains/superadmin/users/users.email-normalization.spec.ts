@@ -49,6 +49,7 @@ describe('Superadmin UsersService email normalization', () => {
       } as never,
       { clearAccount: jest.fn() } as never,
       { logAuth: jest.fn() } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 

@@ -64,6 +64,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
       } as never,
       lockout,
       audit as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 

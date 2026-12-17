@@ -85,6 +85,7 @@ describe('StoreUserManagementService username uniqueness', () => {
           .mockResolvedValue({ id: 5, name: 'employee', store_id: 4 }),
       } as never,
       new UsernameService(globalPrisma as never),
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 
