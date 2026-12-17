@@ -169,13 +169,21 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
     
       <!-- Modal Content -->
         <!-- Search Step -->
-        @if (currentStep() === 'search') {
+        <!-- isOpen(): el contenido proyectado no se destruye al cerrar app-modal; así el
+             buscador nace limpio en cada apertura y su debounce pendiente muere al cerrar. -->
+        @if (isOpen() && currentStep() === 'search') {
           <div class="space-y-4">
             <app-inputsearch
               placeholder="Buscar por nombre, email o documento..."
               (search)="onSearch($event)"
               [debounceTime]="300"
             ></app-inputsearch>
+            @if (searching()) {
+              <div role="status" class="flex items-center justify-center gap-2 text-sm text-[var(--color-neutral-600)]">
+                <app-icon name="loader-2" [size]="16" class="animate-spin"></app-icon>
+                Buscando clientes…
+              </div>
+            }
             <!-- Search Results -->
             @if (searchResults().length > 0) {
               <div class="space-y-2">
@@ -1181,8 +1189,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
   /**
    * QUI-1266 — sin `distinctUntilChanged`: este stream sobrevive al cierre del
    * modal y, con él, volver a buscar el mismo número no consultaba hasta
-   * refrescar la página. `app-inputsearch` ya aplica debounce; el `switchMap`
-   * descarta la respuesta de la búsqueda anterior.
+   * refrescar la página. `app-inputsearch` ya aplica debounce y filtra repetidos
+   * (se recrea en cada apertura, ver template); el `switchMap` descarta la
+   * respuesta de la búsqueda anterior.
    */
   private setupSearchSubscription(): void {
     this.searchSubject$

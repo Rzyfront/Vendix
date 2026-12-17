@@ -1047,4 +1047,96 @@ describe('PosCustomerModalComponent — corregir y volver a buscar (QUI-1266)', 
     expect(component.customerForm.controls['documentType'].enabled).toBeTrue();
     expect(text()).not.toContain('Una persona jurídica solo puede usar NIT');
   });
+
+  describe('buscador general escribiendo en el campo real', () => {
+    const searchInput = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('app-inputsearch input')!;
+    const write = (value: string) => {
+      searchInput().value = value;
+      searchInput().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    const wait = (ms: number) => {
+      jasmine.clock().tick(ms);
+      fixture.detectChanges();
+    };
+    const setOpen = (isOpen: boolean) => {
+      fixture.componentRef.setInput('isOpen', isOpen);
+      fixture.detectChanges();
+    };
+    const clickButton = (selector: string) => {
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(selector)!.click();
+      fixture.detectChanges();
+    };
+    const chooseResult = () => clickButton('button[aria-label^="Seleccionar"]');
+
+    beforeEach(() => {
+      // Igual que las pantallas que lo usan: elegir o cerrar baja `isOpen`.
+      component.customerSelected.subscribe(() => fixture.componentRef.setInput('isOpen', false));
+      component.closed.subscribe(() => fixture.componentRef.setInput('isOpen', false));
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date(2026, 11, 17));
+    });
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('tras elegir y reabrir, el campo está vacío y repetir el mismo número consulta otra vez', () => {
+      write('10203040');
+      wait(300);
+      chooseResult();
+      expect(searchInput()).toBeNull();
+
+      setOpen(true);
+      expect(searchInput().value).toBe('');
+      expect(text()).not.toContain('ana@test.co');
+
+      write('10203040');
+      wait(300);
+      expect(service.searchCustomers).toHaveBeenCalledTimes(2);
+      expect(text()).toContain('ana@test.co');
+    });
+
+    for (const [how, leave] of [
+      ['elegir', chooseResult],
+      ['cerrar', () => clickButton('button[aria-label="Cerrar modal"]')],
+    ] as const) {
+      it(`${how} con una búsqueda pendiente la cancela: al reabrir no reaparecen resultados`, () => {
+        write('10203040');
+        wait(300);
+        write('102030401');
+        wait(100);
+        leave();
+        wait(300);
+        expect(service.searchCustomers).toHaveBeenCalledTimes(1);
+
+        setOpen(true);
+        wait(300);
+        expect(service.searchCustomers).toHaveBeenCalledTimes(1);
+        expect(text()).not.toContain('ana@test.co');
+      });
+    }
+
+    it('cada apertura empieza en «Buscar» con el foco en la ventana, no en el campo', async () => {
+      setOpen(false);
+      for (let i = 0; i < 2; i++) {
+        setOpen(true);
+        await Promise.resolve();
+        expect(component.currentStep()).toBe('search');
+        expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+        setOpen(false);
+      }
+    });
+
+    it('mientras consulta muestra «Buscando clientes…»', () => {
+      const slow = new Subject<ReturnType<typeof page>>();
+      service.searchCustomers.and.returnValue(slow);
+      write('10203040');
+      wait(300);
+      expect(text()).toContain('Buscando clientes…');
+
+      slow.next(page([ana]));
+      fixture.detectChanges();
+      expect(text()).not.toContain('Buscando clientes…');
+      expect(text()).toContain('ana@test.co');
+    });
+  });
 });

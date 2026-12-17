@@ -90,13 +90,21 @@ type TitularSearchStep = 'search' | 'create';
       </div>
 
       <!-- Search Step -->
-      @if (currentStep() === 'search') {
+      <!-- isOpen(): el contenido proyectado no se destruye al cerrar app-modal; así el
+           buscador nace limpio en cada apertura y su debounce pendiente muere al cerrar. -->
+      @if (isOpen() && currentStep() === 'search') {
         <div class="space-y-4">
           <app-inputsearch
             placeholder="Buscar por nombre, email o documento..."
             (search)="onSearch($event)"
             [debounceTime]="300"
           ></app-inputsearch>
+          @if (searching()) {
+            <div role="status" class="flex items-center justify-center gap-2 text-sm text-[var(--color-neutral-600)]">
+              <app-icon name="loader-2" [size]="16" class="animate-spin"></app-icon>
+              Buscando clientes…
+            </div>
+          }
           <!-- Search Results -->
           @if (searchResults().length > 0) {
             <div class="space-y-2">
@@ -367,7 +375,8 @@ export class ChangeTitularSearchModalComponent {
       .pipe(
         // Sin debounceTime: app-inputsearch ya debouncea a 300ms. Sin
         // distinctUntilChanged (QUI-1266): el stream sobrevive al cierre del
-        // modal y repetir el mismo número no volvía a consultar.
+        // modal y repetir el mismo número no volvía a consultar. El filtro de
+        // repetidos de app-inputsearch se reinicia al recrearlo en cada apertura.
         switchMap((term) => {
           const query = term.trim();
           this.searchResults.set([]);
