@@ -5,7 +5,7 @@ import {
   rentalMinimumBlocker,
   rentalMinimumTotal,
   salePaidNow,
-  stationChargeLabel,
+  stationChargeLegend,
   stationChargeOf,
   withStationDeposits,
 } from './pos-station-deposit.util';
@@ -24,20 +24,40 @@ const stationBooking = (extra: Record<string, unknown> = {}) => ({
 const cartOf = (...items: CartItem[]) => ({ items }) as unknown as CartState;
 
 describe('pos-station-deposit.util (QUI-1193)', () => {
-  it('labels a consumable line as a deposit collected apart', () => {
-    const item = line('a', stationBooking({ station_charge: { mode: 'consumable', min_amount: 20000 } }));
-    expect(stationChargeLabel(item, (n) => `$${n}`)).toBe('Anticipo de la estación: $20000 (se cobra aparte)');
+  it('explains a consumable line as a deposit collected apart', () => {
+    const item = line(
+      'a',
+      stationBooking({
+        station_charge: {
+          mode: 'consumable',
+          min_amount: 20000,
+          leftover_policy: 'minimum_spend',
+          accumulates_consumption: true,
+        },
+      }),
+    );
+    expect(stationChargeLegend(item)).toEqual({
+      title: 'Consumo mínimo',
+      amount: 20000,
+      purpose: 'para reservar (se cobra aparte)',
+      text: 'Se descuenta de lo que consuma el cliente; lo que no consuma no se devuelve.',
+    });
   });
 
-  it('labels a rental line as included in the charge', () => {
-    const item = line('a', stationBooking({ station_charge: { mode: 'rental', min_amount: 15000 } }));
-    expect(stationChargeLabel(item, (n) => `$${n}`)).toBe('Incluye anticipo mínimo de la estación: $15000');
+  it('explains a priced line as part of the booking', () => {
+    const item = line('a', stationBooking({ station_charge: { mode: 'rental', min_amount: 15000, total_amount: 40000 } }));
+    expect(stationChargeLegend(item)).toEqual({
+      title: 'Anticipo obligatorio',
+      amount: 15000,
+      purpose: 'para reservar',
+      text: 'Es parte del valor de la reserva; el saldo lo paga después.',
+    });
   });
 
   it('shows nothing when the station asks nothing or the booking is already saved', () => {
-    expect(stationChargeLabel(line('a', stationBooking()))).toBeNull();
+    expect(stationChargeLegend(line('a', stationBooking()))).toBeNull();
     expect(
-      stationChargeLabel(
+      stationChargeLegend(
         line('a', stationBooking({ booking_id: 5, station_charge: { mode: 'rental', min_amount: 100 } })),
       ),
     ).toBeNull();

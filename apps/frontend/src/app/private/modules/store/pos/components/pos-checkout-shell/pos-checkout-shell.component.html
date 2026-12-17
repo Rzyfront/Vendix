@@ -771,10 +771,9 @@
               </div>
             }
             @if (isReservation() && stationDepositMin() > 0) {
-              <div class="summary-row">
-                <span>Anticipo mínimo de la reserva</span>
-                <span class="summary-value">{{ stationDepositMin() | currency }}</span>
-              </div>
+              @for (legend of stationDepositLegends(); track $index) {
+                <app-station-deposit-legend [legend]="legend" />
+              }
             }
           </div>
 

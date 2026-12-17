@@ -3,7 +3,8 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
-import { stationChargeLabel } from '../utils/pos-station-deposit.util';
+import { StationDepositLegendComponent } from '../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
+import { stationChargeLegend } from '../utils/pos-station-deposit.util';
 import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
 import {
   isPerPersonPackageQuantityLine,
@@ -102,6 +103,7 @@ import {
     PriceTierSelectorComponent,
     PosCustomItemModalComponent,
     BookingSchedulerModalComponent,
+    StationDepositLegendComponent,
     PosSessionStatusBarComponent,
   ],
   template: `
@@ -652,11 +654,8 @@ import {
                       Re-agendar
                     </button>
                   </div>
-                  @if (stationChargeCaption(item); as caption) {
-                    <div class="flex items-center gap-1.5 px-2 py-1 rounded-md bg-sky-50 border border-sky-200 text-[10px] text-sky-900 mt-0.5" data-testid="station-charge-caption">
-                      <app-icon name="wallet" [size]="12" class="text-sky-600 shrink-0"></app-icon>
-                      <span class="font-medium">{{ caption }}</span>
-                    </div>
+                  @if (stationChargeLegend(item); as legend) {
+                    <app-station-deposit-legend class="mt-1" [legend]="legend" />
                   }
                 } @else if (needsSchedule(item.product)) {
                   <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
@@ -2774,10 +2773,8 @@ private cartService = inject(PosCartService);
   /**
    * Read accessor for the template — returns booking attached to this cart line.
    */
-  /** QUI-1193 — caption of the station deposit of a scheduled line (not a sale line); null when none. */
-  stationChargeCaption(item: CartItem): string | null {
-    return stationChargeLabel(item, (amount) => this.formatCurrency(amount));
-  }
+  /** QUI-1193 / QUI-1283 — legend of the station deposit of a scheduled line (not a sale line); null when none. */
+  protected readonly stationChargeLegend = stationChargeLegend;
 
   schedulerFor(itemId: string): any {
     const fromMap = this.cartBookingsByItemId().get(itemId);

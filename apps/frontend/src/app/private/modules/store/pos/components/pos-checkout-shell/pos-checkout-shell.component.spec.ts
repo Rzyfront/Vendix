@@ -286,6 +286,11 @@ class ShippingQuoteNoticeStub {
   readonly manualAmountChange = output<number>();
 }
 
+@Component({ selector: 'app-station-deposit-legend', standalone: true, template: `` })
+class StationDepositLegendStub {
+  readonly legend = input<unknown>(null);
+}
+
 @Component({ selector: 'app-spinner', standalone: true, template: `` })
 class SpinnerStub {
   readonly size = input('md');
@@ -574,6 +579,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           StepsLineStub,
           IconStub,
           SpinnerStub,
+          StationDepositLegendStub,
           EntregaStub,
           PaymentStub,
           ShippingStub,
@@ -2201,6 +2207,10 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         fixture.detectChanges();
 
         expect(component.stationDepositMin()).toBe(200);
+        // QUI-1283: the summary names the deposit the same way the cart and the agenda do.
+        expect(component.stationDepositLegends()).toEqual([
+          jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200, purpose: 'para reservar' }),
+        ]);
         const secondary = component.secondaryCta()!;
         expect(secondary.disabled).toBeTrue();
         expect(secondary.hint).toBe('Este servicio exige anticipo');

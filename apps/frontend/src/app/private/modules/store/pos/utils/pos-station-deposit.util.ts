@@ -1,5 +1,9 @@
 import type { CartItem, CartState, StationLineCharge } from '../models/cart.model';
 import type { DepositPaymentInput } from '../../reservations/components/service-stations/service-stations.service';
+import {
+  stationDepositLegend,
+  type StationDepositLegend,
+} from '../../../../../shared/utils/station-deposit-legend.util';
 
 /**
  * QUI-1193 — station deposit of a POS sale. The station asks a deposit to reserve (server
@@ -69,17 +73,19 @@ export function stationChargeOf(item: CartItem | null | undefined): StationLineC
   return charge.mode === 'rental' || charge.mode === 'consumable' ? charge : null;
 }
 
-/** Cart-line caption of the station deposit; null when the station asks nothing (S2.4). */
-export function stationChargeLabel(
-  item: CartItem | null | undefined,
-  format: MoneyFormatter = defaultFormat,
-): string | null {
+/** QUI-1283 — legend of the station deposit of a cart line; null when the station asks nothing (S2.4). */
+export function stationChargeLegend(item: CartItem | null | undefined): StationDepositLegend | null {
   const charge = stationChargeOf(item);
   if (!charge) return null;
-  const amount = format(Number(charge.min_amount));
-  return charge.mode === 'consumable'
-    ? `Anticipo de la estación: ${amount} (se cobra aparte)`
-    : `Incluye anticipo mínimo de la estación: ${amount}`;
+  return stationDepositLegend({
+    mode: charge.mode,
+    amount: Number(charge.min_amount),
+    total: charge.total_amount,
+    leftoverPolicy: charge.leftover_policy,
+    accumulatesConsumption: charge.accumulates_consumption,
+    audience: 'staff',
+    chargedApart: charge.mode === 'consumable',
+  });
 }
 
 /** Lines whose deposit is collected apart from the sale (free service on a station with deposit). */

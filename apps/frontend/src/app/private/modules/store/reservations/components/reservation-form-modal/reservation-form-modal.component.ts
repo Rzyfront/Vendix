@@ -19,6 +19,8 @@ import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pi
 import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { StationDepositLegendComponent } from '../../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
+import { stationDepositLegend } from '../../../../../../shared/utils/station-deposit-legend.util';
 import { ReservationsService } from '../../services/reservations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { BookingPriceEditComponent } from '../../../../../../shared/components/booking-scheduler-modal/booking-price-edit.component';
@@ -105,6 +107,7 @@ const occupiesAgenda = (b: Booking): boolean =>
     DatePipe,
     CurrencyPipe,
     BookingPriceEditComponent,
+    StationDepositLegendComponent,
   ],
   templateUrl: './reservation-form-modal.component.html',
   styleUrls: ['./reservation-form-modal.component.scss'],
@@ -265,6 +268,36 @@ export class ReservationFormModalComponent {
   });
   /** A required deposit that is the rental minimum and is not charged now: the booking hands over the payment link. */
   readonly rentalSendsLink = computed(() => !!this.rentalCharge() && !this.chargeNow() && this.depositPolicy() === 'required');
+  /**
+   * QUI-1283: legend of what the station asks, with the amount that will be charged. A required deposit whose
+   * quote is not known yet shows its name and amount and promises nothing.
+   */
+  readonly stationChargeLegend = computed(() => {
+    const station = this.selectedStation();
+    if (!this.requiresStation() || !station) return null;
+    const rental = this.rentalCharge();
+    if (rental) {
+      const typed = this.chargeNow() && !this.prepayAmountInvalid() ? Number(this.prepayAmount()) : rental.min_amount;
+      return stationDepositLegend({ mode: 'rental', amount: typed, total: rental.max_amount, audience: 'staff' });
+    }
+    const policy = this.depositPolicy();
+    if (policy === 'none') return null;
+    const optional = policy === 'optional';
+    const minimum = this.depositMinimum();
+    const chosen = {
+      none: minimum,
+      desk: this.depositPayment()?.amount ?? minimum,
+      link: Number(this.depositAmount() ?? 0),
+    }[this.depositMode()];
+    return stationDepositLegend({
+      mode: 'consumable',
+      amount: Math.max(minimum, chosen),
+      optional,
+      leftoverPolicy: optional || this.stationQuote()?.charge?.mode === 'consumable' ? station.leftover_policy : null,
+      accumulatesConsumption: station.accumulates_consumption,
+      audience: 'staff',
+    });
+  });
   /** Payment link of the rental charge handed over after creating (amount of the link). */
   readonly linkedPrepayAmount = signal<number | null>(null);
 

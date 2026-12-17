@@ -893,6 +893,8 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     const c = create({ deposit_policy: 'required', deposit_amount: 200000 }, { mode: 'rental', min_amount: 200000, max_amount: 400000 });
     expect(quote).toHaveBeenCalledWith(3, { product_id: 9, variant_id: null, date: '2026-12-12', start_time: '19:00' });
     expect(c.rentalCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 } as any);
+    // QUI-1283: the deposit is part of the value of the booking.
+    expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200000 }));
     expect(c.stationCharges()).toBeTrue();
     expect(c.depositInvalid()).toBeFalse();
     expect(c.prepayAmount()).toBe(200000);
@@ -918,6 +920,11 @@ describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', (
     expect(c.depositInvalid()).toBeTrue();
     c.depositAmount.set(300000);
     expect(c.depositInvalid()).toBeFalse();
+    // QUI-1283: the station rules were not read here: name and amount, no promise.
+    expect(c.stationChargeLegend()).toEqual({ title: 'Anticipo obligatorio', amount: 300000, purpose: 'para reservar', text: '' });
+    c.selectedStation.update((station) => ({ ...station, leftover_policy: 'minimum_spend', accumulates_consumption: true }) as any);
+    TestBed.tick();
+    expect(c.stationChargeLegend()).toEqual(jasmine.objectContaining({ title: 'Consumo mínimo', amount: 300000 }));
   });
 
   it('«Cobrar ahora» exige registrar el anticipo en el modal de cobro, con su método y cuenta (QUI-1195)', () => {

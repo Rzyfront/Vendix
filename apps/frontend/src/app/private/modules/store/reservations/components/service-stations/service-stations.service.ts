@@ -90,6 +90,9 @@ export interface StationTypeRulesSaved {
 export interface DepositQuote {
   policy: StationDepositPolicy;
   minimum_amount: number;
+  /** QUI-1283 (display): expected account of the opening and the part of it the deposit pays. */
+  total_amount?: number;
+  covered_amount?: number;
 }
 
 /** POST /store/service-sessions/:id/prepare-charge. */
@@ -153,6 +156,9 @@ export interface StationBookingCharge {
   mode: 'none' | 'rental' | 'consumable';
   min_amount: number;
   max_amount: number | null;
+  /** QUI-1283: only with `consumable`, to explain the deposit. */
+  leftover_policy?: StationLeftoverPolicy;
+  accumulates_consumption?: boolean;
 }
 
 /** `GET store/service-stations/:id/rental-quote`: the rental of a start and what reserving it asks. */

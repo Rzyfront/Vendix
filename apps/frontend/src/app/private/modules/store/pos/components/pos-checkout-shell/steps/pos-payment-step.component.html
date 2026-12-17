@@ -116,7 +116,7 @@
 <!-- QUI-1193: anticipo de la estación de un servicio gratis, cobrado antes de enviar la venta. -->
 <app-deposit-payment-modal
   [(open)]="depositModalOpen"
-  title="Anticipo de la estación"
+  [title]="depositModalTitle()"
   [subtitle]="depositModalSubtitle()"
   [amount]="depositModalAmount()"
   [minimum]="depositModalAmount()"

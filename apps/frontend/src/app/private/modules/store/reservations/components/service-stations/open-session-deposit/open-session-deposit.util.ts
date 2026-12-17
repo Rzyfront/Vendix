@@ -1,4 +1,5 @@
-import { ServiceStation, SessionDepositInput } from '../service-stations.service';
+import { stationDepositLegend, type StationDepositLegend } from '../../../../../../../shared/utils/station-deposit-legend.util';
+import { DepositQuote, ServiceStation, SessionDepositInput } from '../service-stations.service';
 
 /** `deposit` of the open payload; null while the cashier is not receiving one. */
 export type OpenSessionDepositValue = SessionDepositInput;
@@ -43,4 +44,30 @@ export const OPEN_CUSTOMER_REQUIRED_MESSAGE =
  */
 export function openCustomerError(allowAnonymousSales: boolean, customerId: number | null | undefined): string | null {
   return allowAnonymousSales || customerId ? null : OPEN_CUSTOMER_REQUIRED_MESSAGE;
+}
+
+/**
+ * QUI-1283 — legend of the deposit asked to open a station without a booking. The deposit is part of the price
+ * only when the quote says it pays it whole (`covered_amount`): with a minimum spend the rental does not count.
+ * While there is no quote a required deposit shows its name and amount and promises nothing.
+ */
+export function openDepositLegend(
+  station: ServiceStation | null | undefined,
+  quote: DepositQuote | null,
+  amount: number,
+): StationDepositLegend | null {
+  const policy = station?.deposit_policy ?? 'none';
+  if (!station || policy === 'none') return null;
+  const optional = policy === 'optional';
+  const covered = !optional && amount > 0 && Number(quote?.covered_amount ?? 0) >= amount;
+  return stationDepositLegend({
+    mode: covered ? 'rental' : 'consumable',
+    amount,
+    optional,
+    total: quote?.total_amount,
+    leftoverPolicy: quote || optional ? station.leftover_policy : null,
+    accumulatesConsumption: station.accumulates_consumption,
+    audience: 'staff',
+    moment: 'opening',
+  });
 }

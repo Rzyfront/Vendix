@@ -301,11 +301,16 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(bookingService.getRentalQuote).toHaveBeenCalledWith(30, 3, '2030-01-15', '19:00', undefined, undefined);
     expect(c.onlineCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 });
     expect(c.canPayFullRental()).toBeTrue();
+    // QUI-1283: part of the value with a balance; the whole value mentions none.
+    expect(c.chargeLegend()).toEqual(
+      jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200000, text: 'Es parte del valor de tu reserva; el saldo lo pagas después.' }),
+    );
 
     (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
     expect(bookingService.holdBooking.calls.mostRecent().args[0].prepay_amount).toBeUndefined();
 
     c.payFullRental.set(true);
+    expect(c.chargeLegend()).toEqual(jasmine.objectContaining({ amount: 400000, text: 'Es el valor completo de tu reserva.' }));
     (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
     expect(bookingService.holdBooking.calls.mostRecent().args[0].prepay_amount).toBe(400000);
   });
@@ -321,13 +326,14 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
       final_price: 0,
     });
     bookingService.getRentalQuote.and.returnValue(
-      of({ amount: 0, cents: 0, blocks: 1, block_minutes: null, pricing_mode: 'fixed_price', charge: { mode: 'consumable', min_amount: 300000, max_amount: null } }),
+      of({ amount: 0, cents: 0, blocks: 1, block_minutes: null, pricing_mode: 'fixed_price', charge: { mode: 'consumable', min_amount: 300000, max_amount: null, leftover_policy: 'minimum_spend', accumulates_consumption: true } }),
     );
     c.selectedDate.set('2030-01-15');
     c.selectedSlot.set({ date: '2030-01-15', start_time: '21:00', end_time: '22:00', station_id: 4, charges_online: true } as any);
     TestBed.tick();
 
-    expect(c.onlineCharge()).toEqual({ mode: 'consumable', min_amount: 300000, max_amount: null });
+    expect(c.onlineCharge()).toEqual(jasmine.objectContaining({ mode: 'consumable', min_amount: 300000, max_amount: null }));
+    expect(c.chargeLegend()).toEqual(jasmine.objectContaining({ title: 'Consumo mínimo', amount: 300000 }));
     expect(c.canPayFullRental()).toBeFalse();
   });
 
@@ -347,6 +353,7 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
 
     expect(bookingService.getRentalQuote).not.toHaveBeenCalled();
     expect(c.onlineCharge()).toBeNull();
+    expect(c.chargeLegend()).toBeNull();
     (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
     expect('prepay_amount' in bookingService.holdBooking.calls.mostRecent().args[0]).toBeFalse();
   });
