@@ -116,6 +116,20 @@ describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () =
     await tool.preview!({ first_name: 'Luis', last_name: 'Gómez', ...doc }, ctx);
     expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2);
   });
+
+  it.each([
+    ['de otra tienda: «Agregar a esta tienda»', 1, 'Agregar a esta tienda', 'find_customer'],
+    ['de esta tienda: find_customer', 2, 'find_customer', 'Agregar a esta tienda'],
+  ])('crear con el correo de un cliente %s', async (_name, store_id, expected, absent) => {
+    customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({
+      ...ana, user_roles: [{ id: 1 }], store_users: [{ store_id }],
+    });
+    const preview = JSON.stringify(
+      await tool.preview!({ first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co' }, ctx),
+    );
+    expect(preview).toContain(expected);
+    expect(preview).not.toContain(absent);
+  });
 });
 
 describe('writes.tools · adjust_stock pre-verificación guiada del conteo', () => {

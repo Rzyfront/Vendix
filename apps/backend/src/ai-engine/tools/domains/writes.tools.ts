@@ -1766,10 +1766,18 @@ export function createCustomerWriteTools(
             organizationId,
           );
         if (emailConflict) {
+          // QUI-1265: find_customer solo ve los clientes de esta tienda.
+          const otherStoreCustomer =
+            (emailConflict.user_roles ?? []).length > 0 &&
+            !(emailConflict.store_users ?? []).some(
+              (link: { store_id: number }) => link.store_id === storeId,
+            );
           return failure(
             newLabel,
             `El correo ${email} ya lo tiene ${fullName(emailConflict) || `el usuario ${emailConflict.id}`}.`,
-            'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
+            otherStoreCustomer
+              ? 'Es cliente de otra tienda de la organización: indica al usuario que lo agregue desde Clientes o el POS, creándolo con ese correo y eligiendo «Agregar a esta tienda».'
+              : 'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
           );
         }
       }

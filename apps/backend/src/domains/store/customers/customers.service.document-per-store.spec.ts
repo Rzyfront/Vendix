@@ -123,6 +123,7 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
       const error = await fail(service.create(B, { first_name: 'Ana', email: 'ana@x.co' } as any));
       const body = error.getResponse();
       expect(body.message).toContain('otra tienda');
+      expect(body.message).toContain('desde Clientes o el POS');
       expect(body.details).toMatchObject({
         kind: 'email',
         existing_customer: { id: 10, in_store: false },
@@ -220,7 +221,13 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     const error = await fail(service.update(B, 20, { email: ' ANA@x.co ' } as any));
     expect(error.errorCode).toBe('SYS_CONFLICT_001');
     expect(error.getResponse().details).toEqual({ kind: 'email', value: 'ana@x.co' });
+    expect(error.getResponse().message).toContain('otra tienda');
+    expect(error.getResponse().message).not.toContain('Ana');
     expect(prisma.users.update).not.toHaveBeenCalled();
+
+    rows[0].stores = [B];
+    const sameStore = await fail(service.update(B, 20, { email: 'ana@x.co' } as any));
+    expect(sameStore.getResponse().message).toBe('Ya existe un cliente con este correo en la organización');
   });
 
   describe('findStoreLinkConflict() — antes de enlazar un cliente de otra tienda', () => {

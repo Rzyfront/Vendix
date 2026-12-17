@@ -161,11 +161,19 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
 
   describe('processRequest — cliente por tienda (QUI-1265)', () => {
     const upsert = jest.fn();
-    const run = async (findFirst: jest.Mock, email: string | null) => {
+    const run = async (
+      findFirst: jest.Mock,
+      email: string | null,
+      document_type?: string,
+    ) => {
       upsert.mockReset().mockResolvedValue({});
       const ctx = createService({
         invoice_data_requests: {
-          findFirst: jest.fn().mockResolvedValue({ ...baseRequest, email }),
+          findFirst: jest.fn().mockResolvedValue({
+            ...baseRequest,
+            email,
+            ...(document_type ? { document_type } : {}),
+          }),
         },
         users: { findFirst, create: jest.fn().mockResolvedValue({ id: 900 }) },
       });
@@ -192,6 +200,17 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
         expect.objectContaining({ create: { store_id: STORE_ID, user_id: CUSTOMER_ID } }),
       );
       expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('si el tipo de documento no coincide, se rechaza sin agregarlo a esta tienda', async () => {
+      const findFirst = jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: CUSTOMER_ID, document_type: 'CE' });
+      await expect(run(findFirst, 'ana@x.co', 'CC')).rejects.toMatchObject({
+        errorCode: 'INVOICING_DATA_REQUEST_005',
+      });
+      expect(upsert).not.toHaveBeenCalled();
     });
 
     it('solo el documento coincide en otra tienda: crea el cliente de esta', async () => {

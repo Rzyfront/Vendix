@@ -1841,7 +1841,7 @@ export class CustomersService {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
           isCustomer && !inStore
-            ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda.'
+            ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda desde Clientes o el POS.'
             : 'Ya existe un cliente con ese correo; selecciónalo.',
           {
             kind: 'email',
@@ -2843,8 +2843,26 @@ export class CustomersService {
           id: { not: user.id },
           state: { not: user_state_enum.archived },
         },
-        select: { id: true },
+        select: {
+          id: true,
+          user_roles: {
+            where: { roles: { name: 'customer' } },
+            select: { id: true },
+          },
+          store_users: { where: { store_id: storeId }, select: { id: true } },
+        },
       });
+      // QUI-1265 — se dice que es de otra tienda, sin nombrar a la persona.
+      if (
+        emailConflict?.user_roles?.length &&
+        !emailConflict.store_users?.length
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          'Ese correo ya es de un cliente de otra tienda de la organización; usa otro correo.',
+          { kind: 'email', value: effectiveEmail },
+        );
+      }
       if (emailConflict) {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
@@ -3328,7 +3346,16 @@ export class CustomersService {
         organization_id: organizationId,
         ...(excludeUserId ? { NOT: { id: excludeUserId } } : {}),
       },
-      select: { id: true, first_name: true, last_name: true },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        user_roles: {
+          where: { roles: { name: 'customer' } },
+          select: { id: true },
+        },
+        store_users: { select: { store_id: true } },
+      },
     });
   }
 

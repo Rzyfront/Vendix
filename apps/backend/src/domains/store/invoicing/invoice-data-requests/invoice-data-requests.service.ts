@@ -1199,6 +1199,7 @@ export class InvoiceDataRequestsService {
       let customer = await this.prisma.users.findFirst({
         where: { ...documentWhere, store_users: { some: { store_id: storeId } } },
       });
+      let fromOtherStore = false;
       const requestEmail = normalizeEmail(request.email ?? '');
       if (!customer && requestEmail) {
         customer = await this.prisma.users.findFirst({
@@ -1207,15 +1208,7 @@ export class InvoiceDataRequestsService {
             email: { equals: requestEmail, mode: 'insensitive' },
           },
         });
-        if (customer) {
-          await this.prisma.store_users.upsert({
-            where: {
-              store_id_user_id: { store_id: storeId, user_id: customer.id },
-            },
-            create: { store_id: storeId, user_id: customer.id },
-            update: {},
-          });
-        }
+        fromOtherStore = customer !== null;
       }
 
       // P1-B — la ficha existente puede venir de ANTES de que el formulario
@@ -1286,6 +1279,17 @@ export class InvoiceDataRequestsService {
           this.logger.warn(
             `Invoice data request #${requestId}: document_type='${request.document_type}' del formulario no normaliza a un código DIAN válido para customer #${customer.id}; se deja sin backfill.`,
           );
+        }
+
+        // After the type check: a rejected request must not link the customer.
+        if (fromOtherStore) {
+          await this.prisma.store_users.upsert({
+            where: {
+              store_id_user_id: { store_id: storeId, user_id: customer.id },
+            },
+            create: { store_id: storeId, user_id: customer.id },
+            update: {},
+          });
         }
       }
 
