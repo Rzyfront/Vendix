@@ -21,6 +21,8 @@ describe('TicketsService · consulta y cambios (QUI-1281)', () => {
     person(11, 3, [7]), person(50, 3, [7]), person(51, 3, [], 'manager', 7),
     person(60, 3, [8]), person(70, 4, [9]), person(80, 3, [7], 'customer'),
     person(90, 1, [], 'super_admin'),
+    person(52, 3, [8], 'owner'), person(53, 3, [], 'admin'),
+    person(71, 4, [9], 'owner'), person(72, 4, [], 'admin'),
   ];
   const notes = [
     { id: 10, is_internal: false },
@@ -54,7 +56,7 @@ describe('TicketsService · consulta y cambios (QUI-1281)', () => {
       users: {
         findFirst: jest.fn(async ({ where }: any) =>
           people.find(
-            (p) => p.organization_id === RequestContextService.getOrganizationId() && matchesWhere(p, where),
+            (p) => matchesWhere(p, where),
           ) ?? null),
       },
       support_status_history: { create: jest.fn() },
@@ -121,14 +123,14 @@ describe('TicketsService · consulta y cambios (QUI-1281)', () => {
     const combine = (ids: number[]) =>
       assigns.flatMap(([name, run]) => ids.map((id) => [name, id, run] as const));
 
-    it.each(combine([60, 70, 80, 90, 404]))('%s: la persona %s responde 404 y no cambia', async (_n, userId, run) => {
+    it.each(combine([60, 70, 71, 72, 80, 90, 404]))('%s: la persona %s responde 404 y no cambia', async (_n, userId, run) => {
       const { service, prisma, events } = build();
       await expect(as({}, () => run(service, userId))).rejects.toMatchObject({ status: 404 });
       expect(prisma.support_tickets.update).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
     });
 
-    it.each(combine([11, 50, 51]))('%s: acepta a la persona %s del equipo', async (_n, userId, run) => {
+    it.each(combine([11, 50, 51, 52, 53]))('%s: acepta a la persona %s del equipo', async (_n, userId, run) => {
       const { service, prisma } = build();
       await as({}, () => run(service, userId));
       expect(prisma.support_tickets.update.mock.calls[0][0].data.assigned_to_user_id).toBe(userId);

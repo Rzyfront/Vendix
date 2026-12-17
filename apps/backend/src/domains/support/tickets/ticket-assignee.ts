@@ -48,6 +48,12 @@ function assigneeWhere(team: TicketAssigneeTeam): Prisma.usersWhereInput {
           OR: [
             { store_users: { some: { store_id: team.store_id } } },
             { main_store_id: team.store_id },
+            // Dueños y administradores atienden todas las tiendas.
+            {
+              user_roles: {
+                some: { roles: { is: { name: { in: ['owner', 'admin'] } } } },
+              },
+            },
           ],
         }
       : {}),
