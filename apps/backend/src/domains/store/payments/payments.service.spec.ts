@@ -8221,14 +8221,12 @@ describe('PaymentsService — notas por adición (QUI-994)', () => {
     service.optionPricingService = optionPricingService;
     return service;
   }
-  const mode = { scheduled: true, draft: false };
 
   it('la nota de una adición elegida llega a su snapshot', async () => {
     const out = await build().resolvePosLineOptions(
       {},
       { product_id: 5, option_ids: [11, 12], option_notes: [{ option_id: 12, note: '  solo encima, en corona ' }], quantity: 1 },
       1,
-      mode,
     );
     expect(out.snapshots.find((s: any) => s.option_id === 12).note).toBe('solo encima, en corona');
     expect(out.snapshots.find((s: any) => s.option_id === 11).note).toBeNull();
@@ -8239,13 +8237,12 @@ describe('PaymentsService — notas por adición (QUI-994)', () => {
       {},
       { product_id: 5, option_ids: [11, 12], option_notes: [{ option_id: 99, note: 'x' }], quantity: 1 },
       1,
-      mode,
     );
     expect(out.snapshots.every((s: any) => s.note === null)).toBe(true);
   });
 
   it('un cobro viejo con solo option_ids guarda los snapshots exactamente como hoy', async () => {
-    const out = await build().resolvePosLineOptions({}, { product_id: 5, option_ids: [11, 12], quantity: 1 }, 1, mode);
+    const out = await build().resolvePosLineOptions({}, { product_id: 5, option_ids: [11, 12], quantity: 1 }, 1);
     expect(out.snapshots).toEqual([snap(11, 'Ganache'), snap(12, 'Fresas')]);
     expect(out.snapshots.every((s: any) => !('note' in s))).toBe(true);
   });

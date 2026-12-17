@@ -562,13 +562,12 @@ export class CheckoutService {
    * Adiciones de una línea del checkout. La línea armada desde `dto.items`
    * (invitado) trae sus `option_ids`; la del carrito de backend las toma del
    * `dto.items` que coincida por producto + variante + presentación (mismo
-   * emparejamiento que `notes`). Sin servicio (specs) → sin efecto. Fuera de
-   * restaurante solo se aceptan con pedido programado (`scheduled`).
+   * emparejamiento que `notes`). Sin servicio (specs) → sin efecto. Programar
+   * día y hora es decisión del cliente: las adiciones no lo exigen (QUI-1277).
    */
   private async resolveCheckoutLineOptions(
     item: { product_id: number; product_variant_id?: number | null; applied_price_tier_id?: number | null; quantity: number; option_ids?: number[] },
     dto_items: Array<{ product_id: number; product_variant_id?: number | null; price_tier_id?: number | null; option_ids?: number[] }> | undefined,
-    scheduled: boolean,
   ): Promise<ResolvedOptions> {
     const option_ids =
       item.option_ids ??
@@ -584,20 +583,8 @@ export class CheckoutService {
       if (option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
     }
-    // QUI-999: a restaurant sells add-ons without a schedule (looked up only
-    // for add-ons on an unscheduled sale).
-    let restaurant = false;
-    if (!scheduled && option_ids?.length) {
-      const store = await this.prisma.stores.findFirst({
-        where: { id: store_id },
-        select: { industries: true },
-      });
-      restaurant = storeIsRestaurant(store?.industries);
-    }
     // QUI-1005: tienda en línea → respeta «Permitir adiciones en la tienda en línea».
     return this.optionPricingService.resolve(store_id, item.product_id, option_ids, Number(item.quantity) || 1, {
-      scheduled,
-      restaurant,
       channel: 'ecommerce',
     });
   }
@@ -2769,7 +2756,7 @@ export class CheckoutService {
         // Adiciones (S3): delta FINAL (con impuestos) por unidad calculado en
         // el servidor sobre los `option_ids` de la línea, igual que en POS.
         // Sin adiciones → 0 y nada de este bloque cambia el cálculo de hoy.
-        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, !!dto.schedule);
+        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items);
         const optionDelta = Number(lineOptions.unit_price_delta);
 
         const stockUnitsConsumed = line.stock_units_consumed;

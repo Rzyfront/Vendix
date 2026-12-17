@@ -179,14 +179,17 @@ describe('ProductOptionsService.isEnabled', () => {
     return new ProductOptionsService(prisma, s3 as any);
   }
 
-  it('las adiciones se venden solo con pedidos programados activos', async () => {
+  it('QUI-1277: «Adiciones» funciona con «Pedidos programados» apagado o encendido', async () => {
     expect(await build(ON).isEnabled(1)).toBe(true);
     expect(
       await build({ product_options: { enabled: true }, scheduled_orders: { enabled: false } }).isEnabled(1),
-    ).toBe(false);
+    ).toBe(true);
+    expect(await build({ product_options: { enabled: true } }).isEnabled(1)).toBe(true);
     expect(
       await build({ product_options: { enabled: false }, scheduled_orders: { enabled: true } }).isEnabled(1),
     ).toBe(false);
+    // Fuera de restaurante, encenderlo no cambia nada.
+    expect(await build({ product_options: { enabled: true } }, ['retail']).isEnabled(1)).toBe(false);
   });
 
   // QUI-1005: «Permitir adiciones en la tienda en línea» only gates the online

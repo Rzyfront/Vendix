@@ -62,9 +62,8 @@ export class ProductOptionsService {
   }
 
   /**
-   * Las adiciones solo se venden en pedidos programados (las descuenta la
-   * producción), así que sin `scheduled_orders.enabled` no existen para la
-   * venta: el POS y la tienda en línea no muestran el selector.
+   * QUI-1277: «Adiciones» vive por su cuenta. Se venden al momento, en mesa y
+   * en pedidos programados; «Pedidos programados» no las enciende ni las apaga.
    *
    * QUI-1001: Adiciones are a restaurant-only module. Outside restaurant they
    * do not exist for sale whatever the settings say: no groups and any option
@@ -76,7 +75,7 @@ export class ProductOptionsService {
       return false;
     }
     const settings = mergeStoreSettingsWithDefaults(row?.settings);
-    return !!settings.product_options?.enabled && !!settings.scheduled_orders?.enabled;
+    return !!settings.product_options?.enabled;
   }
 
   /**

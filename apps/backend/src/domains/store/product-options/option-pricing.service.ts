@@ -124,17 +124,13 @@ export class OptionPricingService {
   constructor(private readonly productOptions: ProductOptionsService) {}
 
   /**
-   * Resuelve la selección de una línea. Sin ids y sin grupos obligatorios →
-   * sin cambios (flujo de hoy). Con el ajuste apagado e ids enviados →
-   * OPT_DISABLED.
+   * Única validación de adiciones para todos los canales (caja, mesa, QR de
+   * mesa, tienda en línea y pedidos programados): pertenencia al producto y a
+   * la tienda, grupo obligatorio, mínimo, máximo y precio (QUI-1277). Ningún
+   * canal tiene reglas propias; solo cambia dónde se descuenta el insumo.
    *
-   * QUI-999: en tiendas restaurante las adiciones se venden también "para ya"
-   * (`restaurant: true`): se descuentan donde se consume la línea (al vender,
-   * al mandar a cocina o al terminar la producción). En el resto de industrias
-   * siguen exigiendo pedido programado (`scheduled`): sin agendamiento, ids
-   * enviados → OPT_REQUIRES_SCHEDULE; sin ids el producto se vende solo, aunque
-   * tenga grupos obligatorios. Un borrador (`draft`) guarda las adiciones
-   * elegidas sin agendamiento (no cobra ni descuenta).
+   * Con el ajuste apagado (o fuera de restaurante) la línea se vende sola y
+   * los ids enviados se rechazan con OPT_DISABLED.
    *
    * QUI-1005: `channel: 'ecommerce'` marca la tienda en línea. Con
    * «Permitir adiciones en la tienda en línea» apagado, ids enviados →
@@ -147,17 +143,13 @@ export class OptionPricingService {
     option_ids: number[] | undefined,
     line_quantity: number,
     options: {
-      scheduled: boolean;
-      draft?: boolean;
-      /** Restaurant store: add-ons are sold without a schedule. */
-      restaurant?: boolean;
       client?: Prisma.TransactionClient;
       /** Sales channel; only the online store honours `allow_online`. */
       channel?: 'ecommerce';
-    },
+    } = {},
   ): Promise<ResolvedOptions> {
     const ids = option_ids ?? [];
-    const { scheduled, draft, restaurant, client, channel } = options;
+    const { client, channel } = options;
     if (!product_id) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_SELECTION_INVALID);
       return EMPTY;
@@ -170,12 +162,6 @@ export class OptionPricingService {
     if (channel === 'ecommerce' && !(await this.productOptions.isAllowedOnline(store_id))) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_ONLINE_DISABLED);
       return EMPTY;
-    }
-    if (!scheduled) {
-      if (!ids.length) return EMPTY;
-      if (!draft && !restaurant) {
-        throw new VendixHttpException(ErrorCodes.OPT_REQUIRES_SCHEDULE);
-      }
     }
     const groups = (await this.productOptions.applicableForProduct(store_id, product_id, {
       withCost: false,
