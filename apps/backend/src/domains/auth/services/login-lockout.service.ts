@@ -222,7 +222,7 @@ export class LoginLockoutService {
    *
    * Las claves del panel y la cubeta son globales por correo: solo se borran
    * cuando la cuenta es dueña de ese correo en el panel (enlace recibido en el
-   * correo, o una cuenta con rol del panel, cuyo correo es único).
+   * correo, o la única cuenta con rol del panel que tiene ese correo).
    */
   async clearAccount(
     account: { email: string | null; organization_id: number },

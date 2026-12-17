@@ -101,7 +101,14 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
         (a) =>
           (!where.organization_id || where.organization_id === a.organization_id) &&
           (!where.email || (where.email.equals ?? where.email) === a.email) &&
-          (!where.id || (where.id.in ?? [where.id]).includes(a.id)) &&
+          (!where.id ||
+            (where.id.not !== undefined
+              ? a.id !== where.id.not
+              : (where.id.in ?? [where.id]).includes(a.id))) &&
+          (!where.user_roles ||
+            (a.user_roles ?? []).some(
+              (r: any) => r.roles?.name !== where.user_roles.some.roles.name.not,
+            )) &&
           (!where.state?.in || where.state.in.includes(a.state)) &&
           !where.state?.notIn?.includes(a.state),
       );
@@ -703,7 +710,9 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     const ADMIN_PASSWORD = 'Admin#Fija2026';
 
     function unlocker() {
-      return new AdminPasswordUnlockService(lockout, audit as never);
+      return new AdminPasswordUnlockService(lockout, audit as never, {
+        withoutScope: () => prisma,
+      } as never);
     }
 
     const PATHS: Record<string, () => Promise<unknown>> = {
@@ -886,6 +895,26 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
         expect(
           audited(AuditAction.ACCOUNT_UNLOCKED, 'admin_password_change'),
         ).toHaveLength(1);
+      },
+    );
+
+    it.each(Object.keys(PATHS))(
+      '%s: otra cuenta del panel con el mismo correo conserva su bloqueo y su cubeta',
+      async (path) => {
+        use('panel');
+        accounts.push({
+          ...account,
+          id: 42,
+          organization_id: 13,
+          main_store_id: 23,
+          user_roles: [{ roles: { name: 'owner', role_permissions: [] } }],
+        });
+        const foreign = await lockPanelOf('ana@x.com');
+
+        await asAdmin(path);
+
+        expect(lockout.fakeRedis.keys().sort()).toEqual([...foreign].sort());
+        expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(0);
       },
     );
 

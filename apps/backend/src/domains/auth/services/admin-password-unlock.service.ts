@@ -1,7 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditAction, AuditService } from '@common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { emailEquals } from '@common/utils/email.util';
+import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { LoginLockoutService } from './login-lockout.service';
 
 /** Columnas que se leen antes de cambiar la contraseña. */
@@ -50,9 +52,12 @@ export type AdminPasswordSource =
  */
 @Injectable()
 export class AdminPasswordUnlockService {
+  private readonly logger = new Logger(AdminPasswordUnlockService.name);
+
   constructor(
     private readonly loginLockout: LoginLockoutService,
     private readonly audit: AuditService,
+    private readonly prisma: GlobalPrismaService,
   ) {}
 
   /**
@@ -61,24 +66,27 @@ export class AdminPasswordUnlockService {
    * desbloqueó, solo si había un bloqueo vigente.
    *
    * El bloqueo del panel y la cubeta por cuenta son globales por correo: solo
-   * se borran si la cuenta tiene un rol del panel (su correo es único entre
-   * organizaciones). Una cuenta solo cliente borra únicamente el bloqueo de la
-   * tienda en línea de su organización.
+   * se borran si la cuenta tiene un rol del panel y ninguna otra cuenta, de
+   * cualquier organización, tiene un rol del panel con ese mismo correo. Si
+   * no, se borra únicamente el bloqueo de la tienda en línea de su
+   * organización.
    */
   async afterPasswordSet(
     before: AdminUnlockAccount,
     source: AdminPasswordSource,
     after?: Pick<AdminUnlockAccount, 'email' | 'organization_id'>,
   ): Promise<void> {
-    const scope = { panel: hasPanelRole(before) };
-    let wasLocked = await this.loginLockout.clearAccount(before, scope);
+    let wasLocked = await this.loginLockout.clearAccount(before, {
+      panel: await this.ownsPanelEmail(before, before.email),
+    });
     if (
       after &&
       (after.email !== before.email ||
         after.organization_id !== before.organization_id)
     ) {
+      const panel = await this.ownsPanelEmail(before, after.email);
       wasLocked =
-        (await this.loginLockout.clearAccount(after, scope)) || wasLocked;
+        (await this.loginLockout.clearAccount(after, { panel })) || wasLocked;
     }
     const lockedInDatabase =
       !!before.locked_until && before.locked_until > new Date();
@@ -91,5 +99,33 @@ export class AdminPasswordUnlockService {
       organization_id: before.organization_id,
       store_id: before.main_store_id ?? undefined,
     });
+  }
+
+  /**
+   * ¿El bloqueo del panel de `email` es solo de esta cuenta? Lo es si tiene un
+   * rol del panel y ninguna otra cuenta (de cualquier organización) tiene un
+   * rol del panel con el mismo correo. Si la consulta falla, no se borra.
+   */
+  private async ownsPanelEmail(
+    account: AdminUnlockAccount,
+    email: string | null,
+  ): Promise<boolean> {
+    if (!email || !hasPanelRole(account)) return false;
+    try {
+      const other = await this.prisma.withoutScope().users.findFirst({
+        where: {
+          email: emailEquals(email),
+          id: { not: account.id },
+          user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE } } } },
+        },
+        select: { id: true },
+      });
+      return !other;
+    } catch (error) {
+      this.logger.warn(
+        `ownsPanelEmail: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   }
 }
