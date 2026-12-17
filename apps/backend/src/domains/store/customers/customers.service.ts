@@ -372,7 +372,9 @@ export class CustomersService {
     return (rows ?? [])
       .map((u) => {
         const matched_by: ('document' | 'email')[] = [];
+        const in_store = (u.store_users ?? []).length > 0;
         if (
+          in_store &&
           doc.number &&
           (u.document_number ?? '').toLowerCase() === doc.number.toLowerCase() &&
           (!doc.type || u.document_type === doc.type)
@@ -395,7 +397,7 @@ export class CustomersService {
           document_type: (u.document_type as string | null) ?? null,
           document_number: u.document_number ?? null,
           email: u.email ?? null,
-          in_store: (u.store_users ?? []).length > 0,
+          in_store,
           matched_by,
         };
       })
@@ -962,19 +964,11 @@ export class CustomersService {
       if (existing) {
         matched_by = 'email';
         fromOtherStore = true;
-        const owner =
-          existing.document_number && existing.document_type
-            ? await this.findByDocumentInOrganization(
-                store.organization_id,
-                existing.document_number,
-                existing.document_type,
-                storeId,
-                existing.id,
-              )
-            : null;
-        if (owner && owner.id !== existing.id) {
-          throw await this.documentConflict(storeId, existing.id, owner);
-        }
+        const conflict = await this.linkDocumentConflict(storeId, {
+          ...existing,
+          organization_id: store.organization_id,
+        });
+        if (conflict) throw conflict;
       }
     }
 
@@ -2855,6 +2849,10 @@ export class CustomersService {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
           'Ya existe un cliente con este correo en la organización',
+          {
+            kind: 'email',
+            value: effectiveEmail,
+          },
         );
       }
     }
@@ -3215,7 +3213,7 @@ export class CustomersService {
    * tiene está en otra tienda que este cliente también usa, se nombra la
    * tienda y no la persona.
    */
-  private async documentConflict(
+  async documentConflict(
     storeId: number,
     customerId: number,
     owner: any,
@@ -3244,6 +3242,58 @@ export class CustomersService {
       `Este cliente también es de la tienda «${shared?.name ?? 'otra tienda'}», donde otro cliente ya tiene este documento`,
       { kind: 'document' },
     );
+  }
+
+  /** 409 si el documento de este cliente ya lo tiene otro en la tienda. */
+  private async linkDocumentConflict(
+    storeId: number,
+    customer: {
+      id: number;
+      organization_id: number | null;
+      document_type: string | null;
+      document_number: string | null;
+    },
+  ): Promise<VendixHttpException | null> {
+    if (
+      !customer.organization_id ||
+      !customer.document_number ||
+      !customer.document_type
+    ) {
+      return null;
+    }
+    const owner = await this.findByDocumentInOrganization(
+      customer.organization_id,
+      customer.document_number,
+      customer.document_type,
+      storeId,
+      customer.id,
+    );
+    return owner && owner.id !== customer.id
+      ? this.documentConflict(storeId, customer.id, owner)
+      : null;
+  }
+
+  /**
+   * QUI-1265: motivo por el que un cliente de otra tienda no se puede agregar
+   * a esta (su documento ya es de otro cliente de aquí); `null` si se puede o
+   * si ya está en la tienda. Consultar antes de `linkCustomerToStore`.
+   */
+  async findStoreLinkConflict(
+    customerId: number,
+    storeId: number,
+  ): Promise<VendixHttpException | null> {
+    const customer = await this.prisma.users.findFirst({
+      where: { id: customerId },
+      select: {
+        id: true,
+        organization_id: true,
+        document_type: true,
+        document_number: true,
+        store_users: { where: { store_id: storeId }, select: { id: true } },
+      },
+    });
+    if (!customer || customer.store_users.length > 0) return null;
+    return this.linkDocumentConflict(storeId, customer);
   }
 
   /**

@@ -532,6 +532,7 @@ export class MemberBulkScannerService implements OnModuleInit {
       // 1) Customer resolution (document first, then email).
       let existingCustomerId: number | null = null;
       let action: 'reuse' | 'create' = 'create';
+      let linkConflict: string | null = null;
 
       if (raw.document_number) {
         const byDoc = await this.findCustomerByDocumentInStore(
@@ -552,6 +553,14 @@ export class MemberBulkScannerService implements OnModuleInit {
         if (byEmail) {
           existingCustomerId = byEmail.id;
           action = 'reuse';
+          // QUI-1265: de otra tienda, y aquí otro cliente ya tiene su cédula.
+          linkConflict =
+            (
+              await this.customersService.findStoreLinkConflict(
+                byEmail.id,
+                storeId,
+              )
+            )?.message ?? null;
         }
       }
 
@@ -614,6 +623,7 @@ export class MemberBulkScannerService implements OnModuleInit {
       if (!hasName && !hasDoc) {
         errors.push('Falta nombre y documento: no se puede identificar al socio.');
       }
+      if (linkConflict) errors.push(linkConflict);
 
       if (raw.plan_name && planRef == null) {
         warnings.push(
@@ -790,6 +800,11 @@ export class MemberBulkScannerService implements OnModuleInit {
         let customerId: number;
         if (m.existing_customer_id) {
           customerId = m.existing_customer_id;
+          const conflict = await this.customersService.findStoreLinkConflict(
+            customerId,
+            storeId,
+          );
+          if (conflict) throw conflict;
           // Idempotent link — ignores "already linked" by design.
           try {
             await this.customersService.linkCustomerToStore(

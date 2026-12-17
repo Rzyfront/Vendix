@@ -81,9 +81,14 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     prisma.orders.groupBy.mockResolvedValue([]);
     prisma.orders.findFirst.mockResolvedValue(null);
     prisma.users.findMany.mockResolvedValue([]);
-    prisma.users.findFirst.mockImplementation(async ({ where }: any) => {
+    prisma.users.findFirst.mockImplementation(async ({ where, select }: any) => {
       const row = rows.find((r) => matches(r, where));
-      return row ? view(row) : null;
+      if (!row) return null;
+      const found = view(row);
+      const only = select?.store_users?.where?.store_id;
+      return only
+        ? { ...found, store_users: found.store_users.filter((l) => l.store_id === only) }
+        : found;
     });
     prisma.users.create.mockImplementation(async ({ data }: any) => ({ id: 99, ...data }));
     prisma.users.update.mockImplementation(async ({ data }: any) => data);
@@ -208,6 +213,49 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
       expect(result).toMatchObject({ customer: { id: 20 }, document_conflict: true });
       expect(prisma.users.update).not.toHaveBeenCalled();
     });
+  });
+
+  it('update(): el 409 por correo dice que es el correo, sin datos del otro cliente', async () => {
+    rows.push({ id: 20, stores: [B], first_name: 'Luis', last_name: 'Gómez' });
+    const error = await fail(service.update(B, 20, { email: ' ANA@x.co ' } as any));
+    expect(error.errorCode).toBe('SYS_CONFLICT_001');
+    expect(error.getResponse().details).toEqual({ kind: 'email', value: 'ana@x.co' });
+    expect(prisma.users.update).not.toHaveBeenCalled();
+  });
+
+  describe('findStoreLinkConflict() — antes de enlazar un cliente de otra tienda', () => {
+    const luisEnB = {
+      id: 20, stores: [B], first_name: 'Luis', last_name: 'Gómez',
+      document_type: 'CC', document_number: '12345678',
+    };
+
+    it('hay conflicto si otro cliente de esta tienda ya tiene su cédula', async () => {
+      rows.push(luisEnB);
+      const conflict = await service.findStoreLinkConflict(10, B);
+      expect(conflict?.message).toBe(
+        'Ya existe un cliente con este documento en esta tienda: Luis Gómez',
+      );
+    });
+
+    it('sin conflicto si la cédula está libre aquí o el cliente ya es de la tienda', async () => {
+      await expect(service.findStoreLinkConflict(10, B)).resolves.toBeNull();
+      rows[0].stores = [A, B];
+      rows.push(luisEnB);
+      await expect(service.findStoreLinkConflict(10, B)).resolves.toBeNull();
+    });
+  });
+
+  it('alcance de organización: un cliente de otra tienda solo coincide por correo, no por cédula', async () => {
+    jest.spyOn(service, 'resolveDuplicateStoreFilter').mockResolvedValue(null);
+    const input = { document_type: 'CC', document_number: '12345678', email: 'ana@x.co' };
+    prisma.users.findMany.mockResolvedValue([{ ...view(rows[0]), store_users: [] }]);
+    expect(await service.findCustomerMatchesInScope(ORG, B, input)).toMatchObject([
+      { id: 10, in_store: false, matched_by: ['email'] },
+    ]);
+    prisma.users.findMany.mockResolvedValue([{ ...view(rows[0]), store_users: [{ id: 1 }] }]);
+    expect(await service.findCustomerMatchesInScope(ORG, A, input)).toMatchObject([
+      { id: 10, in_store: true, matched_by: ['document', 'email'] },
+    ]);
   });
 
   it('GET lookup: solo devuelve el cliente de la tienda y no enlaza al de otra', async () => {

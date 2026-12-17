@@ -233,12 +233,12 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
   });
 
   it('QUI-1265: same email and document in another store is an update when the row has an address', async () => {
-    const run = async (document_number: string) => {
+    const run = async (document_number: string, user_roles = [{ id: 1 }]) => {
       const { adapter, users } = setup();
       users.findMany.mockImplementation((args: { where: unknown }) =>
         Promise.resolve(
           JSON.stringify(args.where).includes('"email":{"in"')
-            ? [{ id: 70, email: 'ana@acme.co', document_type: 'CC', document_number: '1020' }]
+            ? [{ id: 70, email: 'ana@acme.co', document_type: 'CC', document_number: '1020', user_roles }]
             : [],
         ),
       );
@@ -252,6 +252,10 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     };
     expect(await run('1020')).toMatchObject({ action: 'update', existing_id: 70, status: 'valid' });
     expect((await run('9999')).issues).toContainEqual(
+      expect.objectContaining({ code: 'email_in_use' }),
+    );
+    // Staff user (no customer role): the writer rejects it, so does the preview.
+    expect((await run('1020', [])).issues).toContainEqual(
       expect.objectContaining({ code: 'email_in_use' }),
     );
   });

@@ -230,6 +230,8 @@ interface EmailOwner {
   email: string | null;
   document_type: string | null;
   document_number: string | null;
+  /** Only the `customer` role; empty for staff. */
+  user_roles: { id: number }[];
 }
 
 /**
@@ -354,6 +356,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
     const owner = email === null ? undefined : takenEmails.get(email);
     if (
       !owner?.document_number ||
+      owner.user_roles.length === 0 ||
       (validation.existing_id ?? null) !== null ||
       isEmptyValue(data.address_line_1)
     ) {
@@ -421,6 +424,10 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         email: true,
         document_type: true,
         document_number: true,
+        user_roles: {
+          where: { roles: { name: 'customer' } },
+          select: { id: true },
+        },
       },
     });
     const owners = new Map<string, EmailOwner>();

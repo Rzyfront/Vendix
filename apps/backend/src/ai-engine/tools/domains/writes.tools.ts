@@ -1910,10 +1910,13 @@ export function createCustomerWriteTools(
             customerId,
           );
         if (conflict && conflict.id !== customerId) {
-          return failure(
-            currentLabel,
-            `El documento ${effectiveType} ${effectiveNumber} ya lo tiene ${fullName(conflict) || `el cliente ${conflict.id}`}.`,
+          // QUI-1265: si el otro cliente no es de esta tienda, no se nombra.
+          const { message } = await customersService.documentConflict(
+            storeId,
+            customerId,
+            conflict,
           );
+          return failure(currentLabel, `${message}.`);
         }
       }
     }
