@@ -1,0 +1,219 @@
+import { CustomerLookupService } from './customer-lookup.service';
+import { CustomersService } from './customers.service';
+
+// The durable outbox write has its own spec (workflow-trigger.fanout.spec.ts).
+jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
+  recordTriggerEvent: jest.fn().mockResolvedValue(false),
+}));
+
+/**
+ * QUI-1265 — Como administrador de una tienda de una organización con varias,
+ * quiero usar la cédula de un cliente aunque ya exista en otra tienda.
+ *
+ * Organización 100 · tienda A = 1 · tienda B = 2. `users.findFirst` filtra de
+ * verdad sobre `rows`, así que se prueba la regla y no el orden de las llamadas.
+ */
+describe('CustomersService — documento por tienda (QUI-1265)', () => {
+  const ORG = 100;
+  const A = 1;
+  const B = 2;
+  type Row = Record<string, any> & { id: number; stores: number[] };
+  let rows: Row[];
+
+  const storesOf = (id: number) => rows.find((r) => r.id === id)?.stores ?? [];
+  const matches = (row: Row, where: any): boolean => {
+    const same = (a: unknown, filter: any) =>
+      String(a ?? '').toLowerCase() === String(filter.equals ?? filter).toLowerCase();
+    if (where.organization_id !== undefined && where.organization_id !== ORG) return false;
+    if (typeof where.id === 'number' && row.id !== where.id) return false;
+    if (where.id?.not !== undefined && row.id === where.id.not) return false;
+    if (where.email && !same(row.email, where.email)) return false;
+    if (where.document_number && !same(row.document_number, where.document_number)) return false;
+    if (where.document_type && row.document_type !== where.document_type) return false;
+    const link = where.store_users?.some;
+    if (!link) return true;
+    const allowed: number[] = link.OR
+      ? [link.OR[0].store_id, ...storesOf(link.OR[1].store.store_users.some.user_id)]
+      : [link.store_id];
+    return row.stores.some((s) => allowed.includes(s));
+  };
+  const view = (row: Row) => ({
+    ...row,
+    organization_id: ORG,
+    addresses: [],
+    user_roles: [{ id: 1 }],
+    store_users: row.stores.map((store_id) => ({ store_id, price_tier_id: null })),
+  });
+
+  const prisma: any = {
+    withoutScope: () => ({ $transaction: (cb: any) => cb(prisma) }),
+    $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+    $queryRaw: jest.fn(),
+    stores: { findUnique: jest.fn(), findFirst: jest.fn() },
+    roles: { findFirst: jest.fn() },
+    orders: { groupBy: jest.fn(), findFirst: jest.fn() },
+    users: {
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+    },
+    store_users: { upsert: jest.fn(), create: jest.fn(), findFirst: jest.fn() },
+  };
+  let service: CustomersService;
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    rows = [
+      {
+        id: 10, stores: [A], email: 'ana@x.co', first_name: 'Ana', last_name: 'Pérez',
+        phone: '3001', document_type: 'CC', document_number: '12345678', person_type: 'NATURAL',
+      },
+    ];
+    prisma.$transaction.mockImplementation((ops: Promise<unknown>[]) => Promise.all(ops));
+    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.stores.findUnique.mockImplementation(async ({ where }: any) => ({
+      id: where.id, organization_id: ORG,
+    }));
+    prisma.stores.findFirst.mockResolvedValue({ name: 'Centro' });
+    prisma.roles.findFirst.mockResolvedValue({ id: 5 });
+    prisma.orders.groupBy.mockResolvedValue([]);
+    prisma.orders.findFirst.mockResolvedValue(null);
+    prisma.users.findMany.mockResolvedValue([]);
+    prisma.users.findFirst.mockImplementation(async ({ where }: any) => {
+      const row = rows.find((r) => matches(r, where));
+      return row ? view(row) : null;
+    });
+    prisma.users.create.mockImplementation(async ({ data }: any) => ({ id: 99, ...data }));
+    prisma.users.update.mockImplementation(async ({ data }: any) => data);
+    service = new CustomersService(prisma, { emit: jest.fn() } as any);
+  });
+
+  const luis = {
+    first_name: 'Luis', last_name: 'Gómez', document_type: 'CC', document_number: '12345678',
+  } as any;
+  const fail = (promise: Promise<unknown>): Promise<any> =>
+    promise.then(() => { throw new Error('debía fallar'); }, (e) => e);
+
+  describe('create()', () => {
+    it('en la tienda B se crea con la cédula de un cliente de la tienda A, sin tocar al de A', async () => {
+      await service.create(B, luis);
+      const { data } = prisma.users.create.mock.calls[0][0];
+      expect(data.document_number).toBe('12345678');
+      expect(data.store_users).toEqual({ create: { store_id: B } });
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+
+    it('en la misma tienda se bloquea y dice qué cliente la tiene', async () => {
+      const error = await fail(service.create(A, luis));
+      expect(error.errorCode).toBe('SYS_CONFLICT_001');
+      expect(error.getResponse().message).toBe(
+        'Ya existe un cliente con este documento en esta tienda: Ana Pérez',
+      );
+      expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('correo de un cliente de otra tienda: 409 con in_store false para ofrecer agregarlo', async () => {
+      const error = await fail(service.create(B, { first_name: 'Ana', email: 'ana@x.co' } as any));
+      const body = error.getResponse();
+      expect(body.message).toContain('otra tienda');
+      expect(body.details).toMatchObject({
+        kind: 'email',
+        existing_customer: { id: 10, in_store: false },
+      });
+      expect(body.details.existing_customer).not.toHaveProperty('store_users');
+      expect(body.details.existing_customer).not.toHaveProperty('user_roles');
+    });
+  });
+
+  describe('update()', () => {
+    beforeEach(() => {
+      rows.push({ id: 20, stores: [B], first_name: 'Luis', last_name: 'Gómez', document_type: null, document_number: null });
+    });
+    const doc = { document_type: 'CC', document_number: '12345678' } as any;
+
+    it('en la tienda B se le agrega la cédula que ya existe en A', async () => {
+      await service.update(B, 20, doc);
+      expect(prisma.users.update.mock.calls[0][0]).toMatchObject({
+        where: { id: 20 },
+        data: { document_type: 'CC', document_number: '12345678' },
+      });
+    });
+
+    it('repetida en la misma tienda se bloquea con el nombre de quien la tiene', async () => {
+      rows[0].stores = [B];
+      const error = await fail(service.update(B, 20, doc));
+      expect(error.getResponse()).toMatchObject({
+        message: 'Ya existe un cliente con este documento en esta tienda: Ana Pérez',
+        details: { kind: 'document', existing_customer_id: 10 },
+      });
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+
+    it('cliente compartido: no deja la cédula repetida en su otra tienda, y nombra la tienda', async () => {
+      rows[1].stores = [A, B];
+      const error = await fail(service.update(B, 20, doc));
+      expect(error.getResponse().message).toContain('«Centro»');
+      expect(error.getResponse().message).not.toContain('Ana');
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findOrCreateByEmailOrDocument() — POS', () => {
+    it('la cédula de otra tienda no se reutiliza: crea el cliente de B', async () => {
+      const result = await service.findOrCreateByEmailOrDocument(B, luis);
+      expect(result.was_created).toBe(true);
+      expect(prisma.store_users.upsert).not.toHaveBeenCalled();
+    });
+
+    it('con la misma cédula en A y en B toma el cliente de B', async () => {
+      rows.push({ ...rows[0], id: 20, stores: [B], email: null });
+      const result = await service.findOrCreateByEmailOrDocument(B, luis);
+      expect(result.customer.id).toBe(20);
+    });
+
+    it('«Agregar a esta tienda»: por correo enlaza al de A sin duplicarlo ni cambiar sus datos', async () => {
+      const result = await service.findOrCreateByEmailOrDocument(B, {
+        email: 'ana@x.co', first_name: 'Otra', phone: '3999',
+      } as any);
+      expect(result).toMatchObject({ was_created: false, matched_by: 'email', customer: { id: 10 } });
+      expect(prisma.store_users.upsert).toHaveBeenCalledWith({
+        where: { store_id_user_id: { user_id: 10, store_id: B } },
+        create: { user_id: 10, store_id: B },
+        update: {},
+      });
+      expect(prisma.users.update).not.toHaveBeenCalled();
+      expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('no lo agrega si su cédula ya la tiene otro cliente de B', async () => {
+      rows.push({ id: 20, stores: [B], first_name: 'Luis', last_name: 'Gómez', document_type: 'CC', document_number: '12345678' });
+      const error = await fail(service.findOrCreateByEmailOrDocument(B, { email: 'ana@x.co' } as any));
+      expect(error.getResponse().message).toContain('Luis Gómez');
+      expect(prisma.store_users.upsert).not.toHaveBeenCalled();
+    });
+
+    it('si el enlace falla lo dice: no responde éxito con un cliente que no quedó en la tienda', async () => {
+      prisma.store_users.upsert.mockRejectedValueOnce(new Error('db down'));
+      jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+      await expect(
+        service.findOrCreateByEmailOrDocument(B, { email: 'ana@x.co' } as any),
+      ).rejects.toThrow('db down');
+    });
+
+    it('no rellena un documento vacío con el de otro cliente de la misma tienda', async () => {
+      rows.push({ id: 20, stores: [A], email: 'luis@x.co', first_name: 'Luis', last_name: 'Gómez' });
+      const result = await service.findOrCreateByEmailOrDocument(A, { ...luis, email: 'luis@x.co' });
+      expect(result).toMatchObject({ customer: { id: 20 }, document_conflict: true });
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+  });
+
+  it('GET lookup: solo devuelve el cliente de la tienda y no enlaza al de otra', async () => {
+    const lookup = new CustomerLookupService(service);
+    await expect(lookup.lookupByDocument(B, ORG, '12345678')).resolves.toBeNull();
+    expect((await lookup.lookupByDocument(A, ORG, '12345678'))?.customer.id).toBe(10);
+    expect(prisma.store_users.create).not.toHaveBeenCalled();
+  });
+});

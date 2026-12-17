@@ -159,6 +159,48 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
       ([args]: any[]) => args.data?.status === 'completed',
     );
 
+  describe('processRequest — cliente por tienda (QUI-1265)', () => {
+    const upsert = jest.fn();
+    const run = async (findFirst: jest.Mock, email: string | null) => {
+      upsert.mockReset().mockResolvedValue({});
+      const ctx = createService({
+        invoice_data_requests: {
+          findFirst: jest.fn().mockResolvedValue({ ...baseRequest, email }),
+        },
+        users: { findFirst, create: jest.fn().mockResolvedValue({ id: 900 }) },
+      });
+      (ctx.prisma as any).store_users = { upsert };
+      await ctx.service.processRequest(baseRequest.id, STORE_ID);
+      return ctx;
+    };
+
+    it('busca el documento solo en la tienda', async () => {
+      const findFirst = jest.fn().mockResolvedValue({ id: CUSTOMER_ID });
+      await run(findFirst, 'ana@x.co');
+      expect(findFirst).toHaveBeenCalledTimes(1);
+      expect(findFirst.mock.calls[0][0].where.store_users).toEqual({
+        some: { store_id: STORE_ID },
+      });
+      expect(upsert).not.toHaveBeenCalled();
+    });
+
+    it('mismo documento y correo en otra tienda: lo agrega a esta sin duplicarlo', async () => {
+      const findFirst = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: CUSTOMER_ID });
+      const { prisma } = await run(findFirst, 'Ana@X.co');
+      expect(findFirst.mock.calls[1][0].where.email).toEqual({ equals: 'ana@x.co', mode: 'insensitive' });
+      expect(upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ create: { store_id: STORE_ID, user_id: CUSTOMER_ID } }),
+      );
+      expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('solo el documento coincide en otra tienda: crea el cliente de esta', async () => {
+      const { prisma } = await run(jest.fn().mockResolvedValue(null), null);
+      expect(prisma.users.create).toHaveBeenCalledTimes(1);
+      expect(upsert).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createRequest — QUI-1227 datos de facturación del checkout', () => {
     const withCreate = () => {
       const create = jest

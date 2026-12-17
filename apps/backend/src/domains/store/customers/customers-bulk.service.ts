@@ -597,7 +597,7 @@ export class CustomersBulkService {
         }
 
         // Mismo documento ya visto en este archivo/envío o ya existente en la
-        // organización, y la fila trae dirección: es otra ubicación.
+        // tienda, y la fila trae dirección: es otra ubicación.
         if (withAddress && docKey) {
           let existingId = customerIdByDoc.get(docKey);
           if (existingId === undefined && organizationId) {
@@ -606,6 +606,7 @@ export class CustomersBulkService {
                 organizationId,
                 docKey.split(':')[1],
                 docKey.split(':')[0],
+                storeId,
               );
             if (existing?.id) existingId = existing.id;
           }
@@ -665,9 +666,16 @@ export class CustomersBulkService {
 
         // Carrera / otra página: el documento ya existe y la fila trae
         // dirección → es una ubicación nueva, no un duplicado.
+        // QUI-1265: también si es la misma persona (mismo correo Y documento)
+        // que ya es cliente de otra tienda: se agrega a esta sin duplicarla.
+        const sameIdentity =
+          details?.kind === 'email' &&
+          !!docKey &&
+          docKey ===
+            `${details.existing_customer_document_type}:${details.existing_customer_document_number}`;
         if (
           errorCode === 'SYS_CONFLICT_001' &&
-          details?.kind === 'document' &&
+          (details?.kind === 'document' || sameIdentity) &&
           withAddress &&
           typeof details.existing_customer_id === 'number'
         ) {

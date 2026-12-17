@@ -149,6 +149,15 @@ export function translateCustomerError(
     return validationMessages.slice(0, 2).join(' · ');
   }
 
+  // QUI-1265 — el 409 por documento ya dice qué cliente lo tiene.
+  if (
+    code === 'SYS_CONFLICT_001' &&
+    details?.kind === 'document' &&
+    apiMessage?.trim()
+  ) {
+    return apiMessage.trim();
+  }
+
   // 1. Specific known codes
   if (code && ERROR_CODE_MESSAGES[code]) {
     // For validation, if the message touches the document fields use a more

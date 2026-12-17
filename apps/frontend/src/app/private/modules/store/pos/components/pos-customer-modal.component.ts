@@ -564,6 +564,18 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   <p class="text-sm text-[var(--color-text-primary)] min-w-0">
                     {{ otherStoreNotice }}
                   </p>
+                  @if (existingCustomerMatch()?.field === 'email') {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      customClasses="min-h-[44px] shrink-0"
+                      [loading]="useExistingLoading()"
+                      (clicked)="addExistingToStore()"
+                    >
+                      <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+                      Agregar a esta tienda
+                    </app-button>
+                  }
                 } @else {
                   <!-- The name already shows in the field error: keep this short. -->
                   <p class="text-sm text-[var(--color-text-primary)] min-w-0">
@@ -749,7 +761,7 @@ export class PosCustomerModalComponent {
   readonly existingCustomerMatch = signal<{
     id: number;
     field: DuplicateCustomerField;
-    /** Registered in another store: it cannot be picked here (no button). */
+    /** Registered in another store: by email it can be added to this one. */
     otherStore: boolean;
   } | null>(null);
   readonly useExistingLoading = signal(false);
@@ -1554,6 +1566,39 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         } else {
           this.toastService.error('No se pudo cargar el cliente. Intenta de nuevo.');
         }
+      });
+  }
+
+  /**
+   * QUI-1265 — the email belongs to a customer of another store: `resolve` links
+   * that customer to this store (no duplicate) and it is selected for the sale.
+   */
+  addExistingToStore(): void {
+    const match = this.existingCustomerMatch();
+    const email = String(this.customerForm.get('email')?.value ?? '').trim();
+    if (!match?.otherStore || match.field !== 'email' || !email) return;
+    if (this.useExistingLoading()) return;
+    this.useExistingLoading.set(true);
+    this.useExistingSub = this.customerService
+      .resolveCustomer({ email } as CreatePosCustomerRequest)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ customer }) => {
+          this.useExistingLoading.set(false);
+          this.useExistingSub = null;
+          if (this.existingCustomerMatch() !== match) return;
+          this.selectCustomer(customer);
+        },
+        error: (error: unknown) => {
+          this.useExistingLoading.set(false);
+          this.useExistingSub = null;
+          this.toastService.error(
+            resolveCustomerSaveError(
+              error,
+              'No se pudo agregar el cliente a esta tienda. Intenta de nuevo.',
+            ).message,
+          );
+        },
       });
   }
 

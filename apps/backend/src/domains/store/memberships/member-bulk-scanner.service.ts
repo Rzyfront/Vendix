@@ -534,7 +534,7 @@ export class MemberBulkScannerService implements OnModuleInit {
       let action: 'reuse' | 'create' = 'create';
 
       if (raw.document_number) {
-        const byDoc = await this.findCustomerByDocumentInOrg(
+        const byDoc = await this.findCustomerByDocumentInStore(
           storeId,
           raw.document_number,
           raw.document_type ?? null,
@@ -1316,7 +1316,7 @@ export class MemberBulkScannerService implements OnModuleInit {
     return d2;
   }
 
-  private async findCustomerByDocumentInOrg(
+  private async findCustomerByDocumentInStore(
     storeId: number,
     documentNumber: string,
     documentType: string | null,
@@ -1337,6 +1337,8 @@ export class MemberBulkScannerService implements OnModuleInit {
     const where: any = {
       organization_id: store.organization_id,
       document_number: { equals: normalized, mode: 'insensitive' },
+      // QUI-1265: la cédula es por tienda.
+      store_users: { some: { store_id: storeId } },
       user_roles: { some: { roles: { name: 'customer' } } },
     };
     if (documentType) where.document_type = documentType.toUpperCase();

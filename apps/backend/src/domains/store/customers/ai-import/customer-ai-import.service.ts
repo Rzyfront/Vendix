@@ -834,8 +834,7 @@ export class CustomerAiImportService implements OnModuleInit {
         // Carrera: el documento ya existe → se degrada a "agregar ubicaciones".
         const existingId = this.documentConflictCustomerId(error);
         if (existingId === null) throw error;
-        // D6 — el documento ya existe en la organización (otra tienda o una
-        // carrera): se enlaza ese cliente en vez de duplicarlo.
+        // D6 — el documento ya existe en esta tienda (p. ej. una carrera): se enlaza ese cliente en vez de duplicarlo.
         customerId = existingId;
         action = 'add_locations';
         resolvedByConflict = true;

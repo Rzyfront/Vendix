@@ -1780,6 +1780,7 @@ export function createCustomerWriteTools(
             organizationId,
             documentNumber,
             documentType,
+            storeId,
           );
         if (documentConflict) {
           return failure(
@@ -1888,7 +1889,7 @@ export function createCustomerWriteTools(
       );
     }
 
-    // Unicidad de documento dentro de la organización, réplica de
+    // Unicidad de documento dentro de la tienda, réplica de
     // `CustomersService.update`.
     if (payload.document_number || payload.document_type) {
       const effectiveType =
@@ -1905,6 +1906,8 @@ export function createCustomerWriteTools(
             existing.organization_id,
             effectiveNumber,
             effectiveType,
+            storeId,
+            customerId,
           );
         if (conflict && conflict.id !== customerId) {
           return failure(
@@ -1955,7 +1958,7 @@ export function createCustomerWriteTools(
       domain: 'customers',
       requiresConfirmation: true,
       description:
-        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la organización. No borra clientes ni cambia contraseñas.',
+        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la tienda. No borra clientes ni cambia contraseñas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1996,7 +1999,7 @@ export function createCustomerWriteTools(
           document_number: {
             type: 'string',
             description:
-              'Número de documento. Debe ir acompañado del tipo y no puede repetirse en la organización.',
+              'Número de documento. Debe ir acompañado del tipo y no puede repetirse en la tienda.',
           },
           person_type: {
             type: 'string',

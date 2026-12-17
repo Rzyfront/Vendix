@@ -125,6 +125,7 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
       'createCustomer',
       'updateCustomer',
       'lookupCustomerById',
+      'resolveCustomer',
     ]);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
     TestBed.configureTestingModule({
@@ -418,7 +419,8 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(events.closed()).toBe(0);
     expect(component.useExistingLoading()).toBeFalse();
     expect(notice()?.textContent).toContain(OTHER_STORE);
-    expect(useExistingButton()).toBeNull();
+    // QUI-1265: en vez de dejarlo sin salida, ofrece agregarlo.
+    expect(useExistingButton()?.textContent).toContain('Agregar a esta tienda');
   });
 
   it('error de red: toast de error, no selecciona y el botón sigue disponible', () => {
@@ -460,6 +462,59 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(useExistingButton()).toBeNull();
     component.useExistingCustomer();
     expect(service.lookupCustomerById).not.toHaveBeenCalled();
+  });
+
+  const emailOfOtherStore = () =>
+    service.createCustomer.and.returnValue(
+      throwError(() =>
+        conflictWith({
+          kind: 'email',
+          existing_customer_id: 7,
+          existing_customer: { id: 7, first_name: 'Ana', last_name: 'Pérez', in_store: false },
+        }),
+      ),
+    );
+
+  it('QUI-1265: correo de otra tienda ofrece «Agregar a esta tienda», lo enlaza y lo selecciona', () => {
+    emailOfOtherStore();
+    service.resolveCustomer.and.returnValue(
+      of({
+        customer: existingAna,
+        was_created: false,
+        was_updated: false,
+        matched_by: 'email' as const,
+        document_conflict: false,
+      }),
+    );
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(notice()?.textContent).toContain(OTHER_STORE);
+    expect(useExistingButton()?.textContent).toContain('Agregar a esta tienda');
+    useExistingButton()!.click();
+
+    expect(service.resolveCustomer).toHaveBeenCalledOnceWith({ email: 'ana@test.co' } as never);
+    expect(events.selected).toEqual([existingAna]);
+    expect(events.created).toEqual([]);
+    expect(events.closed()).toBe(1);
+  });
+
+  it('QUI-1265: si no se puede agregar, muestra el motivo y deja el formulario abierto', () => {
+    emailOfOtherStore();
+    const reason = 'Ya existe un cliente con este documento en esta tienda: Luis Gómez';
+    service.resolveCustomer.and.returnValue(throwError(() => conflict('document', reason)));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    component.addExistingToStore();
+
+    expect(toast.error).toHaveBeenCalledWith(reason);
+    expect(events.selected).toEqual([]);
+    expect(component.useExistingLoading()).toBeFalse();
   });
 
   it('409 sin existing_customer_id ni snapshot: no hay aviso', () => {

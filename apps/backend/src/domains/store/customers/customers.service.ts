@@ -301,9 +301,10 @@ export class CustomersService {
   }
 
   /**
-   * Coincidencias de un cliente por identificación O correo dentro del
-   * alcance operativo. Devuelve cada cliente una vez con los datos por los
-   * que coincide, primero los que coinciden por documento.
+   * Coincidencias de un cliente por identificación O correo. El documento se
+   * busca solo en esta tienda (QUI-1265); el correo, dentro del alcance
+   * operativo. Devuelve cada cliente una vez con los datos por los que
+   * coincide, primero los que coinciden por documento y los de esta tienda.
    */
   async findCustomerMatchesInScope(
     organizationId: number,
@@ -334,6 +335,7 @@ export class CustomersService {
       or.push({
         document_number: { equals: doc.number, mode: 'insensitive' },
         ...(doc.type ? { document_type: doc.type } : {}),
+        store_users: { some: { store_id: storeId } },
       });
     }
     if (email) or.push({ email: emailEquals(email) });
@@ -400,7 +402,8 @@ export class CustomersService {
       .sort(
         (a, b) =>
           Number(b.matched_by.includes('document')) -
-          Number(a.matched_by.includes('document')),
+            Number(a.matched_by.includes('document')) ||
+          Number(b.in_store) - Number(a.in_store),
       );
   }
 
@@ -847,15 +850,17 @@ export class CustomersService {
   /**
    * QUI-723 — POS finalize-sale "resolver cliente" flow.
    *
-   * Find an existing customer by email (priority) or by exact
+   * Find an existing customer of this store by email (priority) or by exact
    * (document_type, document_number), and create one only if neither matches.
    *
    * Distinct from `resolveGuestCustomerForCheckout`:
    *   1. Match priority is email-first, then document — NOT email/phone.
    *      Email wins because it's globally unique per org; document is the
    *      fallback when the cashier doesn't capture an email.
-   *   2. The match is ORGANIZATION-scoped (mirrors `findByDocumentInOrganization`)
-   *      so customers from sister stores don't collide.
+   *   2. QUI-1265 — the match is STORE-scoped: a document or name of a sister
+   *      store is another customer. Only the email, unique per organization,
+   *      also looks in the sister stores: that customer is added to this store
+   *      (never duplicated) and keeps the data it already had.
    *   3. When the customer exists, updates are CONSERVATIVE: only null/empty
    *      fields on the existing row get filled. We never overwrite data the
    *      cashier previously confirmed ("si el cliente ya existe simplemente
@@ -913,20 +918,27 @@ export class CustomersService {
       );
     }
 
-    // Match 1 — email first (case-insensitive, org-scoped, archived excluded).
+    // Match 1 — email first (case-insensitive, this store, archived excluded).
     let existing: any = null;
     let matched_by: 'email' | 'document' | 'name' | null = null;
+    let fromOtherStore = false;
 
-    if (effectiveEmail) {
-      existing = await this.prisma.users.findFirst({
+    const findByEmail = (email: string, onlyStoreId?: number) =>
+      this.prisma.users.findFirst({
         where: {
-          email: emailEquals(effectiveEmail),
+          email: emailEquals(email),
           organization_id: store.organization_id,
           user_roles: { some: { roles: { name: 'customer' } } },
           state: { not: user_state_enum.archived },
+          ...(onlyStoreId
+            ? { store_users: { some: { store_id: onlyStoreId } } }
+            : {}),
         },
         omit: CUSTOMER_PRIVATE_COLUMNS,
       });
+
+    if (effectiveEmail) {
+      existing = await findByEmail(effectiveEmail, storeId);
       if (existing) matched_by = 'email';
     }
 
@@ -938,11 +950,35 @@ export class CustomersService {
         store.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
       );
       if (existing) matched_by = 'document';
     }
 
-    // Match 3 (QUI-734, B.4) — name-only quick-sale. Only when the cashier
+    // Match 3 — the email belongs to a customer of a sister store: add that
+    // customer to this store, unless its document is already taken here.
+    if (!existing && effectiveEmail) {
+      existing = await findByEmail(effectiveEmail);
+      if (existing) {
+        matched_by = 'email';
+        fromOtherStore = true;
+        const owner =
+          existing.document_number && existing.document_type
+            ? await this.findByDocumentInOrganization(
+                store.organization_id,
+                existing.document_number,
+                existing.document_type,
+                storeId,
+                existing.id,
+              )
+            : null;
+        if (owner && owner.id !== existing.id) {
+          throw await this.documentConflict(storeId, existing.id, owner);
+        }
+      }
+    }
+
+    // Match 4 (QUI-734, B.4) — name-only quick-sale. Only when the cashier
     // asks for it (`name_only`) and no email/document matched. Priority is
     // email → document → name. >1 same-name matches is ambiguous → ERR-03 (409).
     if (
@@ -952,6 +988,7 @@ export class CustomersService {
     ) {
       const nameIdRows = await this.findNameOnlyMatchIds(
         store.organization_id,
+        storeId,
         dto.first_name?.trim() || null,
         dto.last_name?.trim() || null,
       );
@@ -992,6 +1029,13 @@ export class CustomersService {
         },
         dto,
       );
+      // QUI-1265 — the ficha is shared with the store the customer comes from:
+      // only its blanks are filled, what that store saved stays.
+      if (fromOtherStore) {
+        for (const field of ['first_name', 'last_name', 'phone'] as const) {
+          if (existing[field]?.trim()) delete updateData[field];
+        }
+      }
 
       // PAVS3 (2026-09-10): el documento SÍ se rellena cuando NO fue el que
       // dirigió el match. Match por email/nombre + documento vacío + cajero
@@ -1007,8 +1051,20 @@ export class CustomersService {
           number: existing.document_number ?? null,
         });
         if (!existingDoc.number && normalizedDoc.number && normalizedDoc.type) {
-          updateData.document_type = normalizedDoc.type;
-          updateData.document_number = normalizedDoc.number;
+          // Nunca se rellena con el documento de otro cliente de sus tiendas.
+          const owner = await this.findByDocumentInOrganization(
+            store.organization_id,
+            normalizedDoc.number,
+            normalizedDoc.type,
+            storeId,
+            existing.id,
+          );
+          if (owner && owner.id !== existing.id) {
+            document_conflict = true;
+          } else {
+            updateData.document_type = normalizedDoc.type;
+            updateData.document_number = normalizedDoc.number;
+          }
         } else if (
           existingDoc.number &&
           normalizedDoc.number &&
@@ -1074,7 +1130,7 @@ export class CustomersService {
             }),
             this.prisma.store_users.upsert({
               where: {
-                user_id_store_id: {
+                store_id_user_id: {
                   user_id: existing.id,
                   store_id: storeId,
                 },
@@ -1084,11 +1140,14 @@ export class CustomersService {
             }),
           ]);
           was_updated = true;
+          if (fromOtherStore) this.announceContactChange(storeId, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `findOrCreateByEmailOrDocument: update+link failed for customer ${existing.id} store ${storeId}`,
             linkErr instanceof Error ? linkErr.stack : String(linkErr),
           );
+          // Sin enlace, el cliente de la otra tienda no quedaría disponible.
+          if (fromOtherStore) throw linkErr;
         }
 
         if (was_updated) {
@@ -1109,7 +1168,7 @@ export class CustomersService {
         try {
           await this.prisma.store_users.upsert({
             where: {
-              user_id_store_id: {
+              store_id_user_id: {
                 user_id: existing.id,
                 store_id: storeId,
               },
@@ -1123,6 +1182,8 @@ export class CustomersService {
             `findOrCreateByEmailOrDocument: store link failed for customer ${existing.id} store ${storeId}`,
             linkErr instanceof Error ? linkErr.stack : String(linkErr),
           );
+          // Sin enlace, el cliente de la otra tienda no quedaría disponible.
+          if (fromOtherStore) throw linkErr;
         }
       }
 
@@ -1175,12 +1236,13 @@ export class CustomersService {
    * igual que en el buscador. Sin migración nueva.
    *
    * Sigue siendo igualdad exacta, no subcadena (QUI-734): "Ana" no matchea
-   * "Anabella". Se filtra por organización y se excluyen archivados igual
-   * que antes; el rol `customer` se exige con EXISTS porque un JOIN podía
+   * "Anabella". Se filtra por organización y tienda (QUI-1265) y se excluyen
+   * archivados; el rol `customer` se exige con EXISTS porque un JOIN podía
    * duplicar filas y romper el LIMIT 2.
    */
   private async findNameOnlyMatchIds(
     organizationId: number,
+    storeId: number,
     firstName: string | null,
     lastName: string | null,
   ): Promise<Array<{ id: number }>> {
@@ -1199,6 +1261,10 @@ export class CustomersService {
       FROM users u
       WHERE u.organization_id = ${organizationId}
         AND u.state <> 'archived'
+        AND EXISTS (
+          SELECT 1 FROM store_users su
+          WHERE su.user_id = u.id AND su.store_id = ${storeId}
+        )
         AND EXISTS (
           SELECT 1
           FROM user_roles ur
@@ -1544,9 +1610,9 @@ export class CustomersService {
    *
    * Mismo contrato que `create()` —es quien crea—, más dos reglas que el alta
    * en línea necesita y el modal de clientes no:
-   *   1. Si ya existe un cliente no archivado en la organización con el mismo
+   *   1. Si ya existe un cliente no archivado en esta tienda con el mismo
    *      (document_type, document_number), se REUTILIZA tal cual (sin pisar su
-   *      ficha) y se vincula a la tienda. Reintentar una factura que falló
+   *      ficha). El de otra tienda no cuenta (QUI-1265). Reintentar una factura que falló
    *      después de crear el cliente no debe chocar contra su propio cliente.
    *   2. Una persona jurídica (explícita o inferida por NIT sin nombres) exige
    *      razón social: sin ella la factura saldría sin `RegistrationName`.
@@ -1585,23 +1651,9 @@ export class CustomersService {
         store.organization_id,
         lookupNumber,
         normalizedDoc.type,
+        store.id,
       );
       if (existing) {
-        try {
-          await this.prisma.store_users.upsert({
-            where: {
-              user_id_store_id: { user_id: existing.id, store_id: store.id },
-            },
-            create: { user_id: existing.id, store_id: store.id },
-            update: {},
-          });
-          this.announceContactChange(store.id, existing.id);
-        } catch (linkErr) {
-          this.logger.warn(
-            `resolveInlineCustomer: store link failed for customer ${existing.id} store ${store.id}`,
-            linkErr instanceof Error ? linkErr.stack : String(linkErr),
-          );
-        }
         return { customer_id: existing.id, was_created: false };
       }
     }
@@ -1696,9 +1748,9 @@ export class CustomersService {
 
     // Solo verificamos duplicidad por email cuando realmente hay un email.
     // Sin email no aplica el chequeo de unicidad de correo.
-    // D6 — el BLOQUEO de duplicados sigue siendo por organización: el correo
-    // es la llave del login de e-commerce por organización y `users` no tiene
-    // índice único. El operating_scope (S8) solo decide QUÉ coincidencias se
+    // D6 — el BLOQUEO por CORREO es por organización: es la llave del login de
+    // e-commerce por organización y `users` no tiene índice único. El del
+    // DOCUMENTO es por tienda (QUI-1265). El operating_scope (S8) solo decide QUÉ coincidencias se
     // informan (`other_matches`), y se calcula únicamente al haber conflicto.
     const describeMatches = async (id: number, fallback: 'email' | 'document') => {
       // Informativo: si la consulta falla se responde igual el conflicto.
@@ -1756,6 +1808,11 @@ export class CustomersService {
           person_type: true,
           tax_regime: true,
           fiscal_responsibilities: true,
+          store_users: { where: { store_id: storeId }, select: { store_id: true } },
+          user_roles: {
+            where: { roles: { name: 'customer' } },
+            select: { id: true },
+          },
           addresses: {
             where: { type: address_type_enum.billing },
             orderBy: [{ is_primary: 'desc' }, { id: 'desc' }],
@@ -1778,12 +1835,20 @@ export class CustomersService {
       });
 
       if (existingUser) {
+        // QUI-1265 — `in_store: false` deja ofrecer «Agregar a esta tienda».
+        // Solo para clientes: un correo de personal no se puede agregar.
+        const isCustomer = (existingUser.user_roles ?? []).length > 0;
+        const inStore = (existingUser.store_users ?? []).some(
+          (link) => link.store_id === storeId,
+        );
         // Pasamos `details.kind` para que el bulk service pueda generar
         // un mensaje específico ("este correo ya está tomado") y NO un
         // genérico "Resource conflict" en inglés.
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con ese correo; selecciónalo.',
+          isCustomer && !inStore
+            ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda.'
+            : 'Ya existe un cliente con ese correo; selecciónalo.',
           {
             kind: 'email',
             value: effectiveEmail,
@@ -1812,6 +1877,7 @@ export class CustomersService {
               addresses: (existingUser.addresses ?? []).filter(
                 (address) => address.type === address_type_enum.billing,
               ),
+              ...(isCustomer ? { in_store: inStore } : {}),
             }),
           },
         );
@@ -1830,6 +1896,7 @@ export class CustomersService {
         store.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
       );
 
       if (existingByDocument) {
@@ -1837,13 +1904,9 @@ export class CustomersService {
         // service generar la acción sugerida ("usa otro documento") sin
         // hardcodear el copy aquí. `existing_customer` permite a la UI
         // ofrecer "editar cliente" o "agregar como nueva ubicación".
-        const inStore = await this.prisma.store_users.findFirst({
-          where: { store_id: storeId, user_id: existingByDocument.id },
-          select: { id: true },
-        });
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con este documento en la organización',
+          this.documentConflictMessage(existingByDocument),
           {
             kind: 'document',
             value: normalizedDoc.number,
@@ -1861,7 +1924,7 @@ export class CustomersService {
               document_type: existingByDocument.document_type ?? null,
               document_number: existingByDocument.document_number ?? null,
               person_type: existingByDocument.person_type ?? null,
-              in_store: !!inStore,
+              in_store: true,
             },
           },
         );
@@ -2828,13 +2891,12 @@ export class CustomersService {
         user.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
+        user.id,
       );
 
       if (conflict && conflict.id !== user.id) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con este documento en la organización',
-        );
+        throw await this.documentConflict(storeId, user.id, conflict);
       }
     }
 
@@ -3061,12 +3123,23 @@ export class CustomersService {
     });
   }
 
+  /**
+   * Cliente con ese documento. Con `onlyStoreId` solo cuenta esa tienda: es la
+   * regla de QUI-1265 (la cédula es única por tienda, no por organización) y
+   * la que deben usar las búsquedas y validaciones de una tienda.
+   */
   async findByDocumentInOrganization(
     organizationId: number,
     documentNumber: string,
     documentType?: string,
-    /** S8 — solo clientes enlazados a esta tienda (scope operativo STORE). */
+    /** Solo clientes enlazados a esta tienda. */
     onlyStoreId?: number,
+    /**
+     * Cliente al que se le va a poner el documento: se excluye, y se miran
+     * también sus otras tiendas. Su ficha es una sola, así que el documento no
+     * puede quedar repetido en ninguna de ellas.
+     */
+    forCustomerId?: number,
   ): Promise<any | null> {
     // Defensive normalization: callers may pass raw user input (POS lookup,
     // legacy clients, etc.). Stored values are normalized, so we must look
@@ -3099,8 +3172,18 @@ export class CustomersService {
       where.document_type = normalized.type;
     }
     if (onlyStoreId) {
-      where.store_users = { some: { store_id: onlyStoreId } };
+      where.store_users = {
+        some: forCustomerId
+          ? {
+              OR: [
+                { store_id: onlyStoreId },
+                { store: { store_users: { some: { user_id: forCustomerId } } } },
+              ],
+            }
+          : { store_id: onlyStoreId },
+      };
     }
+    if (forCustomerId) where.id = { not: forCustomerId };
 
     const user = await this.prisma.users.findFirst({
       where,
@@ -3112,6 +3195,55 @@ export class CustomersService {
       },
     });
     return user ? withBillingAddress(user) : null;
+  }
+
+  private documentConflictMessage(owner: {
+    id: number;
+    first_name?: string | null;
+    last_name?: string | null;
+    legal_name?: string | null;
+  }): string {
+    const name =
+      owner.legal_name?.trim() ||
+      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
+      `Cliente #${owner.id}`;
+    return `Ya existe un cliente con este documento en esta tienda: ${name}`;
+  }
+
+  /**
+   * 409 por documento repetido al editar o agregar un cliente. Si quien lo
+   * tiene está en otra tienda que este cliente también usa, se nombra la
+   * tienda y no la persona.
+   */
+  private async documentConflict(
+    storeId: number,
+    customerId: number,
+    owner: any,
+  ): Promise<VendixHttpException> {
+    const inStore = (owner.store_users ?? []).some(
+      (link: { store_id: number }) => link.store_id === storeId,
+    );
+    if (inStore) {
+      return new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        this.documentConflictMessage(owner),
+        { kind: 'document', existing_customer_id: owner.id },
+      );
+    }
+    const shared = await this.prisma.stores.findFirst({
+      where: {
+        AND: [
+          { store_users: { some: { user_id: owner.id } } },
+          { store_users: { some: { user_id: customerId } } },
+        ],
+      },
+      select: { name: true },
+    });
+    return new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Este cliente también es de la tienda «${shared?.name ?? 'otra tienda'}», donde otro cliente ya tiene este documento`,
+      { kind: 'document' },
+    );
   }
 
   /**
