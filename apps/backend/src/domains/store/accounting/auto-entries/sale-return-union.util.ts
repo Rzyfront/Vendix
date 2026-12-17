@@ -8,9 +8,11 @@ export type ValueComponents = Map<string, bigint>;
 
 /** Share of a return document on one product (gross, in cents). */
 export interface ReturnDocumentLine {
-  /** `null` = not a product line (shipping, adjustments). */
+  /** `null` = not a catalog product: see `key`. */
   product_id: number | null;
   product_variant_id: number | null;
+  /** Identity of a line without product; empty = nobody knows what it is. */
+  key?: string | null;
   cents: bigint;
   components?: ValueComponents;
 }
@@ -110,7 +112,8 @@ function shareProducts(a: OpenDocument, b: OpenDocument, shared: Pool): void {
  *
  *  1. A note linked to a refund shares value with that refund only.
  *  2. Without a link, they share what both take back of the same product (the
- *     criterion `RefundCoverageService` uses for notes issued by hand).
+ *     criterion `RefundCoverageService` uses for notes issued by hand); see
+ *     `lineIdentityResolver` for the lines that have no product.
  *  3. A document without lines (cancellation refund, return order) does not
  *     say what came back: it is taken as the same return, up to its value, so
  *     that a sale is never reversed twice.
@@ -263,9 +266,119 @@ function productKeyResolver(docs: readonly ReturnDocument[]) {
       .map((line) => line.product_id),
   );
   return (line: ReturnDocumentLine): string => {
-    if (line.product_id == null) return 'other';
+    if (line.product_id == null) return line.key ?? 'unknown';
     const variant = whole_product.has(line.product_id) ? '' : line.product_variant_id;
     return `${line.product_id}:${variant}`;
+  };
+}
+
+export interface SoldLine {
+  id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  product_name?: string | null;
+}
+
+/** Line of an invoice or of a credit note (a note copies its invoice line). */
+export interface BilledLine {
+  product_id: number | null;
+  product_variant_id: number | null;
+  description?: string | null;
+  financial_source_line?: {
+    source_order_item_id: number | null;
+    kind: string;
+  } | null;
+}
+
+export type LineIdentity = Pick<
+  ReturnDocumentLine,
+  'product_id' | 'product_variant_id' | 'key'
+>;
+
+export const SHIPPING_LINE: LineIdentity = {
+  product_id: null,
+  product_variant_id: null,
+  key: 'shipping',
+};
+const UNKNOWN_LINE: LineIdentity = {
+  product_id: null,
+  product_variant_id: null,
+  key: null,
+};
+/** Text `createFromOrder` gives to the shipping line. */
+const SHIPPING_NAME = /^env[ií]o$/i;
+
+/**
+ * Tells which line of the order a billed line and a refunded line are, so both
+ * can be compared: its product (its own, or the one of the order line it comes
+ * from), else the custom item, else shipping. Only a line without product nor
+ * origin goes by its name, as in `order-refunded-lines.util`.
+ *
+ * What cannot be told apart is taken as the same return, so that a sale is
+ * never reversed twice: custom items with the same name, and a line whose text
+ * matches nothing in the order against a refunded line that no document bills.
+ */
+export function lineIdentityResolver(
+  sold: readonly SoldLine[],
+  billed: readonly BilledLine[],
+) {
+  const by_id = new Map(sold.map((line) => [line.id, line]));
+  const nameOf = (value: string | null | undefined) => (value ?? '').trim();
+  const soldAs = (line: BilledLine) => {
+    const name = nameOf(line.description);
+    return name ? sold.filter((row) => nameOf(row.product_name) === name) : [];
+  };
+  const goesByName = (line: BilledLine) =>
+    line.product_id == null && !line.financial_source_line;
+
+  // Custom items that only their name identifies, and it is not unique.
+  const merged = new Map<number, string>();
+  for (const line of billed.filter(goesByName)) {
+    const items = soldAs(line).filter((row) => row.product_id == null);
+    const name = nameOf(line.description);
+    const is_shipping = SHIPPING_NAME.test(name);
+    if (items.length < 2 && !is_shipping) continue;
+    for (const item of items) merged.set(item.id, is_shipping ? 'shipping' : `name:${name}`);
+  }
+  const ofSold = (line: SoldLine): LineIdentity => ({
+    product_id: line.product_id,
+    product_variant_id: line.product_variant_id,
+    key: line.product_id == null ? merged.get(line.id) ?? `item:${line.id}` : null,
+  });
+
+  const ofBilled = (line: BilledLine): LineIdentity => {
+    if (line.product_id != null) {
+      return { product_id: line.product_id, product_variant_id: line.product_variant_id };
+    }
+    const origin = line.financial_source_line;
+    if (origin?.kind === 'shipping') return SHIPPING_LINE;
+    if (origin) {
+      const item = by_id.get(origin.source_order_item_id ?? 0);
+      return item ? ofSold(item) : UNKNOWN_LINE;
+    }
+    const items = soldAs(line);
+    const custom = items.find((row) => row.product_id == null);
+    if (custom) return ofSold(custom);
+    if (SHIPPING_NAME.test(nameOf(line.description))) return SHIPPING_LINE;
+    const products = new Set(items.map((row) => `${row.product_id}:${row.product_variant_id}`));
+    return products.size === 1 ? ofSold(items[0]) : UNKNOWN_LINE;
+  };
+
+  const tokenOf = (line: LineIdentity) =>
+    line.product_id != null ? `product:${line.product_id}` : line.key ?? null;
+  const billed_tokens = new Set(billed.map((line) => tokenOf(ofBilled(line))));
+  /** A refunded line that no document bills may be one nobody can identify. */
+  const ofRefunded = (line: LineIdentity): LineIdentity =>
+    billed_tokens.has(null) && !billed_tokens.has(tokenOf(line)) ? UNKNOWN_LINE : line;
+  return {
+    ofBilled,
+    ofRefundedItem: (line: SoldLine) => ofRefunded(ofSold(line)),
+    refunded_shipping: ofRefunded(SHIPPING_LINE),
+    /** Does one of these billed lines bill one of these refunded ones? */
+    bills: (lines: readonly BilledLine[], refunded: readonly LineIdentity[]) => {
+      const tokens = new Set(refunded.map(tokenOf));
+      return lines.some((line) => tokens.has(tokenOf(ofBilled(line))));
+    },
   };
 }
 

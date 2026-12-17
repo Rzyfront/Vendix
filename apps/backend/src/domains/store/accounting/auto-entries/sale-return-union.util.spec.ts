@@ -1,4 +1,10 @@
-import { ReturnDocument, returnedUnionCents, splitOwnCents } from './sale-return-union.util';
+import {
+  BilledLine,
+  lineIdentityResolver,
+  ReturnDocument,
+  returnedUnionCents,
+  splitOwnCents,
+} from './sale-return-union.util';
 
 const doc = (
   id: number,
@@ -104,5 +110,52 @@ describe('splitOwnCents · lo que a un documento le falta por reversar', () => {
         left: map({ base: 90000, 'tax:iva': 19000 }),
       }),
     ).toEqual([50000n, 9500n]);
+  });
+});
+
+describe('lineIdentityResolver · qué línea de la orden es cada línea', () => {
+  const item = (id: number, product_name: string, product_id: number | null = null) => ({
+    id, product_id, product_variant_id: null, product_name,
+  });
+  const text = (description: string): BilledLine => ({
+    product_id: null, product_variant_id: null, description,
+  });
+  const from = (source_order_item_id: number | null, kind = 'item'): BilledLine => ({
+    ...text('Participación Cuenta 1'),
+    financial_source_line: { source_order_item_id, kind },
+  });
+
+  it('el origen de la línea manda sobre su nombre, y resuelve al producto de la orden', () => {
+    const sold = [item(1, 'Cable', 501), item(7, 'Servicio'), item(8, 'Servicio')];
+    const of = lineIdentityResolver(sold, [from(1), from(7), from(8)]);
+    expect(of.ofBilled(from(1)).product_id).toBe(501);
+    expect(of.ofBilled(from(8)).key).toBe(of.ofRefundedItem(sold[2]).key);
+    expect(of.ofBilled(from(7)).key).not.toBe(of.ofRefundedItem(sold[2]).key);
+    expect(of.ofBilled(from(null, 'shipping')).key).toBe('shipping');
+  });
+
+  it('sin origen: el nombre; si se repite, los dos ítems se toman como uno', () => {
+    const sold = [item(7, 'Servicio'), item(8, 'Servicio'), item(9, 'Transporte')];
+    const of = lineIdentityResolver(sold, sold.map((row) => text(` ${row.product_name} `)));
+    expect(of.ofBilled(text('Servicio')).key).toBe(of.ofRefundedItem(sold[0]).key);
+    expect(of.ofRefundedItem(sold[0]).key).toBe(of.ofRefundedItem(sold[1]).key);
+    expect(of.ofRefundedItem(sold[2]).key).not.toBe(of.ofRefundedItem(sold[0]).key);
+  });
+
+  it('un ítem llamado como el flete no se distingue de él; «Transporte» sí', () => {
+    const sold = [item(7, 'Envio'), item(8, 'Transporte')];
+    const of = lineIdentityResolver(sold, [text('Envio'), text('Envio'), text('Transporte')]);
+    expect(of.ofRefundedItem(sold[0]).key).toBe(of.refunded_shipping.key);
+    expect(of.ofBilled(text('Transporte')).key).toBe('item:8');
+  });
+
+  it('texto que no está en la orden: solo puede ser lo que ningún documento factura', () => {
+    const sold = [item(7, 'Instalación'), item(8, 'Transporte'), item(1, 'Cable', 501)];
+    const billed = [text('Montaje'), text('Transporte'), text('Cable')];
+    const of = lineIdentityResolver(sold, billed);
+    expect(of.ofBilled(billed[0]).key).toBeNull();
+    expect(of.ofRefundedItem(sold[0]).key).toBeNull();
+    expect(of.ofRefundedItem(sold[1]).key).toBe('item:8');
+    expect(of.ofRefundedItem(sold[2]).product_id).toBe(501);
   });
 });

@@ -75,13 +75,22 @@ const ORDER = 70;
 const A = 501; // product A
 const B = 502; // product B
 
-/** A sold line with its own tax; `product: null` = shipping. */
+/**
+ * A sold line with its own tax. `product: null` = shipping, or a POS custom
+ * item when it has a `name` (the order keeps it without product).
+ */
 interface Part {
   product: number | null;
   base: number;
   tax: number;
   type: 'iva' | 'inc';
+  /** `order_items.id` */
+  item?: number;
+  name?: string;
+  /** Text of the invoice line, when it was edited before issuing. */
+  billed_as?: string;
 }
+const isShipping = (part: Part) => part.product == null && part.name === undefined;
 const sumOf = (parts: Part[], pick: (part: Part) => number) =>
   Math.round(parts.reduce((acc, part) => acc + pick(part), 0) * 100) / 100;
 const grossOf = (parts: Part[]) => sumOf(parts, (part) => part.base + part.tax);
@@ -276,6 +285,18 @@ const build = () => {
         { account_code: '130505', debit_amount: 0, credit_amount: amount },
       ],
     });
+  const tipCollected = (tip: number) =>
+    post({
+      source_type: 'payment.received',
+      source_id: 901,
+      organization_id: ORG,
+      store_id: STORE,
+      description: 'Recaudo factura - Pago #901',
+      lines: [
+        { account_code: '110505', debit_amount: tip, credit_amount: 0 },
+        { account_code: '238005', debit_amount: 0, credit_amount: tip },
+      ],
+    });
   /** POS sale: the collection recognised revenue and taxes. */
   const posSale = (base = 1000) => {
     t.payments.push({ id: 900, order_id: ORDER });
@@ -407,7 +428,7 @@ const build = () => {
   };
 
   /** Same three documents with explicit lines, each one with its own tax. */
-  const documentRow = (id: number, parts: Part[]) => ({
+  const documentRow = (id: number, parts: Part[], split = false) => ({
     id,
     organization_id: ORG,
     order_id: ORDER,
@@ -424,26 +445,41 @@ const build = () => {
         tax_rate: money((part.tax / part.base) * 100),
       })),
     invoice_items: parts.map((part) => ({
-      product_id: part.product,
+      // A split account bills participations: no product, only their origin
+      // (`projectFinancialAccountInvoice`). Its notes copy the same line.
+      product_id: split ? null : part.product,
       product_variant_id: null,
-      description: part.product == null ? 'Envio' : 'Producto',
+      description: split
+        ? `Participación Cuenta 1 · orden 70 · ${part.name ?? 'Producto'}`
+        : part.billed_as ?? part.name ?? (part.product == null ? 'Envio' : 'Producto'),
+      financial_source_line: split
+        ? {
+            kind: isShipping(part) ? 'shipping' : 'item',
+            source_order_item_id: isShipping(part) ? null : itemId(part),
+          }
+        : null,
       total_amount: money(part.base + part.tax),
       tax_amount: part.tax,
       invoice_taxes: part.tax > 0 ? [{ tax_type: part.type, tax_amount: part.tax }] : [],
     })),
   });
-  const invoiceOf = async (id: number, parts: Part[], row: Row = {}) => {
-    t.invoices.push({ ...documentRow(id, parts), invoice_type: 'sales_invoice', ...row });
+  const itemId = (part: Part) => part.item ?? part.product;
+  /** The whole order, when its documents only carry a part of it. */
+  let order_parts: Part[] = [];
+  const invoiceOf = async (id: number, parts: Part[], row: Row = {}, self = 0) => {
+    order_parts = [...order_parts, ...parts];
+    t.invoices.push({ ...documentRow(id, parts, row.financial_account_id != null), invoice_type: 'sales_invoice', ...row });
     if (row.accounting_status === 'not_applicable' || row.status === 'draft') return null;
     return service.onInvoiceValidated({
       invoice_id: id,
       organization_id: ORG,
       store_id: STORE,
       subtotal: sumOf(parts, (part) => part.base),
-      shipping_amount: sumOf(parts, (part) => (part.product == null ? part.base : 0)),
+      shipping_amount: sumOf(parts, (part) => (isShipping(part) ? part.base : 0)),
       tax_amount: taxOf(parts),
       tax_breakdown: breakdownOf(parts),
       total: grossOf(parts),
+      withholding_breakdown: self ? [self_line(self) as any] : [],
     });
   };
   const noteOf = async (
@@ -454,7 +490,7 @@ const build = () => {
     const related = t.invoices.find((i) => i.id === (opts.of ?? 10))!;
     if (!t.invoices.some((i) => i.id === id)) {
       t.invoices.push({
-        ...documentRow(id, parts),
+        ...documentRow(id, parts, related.financial_account_id != null),
         invoice_type: 'credit_note',
         refund_id: opts.refund_id ?? null,
         related_invoice_id: related.id,
@@ -473,11 +509,13 @@ const build = () => {
   };
   const refundRow = (id: number, parts: Part[], no_items = false) => {
     if (t.refunds.some((r) => r.id === id)) return;
-    const products = parts.filter((part) => part.product != null);
-    const shipping = parts.filter((part) => part.product == null);
+    const products = parts.filter((part) => !isShipping(part));
+    const shipping = parts.filter(isShipping);
     const itemOf = (part: Part) => ({
+      id: itemId(part),
       product_id: part.product,
       product_variant_id: null,
+      product_name: part.name ?? 'Producto',
       order_item_taxes: part.tax > 0 ? [{ tax_type: part.type, tax_amount: part.tax }] : [],
     });
     t.refunds.push({
@@ -501,7 +539,9 @@ const build = () => {
         shipping_cost: grossOf(shipping),
         shipping_tax_amount: taxOf(shipping),
         shipping_tax_type: shipping[0]?.type ?? null,
-        order_items: products.map(itemOf),
+        order_items: (order_parts.length ? order_parts : parts)
+          .filter((part) => !isShipping(part))
+          .map(itemOf),
       },
     });
   };
@@ -514,8 +554,8 @@ const build = () => {
         organization_id: ORG,
         store_id: STORE,
         amount: grossOf(parts),
-        subtotal: sumOf(parts, (part) => (part.product == null ? 0 : part.base)),
-        shipping: sumOf(parts, (part) => (part.product == null ? part.base + part.tax : 0)),
+        subtotal: sumOf(parts, (part) => (isShipping(part) ? 0 : part.base)),
+        shipping: sumOf(parts, (part) => (isShipping(part) ? part.base + part.tax : 0)),
         tax_amount: taxOf(parts),
         tax_breakdown: breakdownOf(parts),
         effective_channel: 'cash',
@@ -535,7 +575,7 @@ const build = () => {
         0,
       ) / 100;
 
-  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, posSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
+  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
 };
 
 type Ctx = ReturnType<typeof build>;
@@ -1044,19 +1084,22 @@ describe('Orden refacturada a otro titular sin solicitud de datos (QUI-1231)', (
   it('cuentas divididas: la nota total de una no la vuelve sustituida por la otra', async () => {
     const half = (product: number): Part[] => [{ product, base: 500, tax: 95, type: 'iva' }];
     for (const second_before_note of [true, false]) {
-      const ctx = build();
-      const second = () => ctx.invoiceOf(second_before_note ? 11 : 40, half(B), {
-        financial_account_id: second_before_note ? null : 2,
-      });
-      await ctx.invoiceOf(10, half(A), {
-        financial_account_id: second_before_note ? null : 1,
-      });
-      if (second_before_note) await second();
-      await ctx.noteOf(20, half(A));
-      if (!second_before_note) await second();
-      await ctx.refundOf(31, half(A));
-      expect(ctx.balance('417505')).toBe(500);
-      expect(ctx.balance('240802')).toBe(-95);
+      for (const note_first of [true, false]) {
+        const ctx = build();
+        // Split accounts bill participations: their lines have no product.
+        const second = () => ctx.invoiceOf(second_before_note ? 11 : 40, half(B), {
+          financial_account_id: 2,
+        });
+        await ctx.invoiceOf(10, half(A), { financial_account_id: 1 });
+        if (second_before_note) await second();
+        const events = [() => ctx.noteOf(20, half(A)), () => ctx.refundOf(31, half(A))];
+        if (!note_first) events.reverse();
+        await events[0]();
+        if (!second_before_note) await second();
+        await events[1]();
+        expect(ctx.balance('417505')).toBe(500);
+        expect(ctx.balance('240802')).toBe(-95);
+      }
     }
   });
 });
@@ -1222,6 +1265,304 @@ describe('Alcance de la factura y de sus reembolsos (QUI-1231)', () => {
       expect(ctx.balance('240802')).toBe(-152);
     }
   });
+});
+
+describe('Líneas de factura sin producto (QUI-1231, QUI-1244)', () => {
+  const custom = (item: number, name: string, base: number, billed_as?: string): Part => ({
+    product: null, item, name, billed_as, base, tax: Math.round(base * 19) / 100, type: 'iva',
+  });
+  const INSTALL = custom(7, 'Instalación', 100);
+  const TRANSPORT = custom(8, 'Transporte especial', 50);
+  const CATALOG: Part = { product: A, item: 1, name: 'Cable', base: 400, tax: 76, type: 'iva' };
+  const OTHER: Part = { product: B, item: 2, name: 'Tubo', base: 600, tax: 114, type: 'iva' };
+  const SHIPPING: Part = { product: null, base: 30, tax: 5.7, type: 'iva' };
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  const SELF = 25;
+
+  const permutations = <T,>(list: T[]): T[][] =>
+    list.length < 2
+      ? [list]
+      : list.flatMap((head, i) =>
+          permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [head, ...rest]),
+        );
+
+  /** Every arrival order, each event twice: `returned` goes back exactly once. */
+  const check = async (params: {
+    sold: Part[];
+    notes: { parts: Part[]; refund_id?: number }[];
+    refunds: Part[][];
+    returned: Part[];
+    split?: boolean;
+  }) => {
+    const { sold, notes, refunds, returned } = params;
+    const documents = [...notes.map((_, i) => `n${i}`), ...refunds.map((_, i) => `r${i}`)];
+    for (const order of permutations(documents)) {
+      const ctx = build();
+      await ctx.invoiceOf(10, sold, params.split ? { financial_account_id: 1 } : {}, SELF);
+      ctx.collect(grossOf(sold));
+      for (const doc of [...order, ...order]) {
+        const i = Number(doc.slice(1));
+        if (doc[0] === 'n') await ctx.noteOf(20 + i, notes[i].parts, { refund_id: notes[i].refund_id });
+        else await ctx.refundOf(31 + i, refunds[i]);
+      }
+      const paid = refunds.flat();
+      const freight = sumOf(sold.filter(isShipping), (part) => part.base);
+      const self_left = round(SELF - (SELF * grossOf(returned)) / grossOf(sold));
+      expect({
+        order,
+        ingreso: round(ctx.balance('417505') + ctx.balance('414505') + freight),
+        iva: round(taxOf(sold) + ctx.balance('240802')),
+        caja: ctx.balance('110505'),
+        cartera: ctx.balance('130505'),
+        autorretencion: ctx.balance('135510'),
+        pasivo: ctx.balance('236570'),
+      }).toEqual({
+        order,
+        ingreso: sumOf(returned, (part) => part.base),
+        iva: taxOf(returned),
+        caja: round(grossOf(sold) - grossOf(paid)),
+        cartera: round(grossOf(paid) - grossOf(returned)),
+        autorretencion: self_left,
+        pasivo: round(-self_left),
+      });
+    }
+  };
+
+  for (const split of [false, true]) {
+    const kind = split ? 'cuenta dividida' : 'factura de la orden';
+    const sold = [INSTALL, TRANSPORT, CATALOG, SHIPPING];
+
+    it(`${kind}: nota de un ítem personalizado y reembolso de otro`, async () => {
+      await check({
+        sold, split,
+        notes: [{ parts: [INSTALL] }],
+        refunds: [[TRANSPORT]],
+        returned: [INSTALL, TRANSPORT],
+      });
+      // With the note linked to its own refund, and another one next to them.
+      await check({
+        sold, split,
+        notes: [{ parts: [INSTALL], refund_id: 31 }],
+        refunds: [[INSTALL], [TRANSPORT]],
+        returned: [INSTALL, TRANSPORT],
+      });
+    });
+
+    it(`${kind}: nota y reembolso del mismo ítem personalizado`, async () => {
+      for (const refund_id of [31, undefined]) {
+        await check({
+          sold, split,
+          notes: [{ parts: [INSTALL], refund_id }],
+          refunds: [[INSTALL]],
+          returned: [INSTALL],
+        });
+      }
+    });
+
+    it(`${kind}: nota de un ítem personalizado y reembolso que trae flete`, async () => {
+      await check({
+        sold, split,
+        notes: [{ parts: [INSTALL] }],
+        refunds: [[CATALOG, SHIPPING]],
+        returned: [INSTALL, CATALOG, SHIPPING],
+      });
+      for (const refund_id of [31, undefined]) {
+        await check({
+          sold, split,
+          notes: [{ parts: [INSTALL], refund_id }],
+          refunds: [[INSTALL, SHIPPING]],
+          returned: [INSTALL, SHIPPING],
+        });
+      }
+    });
+
+    it(`${kind}: nota y reembolso del mismo 40 %, de catálogo`, async () => {
+      for (const refund_id of [31, undefined]) {
+        await check({
+          sold: [CATALOG, OTHER], split,
+          notes: [{ parts: [CATALOG], refund_id }],
+          refunds: [[CATALOG]],
+          returned: [CATALOG],
+        });
+      }
+    });
+
+    it(`${kind}: nota del 40 % y reembolso de otro producto`, async () => {
+      await check({
+        sold: [CATALOG, OTHER], split,
+        notes: [{ parts: [CATALOG] }],
+        refunds: [[OTHER]],
+        returned: [CATALOG, OTHER],
+      });
+    });
+  }
+
+  it('cuentas divididas: el reembolso reversa la autorretención de la cuenta que facturó el producto', async () => {
+    for (const refund_id of [31, undefined]) {
+      for (const note_first of [true, false]) {
+        const ctx = build();
+        await ctx.invoiceOf(10, [CATALOG, SHIPPING], { financial_account_id: 1 }, 10);
+        await ctx.invoiceOf(11, [OTHER], { financial_account_id: 2 }, 15);
+        ctx.collect(1190 + 35.7);
+        const events = [
+          () => ctx.noteOf(20, [OTHER], { of: 11, refund_id }),
+          () => ctx.refundOf(31, [OTHER, SHIPPING]),
+        ];
+        if (!note_first) events.reverse();
+        for (const run of [...events, ...events]) await run();
+        expect(ctx.balance('236570')).toBe(-10);
+        expect(ctx.balance('417505')).toBe(600);
+        expect(ctx.balance('414505')).toBe(0);
+        expect(ctx.balance('240802')).toBe(-76);
+        expect(ctx.balance('130505')).toBe(0);
+      }
+    }
+  });
+
+  describe('dos ítems personalizados con el mismo nombre', () => {
+    const FIRST = custom(7, 'Servicio', 100);
+    const SECOND = custom(8, 'Servicio', 50);
+    const sold = [FIRST, SECOND, CATALOG];
+
+    it('cuenta dividida: la línea dice de qué ítem viene', async () => {
+      await check({
+        sold, split: true,
+        notes: [{ parts: [FIRST] }],
+        refunds: [[SECOND]],
+        returned: [FIRST, SECOND],
+      });
+    });
+
+    it('factura de la orden, nota ligada: exacto', async () => {
+      await check({
+        sold,
+        notes: [{ parts: [FIRST], refund_id: 31 }],
+        refunds: [[FIRST], [SECOND]],
+        returned: [FIRST, SECOND],
+      });
+    });
+
+    it('factura de la orden, sin ligar: no se distinguen y se toman como la misma', async () => {
+      await check({
+        sold,
+        notes: [{ parts: [FIRST] }],
+        refunds: [[SECOND]],
+        returned: [FIRST],
+      });
+    });
+  });
+
+  it('la factura cambió el nombre del ítem: sigue siendo la misma devolución', async () => {
+    const RENAMED = custom(7, 'Instalación', 100, 'Instalación de aire acondicionado');
+    for (const refund_id of [31, undefined]) {
+      await check({
+        sold: [RENAMED, TRANSPORT, CATALOG],
+        notes: [{ parts: [RENAMED], refund_id }],
+        refunds: [[RENAMED]],
+        returned: [RENAMED],
+      });
+    }
+    // The other item kept its name: it is another return.
+    await check({
+      sold: [RENAMED, TRANSPORT, CATALOG],
+      notes: [{ parts: [RENAMED] }],
+      refunds: [[TRANSPORT]],
+      returned: [RENAMED, TRANSPORT],
+    });
+  });
+
+  it('línea sin producto, sin origen y sin nombre', async () => {
+    const BLANK = custom(7, 'Instalación', 100, '');
+    for (const refund_id of [31, undefined]) {
+      await check({
+        sold: [BLANK, TRANSPORT, CATALOG],
+        notes: [{ parts: [BLANK], refund_id }],
+        refunds: [[BLANK]],
+        returned: [BLANK],
+      });
+    }
+    await check({
+      sold: [BLANK, TRANSPORT, CATALOG],
+      notes: [{ parts: [BLANK] }],
+      refunds: [[TRANSPORT, CATALOG]],
+      returned: [BLANK, TRANSPORT, CATALOG],
+    });
+  });
+
+  it('dos líneas renombradas: no se distinguen y la venta nunca se reversa dos veces', async () => {
+    const X = custom(7, 'Instalación', 100, 'Servicio 1');
+    const Y = custom(8, 'Transporte especial', 50, 'Servicio 2');
+    await check({
+      sold: [X, Y, CATALOG],
+      notes: [{ parts: [X] }],
+      refunds: [[Y]],
+      returned: [X],
+    });
+  });
+
+  it('producto de catálogo facturado como texto libre con su nombre', async () => {
+    const ctx = build();
+    await ctx.invoiceOf(10, [CATALOG, OTHER]);
+    ctx.collect(1190);
+    for (const row of ctx.t.invoices[0].invoice_items) row.product_id = null;
+    await ctx.refundOf(31, [CATALOG]);
+    await ctx.noteOf(20, [{ ...CATALOG, product: null }]);
+    expect(ctx.balance('417505')).toBe(400);
+    await ctx.noteOf(21, [{ ...OTHER, product: null }]);
+    expect(ctx.balance('417505')).toBe(1000);
+    expect(ctx.balance('240802')).toBe(0);
+  });
+});
+
+describe('Autorretención original pendiente en la bandeja (QUI-1230)', () => {
+  it('re-emisión: al reintentar la original queda una sola', async () => {
+    const ctx = build();
+    ctx.posSale();
+    ctx.failing.add('invoice.self_withholding');
+    await ctx.invoice(10, { self: 25 });
+    ctx.failing.clear();
+    ctx.t.invoice_data_requests.push({
+      order_id: ORDER, invoice_id: 10, status: 'completed', new_invoice_id: 11,
+    });
+    await ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } });
+    await ctx.invoice(11, { self: 25 });
+    ctx.retryTray();
+    expect(ctx.balance('236570')).toBe(-25);
+    expect(ctx.balance('135510')).toBe(25);
+  });
+});
+
+describe('Orden anulada con propina (QUI-1231)', () => {
+  it('la propina sale de su pasivo y la cartera queda en cero, en ambos órdenes', async () => {
+    for (const note_first of [true, false]) {
+      const ctx = build();
+      await ctx.invoice(10);
+      ctx.collect(1190);
+      // Tip collected with the sale: liability, never in the invoice.
+      ctx.tipCollected(100);
+      const events = [
+        () => ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } }),
+        () => ctx.refund(31, 1000, { no_items: true, tip: 100 }),
+      ];
+      if (!note_first) events.reverse();
+      for (const run of [...events, ...events]) await run();
+      expect(ctx.balance('417505')).toBe(1000);
+      expect(ctx.balance('240802')).toBe(0);
+      expect(ctx.balance('238005')).toBe(0);
+      expect(ctx.balance('130505')).toBe(0);
+      expect(ctx.balance('110505')).toBe(0);
+    }
+  });
+});
+
+it('un reembolso lee una sola vez las devoluciones de la orden', async () => {
+  const ctx = build();
+  await ctx.invoice(10, { self: 25 });
+  ctx.collect(1190);
+  await ctx.note(20, 400, { refund_id: 31 });
+  ctx.db.invoice_data_requests.findMany.mockClear();
+  await ctx.refund(31, 400);
+  expect(ctx.db.invoice_data_requests.findMany).toHaveBeenCalledTimes(1);
 });
 
 describe('Entrega del reembolso manual con un fallo dentro de su transacción (QUI-1243)', () => {

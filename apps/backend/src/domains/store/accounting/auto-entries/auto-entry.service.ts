@@ -53,10 +53,13 @@ import {
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { revenueAccountCandidates } from './revenue-account-candidates';
 import {
+  LineIdentity,
   RETURN_ROUNDING_CENTS,
   ReturnDocument,
+  SHIPPING_LINE,
   ValueComponents,
   addComponents,
+  lineIdentityResolver,
   returnedUnionCents,
   sharedReturnValue,
   splitOwnCents,
@@ -288,6 +291,7 @@ function invoiceItemComponents(
     invoice_taxes?: readonly TaxRow[];
   },
   document_taxes: readonly TaxRow[],
+  identity: LineIdentity,
 ): ValueComponents {
   const gross = toCents(item.total_amount);
   const tax = toCents(item.tax_amount);
@@ -298,9 +302,27 @@ function invoiceItemComponents(
     const distance = (row: TaxRow) => Math.abs(Number(row.tax_rate ?? 0) - rate);
     rows = [...document_taxes].sort((a, b) => distance(a) - distance(b)).slice(0, 1);
   }
-  const is_shipping = item.product_id == null && SHIPPING_ITEM.test(item.description ?? '');
+  const is_shipping =
+    identity.key === SHIPPING_LINE.key ||
+    (identity.product_id == null &&
+      !identity.key &&
+      SHIPPING_ITEM.test(item.description ?? ''));
   return valueComponents(is_shipping ? 'shipping' : 'base', gross, tax, rows);
 }
+
+const BILLED_LINE_SELECT = {
+  product_id: true,
+  product_variant_id: true,
+  description: true,
+  financial_source_line: { select: { source_order_item_id: true, kind: true } },
+} as const;
+
+const SOLD_LINE_SELECT = {
+  id: true,
+  product_id: true,
+  product_variant_id: true,
+  product_name: true,
+} as const;
 
 type ReturnReader = Pick<
   Prisma.TransactionClient,
@@ -329,7 +351,8 @@ interface OrderReturns {
     invoice_taxes: TaxRow[];
   }[];
   notes: (ReturnDocument & { invoice_id: number | null; skipped: boolean })[];
-  refunds: ReturnDocument[];
+  /** `billed_in`: first invoice that bills a line of the refund. */
+  refunds: (ReturnDocument & { billed_in?: number | null })[];
   /** Does a return made on this date belong to `invoices`? */
   covers: (date: Date | null | undefined) => boolean;
 }
@@ -1540,6 +1563,8 @@ export class AutoEntryService {
     source_id: number;
     description: string;
     user_id?: number;
+    /** Returns of the order, when the caller already read them. */
+    returns?: OrderReturns;
   }, transaction?: Prisma.TransactionClient): Promise<void> {
     const original_cents = getCents(params.original_total);
     if (original_cents <= 0n) return;
@@ -1555,7 +1580,21 @@ export class AutoEntryService {
       this.postedLedger(params.organization_id, origin, 'debit'),
       this.postedLedger(params.organization_id, origin, 'credit'),
     ]);
-    if (advance.size === 0 && payable.size === 0) return;
+    if (advance.size === 0 && payable.size === 0) {
+      // QUI-1230: the original may still wait in the tray. Its retry posts it
+      // whole, so it counts as posted, like the pending reversals below.
+      const [original] = await this.pendingEntries(params.organization_id, origin);
+      for (const line of original?.lines ?? []) {
+        for (const [ledger, amount] of [
+          [advance, line.debit_amount],
+          [payable, line.credit_amount],
+        ] as const) {
+          if (amount > 0)
+            ledger.set(line.account_code, (ledger.get(line.account_code) ?? 0) + amount);
+        }
+      }
+      if (advance.size === 0 && payable.size === 0) return;
+    }
 
     // Cumulative cap: what earlier reversals of THIS invoice already took
     // back (tagged in their description) is never reversed again, so the sum
@@ -1577,6 +1616,7 @@ export class AutoEntryService {
           params.original_invoice_id,
           params.current,
           transaction,
+          params.returns,
         ),
       ]);
     // A reversal waiting in the tray posts its stored lines when retried.
@@ -1786,6 +1826,7 @@ export class AutoEntryService {
           accounting_status: true,
           created_at: true,
           invoice_taxes: { select: { tax_type: true, tax_amount: true } },
+          invoice_items: { select: BILLED_LINE_SELECT },
         },
       }),
       db.invoices.findMany({
@@ -1810,9 +1851,7 @@ export class AutoEntryService {
           },
           invoice_items: {
             select: {
-              product_id: true,
-              product_variant_id: true,
-              description: true,
+              ...BILLED_LINE_SELECT,
               total_amount: true,
               tax_amount: true,
               invoice_taxes: { select: { tax_type: true, tax_amount: true } },
@@ -1838,8 +1877,7 @@ export class AutoEntryService {
               tax_amount: true,
               order_items: {
                 select: {
-                  product_id: true,
-                  product_variant_id: true,
+                  ...SOLD_LINE_SELECT,
                   order_item_taxes: { select: { tax_type: true, tax_amount: true } },
                 },
               },
@@ -1852,6 +1890,7 @@ export class AutoEntryService {
               shipping_tax_type: true,
               order_items: {
                 select: {
+                  ...SOLD_LINE_SELECT,
                   order_item_taxes: { select: { tax_type: true, tax_amount: true } },
                 },
               },
@@ -1944,7 +1983,14 @@ export class AutoEntryService {
       );
     });
     const linkable = new Set(billed_refunds.map((row) => row.id));
-    const refunds: ReturnDocument[] = billed_refunds
+    const identity = lineIdentityResolver(
+      [
+        ...(refund_rows[0]?.orders?.order_items ?? []),
+        ...refund_rows.flatMap((row) => row.refund_items.flatMap((item) => item.order_items ?? [])),
+      ].filter((line, index, all) => all.findIndex((row) => row.id === line.id) === index),
+      [...invoices, ...note_rows].flatMap((row) => row.invoice_items ?? []),
+    );
+    const refunds: OrderReturns['refunds'] = billed_refunds
       .filter((row) => isCurrent(row.id) || row.state === 'completed')
       .map((row) => {
         const value =
@@ -1972,8 +2018,44 @@ export class AutoEntryService {
           (row.orders?.order_items ?? []).flatMap((item) => item.order_item_taxes),
         );
         addComponents(components, shipping);
+        const lines = [
+          ...row.refund_items.map((item) => ({
+            ...(item.order_items
+              ? identity.ofRefundedItem(item.order_items)
+              : { product_id: null, product_variant_id: null }),
+            cents: toCents(item.refund_amount),
+            // Old rows do not say their tax: the note does.
+            components:
+              item.tax_amount == null
+                ? undefined
+                : valueComponents(
+                    'base',
+                    toCents(item.refund_amount),
+                    toCents(item.tax_amount),
+                    item.order_items?.order_item_taxes ?? [],
+                  ),
+          })),
+          // Only shipping came back: that is known even without product lines.
+          ...(row.refund_items.length || (shipping_gross > 0n && value === shipping_gross)
+            ? [
+                {
+                  ...identity.refunded_shipping,
+                  cents: shipping_gross,
+                  components: shipping,
+                },
+              ]
+            : []),
+        ];
+        // The goods say which split account billed them; shipping, only alone.
+        const goods = lines.filter((line) => line.key !== SHIPPING_LINE.key);
+        const told = (goods.length ? goods : lines).filter((line) => line.cents > 0n);
+        const billed_in = invoices.find(
+          (invoice) =>
+            invoice.status !== 'draft' && identity.bills(invoice.invoice_items ?? [], told),
+        )?.id;
         return {
           id: row.id,
+          billed_in,
           components,
           cents: isCurrent(row.id)
             ? current.cents ?? 0n
@@ -1981,34 +2063,7 @@ export class AutoEntryService {
               value > 0n
               ? value
               : toCents(row.amount),
-          lines: [
-            ...row.refund_items.map((item) => ({
-              product_id: item.order_items?.product_id ?? null,
-              product_variant_id: item.order_items?.product_variant_id ?? null,
-              cents: toCents(item.refund_amount),
-              // Old rows do not say their tax: the note does.
-              components:
-                item.tax_amount == null
-                  ? undefined
-                  : valueComponents(
-                      'base',
-                      toCents(item.refund_amount),
-                      toCents(item.tax_amount),
-                      item.order_items?.order_item_taxes ?? [],
-                    ),
-            })),
-            // Only shipping came back: that is known even without product lines.
-            ...(row.refund_items.length || (shipping_gross > 0n && value === shipping_gross)
-              ? [
-                  {
-                    product_id: null,
-                    product_variant_id: null,
-                    cents: shipping_gross,
-                    components: shipping,
-                  },
-                ]
-              : []),
-          ],
+          lines,
         };
       });
     if (current.kind === 'refund' && !refunds.some((doc) => doc.id === current.id)) {
@@ -2022,12 +2077,14 @@ export class AutoEntryService {
         cents: toCents(row.total_amount),
         refund_id:
           row.refund_id != null && linkable.has(row.refund_id) ? row.refund_id : null,
-        lines: row.invoice_items.map((item) => ({
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id,
-          cents: toCents(item.total_amount),
-          components: invoiceItemComponents(item, row.invoice_taxes),
-        })),
+        lines: row.invoice_items.map((item) => {
+          const line = identity.ofBilled(item);
+          return {
+            ...line,
+            cents: toCents(item.total_amount),
+            components: invoiceItemComponents(item, row.invoice_taxes, line),
+          };
+        }),
         invoice_id: row.related_invoice_id,
         skipped: row.accounting_status === 'not_applicable',
       })),
@@ -2035,13 +2092,17 @@ export class AutoEntryService {
     };
   }
 
-  /** Invoice a refund takes value from: the one of its note, else the first live one. */
+  /**
+   * Invoice a refund takes value from: the one of its note, else the one that
+   * billed what came back (split accounts), else the first live one.
+   */
   private static invoiceOfRefund(
     returns: OrderReturns,
     refund_id: number,
   ): number | null {
     return (
       returns.notes.find((note) => note.refund_id === refund_id)?.invoice_id ??
+      returns.refunds.find((refund) => refund.id === refund_id)?.billed_in ??
       returns.invoices[0]?.id ??
       null
     );
@@ -2053,6 +2114,7 @@ export class AutoEntryService {
     invoice_id: number,
     current: CurrentReturn,
     transaction?: Prisma.TransactionClient,
+    known_returns?: OrderReturns,
   ): Promise<{ cents: bigint; documents: number }> {
     const db: ReturnReader = transaction ?? this.prisma.withoutScope();
     const invoice = await db.invoices.findFirst({
@@ -2075,12 +2137,9 @@ export class AutoEntryService {
         documents: rows.length,
       };
     }
-    const returns = await this.orderReturns(
-      organization_id,
-      invoice.order_id,
-      current,
-      db,
-    );
+    const returns =
+      known_returns ??
+      (await this.orderReturns(organization_id, invoice.order_id, current, db));
     const notes = returns.notes.filter((note) => note.invoice_id === invoice_id);
     const refunds = returns.refunds.filter(
       (refund) => AutoEntryService.invoiceOfRefund(returns, refund.id) === invoice_id,
@@ -2231,6 +2290,8 @@ export class AutoEntryService {
     order_id: number;
     current: CurrentReturn;
     transaction?: Prisma.TransactionClient;
+    /** Returns of the order, when the caller already read them. */
+    returns?: OrderReturns;
   }): Promise<OwnSaleReversal | null> {
     const { organization_id, order_id, current } = params;
     const db: ReturnReader = params.transaction ?? this.prisma.withoutScope();
@@ -2248,7 +2309,8 @@ export class AutoEntryService {
     });
     if (!has_notes) return null;
 
-    const returns = await this.orderReturns(organization_id, order_id, current, db);
+    const returns =
+      params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
     const invoices = returns.invoices.filter(
       (invoice) => invoice.accounting_status !== 'not_applicable',
     );
@@ -8305,6 +8367,7 @@ export class AutoEntryService {
       id: data.refund_id,
       cents: toCents(sale_value),
     };
+    let order_returns: OrderReturns | undefined;
     // L2: a refund/return of an invoiced order with autorretención reverses
     // it, up to the value returned so far (QUI-1244): a credit note of the
     // same return leaves nothing to reverse, one of another return does not
@@ -8327,6 +8390,7 @@ export class AutoEntryService {
             current,
             transaction ?? this.prisma.withoutScope(),
           );
+          order_returns = returns;
           const invoice_id = AutoEntryService.invoiceOfRefund(returns, data.refund_id);
           const invoice = returns.invoices.find((row) => row.id === invoice_id);
           if (!invoice) return;
@@ -8338,6 +8402,7 @@ export class AutoEntryService {
               original_total: Number(invoice.total_amount ?? 0),
               returned_total: sale_value,
               current,
+              returns,
               description: `Reversa autorretención ${from_return_order ? 'devolución' : 'reembolso'} #${data.refund_id}`,
               user_id: data.user_id,
             },
@@ -8506,6 +8571,7 @@ export class AutoEntryService {
             order_id: data.order_id,
             current,
             transaction,
+            returns: order_returns,
           })
         : null;
     if (lane?.posted_entry_id != null) return { id: lane.posted_entry_id };
