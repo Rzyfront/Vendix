@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
+import { StoreUsersController } from './store-users.controller';
+import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 import { StoreUsersService, parseIdList } from './store-users.service';
 import {
   QueryStaffLookupDto,
@@ -173,12 +175,43 @@ describe('StoreUsersService — resolver usuarios por ids', () => {
     expect(call.take).toBe(10);
   });
 
-  it('QUI-1284: include_inactive trae también a quien ya no está activo', async () => {
-    await service.findAll({ include_inactive: 'true', exclude_role: 'customer' });
+  describe('QUI-1284: personal para los filtros de los reportes', () => {
+    afterEach(() => jest.restoreAllMocks());
 
-    const call = prisma.store_users.findMany.mock.calls[0][0];
-    expect(call.where.user.state).toBeUndefined();
-    expect(call.where.user.user_roles).toBeDefined();
+    it('trae a todo el personal de la tienda, también inactivo, y solo id y nombre', async () => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 7 } as never);
+      const extra = { email: 'a@b.test', phone: '300', state: 'inactive', user_roles: [] };
+      prisma.store_users.findMany.mockResolvedValue([
+        { id: 90, user: { id: 2, first_name: 'Ana', last_name: 'Ruiz', ...extra } },
+      ]);
+
+      await expect(service.reportPeople()).resolves.toEqual([
+        { id: 2, first_name: 'Ana', last_name: 'Ruiz' },
+      ]);
+      const call = prisma.store_users.findMany.mock.calls[0][0];
+      expect(call.where).toEqual({
+        store_id: 7,
+        user: { user_roles: { some: { roles: { name: { not: 'customer' } } } } },
+      });
+      expect(call.take).toBeUndefined();
+      expect(call.select).toEqual({
+        user: { select: { id: true, first_name: true, last_name: true } },
+      });
+    });
+
+    it('sin tienda en la sesión no consulta nada', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({} as never);
+      await expect(service.reportPeople()).rejects.toThrow('Store context required');
+      expect(prisma.store_users.findMany).not.toHaveBeenCalled();
+    });
+
+    it('lo protege el permiso de los reportes, no el de administrar usuarios', () => {
+      expect(
+        Reflect.getMetadata(PERMISSIONS_KEY, StoreUsersController.prototype.reportPeople),
+      ).toEqual(['store:analytics:read']);
+    });
   });
 
   describe('findAll role filter (QUI-660)', () => {

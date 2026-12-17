@@ -76,6 +76,18 @@ export class StoreUsersController {
     return this.responseService.success(result);
   }
 
+  /**
+   * QUI-1284 — nombres del personal (también inactivo) para filtrar reportes.
+   * Lo protege el permiso de los reportes: quien los ve no siempre administra
+   * usuarios. Devuelve solo id y nombre.
+   */
+  @Get('report-people')
+  @Permissions('store:analytics:read')
+  async reportPeople() {
+    const result = await this.storeUsersService.reportPeople();
+    return this.responseService.success(result);
+  }
+
   // ─── Management Endpoints ───────────────────────────────────────────
 
   @Get('management/stats')

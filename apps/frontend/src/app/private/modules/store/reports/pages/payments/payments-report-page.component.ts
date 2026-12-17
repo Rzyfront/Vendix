@@ -73,8 +73,6 @@ import { StoreUserLookupService } from '../../../../../../shared/services/store-
 import { ReportExportService } from '../../services/report-export.service';
 
 const PAGE_LIMIT = 25;
-/** Personas que ofrecen los filtros Vendedor y Cobrado por (incluye personas inactivas: conservan su historial). */
-const PEOPLE_LIMIT = 100;
 
 /** «Cobrado por» de un pago: la persona, «En línea» o «Sin registro». */
 export function collectorLabel(
@@ -165,6 +163,8 @@ export class PaymentsReportPageComponent {
   readonly methods = signal<StorePaymentMethodOption[]>([]);
   /** QUI-1284 — personal para los filtros Vendedor y Cobrado por. */
   readonly people = signal<StorePersonOption[]>([]);
+  /** La lista no cargó: los filtros lo dicen en vez de verse vacíos. */
+  readonly peopleFailed = signal(false);
   readonly searchTerm = computed(() => this.state().search ?? '');
 
   /** Referencia ESTABLE: un literal nuevo por evaluación causaría ticks infinitos. */
@@ -179,6 +179,7 @@ export class PaymentsReportPageComponent {
       withGranularity: false,
       withDateRange: false,
       people: this.people(),
+      peopleFailed: this.peopleFailed(),
     }),
   );
 
@@ -351,11 +352,12 @@ export class PaymentsReportPageComponent {
       .subscribe((m) => this.methods.set(m));
 
     this.userLookup
-      .search('', { limit: PEOPLE_LIMIT, excludeRole: 'customer', includeInactive: true })
+      .reportPeople()
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((users) =>
-        this.people.set(users.map((u) => ({ id: u.id, label: u.name }))),
-      );
+      .subscribe({
+        next: (users) => this.people.set(users.map((u) => ({ id: u.id, label: u.name }))),
+        error: () => this.peopleFailed.set(true),
+      });
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))

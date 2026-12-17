@@ -32,6 +32,12 @@ describe(`permiso ${PERMISSION}`, () => {
     },
   );
 
+  it('el gerente filtra reportes por persona sin poder leer usuarios', () => {
+    const manager = fake.permissionNamesOf('manager');
+    expect(manager).toContain('store:analytics:read');
+    expect(manager).not.toContain('store:users:read');
+  });
+
   it('la migración concede lo mismo que el seed, solo a roles de sistema y solo con INSERT', () => {
     const sql = readFileSync(MIGRATION, 'utf8').replace(/--[^\n]*/g, '');
     const granted = [...sql.matchAll(/\('(\w+)', 'store:orders:seller:update'\)/g)];

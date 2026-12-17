@@ -22,6 +22,10 @@ export const PAYMENTS_PINNED_PREFIX = 'vendix_payments_filters_';
 /** Key del pin "Fijar" en `FilterValues` (`'true'` | `null`); no es filtro activo. */
 export const PAYMENTS_PIN_FILTER_KEY = 'pin_filters';
 
+/** Ayuda de los filtros por persona cuando la lista no carga (QUI-1284). */
+export const PEOPLE_FILTER_ERROR =
+  'No se pudo cargar la lista de personas. Actualiza la página para reintentar.';
+
 export const PAYMENT_STATES: readonly PaymentState[] = [
   'pending',
   'succeeded',
@@ -134,6 +138,8 @@ export function buildPaymentsFilterConfigs(
     withDateRange?: boolean;
     /** QUI-1284 — personal para los filtros Vendedor y Cobrado por (omitido = sin esos filtros). */
     people?: StorePersonOption[];
+    /** La lista de personal no cargó: los filtros lo avisan. */
+    peopleFailed?: boolean;
   },
 ): FilterConfig[] {
   const configs: FilterConfig[] = [];
@@ -165,6 +171,7 @@ export function buildPaymentsFilterConfigs(
     },
   );
   if (opts.people) {
+    const helpText = opts.peopleFailed ? PEOPLE_FILTER_ERROR : undefined;
     const options = opts.people.map((p) => ({ value: String(p.id), label: p.label }));
     configs.push(
       {
@@ -173,6 +180,7 @@ export function buildPaymentsFilterConfigs(
         type: 'multi-select',
         placeholder: 'Todos los vendedores',
         options,
+        helpText,
       },
       {
         key: 'collected_by_user_id',
@@ -180,6 +188,7 @@ export function buildPaymentsFilterConfigs(
         type: 'multi-select',
         placeholder: 'Todos',
         options,
+        helpText,
       },
     );
   }

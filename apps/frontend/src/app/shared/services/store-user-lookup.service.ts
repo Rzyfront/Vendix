@@ -53,11 +53,6 @@ export interface StoreUserSearchOptions {
    */
   role?: string;
   /**
-   * QUI-1284 — también personas inactivas (filtros de reportes: conservan su
-   * historial). Ignorado en modo `'staff'`.
-   */
-  includeInactive?: boolean;
-  /**
    * B9 — `'staff'` routes the search to `GET /store/users/staff-lookup`
    * instead of `GET /store/users`. The default endpoint requires
    * `store:users:read` ("solo owner/admin"), which cashier/waiter do not
@@ -112,9 +107,7 @@ export class StoreUserLookupService {
       params = params.set('search', trimmed);
     }
     if (!isStaffMode) {
-      params = opts?.includeInactive
-        ? params.set('include_inactive', 'true')
-        : params.set('state', 'ACTIVE');
+      params = params.set('state', 'ACTIVE');
       if (opts?.excludeRole) {
         params = params.set('exclude_role', opts.excludeRole);
       }
@@ -136,6 +129,17 @@ export class StoreUserLookupService {
         ),
         catchError(() => of([] as StoreUserOption[])),
       );
+  }
+
+  /**
+   * QUI-1284 — todo el personal de la tienda, también inactivo, para los filtros
+   * por persona de los reportes (`store:analytics:read`). A diferencia de
+   * {@link search}, deja pasar el error: una falla no es «no hay nadie».
+   */
+  reportPeople(): Observable<StoreUserOption[]> {
+    return this.http
+      .get<PaginatedEnvelope<RawStoreUser>>(`${this.baseUrl}/report-people`)
+      .pipe(map((res) => (res?.data ?? []).map(toStoreUserOption)));
   }
 
   /**

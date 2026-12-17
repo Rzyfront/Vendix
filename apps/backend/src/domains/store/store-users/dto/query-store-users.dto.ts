@@ -58,12 +58,4 @@ export class QueryStoreUsersLookupDto extends QueryStoreUsersDto {
   @IsOptional()
   @Matches(/^[1-9]\d{0,8}(,[1-9]\d{0,8}){0,49}$/, { message: 'ids debe ser una lista de ids separados por coma (máx. 50)' })
   ids?: string;
-
-  /**
-   * QUI-1284 · `true` = también personas inactivas, para filtrar reportes:
-   * quien ya no trabaja conserva sus ventas y cobros.
-   */
-  @IsOptional()
-  @IsIn(['true', 'false'])
-  include_inactive?: 'true' | 'false';
 }

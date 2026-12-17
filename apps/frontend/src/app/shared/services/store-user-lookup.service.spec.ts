@@ -55,18 +55,20 @@ describe('StoreUserLookupService · getById', () => {
     expect(result?.name).toBe('Leo');
   });
 
-  it('QUI-1284: con includeInactive pide también personas inactivas; sin él, solo activas', () => {
-    service.search('', { includeInactive: true }).subscribe();
-    const all = httpMock.expectOne((r) => r.url === usersUrl);
-    expect(all.request.params.get('include_inactive')).toBe('true');
-    expect(all.request.params.has('state')).toBeFalse();
-    all.flush({ data: [] });
+  it('QUI-1284: el personal de los reportes usa su propia ruta y no esconde el error', () => {
+    let people: StoreUserOption[] | undefined;
+    service.reportPeople().subscribe((users) => (people = users));
+    httpMock
+      .expectOne(`${usersUrl}/report-people`)
+      .flush({ data: [{ id: 2, first_name: 'Ana', last_name: 'Ruiz' }] });
+    expect(people?.map(({ id, name }) => ({ id, name }))).toEqual([{ id: 2, name: 'Ana Ruiz' }]);
 
-    service.search('').subscribe();
-    const active = httpMock.expectOne((r) => r.url === usersUrl);
-    expect(active.request.params.get('state')).toBe('ACTIVE');
-    expect(active.request.params.has('include_inactive')).toBeFalse();
-    active.flush({ data: [] });
+    let failed = false;
+    service.reportPeople().subscribe({ error: () => (failed = true) });
+    httpMock
+      .expectOne(`${usersUrl}/report-people`)
+      .flush(null, { status: 403, statusText: 'Forbidden' });
+    expect(failed).toBeTrue();
   });
 
   it('comparte la respuesta entre selectores: un solo request por persona', () => {

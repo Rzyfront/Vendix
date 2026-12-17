@@ -32,8 +32,6 @@ import {
   selectDataFilters,
 } from '../../state/reports.selectors';
 
-const STAFF_OPTIONS_LIMIT = 100;
-
 @Component({
   selector: 'app-generic-report-page',
   standalone: true,
@@ -58,6 +56,7 @@ const STAFF_OPTIONS_LIMIT = 100;
       [categoryOptions]="categoryOptions()"
       [plantOptions]="plantOptions()"
       [staffOptions]="staffOptions()"
+      [staffOptionsFailed]="staffOptionsFailed()"
       [activeDataFilters]="activeDataFilters()"
       (dataFiltersChange)="onDataFiltersChange($event)"
     />
@@ -92,6 +91,8 @@ export class GenericReportPageComponent {
   readonly plantOptions = signal<SelectorOption[]>([]);
   /** Opciones de personal (vendedor, cobrador); solo se cargan si el reporte las declara. */
   readonly staffOptions = signal<SelectorOption[]>([]);
+  /** La lista de personal no cargó: el filtro lo dice en vez de verse vacío. */
+  readonly staffOptionsFailed = signal(false);
   /** Filtros vigentes en el store: el viewer los adopta al nacer o volver. */
   readonly activeDataFilters = toSignal(this.store.select(selectDataFilters), {
     initialValue: {} as Record<string, string | null>,
@@ -139,17 +140,20 @@ export class GenericReportPageComponent {
   }
 
   /**
-   * Mismo personal que usa `store-user-select` (`StoreUserLookupService`, sin
-   * clientes), con las personas inactivas porque conservan su historial. Hasta
-   * 100 personas.
+   * Todo el personal de la tienda (sin clientes), con las personas inactivas
+   * porque conservan su historial.
    */
   private loadStaffOptions(): void {
     this.userLookup
-      .search('', { limit: STAFF_OPTIONS_LIMIT, excludeRole: 'customer', includeInactive: true })
+      .reportPeople()
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((users) =>
-        this.staffOptions.set(users.map((u) => ({ value: String(u.id), label: u.name }))),
-      );
+      .subscribe({
+        next: (users) => {
+          this.staffOptionsFailed.set(false);
+          this.staffOptions.set(users.map((u) => ({ value: String(u.id), label: u.name })));
+        },
+        error: () => this.staffOptionsFailed.set(true),
+      });
   }
 
   private loadPlantOptions(): void {
@@ -322,6 +326,7 @@ export class GenericReportPageComponent {
   }
 
   onRefresh(): void {
+    if (this.staffOptionsFailed()) this.loadStaffOptions();
     const reportId = this.route.snapshot.data['reportId'];
     if (reportId) {
       this.reportsDataService.clearCache(reportId);
