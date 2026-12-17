@@ -1,12 +1,18 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
 import { of, throwError } from 'rxjs';
 
 import { WithholdingConceptFormModalComponent } from './withholding-concept-form-modal.component';
 import { WithholdingTaxService } from '../services/withholding-tax.service';
 import { ToastService } from '../../../../../shared/components';
 import { WithholdingConcept } from '../interfaces/withholding.interface';
+import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
+import { AccountCodeSelectComponent } from '../../products/components/account-code-select.component';
+import { AccountMappingDefaultsService } from '../../../../../shared/services/account-mapping-defaults.service';
 
 /**
  * C5 — el concepto de retención elige su cuenta con el selector del PUC
@@ -27,7 +33,7 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     created_at: '2026-01-01',
   };
 
-  function setup(opts: { fail?: unknown; createResponse?: unknown } = {}) {
+  function setup(opts: { fail?: unknown; createResponse?: unknown; status?: string; renderTemplate?: boolean } = {}) {
     const service = {
       createConcept: jasmine.createSpy('createConcept').and.returnValue(of(opts.createResponse ?? {})),
       updateConcept: jasmine
@@ -44,11 +50,29 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
         provideZonelessChangeDetection(),
         { provide: WithholdingTaxService, useValue: service },
         { provide: ToastService, useValue: toast },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: TenantFacade,
+          useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
+        },
+        {
+          provide: AccountMappingDefaultsService,
+          useValue: {
+            storeRows: () =>
+              of([
+                { mapping_key: 'withholding.practiced.retefuente_payable', account_code: '236540', effective_account_code: '236540', effective_account_name: 'Compras', account_status: opts.status },
+                { mapping_key: 'withholding.practiced.reteiva_payable', account_code: '236705', effective_account_code: '236705', effective_account_name: 'Retención de IVA' },
+              ]),
+          },
+        },
       ],
     });
-    TestBed.overrideComponent(WithholdingConceptFormModalComponent, {
-      set: { template: '', imports: [] },
-    });
+    if (!opts.renderTemplate) {
+      TestBed.overrideComponent(WithholdingConceptFormModalComponent, {
+        set: { template: '', imports: [] },
+      });
+    }
     const fixture = TestBed.createComponent(WithholdingConceptFormModalComponent);
     return { fixture, component: fixture.componentInstance, service, toast };
   }
@@ -145,5 +169,40 @@ describe('WithholdingConceptFormModalComponent · cuenta contable del concepto (
     expect(toast.error.calls.mostRecent().args[0]).toContain('agrupación');
     expect(component.isOpen()).toBeTrue();
     expect(component.saving()).toBeFalse();
+  });
+
+  /** QUI-1245 — plantilla real: misma cuenta por defecto y mismo aviso que en organización. */
+  describe('QUI-1245: cuenta por defecto según el tipo', () => {
+    const inherited = (fixture: ReturnType<typeof setup>['fixture']) =>
+      (
+        fixture.debugElement.query(By.directive(AccountCodeSelectComponent))
+          .componentInstance as AccountCodeSelectComponent
+      ).inheritedAccount();
+    const alertText = (fixture: ReturnType<typeof setup>['fixture']) =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('p.text-error[role="alert"]')
+        ?.textContent?.trim();
+
+    it('dice qué cuenta usará el motor y cambia con el tipo de retención', () => {
+      const { fixture, component } = setup({ renderTemplate: true });
+      openWith(fixture, null);
+      expect(inherited(fixture)).toEqual({ code: '236540', name: 'Compras' });
+      component.form.controls.withholding_type.setValue('reteiva');
+      fixture.detectChanges();
+      expect(inherited(fixture)).toEqual({ code: '236705', name: 'Retención de IVA' });
+      expect(alertText(fixture)).toBeUndefined();
+    });
+
+    it('si la cuenta por defecto no sirve, no la ofrece y avisa en rojo solo en ese tipo', () => {
+      const { fixture, component } = setup({ renderTemplate: true, status: 'not_postable' });
+      openWith(fixture, null);
+      expect(inherited(fixture)).toBeNull();
+      expect(alertText(fixture)).toBe(
+        'La cuenta por defecto no sirve: los asientos irán a Partidas por clasificar. Corrígela en Mapeos.',
+      );
+      component.form.controls.withholding_type.setValue('reteiva');
+      fixture.detectChanges();
+      expect(alertText(fixture)).toBeUndefined();
+    });
   });
 });
