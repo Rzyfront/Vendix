@@ -1,4 +1,17 @@
-import { Component, OnInit, computed, inject, signal, DestroyRef, effect } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  OnInit,
+  afterNextRender,
+  afterRenderEffect,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { DatePipe, CurrencyPipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -483,8 +496,9 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                       </h4>
                       <p class="text-xs text-text-secondary leading-tight">
                         @if (billingFormVisible()) {
-                          Emitimos factura electrónica ante la DIAN por este
-                          cobro. Necesitamos los datos fiscales de tu empresa.
+                          Por este cobro emitimos factura electrónica ante la
+                          DIAN: el NIT o documento es obligatorio para
+                          generarla. Los campos con * son obligatorios.
                         } @else {
                           Emitimos la factura electrónica de este cobro a nombre
                           de esta empresa.
@@ -569,16 +583,30 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
 
                   @if (billingFormVisible()) {
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label class="flex flex-col gap-1 sm:col-span-2">
-                      <span class="text-xs font-medium text-text-secondary">{{ billingLegalNameLabel() }}</span>
-                      <input
-                        type="text"
-                        [value]="billingLegalName()"
-                        (input)="setBillingField(billingLegalName, $event)"
-                        [placeholder]="billingLegalNamePlaceholder()"
-                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
-                      />
-                    </label>
+                    <div class="flex flex-col gap-1 sm:col-span-2">
+                      <label class="flex flex-col gap-1">
+                        <span class="text-xs font-medium text-text-secondary">
+                          {{ billingLegalNameLabel() }}
+                          <span class="text-[var(--color-destructive)]" aria-hidden="true">*</span>
+                        </span>
+                        <input
+                          #billingLegalNameInput
+                          type="text"
+                          [value]="billingLegalName()"
+                          (input)="setBillingField(billingLegalName, $event)"
+                          [placeholder]="billingLegalNamePlaceholder()"
+                          aria-required="true"
+                          [attr.aria-invalid]="billingLegalNameError() ? 'true' : null"
+                          [attr.aria-describedby]="billingLegalNameError() ? 'billing-legal-name-error' : null"
+                          [class]="billingInputClass(!!billingLegalNameError())"
+                        />
+                      </label>
+                      @if (billingLegalNameError(); as error) {
+                        <p id="billing-legal-name-error" class="text-xs font-medium text-[var(--color-destructive)]">
+                          {{ error }}
+                        </p>
+                      }
+                    </div>
 
                     <label class="flex flex-col gap-1">
                       <span class="text-xs font-medium text-text-secondary">Tipo de documento</span>
@@ -608,17 +636,31 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                       </label>
                     }
 
-                    <label class="flex flex-col gap-1" [class.sm:col-span-2]="!billingDocumentIsNit()">
-                      <span class="text-xs font-medium text-text-secondary">Número</span>
-                      <input
-                        type="text"
-                        inputmode="numeric"
-                        [value]="billingTaxId()"
-                        (input)="setBillingField(billingTaxId, $event)"
-                        [placeholder]="billingTaxIdPlaceholder()"
-                        class="w-full px-3 py-2 text-sm rounded-lg border border-border bg-background text-text-primary focus:ring-1 focus:ring-primary focus:border-primary"
-                      />
-                    </label>
+                    <div class="flex flex-col gap-1" [class.sm:col-span-2]="!billingDocumentIsNit()">
+                      <label class="flex flex-col gap-1">
+                        <span class="text-xs font-medium text-text-secondary">
+                          Número de documento
+                          <span class="text-[var(--color-destructive)]" aria-hidden="true">*</span>
+                        </span>
+                        <input
+                          #billingTaxIdInput
+                          type="text"
+                          inputmode="numeric"
+                          [value]="billingTaxId()"
+                          (input)="setBillingField(billingTaxId, $event)"
+                          [placeholder]="billingTaxIdPlaceholder()"
+                          aria-required="true"
+                          [attr.aria-invalid]="billingTaxIdError() ? 'true' : null"
+                          [attr.aria-describedby]="billingTaxIdError() ? 'billing-tax-id-error' : null"
+                          [class]="billingInputClass(!!billingTaxIdError())"
+                        />
+                      </label>
+                      @if (billingTaxIdError(); as error) {
+                        <p id="billing-tax-id-error" class="text-xs font-medium text-[var(--color-destructive)]">
+                          {{ error }}
+                        </p>
+                      }
+                    </div>
 
                     <!-- DV: se CALCULA del número, solo para NIT.
                          Para documentos que no son NIT (Cédula, Pasaporte, etc.)
@@ -677,18 +719,13 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                          él, así que un campo visible descartaría en silencio lo
                          que el cliente escriba. -->
                     <app-address-form-fields
+                      #billingAddressFields
                       [initialAddress]="billingInitialAddress()"
+                      [showErrors]="billingErrorsShown()"
                       [showPhone]="false"
                       (addressChange)="onBillingAddressChange($event)"
                     ></app-address-form-fields>
                   </div>
-
-                  @if (!billingProfileValid()) {
-                    <p class="text-xs text-text-secondary">
-                      Completa razón social, número de documento, dirección y el
-                      municipio de la lista DANE.
-                    </p>
-                  }
 
                   <!-- Cancelar solo existe sobre un perfil que ya estaba
                        completo; si faltan datos el formulario no se puede
@@ -779,7 +816,6 @@ const BILLING_ADDRESS_SOURCE_COPY: Partial<Record<BillingAddressSource, string>>
                   [disabled]="
                     (chargeNow() > 0 && !noRefundAcknowledged()) ||
                     (!!planTerms() && !termsAccepted()) ||
-                    (billingFormVisible() && !billingProfileValid()) ||
                     committing()
                   "
                   [fullWidth]="true"
@@ -892,6 +928,7 @@ export class CheckoutComponent implements OnInit {
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
+  private injector = inject(Injector);
   private facade = inject(SubscriptionFacade);
   private subscriptionService = inject(StoreSubscriptionService);
   private toastService = inject(ToastService);
@@ -1014,18 +1051,123 @@ export class CheckoutComponent implements OnInit {
     return head.replace(/\D/g, '');
   }
 
-  /** Campos mínimos que la DIAN exige del adquiriente. */
-  readonly billingProfileValid = computed(() => {
+  /** Campos mínimos que la DIAN exige del adquiriente, y cuáles faltan. */
+  private readonly billingMissing = computed(() => ({
+    legalName: this.billingLegalName().trim().length < 3,
     // Reads `billingTaxId()` inside the computed, so the dependency is tracked.
-    const nit = this.documentNumber();
-    return (
-      this.billingLegalName().trim().length >= 3 &&
-      nit.length >= 5 &&
-      this.billingAddressLine().trim().length >= 3 &&
-      this.billingCity().trim().length >= 2 &&
-      /^\d{5}$/.test(this.billingMunicipalityCode().trim())
-    );
+    taxId: this.documentNumber().length < 5,
+    address: this.billingAddressLine().trim().length < 3,
+    municipality:
+      this.billingCity().trim().length < 2 ||
+      !/^\d{5}$/.test(this.billingMunicipalityCode().trim()),
+  }));
+
+  readonly billingProfileValid = computed(
+    () => !Object.values(this.billingMissing()).some(Boolean),
+  );
+
+  /**
+   * Se enciende al pulsar pagar con datos incompletos. Los errores no se pintan
+   * antes: un formulario recién abierto no debe aparecer en rojo. Después cada
+   * mensaje se apaga solo en cuanto su campo queda bien.
+   */
+  readonly billingErrorsShown = signal(false);
+
+  readonly billingLegalNameError = computed<string | null>(() => {
+    if (!this.billingErrorsShown() || !this.billingMissing().legalName) return null;
+    const isNit = this.billingDocumentIsNit();
+    if (this.billingLegalName().trim()) {
+      return isNit
+        ? 'La razón social debe tener al menos 3 caracteres'
+        : 'El nombre debe tener al menos 3 caracteres';
+    }
+    return isNit
+      ? 'La razón social es obligatoria para emitir tu factura'
+      : 'El nombre completo es obligatorio para emitir tu factura';
   });
+
+  readonly billingTaxIdError = computed<string | null>(() => {
+    if (!this.billingErrorsShown() || !this.billingMissing().taxId) return null;
+    const subject = this.billingDocumentIsNit() ? 'El NIT' : 'El número de documento';
+    return this.billingTaxId().trim()
+      ? `${subject} debe tener al menos 5 dígitos`
+      : `${subject} es obligatorio para emitir tu factura`;
+  });
+
+  private readonly billingLegalNameInput =
+    viewChild<ElementRef<HTMLInputElement>>('billingLegalNameInput');
+  private readonly billingTaxIdInput =
+    viewChild<ElementRef<HTMLInputElement>>('billingTaxIdInput');
+  private readonly billingAddressFields = viewChild<
+    unknown,
+    ElementRef<HTMLElement>
+  >('billingAddressFields', { read: ElementRef });
+
+  /**
+   * El componente de dirección pinta el error de Departamento y Ciudad, pero su
+   * selector no expone ARIA. Se enlaza desde aquí, después de cada render en el
+   * que cambian los datos, para que el lector de pantalla anuncie el motivo.
+   */
+  private readonly billingAddressAria = afterRenderEffect(() => {
+    const shown = this.billingErrorsShown();
+    const invalid = [
+      shown && !this.billingStateProvince().trim(),
+      shown && this.billingMissing().municipality,
+    ];
+    this.billingGeographyBlocks().forEach((block, index) => {
+      const trigger = block.querySelector('app-selector button');
+      const message = block.querySelector('.field-error');
+      if (!trigger) return;
+      if (invalid[index] && message) {
+        message.id = `billing-geography-error-${index}`;
+        trigger.setAttribute('aria-invalid', 'true');
+        trigger.setAttribute('aria-describedby', message.id);
+      } else {
+        trigger.removeAttribute('aria-invalid');
+        trigger.removeAttribute('aria-describedby');
+      }
+    });
+  });
+
+  /** Bloques de Departamento y Ciudad, en ese orden. */
+  private billingGeographyBlocks(): HTMLElement[] {
+    const host = this.billingAddressFields()?.nativeElement;
+    if (!host) return [];
+    return Array.from(host.querySelectorAll<HTMLElement>('.field-block')).filter(
+      (block) => !!block.querySelector('app-selector'),
+    );
+  }
+
+  /** Lleva el foco al primer dato que falta, en el orden del formulario. */
+  private focusFirstMissingBillingField(): void {
+    const missing = this.billingMissing();
+    let target: HTMLElement | null | undefined;
+    if (missing.legalName) {
+      target = this.billingLegalNameInput()?.nativeElement;
+    } else if (missing.taxId) {
+      target = this.billingTaxIdInput()?.nativeElement;
+    } else if (missing.address) {
+      target = this.billingAddressFields()?.nativeElement.querySelector<HTMLElement>(
+        '.field-block input',
+      );
+    } else {
+      const [department, city] = this.billingGeographyBlocks();
+      const block = this.billingStateProvince().trim() ? city : department;
+      // Con el catálogo caído el selector está deshabilitado y el primer botón
+      // utilizable del bloque es «Reintentar».
+      target = block?.querySelector<HTMLElement>('button:not([disabled])') ?? block;
+    }
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
+  }
+
+  billingInputClass(invalid: boolean): string {
+    const base =
+      'w-full px-3 py-2 text-sm rounded-lg border bg-background text-text-primary focus:ring-1';
+    return invalid
+      ? `${base} border-[var(--color-destructive)] focus:ring-[var(--color-destructive)] focus:border-[var(--color-destructive)]`
+      : `${base} border-border focus:ring-primary focus:border-primary`;
+  }
 
   /** Etiqueta legible del tipo de documento para la tarjeta compacta. */
   readonly billingDocumentLabel = computed(
@@ -1123,6 +1265,7 @@ export class CheckoutComponent implements OnInit {
   /** Descarta la edición y vuelve a los valores en archivo. */
   cancelBillingEdit(): void {
     this.applyBillingProfile(this.billingProfileSnapshot);
+    this.billingErrorsShown.set(false);
     this.billingEditing.set(false);
   }
 
@@ -1589,6 +1732,12 @@ export class CheckoutComponent implements OnInit {
       this.toastService.error(
         'Completa los datos de facturación de tu empresa para continuar',
       );
+      this.billingErrorsShown.set(true);
+      // Tras el render, para que el campo ya tenga su mensaje enlazado al
+      // recibir el foco.
+      afterNextRender(() => this.focusFirstMissingBillingField(), {
+        injector: this.injector,
+      });
       return;
     }
 
