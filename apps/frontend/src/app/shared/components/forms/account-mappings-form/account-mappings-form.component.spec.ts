@@ -132,4 +132,52 @@ describe('AccountMappingsFormComponent — grupos, filtro y solo lectura (r15 H1
     const editable = fixture.debugElement.query(By.directive(ButtonStub)).componentInstance as ButtonStub;
     expect(editable.disabled()).toBeFalse();
   });
+
+  /** QUI-1247 — la fila que se está editando no desaparece del filtro. */
+  describe('QUI-1247: filas congeladas con el filtro activo', () => {
+    const PENDING = 'Pago recibido · Cuentas por cobrar';
+    const chosen: Record<string, MappingRowNote> = {
+      ...notes,
+      'payment.received.accounts_receivable': { tone: 'info', text: 'Cambio sin guardar', pending: true },
+    };
+    const toggle = () => {
+      el().querySelector<HTMLInputElement>('#only-pending-choice')!.click();
+      fixture.detectChanges();
+    };
+    const pickAccount = () => {
+      fixture.componentRef.setInput('rowNotes', chosen);
+      fixture.detectChanges();
+    };
+
+    it('al elegir cuenta la fila sigue a la vista y el contador baja', () => {
+      setup();
+      toggle();
+      pickAccount();
+      expect(rowLabels()).toEqual([PENDING]);
+      expect(el().textContent).toContain('Cambio sin guardar');
+      expect(fixture.componentInstance.pendingCount()).toBe(0);
+    });
+
+    it('al apagar y volver a encender el filtro se recalcula', () => {
+      setup();
+      toggle();
+      pickAccount();
+      toggle();
+      expect(rowLabels().length).toBe(4);
+      toggle();
+      expect(rowLabels()).toEqual([]);
+    });
+
+    it('al recargar los datos se recalcula con el filtro encendido', () => {
+      setup();
+      toggle();
+      pickAccount();
+      fixture.componentRef.setInput('rowNotes', {
+        'invoice.validated.revenue': { tone: 'error', text: 'La cuenta está inactiva.' },
+      });
+      fixture.componentRef.setInput('initialValue', { mappings: {} });
+      fixture.detectChanges();
+      expect(rowLabels()).toEqual(['Factura validada · Ingresos']);
+    });
+  });
 });

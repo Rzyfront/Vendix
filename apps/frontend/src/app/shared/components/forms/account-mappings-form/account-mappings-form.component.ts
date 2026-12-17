@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
@@ -206,14 +207,30 @@ export class AccountMappingsFormComponent {
     return !!note && !note.pending && (note.tone === 'warning' || note.tone === 'error');
   }
 
-  readonly pendingCount = computed(
-    () =>
-      this.mappingKeys().filter((d) => !d.followsNote && this.requiresChoice(d.key)).length,
+  private readonly pendingKeys = computed(() =>
+    this.mappingKeys()
+      .filter((d) => !d.followsNote && this.requiresChoice(d.key))
+      .map((d) => d.key),
   );
+
+  readonly pendingCount = computed(() => this.pendingKeys().length);
+
+  /**
+   * Filas que muestra el filtro, congeladas al encenderlo (`null` = apagado):
+   * al elegir cuenta la fila deja de estar pendiente, pero sigue a la vista.
+   * Solo se recalcula al volver a encenderlo o al recargar los datos
+   * (`mappingKeys` / `initialValue`); por eso las notas se leen sin rastrear.
+   */
+  private readonly frozenKeys = computed<ReadonlySet<string> | null>(() => {
+    if (!this.onlyPending()) return null;
+    this.mappingKeys();
+    this.initialValue();
+    return new Set(untracked(this.pendingKeys));
+  });
 
   /** Flows from `MAPPING_GROUP_DEFINITIONS` (same as Mapeos de tienda) + «Otros». */
   readonly visibleGroups = computed<MappingFormGroup[]>(() => {
-    const only = this.onlyPending();
+    const frozen = this.frozenKeys();
     const buckets = new Map<string, MappingFormGroup>();
     for (const def of MAPPING_GROUP_DEFINITIONS) {
       buckets.set(def.key, { key: def.key, label: def.label, icon: def.icon, defs: [], total: 0 });
@@ -228,7 +245,7 @@ export class AccountMappingsFormComponent {
     for (const def of this.mappingKeys()) {
       const bucket = buckets.get(mappingGroupFor(def.key)?.key ?? OTHER_GROUP_KEY)!;
       bucket.total++;
-      if (!only || (!def.followsNote && this.requiresChoice(def.key))) bucket.defs.push(def);
+      if (!frozen || frozen.has(def.key)) bucket.defs.push(def);
     }
     return [...buckets.values()].filter((g) => g.defs.length > 0);
   });
