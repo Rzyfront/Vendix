@@ -11,6 +11,7 @@ import { withoutReservedCapabilityTags } from '../tickets/capability-tags';
 import { UpdatePqrStatusDto } from './dto/update-pqr-status.dto';
 import { AddPqrCommentDto } from './dto/add-pqr-comment.dto';
 import { AssignPqrDto } from './dto/assign-pqr.dto';
+import { PLATFORM_SUPER_ADMIN_ROLE_NAMES } from '../../superadmin/platform-notifications/platform-notification-catalog';
 import {
   Prisma,
   ticket_category_enum,
@@ -23,14 +24,16 @@ import {
 /**
  * Server-assigned origin channel for PQR tickets (`support_tickets.source_channel`).
  * Never read from client input:
- *  - `public_form`: anonymous or storefront submissions via `POST /pqr`.
- *    When `store_id` is set, the PQR is an end-customer request directed to the store.
- *    When `store_id` is null, the PQR is a platform request directed to Vendix.
+ *  - `public_form`: anonymous platform submissions via `POST /pqr` (without store_id),
+ *    or historical store PQRs created before `store_panel` / `storefront` existed.
+ *  - `storefront`: end-customer storefront submissions via `POST /pqr` with a `store_id`
+ *    directed to that store.
  *  - `store_panel`: authenticated store-team requests created via `POST /store/support/pqr`
- *    directed to Vendix support (visible to super-admin and to the owning store).
+ *    directed to Vendix support.
  */
 export const PQR_SOURCE_CHANNELS = {
   PUBLIC_FORM: 'public_form',
+  STOREFRONT: 'storefront',
   STORE_PANEL: 'store_panel',
 } as const;
 
@@ -38,13 +41,77 @@ export type PqrSourceChannel =
   (typeof PQR_SOURCE_CHANNELS)[keyof typeof PQR_SOURCE_CHANNELS];
 
 /**
- * Canonical super-admin visibility filter for PQRs:
- *  - Platform PQRs (`store_id: null`)
- *  - Store-panel PQRs (`source_channel: 'store_panel'`)
- * Storefront end-customer PQRs (`store_id != null` with `source_channel: 'public_form'`)
- * remain isolated to their owning store/organization.
+ * Author-side discriminator stored in `support_comments.author_type`.
+ * Allows filtering internal notes so neither side (Vendix platform vs
+ * store/org team) ever sees the other side's internal notes without
+ * requiring a database migration.
  */
-export function buildSuperAdminPqrWhere(): Prisma.support_ticketsWhereInput {
+export const PQR_COMMENT_AUTHOR_TYPES = {
+  LEGACY_ADMIN: 'admin',
+  STORE_ADMIN: 'store_admin',
+  PLATFORM_ADMIN: 'platform_admin',
+} as const;
+
+export type PqrCommentAuthorType =
+  (typeof PQR_COMMENT_AUTHOR_TYPES)[keyof typeof PQR_COMMENT_AUTHOR_TYPES];
+
+/**
+ * Reliable sender origin for a PQR row:
+ *  - `store`: created by store staff via `POST /store/support/pqr` (`store_panel`).
+ *  - `customer`: created by an end customer via storefront `POST /pqr` (`storefront`).
+ *  - `platform`: created on the Vendix public form without store (`store_id === null`).
+ *  - `unknown`: historical row with `store_id != null` and legacy `public_form`/`web`
+ *    channel where store-panel vs end-customer cannot be distinguished reliably.
+ */
+export type PqrSenderOrigin = 'store' | 'customer' | 'platform' | 'unknown';
+
+export function resolvePqrSenderOrigin(ticket: {
+  store_id: number | null;
+  source_channel?: string | null;
+}): PqrSenderOrigin {
+  if (ticket.source_channel === PQR_SOURCE_CHANNELS.STORE_PANEL) {
+    return 'store';
+  }
+  if (ticket.source_channel === PQR_SOURCE_CHANNELS.STOREFRONT) {
+    return 'customer';
+  }
+  if (!ticket.store_id) {
+    return 'platform';
+  }
+  return 'unknown';
+}
+
+/**
+ * True when the PQR is directed to Vendix support (platform-wide PQR with no store,
+ * or store-panel PQR explicitly filed to Vendix). Storefront end-customer PQRs and
+ * ambiguous historical store PQRs are read-only for super-admin.
+ */
+export function isVendixDirectedPqr(ticket: {
+  store_id: number | null;
+  source_channel?: string | null;
+}): boolean {
+  return (
+    ticket.store_id === null ||
+    ticket.source_channel === PQR_SOURCE_CHANNELS.STORE_PANEL
+  );
+}
+
+/**
+ * Super-admin READ visibility filter for PQRs: includes ALL PQRs across the
+ * platform (platform, store-panel, storefront end-customer, and historical).
+ */
+export function buildSuperAdminPqrReadWhere(): Prisma.support_ticketsWhereInput {
+  return {
+    tags: { has: 'pqr' },
+  };
+}
+
+/**
+ * Super-admin WRITE/actionable filter for PQRs: only PQRs directed to Vendix
+ * (`store_id: null` or `source_channel: 'store_panel'`). Store-directed PQRs
+ * remain managed exclusively by their owning store.
+ */
+export function buildSuperAdminPqrWriteWhere(): Prisma.support_ticketsWhereInput {
   return {
     tags: { has: 'pqr' },
     OR: [
@@ -52,6 +119,78 @@ export function buildSuperAdminPqrWhere(): Prisma.support_ticketsWhereInput {
       { source_channel: PQR_SOURCE_CHANNELS.STORE_PANEL },
     ],
   };
+}
+
+/**
+ * Database-side rule for the comments one side may read: every public
+ * comment plus its own internal notes, never the other side's.
+ *
+ * Legacy notes (`author_type = 'admin'`) do not say who wrote them, and until
+ * 2026-09-08 a super-admin could also comment on store PQRs:
+ *  - `platform` only reads them on tickets without a store.
+ *  - `store` does not read the ones written by a Vendix super-admin.
+ */
+export function buildVisibleCommentsWhere(
+  actor: PqrResponseActor,
+): Prisma.support_commentsWhereInput {
+  if (actor === 'platform') {
+    return {
+      OR: [
+        { is_internal: false },
+        { author_type: PQR_COMMENT_AUTHOR_TYPES.PLATFORM_ADMIN },
+        {
+          author_type: PQR_COMMENT_AUTHOR_TYPES.LEGACY_ADMIN,
+          ticket: { store_id: null },
+        },
+      ],
+    };
+  }
+  return {
+    OR: [
+      { is_internal: false },
+      { author_type: PQR_COMMENT_AUTHOR_TYPES.STORE_ADMIN },
+      {
+        author_type: PQR_COMMENT_AUTHOR_TYPES.LEGACY_ADMIN,
+        author: {
+          user_roles: {
+            none: { roles: { name: { in: PLATFORM_SUPER_ADMIN_ROLE_NAMES } } },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * Second barrier over the rows already read (see `buildVisibleCommentsWhere`):
+ * drops any internal note whose author type belongs to the other side.
+ */
+export function filterVisibleCommentsForActor<
+  T extends { is_internal: boolean; author_type: string },
+>(
+  comments: T[],
+  actor: PqrResponseActor,
+  ticketStoreId: number | null,
+): T[] {
+  return comments.filter((c) => {
+    if (!c.is_internal) return true;
+    if (actor === 'platform') {
+      if (c.author_type === PQR_COMMENT_AUTHOR_TYPES.PLATFORM_ADMIN) {
+        return true;
+      }
+      return (
+        c.author_type === PQR_COMMENT_AUTHOR_TYPES.LEGACY_ADMIN &&
+        ticketStoreId === null
+      );
+    }
+    if (c.author_type === PQR_COMMENT_AUTHOR_TYPES.STORE_ADMIN) {
+      return true;
+    }
+    return (
+      c.author_type === PQR_COMMENT_AUTHOR_TYPES.LEGACY_ADMIN &&
+      ticketStoreId !== null
+    );
+  });
 }
 
 /* ────────────────────────────── Event payloads ────────────────────────────── */
@@ -100,6 +239,8 @@ export interface PqrResponseSentEvent {
    * never reaches the store's inbox or export.
    */
   author_user_id?: number;
+  /** Which side posted the response (`store` or `platform`). */
+  actor?: PqrResponseActor;
   new_status?: ticket_status_enum;
   /** Structured requester contact. Email is the canonical field
    *  used by listeners to send the response notification. Falls
@@ -160,11 +301,16 @@ export class PqrService {
 
   /**
    * Creates a PQR (Petición / Queja / Reclamo) ticket from the public
-   * endpoint (`POST /pqr`). Always stamps `source_channel = 'public_form'`
-   * server-side so callers cannot forge a store-panel origin.
+   * endpoint (`POST /pqr`). Always stamps the channel server-side:
+   *  - `storefront` when linked to a store (end-customer request to the store)
+   *  - `public_form` when no store is linked (platform request to Vendix)
+   * Callers can never forge `store_panel`.
    */
   async createPublic(dto: CreatePqrPublicDto, ip: string) {
-    return this.createPqrTicket(dto, ip, PQR_SOURCE_CHANNELS.PUBLIC_FORM);
+    const sourceChannel = dto.store_id
+      ? PQR_SOURCE_CHANNELS.STOREFRONT
+      : PQR_SOURCE_CHANNELS.PUBLIC_FORM;
+    return this.createPqrTicket(dto, ip, sourceChannel);
   }
 
   /**
@@ -539,7 +685,9 @@ export class PqrService {
           ...where,
           comments: {
             none: {
-              author_type: 'admin',
+              author_type: {
+                in: Object.values(PQR_COMMENT_AUTHOR_TYPES),
+              },
               is_internal: false,
             },
           },
@@ -583,6 +731,7 @@ export class PqrService {
           },
         },
         comments: {
+          where: buildVisibleCommentsWhere('store'),
           orderBy: { created_at: 'asc' },
           include: {
             author: {
@@ -646,15 +795,19 @@ export class PqrService {
           ticket.requester_document_type?.trim() || undefined,
         requester_document_num:
           ticket.requester_document_num?.trim() || undefined,
-        comments: ticket.comments,
+        comments: filterVisibleCommentsForActor(
+          ticket.comments,
+          'store',
+          ticket.store_id ?? null,
+        ),
         status_history: ticket.status_history,
       },
     };
   }
 
   /**
-   * Super-admin variant of adminFindOne — same shape and response
-   * mapper, but does NOT scope by `callerOrgId`. The super-admin
+   * Super-admin variant of adminFindOne — same shape plus store, sender origin
+   * and `can_reply`, but does NOT scope by `callerOrgId`. The super-admin
    * platform-wide oversight view must see PQRs from every tenant,
    * so the org filter is intentionally absent.
    *
@@ -671,7 +824,7 @@ export class PqrService {
       const ticket = await this.globalPrisma.support_tickets.findFirst({
         where: {
           id,
-          ...buildSuperAdminPqrWhere(),
+          ...buildSuperAdminPqrReadWhere(),
         },
         include: {
           organization: {
@@ -689,6 +842,7 @@ export class PqrService {
             },
           },
           comments: {
+            where: buildVisibleCommentsWhere('platform'),
             orderBy: { created_at: 'asc' },
             include: {
               author: {
@@ -740,6 +894,9 @@ export class PqrService {
         data: {
           ...this.toAdminView(ticket),
           category: ticket.category,
+          source_channel: ticket.source_channel,
+          sender_origin: resolvePqrSenderOrigin(ticket),
+          can_reply: isVendixDirectedPqr(ticket),
           organization: ticket.organization ?? null,
           store: ticket.store ?? null,
           description: ticket.description,
@@ -753,7 +910,11 @@ export class PqrService {
             ticket.requester_document_type?.trim() || undefined,
           requester_document_num:
             ticket.requester_document_num?.trim() || undefined,
-          comments: ticket.comments,
+          comments: filterVisibleCommentsForActor(
+            ticket.comments,
+            'platform',
+            ticket.store_id ?? null,
+          ),
           status_history: ticket.status_history,
         },
       };
@@ -767,6 +928,46 @@ export class PqrService {
       );
       throw err;
     }
+  }
+
+  /**
+   * Resolves a PQR for write operations enforcing actor boundaries:
+   *  - `store`: strict org + store scope (`buildPqrScope()`).
+   *  - `platform`: can see all PQRs (`buildSuperAdminPqrReadWhere()`), but may
+   *    ONLY mutate PQRs directed to Vendix (`isVendixDirectedPqr`). Attempting
+   *    to write on a store-directed or ambiguous historical store PQR returns
+   *    403 `SUP_PQR_004`.
+   */
+  private async findTicketForWrite(id: number, actor: PqrResponseActor) {
+    if (actor === 'platform') {
+      const ticket = await this.globalPrisma.support_tickets.findFirst({
+        where: {
+          ...buildSuperAdminPqrReadWhere(),
+          id,
+        },
+      });
+      if (!ticket) {
+        throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
+      }
+      if (!isVendixDirectedPqr(ticket)) {
+        throw new VendixHttpException(
+          ErrorCodes.SUP_PQR_004,
+          'Esta solicitud está dirigida a la tienda y es de solo lectura para soporte de Vendix.',
+        );
+      }
+      return ticket;
+    }
+
+    const ticket = await this.globalPrisma.support_tickets.findFirst({
+      where: {
+        ...this.buildPqrScope(),
+        id,
+      },
+    });
+    if (!ticket) {
+      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
+    }
+    return ticket;
   }
 
   /**
@@ -797,23 +998,9 @@ export class PqrService {
       requester_document_num?: string | null;
     },
     userId: number,
-    opts: { bypassStatusGuard?: boolean; actor?: PqrResponseActor } = {},
+    opts: { actor: PqrResponseActor; bypassStatusGuard?: boolean },
   ) {
-    const orgVendix = await this.getPlatformOrgOrThrow();
-    const scopeWhere =
-      opts.actor === 'platform' || opts.bypassStatusGuard
-        ? buildSuperAdminPqrWhere()
-        : this.buildPqrScope();
-
-    const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: {
-        ...scopeWhere,
-        id,
-      },
-    });
-    if (!ticket) {
-      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
-    }
+    const ticket = await this.findTicketForWrite(id, opts.actor);
     // Hard guard: editing is only allowed while the ticket hasn't
     // been touched by the support team. Once they reply or change
     // status, the ticket becomes part of an SLA-tracked conversation
@@ -939,21 +1126,9 @@ export class PqrService {
     id: number,
     dto: UpdatePqrStatusDto,
     userId: number,
-    actor: PqrResponseActor = 'platform',
+    actor: PqrResponseActor,
   ) {
-    const scopeWhere =
-      actor === 'platform'
-        ? buildSuperAdminPqrWhere()
-        : this.buildPqrScope();
-    const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: {
-        ...scopeWhere,
-        id,
-      },
-    });
-    if (!ticket) {
-      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
-    }
+    const ticket = await this.findTicketForWrite(id, actor);
 
     const updateData: Prisma.support_ticketsUncheckedUpdateInput = {
       status: dto.status,
@@ -1013,6 +1188,7 @@ export class PqrService {
         comment_content: dto.resolution_summary || '',
         author_name: 'Equipo Vendix',
         ...(actor === 'store' ? { author_user_id: userId } : {}),
+        actor,
         requester_email: ticket.requester_email ?? undefined,
         requester_name:
           (ticket.requester_first_name ?? '') +
@@ -1033,21 +1209,9 @@ export class PqrService {
     id: number,
     dto: AssignPqrDto,
     userId: number,
-    actor: PqrResponseActor = 'platform',
+    actor: PqrResponseActor,
   ) {
-    const scopeWhere =
-      actor === 'platform'
-        ? buildSuperAdminPqrWhere()
-        : this.buildPqrScope();
-    const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: {
-        ...scopeWhere,
-        id,
-      },
-    });
-    if (!ticket) {
-      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
-    }
+    const ticket = await this.findTicketForWrite(id, actor);
 
     const updated = await this.globalPrisma.support_tickets.update({
       where: { id },
@@ -1102,25 +1266,27 @@ export class PqrService {
     commentId: number,
     content: string,
     userId: number,
-    actor: PqrResponseActor = 'platform',
+    actor: PqrResponseActor,
   ) {
-    const scopeWhere =
-      actor === 'platform'
-        ? buildSuperAdminPqrWhere()
-        : this.buildPqrScope();
-    const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: { id, ...scopeWhere },
-      select: { id: true, ticket_number: true, status: true },
-    });
-    if (!ticket) {
-      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
-    }
+    const ticket = await this.findTicketForWrite(id, actor);
 
     const comment = await this.globalPrisma.support_comments.findUnique({
       where: { id: commentId },
     });
     if (!comment || comment.ticket_id !== id) {
       throw new VendixHttpException(ErrorCodes.SUP_COMMENT_001);
+    }
+
+    // Defense in depth: never let one side edit an internal note written by
+    // the opposite side even if user ids collided.
+    if (
+      comment.is_internal &&
+      ((actor === 'platform' &&
+        comment.author_type === PQR_COMMENT_AUTHOR_TYPES.STORE_ADMIN) ||
+        (actor === 'store' &&
+          comment.author_type === PQR_COMMENT_AUTHOR_TYPES.PLATFORM_ADMIN))
+    ) {
+      throw new VendixHttpException(ErrorCodes.SUP_COMMENT_002);
     }
 
     // Authorship gate — only the original author can edit. Prevents a
@@ -1180,18 +1346,9 @@ export class PqrService {
     id: number,
     dto: AddPqrCommentDto,
     userId: number,
-    actor: PqrResponseActor = 'platform',
+    actor: PqrResponseActor,
   ) {
-    const scopeWhere =
-      actor === 'platform'
-        ? buildSuperAdminPqrWhere()
-        : this.buildPqrScope();
-    const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: { id, ...scopeWhere },
-    });
-    if (!ticket) {
-      throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
-    }
+    const ticket = await this.findTicketForWrite(id, actor);
 
     // orgVendix is still needed for the requester-notification lookup
     // below — fetch it lazily so we don't pay the round trip on the
@@ -1213,13 +1370,18 @@ export class PqrService {
       ? false
       : (dto.notify_requester ?? true); // non-internal → notify
 
+    const authorType: PqrCommentAuthorType =
+      actor === 'platform'
+        ? PQR_COMMENT_AUTHOR_TYPES.PLATFORM_ADMIN
+        : PQR_COMMENT_AUTHOR_TYPES.STORE_ADMIN;
+
     const comment = await this.globalPrisma.support_comments.create({
       data: {
         ticket_id: id,
         content: dto.content,
         is_internal: isInternal,
         author_id: userId,
-        author_type: 'admin',
+        author_type: authorType,
         author_name: authorName,
         created_at: new Date(),
         updated_at: new Date(),
@@ -1242,6 +1404,7 @@ export class PqrService {
         comment_content: dto.content,
         author_name: authorName,
         ...(actor === 'store' ? { author_user_id: userId } : {}),
+        actor,
         new_status: ticket.status,
         requester_email: ticket.requester_email ?? undefined,
         requester_name:

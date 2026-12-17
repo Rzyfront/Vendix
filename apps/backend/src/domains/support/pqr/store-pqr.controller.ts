@@ -97,8 +97,8 @@ export class EditPqrContentDto {
  *   STORE_ADMIN apps through while blocking ORG_ADMIN/SUPER_ADMIN.
  * - JwtAuthGuard is global (APP_GUARD); we only apply PermissionsGuard here
  *   because permission checks are not enforced globally.
- * - All data is scoped internally to the Vendix platform organization
- *   (`is_platform: true`) because PQRs are platform-wide, not per-store.
+ * - All queries and mutations are scoped to the authenticated caller's
+ *   `organization_id` + `store_id` via `RequestContextService` (`buildPqrScope`).
  */
 @ApiTags('Store PQR')
 @Controller('store/support/pqr')

@@ -752,8 +752,13 @@ export class SuperadminSupportService {
    */
   async getComments(ticketId: number) {
     try {
+      // PQRs have their own endpoints, which keep each side's internal notes
+      // apart (QUI-1271): the generic ticket routes never serve them.
       const comments = await this.prisma.support_comments.findMany({
-        where: { ticket_id: ticketId },
+        where: {
+          ticket_id: ticketId,
+          ticket: { NOT: { tags: { has: 'pqr' } } },
+        },
         orderBy: { created_at: 'asc' },
         include: {
           author: {

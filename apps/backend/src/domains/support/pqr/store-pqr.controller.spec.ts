@@ -84,4 +84,26 @@ describe('StorePqrController — QUI-1271', () => {
     });
     expect(mockPqrService.createFromStorePanel).not.toHaveBeenCalled();
   });
+
+  it('every write runs as the store side, so its tenant scope always applies', async () => {
+    jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(20);
+    const dto = { content: 'Hola' } as any;
+
+    await controller.updateStatus('5', dto);
+    await controller.assign('5', dto);
+    await controller.addComment('5', dto);
+    await controller.editComment('5', '9', dto);
+    await controller.editContent('5', { title: 'Nuevo asunto' } as any);
+
+    expect(mockPqrService.adminUpdateStatus).toHaveBeenCalledWith(5, dto, 20, 'store');
+    expect(mockPqrService.adminAssign).toHaveBeenCalledWith(5, dto, 20, 'store');
+    expect(mockPqrService.adminAddComment).toHaveBeenCalledWith(5, dto, 20, 'store');
+    expect(mockPqrService.adminUpdateComment).toHaveBeenCalledWith(5, 9, 'Hola', 20, 'store');
+    expect(mockPqrService.editContent).toHaveBeenCalledWith(
+      5,
+      expect.objectContaining({ title: 'Nuevo asunto' }),
+      20,
+      { actor: 'store' },
+    );
+  });
 });

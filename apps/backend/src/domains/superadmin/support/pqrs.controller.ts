@@ -25,8 +25,12 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { Prisma, ticket_category_enum } from '@prisma/client';
 import {
+  PQR_COMMENT_AUTHOR_TYPES,
   PqrService,
-  buildSuperAdminPqrWhere,
+  buildSuperAdminPqrReadWhere,
+  buildSuperAdminPqrWriteWhere,
+  isVendixDirectedPqr,
+  resolvePqrSenderOrigin,
 } from '../../support/pqr/pqr.service';
 import { PqrQueryDto } from '../../support/pqr/dto/pqr-query.dto';
 import { UpdatePqrStatusDto } from '../../support/pqr/dto/update-pqr-status.dto';
@@ -69,11 +73,11 @@ export class SuperadminPqrsController {
   @ApiOperation({ summary: 'List all PQRs across the platform' })
   @ApiResponse({ status: 200, description: 'PQRs retrieved successfully' })
   async findAll(@Query() query: PqrQueryDto) {
-    // Platform PQRs (store_id: null) + store-panel PQRs (source_channel: 'store_panel').
-    // End-customer storefront PQRs remain isolated to their owning store.
-    // Visibility OR is kept inside AND so `query.search` can never overwrite it.
+    // Super-admin has read visibility over ALL PQRs across the platform
+    // (platform, store-panel, storefront end-customer, and historical).
+    // Search OR is kept inside AND so visibility clauses are never overwritten.
     const andClauses: Prisma.support_ticketsWhereInput[] = [
-      buildSuperAdminPqrWhere(),
+      buildSuperAdminPqrReadWhere(),
     ];
     const where: Prisma.support_ticketsWhereInput = {
       AND: andClauses,
@@ -93,6 +97,11 @@ export class SuperadminPqrsController {
           { title: { contains: query.search, mode: 'insensitive' } },
           { description: { contains: query.search, mode: 'insensitive' } },
           { ticket_number: { contains: query.search, mode: 'insensitive' } },
+          {
+            store: {
+              is: { name: { contains: query.search, mode: 'insensitive' } },
+            },
+          },
         ],
       });
     }
@@ -107,7 +116,7 @@ export class SuperadminPqrsController {
     const limit = Number(query.limit) || 20;
     const skip = (page - 1) * limit;
 
-    const [total, data] = await Promise.all([
+    const [total, rows] = await Promise.all([
       this.prisma.support_tickets.count({ where }),
       this.prisma.support_tickets.findMany({
         where,
@@ -115,9 +124,8 @@ export class SuperadminPqrsController {
         take: limit,
         skip,
         include: {
-          // No organization/store includes because PQRs always belong
-          // to orgVendix (platform org). Resolved name helps the UI
-          // label the row consistently with other super-admin tables.
+          // Include organization and store so the UI shows which tenant/store
+          // owns store-panel, storefront, and historical store PQRs.
           organization: {
             select: { id: true, name: true, slug: true },
           },
@@ -135,6 +143,12 @@ export class SuperadminPqrsController {
       }),
     ]);
 
+    const data = rows.map((row) => ({
+      ...row,
+      sender_origin: resolvePqrSenderOrigin(row),
+      can_reply: isVendixDirectedPqr(row),
+    }));
+
     return {
       success: true,
       data,
@@ -149,13 +163,15 @@ export class SuperadminPqrsController {
 
   /**
    * Global PQR stats (counts by status, type, priority; SLA overdue;
-   * avg resolution time). Mirrors the store-admin PQR stats shape so
-   * the frontend can reuse the same component cards.
+   * avg resolution time; unanswered_count for the sidebar badge).
+   * Global KPIs cover ALL PQRs; `unanswered_count` counts actionable
+   * Vendix-directed PQRs awaiting a platform response.
    */
   @Get('stats')
   @ApiOperation({ summary: 'Global PQR statistics' })
   async getStats() {
-    const where = buildSuperAdminPqrWhere();
+    const where = buildSuperAdminPqrReadWhere();
+    const actionableWhere = buildSuperAdminPqrWriteWhere();
 
     const [
       total,
@@ -165,6 +181,7 @@ export class SuperadminPqrsController {
       overdue,
       avgResolutionTime,
       recent24h,
+      unansweredCount,
     ] = await Promise.all([
       this.prisma.support_tickets.count({ where }),
       this.prisma.support_tickets.groupBy({
@@ -199,6 +216,22 @@ export class SuperadminPqrsController {
           created_at: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
         },
       }),
+      this.prisma.support_tickets.count({
+        where: {
+          ...actionableWhere,
+          comments: {
+            none: {
+              author_type: {
+                in: [
+                  PQR_COMMENT_AUTHOR_TYPES.PLATFORM_ADMIN,
+                  PQR_COMMENT_AUTHOR_TYPES.LEGACY_ADMIN,
+                ],
+              },
+              is_internal: false,
+            },
+          },
+        },
+      }),
     ]);
 
     // by_type mirrors by_category — frontend can use either name.
@@ -210,6 +243,7 @@ export class SuperadminPqrsController {
       data: {
         total,
         recent_24h: recent24h,
+        unanswered_count: unansweredCount,
         overdue,
         avg_resolution_time: avgResolutionTime._avg.resolution_time_minutes,
         by_status: byStatus.reduce((acc: any, r) => {
@@ -265,7 +299,7 @@ export class SuperadminPqrsController {
         'Tu sesión expiró o no se reconoce al usuario autenticado. Vuelve a iniciar sesión e intenta de nuevo.',
       );
     }
-    return this.pqrService.adminAddComment(id, dto, userId);
+    return this.pqrService.adminAddComment(id, dto, userId, 'platform');
   }
 
   /**
@@ -299,6 +333,7 @@ export class SuperadminPqrsController {
       commentId,
       dto.content,
       userId,
+      'platform',
     );
   }
 
@@ -320,7 +355,7 @@ export class SuperadminPqrsController {
         'Tu sesión expiró o no se reconoce al usuario autenticado. Vuelve a iniciar sesión e intenta de nuevo.',
       );
     }
-    return this.pqrService.adminUpdateStatus(id, dto, userId);
+    return this.pqrService.adminUpdateStatus(id, dto, userId, 'platform');
   }
 
   /**
@@ -341,7 +376,7 @@ export class SuperadminPqrsController {
         'Tu sesión expiró o no se reconoce al usuario autenticado. Vuelve a iniciar sesión e intenta de nuevo.',
       );
     }
-    return this.pqrService.adminAssign(id, dto, userId);
+    return this.pqrService.adminAssign(id, dto, userId, 'platform');
   }
 
   /**

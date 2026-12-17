@@ -12,6 +12,7 @@ import {
   PqrCreatedEvent,
   PqrResponseSentEvent,
   PqrStatusChangedEvent,
+  isVendixDirectedPqr,
 } from './pqr.service';
 
 /**
@@ -20,7 +21,8 @@ import {
  * Listens for:
  * - `pqr.created` → notify the platform admin inbox (admin@vendix.online)
  *   and send an acknowledgement to the requester.
- * - `pqr.response_sent` → forward an admin's comment back to the requester.
+ * - `pqr.response_sent` → forward an admin's comment back to the requester
+ *   (a follow-up of the store on its own request to Vendix goes to Vendix).
  * - `pqr.status_changed` → notify the requester when the ticket transitions
  *   to RESOLVED or CLOSED.
  */
@@ -59,6 +61,17 @@ function responseOutboundLog(
   return {
     outbound_log: { ...options.outbound_log, origin: 'direct', sent_by_user_id: authorUserId },
   };
+}
+
+/**
+ * QUI-1271: the store whose team answers the PQR, or `null` when Vendix does
+ * (no store, or filed by the store's team from its panel). Emails of the
+ * latter never use the store's address, signature, templates, flows or inbox.
+ */
+function answeringStoreId(
+  ticket: { store_id: number | null; source_channel?: string | null } | null,
+): number | null {
+  return !ticket || isVendixDirectedPqr(ticket) ? null : ticket.store_id;
 }
 
 /** The inbox record of a send, in the shape a store template send takes (QUI-1198). */
@@ -168,9 +181,10 @@ export class PqrEmailService {
   ) {
     // «Nueva PQR» of a store: its email (on by default, as today) goes to the
     // store address and follows the flow. Platform tickets keep going out.
-    if (ticket.store_id) {
+    const storeId = answeringStoreId(ticket);
+    if (storeId) {
       try {
-        const flow = await this.flowPolicy.resolveFlow(ticket.store_id, 'pqr_new');
+        const flow = await this.flowPolicy.resolveFlow(storeId, 'pqr_new');
         if (!flow.email_enabled) return;
       } catch (e) {
         this.logger.warn(
@@ -237,7 +251,8 @@ export class PqrEmailService {
       </p>
     `;
 
-    const recipientEmail = storeInfo?.email || PqrEmailService.ADMIN_EMAIL;
+    const recipientEmail =
+      (storeId && storeInfo?.email) || PqrEmailService.ADMIN_EMAIL;
 
     // Configurar el Reply-To con los datos del solicitante para que si el
     // administrador responde al correo, la respuesta vaya directamente al cliente
@@ -270,23 +285,21 @@ export class PqrEmailService {
     ticket: PqrCreatedEvent['ticket'],
     contact: PqrCreatedEvent['contact'],
   ) {
+    const storeId = answeringStoreId(ticket);
     // A store template of «Acuse de recibo de PQR» that carries
     // {{pqr.ticket_number}} replaces this email (QUI-1196, D39).
     if (
       await this.sentWithStoreTemplate(
-        ticket.store_id,
+        storeId,
         'pqr_received',
         contact,
         { ticket_number: ticket.ticket_number },
-        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
+        requesterOutboundLog(storeId, 'pqr_received', ticket.id),
       )
     ) {
       return;
     }
-    const storeInfo = await this.getStoreInfo(
-      ticket.store_id,
-      ticket.organization_id,
-    );
+    const storeInfo = await this.getStoreInfo(storeId, ticket.organization_id);
     const storeName = storeInfo?.name ?? null;
 
     const teamSignature = storeName
@@ -314,14 +327,9 @@ export class PqrEmailService {
       <p>— ${this.escape(teamSignature)}</p>
     `;
 
-    // Si pertenece a una tienda, el remitente lleva directamente el nombre
+    // Si la atiende una tienda, el remitente lleva directamente el nombre
     // de la tienda (ej. "Nike") y Reply-To va hacia el dueño/admin de la tienda
-    const fromOverride = storeInfo
-      ? {
-          name: storeInfo.name,
-          email: storeInfo.email,
-        }
-      : undefined;
+    const fromOverride = this.requesterSender(storeInfo, ticket);
 
     try {
       await this.emailService.sendEmail(
@@ -330,7 +338,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
-        requesterOutboundLog(ticket.store_id, 'pqr_received', ticket.id),
+        requesterOutboundLog(storeId, 'pqr_received', ticket.id),
       );
     } catch (e) {
       this.logger.error(
@@ -348,24 +356,41 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { id: true, store_id: true, organization_id: true },
+      select: {
+        id: true,
+        title: true,
+        store_id: true,
+        organization_id: true,
+        source_channel: true,
+      },
     });
+    // The store's team wrote again on its own request: the message is for
+    // Vendix, not an answer from Vendix to the requester.
+    if (
+      ticket?.store_id &&
+      payload.actor === 'store' &&
+      isVendixDirectedPqr(ticket)
+    ) {
+      await this.notifyVendixOfStoreFollowUp(payload, ticket, contact);
+      return;
+    }
+    const storeId = answeringStoreId(ticket);
     // A store template of «Respuesta a la PQR» that carries
     // {{pqr.ticket_number}} and {{pqr.response}} replaces this email
     // (QUI-1196, D39).
     if (
       await this.sentWithStoreTemplate(
-        ticket?.store_id,
+        storeId,
         'pqr_response',
         contact,
         { ticket_number: payload.ticket_number, response: payload.comment_content },
-        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
+        responseOutboundLog(storeId, ticket?.id, payload.author_user_id),
       )
     ) {
       return;
     }
     const storeInfo = await this.getStoreInfo(
-      ticket?.store_id,
+      storeId,
       ticket?.organization_id,
     );
     const storeName = storeInfo?.name ?? null;
@@ -389,12 +414,7 @@ export class PqrEmailService {
       <p>— ${this.escape(teamSignature)}</p>
     `;
 
-    const fromOverride = storeInfo
-      ? {
-          name: storeInfo.name,
-          email: storeInfo.email,
-        }
-      : undefined;
+    const fromOverride = this.requesterSender(storeInfo, ticket);
 
     try {
       await this.emailService.sendEmail(
@@ -403,11 +423,50 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
-        responseOutboundLog(ticket?.store_id, ticket?.id, payload.author_user_id),
+        responseOutboundLog(storeId, ticket?.id, payload.author_user_id),
       );
     } catch (e) {
       this.logger.error(
         `[pqr-email] Failed to send response notification for ${payload.ticket_number}`,
+        e instanceof Error ? e.stack : String(e),
+      );
+    }
+  }
+
+  /** A follow-up of the store's team on a request it filed to Vendix. */
+  private async notifyVendixOfStoreFollowUp(
+    payload: PqrResponseSentEvent,
+    ticket: { title: string; store_id: number | null; organization_id: number },
+    contact: { name: string; email: string },
+  ) {
+    // Resolving without a summary carries no message.
+    if (!payload.comment_content.trim()) return;
+    const storeName = (
+      await this.getStoreInfo(ticket.store_id, ticket.organization_id)
+    )?.name;
+    const subject = `[PQRS ${payload.ticket_number}] Nueva réplica: ${ticket.title}${storeName ? ` — ${storeName}` : ''}`;
+    const text =
+      `La tienda agregó un mensaje a su solicitud ${payload.ticket_number}.\n\n` +
+      (storeName ? `Tienda: ${storeName}\n` : '') +
+      `Escribe: ${payload.author_name}\n\n` +
+      payload.comment_content;
+    const html = `
+      <h2>Nueva réplica en la PQRS ${payload.ticket_number}</h2>
+      ${storeName ? `<p><b>Tienda:</b> ${this.escape(storeName)}</p>` : ''}
+      <p><b>Escribe:</b> ${this.escape(payload.author_name)}</p>
+      <blockquote style="border-left:3px solid #ccc;padding-left:1em;white-space:pre-wrap">${this.escape(payload.comment_content)}</blockquote>
+    `;
+    try {
+      await this.emailService.sendEmail(
+        PqrEmailService.ADMIN_EMAIL,
+        subject,
+        html,
+        text,
+        { name: `${contact.name || storeName || 'Tienda'} (PQRS)`, email: contact.email },
+      );
+    } catch (e) {
+      this.logger.error(
+        `[pqr-email] Failed to send store follow-up for ${payload.ticket_number}`,
         e instanceof Error ? e.stack : String(e),
       );
     }
@@ -419,13 +478,20 @@ export class PqrEmailService {
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: { ticket_number: payload.ticket_number },
-      select: { id: true, store_id: true, organization_id: true },
+      select: {
+        id: true,
+        title: true,
+        store_id: true,
+        organization_id: true,
+        source_channel: true,
+      },
     });
     // Tickets of a store follow its «PQR resuelta o cerrada» flow; platform
-    // tickets (no store) keep their email.
-    if (ticket?.store_id) {
+    // tickets (no store, or filed from the store panel) keep their email.
+    const storeId = answeringStoreId(ticket);
+    if (storeId) {
       const outcome = await this.customerFlows.send({
-        storeId: ticket.store_id,
+        storeId,
         flow_key: 'pqr_status',
         recipient: { email: contact.email, name: contact.name },
         // A store template of «PQR resuelta o cerrada» must carry
@@ -440,13 +506,13 @@ export class PqrEmailService {
           },
         },
         outbound_log: templateOutboundLog(
-          requesterOutboundLog(ticket.store_id, 'pqr_status', ticket.id),
+          requesterOutboundLog(storeId, 'pqr_status', ticket?.id),
         ),
       });
       if (!outcome.send_default_email) return;
     }
     const storeInfo = await this.getStoreInfo(
-      ticket?.store_id,
+      storeId,
       ticket?.organization_id,
     );
     const storeName = storeInfo?.name ?? null;
@@ -489,12 +555,7 @@ export class PqrEmailService {
       <p>— ${this.escape(teamSignature)}</p>
     `;
 
-    const fromOverride = storeInfo
-      ? {
-          name: storeInfo.name,
-          email: storeInfo.email,
-        }
-      : undefined;
+    const fromOverride = this.requesterSender(storeInfo, ticket);
 
     try {
       await this.emailService.sendEmail(
@@ -503,7 +564,7 @@ export class PqrEmailService {
         html,
         text,
         fromOverride,
-        requesterOutboundLog(ticket?.store_id, 'pqr_status', ticket?.id),
+        requesterOutboundLog(storeId, 'pqr_status', ticket?.id),
       );
     } catch (e) {
       this.logger.error(
@@ -535,6 +596,20 @@ export class PqrEmailService {
       outbound_log: templateOutboundLog(log),
     });
     return outcome.email?.sent === true;
+  }
+
+  /**
+   * Sender name and Reply-To of an email to the requester: the store that
+   * answers, or Vendix support when the store's team wrote to Vendix. A PQR
+   * without a store keeps the platform default.
+   */
+  private requesterSender(
+    storeInfo: { name: string; email: string } | null,
+    ticket: { store_id: number | null; source_channel?: string | null } | null,
+  ): { name: string; email: string } | undefined {
+    if (storeInfo) return { name: storeInfo.name, email: storeInfo.email };
+    if (!ticket?.store_id || !isVendixDirectedPqr(ticket)) return undefined;
+    return { name: 'Equipo Vendix', email: PqrEmailService.ADMIN_EMAIL };
   }
 
   private async getStoreInfo(

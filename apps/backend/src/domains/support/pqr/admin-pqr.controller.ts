@@ -19,6 +19,10 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { PqrQueryDto } from './dto/pqr-query.dto';
+import {
+  buildVisibleCommentsWhere,
+  filterVisibleCommentsForActor,
+} from './pqr.service';
 
 /**
  * Org-admin PQR Controller
@@ -214,6 +218,7 @@ export class AdminPqrController {
           },
         },
         comments: {
+          where: buildVisibleCommentsWhere('store'),
           orderBy: { created_at: 'asc' },
           include: {
             author: {
@@ -238,6 +243,16 @@ export class AdminPqrController {
       throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
     }
 
-    return { success: true, data: ticket };
+    return {
+      success: true,
+      data: {
+        ...ticket,
+        comments: filterVisibleCommentsForActor(
+          ticket.comments,
+          'store',
+          ticket.store_id ?? null,
+        ),
+      },
+    };
   }
 }

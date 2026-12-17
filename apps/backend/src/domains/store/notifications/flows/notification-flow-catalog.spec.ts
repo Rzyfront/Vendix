@@ -127,6 +127,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
     'its caller asks service_session_link and only falls back to the default email',
+  'domains/support/pqr/pqr-email.service.ts#notifyVendixOfStoreFollowUp#sendEmail':
+    'goes to the Vendix support inbox about a request the store filed to Vendix: not a notice of the store',
 };
 
 /**
