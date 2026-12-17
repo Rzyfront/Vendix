@@ -38,7 +38,7 @@
 
     /* Alto real de la cabecera y las métricas fijas, para lo que se pega debajo. */
     --ui-header-h: calc(var(--ui-touch-min) + 0.75rem + 1px);
-    --ui-header-tabs-h: calc(var(--ui-header-h) + 31px + 0.4375rem + 1px);
+    --ui-header-tabs-h: calc(var(--ui-header-h) + 33px + 0.4375rem + 1px);
     --ui-stats-h: calc(5.25rem + max(15px, 0.9375rem));
     --sticky-header-tabs-offset: var(--ui-header-tabs-h);
     --sticky-header-tabs-search-offset: calc(var(--ui-header-tabs-h) + var(--ui-stats-h));
@@ -81,6 +81,7 @@
     button:not(
       [role="switch"],
       app-toggle > button,
+      .w-11.h-6,
       .sticky-header-tab,
       .absolute,
       .h-1,
@@ -97,11 +98,18 @@
     min-height: var(--ui-touch-min);
   }
 
-  html[data-ui-scale] :where(app-toggle > button, button[role="switch"]) {
+  /* Riel de un conmutador: no es una medida táctil, va con el recorrido de la perilla. */
+  html[data-ui-scale] .w-11.h-6 {
+    /* Por variable: el paso de compilación le pondría el piso táctil a `width`. */
+    --ui-switch-w: 2.75rem;
+    width: var(--ui-switch-w);
+  }
+
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"], button.w-11.h-6) {
     position: relative;
   }
 
-  html[data-ui-scale] :where(app-toggle > button, button[role="switch"])::after {
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"], button.w-11.h-6)::after {
     content: "";
     position: absolute;
     inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));

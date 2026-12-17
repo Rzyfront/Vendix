@@ -1,10 +1,14 @@
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { provideMockStore } from '@ngrx/store/testing';
 import { ButtonComponent } from '../../shared/components/button/button.component';
 import { IconComponent } from '../../shared/components/icon/icon.component';
 import { InputComponent } from '../../shared/components/input/input.component';
 import { InputsearchComponent } from '../../shared/components/inputsearch/inputsearch.component';
+import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
 import { QuantityControlComponent } from '../../shared/components/quantity-control/quantity-control.component';
 import { StatsComponent } from '../../shared/components/stats/stats.component';
 import { StickyHeaderComponent } from '../../shared/components/sticky-header/sticky-header.component';
@@ -16,6 +20,7 @@ import { ToggleComponent } from '../../shared/components/toggle/toggle.component
     IconComponent,
     InputComponent,
     InputsearchComponent,
+    PaginationComponent,
     QuantityControlComponent,
     StatsComponent,
     StickyHeaderComponent,
@@ -35,12 +40,22 @@ import { ToggleComponent } from '../../shared/components/toggle/toggle.component
     <app-input data-t="input" label="Nombre" size="sm" />
     <app-inputsearch data-t="search" size="sm" />
     <app-quantity-control data-t="qty" size="sm" [editable]="true" />
-    <app-toggle data-t="toggle" />
+    <app-toggle data-t="toggle" [checked]="true" />
+    <app-pagination [currentPage]="2" [totalPages]="5" [total]="50" [limit]="10" />
     <p data-t="text" class="text-[10px]">pequeño</p>
     <p data-t="body" class="text-sm">normal</p>
   `,
 })
 class SampleComponent {}
+
+/**
+ * El paquete de pruebas carga todas las hojas. La de la lista de órdenes de la
+ * organización no está en estas pantallas y reescribe `.flex` de toda la página.
+ */
+const isForeign = (node: HTMLStyleElement | HTMLLinkElement) =>
+  Array.from(node.sheet?.cssRules ?? []).some(
+    (rule) => rule instanceof CSSStyleRule && rule.selectorText === '.flex.gap-2.items-center',
+  );
 
 /**
  * Copia lo pintado a un iframe del ancho pedido para que respondan los
@@ -50,11 +65,12 @@ async function renderAt(width: number, level: string | null): Promise<HTMLIFrame
   const fixture = TestBed.createComponent(SampleComponent);
   await fixture.whenStable();
   const frame = document.createElement('iframe');
-  frame.style.cssText = `width:${width}px;height:844px;border:0`;
+  frame.style.cssText = `width:${width}px!important;max-width:none!important;height:844px;border:0`;
   document.body.appendChild(frame);
   const doc = frame.contentDocument!;
   const loads: Promise<unknown>[] = [];
   document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
+    if (isForeign(node as HTMLStyleElement)) return;
     const copy = doc.importNode(node, true) as HTMLElement;
     if (copy.tagName === 'LINK') {
       (copy as HTMLLinkElement).href = (node as HTMLLinkElement).href;
@@ -83,10 +99,16 @@ describe('Tamaño de la interfaz · medidas reales', () => {
 
   beforeEach(() =>
     TestBed.configureTestingModule({
-      providers: [provideZonelessChangeDetection(), provideRouter([])],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
+      ],
     }),
   );
-  afterEach(() => frame.remove());
+  afterEach(() => frame?.remove());
 
   for (const level of ['compact', 'normal', 'xlarge']) {
     it(`celular, ${level}: se toca en 44 px y se escribe en 16 px`, async () => {
@@ -100,16 +122,22 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         '[data-t=toggle] button',
         '.sticky-header-tab',
         'app-sticky-header app-button button',
+        '.pagination-page.active',
       ]) {
         expect(touchHeight(target)).withContext(target).toBeGreaterThanOrEqual(43.9);
       }
-      for (const button of ['[data-t=icon]', '[data-t=qty] button', 'app-sticky-header app-button button']) {
+      for (const button of ['[data-t=icon]', '[data-t=qty] button', 'app-sticky-header app-button button', '.pagination-page.active']) {
         expect(box(button).width).withContext(button).toBeGreaterThanOrEqual(43.9);
       }
       for (const field of ['[data-t=input] input', '[data-t=search] input', '[data-t=qty] input']) {
         expect(font(field)).withContext(field).toBeGreaterThanOrEqual(16);
       }
       expect(font('[data-t=body]')).toBeGreaterThanOrEqual(12);
+      // La perilla encendida llega al borde derecho del riel.
+      const rail = box('[data-t=toggle] button');
+      const knob = box('[data-t=toggle] button > span');
+      expect(rail.right - knob.right).withContext('perilla').toBeLessThanOrEqual(4);
+      expect(rail.right - knob.right).withContext('perilla').toBeGreaterThanOrEqual(0);
     });
 
     it(`celular, ${level}: las métricas quedan justo debajo de la cabecera con pestañas`, async () => {
