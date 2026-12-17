@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
-  OPERATING_SCOPE_TX_OPTIONS,
+  OPERATING_SCOPE_TX_LIMITS,
   OperatingScopeMigrationService,
 } from './operating-scope-migration.service';
 
@@ -20,6 +21,7 @@ describe('OperatingScopeMigrationService.applyChange (QUI-1269)', () => {
   }) => {
     const stores = overrides.stores ?? [{ id: 1 }, { id: 2 }];
     const tx: any = {
+      $executeRawUnsafe: jest.fn().mockResolvedValue(0),
       $queryRawUnsafe: jest.fn().mockResolvedValue([
         {
           id: 7,
@@ -96,7 +98,10 @@ describe('OperatingScopeMigrationService.applyChange (QUI-1269)', () => {
       expect(ctx.globalPrisma.$transaction).toHaveBeenCalledTimes(1);
       expect(ctx.globalPrisma.$transaction).toHaveBeenCalledWith(
         expect.any(Function),
-        OPERATING_SCOPE_TX_OPTIONS,
+        {
+          maxWait: OPERATING_SCOPE_TX_LIMITS.maxWait,
+          timeout: OPERATING_SCOPE_TX_LIMITS.timeout,
+        },
       );
       expect(ctx.tx.operating_scope_audit_log.create).toHaveBeenCalledTimes(1);
       expect(ctx.scope.invalidateScopeCache).toHaveBeenCalledWith(7);
@@ -104,10 +109,92 @@ describe('OperatingScopeMigrationService.applyChange (QUI-1269)', () => {
     },
   );
 
-  it('el límite supera los 5 s por defecto y cabe en los 60 s del proxy', () => {
-    const { maxWait, timeout } = OPERATING_SCOPE_TX_OPTIONS;
+  it('el límite supera los 5 s por defecto y, con la última consulta en curso, cabe en los 60 s del proxy', () => {
+    const { maxWait, timeout, statementTimeout, lockTimeout } =
+      OPERATING_SCOPE_TX_LIMITS;
     expect(timeout).toBeGreaterThan(5_000);
-    expect(maxWait + timeout).toBeLessThan(60_000);
+    expect(maxWait + timeout + statementTimeout).toBeLessThan(60_000);
+    expect(lockTimeout).toBeLessThan(statementTimeout);
+  });
+
+  it('fija los límites de PostgreSQL antes de bloquear la organización', async () => {
+    const ctx = build({ scope: 'STORE' });
+
+    await ctx.service.applyChange(7, 'ORGANIZATION', 10);
+
+    const limits = ctx.tx.$executeRawUnsafe.mock;
+    expect(limits.calls.map(([sql]: [string]) => sql)).toEqual([
+      "SET LOCAL lock_timeout = '5000ms'",
+      "SET LOCAL statement_timeout = '10000ms'",
+    ]);
+    const lock = ctx.tx.$queryRawUnsafe.mock;
+    expect(lock.calls[0][0]).toContain('FOR UPDATE');
+    expect(Math.max(...limits.invocationCallOrder)).toBeLessThan(
+      lock.invocationCallOrder[0],
+    );
+  });
+
+  it('los asientos solo disponen del tiempo que le queda a la transacción', async () => {
+    const ctx = build({ scope: 'ORGANIZATION' });
+    let now = 1_000_000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    // Las validaciones previas gastan 12 s.
+    ctx.tx.stock_reservations.count.mockImplementation(async () => {
+      now += 12_000;
+      return 0;
+    });
+
+    try {
+      await ctx.service.applyChange(7, 'STORE', 10);
+    } finally {
+      clock.mockRestore();
+    }
+
+    const limits = ctx.tx.$executeRawUnsafe.mock;
+    expect(limits.calls.slice(2).map(([sql]: [string]) => sql)).toEqual([
+      "SET LOCAL statement_timeout = '26000ms'",
+      "SET LOCAL statement_timeout = '10000ms'",
+    ]);
+    const [update] =
+      ctx.tx.accounting_entries.updateMany.mock.invocationCallOrder;
+    expect(limits.invocationCallOrder[2]).toBeLessThan(update);
+    expect(limits.invocationCallOrder[3]).toBeGreaterThan(update);
+  });
+
+  it.each([
+    ['55P03', 'P2010'],
+    ['57014', 'P2039'],
+  ])(
+    'si PostgreSQL corta por límite (%s) responde SYS_BUSY_001 y no da el cambio por hecho',
+    async (originalCode, code) => {
+      const ctx = build({ scope: 'ORGANIZATION' });
+      ctx.tx.accounting_entries.updateMany.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('canceling statement', {
+          code,
+          clientVersion: 'test',
+          meta: { driverAdapterError: { cause: { originalCode } } },
+        }),
+      );
+
+      await expect(
+        ctx.service.applyChange(7, 'STORE', 10),
+      ).rejects.toMatchObject({ errorCode: 'SYS_BUSY_001', status: 503 });
+      expect(ctx.tx.organizations.update).not.toHaveBeenCalled();
+      expect(ctx.scope.invalidateScopeCache).not.toHaveBeenCalled();
+      expect(ctx.audit.log).not.toHaveBeenCalled();
+    },
+  );
+
+  it('otro error de la base no se disfraza de sistema ocupado', async () => {
+    const ctx = build({ scope: 'ORGANIZATION' });
+    const error = new Prisma.PrismaClientKnownRequestError('check violation', {
+      code: 'P2039',
+      clientVersion: 'test',
+      meta: { driverAdapterError: { cause: { originalCode: '23514' } } },
+    });
+    ctx.tx.accounting_entries.updateMany.mockRejectedValue(error);
+
+    await expect(ctx.service.applyChange(7, 'STORE', 10)).rejects.toBe(error);
   });
 
   it('a Por tienda: no toca asientos de periodos fiscales cerrados', async () => {

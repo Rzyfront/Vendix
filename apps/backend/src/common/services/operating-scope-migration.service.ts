@@ -9,6 +9,8 @@ import {
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { ErrorCodes, VendixHttpException } from '../errors';
+import { isPostgresTimeoutError } from '../errors/prisma-busy.util';
 import {
   OperatingScopeService,
   OrganizationOperatingScope,
@@ -18,14 +20,29 @@ import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.g
 import { OrgLocationsService } from '../../domains/organization/inventory/locations/org-locations.service';
 
 /**
- * Limits of the single apply transaction. Prisma's default (5 s) aborts the
- * downgrade of an organization with a long accounting history every time:
- * the bulk update of `accounting_entries` is one row trigger plus several
- * indexes per entry. Both limits add up to 50 s, below the 60 s nginx waits
- * for `/api` (`nginx.conf`), so the browser gets an answer instead of a cut
- * connection. The organization row stays locked meanwhile: do not raise them.
+ * Limits of the single apply transaction, in milliseconds. `maxWait` and
+ * `timeout` are Prisma's; its default (5 s) aborted the downgrade of an
+ * organization with a long accounting history every time.
+ *
+ * Prisma's `timeout` does not cut a running query: the rollback waits for it on
+ * the same connection, with the organization row still locked. PostgreSQL's own
+ * limits do, but they count per statement. So the worst case is a statement
+ * that starts right before `timeout`:
+ *
+ *   maxWait 5 s + timeout 40 s + statementTimeout 10 s = 55 s
+ *
+ * which fits in the 60 s nginx waits for `/api` (`nginx.conf`). The bulk update
+ * of `accounting_entries` is the only statement allowed more than
+ * `statementTimeout`: it gets what is left of `timeout`, minus
+ * `closingReserve` for the writes that follow it.
  */
-export const OPERATING_SCOPE_TX_OPTIONS = { maxWait: 5_000, timeout: 45_000 };
+export const OPERATING_SCOPE_TX_LIMITS = {
+  maxWait: 5_000,
+  timeout: 40_000,
+  lockTimeout: 5_000,
+  statementTimeout: 10_000,
+  closingReserve: 2_000,
+};
 
 /**
  * Blockers `force` cannot override. The database rejects
@@ -161,14 +178,16 @@ export class OperatingScopeMigrationService {
       preview.blockers.push({
         code: 'PARTNER_LOCKED',
         message:
-          'Partners are forced to operating_scope=STORE and cannot upgrade.',
+          'Esta organización es partner de Vendix y solo puede operar en modo Por tienda.',
       });
       return preview;
     }
 
     // Idempotent NOOP — nothing to validate.
     if (preview.direction === 'NOOP') {
-      preview.warnings.push('Target scope equals current scope (no-op).');
+      preview.warnings.push(
+        'La organización ya opera en ese modo: no hay nada que cambiar.',
+      );
       return preview;
     }
 
@@ -214,7 +233,15 @@ export class OperatingScopeMigrationService {
       );
     }
 
+    const { maxWait, timeout, lockTimeout, statementTimeout, closingReserve } =
+      OPERATING_SCOPE_TX_LIMITS;
+
     const result = await this.globalPrisma.$transaction(async (tx: any) => {
+      const bulkUpdateDeadline = Date.now() + timeout - closingReserve;
+      // Before any lock: from here on PostgreSQL itself cuts a long wait.
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${lockTimeout}ms'`);
+      await this.setStatementTimeout(tx, statementTimeout);
+
       // Optimistic lock: SELECT ... FOR UPDATE on the organizations row.
       // Prisma does not expose `for update` directly; emulate with raw SQL.
       // `$queryRawUnsafe` is untyped at the SDK level — cast the result.
@@ -247,7 +274,7 @@ export class OperatingScopeMigrationService {
       // lock (security rail).
       if (locked.is_partner === true && new_scope !== 'STORE') {
         throw new ForbiddenException(
-          'Partners are forced to operating_scope=STORE',
+          'Esta organización es partner de Vendix y solo puede operar en modo Por tienda.',
         );
       }
 
@@ -316,7 +343,7 @@ export class OperatingScopeMigrationService {
       if (inTxPreview.direction === 'UP') {
         await this.applyUpMutations(organization_id, tx);
       } else {
-        await this.applyDownMutations(organization_id, tx);
+        await this.applyDownMutations(organization_id, tx, bulkUpdateDeadline);
       }
 
       // Update organizations.operating_scope.
@@ -355,7 +382,15 @@ export class OperatingScopeMigrationService {
         forced: canForce && hadBlockers,
         forcedBlockerSnapshot,
       };
-    }, OPERATING_SCOPE_TX_OPTIONS);
+    }, { maxWait, timeout }).catch((error: unknown) => {
+      // The transaction was rolled back: nothing changed. Prisma's own expiry
+      // (P2028) already reaches the client as SYS_BUSY_001 (global filter).
+      if (!isPostgresTimeoutError(error)) throw error;
+      this.logger.warn(
+        `operating_scope change of org=${organization_id} to ${new_scope} rolled back by a database limit: ${error.message}`,
+      );
+      throw new VendixHttpException(ErrorCodes.SYS_BUSY_001);
+    });
 
     // Invalidate the in-process scope cache so subsequent requests in this
     // worker see the new value immediately. Other workers converge after the
@@ -475,7 +510,7 @@ export class OperatingScopeMigrationService {
     );
     if (missing.length > 0) {
       preview.warnings.push(
-        `${missing.length} store(s) lack a STORE accounting_entity; they will be auto-created on apply.`,
+        `Tiendas sin entidad contable propia: ${missing.length}. Se crea al aplicar el cambio.`,
       );
     }
   }
@@ -521,7 +556,7 @@ export class OperatingScopeMigrationService {
       preview.blockers.push({
         code: 'OPERATING_SCOPE_FISCAL_COMBINATION_INVALID',
         message:
-          'No se puede bajar operating_scope a STORE mientras fiscal_scope sea ORGANIZATION. Cambia primero el modo fiscal a STORE.',
+          'No se puede pasar a Por tienda mientras el modo fiscal siga en Organización. Cambia primero el modo fiscal a Por tienda.',
         details: {
           fiscal_scope: fiscalScope,
           remediation_link: '/admin/settings/fiscal-scope',
@@ -549,7 +584,7 @@ export class OperatingScopeMigrationService {
     if (openPosToCentral.length > 0) {
       preview.blockers.push({
         code: 'OPEN_POS_TO_CENTRAL',
-        message: `${openPosToCentral.length} órdenes de compra abiertas hacia bodega central. Recíbelas o cancélalas antes de bajar a scope STORE.`,
+        message: `${openPosToCentral.length} órdenes de compra abiertas hacia bodega central. Recíbelas o cancélalas antes de pasar a Por tienda.`,
         details: {
           count: openPosToCentral.length,
           purchase_order_ids: openPosToCentral.map((p: any) => p.id),
@@ -612,7 +647,7 @@ export class OperatingScopeMigrationService {
     if (transferRows.length > 0) {
       preview.blockers.push({
         code: 'OPEN_CROSS_STORE_TRANSFERS',
-        message: `${transferRows.length} transferencias inter-tienda abiertas. Complétalas o cancélalas antes de bajar a scope STORE.`,
+        message: `${transferRows.length} transferencias inter-tienda abiertas. Complétalas o cancélalas antes de pasar a Por tienda.`,
         details: {
           count: transferRows.length,
           transfer_ids: transferRows.map((t) => t.id),
@@ -641,7 +676,7 @@ export class OperatingScopeMigrationService {
     if (stockAtCentralCount > 0) {
       preview.blockers.push({
         code: 'STOCK_AT_CENTRAL',
-        message: `${stockAtCentralCount} líneas de stock en bodega central (${stockAtCentralQty} unidades). Transfiere o ajusta a una tienda antes de bajar a scope STORE.`,
+        message: `${stockAtCentralCount} líneas de stock en bodega central (${stockAtCentralQty} unidades). Transfiere o ajusta a una tienda antes de pasar a Por tienda.`,
         details: {
           count: stockAtCentralCount,
           quantity_on_hand_total: stockAtCentralQty,
@@ -663,7 +698,7 @@ export class OperatingScopeMigrationService {
     if (reservationsAtCentral > 0) {
       preview.blockers.push({
         code: 'ACTIVE_RESERVATIONS_AT_CENTRAL',
-        message: `${reservationsAtCentral} reservas activas en bodega central. Libéralas o consúmelas antes de bajar a scope STORE.`,
+        message: `${reservationsAtCentral} reservas activas en bodega central. Libéralas o consúmelas antes de pasar a Por tienda.`,
         details: {
           count: reservationsAtCentral,
           remediation_link:
@@ -694,13 +729,17 @@ export class OperatingScopeMigrationService {
       );
       if (missing.length > 0) {
         preview.warnings.push(
-          `${missing.length} store(s) lack a STORE accounting_entity; they will be auto-created on apply.`,
+          `Tiendas sin entidad contable propia: ${missing.length}. Se crea al aplicar el cambio.`,
         );
       }
     }
   }
 
-  private async applyDownMutations(organization_id: number, tx: any) {
+  private async applyDownMutations(
+    organization_id: number,
+    tx: any,
+    bulkUpdateDeadline: number,
+  ) {
     // Ensure each active store has its STORE accounting_entity.
     const stores = await tx.stores.findMany({
       where: { organization_id, is_active: true },
@@ -727,6 +766,7 @@ export class OperatingScopeMigrationService {
     // Entries of CLOSED fiscal periods are left untouched: the trigger
     // `fn_block_closed_fiscal_period` rejects any update on them, so a single
     // one aborted the whole migration. They are already immutable.
+    await this.setStatementTimeout(tx, bulkUpdateDeadline - Date.now());
     const flagged = await tx.accounting_entries.updateMany({
       where: {
         organization_id,
@@ -736,6 +776,10 @@ export class OperatingScopeMigrationService {
       },
       data: { is_historical_consolidated: true },
     });
+    await this.setStatementTimeout(
+      tx,
+      OPERATING_SCOPE_TX_LIMITS.statementTimeout,
+    );
     this.logger.log(
       `operating_scope DOWN org=${organization_id}: flagged ${flagged.count} accounting_entries as is_historical_consolidated=true`,
     );
@@ -744,6 +788,14 @@ export class OperatingScopeMigrationService {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /** Limit for each following statement of the transaction. */
+  private async setStatementTimeout(tx: any, ms: number) {
+    // 0 would disable the limit.
+    await tx.$executeRawUnsafe(
+      `SET LOCAL statement_timeout = '${Math.max(1, Math.trunc(ms))}ms'`,
+    );
+  }
 
   private assertScopeValue(scope: OrganizationOperatingScope) {
     if (scope !== 'STORE' && scope !== 'ORGANIZATION') {
