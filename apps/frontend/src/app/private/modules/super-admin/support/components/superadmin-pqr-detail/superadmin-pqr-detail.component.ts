@@ -14,6 +14,7 @@ import { catchError, of } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { SupportService } from '../../services/support.service';
+import { pqrSenderOriginLabel } from '../../utils/pqr-origin.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -23,7 +24,9 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
  * actual recipient of platform-wide PQRs (they arrive at
  * admin@vendix.online via `POST /pqr`). So this view is fully writable:
  * post comments (public or internal), change status, and assign to an
- * internal user. Follows the same visual language as the store-admin
+ * internal user. PQRS addressed to a store (`can_reply` false) are the
+ * exception: shown in full but read-only, because the store answers them.
+ * Follows the same visual language as the store-admin
  * PqrDetailPage (header card + solicitante sidebar + comments + status
  * history) so operators switch contexts without retraining.
  */
@@ -93,6 +96,9 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
             <app-icon name="store" [size]="14"></app-icon>
             {{ p.store.name }}
           }
+          <span class="dot">·</span>
+          <app-icon name="user" [size]="14"></app-icon>
+          Enviada por: {{ originLabel(p.sender_origin) }}
         </div>
       </header>
 
@@ -181,6 +187,12 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
               son visibles para el equipo de Vendix.
             </p>
 
+            @if (!p.can_reply) {
+            <p class="read-only-note">
+              <app-icon name="info" [size]="14"></app-icon>
+              Esta solicitud es de solo lectura: la responde la tienda.
+            </p>
+            } @else {
             <!-- Composer — super-admin writes here too -->
             <div class="composer">
               <textarea
@@ -231,6 +243,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
               <p class="error-inline">{{ err }}</p>
               }
             </div>
+            }
           </section>
 
           <section class="card">
@@ -316,6 +329,8 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
               <dd>{{ p.organization?.name || 'No registrado' }}</dd>
               <dt>Tienda</dt>
               <dd>{{ p.store?.name || 'No registrado' }}</dd>
+              <dt>Enviada por</dt>
+              <dd>{{ originLabel(p.sender_origin) }}</dd>
               <dt>Estado</dt>
               <dd>
                 <span class="status-pill" [attr.data-status]="p.status">
@@ -344,6 +359,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
             } @else {
             <p class="muted">Sin asignar.</p>
             }
+            @if (p.can_reply) {
             <button
               class="ghost-btn"
               type="button"
@@ -352,6 +368,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
             >
               {{ assignSubmitting() ? 'Asignando…' : 'Asignarme a mí' }}
             </button>
+            }
           </section>
         </aside>
       </div>
@@ -602,6 +619,18 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
         &:hover {
           text-decoration: underline;
         }
+      }
+
+      .read-only-note {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0.75rem 0 0;
+        padding: 0.75rem;
+        border-radius: 10px;
+        background: var(--color-neutral-100);
+        color: var(--color-text-secondary);
+        font-size: 0.875rem;
       }
 
       // Header card
@@ -1402,6 +1431,8 @@ export class SuperadminPqrDetailComponent {
     }
   }
 
+  readonly originLabel = pqrSenderOriginLabel;
+
   typeLabel(type: string): string {
     switch (type) {
       case 'PETITION':
@@ -1666,7 +1697,7 @@ export class SuperadminPqrDetailComponent {
    */
   openEditModal(): void {
     const p = this.pqr();
-    if (!p) return;
+    if (!p?.can_reply) return;
     this.editTitle.set(p.title ?? '');
     this.editDescription.set(p.description ?? '');
     this.editRequesterFirstName.set(p.requester_first_name ?? '');
@@ -1740,7 +1771,7 @@ export class SuperadminPqrDetailComponent {
    */
   canEditComment(c: { author_id?: number; is_internal?: boolean }): boolean {
     const me = this.authFacade.userId();
-    if (!me || c.author_id !== me) return false;
+    if (!this.pqr()?.can_reply || !me || c.author_id !== me) return false;
     // Originally we required `is_internal === true` to keep public
     // responses immutable (the customer had already received the
     // email). The backend dropped SUP_COMMENT_003 in this branch
