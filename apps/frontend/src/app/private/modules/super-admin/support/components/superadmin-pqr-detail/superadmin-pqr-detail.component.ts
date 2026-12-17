@@ -3,6 +3,7 @@ import {
   inject,
   signal,
   DestroyRef,
+  computed,
   effect,
 } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
@@ -473,6 +474,12 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
               maxlength="5000"
               name="editDescription"
             ></textarea>
+            @if (editDescriptionRemaining() > 0) {
+            <span class="modal-hint">
+              Mínimo {{ descriptionMinLength }} caracteres (faltan
+              {{ editDescriptionRemaining() }})
+            </span>
+            }
           </label>
           <fieldset class="modal-field modal-field--grouped">
             <legend class="modal-field__legend">Datos del solicitante</legend>
@@ -1388,6 +1395,13 @@ export class SuperadminPqrDetailComponent {
   readonly showEditModal = signal(false);
   readonly editTitle = signal('');
   readonly editDescription = signal('');
+  readonly descriptionMinLength = 20;
+  readonly editDescriptionRemaining = computed(() =>
+    Math.max(
+      0,
+      this.descriptionMinLength - this.editDescription().trim().length,
+    ),
+  );
   readonly editRequesterFirstName = signal('');
   readonly editRequesterLastName = signal('');
   readonly editRequesterEmail = signal('');
@@ -1719,7 +1733,7 @@ export class SuperadminPqrDetailComponent {
     return (
       !this.editSubmitting() &&
       this.editTitle().trim().length >= 5 &&
-      this.editDescription().trim().length >= 10
+      this.editDescriptionRemaining() === 0
     );
   }
 

@@ -1,5 +1,5 @@
 import { provideZonelessChangeDetection } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import {
   HttpTestingController,
@@ -11,6 +11,8 @@ import { SupportService } from '../../services/support.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 describe('SuperadminPqrDetailComponent — QUI-1271', () => {
+  let lastFixture: ComponentFixture<SuperadminPqrDetailComponent>;
+
   async function render(data: Record<string, unknown>, edit?: string) {
     await TestBed.configureTestingModule({
       imports: [SuperadminPqrDetailComponent],
@@ -33,6 +35,7 @@ describe('SuperadminPqrDetailComponent — QUI-1271', () => {
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(SuperadminPqrDetailComponent);
+    lastFixture = fixture;
     fixture.detectChanges();
     TestBed.inject(HttpTestingController)
       .expectOne((req) => req.url.endsWith('/superadmin/support/pqrs/80'))
@@ -81,5 +84,26 @@ describe('SuperadminPqrDetailComponent — QUI-1271', () => {
   it('en una antigua sin dato fiable no inventa el origen', async () => {
     const host = await render({ sender_origin: 'unknown', can_reply: false });
     expect(host.textContent).toContain('Sin dato de origen');
+  });
+
+  it('al editar pide 20 caracteres de descripción e indica cuántos faltan', async () => {
+    const host = await render(
+      { sender_origin: 'store', can_reply: true, description: 'Doce letras.' },
+      'content',
+    );
+    const save = () =>
+      host.querySelector<HTMLButtonElement>('.modal .primary-btn')!;
+    expect(host.querySelector('.modal')!.textContent).toMatch(/faltan\s+8\)/);
+    expect(save().disabled).toBeTrue();
+
+    const area = host.querySelector<HTMLTextAreaElement>(
+      'textarea[name="editDescription"]',
+    )!;
+    area.value = 'Descripción de veinte o más caracteres';
+    area.dispatchEvent(new Event('input'));
+    await lastFixture.whenStable();
+    lastFixture.detectChanges();
+    expect(host.querySelector('.modal')!.textContent).not.toContain('faltan');
+    expect(save().disabled).toBeFalse();
   });
 });
