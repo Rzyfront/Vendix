@@ -674,3 +674,86 @@ describe('Re-emisión nominativa de una factura autorretenedora (QUI-1230)', () 
     }
   });
 });
+
+describe('Autorretención: se reversa hasta lo devuelto acumulado (QUI-1244)', () => {
+  const sold = async (self = 25, pos = false) => {
+    const ctx = build();
+    if (pos) ctx.posSale();
+    await ctx.invoice(10, { self });
+    if (!pos) ctx.collect(1190);
+    return ctx;
+  };
+
+  for (const pos of [false, true]) {
+    const lane = pos ? 'POS' : 'no POS';
+    it(`${lane}: nota del 40 % y reembolso de otra devolución del 30 % reversan el 70 %`, async () => {
+      for (const note_first of [true, false]) {
+        const ctx = await sold(25, pos);
+        const events = [
+          () => ctx.note(20, 400, { product: A }),
+          () => ctx.refund(31, 300, { product: B }),
+        ];
+        if (!note_first) events.reverse();
+        for (const run of events) await run();
+        expect(ctx.balance('236570')).toBe(-7.5);
+        expect(ctx.balance('135510')).toBe(7.5);
+      }
+    });
+
+    it(`${lane}: nota y reembolso de la misma devolución reversan una sola vez`, async () => {
+      for (const note_first of [true, false]) {
+        const ctx = await sold(25, pos);
+        const events = [
+          () => ctx.note(20, 400, { refund_id: 31 }),
+          () => ctx.refund(31, 400),
+        ];
+        if (!note_first) events.reverse();
+        for (const run of [...events, ...events]) await run();
+        expect(ctx.balance('236570')).toBe(-15);
+      }
+    });
+  }
+
+  it('redondeo: tres devoluciones iguales cierran en cero exacto', async () => {
+    const ctx = await sold(25.01);
+    await ctx.refund(31, 333.33);
+    await ctx.note(20, 333.33, { refund_id: 31 });
+    await ctx.refund(32, 333.33);
+    await ctx.refund(33, 333.34);
+    expect(ctx.balance('236570')).toBe(0);
+    expect(ctx.balance('135510')).toBe(0);
+  });
+
+  it('nunca reversa más que lo contabilizado en la factura', async () => {
+    const ctx = await sold();
+    await ctx.note(20, 1000, { parts: { [A]: 595, [B]: 595 } });
+    await ctx.refund(31, 800, { product: A });
+    await ctx.refund(32, 700, { product: B });
+    expect(ctx.balance('236570')).toBe(0);
+    expect(ctx.balance('135510')).toBe(0);
+  });
+
+  it('factura sin orden: dos notas parciales reversan cada una lo suyo', async () => {
+    const ctx = await sold();
+    ctx.t.invoices[0].order_id = null;
+    await ctx.note(20, 400);
+    await ctx.note(21, 600);
+    expect(ctx.balance('236570')).toBe(0);
+  });
+
+  it('dos devoluciones (return_order) reversan cada una lo suyo', async () => {
+    const ctx = await sold();
+    await ctx.refund(31, 400, { return_order: true });
+    await ctx.refund(32, 300, { return_order: true });
+    expect(ctx.balance('236570')).toBe(-7.5);
+  });
+
+  it('un reverso pendiente en la bandeja cuenta: al reintentarlo no se pasa', async () => {
+    const ctx = await sold();
+    ctx.failing.add('refund.self_withholding_reversal');
+    await ctx.refund(31, 400);
+    await ctx.note(20, 400, { refund_id: 31 });
+    ctx.retryTray();
+    expect(ctx.balance('236570')).toBe(-15);
+  });
+});

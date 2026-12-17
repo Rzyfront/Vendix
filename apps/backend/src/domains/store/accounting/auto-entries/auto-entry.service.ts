@@ -1412,39 +1412,16 @@ export class AutoEntryService {
   }
 
   /**
-   * R3 — one reversal lane per economic event: has an entry of the OTHER lane
-   * (credit note vs refund / return) already reversed the autorretención of
-   * this invoice? Reversal entries carry the invoice tag in their description.
-   */
-  private async selfWithholdingReversedByLane(
-    organization_id: number,
-    original_invoice_id: number,
-    sources: readonly string[],
-    db: Pick<Prisma.TransactionClient, 'accounting_entries'> = this.prisma.withoutScope(),
-  ): Promise<boolean> {
-    const found = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        status: 'posted',
-        source_type: { in: [...sources] },
-        description: {
-          contains: AutoEntryService.selfReversalTag(original_invoice_id),
-        },
-      },
-      select: { id: true },
-    });
-    return !!found;
-  }
-
-  /**
    * L2 — proportional reversal of the autorretención of a self-withholding
    * invoice when a credit note / refund / return takes value back:
    *   DR `withholding.self.<type>_payable` / CR `withholding.self.<type>_advance`
    * It reverses the accounts where the original `invoice.self_withholding`
-   * entry left the balance (`postedLedger`), scaled by
-   * `returned_total / original_total` (capped at 1). Without that entry
-   * (invoice without self-withholding) it does nothing. Best-effort relative to
-   * the note: a failure is logged and the entry lands in the failures tray.
+   * entry left the balance (`postedLedger`). Without that entry (invoice
+   * without self-withholding) it does nothing. QUI-1244: each lane (note,
+   * refund, return) reverses up to the value returned so far on the invoice
+   * minus what is already reversed, and never more than its own share.
+   * Best-effort relative to the note: a failure is logged and the entry lands
+   * in the failures tray.
    */
   private async reverseSelfWithholdingForNote(params: {
     organization_id: number;
@@ -1453,6 +1430,7 @@ export class AutoEntryService {
     original_invoice_id: number;
     original_total: number;
     returned_total: number;
+    current: CurrentReturn;
     source_type: string;
     source_id: number;
     description: string;
@@ -1462,10 +1440,8 @@ export class AutoEntryService {
     if (original_cents <= 0n) return;
     const returned_cents = getCents(params.returned_total);
     if (returned_cents <= 0n) return;
-    const ratio =
-      returned_cents >= original_cents
-        ? 1
-        : Number(returned_cents) / Number(original_cents);
+    const ratioOf = (cents: bigint) =>
+      cents >= original_cents ? 1 : Number(cents) / Number(original_cents);
     const origin = {
       source_type: 'invoice.self_withholding',
       source_id: params.original_invoice_id,
@@ -1484,10 +1460,40 @@ export class AutoEntryService {
       source_type: { in: [...AutoEntryService.SELF_REVERSAL_SOURCES] },
       description: { contains: tag },
     };
-    const [reversed_payable, reversed_advance] = await Promise.all([
-      this.postedLedger(params.organization_id, done, 'debit'),
-      this.postedLedger(params.organization_id, done, 'credit'),
-    ]);
+    const [reversed_payable, reversed_advance, pending, returned] =
+      await Promise.all([
+        this.postedLedger(params.organization_id, done, 'debit'),
+        this.postedLedger(params.organization_id, done, 'credit'),
+        this.pendingEntries(params.organization_id, {
+          source_type: { in: [...AutoEntryService.SELF_REVERSAL_SOURCES] },
+        }),
+        this.returnedOnInvoice(
+          params.organization_id,
+          params.original_invoice_id,
+          params.current,
+          transaction,
+        ),
+      ]);
+    // A reversal waiting in the tray posts its stored lines when retried.
+    for (const entry of pending) {
+      if (!entry.description.includes(tag)) continue;
+      for (const line of entry.lines) {
+        for (const [ledger, amount] of [
+          [reversed_payable, line.debit_amount],
+          [reversed_advance, line.credit_amount],
+        ] as const) {
+          if (amount > 0)
+            ledger.set(line.account_code, (ledger.get(line.account_code) ?? 0) + amount);
+        }
+      }
+    }
+    const own_ratio = ratioOf(returned_cents);
+    const returned_ratio = ratioOf(
+      returned.cents > returned_cents ? returned.cents : returned_cents,
+    );
+    // The return that completes the invoice also takes the cents that rounding
+    // left behind (at most one per earlier document).
+    const rounding = returned_ratio === 1 ? returned.documents : 0;
     const scale = (
       ledger: Map<string, number>,
       reversed: Map<string, number>,
@@ -1496,12 +1502,15 @@ export class AutoEntryService {
         .map(([code, amount]) => {
           const remaining = Math.max(
             0,
-            Math.round(amount * 100) -
+            Math.round(amount * returned_ratio * 100) -
               Math.round((reversed.get(code) ?? 0) * 100),
           );
           return {
             code,
-            cents: Math.min(remaining, Math.round(amount * ratio * 100)),
+            cents: Math.min(
+              remaining,
+              Math.round(amount * own_ratio * 100) + rounding,
+            ),
           };
         })
         .filter((row) => row.cents > 0);
@@ -1591,21 +1600,13 @@ export class AutoEntryService {
         },
       });
       if (!related?.related_invoice) return;
-      if (
-        await this.selfWithholdingReversedByLane(
-          data.organization_id,
-          related.related_invoice.id,
-          ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
-          undefined,
-        )
-      )
-        return;
       await this.reverseSelfWithholdingForNote({
         ...source,
         accounting_entity_id: data.accounting_entity_id,
         original_invoice_id: related.related_invoice.id,
         original_total: Number(related.related_invoice.total_amount ?? 0),
         returned_total: data.total,
+        current: { kind: 'note', id: data.invoice_id },
         description: `Reversa autorretención nota crédito #${data.invoice_id}`,
         user_id: data.user_id,
       });
@@ -1814,6 +1815,72 @@ export class AutoEntryService {
         skipped: row.accounting_status === 'not_applicable',
       })),
       refunds,
+    };
+  }
+
+  /** Invoice a refund takes value from: the one of its note, else the first live one. */
+  private static invoiceOfRefund(
+    returns: OrderReturns,
+    refund_id: number,
+  ): number | null {
+    return (
+      returns.notes.find((note) => note.refund_id === refund_id)?.invoice_id ??
+      returns.invoices[0]?.id ??
+      null
+    );
+  }
+
+  /** Value taken back so far from one invoice, the current document included. */
+  private async returnedOnInvoice(
+    organization_id: number,
+    invoice_id: number,
+    current: CurrentReturn,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<{ cents: bigint; documents: number }> {
+    const db: ReturnReader = transaction ?? this.prisma.withoutScope();
+    const invoice = await db.invoices.findFirst({
+      where: { id: invoice_id, organization_id },
+      select: { order_id: true },
+    });
+    if (!invoice?.order_id) {
+      // Without an order there are no refunds, only notes.
+      const rows = await db.invoices.findMany({
+        where: {
+          organization_id,
+          invoice_type: 'credit_note',
+          related_invoice_id: invoice_id,
+          OR: [{ status: 'accepted' }, { id: current.id }],
+        },
+        select: { total_amount: true },
+      });
+      return {
+        cents: rows.reduce((sum, row) => sum + toCents(row.total_amount), 0n),
+        documents: rows.length,
+      };
+    }
+    const returns = await this.orderReturns(
+      organization_id,
+      invoice.order_id,
+      current,
+      db,
+    );
+    const notes = returns.notes.filter((note) => note.invoice_id === invoice_id);
+    const refunds = returns.refunds.filter(
+      (refund) => AutoEntryService.invoiceOfRefund(returns, refund.id) === invoice_id,
+    );
+    if (returns.invoices[0]?.id === invoice_id) {
+      refunds.push(
+        ...(await this.bookedReturnOrders(
+          organization_id,
+          invoice.order_id,
+          current,
+          db,
+        )),
+      );
+    }
+    return {
+      cents: returnedUnionCents(notes, refunds),
+      documents: notes.length + refunds.length,
     };
   }
 
@@ -7949,59 +8016,45 @@ export class AutoEntryService {
       cents: toCents(sale_value),
     };
     // L2: a refund/return of an invoiced order with autorretención reverses
-    // it in proportion to the returned value. When a POS credit note already
-    // took the lane, the note did (or will do) the reversal: not twice.
-    if (!credit_note_lane && data.order_id) {
-      const reversal_source_type = from_return_order
-        ? 'return_order.self_withholding_reversal'
-        : 'refund.self_withholding_reversal';
+    // it, up to the value returned so far (QUI-1244): a credit note of the
+    // same return leaves nothing to reverse, one of another return does not
+    // block this one.
+    if (data.order_id) {
+      const order_id = data.order_id;
+      const source = {
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: from_return_order
+          ? 'return_order.self_withholding_reversal'
+          : 'refund.self_withholding_reversal',
+        source_id: data.refund_id,
+      };
       await this.guardedSelfWithholdingReversal(
         async () => {
-          const invoice = await this.prisma.withoutScope().invoices.findFirst({
-            where: {
-              order_id: data.order_id,
-              organization_id: data.organization_id,
-              invoice_type: {
-                in: [...AutoEntryService.SALE_RECOGNITION_INVOICE_TYPES],
-              },
-              status: { notIn: ['cancelled', 'voided', 'rejected'] },
-            },
-            orderBy: { id: 'asc' },
-            select: { id: true, total_amount: true },
-          });
+          const returns = await this.orderReturns(
+            data.organization_id,
+            order_id,
+            current,
+            transaction ?? this.prisma.withoutScope(),
+          );
+          const invoice_id = AutoEntryService.invoiceOfRefund(returns, data.refund_id);
+          const invoice = returns.invoices.find((row) => row.id === invoice_id);
           if (!invoice) return;
-          // R3: a credit note of the same invoice already reversed it.
-          if (
-            await this.selfWithholdingReversedByLane(
-              data.organization_id,
-              invoice.id,
-              ['credit_note.self_withholding_reversal'],
-              transaction,
-            )
-          )
-            return;
           // R7: the reversal posts inside the refund's own transaction.
           await this.reverseSelfWithholdingForNote(
             {
-              organization_id: data.organization_id,
-              store_id: data.store_id,
+              ...source,
               original_invoice_id: invoice.id,
               original_total: Number(invoice.total_amount ?? 0),
-              returned_total: gross_amount - Number(data.tip_amount ?? 0),
-              source_type: reversal_source_type,
-              source_id: data.refund_id,
+              returned_total: sale_value,
+              current,
               description: `Reversa autorretención ${from_return_order ? 'devolución' : 'reembolso'} #${data.refund_id}`,
               user_id: data.user_id,
             },
             transaction,
           );
         },
-        {
-          organization_id: data.organization_id,
-          store_id: data.store_id,
-          source_type: reversal_source_type,
-          source_id: data.refund_id,
-        },
+        source,
       );
     }
     /** Payout of a sale a credit note already reversed against `account_code`. */
