@@ -8162,19 +8162,6 @@
 "synonyms": []
 },
 {
-"name": "ui_list_tours",
-"domain": "ui",
-"description": "Lista los recorridos guiados disponibles con su estado para este usuario (disponible, en curso, completado, saltado). Úsala cuando la persona quiera que la guíes por una pantalla. Ofrece el tour, nunca lo fuerces: si ya lo completó o lo saltó, pregúntale antes de reiniciarlo. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.",
-"readOnly": false,
-"requiresConfirmation": false,
-"clientSide": true,
-"parameters": {
-"type": "object",
-"properties": {}
-},
-"synonyms": []
-},
-{
 "name": "ui_navigate",
 "domain": "ui",
 "description": "Lleva al usuario a un módulo del panel. Ofrécelo ANTES de usarlo y espera un sí explícito: navegar sin avisar interrumpe lo que la persona estaba haciendo. Devuelve dónde aterrizó realmente, que puede no ser el destino pedido si un guard desvió la navegación. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.",
@@ -8343,24 +8330,6 @@
 "synonyms": []
 },
 {
-"name": "ui_reset_tour",
-"domain": "ui",
-"description": "Resetea un recorrido completado o saltado para que pueda volver a mostrarse, solo para este usuario. Úsala únicamente cuando la persona pida repetir el tour. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.",
-"readOnly": false,
-"requiresConfirmation": false,
-"clientSide": true,
-"parameters": {
-"type": "object",
-"properties": {
-"tour_id": {
-"type": "string",
-"description": "Identificador del tour, tal como lo devolvió ui_list_tours."
-}
-}
-},
-"synonyms": []
-},
-{
 "name": "ui_set_filter",
 "domain": "ui",
 "description": "Aplica filtros a la lista que la persona tiene en pantalla: fechas, estado, búsqueda, categoría. Úsala cuando pidan ver un subconjunto de lo que ya están viendo (\"muéstrame solo los de agosto sin aprobar\"). También acepta `page` y `limit` para paginar, `sort` (\"campo:dirección\", p.ej. \"name:asc\") para ordenar, y `selection` con el nombre del registro a seleccionar y abrir (\"Orden 1046\", \"Acme SAS\"). Cambiar un filtro vuelve a la página 1, igual que la UI. El conteo se lee después con ui_read_scr",
@@ -8373,24 +8342,6 @@
 "values": {
 "type": "object",
 "description": "Pares filtro-valor, con los nombres que devolvió ui_read_screen, más las claves reservadas `page` (número de página, 1-based), `limit` (filas por página), `sort"
-}
-}
-},
-"synonyms": []
-},
-{
-"name": "ui_start_tour",
-"domain": "ui",
-"description": "Inicia un recorrido guiado en la pantalla de la persona. Pásale el id que devolvió ui_list_tours. Si el tour ya fue completado o saltado no se abre: ofrécele reiniciarlo con ui_reset_tour y espera su sí. Nunca inicies un tour que la persona no pidió. Solo corre en el panel web (web_only): en móvil no hay dispatcher de interfaz.",
-"readOnly": false,
-"requiresConfirmation": false,
-"clientSide": true,
-"parameters": {
-"type": "object",
-"properties": {
-"tour_id": {
-"type": "string",
-"description": "Identificador del tour, tal como lo devolvió ui_list_tours."
 }
 }
 },
