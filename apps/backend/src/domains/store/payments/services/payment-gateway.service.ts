@@ -15,6 +15,7 @@ import {
   PaymentStatus,
   ResolvedBankAccount,
 } from '../interfaces';
+import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { PaymentValidatorService } from './payment-validator.service';
 import { PaymentError, PaymentErrorCodes } from '../utils';
 import { BasePaymentProcessor } from '../interfaces/base-processor.interface';
@@ -963,6 +964,7 @@ export class PaymentGatewayService {
         currency: paymentData.currency,
         billing_address_id: paymentData.billingAddressId,
         seller_user_id: paymentData.sellerUserId ?? null,
+        created_by_user_id: currentCollectorUserId(),
         shipping_address_id: paymentData.shippingAddressId,
         order_items: {
           create: paymentData.items.map((item: any) => ({
