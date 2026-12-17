@@ -526,7 +526,7 @@ describe('AuthService Login Flow', () => {
       await new Promise((done) => setImmediate(done));
       expect(mockPrismaService.users.update).toHaveBeenCalledWith({
         where: { id: user.id },
-        data: { failed_login_attempts: 1, updated_at: expect.any(Date) },
+        data: { failed_login_attempts: 1 },
       });
     });
 

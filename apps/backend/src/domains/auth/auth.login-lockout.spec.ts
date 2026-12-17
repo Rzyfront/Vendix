@@ -21,12 +21,15 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     ip_address: '190.1.2.3',
     user_agent: 'Mozilla/5.0 (Windows NT 10.0) AppleWebKit Chrome/140.0 Safari/537.36',
   };
+  const EDITED_AT = new Date('2026-01-15T10:00:00Z');
   let hash: string;
   let service: AuthService;
   let lockout: TestLoginLockoutService;
   let account: any;
   let accounts: any[];
   let tokens: any[];
+  /** Filas de auditoría de ingresos fallidos, la fuente del conteo sin Redis. */
+  let failures: any[];
   let prisma: any;
   let email: { sendEmail: jest.Mock };
   let audit: { logAuth: jest.Mock };
@@ -50,45 +53,42 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       main_store_id: 22,
       failed_login_attempts: 0,
       locked_until: null,
-      updated_at: new Date(),
+      updated_at: EDITED_AT,
       organizations: { id: 12, name: 'Org', slug: 'org', logo_url: null },
       store_users: [{ id: 1 }],
     };
     accounts = [account];
     tokens = [];
+    failures = [];
 
     const matches = (where: any): any[] =>
       accounts.filter(
         (a) =>
-          (!where.OR ||
-            where.OR.some((or: any) => matches({ id: a.id, ...or }).length > 0)) &&
-          (!where.updated_at || a.updated_at <= where.updated_at.lte) &&
-          (where.failed_login_attempts?.gt === undefined ||
-            a.failed_login_attempts > where.failed_login_attempts.gt) &&
-          (where.failed_login_attempts?.gte === undefined ||
-            a.failed_login_attempts >= where.failed_login_attempts.gte) &&
+          (!where.organization_id || where.organization_id === a.organization_id) &&
           (!where.email || (where.email.equals ?? where.email) === a.email) &&
           (!where.id || (where.id.in ?? [where.id]).includes(a.id)) &&
-          (where.locked_until === undefined ||
-            (where.locked_until === null
-              ? !a.locked_until
-              : a.locked_until && a.locked_until <= where.locked_until.lte)) &&
           (!where.state?.in || where.state.in.includes(a.state)) &&
           !where.state?.notIn?.includes(a.state),
       );
+    const copy = (row?: any) => (row ? { ...row } : null);
+    // Una transacción a la vez: equivale a retener la fila de la cuenta.
+    let queue: Promise<unknown> = Promise.resolve();
     prisma = {
       users: {
-        findMany: jest.fn(async ({ where }) => matches(where)),
-        findFirst: jest.fn(async ({ where }) => matches(where)[0] ?? null),
-        findUnique: jest.fn(async ({ where }) => matches(where)[0] ?? null),
+        // Copias, como la base: lo leído no cambia con las escrituras posteriores.
+        findMany: jest.fn(async ({ where }) => matches(where).map((a) => ({ ...a }))),
+        findFirst: jest.fn(async ({ where }) => copy(matches(where)[0])),
+        findUnique: jest.fn(async ({ where }) => copy(matches(where)[0])),
         update: jest.fn(async ({ where, data }) => {
           const row = matches(where)[0];
           const attempts = data.failed_login_attempts;
-          return Object.assign(row, data, {
-            failed_login_attempts: attempts?.increment
-              ? row.failed_login_attempts + attempts.increment
-              : (attempts ?? row.failed_login_attempts),
-          });
+          return copy(
+            Object.assign(row, data, {
+              failed_login_attempts: attempts?.increment
+                ? row.failed_login_attempts + attempts.increment
+                : (attempts ?? row.failed_login_attempts),
+            }),
+          );
         }),
         updateMany: jest.fn(async ({ where, data }) => {
           const found = matches(where);
@@ -107,7 +107,9 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       },
       store_users: { findFirst: jest.fn(async () => ({ store_id: 22 })) },
       login_attempts: { create: jest.fn() },
-      user_settings: { findUnique: jest.fn(async () => null) },
+      user_settings: {
+        findUnique: jest.fn(async () => ({ app_type: 'ORG_ADMIN', config: {} })),
+      },
       user_roles: { findFirst: jest.fn(async () => ({ id: 1 })), findMany: jest.fn(async () => []) },
       refresh_tokens: { create: jest.fn(), deleteMany: jest.fn() },
       password_reset_tokens: {
@@ -130,10 +132,36 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
             : null;
         }),
       },
-      $transaction: jest.fn((run) => run(prisma)),
+      audit_logs: {
+        findFirst: jest.fn(async ({ where }) =>
+          copy(
+            failures
+              .filter(
+                (f) =>
+                  f.user_id === where.user_id &&
+                  f.action === where.action &&
+                  f.created_at > where.created_at.gt &&
+                  f.metadata[where.metadata.path[0]] === where.metadata.equals,
+              )
+              .at(-1),
+          ),
+        ),
+        create: jest.fn(async ({ data }) => failures.push(data)),
+      },
+      $transaction: jest.fn((run) => {
+        const result = queue.then(() => run(prisma));
+        queue = result.catch(() => undefined);
+        return result;
+      }),
     };
     email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
-    audit = { logAuth: jest.fn().mockResolvedValue(undefined) };
+    audit = {
+      logAuth: jest.fn(async (user_id, action, metadata) => {
+        if (action === AuditAction.LOGIN_FAILED) {
+          failures.push({ user_id, action, metadata, created_at: new Date() });
+        }
+      }),
+    };
     lockout = new TestLoginLockoutService();
     service = new AuthService(
       prisma,
@@ -147,11 +175,11 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       { get: jest.fn() } as never,
       audit as never,
       {} as never,
+      { generatePanelUI: jest.fn().mockResolvedValue({ panel_ui: {} }) } as never,
+      { signUrl: jest.fn().mockResolvedValue(null) } as never,
       {} as never,
       {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
+      { newSessionKey: jest.fn(() => 'sid') } as never,
       {} as never,
       lockout,
     );
@@ -182,10 +210,34 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
   async function attempts(surface: Surface, address: string, times: number) {
     const seen: Awaited<ReturnType<typeof attempt>>[] = [];
     for (let i = 0; i < times; i++) seen.push(await attempt(surface, address));
+    await effects();
+    return seen;
+  }
+
+  async function effects() {
     // Los efectos sobre la cuenta corren fuera de la respuesta.
     for (let i = 0; i < 30; i++) await Promise.resolve();
     await new Promise((done) => setImmediate(done));
-    return seen;
+  }
+
+  /** Adelanta solo el reloj; los temporizadores siguen siendo reales. */
+  function advance(minutes: number) {
+    const now = Date.now();
+    jest.useFakeTimers({
+      doNotFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'nextTick',
+        'queueMicrotask',
+        'performance',
+        'hrtime',
+      ],
+      now: now + minutes * 60_000,
+    });
   }
 
   const audited = (action: AuditAction, method?: string) =>
@@ -354,13 +406,48 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       expect(account).toMatchObject({ state: 'suspended', password: hash });
     });
 
-    it('un bloqueo vencido reinicia el conteo y queda auditado', async () => {
-      account.failed_login_attempts = 5;
-      account.locked_until = new Date(Date.now() - 1000);
-      const [seen]: any[] = await attempts(surface, 'ana@x.com', 1);
-      expect(seen.status).toBe(401);
-      expect(account).toMatchObject({ failed_login_attempts: 1, locked_until: null });
+    it('al vencer el bloqueo, otro error empieza de cero y el desbloqueo se audita una vez', async () => {
+      await attempts(surface, 'ana@x.com', 5);
+      advance(31);
+      const seen: any[] = await attempts(surface, 'ana@x.com', 2);
+
+      expect(seen.map((r) => r.status)).toEqual([401, 401]);
+      expect(account).toMatchObject({ failed_login_attempts: 2, locked_until: null });
+      expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(1);
       expect(audited(AuditAction.ACCOUNT_UNLOCKED, 'lock_expired')).toHaveLength(1);
+    });
+
+    it('al vencer el bloqueo, el ingreso correcto también audita el desbloqueo', async () => {
+      await attempts(surface, 'ana@x.com', 5);
+      advance(31);
+      expect(await attempt(surface, 'ana@x.com', PASSWORD)).toBe('dentro');
+
+      expect(account).toMatchObject({ failed_login_attempts: 0, locked_until: null });
+      expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(1);
+      expect(audited(AuditAction.ACCOUNT_UNLOCKED, 'lock_expired')).toHaveLength(1);
+    });
+
+    it('menos de 5 errores y un ingreso correcto no auditan ningún desbloqueo', async () => {
+      await attempts(surface, 'ana@x.com', 4);
+      expect(await attempt(surface, 'ana@x.com', PASSWORD)).toBe('dentro');
+      expect(account.failed_login_attempts).toBe(0);
+      expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(0);
+    });
+
+    it.each([
+      ['con Redis', false],
+      ['sin Redis', true],
+    ])('%s, un ingreso fallido no cambia la fecha de última edición', async (_, down) => {
+      lockout.fakeRedis.down = down;
+      await attempts(surface, 'ana@x.com', 6);
+      advance(31);
+      await attempts(surface, 'ana@x.com', 1);
+
+      expect(account.failed_login_attempts).toBe(1);
+      expect(account.updated_at).toBe(EDITED_AT);
+      const writes = [...prisma.users.update.mock.calls, ...prisma.users.updateMany.mock.calls];
+      expect(writes.length).toBeGreaterThan(0);
+      for (const [{ data }] of writes) expect(data).not.toHaveProperty('updated_at');
     });
 
     it('sin Redis, la cuenta se bloquea igual y la respuesta no la delata', async () => {
@@ -377,12 +464,16 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     });
 
     it.each([
-      ['4 fallos de hace más de 2 horas', 4, 121],
-      ['un bloqueo de la tienda en línea ya vencido', 5, 31],
-    ])('sin Redis, %s no bloquea con un solo error', async (_, failures, minutes) => {
+      ['4 fallos de hace más de 2 horas', 4, 121, false],
+      ['4 fallos sin Redis de hace más de 2 horas', 4, 121, true],
+      ['un bloqueo ya vencido', 5, 31, false],
+      ['un bloqueo sin Redis ya vencido', 5, 31, true],
+    ])('sin Redis, %s no bloquea con un solo error', async (_, times, minutes, down) => {
+      lockout.fakeRedis.down = down;
+      await attempts(surface, 'ana@x.com', times);
+      email.sendEmail.mockClear();
       lockout.fakeRedis.down = true;
-      account.failed_login_attempts = failures;
-      account.updated_at = new Date(Date.now() - minutes * 60_000);
+      advance(minutes);
 
       await attempts(surface, 'ana@x.com', 1);
       expect(account).toMatchObject({ failed_login_attempts: 1, locked_until: null });
@@ -391,6 +482,47 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       await attempts(surface, 'ana@x.com', 4);
       expect(account.locked_until).not.toBeNull();
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin Redis, dos errores simultáneos tras un conteo vencido lo reinician una sola vez', async () => {
+      await attempts(surface, 'ana@x.com', 4);
+      lockout.fakeRedis.down = true;
+      advance(121);
+      await Promise.all([attempt(surface, 'ana@x.com'), attempt(surface, 'ana@x.com')]);
+      await effects();
+      expect(account.failed_login_attempts).toBe(2);
+    });
+
+    it('sin Redis, varios errores simultáneos bloquean una vez y envían un solo correo', async () => {
+      lockout.fakeRedis.down = true;
+      await Promise.all(Array.from({ length: 8 }, () => attempt(surface, 'ana@x.com')));
+      await effects();
+      expect(account.locked_until).not.toBeNull();
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(audited(AuditAction.ACCOUNT_LOCKED)).toHaveLength(1);
+    });
+
+    it('sin Redis, tras un ingreso correcto vuelve a haber 5 intentos', async () => {
+      await attempts(surface, 'ana@x.com', 4);
+      lockout.fakeRedis.down = true;
+      expect(await attempt(surface, 'ana@x.com', PASSWORD)).toBe('dentro');
+      await attempts(surface, 'ana@x.com', 1);
+      expect(account).toMatchObject({ failed_login_attempts: 1, locked_until: null });
+    });
+
+    it('si Redis cae durante un bloqueo, sigue hasta su misma hora sin otro correo ni otro enlace', async () => {
+      await attempts(surface, 'ana@x.com', 5);
+      const lockedAt = Date.now();
+      const token = sentToken();
+      advance(5);
+      lockout.fakeRedis.down = true;
+      await attempts(surface, 'ana@x.com', 2);
+
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(audited(AuditAction.ACCOUNT_LOCKED)).toHaveLength(1);
+      expect(Math.abs(account.locked_until.getTime() - lockedAt - 30 * 60_000)).toBeLessThan(5000);
+      expect(await attempt(surface, 'ana@x.com', PASSWORD)).toMatchObject({ status: 401 });
+      await expect(reset(surface, token)).resolves.toBeDefined();
     });
 
     it('sin Redis, los fallos recientes sí siguen contando', async () => {
@@ -416,6 +548,30 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
       expect(audited(AuditAction.ACCOUNT_LOCKED)).toHaveLength(1);
     });
+  });
+
+  it('sin Redis, los errores en la tienda no suman a los del panel de la misma cuenta', async () => {
+    account.user_roles = ['owner', 'customer'].map((name) => ({
+      roles: { name, role_permissions: [] },
+    }));
+    await attempts('tienda', 'ana@x.com', 4);
+    lockout.fakeRedis.down = true;
+    await attempts('panel', 'ana@x.com', 1);
+    expect(account).toMatchObject({ failed_login_attempts: 1, locked_until: null });
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('sin Redis, los errores de un correo en otra organización no suman', async () => {
+    use('tienda');
+    const other = { ...account, id: 42, organization_id: 13 };
+    accounts.push(other);
+    await attempts('tienda', 'ana@x.com', 4);
+    lockout.fakeRedis.down = true;
+    prisma.stores.findUnique.mockResolvedValue({ id: 30, name: 'Otra', organization_id: 13 });
+    await attempts('tienda', 'ana@x.com', 1);
+    expect(other).toMatchObject({ failed_login_attempts: 1, locked_until: null });
+    expect(account.failed_login_attempts).toBe(4);
+    expect(email.sendEmail).not.toHaveBeenCalled();
   });
 
   it('el token del enlace lleva la huella del correo, no el correo', async () => {

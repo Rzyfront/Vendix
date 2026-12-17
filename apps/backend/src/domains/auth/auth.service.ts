@@ -2315,7 +2315,7 @@ export class AuthService {
     }
 
     // Reset intentos fallidos en login exitoso
-    await this.resetFailedLogins(user, client_info);
+    await this.resetFailedLogins(user, guard, client_info);
 
     // CD6: si no se resolvió un target explícito (p.ej. ORG_ADMIN sin slug),
     // el token arranca en la organización del usuario.
@@ -4193,6 +4193,7 @@ export class AuthService {
       } else {
         // Sin Redis el bloqueo vive en la cuenta y la respuesta es siempre la
         // de credenciales incorrectas, exista o no.
+        attempt.degraded = true;
         const counted = await this.countFailureInDatabase(guard, client_info);
         if (counted) void this.recordFailedLogin(guard, counted, client_info);
       }
@@ -4229,72 +4230,143 @@ export class AuthService {
   }
 
   /**
-   * Conteo y bloqueo en `users` cuando Redis no responde. `null` si no hay
+   * Conteo y bloqueo en la base cuando Redis no responde. `null` si no hay
    * cuenta o ya estaba bloqueada. Solo un intento recibe `justLocked`.
+   *
+   * El conteo sigue el último `LOGIN_FAILED` de la auditoría, que guarda la
+   * cuenta exacta, dónde fue el intento, su número y su hora. `updated_at` no
+   * sirve como hora del fallo: es la última edición de la persona.
    */
   private async countFailureInDatabase(
     guard: GuardedLogin,
     client_info?: LoginClientInfo,
   ): Promise<LoginFailure | null> {
-    const { account } = guard;
+    const { account, attempt } = guard;
     if (!account || this.isLockedInDatabase(guard)) return null;
     try {
-      // Un bloqueo o un conteo vencido se reinicia: vuelve a haber 5 intentos.
-      // `updated_at` es al menos tan reciente como el último fallo, y
-      // renovarlo aquí impide que otro intento simultáneo reinicie de nuevo.
-      const now = Date.now();
-      await this.prismaService.users.updateMany({
-        where: {
-          id: account.id,
-          OR: [
-            { locked_until: { lte: new Date(now) } },
-            {
-              locked_until: null,
-              failed_login_attempts: { gt: 0 },
-              updated_at: { lte: new Date(now - LOGIN_COUNT_TTL_MS) },
-            },
-            {
-              // Bloqueo de la tienda en línea: vive en Redis y ya venció.
-              locked_until: null,
-              failed_login_attempts: { gte: LOGIN_LOCK_MAX_ATTEMPTS },
-              updated_at: { lte: new Date(now - LOGIN_LOCK_MS) },
-            },
-          ],
-        },
-        data: {
-          failed_login_attempts: 0,
-          locked_until: null,
-          updated_at: new Date(now),
-        },
-      });
-      const { failed_login_attempts: count } =
-        await this.prismaService.users.update({
+      return await this.prismaService.$transaction(async (tx) => {
+        // Retiene la fila hasta el final: un intento simultáneo espera y ya
+        // encuentra registrado este fallo, así que no reinicia de nuevo.
+        const row = await tx.users.update({
           where: { id: account.id },
-          data: {
-            failed_login_attempts: { increment: 1 },
-            updated_at: new Date(),
-          },
-          select: { failed_login_attempts: true },
+          data: { failed_login_attempts: { increment: 1 } },
+          select: { failed_login_attempts: true, locked_until: true },
         });
-      const lockedUntil = new Date(Date.now() + LOGIN_LOCK_MS);
-      const justLocked =
-        count >= LOGIN_LOCK_MAX_ATTEMPTS &&
-        (
-          await this.prismaService.users.updateMany({
-            where: { id: account.id, locked_until: null },
-            data: { locked_until: lockedUntil },
-          })
-        ).count === 1;
-      return {
-        count,
-        justLocked,
-        lockedUntil: justLocked ? lockedUntil : null,
-        attempts: [this.loginLockout.describeAttempt(client_info)],
-      };
+        const now = Date.now();
+        if (row.locked_until && row.locked_until.getTime() > now) return null;
+
+        const last = await tx.audit_logs.findFirst({
+          where: {
+            user_id: account.id,
+            action: AuditAction.LOGIN_FAILED,
+            created_at: { gt: new Date(now - LOGIN_COUNT_TTL_MS) },
+            metadata: { path: ['surface'], equals: attempt.surface },
+          },
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+          select: { created_at: true, metadata: true },
+        });
+        // En cero antes de este intento: un ingreso correcto, un cambio de
+        // contraseña o soporte reiniciaron el conteo.
+        const restarted = row.failed_login_attempts === 1 || !!row.locked_until;
+        const previous =
+          last && !restarted
+            ? Number((last.metadata as any)?.attempt_number) || 0
+            : 0;
+        const lockEnd = new Date(
+          (last?.created_at?.getTime() ?? 0) + LOGIN_LOCK_MS,
+        );
+        const wasLocked = previous >= LOGIN_LOCK_MAX_ATTEMPTS;
+        if (wasLocked && lockEnd.getTime() > now) {
+          // Bloqueo que Redis tenía al caer: ya se avisó. Se mantiene hasta su
+          // misma hora, sin otro correo.
+          await tx.users.update({
+            where: { id: account.id },
+            data: { failed_login_attempts: previous, locked_until: lockEnd },
+          });
+          return null;
+        }
+
+        // Un bloqueo o un conteo vencido se reinicia: otra vez hay 5 intentos.
+        const count = wasLocked ? 1 : previous + 1;
+        const justLocked = count >= LOGIN_LOCK_MAX_ATTEMPTS;
+        const lockedUntil = justLocked ? new Date(now + LOGIN_LOCK_MS) : null;
+        if (
+          count !== row.failed_login_attempts ||
+          lockedUntil ||
+          row.locked_until
+        ) {
+          await tx.users.update({
+            where: { id: account.id },
+            data: { failed_login_attempts: count, locked_until: lockedUntil },
+          });
+        }
+        const { organization_id, store_id, ...metadata } =
+          this.failedLoginMetadata(guard, account, count);
+        await tx.audit_logs.create({
+          data: {
+            user_id: account.id,
+            action: AuditAction.LOGIN_FAILED,
+            resource: AuditResource.AUTH,
+            organization_id,
+            store_id,
+            metadata,
+            ip_address: client_info?.ip_address?.slice(0, 45),
+            user_agent: client_info?.user_agent,
+            created_at: new Date(now),
+          },
+        });
+        return {
+          count,
+          justLocked,
+          lockedUntil,
+          attempts: [this.loginLockout.describeAttempt(client_info)],
+        };
+      });
     } catch (error) {
       this.logFailedLoginEffect(error);
       return null;
     }
+  }
+
+  /** Organización y tienda a las que se atribuye el intento. */
+  private loginTenant(guard: GuardedLogin, account: LoginAccount) {
+    return {
+      organization_id: account.organization_id,
+      store_id:
+        (guard.store ?? guard.panelStore)?.id ??
+        account.main_store_id ??
+        undefined,
+    };
+  }
+
+  /** `surface` y `attempt_number` sostienen el conteo cuando falta Redis. */
+  private failedLoginMetadata(
+    guard: GuardedLogin,
+    account: LoginAccount,
+    count: number,
+  ) {
+    return {
+      email: account.email,
+      reason: 'Invalid credentials',
+      surface: guard.attempt.surface,
+      attempt_number: count,
+      ...this.loginTenant(guard, account),
+    };
+  }
+
+  /**
+   * El bloqueo de la tienda en línea vive en Redis y no llena `locked_until`:
+   * en la cuenta solo queda el conteo completo.
+   */
+  private hadCustomerLock(
+    { attempt }: GuardedLogin,
+    account: LoginAccount,
+  ): boolean {
+    return (
+      attempt.surface !== 'panel' &&
+      !account.locked_until &&
+      account.failed_login_attempts >= LOGIN_LOCK_MAX_ATTEMPTS
+    );
   }
 
   /**
@@ -4314,17 +4386,12 @@ export class AuthService {
           : null);
       if (!account) return;
 
-      const tenant = {
-        organization_id: account.organization_id,
-        store_id:
-          (guard.store ?? guard.panelStore)?.id ??
-          account.main_store_id ??
-          undefined,
-      };
+      const tenant = this.loginTenant(guard, account);
       const ip = client_info?.ip_address;
       const user_agent = client_info?.user_agent;
-      const expired =
-        !!account.locked_until && account.locked_until <= new Date();
+      const expired = account.locked_until
+        ? account.locked_until <= new Date()
+        : failure.count === 1 && this.hadCustomerLock(guard, account);
 
       // Un fallo al guardar el registro no puede dejar sin aviso ni auditoría
       // un bloqueo que ya ocurrió.
@@ -4332,18 +4399,16 @@ export class AuthService {
         (error) => this.logFailedLoginEffect(error),
       );
       if (expired) await this.auditUnlock(account, 'lock_expired', client_info);
-      await this.auditService.logAuth(
-        account.id,
-        AuditAction.LOGIN_FAILED,
-        {
-          email: account.email,
-          reason: 'Invalid credentials',
-          attempt_number: failure.count,
-          ...tenant,
-        },
-        ip,
-        user_agent,
-      );
+      // Sin Redis ya quedó registrado junto con el conteo.
+      if (!guard.attempt.degraded) {
+        await this.auditService.logAuth(
+          account.id,
+          AuditAction.LOGIN_FAILED,
+          this.failedLoginMetadata(guard, account, failure.count),
+          ip,
+          user_agent,
+        );
+      }
       if (!failure.justLocked) return;
 
       await this.auditService.logAuth(
@@ -4384,7 +4449,6 @@ export class AuthService {
         where: { id: account.id },
         data: {
           failed_login_attempts: failure.count,
-          updated_at: new Date(),
           ...(locks
             ? { locked_until: failure.lockedUntil }
             : expired
@@ -4524,6 +4588,7 @@ export class AuthService {
   /** Ingreso correcto: limpia el conteo de la cuenta y audita el desbloqueo. */
   private async resetFailedLogins(
     account: LoginAccount,
+    guard: GuardedLogin,
     client_info?: LoginClientInfo,
   ): Promise<void> {
     if (!account.failed_login_attempts && !account.locked_until) return;
@@ -4531,10 +4596,14 @@ export class AuthService {
       where: { id: account.id },
       data: { failed_login_attempts: 0, locked_until: null },
     });
-    if (account.locked_until) {
+    if (account.locked_until || this.hadCustomerLock(guard, account)) {
+      // Con Redis, la compuerta solo deja pasar si el bloqueo ya terminó.
+      const expired = account.locked_until
+        ? account.locked_until <= new Date()
+        : !guard.attempt.degraded;
       await this.auditUnlock(
         account,
-        account.locked_until <= new Date() ? 'lock_expired' : 'login',
+        expired ? 'lock_expired' : 'login',
         client_info,
       );
     }
@@ -5361,7 +5430,7 @@ export class AuthService {
       throw new UnauthorizedException('No tienes acceso a esta tienda');
     }
 
-    await this.resetFailedLogins(user, client_info);
+    await this.resetFailedLogins(user, guard, client_info);
 
     // Generar tokens — customer login siempre es STORE_ECOMMERCE
     const tokens = await this.generateTokens(user, {
