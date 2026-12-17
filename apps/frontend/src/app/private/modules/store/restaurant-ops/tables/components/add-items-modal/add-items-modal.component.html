@@ -153,6 +153,23 @@
           -->
           @if (quantityOf(row.id) > 0) {
             <div class="extras" (click)="$event.stopPropagation()">
+              <!-- QUI-1277: cada combinación de adiciones es su propia línea. -->
+              @for (line of optionLinesOf(row.id); track line.key) {
+                <div class="option-line">
+                  <span class="option-line__text">
+                    {{ line.quantity }} × {{ line.selection.labels.join(', ') || 'Sin adiciones' }}
+                  </span>
+                  <button
+                    type="button"
+                    class="note-field__close"
+                    (click)="removeOptionLine(row, line.key)"
+                    [attr.aria-label]="'Quitar uno de ' + row.name + ' con ' + (line.selection.labels.join(', ') || 'sin adiciones')"
+                    title="Quitar uno"
+                  >
+                    <app-icon name="x" [size]="12"></app-icon>
+                  </button>
+                </div>
+              }
               <!-- QUI-1170: "Para llevar" es de la mesa; la estación no lo usa. -->
               @if (!isStation()) {
                 <button
@@ -250,3 +267,13 @@
     </div>
   </div>
 </app-modal>
+
+@if (optionSelector(); as pending) {
+  <app-pos-option-selector
+    [productName]="pending.product.name"
+    [groups]="pending.groups"
+    [basePrice]="rowDisplayPrice(pending.product)"
+    (confirmed)="onOptionsConfirmed($event)"
+    (closed)="onOptionSelectorClosed()"
+  ></app-pos-option-selector>
+}

@@ -1,6 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
+import { PosProductOptionsService } from '../../../../pos/services/pos-product-options.service';
 import {
   AddItemsModalComponent,
   estimatePromotionDiscounts,
@@ -245,5 +246,89 @@ describe('AddItemsModalComponent — precio con promo y total', () => {
     const row = pincho({ id: 4274, name: 'Pinchos de pollo - cerdo', active_promotion: null });
     expect(c.rowPromoPrice(row)).toBeNull();
     expect(c.rowChargedPrice(row)).toBe(30000);
+  });
+});
+
+/** QUI-1277 — el mesero elige adiciones al agregar a una cuenta abierta. */
+describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
+  let fixture: ComponentFixture<AddItemsModalComponent>;
+  const getGroupsForProduct = jasmine.createSpy('getGroupsForProduct');
+  const pizza: any = { id: 70, name: 'Pizza', final_price: 45000, active_promotion: null };
+  const groups: any = [{ id: 1, name: 'Ingredientes', min_select: 0, max_select: 2, is_required: false, scope: 'per_unit', options: [{ id: 11, name: 'Tocineta', price_delta: 5000 }] }];
+  const selection = (ids: number[]): any => ({
+    option_ids: ids,
+    labels: ids.map((id) => `Ingrediente ${id}`),
+    delta: 5000 * ids.length,
+    delta_parts: { per_unit: 5000 * ids.length, per_line: 0 },
+  });
+
+  beforeEach(async () => {
+    getGroupsForProduct.calls.reset();
+    getGroupsForProduct.and.returnValue(of(groups));
+    await TestBed.configureTestingModule({
+      imports: [AddItemsModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: TablesService, useValue: {} },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct } },
+        { provide: ToastService, useValue: { warning: () => {}, error: () => {} } },
+      ],
+    })
+      .overrideComponent(AddItemsModalComponent, { set: { template: '', imports: [] } })
+      .compileComponents();
+    fixture = TestBed.createComponent(AddItemsModalComponent);
+  });
+  afterEach(() => fixture.destroy());
+
+  const add = (ids: number[]): void => {
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    expect(c.optionSelector()?.product.id).toBe(70);
+    c.onOptionsConfirmed(selection(ids));
+  };
+
+  it('dos pizzas con ingredientes distintos salen en dos líneas y el total las suma', () => {
+    const c = fixture.componentInstance;
+    const sent: any[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    add([11, 12]);
+    add([13]);
+    add([13]);
+    expect(c.quantityOf(70)).toBe(3);
+    expect(c.totalPreview()).toBe(55000 + 2 * 50000);
+    c.onSubmit();
+    expect(sent.map((i) => [i.quantity, i.option_ids])).toEqual([[1, [11, 12]], [2, [13]]]);
+    expect(getGroupsForProduct).toHaveBeenCalledTimes(1);
+  });
+
+  it('cerrar el selector no agrega nada; bajar la cantidad quita la última combinación', () => {
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    c.onOptionSelectorClosed();
+    expect(c.quantityOf(70)).toBe(0);
+    add([11]);
+    add([12]);
+    c.setQty(pizza, 1);
+    expect(c.optionLinesOf(70).map((l) => l.selection.option_ids)).toEqual([[11]]);
+    c.removeOptionLine(pizza, c.optionLinesOf(70)[0].key);
+    expect(c.quantityOf(70)).toBe(0);
+    expect(c.hasItems()).toBeFalse();
+  });
+
+  it('un producto sin adiciones entra directo, como siempre', () => {
+    getGroupsForProduct.and.returnValue(of([]));
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    expect(c.optionSelector()).toBeNull();
+    expect(c.quantityOf(70)).toBe(1);
+  });
+
+  it('la cuenta de una estación de servicio no pregunta adiciones', () => {
+    fixture.componentRef.setInput('context', 'station');
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    expect(getGroupsForProduct).not.toHaveBeenCalled();
+    expect(c.quantityOf(70)).toBe(1);
   });
 });

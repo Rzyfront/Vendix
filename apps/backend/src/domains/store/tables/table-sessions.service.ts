@@ -28,6 +28,11 @@ import {
   TypedTaxRate,
 } from '../taxes/utils/final-price.util';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import {
+  applyOptionNotes,
+  OptionPricingService,
+  ResolvedOptions,
+} from '../product-options/option-pricing.service';
 import { PromotionEngineService } from '../promotions/promotion-engine/promotion-engine.service';
 import { loadLinePromotionLabels } from '../promotions/utils/line-promotion-label.util';
 import { buildOrderLineBreakdown } from '../orders/utils/order-breakdown.util';
@@ -136,6 +141,13 @@ export interface TableSessionView {
       variant_label: string | null;
       product_name: string;
       quantity: number;
+      /** QUI-1277 — adiciones de la línea, sin precio (la vista la lee cocina). */
+      order_item_options?: Array<{
+        option_id: number | null;
+        group_name: string;
+        option_name: string;
+        note: string | null;
+      }>;
       unit_price: Prisma.Decimal | number;
       total_price: Prisma.Decimal | number;
       // Final con impuesto por línea (display-only, NO persiste): unit persistido
@@ -341,6 +353,9 @@ export class TableSessionsService {
     // promo (`findActiveAutoPromotionsForProducts`). Opcional: sin él la
     // línea cae al fallback "Promoción".
     @Optional() private readonly promotionEngine?: PromotionEngineService,
+    // QUI-1277 — adiciones: misma validación y precio que los demás canales.
+    // Opcional solo para los specs; `TablesModule` siempre lo provee.
+    @Optional() private readonly optionPricing?: OptionPricingService,
   ) {}
 
   // ------------------------------------------------------------------ helpers
@@ -773,6 +788,8 @@ export class TableSessionsService {
   async addItems(
     sessionId: number,
     dto: AddItemsToTableSessionDto,
+    // QUI-1277: the diner's QR is an online channel (`allow_online` applies).
+    options: { channel?: 'ecommerce' } = {},
   ): Promise<TableSessionView> {
     // requireStoreContext (not requireContext) so anonymous QR diners
     // (@OptionalAuth, no user_id) can self-order via EcommerceTablesService.
@@ -879,6 +896,14 @@ export class TableSessionsService {
           `El producto "${p.name}" tiene variantes: selecciona una.`,
         );
       }
+    }
+
+    // QUI-1277 — adiciones por línea, antes de abrir la transacción. Cada
+    // renglón conserva las suyas: dos pizzas con adiciones distintas quedan en
+    // dos líneas. Un grupo obligatorio sin elegir rechaza todo el lote.
+    const lineOptions: ResolvedOptions[] = [];
+    for (const item of dto.items) {
+      lineOptions.push(await this.resolveLineOptions(storeId, item, options.channel));
     }
 
     // 2. Persist lines + re-derive totals in a single transaction.
@@ -1027,6 +1052,7 @@ export class TableSessionsService {
           quantity: item.quantity,
           priceUnitQuantityRaw: product.price_unit_quantity,
           rows,
+          finalUnitDelta: Number(lineOptions[itemIndex].unit_price_delta),
         });
         const {
           priceUnitQuantity,
@@ -1078,6 +1104,16 @@ export class TableSessionsService {
             // propaga `order_items.notes` a `kitchen_ticket_items.notes`.
             notes: item.notes?.trim() || null,
             updated_at: new Date(),
+            ...(lineOptions[itemIndex].snapshots.length > 0
+              ? {
+                  order_item_options: {
+                    create: lineOptions[itemIndex].snapshots.map((option) => ({
+                      store_id: storeId,
+                      ...option,
+                    })),
+                  },
+                }
+              : {}),
             // F-038/F-042/F-048 — se crea SIEMPRE que haya tasas, incluida la
             // fila con `amount=0` si el catálogo no tiene asignación de
             // impuesto: sin esto el cierre (`applyPosPaymentToTableSession`)
@@ -1318,6 +1354,26 @@ export class TableSessionsService {
     return stockWarnings.length > 0
       ? { ...view, stock_warnings: stockWarnings }
       : view;
+  }
+
+  /** QUI-1277 — adiciones de una línea de la cuenta, con sus notas. */
+  private async resolveLineOptions(
+    storeId: number,
+    item: AddItemsToTableSessionDto['items'][number],
+    channel?: 'ecommerce',
+  ): Promise<ResolvedOptions> {
+    if (!this.optionPricing) {
+      if (item.option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
+      return { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
+    }
+    const resolved = await this.optionPricing.resolve(
+      storeId,
+      item.product_id,
+      item.option_ids,
+      item.quantity,
+      { channel },
+    );
+    return applyOptionNotes(resolved, item.option_notes);
   }
 
   // -------------------------------------------------------------- remove
@@ -2530,6 +2586,12 @@ export class TableSessionsService {
                 item_type: true,
                 // C3 — nota libre por línea
                 notes: true,
+                // QUI-1277 — adiciones bajo su producto. Sin precio (ADR-10:
+                // esta vista también la lee cocina); ya va en la línea.
+                order_item_options: {
+                  orderBy: { id: 'asc' },
+                  select: { option_id: true, group_name: true, option_name: true, note: true },
+                },
                 // QUI-653 — el item se empaca y el cliente se lo lleva. El
                 // derivado "pedido mixto" se calcula sobre estas lineas, no se
                 // persiste, para que no pueda desincronizarse de ellas.
@@ -2740,6 +2802,7 @@ export class TableSessionsService {
               // nunca el `[BOOKING:{...}]` de un servicio agendado; al editar
               // la nota el servidor conserva la reserva (`updateItemNotes`).
               notes: stripBookingMarker(it.notes) ?? null,
+              order_item_options: it.order_item_options ?? [],
               is_takeaway: it.is_takeaway,
               delivered_at: it.delivered_at,
               delivered_by_user_id: it.delivered_by_user_id,

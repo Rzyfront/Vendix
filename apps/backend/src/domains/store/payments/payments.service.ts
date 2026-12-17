@@ -20,7 +20,7 @@ import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reserv
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
-  OptionPricingService,
+  OptionPricingService, applyOptionNotes,
   ResolvedOptions,
 } from '../product-options/option-pricing.service';
 import { Prisma, payment_processing_mode_enum, table_status_enum, order_state_enum } from '@prisma/client';
@@ -4853,28 +4853,7 @@ export class PaymentsService {
       Number(item.quantity) || 1,
       { client: tx },
     );
-    return this.applyOptionNotes(resolved, item.option_notes);
-  }
-
-  /**
-   * QUI-994: copia la nota de cada adición elegida a su snapshot. Sin
-   * `option_notes` el resultado no cambia (los cobros viejos guardan lo mismo
-   * de siempre); una nota de una opción no elegida se ignora.
-   */
-  private applyOptionNotes(
-    resolved: ResolvedOptions,
-    notes: Array<{ option_id: number; note?: string | null }> | undefined,
-  ): ResolvedOptions {
-    if (!notes?.length || !resolved.snapshots.length) return resolved;
-    const byOption = new Map<number, string>();
-    for (const n of notes) {
-      const text = n.note?.trim();
-      if (text) byOption.set(Number(n.option_id), text);
-    }
-    return {
-      ...resolved,
-      snapshots: resolved.snapshots.map((s) => ({ ...s, note: byOption.get(s.option_id) ?? null })),
-    };
+    return applyOptionNotes(resolved, item.option_notes);
   }
 
   /**

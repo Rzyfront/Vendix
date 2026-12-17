@@ -1058,6 +1058,9 @@ export class TableSessionPageComponent implements OnInit {
             ? `${item.product_name} - ${item.variant_label}`
             : item.product_name,
           total: num(item.final_total_price ?? item.total_price),
+          addons: (item.order_item_options ?? []).map((o) =>
+            o.note ? `${o.option_name} · ${o.note}` : o.option_name,
+          ),
         })),
       subtotal: num(order.subtotal_amount),
       discount: num(order.discount_amount),

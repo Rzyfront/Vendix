@@ -2569,6 +2569,8 @@ export class PosComponent {
       is_takeaway?: boolean;
       notes?: string;
       fulfillment_destination?: 'stock' | 'production';
+      option_ids?: number[];
+      option_notes?: Array<{ option_id: number; note: string }>;
     }> = [];
     for (const it of cart?.items ?? []) {
       if (it.itemType === 'custom') continue;
@@ -2586,6 +2588,8 @@ export class PosComponent {
         is_takeaway?: boolean;
         notes?: string;
         fulfillment_destination?: 'stock' | 'production';
+        option_ids?: number[];
+        option_notes?: Array<{ option_id: number; note: string }>;
       } = {
         product_id: productId,
         quantity: it.quantity,
@@ -2612,6 +2616,9 @@ export class PosComponent {
       if (trimmedNote) {
         line.notes = trimmedNote;
       }
+      // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
+      if (it.option_ids?.length) line.option_ids = it.option_ids;
+      if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
 

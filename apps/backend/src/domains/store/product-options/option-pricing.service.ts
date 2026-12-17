@@ -119,6 +119,27 @@ export function resolveOptionSelection(
   return { unit_price_delta: unit.add(per_line_unit).toDecimalPlaces(2), snapshots };
 }
 
+/**
+ * QUI-994: copia la nota de cada adición elegida a su snapshot. Sin notas el
+ * resultado no cambia (los cobros viejos guardan lo mismo de siempre); la nota
+ * de una opción no elegida se ignora.
+ */
+export function applyOptionNotes(
+  resolved: ResolvedOptions,
+  notes: Array<{ option_id: number; note?: string | null }> | undefined,
+): ResolvedOptions {
+  if (!notes?.length || !resolved.snapshots.length) return resolved;
+  const byOption = new Map<number, string>();
+  for (const n of notes) {
+    const text = n.note?.trim();
+    if (text) byOption.set(Number(n.option_id), text);
+  }
+  return {
+    ...resolved,
+    snapshots: resolved.snapshots.map((s) => ({ ...s, note: byOption.get(s.option_id) ?? null })),
+  };
+}
+
 @Injectable()
 export class OptionPricingService {
   constructor(private readonly productOptions: ProductOptionsService) {}

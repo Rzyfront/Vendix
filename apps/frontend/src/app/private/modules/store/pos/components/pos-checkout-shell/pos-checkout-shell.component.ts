@@ -4062,6 +4062,9 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio.
+        ...(it.option_ids?.length && { option_ids: it.option_ids }),
+        ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {
       this.submittingDraft.set(false);

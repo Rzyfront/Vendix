@@ -22,6 +22,7 @@ import { SplitEffectsSweepJob } from './jobs/split-effects-sweep.job';
 import { PaymentsModule } from '../payments/payments.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { PromotionsModule } from '../promotions/promotions.module';
+import { ProductOptionsModule } from '../product-options/product-options.module';
 
 /**
  * TablesModule — Restaurant Suite Fase E
@@ -59,6 +60,8 @@ import { PromotionsModule } from '../promotions/promotions.module';
     // Cuenta abierta con promo: sin ciclo (PromotionsModule sólo importa
     // Prisma/Response/Coupons).
     PromotionsModule,
+    // QUI-1277: adiciones en la cuenta de mesa.
+    ProductOptionsModule,
   ],
   controllers: [
     TablesController,
