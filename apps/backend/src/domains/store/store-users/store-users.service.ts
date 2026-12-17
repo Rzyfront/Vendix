@@ -53,9 +53,10 @@ export class StoreUsersService {
     const where: any = ids
       ? { user: { id: { in: ids } } }
       : {
-          user: {
-            state: 'active', // Only show active users by default
-          },
+          user:
+            query.include_inactive === 'true'
+              ? {}
+              : { state: 'active' }, // Only show active users by default
         };
 
     if (search) {

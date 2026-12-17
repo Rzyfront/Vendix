@@ -173,6 +173,14 @@ describe('StoreUsersService — resolver usuarios por ids', () => {
     expect(call.take).toBe(10);
   });
 
+  it('QUI-1284: include_inactive trae también a quien ya no está activo', async () => {
+    await service.findAll({ include_inactive: 'true', exclude_role: 'customer' });
+
+    const call = prisma.store_users.findMany.mock.calls[0][0];
+    expect(call.where.user.state).toBeUndefined();
+    expect(call.where.user.user_roles).toBeDefined();
+  });
+
   describe('findAll role filter (QUI-660)', () => {
     beforeEach(() => {
       jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
