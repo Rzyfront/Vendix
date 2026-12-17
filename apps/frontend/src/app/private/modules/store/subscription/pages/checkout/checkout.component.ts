@@ -10,6 +10,7 @@ import {
   effect,
   inject,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { DatePipe, CurrencyPipe } from '@angular/common';
@@ -998,7 +999,8 @@ export class CheckoutComponent implements OnInit {
    * propósito: el componente compartido reacciona a este input con un `effect`
    * que hace `patchValue`, y su `addressChange` vuelve a escribir esas mismas
    * señales. Derivarla de ellas cerraría el ciclo emisión → patch → emisión.
-   * Solo se escribe al cargar el perfil o al descartar una edición.
+   * Solo se escribe al cargar el perfil, al descartar una edición o justo antes
+   * de que la vista previa se recargue y desmonte el formulario.
    */
   readonly billingInitialAddress = signal<AddressPayload | null>(null);
 
@@ -1102,6 +1104,7 @@ export class CheckoutComponent implements OnInit {
     unknown,
     ElementRef<HTMLElement>
   >('billingAddressFields', { read: ElementRef });
+  private readonly billingAddressForm = viewChild(AddressFormFieldsComponent);
 
   /**
    * El componente de dirección pinta el error de Departamento y Ciudad, pero su
@@ -1573,6 +1576,46 @@ export class CheckoutComponent implements OnInit {
     }
   }
 
+  /**
+   * Recargar la vista previa desmonta el formulario. Se guarda lo escrito para
+   * que al volver muestre la misma dirección que se enviará al pagar.
+   */
+  private keepBillingAddressForRemount(): void {
+    if (!this.billingAddressForm()) return;
+    const address: AddressPayload = {
+      address_line1: this.billingAddressLine() || null,
+      address_line2: this.billingAddressLine2() || null,
+      city: this.billingCity() || null,
+      state_province: this.billingStateProvince() || null,
+      country_code: this.billingCountryCode(),
+      postal_code: this.billingPostalCode() || null,
+      municipality_code: this.billingMunicipalityCode() || null,
+      phone_number: null,
+      latitude: null,
+      longitude: null,
+    };
+    // Sin departamento, el formulario aún no ha resuelto el municipio precargado
+    // contra el catálogo: se conserva el original para que lo intente de nuevo.
+    const previous = this.billingInitialAddress();
+    if (previous && !address.state_province) {
+      address.city = previous.city;
+      address.state_province = previous.state_province;
+      address.municipality_code = previous.municipality_code;
+    }
+    this.billingInitialAddress.set(address);
+  }
+
+  /**
+   * El formulario compartido acepta una dirección de solo espacios; el checkout
+   * no. Se recorta en el propio campo para que muestre su error.
+   */
+  private trimMissingBillingAddress(): void {
+    const control = this.billingAddressForm()?.form.get('address_line1');
+    if (control?.valid && this.billingMissing().address) {
+      control.setValue(this.billingAddressLine().trim());
+    }
+  }
+
   /** Reads a text input into the given signal. */
   setBillingField(target: ReturnType<typeof signal<string>>, event: Event): void {
     target.set((event.target as HTMLInputElement | HTMLSelectElement).value);
@@ -1629,6 +1672,8 @@ export class CheckoutComponent implements OnInit {
   }
 
   private loadPreview(planId: string, couponCode?: string): void {
+    // `untracked`: también se llama desde el effect del cupón.
+    untracked(() => this.keepBillingAddressForRemount());
     this.loadingPreview.set(true);
     this.hasError.set(false);
     this.subscriptionService.checkoutPreview(planId, couponCode)
@@ -1732,6 +1777,7 @@ export class CheckoutComponent implements OnInit {
       this.toastService.error(
         'Completa los datos de facturación de tu empresa para continuar',
       );
+      this.trimMissingBillingAddress();
       this.billingErrorsShown.set(true);
       // Tras el render, para que el campo ya tenga su mensaje enlazado al
       // recibir el foco.

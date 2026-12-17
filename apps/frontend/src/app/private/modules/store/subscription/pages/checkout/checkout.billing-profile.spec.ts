@@ -1,7 +1,7 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
 import { SubscriptionFacade } from '../../../../../../core/store/subscription/subscription.facade';
 import { PlanIntentService } from '../../../../../../core/services/plan-intent.service';
@@ -164,6 +164,27 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
     await fixture.whenStable();
   }
 
+  const addressForm = () =>
+    fixture.debugElement.query((d) => d.componentInstance instanceof AddressFormFieldsComponent)
+      .componentInstance as AddressFormFieldsComponent;
+
+  /** Aplica un cupón con respuesta diferida: el formulario se desmonta de verdad. */
+  async function reloadPreviewWithCoupon(code = 'PRUEBA') {
+    const response = new Subject<any>();
+    const loaded = fixture.componentInstance.preview();
+    service.checkoutPreview.and.returnValue(response);
+    (TestBed.inject(SubscriptionFacade).appliedCoupon as unknown as WritableSignal<unknown>).set({
+      code,
+      plan: { name: 'Plan de prueba' },
+    });
+    await fixture.whenStable();
+    expect(el('app-address-form-fields')).toBeNull();
+
+    response.next({ success: true, data: loaded });
+    await fixture.whenStable();
+    expect(el('app-address-form-fields')).not.toBeNull();
+  }
+
   function expectLinkedError(control: HTMLElement, text: string) {
     expect(control.getAttribute('aria-invalid')).toBe('true');
     const message = document.getElementById(control.getAttribute('aria-describedby')!);
@@ -265,6 +286,100 @@ describe('CheckoutComponent: datos de facturación obligatorios', () => {
       }),
     );
     expect(openWidget).toHaveBeenCalledTimes(1);
+  });
+
+  it('recargar la vista previa conserva la dirección escrita, sin errores, y es la que se envía', async () => {
+    await setup(null);
+    await pay();
+    await type(el<HTMLInputElement>('input[type="text"]')!, 'Empresa de Prueba SAS');
+    await type(el<HTMLInputElement>('input[inputmode="numeric"]')!, '900123456');
+    await type(el<HTMLInputElement>('app-address-form-fields input')!, 'Calle 1 # 2-3');
+    addressForm().onDepartmentChange('44');
+    addressForm().onCityChange('44001');
+    await fixture.whenStable();
+    expect(el('.field-error')).toBeNull();
+
+    await reloadPreviewWithCoupon();
+
+    expect(el<HTMLInputElement>('app-address-form-fields input')!.value).toBe('Calle 1 # 2-3');
+    const [department, city] = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.field-block app-selector button'),
+    );
+    expect(department.textContent).toContain('La Guajira');
+    expect(city.textContent).toContain('Riohacha');
+    expect(el('.field-error')).toBeNull();
+    expect(el('[aria-invalid="true"]')).toBeNull();
+
+    await pay();
+    expect(service.checkoutCommit).toHaveBeenCalledTimes(1);
+    expect(service.checkoutCommit.calls.mostRecent().args[6]?.address).toEqual(
+      jasmine.objectContaining({
+        address_line1: 'Calle 1 # 2-3',
+        city: 'Riohacha',
+        state_province: 'La Guajira',
+        municipality_code: '44001',
+      }),
+    );
+  });
+
+  it('recargar antes de resolver el municipio precargado no lo pierde', async () => {
+    await setup({ ...PROFILE, tax_id: null });
+    const lookup = TestBed.inject(DianMunicipalityLookupService);
+    const resolve = spyOn(lookup, 'resolveByCode').and.returnValue(new Subject<any>());
+    await reloadPreviewWithCoupon();
+    expect(fixture.componentInstance.billingMunicipalityCode()).toBe('');
+
+    resolve.and.returnValue(of(RIOHACHA as any));
+    await reloadPreviewWithCoupon('OTRO');
+
+    expect(fixture.componentInstance.billingMunicipalityCode()).toBe('44001');
+  });
+
+  it('una dirección de solo espacios muestra el error bajo el campo y no cobra', async () => {
+    await setup(PROFILE, false);
+    await type(el<HTMLInputElement>('app-address-form-fields input')!, '      ');
+
+    await pay();
+
+    const input = el<HTMLInputElement>('app-address-form-fields input')!;
+    expect(document.activeElement).toBe(input);
+    expect(input.closest('.field-block')!.querySelector('.field-error')?.textContent).toContain(
+      'Ingresa una dirección válida',
+    );
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
+  });
+
+  it('al pasar de NIT a cédula cambian la etiqueta y los mensajes visibles', async () => {
+    await setup(null);
+    await pay();
+    expect(el('#billing-tax-id-error')?.textContent).toContain('El NIT es obligatorio');
+
+    const documentType = el<HTMLSelectElement>('select')!;
+    documentType.value = '13';
+    documentType.dispatchEvent(new Event('change', { bubbles: true }));
+    await fixture.whenStable();
+
+    const name = el('#billing-legal-name-error')!;
+    expect(name.parentElement!.querySelector('label')?.textContent).toContain('Nombre completo');
+    expect(name.textContent).toContain('El nombre completo es obligatorio para emitir tu factura');
+    expect(el('#billing-tax-id-error')?.textContent).toContain(
+      'El número de documento es obligatorio para emitir tu factura',
+    );
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
+  });
+
+  it('los datos demasiado cortos dicen el mínimo que falta y no cobran', async () => {
+    await setup({ ...PROFILE, legal_name: 'AB', tax_id: '1234' });
+
+    await pay();
+
+    expect(el('#billing-legal-name-error')?.textContent).toContain(
+      'La razón social debe tener al menos 3 caracteres',
+    );
+    expect(el('#billing-tax-id-error')?.textContent).toContain(
+      'El NIT debe tener al menos 5 dígitos',
+    );
+    expect(service.checkoutCommit).not.toHaveBeenCalled();
   });
 
   it('perfil ya guardado: sin formulario, paga como hoy y no reenvía los datos', async () => {
