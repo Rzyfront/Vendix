@@ -44,6 +44,7 @@ import {
   PaymentsSortBy,
   PaymentsSummary,
   StorePaymentMethodOption,
+  StorePersonOption,
 } from '../../../shared/interfaces/payments-report.interface';
 import { PaymentsReportService } from '../../../shared/services/payments-report.service';
 import {
@@ -68,9 +69,22 @@ import {
   persistPinnedFilters,
   readPinnedFilters,
 } from '../../../shared/utils/pinned-filters.util';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import { ReportExportService } from '../../services/report-export.service';
 
 const PAGE_LIMIT = 25;
+/** Personas que ofrecen los filtros Vendedor y Cobrado por (incluye personas inactivas: conservan su historial). */
+const PEOPLE_LIMIT = 100;
+
+/** «Cobrado por» de un pago: la persona, «En línea» o «Sin registro». */
+export function collectorLabel(
+  c: PaymentReportRow['collected_by'] | undefined,
+): string {
+  if (!c) return '';
+  if (c.kind === 'online') return 'En línea';
+  if (c.kind === 'unrecorded') return 'Sin registro';
+  return c.name ?? '';
+}
 /** Prefijo propio del reporte (la analítica usa `analytics_`). */
 const REPORT_PIN_PREFIX = PAYMENTS_PINNED_PREFIX + 'report_';
 
@@ -83,6 +97,8 @@ interface PaymentViewRow {
   customer_name: string;
   customer_document: string;
   payment_method: string;
+  seller_name: string;
+  collector_name: string;
   state: string;
   amount: number;
   refunded_amount: number;
@@ -125,6 +141,7 @@ export class PaymentsReportPageComponent {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly exportService = inject(ReportExportService);
   private readonly toast = inject(ToastService);
+  private readonly userLookup = inject(StoreUserLookupService);
 
   // ── Estado ──────────────────────────────────────────────────────────────
   readonly state = signal<PaymentsFilterState>(defaultPaymentsFilterState());
@@ -146,6 +163,8 @@ export class PaymentsReportPageComponent {
   readonly loadingSummary = signal(false);
   readonly exporting = signal(false);
   readonly methods = signal<StorePaymentMethodOption[]>([]);
+  /** QUI-1284 — personal para los filtros Vendedor y Cobrado por. */
+  readonly people = signal<StorePersonOption[]>([]);
   readonly searchTerm = computed(() => this.state().search ?? '');
 
   /** Referencia ESTABLE: un literal nuevo por evaluación causaría ticks infinitos. */
@@ -159,6 +178,7 @@ export class PaymentsReportPageComponent {
     buildPaymentsFilterConfigs(this.methods(), {
       withGranularity: false,
       withDateRange: false,
+      people: this.people(),
     }),
   );
 
@@ -181,6 +201,8 @@ export class PaymentsReportPageComponent {
       customer_name: r.customer?.name ?? 'Sin cliente',
       customer_document: r.customer?.document ?? '',
       payment_method: r.payment_method?.display_name ?? 'Sin método',
+      seller_name: r.seller?.name ?? '',
+      collector_name: collectorLabel(r.collected_by),
       state: r.state,
       amount: r.amount,
       refunded_amount: r.refunded_amount,
@@ -219,6 +241,8 @@ export class PaymentsReportPageComponent {
     { key: 'customer_name', label: 'Cliente', priority: 2, transform: this.dash },
     { key: 'customer_document', label: 'Documento', priority: 3, transform: this.dash },
     { key: 'payment_method', label: 'Método', priority: 2, transform: this.dash },
+    { key: 'seller_name', label: 'Vendedor', priority: 2, transform: this.dash },
+    { key: 'collector_name', label: 'Cobrado por', priority: 2, transform: this.dash },
     {
       key: 'state',
       label: 'Estado',
@@ -248,6 +272,8 @@ export class PaymentsReportPageComponent {
     detailKeys: [
       { key: 'amount', label: 'Monto', icon: 'wallet', transform: this.money },
       { key: 'payment_method', label: 'Método', icon: 'credit-card' },
+      { key: 'seller_name', label: 'Vendedor', icon: 'user-check', transform: this.dash },
+      { key: 'collector_name', label: 'Cobrado por', icon: 'user', transform: this.dash },
       {
         key: 'effective_date',
         label: 'Fecha',
@@ -323,6 +349,13 @@ export class PaymentsReportPageComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((m) => this.methods.set(m));
+
+    this.userLookup
+      .search('', { limit: PEOPLE_LIMIT, excludeRole: 'customer', includeInactive: true })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((users) =>
+        this.people.set(users.map((u) => ({ id: u.id, label: u.name }))),
+      );
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))

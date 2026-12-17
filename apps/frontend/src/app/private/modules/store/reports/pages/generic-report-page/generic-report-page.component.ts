@@ -10,6 +10,7 @@ import { ReportsDataService } from '../../services/reports-data.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { getDefaultDateRange } from '../../state/reports.state';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import { environment } from '../../../../../../../environments/environment';
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
@@ -30,6 +31,8 @@ import {
   selectDateRange,
   selectDataFilters,
 } from '../../state/reports.selectors';
+
+const STAFF_OPTIONS_LIMIT = 100;
 
 @Component({
   selector: 'app-generic-report-page',
@@ -54,6 +57,7 @@ import {
       (refreshClick)="onRefresh()"
       [categoryOptions]="categoryOptions()"
       [plantOptions]="plantOptions()"
+      [staffOptions]="staffOptions()"
       [activeDataFilters]="activeDataFilters()"
       (dataFiltersChange)="onDataFiltersChange($event)"
     />
@@ -80,11 +84,14 @@ export class GenericReportPageComponent {
   private readonly vexiHosts = inject(VexiUiHostRegistry);
   private readonly destroyRef = inject(DestroyRef);
   private readonly http = inject(HttpClient);
+  private readonly userLookup = inject(StoreUserLookupService);
 
   /** Opciones del filtro de categoría (solo se cargan si el reporte lo declara). */
   readonly categoryOptions = signal<SelectorOption[]>([]);
   /** Opciones del filtro de planta (solo se cargan si el reporte lo declara). */
   readonly plantOptions = signal<SelectorOption[]>([]);
+  /** Opciones de personal (vendedor, cobrador); solo se cargan si el reporte las declara. */
+  readonly staffOptions = signal<SelectorOption[]>([]);
   /** Filtros vigentes en el store: el viewer los adopta al nacer o volver. */
   readonly activeDataFilters = toSignal(this.store.select(selectDataFilters), {
     initialValue: {} as Record<string, string | null>,
@@ -119,7 +126,30 @@ export class GenericReportPageComponent {
       } else if (this.plantOptions().length > 0) {
         this.plantOptions.set([]);
       }
+
+      const needsStaff = (this.report()?.dataFilters ?? []).some(
+        (f) => f.optionsSource === 'staff',
+      );
+      if (needsStaff) {
+        this.loadStaffOptions();
+      } else if (this.staffOptions().length > 0) {
+        this.staffOptions.set([]);
+      }
     });
+  }
+
+  /**
+   * Mismo personal que usa `store-user-select` (`StoreUserLookupService`, sin
+   * clientes), con las personas inactivas porque conservan su historial. Hasta
+   * 100 personas.
+   */
+  private loadStaffOptions(): void {
+    this.userLookup
+      .search('', { limit: STAFF_OPTIONS_LIMIT, excludeRole: 'customer', includeInactive: true })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((users) =>
+        this.staffOptions.set(users.map((u) => ({ value: String(u.id), label: u.name }))),
+      );
   }
 
   private loadPlantOptions(): void {

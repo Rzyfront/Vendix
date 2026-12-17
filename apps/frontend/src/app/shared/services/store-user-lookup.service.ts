@@ -53,6 +53,11 @@ export interface StoreUserSearchOptions {
    */
   role?: string;
   /**
+   * QUI-1284 — también personas inactivas (filtros de reportes: conservan su
+   * historial). Ignorado en modo `'staff'`.
+   */
+  includeInactive?: boolean;
+  /**
    * B9 — `'staff'` routes the search to `GET /store/users/staff-lookup`
    * instead of `GET /store/users`. The default endpoint requires
    * `store:users:read` ("solo owner/admin"), which cashier/waiter do not
@@ -107,7 +112,9 @@ export class StoreUserLookupService {
       params = params.set('search', trimmed);
     }
     if (!isStaffMode) {
-      params = params.set('state', 'ACTIVE');
+      params = opts?.includeInactive
+        ? params.set('include_inactive', 'true')
+        : params.set('state', 'ACTIVE');
       if (opts?.excludeRole) {
         params = params.set('exclude_role', opts.excludeRole);
       }

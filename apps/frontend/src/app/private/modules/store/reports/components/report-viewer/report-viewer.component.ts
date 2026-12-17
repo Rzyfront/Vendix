@@ -411,6 +411,8 @@ export class ReportViewerComponent {
   readonly categoryOptions = input<SelectorOption[]>([]);
   /** Opciones del select de plantas (las carga la página cuando el reporte las declara). */
   readonly plantOptions = input<SelectorOption[]>([]);
+  /** Opciones del select de personal (vendedor, cobrador). */
+  readonly staffOptions = input<SelectorOption[]>([]);
   /**
    * Filtros vigentes en el store (la página los pasa). Si el viewer nace o
    * vuelve con valores distintos a los locales (recreación, navegación),
@@ -454,6 +456,14 @@ export class ReportViewerComponent {
           type: 'select',
           placeholder: f.placeholder ?? 'Todas',
           options: this.plantOptions(),
+        });
+      } else if (f.optionsSource === 'staff') {
+        configs.push({
+          key: f.key,
+          label: f.label,
+          type: 'select',
+          placeholder: f.placeholder ?? 'Todos',
+          options: this.staffOptions(),
         });
       }
     }

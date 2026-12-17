@@ -55,6 +55,20 @@ describe('StoreUserLookupService · getById', () => {
     expect(result?.name).toBe('Leo');
   });
 
+  it('QUI-1284: con includeInactive pide también personas inactivas; sin él, solo activas', () => {
+    service.search('', { includeInactive: true }).subscribe();
+    const all = httpMock.expectOne((r) => r.url === usersUrl);
+    expect(all.request.params.get('include_inactive')).toBe('true');
+    expect(all.request.params.has('state')).toBeFalse();
+    all.flush({ data: [] });
+
+    service.search('').subscribe();
+    const active = httpMock.expectOne((r) => r.url === usersUrl);
+    expect(active.request.params.get('state')).toBe('ACTIVE');
+    expect(active.request.params.has('include_inactive')).toBeFalse();
+    active.flush({ data: [] });
+  });
+
   it('comparte la respuesta entre selectores: un solo request por persona', () => {
     const names: string[] = [];
     service.getById(42, { mode: 'staff' }).subscribe((u) => names.push(u!.name));

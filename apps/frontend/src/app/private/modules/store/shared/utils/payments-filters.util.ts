@@ -9,6 +9,7 @@ import {
   PaymentsReportQuery,
   PaymentState,
   StorePaymentMethodOption,
+  StorePersonOption,
 } from '../interfaces/payments-report.interface';
 import {
   dateRangeToQueryParams,
@@ -95,6 +96,10 @@ export interface PaymentsFilterState {
   date_range: DateRangeFilter;
   state: PaymentState[];
   payment_method_id: number[];
+  /** QUI-1284 — vendedor(es); vacío = todos. */
+  seller_user_id: number[];
+  /** QUI-1284 — quien cobró; vacío = todos. */
+  collected_by_user_id: number[];
   granularity?: PaymentsGranularity;
   search?: string;
 }
@@ -116,13 +121,20 @@ export function defaultPaymentsFilterState(
     date_range: defaultPaymentsDateRange(),
     state: [],
     payment_method_id: [],
+    seller_user_id: [],
+    collected_by_user_id: [],
     ...(opts.withGranularity ? { granularity: 'day' as PaymentsGranularity } : {}),
   };
 }
 
 export function buildPaymentsFilterConfigs(
   methods: StorePaymentMethodOption[],
-  opts: { withGranularity: boolean; withDateRange?: boolean },
+  opts: {
+    withGranularity: boolean;
+    withDateRange?: boolean;
+    /** QUI-1284 — personal para los filtros Vendedor y Cobrado por (omitido = sin esos filtros). */
+    people?: StorePersonOption[];
+  },
 ): FilterConfig[] {
   const configs: FilterConfig[] = [];
   if (opts.withDateRange !== false) {
@@ -152,6 +164,25 @@ export function buildPaymentsFilterConfigs(
       options: methods.map((m) => ({ value: String(m.id), label: m.label })),
     },
   );
+  if (opts.people) {
+    const options = opts.people.map((p) => ({ value: String(p.id), label: p.label }));
+    configs.push(
+      {
+        key: 'seller_user_id',
+        label: 'Vendedor',
+        type: 'multi-select',
+        placeholder: 'Todos los vendedores',
+        options,
+      },
+      {
+        key: 'collected_by_user_id',
+        label: 'Cobrado por',
+        type: 'multi-select',
+        placeholder: 'Todos',
+        options,
+      },
+    );
+  }
   if (opts.withGranularity) {
     configs.push({
       key: 'granularity',
@@ -235,6 +266,8 @@ export function filterValuesToState(
     date_range,
     state: toStates(asStringArray(values['state'])),
     payment_method_id: toIds(asStringArray(values['payment_method_id'])),
+    seller_user_id: toIds(asStringArray(values['seller_user_id'])),
+    collected_by_user_id: toIds(asStringArray(values['collected_by_user_id'])),
   };
   const granularity = toGranularity(
     typeof values['granularity'] === 'string' ? values['granularity'] : null,
@@ -254,6 +287,8 @@ export function stateToFilterValues(state: PaymentsFilterState): FilterValues {
     date_range_preset: state.date_range.preset ?? null,
     state: [...state.state],
     payment_method_id: state.payment_method_id.map(String),
+    seller_user_id: (state.seller_user_id ?? []).map(String),
+    collected_by_user_id: (state.collected_by_user_id ?? []).map(String),
     granularity: state.granularity ?? null,
   };
 }
@@ -282,6 +317,10 @@ export function stateToQuery(
   if (state.payment_method_id.length) {
     query.payment_method_id = [...state.payment_method_id];
   }
+  if (state.seller_user_id?.length) query.seller_user_id = [...state.seller_user_id];
+  if (state.collected_by_user_id?.length) {
+    query.collected_by_user_id = [...state.collected_by_user_id];
+  }
   if (state.granularity) query.granularity = state.granularity;
   const search = state.search?.trim();
   if (search) query.search = search;
@@ -299,6 +338,10 @@ export function stateToQueryParams(
   if (state.state.length) params['state'] = state.state.join(',');
   if (state.payment_method_id.length) {
     params['payment_method_id'] = state.payment_method_id.join(',');
+  }
+  if (state.seller_user_id?.length) params['seller_user_id'] = state.seller_user_id.join(',');
+  if (state.collected_by_user_id?.length) {
+    params['collected_by_user_id'] = state.collected_by_user_id.join(',');
   }
   if (state.granularity) params['granularity'] = state.granularity;
   const search = state.search?.trim();
@@ -319,6 +362,8 @@ export function stateToUrlPatch(
     preset: null,
     state: null,
     payment_method_id: null,
+    seller_user_id: null,
+    collected_by_user_id: null,
     granularity: null,
     search: null,
     ...stateToQueryParams(state),
@@ -332,6 +377,8 @@ const URL_FILTER_KEYS = [
   'preset',
   'state',
   'payment_method_id',
+  'seller_user_id',
+  'collected_by_user_id',
   'search',
 ] as const;
 
@@ -362,6 +409,8 @@ export function queryParamsToState(params: ParamMap): PaymentsFilterState {
       : base.date_range,
     state: toStates(splitCsv(params.getAll('state'))),
     payment_method_id: toIds(splitCsv(params.getAll('payment_method_id'))),
+    seller_user_id: toIds(splitCsv(params.getAll('seller_user_id'))),
+    collected_by_user_id: toIds(splitCsv(params.getAll('collected_by_user_id'))),
   };
   const granularity = toGranularity(params.get('granularity'));
   if (granularity) state.granularity = granularity;
@@ -379,6 +428,8 @@ export function hasActiveFilters(state: PaymentsFilterState): boolean {
   return (
     state.state.length > 0 ||
     state.payment_method_id.length > 0 ||
+    (state.seller_user_id?.length ?? 0) > 0 ||
+    (state.collected_by_user_id?.length ?? 0) > 0 ||
     !!state.search?.trim() ||
     preset !== 'thisMonth'
   );
