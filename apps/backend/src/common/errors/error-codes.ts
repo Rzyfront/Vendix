@@ -1173,17 +1173,19 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'User not found',
   },
+  // SUP_PQR_001/002 llegan a visitantes anónimos: el texto no nombra la causa
+  // interna; esa queda en el log de PqrService (QUI-1202).
   SUP_PQR_001: {
     code: 'SUP_PQR_001',
     httpStatus: 500,
     devMessage:
-      'Falta la organización plataforma de PQRS en la base de datos. Ejecuta los seeders para configurarla.',
+      'No pudimos procesar tu solicitud en este momento. Intenta de nuevo en unos minutos.',
   },
   SUP_PQR_002: {
     code: 'SUP_PQR_002',
     httpStatus: 500,
     devMessage:
-      'Falta el usuario anónimo de PQRS en la base de datos. Ejecuta los seeders para configurarlo.',
+      'No pudimos procesar tu solicitud en este momento. Intenta de nuevo en unos minutos.',
   },
   SUP_PQR_003: {
     code: 'SUP_PQR_003',
