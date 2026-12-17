@@ -388,3 +388,54 @@
   line-height: 1.5;
   text-align: center;
 }
+
+// Un nombre de tienda o un mensaje del servidor sin espacios se parte
+// en vez de ensanchar la página. Con textos normales no cambia nada.
+.hero .lead,
+.type-card span,
+.server-error__body {
+  overflow-wrap: anywhere;
+}
+
+// Móvil (QUI-1203). Va al FINAL del archivo para ganar la cascada por
+// orden de fuente; por encima de 640px todo queda como está arriba.
+@media (max-width: 640px) {
+  .pqr-submit {
+    padding: 1.5rem 0.75rem 3rem;
+  }
+
+  .hero {
+    margin-bottom: 1.5rem;
+
+    // El halo de 600px se salía por la derecha y creaba scroll horizontal.
+    &::before {
+      width: 100%;
+    }
+
+    h1 {
+      font-size: 1.75rem;
+    }
+  }
+
+  .pqr-form {
+    padding: 1.25rem 1rem;
+  }
+
+  // 16px: con menos, iOS hace zoom al enfocar y descuadra la página.
+  .field input,
+  .field textarea {
+    font-size: 1rem;
+  }
+
+  // Cancelar y Radicar en una sola fila, con área táctil de 44px o más.
+  .actions-row {
+    flex-wrap: nowrap;
+
+    .primary-btn,
+    .secondary-btn {
+      min-width: 0;
+      min-height: 2.75rem;
+      padding-inline: 1rem;
+    }
+  }
+}
