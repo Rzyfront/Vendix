@@ -1714,6 +1714,16 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsIn(['virtual', 'physical'])
   kitchen_mode?: 'virtual' | 'physical';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1272 — spoken KDS announcements. Default false. The voice is generated with the system AI model and spends the AI quota of the store plan.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_voice_enabled?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {
