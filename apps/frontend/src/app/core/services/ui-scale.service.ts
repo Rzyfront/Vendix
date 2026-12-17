@@ -1,0 +1,107 @@
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+
+/** Nivel de «Tamaño de la interfaz» (`user_settings.config.preferences.ui_scale`). */
+export type UiScaleLevel = 'compact' | 'normal' | 'large' | 'xlarge';
+
+export interface UiScaleOption {
+  level: UiScaleLevel;
+  label: string;
+  /** Debe coincidir con `--ui-scale` de ese nivel en styles.scss. */
+  factor: number;
+}
+
+export const UI_SCALE_OPTIONS: readonly UiScaleOption[] = [
+  { level: 'compact', label: 'Compacto', factor: 0.8 },
+  { level: 'normal', label: 'Normal', factor: 1 },
+  { level: 'large', label: 'Grande', factor: 1.15 },
+  { level: 'xlarge', label: 'Muy grande', factor: 1.3 },
+];
+
+export const DEFAULT_UI_SCALE: UiScaleLevel = 'compact';
+
+const ROOT_ATTRIBUTE = 'data-ui-scale';
+
+export function normalizeUiScale(value: unknown): UiScaleLevel {
+  return (
+    UI_SCALE_OPTIONS.find((option) => option.level === value)?.level ??
+    DEFAULT_UI_SCALE
+  );
+}
+
+/**
+ * Tamaño de la interfaz del usuario. Solo se pinta mientras vive un layout
+ * interno (`applyWhile`): la tienda en línea, las páginas públicas y la
+ * impresión conservan siempre su tamaño original.
+ */
+@Injectable({ providedIn: 'root' })
+export class UiScaleService {
+  private readonly root = inject(DOCUMENT).documentElement;
+
+  private readonly saved = signal<UiScaleLevel>(this.readPersisted());
+  private readonly preview = signal<UiScaleLevel | null>(null);
+  private readonly activeLayouts = signal(0);
+
+  /** Nivel elegido (o en vista previa). */
+  readonly level = computed(() => this.preview() ?? this.saved());
+
+  /** Factor aplicado en pantalla: 1 fuera de los paneles internos. */
+  readonly factor = computed(() =>
+    this.activeLayouts() > 0
+      ? UI_SCALE_OPTIONS.find((option) => option.level === this.level())!.factor
+      : 1,
+  );
+
+  /**
+   * Activa la escala mientras viva el layout que llama. Va en su constructor:
+   * así queda puesta antes del primer pintado del panel, sin parpadeo.
+   */
+  applyWhile(layout: DestroyRef): void {
+    this.activeLayouts.update((count) => count + 1);
+    this.paint();
+    layout.onDestroy(() => {
+      this.activeLayouts.update((count) => count - 1);
+      this.paint();
+    });
+  }
+
+  /** Preferencia que llega de la cuenta (inicio de sesión, guardado). */
+  setSaved(value: unknown): void {
+    this.saved.set(normalizeUiScale(value));
+    this.preview.set(null);
+    this.paint();
+  }
+
+  /** Muestra un nivel sin guardarlo. */
+  setPreview(level: UiScaleLevel): void {
+    this.preview.set(level);
+    this.paint();
+  }
+
+  /** Vuelve al nivel guardado si había una vista previa. */
+  cancelPreview(): void {
+    if (this.preview() === null) return;
+    this.preview.set(null);
+    this.paint();
+  }
+
+  private paint(): void {
+    if (this.activeLayouts() > 0) {
+      this.root.setAttribute(ROOT_ATTRIBUTE, this.level());
+    } else {
+      this.root.removeAttribute(ROOT_ATTRIBUTE);
+    }
+  }
+
+  /** Al recargar, la sesión se hidrata sin pasar por el effect de auth. */
+  private readPersisted(): UiScaleLevel {
+    try {
+      const raw = localStorage.getItem('vendix_auth_state');
+      const state = raw ? JSON.parse(raw) : null;
+      return normalizeUiScale(state?.user_settings?.config?.preferences?.ui_scale);
+    } catch {
+      // Sin almacenamiento (SSR) o estado ilegible: nivel por defecto.
+      return DEFAULT_UI_SCALE;
+    }
+  }
+}

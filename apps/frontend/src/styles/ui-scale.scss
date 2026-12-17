@@ -1,0 +1,109 @@
+/* ── Tamaño de la interfaz (QUI-1229) ──────────────────────────────────────
+   `UiScaleService` pone `data-ui-scale` en <html> solo mientras vive un layout
+   interno (tienda, organización, super admin, repartos). Sin ese atributo —
+   tienda en línea, páginas públicas — y al imprimir no aplica nada de esto.
+
+   Una sola perilla: `--ui-scale` mueve el tamaño raíz, y con él todo lo que
+   está en `rem` (tokens y utilidades de Tailwind); las medidas en px la siguen
+   porque la compilación las multiplica (scripts/postcss-ui-scale.cjs, que no
+   toca las variables `--ui-*`). Los factores van iguales en UI_SCALE_OPTIONS. */
+@media screen {
+  html[data-ui-scale] {
+    /* Piso de la letra: ningún texto se achica por debajo de este tamaño. */
+    --ui-font-min: 11px;
+    font-size: calc(100% * var(--ui-scale));
+  }
+
+  html[data-ui-scale="compact"] { --ui-scale: 0.8; }
+  html[data-ui-scale="normal"] { --ui-scale: 1; }
+  html[data-ui-scale="large"] { --ui-scale: 1.15; }
+  html[data-ui-scale="xlarge"] { --ui-scale: 1.3; }
+
+  /* El svg trae su tamaño como atributo; `app-icon` lo expone en una variable. */
+  html[data-ui-scale] app-icon svg {
+    width: calc(var(--app-icon-size) * var(--ui-scale));
+    height: calc(var(--app-icon-size) * var(--ui-scale));
+  }
+}
+
+/* ── Celular y pantallas táctiles ──
+   El tamaño elegido no reduce lo que se toca ni lo que se escribe: zonas de
+   44 px y campos de 16 px reales (menos de 16 hace que iOS acerque la página). */
+@media screen and (max-width: 767px), screen and (pointer: coarse) {
+  html[data-ui-scale] {
+    --ui-touch-min: 44px;
+    --ui-field-font-min: 16px;
+    --ui-check-min: 20px;
+    --ui-font-min: 12px;
+
+    /* Alto real de la cabecera y las métricas fijas, para lo que se pega debajo. */
+    --ui-header-h: calc(var(--ui-touch-min) + 0.75rem + 1px);
+    --ui-header-tabs-h: calc(var(--ui-header-h) + 31px + 0.4375rem + 1px);
+    --ui-stats-h: calc(5.25rem + max(15px, 0.9375rem));
+    --sticky-header-tabs-offset: var(--ui-header-tabs-h);
+    --sticky-header-tabs-search-offset: calc(var(--ui-header-tabs-h) + var(--ui-stats-h));
+  }
+
+  html[data-ui-scale] .top-\[52px\] { top: var(--ui-header-h); }
+  html[data-ui-scale] .top-\[99px\] { top: var(--ui-stats-h); }
+  html[data-ui-scale] .top-\[155px\] { top: calc(var(--ui-header-h) + var(--ui-stats-h)); }
+
+  html[data-ui-scale] :is(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"], .sr-only),
+    select,
+    textarea
+  ) {
+    font-size: max(var(--ui-field-font-min), 1rem) !important;
+  }
+
+  html[data-ui-scale] :where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"], .sr-only),
+    select,
+    textarea,
+    .inputsearch-wrapper,
+    app-quantity-control .qc-wrapper > div
+  ) {
+    min-height: var(--ui-touch-min);
+  }
+
+  html[data-ui-scale] :where(
+    input:is([type="checkbox"], [type="radio"]):not(.sr-only, .hidden, [hidden])
+  ) {
+    min-width: var(--ui-check-min);
+    min-height: var(--ui-check-min);
+  }
+
+  /* Botones. Quedan fuera los que no crecen sin deformarse: conmutadores y
+     pestañas de cabecera (amplían su zona sin cambiar de forma, abajo), los
+     superpuestos en `absolute`, los puntos de carrusel y las superficies con
+     geometría propia marcadas `data-ui-dense`. */
+  html[data-ui-scale] :where(
+    button:not(
+      [role="switch"],
+      app-toggle > button,
+      .sticky-header-tab,
+      .absolute,
+      .h-1,
+      .h-1\.5,
+      .h-2,
+      .rounded-full.h-5,
+      .rounded-full.h-6,
+      [data-ui-dense] *
+    ),
+    .menu-item,
+    .submenu-item > a
+  ) {
+    min-width: var(--ui-touch-min);
+    min-height: var(--ui-touch-min);
+  }
+
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"]) {
+    position: relative;
+  }
+
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"])::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));
+  }
+}

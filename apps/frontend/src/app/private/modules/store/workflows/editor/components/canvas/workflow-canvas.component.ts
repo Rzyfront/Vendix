@@ -20,6 +20,7 @@ import {
   WorkflowStageDef,
   WorkflowTriggerKey,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
+import { UiScaleService } from '../../../../../../../core/services/ui-scale.service';
 import { WorkflowAiPlanService } from '../../../services/workflow-ai-plan.service';
 import { WorkflowEditorStore } from '../../workflow-editor.store';
 import { STAGE_TYPE_LABEL, outcomeText, removeAt } from '../../workflow-editor.utils';
@@ -61,6 +62,7 @@ const TAP_DISTANCE = 6;
 const DRAG_DISTANCE = 4;
 const KEY_STEP = 16;
 const POPOVER_W = 240;
+const EDGE_LABEL_PX = 11;
 /** Round «+» at the right of a step or trigger: the port a connection starts from. */
 const OUTPUT_PORT_CLASS =
   'port-out absolute -right-3 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-crosshair touch-none items-center justify-center rounded-full border border-primary/40 bg-surface text-primary shadow-sm transition-all hover:scale-110 hover:border-primary hover:bg-primary hover:text-[var(--color-text-on-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30';
@@ -178,8 +180,8 @@ interface PendingConnection {
         <div
           #surface
           class="relative shrink-0"
-          [style.width.px]="model().width"
-          [style.height.px]="model().height"
+          [style.width.px]="model().width * scale()"
+          [style.height.px]="model().height * scale()"
           data-testid="canvas-surface"
           (click)="onSurfaceClick($event)"
         >
@@ -187,8 +189,9 @@ interface PendingConnection {
             class="pointer-events-none absolute left-0 top-0"
             role="img"
             [attr.aria-label]="ariaLabel()"
-            [attr.width]="model().width"
-            [attr.height]="model().height"
+            [attr.width]="model().width * scale()"
+            [attr.height]="model().height * scale()"
+            [attr.viewBox]="'0 0 ' + model().width + ' ' + model().height"
           >
             <defs>
               <marker id="wf-canvas-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -220,6 +223,7 @@ interface PendingConnection {
                   stroke-linejoin="round"
                   pointer-events="all"
                   class="wf-edge-label"
+                  [style.font-size.px]="edgeLabelPx()"
                   [class.is-active]="edge.id === selectedEdge()"
                 >{{ short(edge.label, 38) }}</text>
               </g>
@@ -248,10 +252,10 @@ interface PendingConnection {
             <div
               class="node-host absolute touch-none select-none rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
               [class]="nodeClass(trigger)"
-              [style.left.px]="trigger.x"
-              [style.top.px]="trigger.y"
-              [style.width.px]="triggerW"
-              [style.height.px]="triggerH"
+              [style.left.px]="trigger.x * scale()"
+              [style.top.px]="trigger.y * scale()"
+              [style.width.px]="triggerW * scale()"
+              [style.height.px]="triggerH * scale()"
               role="button"
               tabindex="0"
               [attr.aria-label]="triggerLabel(trigger)"
@@ -291,10 +295,10 @@ interface PendingConnection {
             <div
               class="node-host absolute touch-none select-none rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
               [class]="nodeClass(node)"
-              [style.left.px]="node.x"
-              [style.top.px]="node.y"
-              [style.width.px]="nodeW"
-              [style.height.px]="nodeH"
+              [style.left.px]="node.x * scale()"
+              [style.top.px]="node.y * scale()"
+              [style.width.px]="nodeW * scale()"
+              [style.height.px]="nodeH * scale()"
               role="button"
               tabindex="0"
               [attr.aria-label]="nodeLabel(node)"
@@ -336,9 +340,9 @@ interface PendingConnection {
           @if (pending(); as choice) {
             <div
               class="absolute z-20 flex flex-col gap-1 rounded-xl border border-border bg-surface p-2 shadow-lg"
-              [style.left.px]="popoverLeft(choice)"
-              [style.top.px]="choice.y"
-              [style.width.px]="popoverW"
+              [style.left.px]="popoverLeft(choice) * scale()"
+              [style.top.px]="choice.y * scale()"
+              [style.width.px]="popoverW * scale()"
               role="dialog"
               aria-label="Elegir resultado de la conexión"
               data-testid="canvas-outcome-picker"
@@ -411,6 +415,14 @@ export class WorkflowCanvasComponent {
   protected readonly aiPlan = inject(WorkflowAiPlanService);
   private readonly surface = viewChild.required<ElementRef<HTMLElement>>('surface');
 
+  /**
+   * QUI-1229: las posiciones guardadas son px a tamaño normal. El lienzo se
+   * pinta multiplicado por el tamaño de la interfaz (igual que el texto de sus
+   * nodos) y el puntero se divide, así lo guardado no depende de quién edita.
+   */
+  readonly scale = inject(UiScaleService).factor;
+  /** Etiqueta de las conexiones dentro del viewBox: nunca menos de 11 px en pantalla. */
+  readonly edgeLabelPx = computed(() => EDGE_LABEL_PX / Math.min(this.scale(), 1));
   readonly nodeW = CANVAS_NODE_W;
   readonly nodeH = CANVAS_NODE_H;
   readonly triggerW = TRIGGER_NODE_W;
@@ -637,7 +649,8 @@ export class WorkflowCanvasComponent {
 
   private local(event: { clientX: number; clientY: number }): CanvasPoint {
     const rect = this.surface().nativeElement.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const scale = this.scale();
+    return { x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale };
   }
 
   onNodeDown(event: PointerEvent, node: MovableNode): void {

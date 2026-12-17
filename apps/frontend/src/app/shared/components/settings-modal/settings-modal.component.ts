@@ -21,6 +21,13 @@ import { DialogService } from '../dialog/dialog.service';
 import { ToastService } from '../toast/toast.service';
 import { PanelUiModulesEditorComponent } from '../panel-ui-modules-editor/panel-ui-modules-editor.component';
 import { ThemeService } from '../../../core/services/theme.service';
+import {
+  DEFAULT_UI_SCALE,
+  UI_SCALE_OPTIONS,
+  UiScaleLevel,
+  UiScaleService,
+  normalizeUiScale,
+} from '../../../core/services/ui-scale.service';
 import { APP_MODULES } from '../../constants/app-modules.constant';
 import { getModulesHiddenByIndustries } from '../../constants/industry-modules.constant';
 
@@ -214,6 +221,50 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
                     </div>
                   </div>
                 </div>
+                <!-- QUI-1229: tamaño de la interfaz (solo de este usuario) -->
+                <div>
+                  <div class="mb-1.5 flex items-center justify-between gap-2">
+                    <span
+                      id="ui-scale-label"
+                      class="text-[11px] font-medium text-gray-500"
+                    >
+                      Tamaño de la interfaz
+                    </span>
+                    <button
+                      type="button"
+                      class="text-xs font-semibold text-primary-on-tint disabled:opacity-40"
+                      data-testid="ui-scale-reset"
+                      [disabled]="uiScale() === defaultUiScale"
+                      (click)="selectUiScale(defaultUiScale)"
+                    >
+                      Restablecer
+                    </button>
+                  </div>
+                  <div
+                    class="scale-grid"
+                    role="group"
+                    aria-labelledby="ui-scale-label"
+                  >
+                    @for (option of uiScaleOptions; track option.level) {
+                      <button
+                        type="button"
+                        class="mode-box"
+                        [class.active]="uiScale() === option.level"
+                        [attr.aria-pressed]="uiScale() === option.level"
+                        [attr.data-testid]="'ui-scale-' + option.level"
+                        (click)="selectUiScale(option.level)"
+                      >
+                        <span
+                          class="scale-sample"
+                          aria-hidden="true"
+                          [style.font-size.px]="16 * option.factor"
+                          >Aa</span
+                        >
+                        <span>{{ option.label }}</span>
+                      </button>
+                    }
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -326,6 +377,12 @@ export class SettingsModalComponent implements OnInit {
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
   private themeService = inject(ThemeService);
+  private uiScaleService = inject(UiScaleService);
+
+  readonly uiScaleOptions = UI_SCALE_OPTIONS;
+  readonly defaultUiScale = DEFAULT_UI_SCALE;
+  /** Nivel visible: el guardado o el que se está previsualizando. */
+  readonly uiScale = this.uiScaleService.level;
 
   settingsForm: FormGroup;
   readonly loading = signal(false);
@@ -362,6 +419,7 @@ export class SettingsModalComponent implements OnInit {
         language: ['es'],
         theme_mode: ['light'],
         theme: ['default'],
+        ui_scale: [DEFAULT_UI_SCALE as UiScaleLevel],
       }),
     });
 
@@ -416,6 +474,7 @@ export class SettingsModalComponent implements OnInit {
   ngOnInit(): void {
     this.onOpen();
     this.destroyRef.onDestroy(() => {
+      this.uiScaleService.cancelPreview();
       void this.themeService.restoreTheme();
     });
   }
@@ -454,6 +513,7 @@ export class SettingsModalComponent implements OnInit {
   async closeModal() {
     // Revertir el preview de tema si el usuario cancela (no Guardar).
     // restoreTheme no-op si no hay snapshot.
+    this.uiScaleService.cancelPreview();
     await this.themeService.restoreTheme();
     this.closeRequested.emit();
     this.settingsForm.reset();
@@ -542,6 +602,12 @@ export class SettingsModalComponent implements OnInit {
     });
     // Preview inmediato del eje modo.
     this.themeService.applyMode(mode);
+  }
+
+  selectUiScale(level: UiScaleLevel): void {
+    this.settingsForm.patchValue({ preferences: { ui_scale: level } });
+    // Vista previa inmediata; Cancelar la revierte y Guardar la persiste.
+    this.uiScaleService.setPreview(level);
   }
 
   // ===== Editor integration =====
@@ -686,6 +752,7 @@ export class SettingsModalComponent implements OnInit {
         language: 'es',
         theme_mode: 'light',
         theme: 'default',
+        ui_scale: DEFAULT_UI_SCALE,
       },
     };
 
@@ -699,6 +766,7 @@ export class SettingsModalComponent implements OnInit {
     patchObj.preferences.language = prefs.language;
     patchObj.preferences.theme_mode = prefs.theme_mode || 'light';
     patchObj.preferences.theme = prefs.theme || 'default';
+    patchObj.preferences.ui_scale = normalizeUiScale(prefs.ui_scale);
 
     // Apply all patches at once
     this.settingsForm.patchValue(patchObj);
@@ -731,6 +799,7 @@ export class SettingsModalComponent implements OnInit {
             language: formValue.preferences.language,
             theme_mode: formValue.preferences.theme_mode,
             theme: formValue.preferences.theme,
+            ui_scale: formValue.preferences.ui_scale,
           },
         };
 
@@ -758,6 +827,7 @@ export class SettingsModalComponent implements OnInit {
         // El effect de auth re-aplicará el tema nuevo desde las prefs persistidas.
         // Descartar el snapshot para que el cierre del modal NO lo revierta.
         this.themeService.clearThemeSnapshot();
+        this.uiScaleService.setSaved(formValue.preferences.ui_scale);
         this.saving.set(false);
 
         // Close modal after a short delay to allow store to update

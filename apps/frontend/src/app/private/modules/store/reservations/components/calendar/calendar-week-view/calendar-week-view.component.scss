@@ -1,3 +1,5 @@
+/*! ui-scale: off — las citas se ubican con alturas en px que calcula el
+   componente (filas y pilas); la hoja conserva su tamaño original. */
 :host {
   // QUI-977 P1-1 — no overflow here: any `overflow` on the host makes it a
   // scroll container (`visible` computes to `auto` when the other axis
