@@ -9,6 +9,7 @@ import {
   CARRIER_ROLE_NAME,
   carrierRoleWhere,
 } from '@common/utils/role-scope.util';
+import { findActiveSellerByCode } from '../sellers/seller-code.util';
 
 @Injectable()
 export class StoreUsersService {
@@ -226,6 +227,13 @@ export class StoreUsersService {
       first_name: row.user.first_name,
       last_name: row.user.last_name,
     }));
+  }
+
+  /** QUI-1284 — dueño activo de un código en la tienda del contexto. */
+  async sellerByCode(code: string) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new ForbiddenException('Store context required');
+    return findActiveSellerByCode(this.prisma, store_id, code);
   }
 
   async findOne(id: number) {

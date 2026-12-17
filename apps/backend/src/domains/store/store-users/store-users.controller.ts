@@ -15,6 +15,7 @@ import {
   QueryStoreUsersDto,
   QueryStoreUsersLookupDto,
   QueryStaffLookupDto,
+  QuerySellerByCodeDto,
   CreateStoreUserDto,
   UpdateStoreUserDto,
   ResetPasswordStoreUserDto,
@@ -61,6 +62,17 @@ export class StoreUsersController {
   @Permissions('store:pos:access')
   async staffLookup(@Query() query: QueryStaffLookupDto) {
     const result = await this.storeUsersService.staffLookup(query);
+    return this.responseService.success(result);
+  }
+
+  /**
+   * QUI-1284 — nombre del dueño de un código de vendedor, para confirmarlo en el
+   * cobro. Solo personal activo de la tienda en contexto; devuelve id y nombre.
+   */
+  @Get('seller-by-code')
+  @Permissions('store:pos:access')
+  async sellerByCode(@Query() query: QuerySellerByCodeDto) {
+    const result = await this.storeUsersService.sellerByCode(query.code);
     return this.responseService.success(result);
   }
 
