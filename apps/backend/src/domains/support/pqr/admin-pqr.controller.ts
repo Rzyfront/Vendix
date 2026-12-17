@@ -19,6 +19,12 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { PqrQueryDto } from './dto/pqr-query.dto';
+import {
+  PQR_HISTORY_CHANGED_BY_SELECT,
+  buildVisibleCommentsWhere,
+  filterVisibleCommentsForActor,
+  redactStatusHistoryForActor,
+} from './pqr.service';
 
 /**
  * Org-admin PQR Controller
@@ -214,6 +220,7 @@ export class AdminPqrController {
           },
         },
         comments: {
+          where: buildVisibleCommentsWhere('store'),
           orderBy: { created_at: 'asc' },
           include: {
             author: {
@@ -226,7 +233,10 @@ export class AdminPqrController {
             },
           },
         },
-        status_history: { orderBy: { created_at: 'desc' } },
+        status_history: {
+          orderBy: { created_at: 'desc' },
+          include: { changed_by: { select: PQR_HISTORY_CHANGED_BY_SELECT } },
+        },
       },
     });
 
@@ -238,6 +248,21 @@ export class AdminPqrController {
       throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
     }
 
-    return { success: true, data: ticket };
+    return {
+      success: true,
+      data: {
+        ...ticket,
+        comments: filterVisibleCommentsForActor(
+          ticket.comments,
+          'store',
+          ticket.store_id ?? null,
+        ),
+        status_history: redactStatusHistoryForActor(
+          ticket.status_history,
+          'store',
+          ticket,
+        ),
+      },
+    };
   }
 }

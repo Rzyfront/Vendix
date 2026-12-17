@@ -495,7 +495,9 @@ export class TicketsService {
         },
       });
 
-      if (!ticket) {
+      // PQRs have their own endpoints, which keep each side's internal notes
+      // apart (QUI-1271): the generic ticket routes never serve them.
+      if (!ticket || ticket.tags?.includes('pqr')) {
         throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
       }
 

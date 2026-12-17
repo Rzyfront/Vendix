@@ -114,7 +114,9 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleApproved', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/notifications/notifications-events.listener.ts', member: 'handleBookingRescheduleRejected', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/customers/customer-email.listener.ts', member: 'handleCustomerUpdated', calls: 1 , origins: ['notification'] },
-  { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 1 , origins: ['notification'], originIn: [{ member: 'buildTemplateOutboundLog' }] },
+  // With or without attachments: both calls take the `sendOptions` built in
+  // `send` with `buildTemplateOutboundLog` (pinned below, call by call).
+  { file: 'domains/store/template-flows/email-template.sender.ts', member: 'send', calls: 2 , contextIn: 'send', origins: ['notification'], originIn: [{ member: 'buildTemplateOutboundLog' }] },
   { file: 'domains/store/customers/crm/conversations/crm-emails.service.ts', member: 'resend', calls: 2 , origins: ['resend'], originIn: [{ member: 'resendLog' }] },
   { file: 'domains/store/accounts-receivable/listeners/credit-installment-reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/scheduled-orders/listeners/reminder-email.listener.ts', member: 'handle', calls: 1 , origins: ['notification'] },
@@ -178,6 +180,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/store/settings/email-template-library/email-template-library.service.ts', member: 'testSend', calls: 1, reason: 'Prueba de plantilla al asesor' },
   { file: 'domains/store/workflows/connectors/connectors.service.ts', member: 'testEmail', calls: 1, reason: 'Prueba del conector' },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyAdmin', calls: 1, reason: 'Aviso de PQR al administrador' },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyVendixOfStoreFollowUp', calls: 1, reason: 'Réplica de la tienda al buzón de Vendix (QUI-1271)' },
   { file: 'domains/support/notifications/support-notifications.service.ts', member: '*', calls: 5, reason: 'Soporte Vendix y tienda' },
   { file: 'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts', member: '*', calls: 2, reason: 'Factura de Vendix a la tienda' },
   { file: 'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts', member: '*', calls: 1, reason: 'Alertas operativas de la plataforma' },
@@ -216,7 +219,8 @@ const TEMPLATE_DISPATCH_SITES: TemplateDispatchSite[] = [
   { file: 'domains/store/template-flows/customer-flow-sender.service.ts', member: 'sendEmailTemplate', calls: 1, recorded: true, reason: 'Plantilla de correo de un flujo a clientes' },
   { file: 'domains/store/template-flows/customer-flow-sender.service.ts', member: 'sendWhatsapp', calls: 1, recorded: true, reason: 'WhatsApp: no pasa por el correo' },
   // «Enviar prueba» goes to the person asking (store staff).
-  { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'test', calls: 2, recorded: false, reason: 'Prueba del flujo a quien la pide' },
+  { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'test', calls: 1, recorded: false, reason: 'Prueba de WhatsApp del flujo a quien la pide' },
+  { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'sendEmailTest', calls: 1, recorded: false, reason: 'Prueba de correo del flujo a quien la pide (su correo de perfil)' },
   // The flow excludes the store staff in the recorder (`exclude_recipient`, r2 H3).
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendTemplateEmail', calls: 1, recorded: true, reason: 'Nodo de flujo; el personal se excluye al registrar' },
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendWhatsappTemplate', calls: 1, recorded: true, reason: 'WhatsApp: no pasa por el correo' },
@@ -495,6 +499,16 @@ describe('Email send sites audit (QUI-1198)', () => {
     expect(missing).toEqual([]);
   });
 
+  it('every send of EmailTemplateSender hands over the options that carry the inbox context', () => {
+    const file = 'domains/store/template-flows/email-template.sender.ts';
+    expect(withoutComments(memberSource(file, 'send'))).toMatch(
+      /const sendOptions = \{\s*outbound_log: buildTemplateOutboundLog\(/,
+    );
+    const sends = calls.filter((call) => call.file === file && call.member === 'send');
+    const missing = sends.filter((call) => !/,\s*sendOptions,?\s*\)$/.test(withoutComments(call.text)));
+    expect(missing.map((call) => `${call.file}:${call.line}`)).toEqual([]);
+  });
+
   it('r6 H6: each customer send records exactly its expected origins, and a direct one names the advisor', () => {
     const wrong = REGISTERED_SEND_SITES.flatMap((site) => {
       const code = [
@@ -644,7 +658,7 @@ describe('Email send sites audit (QUI-1198)', () => {
     const WRAPPER_CALLERS: Array<Site & { calls: number; type: string; recipient: string }> = [
       { file: 'domains/store/notifications/notification-deliveries.job.ts', member: 'deliver', calls: 1, type: 'NotificationEmailService', recipient: 'usuario del personal (row.user_id)' },
       { file: 'domains/store/notifications/my-notifications.service.ts', member: '*', calls: 1, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba de avisos)' },
-      { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'test', calls: 2, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba del flujo)' },
+      { file: 'domains/store/notifications/flows/notification-flows.service.ts', member: 'sendEmailTest', calls: 2, type: 'NotificationEmailService', recipient: 'el propio usuario (prueba del flujo)' },
       { file: 'domains/store/workflows/engine/workflow-outbox.dispatcher.ts', member: '*', calls: 1, type: 'WorkflowEmailService', recipient: 'usuarios del personal de la etapa' },
     ];
     const found = [
