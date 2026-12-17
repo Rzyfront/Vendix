@@ -119,11 +119,13 @@ export const storeUsersReducer = createReducer(
     detail_loading: true,
     error: null,
   })),
-  on(StoreUsersActions.updateUserRolesSuccess, (state, { user }) => ({
-    ...state,
-    selected_user_detail: user,
-    detail_loading: false,
-  })),
+  // QUI-1275 — La respuesta puede llegar con el modal cerrado o ya en otro
+  // usuario: en ese caso no debe pisar el detalle que se está mostrando.
+  on(StoreUsersActions.updateUserRolesSuccess, (state, { user }) =>
+    state.selected_user_detail?.id === user.id
+      ? { ...state, selected_user_detail: user, detail_loading: false }
+      : state,
+  ),
   on(StoreUsersActions.updateUserRolesFailure, (state, { error }) => ({
     ...state,
     detail_loading: false,

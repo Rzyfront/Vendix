@@ -805,6 +805,12 @@ export class StoreUserEditModalComponent implements OnChanges {
   infoForm: FormGroup;
   readonly usernameState: UsernameFieldState;
   private readonly actions$ = inject(Actions);
+  /**
+   * QUI-1275 — Guardado de General o Roles que este modal espera. Sólo su éxito
+   * cierra el modal: el de otro usuario, o uno lanzado antes de cerrar y
+   * reabrir, se ignora.
+   */
+  private pendingSave: { type: string; userId: number } | null = null;
   passwordForm: FormGroup;
   carrierTariffForm: FormGroup;
 
@@ -934,6 +940,25 @@ export class StoreUserEditModalComponent implements OnChanges {
       USERNAME_INVALID_MESSAGE_STORE,
     );
 
+    // QUI-1275 — Guardado con éxito: cerrar. El aviso y la recarga de la lista
+    // los hacen los effects. Si falla, el modal sigue abierto con lo escrito.
+    this.actions$
+      .pipe(
+        ofType(
+          StoreUsersActions.updateUserSuccess,
+          StoreUsersActions.updateUserRolesSuccess,
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ type, user }) => {
+        if (
+          this.pendingSave?.type === type &&
+          this.pendingSave.userId === user.id
+        ) {
+          this.onCancel();
+        }
+      });
+
     // A taken username (409 USER_USERNAME_TAKEN) is flagged on the field; the
     // effect skips the generic toast for it.
     this.actions$
@@ -1036,6 +1061,9 @@ export class StoreUserEditModalComponent implements OnChanges {
       this.activeTab.set('info');
       this.activePanelUITab.set('STORE_ADMIN');
       this.passwordForm.reset();
+      this.pendingSave = null;
+      // Descarta un detalle que haya llegado con el modal ya cerrado.
+      this.store.dispatch(StoreUsersActions.clearUserDetail());
       this.store.dispatch(
         StoreUsersActions.loadUserDetail({ id: currentUser.id }),
       );
@@ -1053,6 +1081,10 @@ export class StoreUserEditModalComponent implements OnChanges {
   saveInfo(): void {
     const currentUser = this.user();
     if (this.infoForm.invalid || this.infoForm.pending || !currentUser) return;
+    this.pendingSave = {
+      type: StoreUsersActions.updateUserSuccess.type,
+      userId: currentUser.id,
+    };
     this.store.dispatch(
       StoreUsersActions.updateUser({
         id: currentUser.id,
@@ -1170,6 +1202,10 @@ export class StoreUserEditModalComponent implements OnChanges {
     const currentUser = this.user();
     if (!currentUser) return;
 
+    this.pendingSave = {
+      type: StoreUsersActions.updateUserRolesSuccess.type,
+      userId: currentUser.id,
+    };
     this.store.dispatch(
       StoreUsersActions.updateUserRoles({
         id: currentUser.id,
@@ -1389,6 +1425,7 @@ export class StoreUserEditModalComponent implements OnChanges {
   }
 
   onCancel(): void {
+    this.pendingSave = null;
     this.isOpen.set(false);
     this.store.dispatch(StoreUsersActions.clearUserDetail());
     // QUI-554 — `onUserUpdated` estaba declarado y nunca se emitía, así que el

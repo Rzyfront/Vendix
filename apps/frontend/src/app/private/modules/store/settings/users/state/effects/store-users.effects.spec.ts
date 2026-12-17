@@ -85,6 +85,17 @@ describe('StoreUsersEffects — mutationSuccess$ (QUI-554)', () => {
     ]);
   });
 
+  it('QUI-1275: recarga lista y stats tras updateUserRolesSuccess', () => {
+    const emitted = emissionsFor(
+      StoreUsersActions.updateUserRolesSuccess({ user: { id: 1 } as any }),
+    );
+
+    expect(emitted.map((a) => a.type)).toEqual([
+      StoreUsersActions.loadUsers.type,
+      StoreUsersActions.loadStats.type,
+    ]);
+  });
+
   it('recarga lista y stats tras desactivar y tras reactivar', () => {
     expect(
       emissionsFor(StoreUsersActions.deactivateUserSuccess()).map((a) => a.type),
