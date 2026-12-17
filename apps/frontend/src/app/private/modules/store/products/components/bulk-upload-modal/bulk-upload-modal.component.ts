@@ -1187,6 +1187,14 @@ import {
                           class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700"
                           >No</span
                         >
+                      } @else if (
+                        getCellState(item, 'track_inventory') === 'unchanged'
+                      ) {
+                        <span class="text-slate-400 italic">(sin cambios)</span>
+                      } @else if (
+                        getCellState(item, 'track_inventory') === 'nulled'
+                      ) {
+                        <span class="text-rose-600 font-medium">→ null</span>
                       } @else if (item.track_inventory === true) {
                         <span
                           class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-700"
