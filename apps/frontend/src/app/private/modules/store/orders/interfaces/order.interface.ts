@@ -274,6 +274,10 @@ export interface Order {
   /** Dirección capturada al vender (JSON); la remisión la acepta. */
   shipping_address_snapshot?: Record<string, unknown> | null;
   payments?: Payment[];
+  /** QUI-1284 — quién vendió la orden (null si no se registró). */
+  seller?: OrderPerson | null;
+  /** QUI-1284 — quién registró la orden. */
+  registered_by?: OrderPerson | null;
   /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
    * practicó sobre el cobro). Informativas: se declaran ante la DIAN, no son
@@ -766,8 +770,23 @@ export interface ProductVariant {
   attributes?: string;
 }
 
+/** QUI-1284 — persona de la tienda con el nombre que muestra la pantalla. */
+export interface OrderPerson {
+  user_id: number | null;
+  name: string;
+}
+
+/** QUI-1284 — quién recibió un pago; null = pago aún no recibido. */
+export interface PaymentCollector {
+  kind: 'user' | 'online' | 'unrecorded';
+  user_id: number | null;
+  name: string | null;
+}
+
 export interface Payment {
   id: number;
+  /** QUI-1284 — quién cobró este pago. */
+  collector?: PaymentCollector | null;
   order_id: number;
   customer_id?: number;
   /** Lo recaudado (neto). */
@@ -1319,6 +1338,8 @@ export type OrderEventType =
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
   | 'customer_changed'
+  // QUI-1284 — vendedor corregido: payload {from_user_id, from_label, to_user_id, to_label}.
+  | 'seller_changed'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'

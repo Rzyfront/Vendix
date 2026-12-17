@@ -7,6 +7,8 @@ export interface StoreUser {
   phone?: string;
   /** Usuario de WhatsApp en esta tienda, sin «@» (QUI-1257). */
   whatsapp_username?: string | null;
+  /** QUI-1284 — Código de vendedor (mayúsculas), null si no tiene. */
+  seller_code?: string | null;
   state: StoreUserState;
   last_login?: string;
   created_at: string;
@@ -78,6 +80,7 @@ export interface CreateStoreUserDto {
    */
   role_id?: number;
   whatsapp_username?: string | null;
+  seller_code?: string | null;
 }
 
 export interface UpdateStoreUserDto {
@@ -88,6 +91,8 @@ export interface UpdateStoreUserDto {
   phone?: string;
   /** Vacío = quitarlo. */
   whatsapp_username?: string | null;
+  /** QUI-1284 — null = quitarlo. */
+  seller_code?: string | null;
 }
 
 export interface UpdateUserRolesDto {
