@@ -98,6 +98,39 @@
     min-height: var(--ui-touch-min);
   }
 
+  /* Enlaces con forma de botón (relleno o alto propios) y controles `role="button"`
+     que no son <button>. Los enlaces dentro del texto son `inline`: ahí
+     `min-height` y `min-width` no aplican y no cambian. */
+  html[data-ui-scale] :where(
+    a:is(
+      [class^="p-"], [class*=" p-"],
+      [class^="px-"], [class*=" px-"],
+      [class^="py-"], [class*=" py-"],
+      [class^="h-"], [class*=" h-"],
+      [class*="min-h-"]
+    ):not(.absolute, [data-ui-dense] *),
+    [role="button"]:not(button, .absolute, [data-ui-dense] *)
+  ) {
+    min-width: var(--ui-touch-min);
+    min-height: var(--ui-touch-min);
+  }
+
+  /* Superpuestos en `absolute` (quitar imagen, flechas de galería): no crecen
+     para no tapar lo que adornan; se amplía solo la zona que se toca, centrada,
+     como en los conmutadores. Fuera quedan los puntos de carrusel. */
+  html[data-ui-scale] :where(
+    :is(button, [role="button"]).absolute:not(
+      .h-1,
+      .h-1\.5,
+      .h-2,
+      [data-ui-dense] *
+    )
+  )::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));
+  }
+
   /* Riel de un conmutador: no es una medida táctil, va con el recorrido de la perilla. */
   html[data-ui-scale] .w-11.h-6 {
     /* Por variable: el paso de compilación le pondría el piso táctil a `width`. */

@@ -693,6 +693,8 @@ export class AuthEffects {
       this.actions$.pipe(
         ofType(AuthActions.updateUserSettingsFailure),
         tap(({ error }) => {
+          // QUI-1229: el tamaño en vista previa no se guardó; vuelve al anterior.
+          this.uiScaleService.cancelPreview();
           const errorMessage =
             typeof error === 'string' ? error : extractApiErrorMessage(error);
           this.toast.error(errorMessage, 'Error al actualizar configuración');

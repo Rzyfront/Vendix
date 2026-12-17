@@ -21,6 +21,7 @@ import {
 import { IconComponent } from '../icon/icon.component';
 import { TooltipComponent } from '../tooltip/tooltip.component';
 import { FormStyleVariant } from '../../types/form.types';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 export interface SelectorOption {
   value: string | number;
@@ -230,6 +231,7 @@ export type SelectorVariant = 'default' | 'outline' | 'filled';
 })
 export class SelectorComponent implements ControlValueAccessor {
   private readonly elementRef = inject(ElementRef);
+  private readonly uiScale = inject(UiScaleService);
 
   /**
    * Referencia al input de búsqueda del modo searchable. Existe solo cuando
@@ -426,7 +428,8 @@ export class SelectorComponent implements ControlValueAccessor {
     const spaceBelow = viewportHeight - rect.bottom;
     const spaceAbove = rect.top;
     return (
-      spaceBelow < this.panelEstimatedHeight && spaceAbove > spaceBelow
+      spaceBelow < this.panelEstimatedHeight * this.uiScale.factor() &&
+      spaceAbove > spaceBelow
     );
   }
 

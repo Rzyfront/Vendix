@@ -22,7 +22,7 @@ import { AuthEffects } from './auth.effects';
 import { AuthFacade } from './auth.facade';
 
 describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229)', () => {
-  it('al iniciar sesión aplica el de ese usuario, y sin preferencia el predeterminado', () => {
+  function setup() {
     localStorage.removeItem('vendix_auth_state');
     const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
@@ -32,7 +32,7 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         provideMockStore(),
         { provide: AuthService, useValue: {} },
         { provide: Router, useValue: {} },
-        { provide: ToastService, useValue: {} },
+        { provide: ToastService, useValue: { error: () => undefined } },
         {
           provide: TenantFacade,
           useValue: { isVendixDomain$: of(true), domainConfig$: of(null) },
@@ -48,8 +48,16 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         { provide: PlanIntentRedirectService, useValue: {} },
       ],
     });
-    const scale = TestBed.inject(UiScaleService);
-    const sub = TestBed.inject(AuthEffects).applyThemeEffect$.subscribe();
+    return {
+      actions$,
+      scale: TestBed.inject(UiScaleService),
+      effects: TestBed.inject(AuthEffects),
+    };
+  }
+
+  it('al iniciar sesión aplica el de ese usuario, y sin preferencia el predeterminado', () => {
+    const { actions$, scale, effects } = setup();
+    const sub = effects.applyThemeEffect$.subscribe();
     const login = (preferences: Record<string, unknown>) =>
       actions$.next({
         type: AuthActions.loginSuccess.type,
@@ -61,5 +69,27 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
     login({ theme_mode: 'dark' });
     expect(scale.level()).toBe('compact');
     sub.unsubscribe();
+  });
+
+  it('el tamaño en vista previa queda solo si el servidor confirma el guardado', () => {
+    const { actions$, scale, effects } = setup();
+    const subs = [
+      effects.applyThemeEffect$.subscribe(),
+      effects.updateUserSettingsFailure$.subscribe(),
+    ];
+    scale.setSaved('large');
+
+    scale.setPreview('normal');
+    actions$.next(AuthActions.updateUserSettingsFailure({ error: 'sin conexión' }));
+    expect(scale.level()).withContext('falló: vuelve al guardado').toBe('large');
+
+    scale.setPreview('normal');
+    actions$.next(
+      AuthActions.updateUserSettingsSuccess({
+        user_settings: { config: { preferences: { ui_scale: 'normal' } } },
+      }),
+    );
+    expect(scale.level()).withContext('confirmado').toBe('normal');
+    subs.forEach((sub) => sub.unsubscribe());
   });
 });

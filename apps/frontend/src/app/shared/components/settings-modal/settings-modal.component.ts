@@ -383,6 +383,8 @@ export class SettingsModalComponent implements OnInit {
   readonly defaultUiScale = DEFAULT_UI_SCALE;
   /** Nivel visible: el guardado o el que se está previsualizando. */
   readonly uiScale = this.uiScaleService.level;
+  /** Se pulsó «Guardar»: cerrar no revierte la vista previa del tamaño. */
+  private uiScaleSubmitted = false;
 
   settingsForm: FormGroup;
   readonly loading = signal(false);
@@ -474,7 +476,8 @@ export class SettingsModalComponent implements OnInit {
   ngOnInit(): void {
     this.onOpen();
     this.destroyRef.onDestroy(() => {
-      this.uiScaleService.cancelPreview();
+      // Tras «Guardar» la vista previa sigue hasta que responda el servidor.
+      if (!this.uiScaleSubmitted) this.uiScaleService.cancelPreview();
       void this.themeService.restoreTheme();
     });
   }
@@ -513,7 +516,7 @@ export class SettingsModalComponent implements OnInit {
   async closeModal() {
     // Revertir el preview de tema si el usuario cancela (no Guardar).
     // restoreTheme no-op si no hay snapshot.
-    this.uiScaleService.cancelPreview();
+    if (!this.uiScaleSubmitted) this.uiScaleService.cancelPreview();
     await this.themeService.restoreTheme();
     this.closeRequested.emit();
     this.settingsForm.reset();
@@ -827,7 +830,9 @@ export class SettingsModalComponent implements OnInit {
         // El effect de auth re-aplicará el tema nuevo desde las prefs persistidas.
         // Descartar el snapshot para que el cierre del modal NO lo revierta.
         this.themeService.clearThemeSnapshot();
-        this.uiScaleService.setSaved(formValue.preferences.ui_scale);
+        // El tamaño queda en vista previa: el effect de auth lo fija al
+        // confirmarse el guardado y lo revierte si falla.
+        this.uiScaleSubmitted = true;
         this.saving.set(false);
 
         // Close modal after a short delay to allow store to update

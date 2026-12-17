@@ -33,6 +33,7 @@ import {
   StoreUserLookupService,
   StoreUserOption,
 } from '../../services/store-user-lookup.service';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -188,6 +189,7 @@ export class StoreUserMultiSelectComponent
   private readonly lookup = inject(StoreUserLookupService);
   private readonly elementRef = inject(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly uiScale = inject(UiScaleService);
   private readonly searchSubject = new Subject<string>();
 
   readonly placeholder = input<string>('Buscar usuario...');
@@ -350,7 +352,8 @@ export class StoreUserMultiSelectComponent
     ).getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
-    const max = StoreUserMultiSelectComponent.DROPDOWN_MAX_PX;
+    // QUI-1229: el alto del menú sigue el tamaño de la interfaz.
+    const max = StoreUserMultiSelectComponent.DROPDOWN_MAX_PX * this.uiScale.factor();
     this.dropUp.set(spaceBelow < max && spaceAbove > spaceBelow);
   }
 

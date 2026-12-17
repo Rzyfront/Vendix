@@ -42,6 +42,11 @@ import { ToggleComponent } from '../../shared/components/toggle/toggle.component
     <app-quantity-control data-t="qty" size="sm" [editable]="true" />
     <app-toggle data-t="toggle" [checked]="true" />
     <app-pagination [currentPage]="2" [totalPages]="5" [total]="50" [limit]="10" />
+    <a data-t="link" href="#" class="inline-flex items-center gap-2 min-h-[36px] px-3 py-2 rounded-lg"><app-icon name="clock" [size]="16" /></a>
+    <div data-t="role" role="button" tabindex="0" class="inline-flex items-center px-2 py-1 text-xs">Elegir</div>
+    <div class="relative w-24 h-24">
+      <button type="button" data-t="corner" class="absolute top-1 right-1 p-1.5 rounded-full"><app-icon name="x" [size]="14" /></button>
+    </div>
     <p data-t="text" class="text-[10px]">pequeño</p>
     <p data-t="body" class="text-sm">normal</p>
   `,
@@ -78,9 +83,17 @@ async function renderAt(width: number, level: string | null): Promise<HTMLIFrame
     }
     doc.head.appendChild(copy);
   });
+  // Se mide el estado final: sin transiciones (paginador, perilla) ni animaciones.
+  const still = doc.createElement('style');
+  still.textContent =
+    '*,*::before,*::after{transition:none!important;animation:none!important}';
+  doc.head.appendChild(still);
   if (level) doc.documentElement.setAttribute('data-ui-scale', level);
-  doc.body.innerHTML = fixture.nativeElement.outerHTML;
+  // El contenido entra cuando ya cargaron todas las hojas: si se pinta antes,
+  // un estilo que llega tarde arranca transiciones y se mide a mitad de camino.
   await Promise.all(loads);
+  doc.body.innerHTML = fixture.nativeElement.outerHTML;
+  doc.body.getBoundingClientRect();
   return frame;
 }
 
@@ -95,6 +108,10 @@ describe('Tamaño de la interfaz · medidas reales', () => {
   const touchHeight = (selector: string) => {
     const after = frame.contentWindow!.getComputedStyle(el(selector), '::after');
     return Math.max(box(selector).height, parseFloat(after.height) || 0);
+  };
+  const touchWidth = (selector: string) => {
+    const after = frame.contentWindow!.getComputedStyle(el(selector), '::after');
+    return Math.max(box(selector).width, parseFloat(after.width) || 0);
   };
 
   beforeEach(() =>
@@ -123,12 +140,18 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         '.sticky-header-tab',
         'app-sticky-header app-button button',
         '.pagination-page.active',
+        '[data-t=link]',
+        '[data-t=role]',
+        '[data-t=corner]',
       ]) {
         expect(touchHeight(target)).withContext(target).toBeGreaterThanOrEqual(43.9);
       }
-      for (const button of ['[data-t=icon]', '[data-t=qty] button', 'app-sticky-header app-button button', '.pagination-page.active']) {
+      for (const button of ['[data-t=icon]', '[data-t=qty] button', 'app-sticky-header app-button button', '.pagination-page.active', '[data-t=link]']) {
         expect(box(button).width).withContext(button).toBeGreaterThanOrEqual(43.9);
       }
+      // El botón superpuesto conserva su forma y amplía solo la zona que se toca.
+      expect(box('[data-t=corner]').height).withContext('esquina visible').toBeLessThan(40);
+      expect(touchWidth('[data-t=corner]')).withContext('esquina').toBeGreaterThanOrEqual(43.9);
       for (const field of ['[data-t=input] input', '[data-t=search] input', '[data-t=qty] input']) {
         expect(font(field)).withContext(field).toBeGreaterThanOrEqual(16);
       }

@@ -106,6 +106,10 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
       },
     });
     fixture.destroy();
+    // Sigue en vista previa hasta que responda el servidor (lo fija o lo
+    // revierte el effect de auth).
     expect(scale.level()).toBe('normal');
+    scale.cancelPreview();
+    expect(scale.level()).withContext('el guardado no se adelantó').toBe('large');
   });
 });

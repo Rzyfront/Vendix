@@ -41,6 +41,15 @@ test('la letra tiene piso y nunca crece por él', async () => {
     '.a{font-size:max(min(12px,var(--ui-font-min,0px)),0.75rem)}',
   );
   assert.equal(await run('.a{font-size:1.5rem}'), '.a{font-size:1.5rem}');
+  // Valores compuestos: el piso toma la menor medida escrita.
+  assert.equal(
+    await run('.a{font-size:clamp(11px, 1vw, 14px)}'),
+    '.a{font-size:max(min(11px,var(--ui-font-min,0px)),clamp(calc(11px*var(--ui-scale,1)), 1vw, calc(14px*var(--ui-scale,1))))}',
+  );
+  assert.equal(
+    await run('.a{font-size:clamp(1rem, 2vw, 2rem)}'),
+    '.a{font-size:clamp(1rem, 2vw, 2rem)}',
+  );
 });
 
 test('los controles de 44 px o más conservan el mínimo táctil', async () => {

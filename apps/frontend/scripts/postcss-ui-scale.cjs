@@ -75,12 +75,34 @@ function scalePx(value) {
   );
 }
 
+/** Menor medida positiva en px o rem de un valor compuesto, o null. */
+function smallestLength(value) {
+  let smallest = null;
+  mapOutsideOpaque(value, (part) => {
+    for (const re of [PX, REM]) {
+      for (const [, raw] of part.matchAll(re)) {
+        const px = Number(raw) * (re === REM ? ROOT_PX : 1);
+        if (px > 0 && (smallest === null || px < smallest)) smallest = px;
+      }
+    }
+    return part;
+  });
+  return smallest;
+}
+
 /** Nuevo valor de una declaración, o el mismo si no le toca escalar. */
 function scaleValue(prop, value) {
   if (!isScaled(prop)) return value;
   const scaled = scalePx(value);
   const single = SINGLE.exec(value.trim());
-  if (!single) return scaled;
+  if (!single) {
+    // `clamp()`, `min()`, `calc()`…: el piso usa la menor medida escrita, así
+    // nunca sube la letra por encima de lo que el autor permitió.
+    const smallest = FONT_PROP.test(prop) ? smallestLength(value) : null;
+    return smallest !== null && smallest * COMPACT < FONT_FLOOR_MAX
+      ? `max(min(${num(smallest)}px,var(--ui-font-min,0px)),${scaled})`
+      : scaled;
+  }
 
   const px = Number(single[1]) * (single[2] === 'rem' ? ROOT_PX : 1);
   if (FONT_PROP.test(prop) && px > 0 && px * COMPACT < FONT_FLOOR_MAX) {
