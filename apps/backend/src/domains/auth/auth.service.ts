@@ -1,4 +1,10 @@
 import {
+  BANNER_DISMISSALS_CONFIG_KEY,
+  BannerDismissalInput,
+  BannerDismissalRecord,
+  mergeBannerDismissals,
+} from './utils/banner-dismissals.util';
+import {
   Injectable,
   Logger,
   ConflictException,
@@ -602,6 +608,45 @@ export class AuthService {
         updated_at: new Date(),
       },
     });
+  }
+
+  /**
+   * QUI-1286 · Guarda decisiones sobre banners informativos ("recordar más
+   * tarde" / "no volver a mostrar") en la configuración del usuario, sin
+   * pisar el resto de sus preferencias. Devuelve el mapa resultante.
+   */
+  async saveBannerDismissals(
+    userId: number,
+    items: BannerDismissalInput[],
+  ): Promise<Record<string, BannerDismissalRecord>> {
+    const existing = await this.prismaService.user_settings.findUnique({
+      where: { user_id: userId },
+    });
+    const currentConfig: Record<string, any> =
+      existing?.config && typeof existing.config === 'object'
+        ? (existing.config as Record<string, any>)
+        : {};
+
+    const dismissals = mergeBannerDismissals(
+      currentConfig[BANNER_DISMISSALS_CONFIG_KEY],
+      items,
+    );
+    const updatedConfig: Record<string, any> = {
+      ...currentConfig,
+      [BANNER_DISMISSALS_CONFIG_KEY]: dismissals,
+    };
+
+    await this.prismaService.user_settings.upsert({
+      where: { user_id: userId },
+      update: { config: updatedConfig as any, updated_at: new Date() },
+      create: {
+        user_id: userId,
+        config: updatedConfig as any,
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+    });
+    return dismissals;
   }
 
   /**

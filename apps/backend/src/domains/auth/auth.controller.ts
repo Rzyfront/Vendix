@@ -34,6 +34,7 @@ import {
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SwitchEnvironmentDto } from './dto/switch-environment.dto';
 import { MarkPanelUiSeenDto } from './dto/mark-panel-ui-seen.dto';
+import { SaveBannerDismissalsDto } from './dto/save-banner-dismissals.dto';
 import { Public } from './decorators/public.decorator';
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
@@ -343,6 +344,39 @@ export class AuthController {
     } catch (error) {
       return this.responseService.error(
         error.message || 'Error al actualizar la configuración',
+        error.response?.message || error.message,
+        error.status || 400,
+      );
+    }
+  }
+
+  /**
+   * QUI-1286 · Decisiones sobre banners informativos del panel ("recordar
+   * más tarde" / "no volver a mostrar"), guardadas en la cuenta del usuario.
+   */
+  @Put('banner-dismissals')
+  @ApiOperation({
+    summary: 'Guardar la decisión sobre un banner informativo',
+    description:
+      'Guarda en la configuración del usuario cuándo recordarle un banner o que no se le vuelva a mostrar, por tienda u organización.',
+  })
+  @ApiBearerAuth()
+  async saveBannerDismissals(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: SaveBannerDismissalsDto,
+  ) {
+    try {
+      const banner_dismissals = await this.authService.saveBannerDismissals(
+        req.user.id,
+        body.items,
+      );
+      return this.responseService.success(
+        { banner_dismissals },
+        'Preferencia del aviso guardada',
+      );
+    } catch (error) {
+      return this.responseService.error(
+        error.message || 'Error al guardar la preferencia del aviso',
         error.response?.message || error.message,
         error.status || 400,
       );
