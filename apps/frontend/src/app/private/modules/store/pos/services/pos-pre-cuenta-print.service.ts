@@ -5,6 +5,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
 import type { CartState } from './pos-cart.service';
+import { cartOptionLines } from '../models/cart.model';
 import {
   formatSaleQuantity,
   isLegacyWeightLine,
@@ -21,7 +22,7 @@ export interface PreCuentaDoc {
    * `qtyLabel` es solo el texto a imprimir ("300 g"); cuando falta se imprime
    * `qty`. No hacer cuentas con `qtyLabel`.
    */
-  lines: { qty: number; qtyLabel?: string; name: string; total: number }[];
+  lines: { qty: number; qtyLabel?: string; name: string; total: number; addons?: string[] }[];
   subtotal: number;
   discount: number;
   taxAmount: number;
@@ -122,6 +123,7 @@ export class PosPreCuentaPrintService {
             ? (item.description ?? 'Ítem personalizado')
             : (item.product?.name ?? 'Ítem'),
         total: Number(item.totalPrice ?? 0) || 0,
+        addons: cartOptionLines(item).map((o) => (o.note ? `${o.label} · ${o.note}` : o.label)),
       })),
       subtotal: Number(summary?.subtotal ?? 0) || 0,
       discount: Number(summary?.discountAmount ?? 0) || 0,
@@ -159,7 +161,9 @@ export class PosPreCuentaPrintService {
       .map((line) => {
         return (
           `<tr><td class="qty">${this.esc(line.qtyLabel ?? String(line.qty))} x</td>` +
-          `<td>${this.esc(line.name)}</td>` +
+          `<td>${this.esc(line.name)}` +
+          // QUI-1277 — adiciones debajo de su producto.
+          `${(line.addons ?? []).map((a) => `<div class="meta">+ ${this.esc(a)}</div>`).join('')}</td>` +
           `<td class="amount">${this.esc(fmt(line.total))}</td></tr>`
         );
       })

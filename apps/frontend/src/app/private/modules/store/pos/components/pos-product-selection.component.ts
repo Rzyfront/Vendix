@@ -2333,8 +2333,8 @@ export class PosProductSelectionComponent {
    * selector and returns true (the line is added from `onOptionsConfirmed`).
    * Returns false — and changes nothing — when there are no groups or the
    * setting is off, so the regular flow continues exactly as before.
-   * Add-ons are only sold in scheduled orders, and a table never schedules:
-   * with an open table session the product is added plain.
+   * QUI-1277: the same selector serves counter sales, open tables and scheduled
+   * orders; the server validates the same rules in every channel.
    */
   private async openOptionSelectorIfNeeded(
     product: any,
@@ -2344,7 +2344,6 @@ export class PosProductSelectionComponent {
     // QUI-1001: add-ons follow their industry rule (`products_option_groups`,
     // restaurant only); other industries add the plain product.
     if (!this.menuFilter.industryAllowsModule('products_option_groups')) return false;
-    if (this.restaurantIntegration.currentTableSession() != null) return false;
     if (product.pricing_type === 'weight' || this.requiresSerials(product)) {
       return false;
     }
