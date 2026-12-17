@@ -56,7 +56,7 @@ describe('filtros por persona de los reportes', () => {
   });
 
   describe('Pagos', () => {
-    function personFilters() {
+    function renderPage() {
       TestBed.configureTestingModule({
         providers: [
           {
@@ -76,9 +76,10 @@ describe('filtros por persona de los reportes', () => {
       TestBed.overrideComponent(PaymentsReportPageComponent, {
         set: { template: '', imports: [], schemas: [NO_ERRORS_SCHEMA] },
       });
-      const page = TestBed.createComponent(PaymentsReportPageComponent).componentInstance;
-      return page.filterConfigs().filter((f) => PERSON_FILTERS.includes(f.key));
+      return TestBed.createComponent(PaymentsReportPageComponent).componentInstance;
     }
+    const personFilters = (page = renderPage()) =>
+      page.filterConfigs().filter((f) => PERSON_FILTERS.includes(f.key));
 
     it('ofrece a todo el personal en los dos filtros', () => {
       reportPeople.and.returnValue(of(PEOPLE));
@@ -96,6 +97,21 @@ describe('filtros por persona de los reportes', () => {
         PEOPLE_FILTER_ERROR,
         PEOPLE_FILTER_ERROR,
       ]);
+    });
+
+    it('«Actualizar» vuelve a pedir la lista solo si había fallado', () => {
+      reportPeople.and.returnValue(throwError(() => new Error('403')));
+      const page = renderPage();
+      expect(page.dropdownActions().map((a) => a.action)).toContain('refresh');
+
+      reportPeople.and.returnValue(of(PEOPLE));
+      page.onActionClick('refresh');
+      for (const filter of personFilters(page)) {
+        expect(filter.options?.length).toBe(2);
+        expect(filter.helpText).toBeUndefined();
+      }
+      page.onActionClick('refresh');
+      expect(reportPeople).toHaveBeenCalledTimes(2);
     });
   });
 

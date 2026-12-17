@@ -185,6 +185,13 @@ export class PaymentsReportPageComponent {
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
     {
+      label: 'Actualizar',
+      icon: 'refresh-cw',
+      action: 'refresh',
+      variant: 'outline',
+      disabled: this.loading(),
+    },
+    {
       label: this.exporting() ? 'Exportando…' : 'Exportar XLSX',
       icon: 'download',
       action: 'export-xlsx',
@@ -351,13 +358,7 @@ export class PaymentsReportPageComponent {
       )
       .subscribe((m) => this.methods.set(m));
 
-    this.userLookup
-      .reportPeople()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (users) => this.people.set(users.map((u) => ({ id: u.id, label: u.name }))),
-        error: () => this.peopleFailed.set(true),
-      });
+    this.loadPeople();
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -374,6 +375,25 @@ export class PaymentsReportPageComponent {
       q.sort_order = this.sortOrder();
     }
     return q;
+  }
+
+  private loadPeople(): void {
+    this.userLookup
+      .reportPeople()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (users) => {
+          this.peopleFailed.set(false);
+          this.people.set(users.map((u) => ({ id: u.id, label: u.name })));
+        },
+        error: () => this.peopleFailed.set(true),
+      });
+  }
+
+  /** Vuelve a pedir los pagos y, si había fallado, la lista de personas. */
+  private refresh(): void {
+    if (this.peopleFailed()) this.loadPeople();
+    this.reloadAll();
   }
 
   private reloadAll(): void {
@@ -517,6 +537,7 @@ export class PaymentsReportPageComponent {
 
   onActionClick(action: string): void {
     if (action === 'export-xlsx') this.exportXlsx();
+    if (action === 'refresh') this.refresh();
   }
 
   openOrder(orderId: number): void {
