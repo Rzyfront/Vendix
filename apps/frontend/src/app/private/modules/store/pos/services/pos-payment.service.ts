@@ -1528,6 +1528,7 @@ export class PosPaymentService {
           store_payment_method_id: multiPayments[0].store_payment_method_id,
           payment_type: 'direct',
           payments: multiPayments,
+          ...this.sellerCode?.payload(),
           ...tipFields,
         } as any)
         .pipe(
@@ -1593,6 +1594,7 @@ export class PosPaymentService {
         ...(methodType === 'bank_transfer' && paymentRequest.bank_account_id != null
           ? { bank_account_id: paymentRequest.bank_account_id }
           : {}),
+        ...this.sellerCode?.payload(),
         ...tipFields,
       };
       return this.ordersService.flowPayOrder(String(orderId), directTipPayment).pipe(map((response: any) => ({
@@ -1640,6 +1642,7 @@ export class PosPaymentService {
       ...(paymentRequest.bank_account_id != null
         ? { bank_account_id: paymentRequest.bank_account_id }
         : {}),
+      ...this.sellerCode?.payload(),
       // Hotfix post-PR-576: la firma del helper ignoraba tableSessionId
       // y tableId, así que los pagos sobre órdenes adoptadas con mesa
       // abierta nunca cerraban la mesa en backend. Propagamos ambos.
@@ -1740,6 +1743,7 @@ export class PosPaymentService {
     return this.ordersService.flowPayOrder(String(orderId), {
       store_payment_method_id: Number(paymentRequest.paymentMethod.id),
       payment_type: 'online',
+      ...this.sellerCode?.payload(),
       ...tipFields,
     }).pipe(
       // A timeout after reservation is ambiguous: never create a second row.

@@ -6,6 +6,7 @@ import { OrdersService } from './orders.service';
 describe('OrdersService.updateSeller', () => {
   const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz' };
   const juan = { id: 3, first_name: 'Juan', last_name: 'Paz' };
+  const withRole = (person: object, name: string) => ({ ...person, user_roles: [{ roles: { name } }] });
 
   const build = (opts: { enabled?: boolean; member?: object | null } = {}) => {
     const prisma: any = {
@@ -19,7 +20,7 @@ describe('OrdersService.updateSeller', () => {
       orders: {
         findFirst: jest.fn().mockResolvedValue({
           users_orders_seller: null,
-          users_orders_created_by: juan,
+          users_orders_created_by: withRole(juan, 'cashier'),
         }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -65,6 +66,19 @@ describe('OrdersService.updateSeller', () => {
         },
       }),
     );
+  });
+
+  it('detalle: la clienta que reservó en línea la registró, pero no es la vendedora', () => {
+    const { service } = build();
+    const order: any = {
+      channel: 'ecommerce',
+      users_orders_seller: null,
+      users_orders_created_by: withRole({ id: 9, first_name: 'Carla', last_name: 'Mora' }, 'customer'),
+      payments: [],
+    };
+    service.attachOrderPeople(order);
+    expect(order.seller).toBeNull();
+    expect(order.registered_by).toEqual({ user_id: 9, name: 'Carla Mora' });
   });
 
   it('elegir al mismo vendedor no escribe nada', async () => {

@@ -1,4 +1,5 @@
 import {
+  ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
   PAYMENT_COLLECTOR_INCLUDE,
   orderSeller,
@@ -2157,7 +2158,7 @@ export class OrdersService {
         },
         // QUI-1284 — vendedor y quién registró la orden en el sistema.
         users_orders_seller: { select: ORDER_PERSON_SELECT },
-        users_orders_created_by: { select: ORDER_PERSON_SELECT },
+        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         // QUI-1063 — si la orden nació de una reserva de hotel, el detalle
         // muestra a qué reserva pertenece y los anticipos ya recibidos. Sin
         // esto el recepcionista veía la orden en Borrador con Pagado $0 y el
@@ -8041,7 +8042,7 @@ export class OrdersService {
         where: { id: orderId, store_id: storeId },
         select: {
           users_orders_seller: { select: ORDER_PERSON_SELECT },
-          users_orders_created_by: { select: ORDER_PERSON_SELECT },
+          users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         },
       });
       const previous = order ? orderSeller(order) : null;

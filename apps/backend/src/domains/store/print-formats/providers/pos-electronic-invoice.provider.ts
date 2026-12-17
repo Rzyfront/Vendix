@@ -19,7 +19,11 @@ import { resolveFiscalQualitiesLine } from '../services/fiscal-issuer-identity';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-02: tiquete factura
 // electrónica declara `money_basis: 'taxable_base'` y propaga el gate de C.1.
 import { resolvePrintsVatBreakdownForPrint } from '../services/print-vat-breakdown.resolver';
-import { ORDER_PERSON_SELECT, PAYMENT_COLLECTOR_INCLUDE } from '../../sellers/order-people.util';
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+} from '../../sellers/order-people.util';
 import { CASH_INCOME_PAYMENT_STATES } from '../../analytics/analytics-metrics.contract';
 import { resolvePrintCashierNames, resolvePrintSellerName } from '../lib/print-people';
 import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.util';
@@ -95,7 +99,7 @@ export class PosElectronicInvoiceDataProvider implements IDocumentDataProvider {
         where: { id: invoice.order_id, store_id: storeId },
         include: {
           // `users` is the order CUSTOMER; the cashier is whoever created it.
-          users_orders_created_by: { select: ORDER_PERSON_SELECT },
+          users_orders_created_by: { select: ORDER_CREATOR_SELECT },
           // QUI-1284 — vendedor (quien vendió) y cobradores de los pagos.
           users_orders_seller: { select: ORDER_PERSON_SELECT },
           payments: {

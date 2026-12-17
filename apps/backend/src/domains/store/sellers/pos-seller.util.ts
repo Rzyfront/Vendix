@@ -1,5 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  orderSeller,
+} from './order-people.util';
 import { findActiveSellerByCode } from './seller-code.util';
 
 export interface SellerCodePolicy {
@@ -16,14 +21,17 @@ export function readSellerCodePolicy(settings: unknown): SellerCodePolicy {
   return { enabled, required: enabled && pos?.seller_code_required === true };
 }
 
-interface OrderSellerRef {
-  seller_user_id?: number | null;
-  created_by_user_id?: number | null;
-}
+/** Lo que hay que leer de una orden guardada para saber quién es su vendedor. */
+export const ORDER_SELLER_SELECT = {
+  users_orders_seller: { select: ORDER_PERSON_SELECT },
+  users_orders_created_by: { select: ORDER_CREATOR_SELECT },
+} satisfies Prisma.ordersSelect;
 
-/** Vendedor de una orden: el registrado o, si no hay, quien la creó. */
+export type OrderSellerRef = Prisma.ordersGetPayload<{ select: typeof ORDER_SELLER_SELECT }>;
+
+/** Vendedor de una orden, con la misma regla del detalle y los reportes. */
 export function effectiveSellerId(order: OrderSellerRef | null | undefined): number | null {
-  return order?.seller_user_id ?? order?.created_by_user_id ?? null;
+  return order ? (orderSeller(order)?.user_id ?? null) : null;
 }
 
 /**
@@ -56,4 +64,48 @@ export async function resolvePosSellerUserId(
     throw new VendixHttpException(ErrorCodes.SELLER_CODE_REQUIRED_001);
   }
   return null;
+}
+
+/**
+ * Cobro de una orden YA guardada con un código digitado: el código se valida
+ * antes de cobrar y el vendedor se guarda solo si el cobro salió bien. Una orden
+ * que ya tiene vendedor lo conserva. Nunca exige el código: la exigencia es para
+ * ventas nuevas.
+ */
+export async function chargeSavedOrderWithSeller<T>(
+  db: Pick<Prisma.TransactionClient, 'store_users' | 'orders'>,
+  input: {
+    storeId: number;
+    orderId: number;
+    policy: SellerCodePolicy;
+    sellerCode: string;
+  },
+  charge: () => Promise<T>,
+  onSaveError: (error: unknown) => void,
+): Promise<T> {
+  const { storeId, orderId } = input;
+  const existingOrder = input.policy.enabled
+    ? await db.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: ORDER_SELLER_SELECT,
+      })
+    : null;
+  const sellerUserId = await resolvePosSellerUserId(db, {
+    storeId,
+    policy: { ...input.policy, required: false },
+    sellerCode: input.sellerCode,
+    existingOrder,
+  });
+  const result = await charge();
+  if (sellerUserId != null) {
+    // El dinero ya entró: si esto falla, el cobro no se reporta como fallido. El
+    // vendedor se puede poner después con «Corregir vendedor».
+    await db.orders
+      .updateMany({
+        where: { id: orderId, store_id: storeId, seller_user_id: null },
+        data: { seller_user_id: sellerUserId },
+      })
+      .catch(onSaveError);
+  }
+  return result;
 }

@@ -1,5 +1,8 @@
 import {
   readSellerCodePolicy,
+  ORDER_SELLER_SELECT,
+  type OrderSellerRef,
+  chargeSavedOrderWithSeller,
   resolvePosSellerUserId,
 } from '../sellers/pos-seller.util';
 import { currentCollectorUserId } from '../sellers/payment-collector.util';
@@ -374,7 +377,7 @@ export class PaymentsService {
         RequestContextService.getUserId(),
       );
 
-      const result = await this.paymentGateway.processPayment({
+      const charge = () => this.paymentGateway.processPayment({
         orderId: createPaymentDto.orderId,
         customerId: createPaymentDto.customerId,
         amount: createPaymentDto.amount,
@@ -394,6 +397,24 @@ export class PaymentsService {
         returnUrl: createPaymentDto.returnUrl,
         cancelUrl: createPaymentDto.cancelUrl,
       }, this.counterSaleOptions());
+
+      // QUI-1284: orden guardada sin vendedor (p. ej. una reserva en línea) que
+      // el POS cobra con un código digitado.
+      const result = createPaymentDto.seller_code
+        ? await chargeSavedOrderWithSeller(
+            this.prisma,
+            {
+              storeId: createPaymentDto.storeId,
+              orderId: createPaymentDto.orderId,
+              policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+              sellerCode: createPaymentDto.seller_code,
+            },
+            charge,
+            (error) => this.logger.error(
+              `Seller not saved on order ${createPaymentDto.orderId}: ${String(error)}`,
+            ),
+          )
+        : await charge();
 
       return {
         success: true,
@@ -1193,8 +1214,8 @@ export class PaymentsService {
   private async findPosSaleOrderSeller(
     dto: CreatePosPaymentDto,
     storeId: number,
-  ): Promise<{ seller_user_id: number | null; created_by_user_id: number | null } | null> {
-    const select = { seller_user_id: true, created_by_user_id: true } as const;
+  ): Promise<OrderSellerRef | null> {
+    const select = ORDER_SELLER_SELECT;
     if (dto.table_session_id != null || dto.table_id != null) {
       const session = await this.prisma.table_sessions.findFirst({
         where: {

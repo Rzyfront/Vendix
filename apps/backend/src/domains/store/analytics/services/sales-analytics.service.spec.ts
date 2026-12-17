@@ -1,3 +1,4 @@
+import { STAFF_CREATOR_WHERE } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -796,9 +797,8 @@ describe('SalesAnalyticsService', () => {
         { seller_user_id: { not: null } },
         {
           seller_user_id: null,
-          users_orders_created_by: {
-            user_roles: { none: { roles: { name: 'customer' } } },
-          },
+          created_by_user_id: { not: null },
+          users_orders_created_by: STAFF_CREATOR_WHERE,
         },
       ]);
       expect(where.payments).toBeUndefined();

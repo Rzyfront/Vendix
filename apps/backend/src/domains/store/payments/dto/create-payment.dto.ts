@@ -140,6 +140,12 @@ export class CreatePaymentDto {
   @Type(() => Number)
   bank_account_id?: number;
 
+  /** QUI-1284 · Código de vendedor digitado en el cobro. Lo valida el servidor. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
+
   /**
    * Carga OPACA de auditoría/contexto. El servidor la persiste y la pasa al
    * processor; nunca decide con ella qué validaciones corren. Ver
@@ -189,12 +195,6 @@ export class CreateOrderPaymentDto extends CreatePaymentDto {
   @IsString()
   @MaxLength(20)
   customerPhone?: string;
-
-  /** QUI-1284 · Código de vendedor digitado en el cobro. Lo valida el servidor. */
-  @Transform(normalizeSellerCodeInput)
-  @IsOptional()
-  @IsSellerCode()
-  seller_code?: string | null;
 
   @IsOptional()
   @IsNumber()

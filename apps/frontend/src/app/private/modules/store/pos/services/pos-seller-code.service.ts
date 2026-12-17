@@ -31,9 +31,14 @@ export class PosSellerCodeService {
   readonly enabled = computed(
     () => this.settings.pos()?.seller_code_enabled === true,
   );
+  /** La orden guardada que se cobra no tiene vendedor: el código se ofrece, no se exige. */
+  private readonly optionalForOrder = signal(false);
   /** «Exigir el código para registrar ventas»; sin la principal no aplica. */
   readonly required = computed(
-    () => this.enabled() && this.settings.pos()?.seller_code_required === true,
+    () =>
+      this.enabled() &&
+      !this.optionalForOrder() &&
+      this.settings.pos()?.seller_code_required === true,
   );
 
   readonly code = signal('');
@@ -108,13 +113,15 @@ export class PosSellerCodeService {
 
   /**
    * Prepara el campo para una venta nueva (`orderId` null) o una orden guardada.
-   * La orden que ya tiene vendedor lo muestra y no pide código; una cuenta de
-   * mesa abierta por el comensal no lo tiene y sí lo pide
-   * (`askWithoutSeller`). Con la función apagada no consulta nada.
+   * La orden que ya tiene vendedor lo muestra y no pide código. Si no lo tiene
+   * (p. ej. una reserva en línea) lo ofrece sin exigirlo; una cuenta de mesa
+   * abierta por el comensal sí sigue la exigencia (`askWithoutSeller`). Con la
+   * función apagada no consulta nada.
    */
   async useOrder(orderId: number | null, askWithoutSeller = false): Promise<void> {
     const lookup = ++this.orderLookup;
     this.orderSellerName.set(null);
+    this.optionalForOrder.set(false);
     if (!this.enabled() || orderId == null) {
       this.acceptsCode.set(true);
       return;
@@ -134,7 +141,8 @@ export class PosSellerCodeService {
     }
     if (lookup !== this.orderLookup) return;
     this.orderSellerName.set(seller?.name || null);
-    this.acceptsCode.set(!seller && askWithoutSeller);
+    this.optionalForOrder.set(!seller && !askWithoutSeller);
+    this.acceptsCode.set(!seller);
   }
 
   /** Lo que viaja con la venta; vacío con la función apagada o sin código. */

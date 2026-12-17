@@ -20,7 +20,6 @@ import {
   localPeriodSql,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import {
   formatQuantityInSaleUnit,
   resolveSaleUnitCodes,
@@ -39,7 +38,7 @@ import {
   sharesOfTotal,
   sqlStateList,
 } from '../analytics-metrics.contract';
-import { collectedByWhere } from '../../sellers/order-people.util';
+import { STAFF_CREATOR_WHERE, collectedByWhere } from '../../sellers/order-people.util';
 import {
   ORDER_PAYMENT_MEANS_INCLUDE,
   resolveOrderPaymentLabel,
@@ -1572,8 +1571,7 @@ export class SalesAnalyticsService {
 
   /**
    * Órdenes de «Ventas por vendedor». El vendedor es `seller_user_id` y, si no
-   * hay, quien registró la orden (QUI-1284). Un cliente de la tienda en línea
-   * que aparezca como creador no cuenta como vendedor.
+   * hay, quien registró la orden si es personal y no un cliente (QUI-1284).
    */
   private salesByUserWhere(
     query: SalesAnalyticsQueryDto,
@@ -1589,12 +1587,8 @@ export class SalesAnalyticsService {
         { seller_user_id: sellers?.length ? { in: sellers } : { not: null } },
         {
           seller_user_id: null,
-          ...(sellers?.length && { created_by_user_id: { in: sellers } }),
-          users_orders_created_by: {
-            user_roles: {
-              none: { roles: { name: StaffProvisioningService.CUSTOMER_ROLE } },
-            },
-          },
+          created_by_user_id: sellers?.length ? { in: sellers } : { not: null },
+          users_orders_created_by: STAFF_CREATOR_WHERE,
         },
       ],
       ...(collectors?.length && {

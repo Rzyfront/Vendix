@@ -124,7 +124,7 @@ export class PosSellerCodeFieldComponent {
 
   /** Orden guardada que se cobra; `null` = venta nueva. */
   readonly orderId = input<number | null>(null);
-  /** Pedir el código si esa orden no tiene vendedor (mesa abierta por el comensal). */
+  /** Aplicar la exigencia si esa orden no tiene vendedor (mesa abierta por el comensal). */
   readonly askWithoutSeller = input(false);
   readonly disabled = input(false);
 

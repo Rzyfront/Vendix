@@ -94,6 +94,13 @@ describe('pos-sale-ticket: vendedor y cajero (QUI-1284)', () => {
     expect(out.document.seller_name).toBe('Ana Ruiz');
   });
 
+  it('orden que creó un cliente en línea: el tiquete no lo imprime como vendedor', () => {
+    const order = withPeople({ pos: { seller_code_enabled: true } }, juan);
+    order.users_orders_seller = null;
+    order.users_orders_created_by = { ...ana, user_roles: [{ roles: { name: 'customer' } }] };
+    expect(map(order).document.seller_name).toBeUndefined();
+  });
+
   it('función apagada: el tiquete no gana cajero (como hoy)', () => {
     const out = map(withPeople({}, juan));
     expect(out.document.cashier_name).toBeUndefined();

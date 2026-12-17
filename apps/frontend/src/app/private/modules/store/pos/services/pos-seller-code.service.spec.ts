@@ -121,6 +121,22 @@ describe('PosSellerCodeService · código de vendedor (QUI-1284)', () => {
     expect(service.asks()).toBeTrue();
   });
 
+  it('reserva en línea guardada sin vendedor: ofrece el código sin exigirlo, y la venta siguiente sí lo exige', async () => {
+    pos.set({ seller_code_enabled: true, seller_code_required: true });
+    const loading = service.useOrder(12);
+    http
+      .expectOne((r) => r.url.endsWith('/store/orders/12'))
+      .flush({ data: { seller: null } });
+    await loading;
+    expect(service.asks()).toBeTrue();
+    expect(service.required()).toBeFalse();
+    expect(service.ready()).toBeTrue();
+
+    await service.useOrder(null);
+    expect(service.required()).toBeTrue();
+    expect(service.ready()).toBeFalse();
+  });
+
   it('al terminar la venta el campo queda limpio', () => {
     service.setCode('A1');
     service.clear();

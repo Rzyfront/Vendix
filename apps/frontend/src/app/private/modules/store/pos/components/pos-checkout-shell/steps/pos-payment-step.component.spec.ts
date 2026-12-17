@@ -14,7 +14,7 @@ describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque e
       triggerSubmit: jasmine.createSpy('triggerSubmit'),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
-      sellerCode: { ready: () => true },
+      sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
     });
     return { step, collector };
@@ -84,7 +84,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     const completed = jasmine.createSpy('completed');
     const step: any = {
       cartState: () => ({ summary: { total: 1000 }, customer: null, items: [] }),
-      sellerCode: { ready: () => true },
+      sellerCode: { ready: () => true, payload: () => ({}) },
       settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }), pos: () => null },
       authFacade: { isRestaurant: () => false },
       autoExecute: () => true,
@@ -236,7 +236,7 @@ describe('PosPaymentStepComponent — B.5 cleaning warning', () => {
         previous_table_status: scenario.status,
       }));
       const step = {
-        sellerCode: { ready: () => true },
+        sellerCode: { ready: () => true, payload: () => ({}) },
         cartState: () => ({ summary: { total: 1000 }, customer: null }),
         authFacade: { isRestaurant: () => false },
         settingsFacade: { tipPolicy: () => ({ manualEnabled: false, suggested: null }), pos: () => null, settings: () => null },
@@ -289,7 +289,7 @@ describe('PosPaymentStepComponent — E.1 serial capture before immediate charge
       success: true, order: { id: 88, payment_status: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
-      sellerCode: { ready: () => true },
+      sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [item], customer: { id: 1 }, summary: { total: 100 } }),
       autoExecute: () => true, checkoutIntent: () => 'pickup', fulfillment: () => 'entrega',
       tableId: () => null, sessionId: () => null, editingOrderId: () => null,
@@ -389,7 +389,7 @@ describe('PosPaymentStepComponent — tip contract', () => {
       success: true, order: { id: 42 }, payment: { id: 77, state: 'succeeded' },
     }));
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
-      sellerCode: { ready: () => true },
+      sellerCode: { ready: () => true, payload: () => ({}) },
       cartState: () => ({ items: [], customer: null, summary: { total: 1000 } }),
       cartWithConfirmedSerials: () => ({ items: [], customer: null, summary: { total: 1000 } }),
       authFacade: { isRestaurant: () => true },
@@ -428,12 +428,14 @@ describe('PosPaymentStepComponent — tip contract', () => {
 
   it('carries tip to flow/pay for an edited draft', () => {
     const { step, flowPayOrder } = makeStep(42);
+    step.sellerCode.payload = () => ({ seller_code: 'A1' });
     step.onCollectorSubmit({
       mode: 'contado', method: { id: '1', type: 'cash' },
       tip: 100, tipType: 'fixed', tipValue: 100, tipWaiterId: 7,
     } as any);
     expect(flowPayOrder.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
       amount: 1100, tip_amount: 100, tip_type: 'fixed', tip_value: 100, tip_waiter_id: 7,
+      seller_code: 'A1',
     }));
   });
 
@@ -488,7 +490,7 @@ describe('PosPaymentStepComponent — cod-auto-invoicing S3 contra entrega → c
       switchToFreeCredit: jasmine.createSpy('switchToFreeCredit').and.returnValue(opts.switched ?? true),
     };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
-      sellerCode: { ready: () => true },
+      sellerCode: { ready: () => true, payload: () => ({}) },
       collector: () => collector,
       settingsFacade: {
         settings: () => ({ invoicing: { pos: { auto_emit: opts.autoEmit ?? true } } }),

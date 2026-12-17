@@ -1463,6 +1463,7 @@ export class PosPaymentStepComponent implements OnInit {
           amount: this.cartState()!.summary.total + (submit.tip ?? 0),
           amount_received: submit.amountReceived,
           ...(submit.bankAccountId != null ? { bank_account_id: submit.bankAccountId } : {}),
+          ...this.sellerCode.payload(),
           ...(submit.tip != null && submit.tip > 0
             ? {
                 tip_amount: submit.tip,

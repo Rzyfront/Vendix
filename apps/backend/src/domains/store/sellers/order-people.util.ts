@@ -5,7 +5,8 @@ import { CASH_INCOME_PAYMENT_STATES } from '../analytics/analytics-metrics.contr
  * QUI-1284 · Quién vendió y quién cobró, con UN solo criterio para el detalle de
  * la orden, la impresión y los reportes.
  *
- * - Vendedor: `orders.seller_user_id`; si es nulo, quien registró la orden.
+ * - Vendedor: `orders.seller_user_id`; si es nulo, quien registró la orden,
+ *   siempre que sea personal y no un cliente (ver {@link isStaffCreator}).
  * - Cobrador: `payments.collected_by_user_id`; en pagos anteriores a la columna,
  *   el usuario del movimiento de VENTA de ese pago (un reembolso también deja
  *   movimiento, pero a nombre de quien devolvió, no de quien cobró). Sin ninguno
@@ -20,6 +21,37 @@ export const ORDER_PERSON_SELECT = {
   first_name: true,
   last_name: true,
 } satisfies Prisma.usersSelect;
+
+const CUSTOMER_ROLE = 'customer';
+
+/** Quien registró la orden, con los roles que dicen si cuenta como vendedor. */
+export const ORDER_CREATOR_SELECT = {
+  ...ORDER_PERSON_SELECT,
+  user_roles: { select: { roles: { select: { name: true } } } },
+} satisfies Prisma.usersSelect;
+
+/**
+ * «El creador cuenta como vendedor»: solo si es personal. La tienda en línea
+ * guarda como creador al cliente que reserva, y ese no vendió nada.
+ *
+ * Es cliente quien tiene ÚNICAMENTE el rol de cliente. Un empleado que también
+ * compra conserva sus ventas, y también alguien a quien ya le quitaron los roles.
+ *
+ * La regla tiene tres formas que deben dar lo mismo: esta, el filtro
+ * {@link STAFF_CREATOR_WHERE} y el SQL {@link SELLER_ID_SQL}.
+ */
+export function isStaffCreator(creator: OrderCreator): boolean {
+  const roles = (creator.user_roles ?? []).flatMap((row) => row.roles?.name ?? []);
+  return roles.length === 0 || roles.some((role) => role !== CUSTOMER_ROLE);
+}
+
+/** {@link isStaffCreator} como filtro sobre `users`. */
+export const STAFF_CREATOR_WHERE = {
+  OR: [
+    { user_roles: { none: { roles: { name: CUSTOMER_ROLE } } } },
+    { user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE } } } } },
+  ],
+} satisfies Prisma.usersWhereInput;
 
 /**
  * Único tipo de movimiento que registra un cobro con `payment_id`. Lo usan la
@@ -43,6 +75,11 @@ export interface OrderPerson {
   id: number;
   first_name: string | null;
   last_name: string | null;
+}
+
+/** `user_roles` es obligatorio: sin él no se sabe si el creador es un cliente. */
+export interface OrderCreator extends OrderPerson {
+  user_roles: Array<{ roles: { name: string } | null }>;
 }
 
 export type CollectorKind = 'user' | 'online' | 'unrecorded';
@@ -69,9 +106,11 @@ export function personName(person: OrderPerson | null | undefined): string {
 
 export function orderSeller(order: {
   users_orders_seller?: OrderPerson | null;
-  users_orders_created_by?: OrderPerson | null;
+  users_orders_created_by?: OrderCreator | null;
 }): { user_id: number; name: string } | null {
-  const person = order.users_orders_seller ?? order.users_orders_created_by;
+  const creator = order.users_orders_created_by;
+  const person =
+    order.users_orders_seller ?? (creator && isStaffCreator(creator) ? creator : null);
   return person ? { user_id: person.id, name: personName(person) } : null;
 }
 
@@ -103,7 +142,8 @@ function isOnlinePayment(
   return (
     asRecord(response?.service_rental)?.method === 'wompi' ||
     asRecord(response?.service_deposit)?.collected_online === true ||
-    asRecord(response?.lodging_folio)?.source === 'online_reservation_payment'
+    asRecord(response?.lodging_folio)?.source === 'online_reservation_payment' ||
+    asRecord(response?.lodging_folio)?.collected_online === true
   );
 }
 
@@ -113,7 +153,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Pagos recibidos por alguna de estas personas (mismo criterio que arriba). */
+/**
+ * Pagos recibidos por alguna de estas personas (mismo criterio que arriba).
+ * Única diferencia: un filtro de Prisma no puede pedir «el primer movimiento», así
+ * que acepta cualquiera de venta. Solo se nota en un pago sin cobrador con dos
+ * movimientos de venta de personas distintas, y ningún camino actual los crea.
+ */
 export function collectedByWhere(userIds: number[]): Prisma.paymentsWhereInput {
   return {
     state: { in: [...CASH_INCOME_PAYMENT_STATES] },
@@ -131,8 +176,16 @@ export function collectedByWhere(userIds: number[]): Prisma.paymentsWhereInput {
 
 // ------------------------------------------------------------------- SQL crudo
 
-/** Vendedor de la orden `o`. */
-export const SELLER_ID_SQL = Prisma.sql`COALESCE(o.seller_user_id, o.created_by_user_id)`;
+/**
+ * Vendedor de la orden `o`; NULL si la registró un cliente. `bool_or` da NULL sin
+ * roles (cuenta) y FALSE si todos son de cliente (no cuenta).
+ */
+export const SELLER_ID_SQL = Prisma.sql`COALESCE(o.seller_user_id, CASE WHEN (
+  SELECT bool_or(creator_role.name <> 'customer')
+  FROM user_roles creator_roles
+  JOIN roles creator_role ON creator_role.id = creator_roles.role_id
+  WHERE creator_roles.user_id = o.created_by_user_id
+) IS NOT FALSE THEN o.created_by_user_id END)`;
 
 /**
  * Joins de personas para consultas con `payments p`, `orders o` y
@@ -164,6 +217,7 @@ const onlinePaymentSql = Prisma.sql`(
   OR COALESCE(p.gateway_response #>> '{service_rental,method}' = 'wompi', FALSE)
   OR COALESCE(p.gateway_response #>> '{service_deposit,collected_online}' = 'true', FALSE)
   OR COALESCE(p.gateway_response #>> '{lodging_folio,source}' = 'online_reservation_payment', FALSE)
+  OR COALESCE(p.gateway_response #>> '{lodging_folio,collected_online}' = 'true', FALSE)
 )`;
 
 /** 'user' | 'online' | 'unrecorded' del pago `p` (con {@link orderPeopleJoins}). */

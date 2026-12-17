@@ -43,7 +43,11 @@ import {
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
-import { ORDER_PERSON_SELECT, PAYMENT_COLLECTOR_INCLUDE } from '../../sellers/order-people.util';
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+} from '../../sellers/order-people.util';
 import { resolvePrintCashierNames, resolvePrintSellerName } from '../lib/print-people';
 import { ORDER_PAYMENT_MEANS_INCLUDE } from '../../payments/order-payment-means.contract';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — el tiquete declara
@@ -194,7 +198,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         },
         // QUI-1284 — quién vendió (vendedor o, si no hay, quien registró).
         users_orders_seller: { select: ORDER_PERSON_SELECT },
-        users_orders_created_by: { select: ORDER_PERSON_SELECT },
+        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         // QUI-1152 — cita vigente de cada servicio agendado: tras reprogramar o
         // cambiar de profesional el papel dice lo mismo que el detalle.
         bookings: {

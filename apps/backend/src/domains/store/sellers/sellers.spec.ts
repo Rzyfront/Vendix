@@ -4,6 +4,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { CreatePosPaymentDto } from '../payments/dto/create-pos-payment.dto';
 import {
   PAYMENT_COLLECTOR_INCLUDE,
+  SELLER_ID_SQL,
+  STAFF_CREATOR_WHERE,
   collectedByWhere,
   collectorLabel,
   orderPeopleJoins,
@@ -11,7 +13,11 @@ import {
   paymentCollector,
 } from './order-people.util';
 import { currentCollectorUserId } from './payment-collector.util';
-import { readSellerCodePolicy, resolvePosSellerUserId } from './pos-seller.util';
+import {
+  chargeSavedOrderWithSeller,
+  readSellerCodePolicy,
+  resolvePosSellerUserId,
+} from './pos-seller.util';
 import {
   assertSellerCodeFree,
   findActiveSellerByCode,
@@ -20,6 +26,13 @@ import {
 
 const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz', state: 'active' };
 const juan = { id: 3, first_name: 'Juan', last_name: 'Paz', state: 'active' };
+const withRoles = <T extends object>(person: T, ...names: string[]) => ({
+  ...person,
+  user_roles: names.map((name) => ({ roles: { name } })),
+});
+/** Reservó en la tienda en línea: quedó como creadora de la orden. */
+const carla = withRoles({ id: 9, first_name: 'Carla', last_name: 'Mora' }, 'customer');
+const creatorJuan = withRoles(juan, 'cashier');
 
 /** `store_users` en memoria: respeta tienda, código y exclusión de persona. */
 function membershipDb(
@@ -150,8 +163,8 @@ describe('vendedor de una venta del POS', () => {
 
   it('la orden guardada conserva su vendedor y no lo vuelve a pedir', async () => {
     for (const existingOrder of [
-      { seller_user_id: 9, created_by_user_id: 3 },
-      { seller_user_id: null, created_by_user_id: 3 },
+      { users_orders_seller: juan, users_orders_created_by: carla },
+      { users_orders_seller: null, users_orders_created_by: creatorJuan },
     ]) {
       await expect(
         resolvePosSellerUserId(db, {
@@ -169,9 +182,65 @@ describe('vendedor de una venta del POS', () => {
       resolvePosSellerUserId(db, {
         storeId: 1,
         policy: must,
-        existingOrder: { seller_user_id: null, created_by_user_id: null },
+        existingOrder: { users_orders_seller: null, users_orders_created_by: null },
       }),
     ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_REQUIRED_001' });
+  });
+
+  describe('orden guardada que creó un cliente en línea', () => {
+    const savedOrder = { users_orders_seller: null, users_orders_created_by: carla };
+    const build = () => {
+      const orders = {
+        findFirst: jest.fn().mockResolvedValue(savedOrder),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      return { orders, db: { ...db, orders } as any };
+    };
+    const input = (sellerCode: string) => ({ storeId: 1, orderId: 50, policy: must, sellerCode });
+    const onSaveError = jest.fn();
+
+    it('el código digitado sí cuenta: la clienta no es la vendedora', async () => {
+      await expect(
+        resolvePosSellerUserId(db, { storeId: 1, policy: on, sellerCode: 'A1', existingOrder: savedOrder }),
+      ).resolves.toBe(2);
+    });
+
+    it('al cobrarla guarda al dueño del código, después del cobro y sin pisar a otro vendedor', async () => {
+      const { orders, db: saved } = build();
+      const charge = jest.fn(async () => {
+        expect(orders.updateMany).not.toHaveBeenCalled();
+        return 'pagada';
+      });
+      await expect(
+        chargeSavedOrderWithSeller(saved, input('A1'), charge, onSaveError),
+      ).resolves.toBe('pagada');
+      expect(orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 50, store_id: 1, seller_user_id: null },
+        data: { seller_user_id: 2 },
+      });
+    });
+
+    it('un código malo no cobra; un cobro fallido no guarda vendedor', async () => {
+      const { orders, db: saved } = build();
+      const charge = jest.fn().mockRejectedValue(new Error('rechazado'));
+      await expect(
+        chargeSavedOrderWithSeller(saved, input('X'), charge, onSaveError),
+      ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_NOT_FOUND_001' });
+      expect(charge).not.toHaveBeenCalled();
+      await expect(
+        chargeSavedOrderWithSeller(saved, input('A1'), charge, onSaveError),
+      ).rejects.toThrow('rechazado');
+      expect(orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('si ya entró el dinero y falla guardar al vendedor, el cobro sigue siendo exitoso', async () => {
+      const { orders, db: saved } = build();
+      orders.updateMany.mockRejectedValue(new Error('db'));
+      await expect(
+        chargeSavedOrderWithSeller(saved, input('A1'), async () => 'pagada', onSaveError),
+      ).resolves.toBe('pagada');
+      expect(onSaveError).toHaveBeenCalled();
+    });
   });
 });
 
@@ -197,10 +266,39 @@ describe('vendedor y cobrador de una orden', () => {
 
   it('vendedor: el registrado; si no hay, quien creó la orden', () => {
     expect(
-      orderSeller({ users_orders_seller: ana, users_orders_created_by: juan }),
+      orderSeller({ users_orders_seller: ana, users_orders_created_by: creatorJuan }),
     ).toEqual({ user_id: 2, name: 'Ana Ruiz' });
-    expect(orderSeller({ users_orders_created_by: juan })?.name).toBe('Juan Paz');
+    expect(orderSeller({ users_orders_created_by: creatorJuan })?.name).toBe('Juan Paz');
     expect(orderSeller({})).toBeNull();
+  });
+
+  it('un cliente que creó la orden no es el vendedor; un vendedor explícito vale siempre', () => {
+    expect(orderSeller({ users_orders_created_by: carla })).toBeNull();
+    expect(
+      orderSeller({ users_orders_seller: ana, users_orders_created_by: carla })?.name,
+    ).toBe('Ana Ruiz');
+  });
+
+  it('un empleado que también es cliente, o que ya no tiene roles, conserva sus ventas', () => {
+    for (const creator of [
+      withRoles(juan, 'customer', 'cashier'),
+      withRoles(juan, 'cashier', 'customer'),
+      withRoles(juan),
+    ]) {
+      expect(orderSeller({ users_orders_created_by: creator })?.user_id).toBe(3);
+    }
+  });
+
+  it('el filtro y el SQL de los reportes aplican la misma regla del creador', () => {
+    expect(STAFF_CREATOR_WHERE.OR).toEqual([
+      { user_roles: { none: { roles: { name: 'customer' } } } },
+      { user_roles: { some: { roles: { name: { not: 'customer' } } } } },
+    ]);
+    const sql = SELLER_ID_SQL.sql.replace(/\s+/g, ' ');
+    expect(sql).toMatch(/^COALESCE\(o\.seller_user_id, CASE WHEN/);
+    expect(sql).toContain("bool_or(creator_role.name <> 'customer')");
+    expect(sql).toContain('IS NOT FALSE THEN o.created_by_user_id END)');
+    expect(orderPeopleJoins(1).sql).toContain(SELLER_ID_SQL.sql);
   });
 
   it('cobrador: el del pago; en pagos anteriores, el del movimiento de caja', () => {

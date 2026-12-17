@@ -1,4 +1,5 @@
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
+import { chargeSavedOrderWithSeller, readSellerCodePolicy } from '../../sellers/pos-seller.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
 import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
@@ -2090,6 +2091,27 @@ export class OrderFlowService {
     storeId: number,
   ): Promise<boolean> {
     return this.promoteDraftToCreated(orderId, storeId);
+  }
+
+  /**
+   * QUI-1284 — `payOrder` cuando el POS envía un código de vendedor: la orden
+   * guardada que no tenía vendedor queda a nombre del dueño del código.
+   */
+  async payOrderWithSeller(orderId: number, dto: PayOrderDto, sellerCode: string) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return chargeSavedOrderWithSeller(
+      this.prisma,
+      {
+        storeId,
+        orderId,
+        policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+        sellerCode,
+      },
+      () => this.payOrder(orderId, dto),
+      (error) =>
+        this.logger.error(`Seller not saved on order ${orderId}: ${String(error)}`),
+    );
   }
 
   /**

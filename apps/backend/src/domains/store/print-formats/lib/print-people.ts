@@ -1,4 +1,5 @@
 import {
+  OrderCreator,
   OrderPerson,
   orderSeller,
   paymentCollector,
@@ -17,7 +18,7 @@ import { readSellerCodePolicy } from '../../sellers/pos-seller.util';
 export interface PrintPeopleOrder {
   channel?: string | null;
   users_orders_seller?: OrderPerson | null;
-  users_orders_created_by?: OrderPerson | null;
+  users_orders_created_by?: OrderCreator | null;
   payments?: Array<Parameters<typeof paymentCollector>[0]> | null;
   stores?: { store_settings?: { settings?: unknown } | null } | null;
 }
