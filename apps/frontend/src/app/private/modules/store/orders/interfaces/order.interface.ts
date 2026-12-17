@@ -580,6 +580,8 @@ export interface OrderItem {
   variant_image_url?: string | null;
   /** Nota libre del ítem (máx. 200). La escriben POS/ecommerce. */
   notes?: string | null;
+  /** Adiciones vendidas en la línea; su valor ya está en el precio. */
+  order_item_options?: Array<{ option_name: string; note?: string | null }> | null;
   quantity: number;
   unit_price: number;
   total_price: number;
