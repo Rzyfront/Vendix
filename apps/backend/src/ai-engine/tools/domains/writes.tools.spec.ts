@@ -3,7 +3,6 @@ import {
   createInventoryWriteTools,
   createProductWriteTools,
 } from './writes.tools';
-import { CustomersService } from '../../../domains/store/customers/customers.service';
 
 /**
  * Spec de contrato (alcance: upsert_customer, fix F1 del review PR #874).
@@ -79,50 +78,43 @@ describe('writes.tools · upsert_customer JURIDICA (F1)', () => {
  * la cédula por tienda, sin enseñarme clientes de otra tienda.
  */
 describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () => {
-  const ana = {
-    id: 10, first_name: 'Ana', last_name: 'Pérez',
-    document_type: 'CC', document_number: '12345678',
+  const ana = { id: 10, first_name: 'Ana', last_name: 'Pérez' };
+  const customersService = {
+    findOrganizationIdByStoreForAgent: jest.fn(),
+    findUserByEmailInOrganizationForAgent: jest.fn(),
+    findByDocumentInOrganization: jest.fn(),
+    documentConflict: jest.fn(),
+    findOne: jest.fn(),
   };
-  const prisma = {
-    users: { findFirst: jest.fn() },
-    stores: { findFirst: jest.fn() },
-  };
-  const customersService = new CustomersService(prisma as any, { emit: jest.fn() } as any);
-  const [tool] = createCustomerWriteTools({ customersService });
+  const [tool] = createCustomerWriteTools({ customersService: customersService as any });
   const ctx = { store_id: 2, organization_id: 6 } as any;
   const doc = { document_type: 'CC', document_number: '12345678' };
-  let search: jest.SpyInstance;
 
   beforeEach(() => {
-    jest.restoreAllMocks();
-    prisma.stores.findFirst.mockResolvedValue({ name: 'Centro' });
-    jest.spyOn(customersService, 'findOne').mockResolvedValue({
+    jest.resetAllMocks();
+    customersService.findOne.mockResolvedValue({
       id: 20, first_name: 'Luis', last_name: 'Gómez', organization_id: 6,
       document_type: null, document_number: null,
-    } as any);
-    search = jest.spyOn(customersService, 'findByDocumentInOrganization');
+    });
   });
 
-  it('editar: si la cédula es de un cliente de otra tienda, no revela su nombre ni su id', async () => {
-    search.mockResolvedValue({ ...ana, store_users: [{ store_id: 1 }] });
+  it('editar: responde el motivo del servicio y no arma uno con los datos del otro cliente', async () => {
+    // El servicio decide si se puede nombrar (ver document-per-store.spec).
+    const reason = 'Este cliente también es de la tienda «Centro», donde otro cliente ya tiene este documento';
+    customersService.findByDocumentInOrganization.mockResolvedValue(ana);
+    customersService.documentConflict.mockResolvedValue(new Error(reason));
     const preview = await tool.preview!({ customer_id: 20, ...doc }, ctx);
-    expect(search).toHaveBeenCalledWith(6, '12345678', 'CC', 2, 20);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2, 20);
+    expect(customersService.documentConflict).toHaveBeenCalledWith(2, 20, ana);
     expect(preview.status).toBe('error');
-    expect(preview.message).toContain('«Centro»');
+    expect(preview.message).toContain(reason);
     expect(JSON.stringify(preview)).not.toMatch(/Ana|Pérez|\b10\b/);
   });
 
-  it('editar: si es de esta tienda, dice qué cliente la tiene', async () => {
-    search.mockResolvedValue({ ...ana, store_users: [{ store_id: 2 }] });
-    const preview = await tool.preview!({ customer_id: 20, ...doc }, ctx);
-    expect(preview.status).toBe('error');
-    expect(preview.message).toContain('Ana Pérez');
-  });
-
   it('crear: busca la cédula solo en esta tienda', async () => {
-    search.mockResolvedValue(null);
+    customersService.findByDocumentInOrganization.mockResolvedValue(null);
     await tool.preview!({ first_name: 'Luis', last_name: 'Gómez', ...doc }, ctx);
-    expect(search).toHaveBeenCalledWith(6, '12345678', 'CC', 2);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2);
   });
 });
 
