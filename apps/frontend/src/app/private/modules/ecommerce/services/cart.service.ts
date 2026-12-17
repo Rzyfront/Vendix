@@ -1548,6 +1548,9 @@ export class CartService {
             ...(options.priceTierId
               ? { price_tier_id: options.priceTierId }
               : {}),
+            ...(options.optionSelection?.option_ids.length
+              ? { option_ids: options.optionSelection.option_ids }
+              : {}),
           },
         ])
         .pipe(

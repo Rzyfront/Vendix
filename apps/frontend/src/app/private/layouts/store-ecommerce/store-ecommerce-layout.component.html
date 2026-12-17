@@ -751,6 +751,9 @@
             </div>
             <div class="bill-panel__item-info">
               <span class="bill-panel__item-name">{{ item.name }}</span>
+              @for (addon of item.addons ?? []; track $index) {
+              <span class="bill-panel__item-meta">+ {{ addon }}</span>
+              }
               <span class="bill-panel__item-meta"><span class="sr-only">Cantidad y precio unitario: </span>× {{ item.quantity }} · {{ item.unit_price_gross ?? item.unit_price | currency }}</span>
             </div>
             <span class="bill-panel__item-total"><span class="sr-only">Total de línea: </span>{{ item.line_total_gross ?? item.total | currency }}</span>
@@ -866,7 +869,7 @@
   @if (cart(); as cart) {
   @if (cart.items.length > 0) {
   <ul class="move-cart-items">
-    @for (item of cart.items; track item.id) {
+    @for (item of cart.items; track cartLineKeyOf(item)) {
     <li class="move-cart-item">
       <span class="move-cart-item__name">{{ item.product.name }}</span>
       <span class="move-cart-item__qty">× {{ item.quantity }}</span>

@@ -401,6 +401,34 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
   });
 
+  describe('addOrderItems — adiciones desde el QR (QUI-1277)', () => {
+    it('envía las adiciones a la cuenta como canal en línea, con el mismo validador de mesa', async () => {
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ behavior: 'open_tab', auto_fire: false });
+      prismaMock.tables.findFirst.mockResolvedValue({ id: TABLE_ID, name: 'M5' });
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      tableSessionsService.addItems.mockResolvedValue({
+        order: { id: ORDER_ID, order_items: [{}], subtotal_amount: 55000 },
+      });
+      const dto = { items: [{ product_id: 100, quantity: 1, option_ids: [11, 12] }] };
+
+      await service.addOrderItems(TOKEN, dto as any);
+
+      expect(tableSessionsService.addItems).toHaveBeenCalledWith(SESSION_ID, dto, { channel: 'ecommerce' });
+    });
+
+    it('si la selección no es válida, el comensal recibe el rechazo y no se avisa a la mesa', async () => {
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ behavior: 'open_tab', auto_fire: true });
+      prismaMock.tables.findFirst.mockResolvedValue({ id: TABLE_ID, name: 'M5' });
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      tableSessionsService.addItems.mockRejectedValue(new Error('Puedes elegir máximo 2 en Ingredientes'));
+
+      await expect(
+        service.addOrderItems(TOKEN, { items: [{ product_id: 100, quantity: 1, option_ids: [11, 12, 13] }] } as any),
+      ).rejects.toThrow('Puedes elegir máximo 2 en Ingredientes');
+      expect(sseService.push).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getBill — bruto por línea (tax_amount_item es por unidad, ADR-10)', () => {
     const runBill = async (line: Record<string, unknown>) => {
       jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
@@ -444,6 +472,23 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         notes: 'Sin hielo [BOOKING:{"booking_id":7,"notes":"a}]b"}]',
       });
       expect(item.notes).toBe('Sin hielo');
+    });
+
+    it('QUI-1277: las adiciones van debajo de su producto y el valor ya está en la línea', async () => {
+      const item = await runBill({
+        quantity: 1,
+        unit_price: 55000,
+        total_price: 55000,
+        tax_amount_item: 0,
+        final_unit_price: null,
+        price_unit_quantity: null,
+        order_item_options: [
+          { option_name: 'Tocineta', note: null },
+          { option_name: 'Maíz', note: 'poco' },
+        ],
+      });
+      expect(item.addons).toEqual(['Tocineta', 'Maíz (poco)']);
+      expect(item.line_total_gross).toBe(55000);
     });
 
     it('tax_amount_item null (pre-ADR-08) => bruto = neto', async () => {

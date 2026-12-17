@@ -115,6 +115,14 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(req.request.body.items[0].option_ids).toEqual([11]);
   });
 
+  it('en la mesa por QR las adiciones van a la cuenta de la mesa, no al carrito', () => {
+    const addOrder = jasmine.createSpy('addOrder').and.returnValue(of(null));
+    const cart = setup(false, { isOpenTab: () => true, isActive: () => true, addOrder });
+    cart.addProduct(100, 1, { optionSelection: pick([11, 12]) });
+    expect(addOrder.calls.mostRecent().args[0][0].option_ids).toEqual([11, 12]);
+    expect(cart.cart()!.items).toEqual([]);
+  });
+
   it('conserva las adiciones que la versión anterior guardaba aparte', () => {
     localStorage.setItem('vendix_cart', JSON.stringify([{ product_id: 100, quantity: 1 }]));
     localStorage.setItem('vendix_cart_options', JSON.stringify({ '100:0:0': pick([11]) }));

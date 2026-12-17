@@ -1052,10 +1052,13 @@ export class StoreEcommerceLayoutComponent {
       return;
     }
     // Build a single addOrder call — backend accepts an array of items.
-    const tableOrderItems = items.map((item: any) => ({
+    const tableOrderItems = (items as CartItem[]).map((item) => ({
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
+      ...(item.options?.option_ids?.length
+        ? { option_ids: item.options.option_ids }
+        : {}),
     }));
     try {
       await firstValueFrom(
