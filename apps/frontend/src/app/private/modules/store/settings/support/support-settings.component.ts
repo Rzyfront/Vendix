@@ -75,11 +75,13 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
         (viewDetail)="openTicketDetail($event)"
       ></app-ticket-list>
 
-      @defer (when isCreateModalOpen) {
+      @defer (when isCreateModalOpen()) {
         <app-create-ticket-modal
-          [isOpen]="isCreateModalOpen"
-          (isOpenChange)="isCreateModalOpen = $event"
+          [isOpen]="isCreateModalOpen()"
+          [loading]="actionLoading()"
+          (isOpenChange)="isCreateModalOpen.set($event)"
           (closed)="closeCreateModal()"
+          (save)="onCreateTicket($event)"
         ></app-create-ticket-modal>
       }
     </div>
@@ -95,7 +97,7 @@ export class SupportSettingsComponent implements OnInit {
   readonly tickets = signal<Ticket[]>([]);
 
   readonly loading = signal(false);
-  actionLoading = false;
+  readonly actionLoading = signal(false);
 
   // Pagination
   page = 1;
@@ -105,7 +107,7 @@ export class SupportSettingsComponent implements OnInit {
   filters: FilterValues = {};
 
   // Modal
-  isCreateModalOpen = false;
+  readonly isCreateModalOpen = signal(false);
 ngOnInit(): void {
     this.loadStats();
     this.loadTickets();
@@ -184,21 +186,25 @@ loadStats() {
   }
 
   openCreateModal() {
-    this.isCreateModalOpen = true;
+    this.isCreateModalOpen.set(true);
   }
 
   closeCreateModal() {
-    this.isCreateModalOpen = false;
+    this.isCreateModalOpen.set(false);
   }
 
-  onCreateTicket(data: CreateTicketRequest & { attachments?: Array<any> }) {
-    this.actionLoading = true;
+  onCreateTicket(data: CreateTicketRequest) {
+    if (this.actionLoading()) {
+      return;
+    }
+
+    this.actionLoading.set(true);
 
     this.supportService
       .createTicket(data)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
-        finalize(() => (this.actionLoading = false)),
+        finalize(() => this.actionLoading.set(false)),
       )
       .subscribe({
         next: () => {
