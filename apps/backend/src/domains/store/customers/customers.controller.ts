@@ -24,6 +24,7 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
+import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { AddressesService } from '../addresses/addresses.service';
 import { CreateCustomerLocationDto } from '../addresses/dto';
 import {
@@ -351,7 +352,13 @@ export class CustomersController {
 
   @Get('stats/store/:storeId')
   @Permissions('store:customers:read')
-  async getCustomerStats(@Param('storeId', ParseIntPipe) storeId: number) {
+  async getCustomerStats(
+    @Param('storeId', ParseIntPipe) storeId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    if (storeId !== req.user.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_FIND_001);
+    }
     try {
       const result = await this.customersService.getStats(storeId);
       return this.responseService.success(

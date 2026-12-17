@@ -16,6 +16,7 @@ import {
   assertStoreWhatsappUsernameFree,
   saveStoreWhatsappUsername,
 } from './store-whatsapp-username';
+import { storeAddressWhere } from './store-address-where';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -127,11 +128,6 @@ export interface InlineCustomerBillingAddressInput {
   country_code?: string | null;
   postal_code?: string | null;
 }
-
-/** Direcciones de un cliente que usa una tienda: las suyas o sin tienda. */
-const storeAddressWhere = (storeId: number | null | undefined) => ({
-  OR: [...(storeId ? [{ store_id: storeId }] : []), { store_id: null }],
-});
 
 /**
  * Include de `addresses` para las lecturas de clientes: shipping (contrato

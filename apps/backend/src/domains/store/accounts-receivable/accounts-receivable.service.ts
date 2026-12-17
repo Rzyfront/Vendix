@@ -12,7 +12,7 @@ import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
-import { AR_CUSTOMER_SELECT, projectArCustomer } from './utils/ar-customer.projection';
+import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
 
 /**
  * QUI-979 — marca de la fila de `ar_payments` que asienta la cuota inicial de
@@ -81,7 +81,7 @@ export class AccountsReceivableService {
       this.prisma.accounts_receivable.findMany({
         where,
         include: {
-          customer: { select: AR_CUSTOMER_SELECT },
+          customer: { select: arCustomerSelect() },
           ar_payments: {
             orderBy: { payment_date: 'desc' },
           },
@@ -117,7 +117,7 @@ export class AccountsReceivableService {
     const ar = await this.prisma.accounts_receivable.findFirst({
       where: { id },
       include: {
-        customer: { select: AR_CUSTOMER_SELECT },
+        customer: { select: arCustomerSelect() },
         ar_payments: {
           orderBy: { payment_date: 'desc' },
         },
