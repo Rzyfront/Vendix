@@ -839,7 +839,9 @@ export class CartService {
   /**
    * Adiciones de una línea para pintar el carrito. Si la tienda las quitó o las
    * apagó después de agregarlas, la línea conserva sus ids y lo dice: cobrarla
-   * en silencio sin ellas entregaría algo distinto de lo pedido.
+   * en silencio sin ellas entregaría algo distinto de lo pedido. Una línea sin
+   * adiciones de un producto que ahora tiene un grupo obligatorio también lo
+   * dice: al pagar se rechazaría.
    */
   private async describeLineOptions(item: {
     product_id: number;
@@ -848,7 +850,8 @@ export class CartService {
   }) {
     const option_ids = item.option_ids ?? [];
     const store_id = RequestContextService.getStoreId();
-    if (!option_ids.length || !this.optionPricing || !store_id) return null;
+    if (!this.optionPricing || !store_id) return null;
+    if (!option_ids.length) return this.describeMissingRequired(item, store_id);
     try {
       const { snapshots } = await this.optionPricing.resolve(
         store_id,
@@ -873,6 +876,27 @@ export class CartService {
       return {
         option_ids,
         labels: ['Estas adiciones ya no están disponibles: quita el producto y agrégalo de nuevo.'],
+        delta_unit: 0,
+        delta_parts: { per_unit: 0, per_line: 0 },
+      };
+    }
+  }
+
+  /** Línea sin adiciones: aviso solo si el producto exige elegir alguna. */
+  private async describeMissingRequired(
+    item: { product_id: number; quantity: number },
+    store_id: number,
+  ) {
+    try {
+      await this.optionPricing!.resolve(store_id, item.product_id, [], item.quantity, {
+        channel: 'ecommerce',
+      });
+      return null;
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      return {
+        option_ids: [],
+        labels: ['Este producto pide elegir adiciones: quítalo y agrégalo de nuevo.'],
         delta_unit: 0,
         delta_parts: { per_unit: 0, per_line: 0 },
       };

@@ -118,4 +118,18 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(options.option_ids).toEqual([11]);
     expect(options.labels[0]).toContain('ya no están disponibles');
   });
+
+  it('una línea guardada sin adiciones de un producto con grupo obligatorio avisa en la línea', async () => {
+    const { service } = build({ groups: [group({ is_required: true, min_select: 1 })] });
+    const options = await service.describeLineOptions({ product_id: 100, quantity: 1, option_ids: [] });
+    expect(options.option_ids).toEqual([]);
+    expect(options.labels[0]).toContain('pide elegir adiciones');
+  });
+
+  it('una línea sin adiciones de un producto sin obligatorios no muestra nada', async () => {
+    const { service } = build();
+    await expect(
+      service.describeLineOptions({ product_id: 100, quantity: 1, option_ids: [] }),
+    ).resolves.toBeNull();
+  });
 });
