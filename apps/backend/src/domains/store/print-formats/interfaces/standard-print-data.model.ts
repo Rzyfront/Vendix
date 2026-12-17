@@ -122,6 +122,8 @@ export interface StandardPrintDataModel {
     notes?: string;
     internal_notes?: string;
     cashier_name?: string;
+    /** QUI-1284 — quién vendió; el cajero (`cashier_name`) es quien cobró. */
+    seller_name?: string;
     pos_terminal?: string;
     /**
      * Descargo no fiscal del tiquete POS (`pos_sale_ticket`): publicado solo
