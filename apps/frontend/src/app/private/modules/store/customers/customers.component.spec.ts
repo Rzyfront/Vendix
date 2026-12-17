@@ -1,0 +1,193 @@
+import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
+import { DialogService } from '../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { CustomersComponent } from './customers.component';
+import {
+  CustomersService,
+  type PendingCustomerAddressEdit,
+} from './services/customers.service';
+import type { CreateCustomerRequest, Customer } from './models/customer.model';
+
+describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
+  let fixture: ComponentFixture<CustomersComponent>;
+  let component: CustomersComponent;
+  let customersService: jasmine.SpyObj<CustomersService>;
+  let toastService: jasmine.SpyObj<ToastService>;
+
+  const existingCustomer: Customer = {
+    id: 12,
+    email: 'juan@ejemplo.com',
+    first_name: 'Juan',
+    last_name: 'Pérez',
+    document_type: 'CC',
+    document_number: '10101010',
+  };
+
+  const payload = {
+    email: 'juan@ejemplo.com',
+    first_name: 'Juan',
+    last_name: 'Pérez',
+    document_type: 'CC',
+    document_number: '99887766',
+  } as CreateCustomerRequest;
+
+  const addressEdit: PendingCustomerAddressEdit = {
+    existingAddressId: 55,
+    dto: {
+      address_line_1: 'Calle 50 # 10-20',
+      city: 'Medellín',
+      state: 'Antioquia',
+      country: 'CO',
+      municipality_code: '05001',
+    },
+  };
+
+  beforeEach(async () => {
+    customersService = jasmine.createSpyObj<CustomersService>('CustomersService', [
+      'getCustomers',
+      'getStats',
+      'getFilterOptions',
+      'updateCustomer',
+      'createCustomer',
+      'updateCustomerAddress',
+      'createCustomerAddress',
+      'invalidateCache',
+    ]);
+    customersService.getCustomers.and.returnValue(
+      of({ data: [], meta: { total: 0, page: 1, limit: 10, totalPages: 1 } }) as never,
+    );
+    customersService.getStats.and.returnValue(of(null) as never);
+    customersService.getFilterOptions.and.returnValue(of({ tags: [], segments: [] }));
+    customersService.updateCustomer.and.returnValue(of({ ...existingCustomer, document_number: '99887766' }));
+    customersService.updateCustomerAddress.and.returnValue(of({ id: 55 }));
+    customersService.createCustomerAddress.and.returnValue(of({ id: 56 }));
+
+    toastService = jasmine.createSpyObj<ToastService>('ToastService', [
+      'success',
+      'error',
+      'warning',
+      'info',
+    ]);
+
+    await TestBed.configureTestingModule({
+      imports: [CustomersComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CustomersService, useValue: customersService },
+        { provide: ToastService, useValue: toastService },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(false) } },
+        { provide: AuthFacade, useValue: { userStore$: of({ id: 1 }) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            format: (v: number) => `$${v}`,
+          },
+        },
+        { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
+        {
+          provide: VexiUiHostRegistry,
+          useValue: {
+            register: () => undefined,
+            unregister: () => undefined,
+          },
+        },
+      ],
+    })
+      .overrideComponent(CustomersComponent, {
+        set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(CustomersComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+  });
+
+  it('cambiar solo el documento sin tocar dirección: un único aviso de éxito y no guarda dirección', () => {
+    component.openEditModal(existingCustomer);
+    component.onAddressEdit(null);
+    component.onSave(payload);
+
+    expect(customersService.updateCustomer).toHaveBeenCalledOnceWith(12, payload);
+    expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+    expect(toastService.success).toHaveBeenCalledOnceWith('Cliente actualizado correctamente');
+    expect(toastService.warning).not.toHaveBeenCalled();
+    expect(toastService.error).not.toHaveBeenCalled();
+    expect(component.isModalOpen()).toBeFalse();
+  });
+
+  it('si falla guardar el cliente: no hay aviso de éxito, no se guarda dirección y el modal sigue abierto', () => {
+    customersService.updateCustomer.and.returnValue(
+      throwError(() => ({
+        status: 409,
+        error: {
+          error_code: 'SYS_CONFLICT_001',
+          message: 'Ya existe un cliente con este documento',
+          details: {
+            kind: 'document',
+            existing_customer: { id: 99, first_name: 'Sofía', last_name: 'Gómez' },
+          },
+        },
+      })),
+    );
+
+    component.openEditModal(existingCustomer);
+    component.onAddressEdit(addressEdit);
+    component.onSave(payload);
+
+    expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+    expect(toastService.success).not.toHaveBeenCalled();
+    expect(toastService.warning).not.toHaveBeenCalled();
+    expect(toastService.error).toHaveBeenCalledWith(
+      'Ya existe un cliente con este documento (Sofía Gómez).',
+      'Error al actualizar cliente',
+    );
+    expect(component.isModalOpen()).toBeTrue();
+  });
+
+  it('si cambian documento y dirección: guarda primero el cliente y luego la dirección con un único aviso', () => {
+    const order: string[] = [];
+    customersService.updateCustomer.and.callFake(() => {
+      order.push('customer');
+      return of({ ...existingCustomer, document_number: '99887766' });
+    });
+    customersService.updateCustomerAddress.and.callFake(() => {
+      order.push('address');
+      return of({ id: 55 });
+    });
+
+    component.openEditModal(existingCustomer);
+    component.onAddressEdit(addressEdit);
+    component.onSave(payload);
+
+    expect(order).toEqual(['customer', 'address']);
+    expect(customersService.updateCustomerAddress).toHaveBeenCalledOnceWith(55, addressEdit.dto);
+    expect(toastService.success).toHaveBeenCalledOnceWith('Cliente actualizado correctamente');
+    expect(component.isModalOpen()).toBeFalse();
+  });
+
+  it('si el cliente guarda pero la dirección falla: avisa qué se guardó y qué no', () => {
+    customersService.updateCustomerAddress.and.returnValue(
+      throwError(() => ({ status: 500 })),
+    );
+
+    component.openEditModal(existingCustomer);
+    component.onAddressEdit(addressEdit);
+    component.onSave(payload);
+
+    expect(toastService.success).not.toHaveBeenCalled();
+    expect(toastService.warning).toHaveBeenCalledOnceWith(
+      'Se actualizaron los datos del cliente, pero no se pudo guardar la dirección.',
+    );
+    expect(component.isModalOpen()).toBeFalse();
+  });
+});

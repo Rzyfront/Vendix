@@ -31,7 +31,10 @@ import {
 } from '../../../../../../../shared/constants/marketing-consent.constants';
 import { CustomerDataSheetComponent } from '../../../components/customer-data-sheet/customer-data-sheet.component';
 import { CustomerLocationsComponent } from '../../../components/customer-locations/customer-locations.component';
-import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
+import {
+  CustomerModalComponent,
+  type PendingCustomerAddressEdit,
+} from '../../../components/customer-modal/customer-modal.component';
 import {
   personName,
   type CrmAdOrigin,
@@ -375,8 +378,10 @@ const EDIT_BUTTON =
           [customer]="customer"
           [loading]="store.customerSaving()"
           [showPriceTier]="true"
-          (closed)="fiscalModalOpen.set(false)"
-          (isOpenChange)="fiscalModalOpen.set($event)"
+          [deferAddressSave]="true"
+          (closed)="closeFiscalModal()"
+          (isOpenChange)="onFiscalModalOpenChange($event)"
+          (addressEdit)="pendingAddressEdit.set($event)"
           (save)="saveFiscal($event)"
         ></app-customer-modal>
       }
@@ -418,6 +423,7 @@ export class CustomerProfileSidebarComponent {
 
   // Modals and local UI state
   protected readonly fiscalModalOpen = signal(false);
+  protected readonly pendingAddressEdit = signal<PendingCustomerAddressEdit | null>(null);
   protected readonly locationsModalOpen = signal(false);
   protected readonly sheetExpanded = signal(false);
   protected readonly segmentPick = signal<number | null>(null);
@@ -459,6 +465,7 @@ export class CustomerProfileSidebarComponent {
       this.store.customerId();
       untracked(() => {
         this.fiscalModalOpen.set(false);
+        this.pendingAddressEdit.set(null);
         this.locationsModalOpen.set(false);
         this.segmentPick.set(null);
         this.newSegment.set('');
@@ -494,8 +501,23 @@ export class CustomerProfileSidebarComponent {
     return formatStoreDateTime(iso, this.settings.timezone());
   }
 
+  protected closeFiscalModal(): void {
+    this.fiscalModalOpen.set(false);
+    this.pendingAddressEdit.set(null);
+  }
+
+  protected onFiscalModalOpenChange(open: boolean): void {
+    this.fiscalModalOpen.set(open);
+    if (!open) this.pendingAddressEdit.set(null);
+  }
+
   protected async saveFiscal(payload: CreateCustomerRequest): Promise<void> {
-    if (await this.store.updateCustomer(payload)) this.fiscalModalOpen.set(false);
+    const addressEdit = this.pendingAddressEdit();
+    this.pendingAddressEdit.set(null);
+    const saved = addressEdit
+      ? await this.store.updateCustomer(payload, addressEdit)
+      : await this.store.updateCustomer(payload);
+    if (saved) this.fiscalModalOpen.set(false);
   }
 
   protected async onConsent(channel: CrmConsentKind, value: string | number | null): Promise<void> {

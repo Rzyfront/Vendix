@@ -1,4 +1,8 @@
 import { HttpErrorResponse } from '@angular/common/http';
+import {
+  customerDisplayName,
+  type CustomerNameLike,
+} from '../../../../../shared/utils/customer-display-name.util';
 import type { ExistingCustomerSummary } from '../models/customer.model';
 
 /**
@@ -61,8 +65,8 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
     'Abre tu caja para registrar pagos.',
 
   // System (used by customers domain)
-  SYS_CONFLICT_001:
-    'Ya existe un cliente con este documento en la organización',
+  // SYS_CONFLICT_001 se resuelve dinámicamente según `details.kind` (correo vs
+  // documento) para no reportar un conflicto de correo como documento repetido.
   SYS_VALIDATION_001:
     'Datos del formulario inválidos. Revisa los campos marcados.',
   SYS_NOT_FOUND_001: 'No se encontró el recurso solicitado',
@@ -93,6 +97,99 @@ function extractValidationMessages(details: unknown): string[] {
     .filter((m): m is string => typeof m === 'string')
     .map((m) => m.trim())
     .filter((m) => m.length > 0);
+}
+
+/**
+ * Extrae el nombre visible del cliente que posee el dato repetido desde
+ * `details.existing_customer` (o alias planos equivalentes), si el backend lo
+ * incluyó.
+ */
+function extractConflictOwnerName(details: unknown): string | null {
+  if (!details || typeof details !== 'object') return null;
+  const d = details as Record<string, unknown>;
+  const existing = d['existing_customer'];
+  if (existing && typeof existing === 'object') {
+    const rec = existing as CustomerNameLike & {
+      display_name?: string | null;
+      name?: string | null;
+    };
+    const byFields = customerDisplayName(rec, '');
+    if (byFields) return byFields;
+    const alt = rec.display_name?.trim() || rec.name?.trim();
+    if (alt) return alt;
+  }
+  const topName =
+    (typeof d['existing_customer_name'] === 'string' &&
+      d['existing_customer_name'].trim()) ||
+    (typeof d['owner_name'] === 'string' && d['owner_name'].trim()) ||
+    '';
+  return topName || null;
+}
+
+function isReadableConflictMessage(message: string | undefined): message is string {
+  if (!message) return false;
+  const trimmed = message.trim();
+  if (!trimmed) return false;
+  if (/^(conflict|resource conflict)$/i.test(trimmed)) return false;
+  return /^[A-Za-zÁÉÍÓÚÑáéíóúñ]/.test(trimmed);
+}
+
+/**
+ * Construye el copy específico para conflictos 409 (`SYS_CONFLICT_001` u otro
+ * 409 sin código propio) distinguiendo correo vs documento y mostrando quién
+ * tiene el dato cuando el backend lo informa.
+ */
+function formatConflictMessage(
+  details: unknown,
+  apiMessage: string | undefined,
+): string {
+  const kind =
+    details &&
+    typeof details === 'object' &&
+    typeof (details as Record<string, unknown>)['kind'] === 'string'
+      ? ((details as Record<string, unknown>)['kind'] as string)
+          .trim()
+          .toLowerCase()
+      : undefined;
+  const ownerName = extractConflictOwnerName(details);
+
+  if (kind === 'email') {
+    return ownerName
+      ? `Ya existe otro cliente con este correo (${ownerName}).`
+      : 'Ya existe otro cliente o usuario con este correo.';
+  }
+
+  if (kind === 'document') {
+    if (ownerName) {
+      return `Ya existe un cliente con este documento (${ownerName}).`;
+    }
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe un cliente con este documento.';
+  }
+
+  if (apiMessage && /correo|e-?mail/i.test(apiMessage)) {
+    return ownerName
+      ? `Ya existe otro cliente con este correo (${ownerName}).`
+      : 'Ya existe otro cliente o usuario con este correo.';
+  }
+
+  if (apiMessage && /document/i.test(apiMessage)) {
+    if (ownerName) {
+      return `Ya existe un cliente con este documento (${ownerName}).`;
+    }
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe un cliente con este documento.';
+  }
+
+  if (isReadableConflictMessage(apiMessage)) {
+    return apiMessage.trim();
+  }
+
+  return 'Ya existe un cliente con uno de estos datos.';
 }
 
 /**
@@ -150,7 +247,17 @@ export function translateCustomerError(
   }
 
   // 1. Specific known codes
+  if (code === 'SYS_CONFLICT_001') {
+    return formatConflictMessage(details, apiMessage);
+  }
+
   if (code && ERROR_CODE_MESSAGES[code]) {
+    if (code === 'CUSTOMER_DOCUMENT_DUPLICATE') {
+      const ownerName = extractConflictOwnerName(details);
+      if (ownerName) {
+        return `Ya existe un cliente con este documento (${ownerName}).`;
+      }
+    }
     // For validation, if the message touches the document fields use a more
     // specific copy regardless of generic mapping.
     if (code === 'SYS_VALIDATION_001' || code === 'CUST_VALIDATE_001') {
@@ -167,7 +274,7 @@ export function translateCustomerError(
 
   // 2. HTTP-status fallbacks
   if (status === 409) {
-    return 'Ya existe un cliente con este documento';
+    return formatConflictMessage(details, apiMessage);
   }
   if (status === 404) {
     return 'No se encontró el cliente';

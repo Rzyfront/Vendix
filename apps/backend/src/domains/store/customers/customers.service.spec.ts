@@ -1683,5 +1683,32 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       );
       expect(offending).toEqual([]);
     });
+
+    it('conflicto por correo en update() envía details.kind=email sin revelar datos de otra tienda (QUI-1267)', async () => {
+      mockPrismaService.users.findFirst
+        .mockResolvedValueOnce(makeExistingUser())
+        .mockResolvedValueOnce({ id: 999 });
+
+      let caught: unknown;
+      try {
+        await service.update(STORE_ID, CUSTOMER_ID, {
+          email: '  Repetido@Ejemplo.CO  ',
+        } as any);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(VendixHttpException);
+      const ex = caught as VendixHttpException;
+      const body = ex.getResponse() as { details?: Record<string, unknown> };
+      expect(ex.errorCode).toBe('SYS_CONFLICT_001');
+      expect(body.details).toEqual({
+        kind: 'email',
+        value: 'repetido@ejemplo.co',
+      });
+      expect(body.details).not.toHaveProperty('existing_customer');
+      expect(body.details).not.toHaveProperty('existing_customer_id');
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+    });
   });
 });

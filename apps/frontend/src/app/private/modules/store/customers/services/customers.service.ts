@@ -48,6 +48,19 @@ export interface CustomerAddressPayload {
     phone_number?: string;
 }
 
+/**
+ * Cambio pendiente de dirección al editar un cliente. Se emite de forma
+ * síncrona justo antes de `save` cuando `[deferAddressSave]="true"` para que
+ * el padre guarde primero al cliente y luego persista la dirección solo si
+ * cambió.
+ */
+export interface PendingCustomerAddressEdit {
+    /** ID de la dirección existente a actualizar, o `null` si es nueva. */
+    existingAddressId: number | null;
+    /** DTO listo para `updateCustomerAddress` o `createCustomerAddress`. */
+    dto: CustomerAddressPayload;
+}
+
 /** Payload de `POST /store/customers/:id/locations`. */
 export type CustomerLocationPayload = Omit<
     CustomerAddressPayload,

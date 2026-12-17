@@ -3,7 +3,10 @@ import { PriceTierCacheService } from '../../../price-tiers/services';
 import { PriceTier } from '../../../price-tiers/interfaces';
 import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { CustomerModalComponent } from './customer-modal.component';
+import {
+  CustomerModalComponent,
+  type PendingCustomerAddressEdit,
+} from './customer-modal.component';
 import { CustomersService } from '../../services/customers.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -599,6 +602,149 @@ describe('CustomerModalComponent', () => {
       });
       expect(result.valid).toBeFalse();
       expect(result.validation_errors.some((e) => e.field === 'address')).toBeTrue();
+    });
+  });
+
+  describe('edición coordinada de dirección (QUI-1267)', () => {
+    const customerWithAddress = (
+      addressOverrides: Record<string, unknown> = {},
+    ): Customer =>
+      ({
+        id: 7,
+        email: 'maria@ejemplo.com',
+        first_name: 'María',
+        last_name: 'Rodríguez',
+        phone: '3001234567',
+        person_type: 'NATURAL',
+        document_type: 'CC',
+        document_number: '1020304050',
+        addresses: [
+          {
+            id: 91,
+            address_line1: ADDRESS.address_line1,
+            address_line2: null,
+            city: ADDRESS.city,
+            state_province: ADDRESS.state_province,
+            country_code: ADDRESS.country_code,
+            postal_code: null,
+            phone_number: null,
+            latitude: null,
+            longitude: null,
+            municipality_code: ADDRESS.municipality_code,
+            type: 'shipping',
+            is_primary: true,
+            ...addressOverrides,
+          },
+        ],
+      }) as Customer;
+
+    it('sin tocar la dirección: no llama updateCustomerAddress, no muestra toast y emite addressEdit(null) antes de save', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      // Simula hidratación de la dirección existente sin cambios.
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+      component.form.patchValue({ document_number: '9988776655' });
+      await settle();
+
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeNull();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(service.createCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('al cambiar una dirección billing no principal: emite addressEdit sin pisar type ni is_primary', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({
+        customer: customerWithAddress({ type: 'billing', is_primary: false }),
+      });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      component.addressValid.set(true);
+      component.addressPayload.set({
+        ...ADDRESS,
+        address_line1: 'Carrera 43A # 1-50',
+      });
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBe(91);
+      expect(emittedEdit!.dto.address_line_1).toBe('Carrera 43A # 1-50');
+      expect('type' in emittedEdit!.dto).toBeFalse();
+      expect('is_primary' in emittedEdit!.dto).toBeFalse();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('cliente sin dirección previa: emite addressEdit con existingAddressId=null y type=shipping', async () => {
+      const withoutAddress = {
+        ...customerWithAddress(),
+        addresses: [],
+      } as Customer;
+      await open({ customer: withoutAddress });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+      });
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBeNull();
+      expect(emittedEdit!.dto.type).toBe('shipping');
+      expect(emittedEdit!.dto.is_primary).toBeTrue();
+      expect(emittedEdit!.dto.customer_id).toBe(7);
+    });
+
+    it('consumidor legacy (deferAddressSave=false) sin cambios en dirección no llama PATCH ni muestra toast', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
     });
   });
 });

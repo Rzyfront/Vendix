@@ -59,3 +59,92 @@ describe('translateCustomerError — usuario de WhatsApp repetido (QUI-1257)', (
     expect(message).toBe('Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.');
   });
 });
+
+describe('translateCustomerError — conflictos SYS_CONFLICT_001 (QUI-1267)', () => {
+  it('conflicto por correo con details.kind=email habla del correo y no del documento', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este correo en la organización',
+        details: { kind: 'email', value: 'duplicado@ejemplo.com' },
+      },
+    });
+    expect(message).toContain('correo');
+    expect(message).not.toContain('documento');
+  });
+
+  it('conflicto por correo sin details se reconoce por el mensaje del backend', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este correo en la organización',
+      },
+    });
+    expect(message).toContain('correo');
+    expect(message).not.toContain('documento');
+  });
+
+  it('conflicto por documento con existing_customer muestra qué cliente lo tiene (natural)', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este documento en la organización',
+        details: {
+          kind: 'document',
+          existing_customer: {
+            id: 42,
+            first_name: 'Ana',
+            last_name: 'Pérez',
+          },
+        },
+      },
+    });
+    expect(message).toBe('Ya existe un cliente con este documento (Ana Pérez).');
+  });
+
+  it('conflicto por documento con existing_customer muestra la razón social (jurídica)', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este documento en la organización',
+        details: {
+          kind: 'document',
+          existing_customer: {
+            id: 43,
+            legal_name: 'Ferretería El Norte S.A.S.',
+          },
+        },
+      },
+    });
+    expect(message).toBe(
+      'Ya existe un cliente con este documento (Ferretería El Norte S.A.S.).',
+    );
+  });
+
+  it('conflicto por documento sin existing_customer conserva el mensaje legible del backend', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este documento: Carlos Ruiz',
+        details: { kind: 'document' },
+      },
+    });
+    expect(message).toBe('Ya existe un cliente con este documento: Carlos Ruiz');
+  });
+
+  it('conflicto 409 genérico sin details ni pista no miente diciendo que es el documento', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Resource conflict',
+      },
+    });
+    expect(message).not.toContain('documento');
+  });
+});

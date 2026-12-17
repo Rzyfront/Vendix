@@ -2792,6 +2792,10 @@ export class CustomersService {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
           'Ya existe un cliente con este correo en la organización',
+          {
+            kind: 'email',
+            value: effectiveEmail,
+          },
         );
       }
     }

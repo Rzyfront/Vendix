@@ -24,7 +24,10 @@ import { CrmTag } from '../../../crm/shared/crm.interface';
 import { CrmTagsManagerModalComponent } from '../../../crm/shared/crm-tags-manager-modal.component';
 import { compareCrmTags } from '../../../crm/shared/crm-tags.constants';
 import { CRM_SHORT_DATE_TIME, CRM_SOURCE_LABELS, adLabel } from '../../../crm/shared/crm.utils';
-import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
+import {
+  CustomerModalComponent,
+  type PendingCustomerAddressEdit,
+} from '../../../components/customer-modal/customer-modal.component';
 import type { CreateCustomerRequest } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileActionsComponent } from './profile-actions-bar.component';
@@ -389,8 +392,10 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
         [customer]="customer"
         [loading]="store.customerSaving()"
         [showPriceTier]="true"
-        (closed)="editOpen.set(false)"
-        (isOpenChange)="editOpen.set($event)"
+        [deferAddressSave]="true"
+        (closed)="closeEdit()"
+        (isOpenChange)="onEditOpenChange($event)"
+        (addressEdit)="pendingAddressEdit.set($event)"
         (save)="saveEdit($event)"
       ></app-customer-modal>
     }
@@ -416,6 +421,7 @@ export class CustomerProfileHeaderComponent {
   protected readonly managerOpen = signal(false);
   /** «Editar» and «Agregar teléfono / correo»: the customer form over the profile. */
   protected readonly editOpen = signal(false);
+  protected readonly pendingAddressEdit = signal<PendingCustomerAddressEdit | null>(null);
   protected readonly newTag = signal('');
   private tagsDirty = false;
 
@@ -425,6 +431,7 @@ export class CustomerProfileHeaderComponent {
       this.store.customerId();
       untracked(() => {
         this.editOpen.set(false);
+        this.pendingAddressEdit.set(null);
         this.pickerOpen.set(false);
       });
     });
@@ -521,12 +528,30 @@ export class CustomerProfileHeaderComponent {
   }
 
   protected openEdit(): void {
-    if (this.store.canUpdate()) this.editOpen.set(true);
+    if (this.store.canUpdate()) {
+      this.pendingAddressEdit.set(null);
+      this.editOpen.set(true);
+    }
+  }
+
+  protected closeEdit(): void {
+    this.editOpen.set(false);
+    this.pendingAddressEdit.set(null);
+  }
+
+  protected onEditOpenChange(open: boolean): void {
+    this.editOpen.set(open);
+    if (!open) this.pendingAddressEdit.set(null);
   }
 
   /** Same save as the fiscal pencil: closes only when the customer was saved. */
   protected async saveEdit(payload: CreateCustomerRequest): Promise<void> {
-    if (await this.store.updateCustomer(payload)) this.editOpen.set(false);
+    const addressEdit = this.pendingAddressEdit();
+    this.pendingAddressEdit.set(null);
+    const saved = addressEdit
+      ? await this.store.updateCustomer(payload, addressEdit)
+      : await this.store.updateCustomer(payload);
+    if (saved) this.editOpen.set(false);
   }
 
   protected async onStageChange(value: string | number | null): Promise<void> {

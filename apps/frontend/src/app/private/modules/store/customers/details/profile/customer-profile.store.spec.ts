@@ -66,7 +66,7 @@ describe('CustomerProfileStore', () => {
     crm.board.and.returnValue(of({ stages: [] }) as never);
     crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
     crm.customerEmails.and.returnValue(of({ data: [], total: 0 }));
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
     segmentsApi = {
       segments: () => of([]),
       createSegment: jasmine.createSpy('createSegment'),
@@ -79,7 +79,12 @@ describe('CustomerProfileStore', () => {
         { provide: CrmSegmentsService, useValue: segmentsApi },
         {
           provide: CustomersService,
-          useValue: { getCustomer: () => of({ id: 5, first_name: 'Carla' }) },
+          useValue: {
+            getCustomer: () => of({ id: 5, first_name: 'Carla' }),
+            updateCustomer: jasmine.createSpy('updateCustomer').and.returnValue(of({ id: 5 })),
+            updateCustomerAddress: jasmine.createSpy('updateCustomerAddress').and.returnValue(of({ id: 1 })),
+            createCustomerAddress: jasmine.createSpy('createCustomerAddress').and.returnValue(of({ id: 2 })),
+          },
         },
         { provide: ToastService, useValue: toast },
         {
@@ -485,6 +490,130 @@ describe('CustomerProfileStore', () => {
       expect(store.indicators()?.average_ticket).toBeNull();
       expect(store.indicators()?.customer_since).toBeNull();
       expect(store.indicators()?.last_contact_at).toBeNull();
+    });
+  });
+
+  describe('QUI-1267 · updateCustomer coordinated order with address', () => {
+    const addressEdit = {
+      existingAddressId: 91,
+      dto: {
+        address_line_1: 'Carrera 43A # 1-50',
+        city: 'Medellín',
+        state: 'Antioquia',
+        country: 'CO',
+        municipality_code: '05001',
+      },
+    };
+
+    it('solo documento sin cambio de dirección: guarda cliente, no toca dirección y muestra un único aviso', async () => {
+      const customersApi = TestBed.inject(CustomersService) as unknown as {
+        updateCustomer: jasmine.Spy;
+        updateCustomerAddress: jasmine.Spy;
+        createCustomerAddress: jasmine.Spy;
+      };
+      store.load(5);
+      await flush();
+
+      const ok = await store.updateCustomer({ document_number: '9988776655' });
+
+      expect(ok).toBeTrue();
+      expect(customersApi.updateCustomer).toHaveBeenCalledOnceWith(5, {
+        document_number: '9988776655',
+      });
+      expect(customersApi.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(customersApi.createCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledOnceWith('Cliente actualizado');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('si falla el cliente, NO guarda la dirección, NO muestra éxito y devuelve false (modal abierto)', async () => {
+      const customersApi = TestBed.inject(CustomersService) as unknown as {
+        updateCustomer: jasmine.Spy;
+        updateCustomerAddress: jasmine.Spy;
+      };
+      customersApi.updateCustomer.and.returnValue(
+        throwError(() => ({
+          status: 409,
+          error: {
+            error_code: 'SYS_CONFLICT_001',
+            message: 'Ya existe un cliente con este correo en la organización',
+            details: { kind: 'email', value: 'dup@ejemplo.com' },
+          },
+        })),
+      );
+      store.load(5);
+      await flush();
+
+      const ok = await store.updateCustomer(
+        { email: 'dup@ejemplo.com', document_number: '9988776655' },
+        addressEdit,
+      );
+
+      expect(ok).toBeFalse();
+      expect(customersApi.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error.calls.mostRecent().args[0]).toContain('correo');
+      expect(toast.error.calls.mostRecent().args[0]).not.toContain('documento');
+    });
+
+    it('si cambian documento y dirección, guarda primero cliente y luego dirección con un único aviso', async () => {
+      const customersApi = TestBed.inject(CustomersService) as unknown as {
+        updateCustomer: jasmine.Spy;
+        updateCustomerAddress: jasmine.Spy;
+      };
+      const order: string[] = [];
+      customersApi.updateCustomer.and.callFake(() => {
+        order.push('customer');
+        return of({ id: 5 });
+      });
+      customersApi.updateCustomerAddress.and.callFake(() => {
+        order.push('address');
+        return of({ id: 91 });
+      });
+      store.load(5);
+      await flush();
+
+      const ok = await store.updateCustomer(
+        { document_number: '9988776655' },
+        addressEdit,
+      );
+
+      expect(ok).toBeTrue();
+      expect(order).toEqual(['customer', 'address']);
+      expect(customersApi.updateCustomerAddress).toHaveBeenCalledOnceWith(
+        91,
+        addressEdit.dto,
+      );
+      expect(toast.success).toHaveBeenCalledOnceWith('Cliente actualizado');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('si se guarda el cliente pero falla la dirección, avisa qué se guardó y qué no', async () => {
+      const customersApi = TestBed.inject(CustomersService) as unknown as {
+        updateCustomer: jasmine.Spy;
+        updateCustomerAddress: jasmine.Spy;
+      };
+      customersApi.updateCustomerAddress.and.returnValue(
+        throwError(() => ({ status: 500 })),
+      );
+      store.load(5);
+      await flush();
+
+      const ok = await store.updateCustomer(
+        { document_number: '9988776655' },
+        addressEdit,
+      );
+
+      expect(ok).toBeTrue();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      const msg = toast.warning.calls.mostRecent().args[0];
+      expect(msg).toContain('cliente');
+      expect(msg).toContain('dirección');
     });
   });
 });
