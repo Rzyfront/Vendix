@@ -131,7 +131,7 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
 
   it('regresión: un PATCH de otra sección se comporta igual', async () => {
     await service.updateSettings({ vex: { enabled: false } });
-    expect(stored.vex).toEqual({ enabled: false });
+    expect(stored.vex).toEqual({ enabled: false, floating_avatar: false });
     expect(stored.vexi).toEqual({ enabled: true, voice_engine: 'realtime' });
 
     await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
