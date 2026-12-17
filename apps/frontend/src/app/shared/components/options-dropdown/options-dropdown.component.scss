@@ -117,8 +117,11 @@
   .options-dropdown-trigger {
     min-width: auto;
     flex: none;
-    height: 2.5rem; // 40px - matches $height-md-mobile (inputsearch modern default)
-    width: 2.5rem;
+    // 40px - matches $height-md-mobile (inputsearch modern default).
+    // Cuadrado 1:1 también con el piso táctil del panel (QUI-1229): ancho y alto
+    // suben juntos a `--ui-touch-min` (44px en celular); fuera del panel, 40px.
+    height: max(2.5rem, var(--ui-touch-min, 0px));
+    width: max(2.5rem, var(--ui-touch-min, 0px));
     padding: 0;
     justify-content: center;
     background-color: var(--color-surface);
@@ -165,8 +168,8 @@
 // Tablet+ (640px - 1023px) - match $height-md-desktop (inputsearch modern)
 @media (min-width: 640px) and (max-width: 1023px) {
   .options-dropdown-trigger {
-    height: 2.75rem; // 44px - matches $height-md-desktop
-    width: 2.75rem;
+    height: max(2.75rem, var(--ui-touch-min, 0px)); // 44px - matches $height-md-desktop
+    width: max(2.75rem, var(--ui-touch-min, 0px));
   }
 }
 

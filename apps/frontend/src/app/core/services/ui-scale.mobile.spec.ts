@@ -1,10 +1,23 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { Component, provideZonelessChangeDetection } from '@angular/core';
+import { Component, Type, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { provideMockActions } from '@ngrx/effects/testing';
 import { provideMockStore } from '@ngrx/store/testing';
+import { EMPTY } from 'rxjs';
+import { initialAuthState } from '../store/auth/auth.reducer';
+import { initialConfigState } from '../store/config/config.reducer';
+import { initialNotificationsState } from '../store/notifications/notifications.reducer';
+import { initialSubscriptionState } from '../store/subscription/subscription.reducer';
+import { initialTenantState } from '../store/tenant/tenant.reducer';
+import { initialVexiState } from '../store/vexi/vexi.reducer';
 import { ButtonComponent } from '../../shared/components/button/button.component';
+import { HeaderComponent } from '../../shared/components/header/header.component';
+import { ItemListComponent } from '../../shared/components/item-list/item-list.component';
+import { OptionsDropdownComponent } from '../../shared/components/options-dropdown/options-dropdown.component';
+import { SidebarComponent } from '../../shared/components/sidebar/sidebar.component';
+import { StoreDeliveryLayoutComponent } from '../../private/layouts/store-delivery/store-delivery-layout.component';
 import { IconComponent } from '../../shared/components/icon/icon.component';
 import { InputComponent } from '../../shared/components/input/input.component';
 import { InputsearchComponent } from '../../shared/components/inputsearch/inputsearch.component';
@@ -53,6 +66,31 @@ import { ToggleComponent } from '../../shared/components/toggle/toggle.component
 })
 class SampleComponent {}
 
+/** Lo que Rafael pidió dejar como antes: logos, filtros y botones de tarjeta. */
+@Component({
+  imports: [HeaderComponent, ItemListComponent, OptionsDropdownComponent, SidebarComponent],
+  template: `
+    <app-header />
+    <app-sidebar title="Tienda" [showVlink]="false" />
+    <app-options-dropdown [actions]="dropdownActions" [filters]="filters" />
+    <app-item-list [data]="items" [cardConfig]="{ titleKey: 'name' }" [actions]="cardActions" />
+  `,
+})
+class FixedSampleComponent {
+  readonly dropdownActions = [
+    { label: 'Exportar', icon: 'download', action: 'export' },
+    { label: 'Importar', icon: 'upload', action: 'import' },
+  ];
+  readonly filters = [
+    { key: 'state', label: 'Estado', type: 'select' as const, options: [{ value: 'a', label: 'A' }] },
+  ];
+  readonly items = [{ id: 1, name: 'Café' }];
+  readonly cardActions = [
+    { label: 'Editar', icon: 'edit', action: () => undefined },
+    { label: 'Borrar', icon: 'trash-2', action: () => undefined },
+  ];
+}
+
 /**
  * El paquete de pruebas carga todas las hojas. La de la lista de órdenes de la
  * organización no está en estas pantallas y reescribe `.flex` de toda la página.
@@ -66,8 +104,12 @@ const isForeign = (node: HTMLStyleElement | HTMLLinkElement) =>
  * Copia lo pintado a un iframe del ancho pedido para que respondan los
  * `@media` de verdad: mide el panel en celular y en escritorio.
  */
-async function renderAt(width: number, level: string | null): Promise<HTMLIFrameElement> {
-  const fixture = TestBed.createComponent(SampleComponent);
+async function renderAt(
+  width: number,
+  level: string | null,
+  sample: Type<unknown> = SampleComponent,
+): Promise<HTMLIFrameElement> {
+  const fixture = TestBed.createComponent(sample);
   await fixture.whenStable();
   const frame = document.createElement('iframe');
   frame.style.cssText = `width:${width}px!important;max-width:none!important;height:844px;border:0`;
@@ -121,7 +163,17 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
-        provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
+        provideMockStore({
+          initialState: {
+            auth: initialAuthState,
+            config: initialConfigState,
+            notifications: initialNotificationsState,
+            subscription: initialSubscriptionState,
+            tenant: { ...initialTenantState, domainConfig: null },
+            vexi: initialVexiState,
+          },
+        }),
+        provideMockActions(() => EMPTY),
       ],
     }),
   );
@@ -193,5 +245,83 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     expect(compact.card / before.card).toBeLessThan(0.87);
     expect(compact.body).toBeCloseTo(11.2, 1);
     expect(compact.text).toBe(10);
+  });
+  describe('tamaño fijo (visto bueno de Rafael)', () => {
+    const levels = ['compact', 'normal', 'large', 'xlarge'];
+    const size = (selector: string) => {
+      const { width, height } = box(selector);
+      return { width: Math.round(width * 10) / 10, height: Math.round(height * 10) / 10 };
+    };
+
+    for (const width of [390, 1280]) {
+      it(`${width}px: el logo del menú lateral mide lo mismo que sin escala`, async () => {
+        frame = await renderAt(width, null, FixedSampleComponent);
+        const before = { logo: size('.logo-container'), icon: size('.logo-container svg') };
+        expect(before.logo).toEqual({ width: 38.4, height: 38.4 });
+        frame.remove();
+        for (const level of levels) {
+          frame = await renderAt(width, level, FixedSampleComponent);
+          expect(size('.logo-container')).withContext(level).toEqual(before.logo);
+          expect(size('.logo-container svg')).withContext(level).toEqual(before.icon);
+          frame.remove();
+        }
+      });
+    }
+
+    it('repartos: el logo de la tienda y su respaldo quedan fuera de la escala', () => {
+      // Misma regla que los logos medidos arriba; aquí se fija que la lleven.
+      const consts = JSON.stringify(
+        (StoreDeliveryLayoutComponent as unknown as { ɵcmp: { consts: unknown } }).ɵcmp.consts,
+      );
+      expect(consts.match(/"data-ui-fixed"/g)?.length).toBe(2);
+    });
+
+    it('celular: el logo del encabezado mide lo mismo que sin escala', async () => {
+      frame = await renderAt(390, null, FixedSampleComponent);
+      const before = size('.mobile-logo-container');
+      expect(before).toEqual({ width: 32, height: 32 });
+      frame.remove();
+      for (const level of levels) {
+        frame = await renderAt(390, level, FixedSampleComponent);
+        expect(size('.mobile-logo-container')).withContext(level).toEqual(before);
+        frame.remove();
+      }
+    });
+
+    it('celular: los botones de acciones y filtros son cuadrados y se tocan en 44 px', async () => {
+      frame = await renderAt(390, null, FixedSampleComponent);
+      for (const trigger of ['.actions-trigger', '.filters-trigger']) {
+        expect(size(trigger)).withContext(`sin escala ${trigger}`).toEqual({ width: 40, height: 40 });
+      }
+      frame.remove();
+      for (const level of levels) {
+        frame = await renderAt(390, level, FixedSampleComponent);
+        for (const trigger of ['.actions-trigger', '.filters-trigger']) {
+          const { width, height } = size(trigger);
+          expect(width).withContext(`${level} ${trigger}`).toBe(height);
+          expect(height).withContext(`${level} ${trigger}`).toBeGreaterThanOrEqual(44);
+          const icon = box(`${trigger} svg`);
+          const button = box(trigger);
+          expect(Math.abs(icon.left + icon.width / 2 - (button.left + button.width / 2)))
+            .withContext(`${level} ${trigger} ícono centrado`).toBeLessThanOrEqual(0.5);
+        }
+        frame.remove();
+      }
+    });
+
+    for (const width of [390, 1280]) {
+      it(`${width}px: los botones de las tarjetas miden lo mismo que antes`, async () => {
+        frame = await renderAt(width, null, FixedSampleComponent);
+        const before = { button: size('.footer-action-btn'), icon: size('.footer-action-btn svg') };
+        expect(before.icon).toEqual({ width: 18, height: 18 });
+        frame.remove();
+        for (const level of levels) {
+          frame = await renderAt(width, level, FixedSampleComponent);
+          expect(size('.footer-action-btn')).withContext(level).toEqual(before.button);
+          expect(size('.footer-action-btn svg')).withContext(level).toEqual(before.icon);
+          frame.remove();
+        }
+      });
+    }
   });
 });

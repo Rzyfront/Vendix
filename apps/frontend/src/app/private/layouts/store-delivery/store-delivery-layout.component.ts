@@ -49,9 +49,9 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         <div class="header-top">
           <div class="brand">
             @if (storeLogo(); as logo) {
-              <img class="store-logo" [src]="logo" [alt]="storeName()" />
+              <img class="store-logo" data-ui-fixed [src]="logo" [alt]="storeName()" />
             } @else {
-              <span class="store-logo-fallback" aria-hidden="true">
+              <span class="store-logo-fallback" data-ui-fixed aria-hidden="true">
                 <app-icon name="truck" [size]="18" />
               </span>
             }

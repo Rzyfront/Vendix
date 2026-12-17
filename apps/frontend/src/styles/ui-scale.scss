@@ -19,6 +19,16 @@
   html[data-ui-scale="large"] { --ui-scale: 1.15; }
   html[data-ui-scale="xlarge"] { --ui-scale: 1.3; }
 
+  /* Tamaño fijo, por pedido expreso: los logos del menú lateral y del
+     encabezado y los botones de acción de las tarjetas de listados conservan
+     su tamaño original en todos los niveles. `data-ui-fixed` anula la escala
+     (también la de sus íconos, que la heredan) y el piso táctil; sus medidas
+     van en px, porque los `rem` siguen la letra raíz. */
+  html[data-ui-scale] [data-ui-fixed] {
+    --ui-scale: 1;
+    --ui-touch-min: 0px;
+  }
+
   /* El svg trae su tamaño como atributo; `app-icon` lo expone en una variable. */
   html[data-ui-scale] app-icon svg {
     width: calc(var(--app-icon-size) * var(--ui-scale));
