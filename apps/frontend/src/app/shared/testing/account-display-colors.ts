@@ -18,7 +18,7 @@ export async function accountDisplayColors(
   for (const block of await fixture.getDeferBlocks()) {
     await block.render(DeferBlockState.Complete);
   }
-  fixture.detectChanges();
+  await fixture.whenStable();
   const host = fixture.debugElement.query(view).nativeElement as HTMLElement;
   return Object.fromEntries(
     Array.from(host.querySelectorAll('.cell-content, .detail-value')).map((el) => [
