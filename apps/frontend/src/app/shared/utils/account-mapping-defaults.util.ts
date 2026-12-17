@@ -120,3 +120,15 @@ export function defaultAccountLabel(
     ? `Por defecto: ${accountCodeNameLabel(hint.code, hint.name)}`
     : 'Por defecto';
 }
+
+/**
+ * Rojo para el rótulo de una lista cuando la fila no tiene cuenta propia y la
+ * cuenta por defecto no sirve (`defaultAccountProblemFor`); si no, sin clase.
+ * Va con `!` porque la tabla y la tarjeta compartidas fijan su propio color.
+ */
+export function defaultAccountLabelClass(
+  code: string | null | undefined,
+  problem: string | null | undefined,
+): string {
+  return problem && !code?.trim() ? '!text-error' : '';
+}

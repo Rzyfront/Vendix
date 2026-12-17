@@ -13,6 +13,7 @@ import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
   defaultAccountLabel,
+  defaultAccountLabelClass,
   type AccountHint,
   defaultAccountProblemFor,
   inheritedHintFor,
@@ -76,9 +77,9 @@ import {
                     <span>Residual: {{ cat.default_salvage_percentage }}%</span>
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
-                    <span>Activo: {{ accountLabel(cat.asset_account_code, defaultAssetAccount(), !!assetProblem()) }}</span>
-                    <span>Gasto: {{ accountLabel(cat.expense_account_code, defaultExpenseAccount(), !!expenseProblem()) }}</span>
-                    <span>Dep. acumulada: {{ accountLabel(cat.depreciation_account_code, defaultDepreciationAccount(), !!depreciationProblem()) }}</span>
+                    <span [class]="accountClass(cat.asset_account_code, assetProblem())">Activo: {{ accountLabel(cat.asset_account_code, defaultAssetAccount(), !!assetProblem()) }}</span>
+                    <span [class]="accountClass(cat.expense_account_code, expenseProblem())">Gasto: {{ accountLabel(cat.expense_account_code, defaultExpenseAccount(), !!expenseProblem()) }}</span>
+                    <span [class]="accountClass(cat.depreciation_account_code, depreciationProblem())">Dep. acumulada: {{ accountLabel(cat.depreciation_account_code, defaultDepreciationAccount(), !!depreciationProblem()) }}</span>
                   </div>
                 </div>
                 <div class="flex items-center gap-1 ml-2">
@@ -269,6 +270,9 @@ export class FixedAssetCategoriesModalComponent {
     if (!trimmed) return defaultAccountLabel(inherited, blocked);
     return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
   }
+
+  /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
+  readonly accountClass = defaultAccountLabelClass;
 
   private fb = inject(FormBuilder);
   private accounting_service = inject(AccountingService);
