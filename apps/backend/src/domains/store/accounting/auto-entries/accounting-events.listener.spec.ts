@@ -513,6 +513,7 @@ describe('AccountingEventsListener refund.completed', () => {
       refund_method: 'cash',
       effective_channel: 'bank_transfer',
       order_id: 70,
+      tip_amount: 500,
     });
 
     expect(auto_entry_service.onRefundCompleted).toHaveBeenCalledWith(
@@ -524,6 +525,7 @@ describe('AccountingEventsListener refund.completed', () => {
         shipping: 1190,
         effective_channel: 'bank_transfer',
         order_id: 70,
+        tip_amount: 500,
       }),
     );
   });

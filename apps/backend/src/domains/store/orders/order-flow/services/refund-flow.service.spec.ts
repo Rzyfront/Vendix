@@ -46,6 +46,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   const mockPrisma = {
     orders: { findFirst: jest.fn(), update: jest.fn() },
     stores: { findUnique: jest.fn() },
+    invoices: { findFirst: jest.fn() },
     inventory_locations: { findFirst: jest.fn() },
     refunds: {
       create: jest.fn(),
@@ -265,6 +266,44 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       const payload = eventEmitter.emit.mock.calls[0][1];
       expect(payload.amount).toBe(59.5);
       expect(payload).not.toHaveProperty('withholding_reversal');
+      expect(payload).not.toHaveProperty('tip_amount');
+      expect(mockPrisma.invoices.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1231: la propina anulada viaja aparte solo si la factura registró su propio ingreso', async () => {
+      const breakdown = {
+        amount: new Prisma.Decimal('110.00'),
+        cash: new Prisma.Decimal('110.00'),
+        withholdingReversal: new Prisma.Decimal(0),
+        withholdingReversalLines: [],
+        subtotal: new Prisma.Decimal('100.00'),
+        tax: new Prisma.Decimal(0),
+        tip: new Prisma.Decimal('10.00'),
+        shipping: new Prisma.Decimal(0),
+        shippingTax: new Prisma.Decimal(0),
+        shippingTaxType: null,
+      };
+      mockPrisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      for (const invoice of [{ id: 5 }, null]) {
+        eventEmitter.emit.mockClear();
+        mockPrisma.invoices.findFirst.mockResolvedValue(invoice);
+        await service.emitCancellationCashRefund(
+          { id: 9001, store_id: 10, grand_total: new Prisma.Decimal('110.00') },
+          { refund: { id: 81 } as any, breakdown },
+        );
+        const payload = eventEmitter.emit.mock.calls[0][1];
+        expect(payload.amount).toBe(110);
+        expect(payload.tip_amount).toBe(invoice ? 10 : undefined);
+      }
+      // POS invoices (`not_applicable`) and other organizations do not count.
+      expect(mockPrisma.invoices.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order_id: 9001, organization_id: 1, accounting_status: 'posted',
+          }),
+        }),
+      );
     });
   });
 
