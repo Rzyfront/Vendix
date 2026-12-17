@@ -49,9 +49,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /**
  * Resolves what the POS must show when creating or updating a customer fails.
  *
- * A 409 `SYS_CONFLICT_001` keeps the backend `message` verbatim (the shared
- * translator maps every conflict to the document copy, even when the clash is
- * the email) and, when `details.kind` is `email` or `document`, names the form
+ * A 409 `SYS_CONFLICT_001` (repeated document or email, see `details.kind`)
+ * keeps the backend `message` verbatim and, when `details.kind` is `email` or `document`, names the form
  * control to flag. Any other failure goes through `translateCustomerError`.
  */
 export function resolveCustomerSaveError(

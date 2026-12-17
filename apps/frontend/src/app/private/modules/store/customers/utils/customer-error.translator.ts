@@ -20,7 +20,7 @@ import type { ExistingCustomerSummary } from '../models/customer.model';
  *   }
  *
  * Códigos relevantes (ver `apps/backend/src/common/errors/error-codes.ts`):
- *   - SYS_CONFLICT_001       (409) -> documento duplicado en organización
+ *   - SYS_CONFLICT_001       (409) -> documento o correo duplicado (ver `details.kind`)
  *   - SYS_VALIDATION_001     (422) -> validación de DTO (class-validator)
  *   - SYS_NOT_FOUND_001      (404) -> recurso no encontrado
  *   - SYS_FORBIDDEN_001      (403) -> acceso denegado
@@ -100,30 +100,18 @@ function extractValidationMessages(details: unknown): string[] {
 }
 
 /**
- * Extrae el nombre visible del cliente que posee el dato repetido desde
- * `details.existing_customer` (o alias planos equivalentes), si el backend lo
- * incluyó.
+ * Nombre del cliente que tiene el dato repetido, solo si el backend confirma
+ * que es de esta tienda (`existing_customer.in_store === true`). Si es de otra
+ * tienda, o no se sabe, devuelve `null` y el aviso no nombra a nadie.
  */
 function extractConflictOwnerName(details: unknown): string | null {
-  if (!details || typeof details !== 'object') return null;
-  const d = details as Record<string, unknown>;
-  const existing = d['existing_customer'];
-  if (existing && typeof existing === 'object') {
-    const rec = existing as CustomerNameLike & {
-      display_name?: string | null;
-      name?: string | null;
-    };
-    const byFields = customerDisplayName(rec, '');
-    if (byFields) return byFields;
-    const alt = rec.display_name?.trim() || rec.name?.trim();
-    if (alt) return alt;
-  }
-  const topName =
-    (typeof d['existing_customer_name'] === 'string' &&
-      d['existing_customer_name'].trim()) ||
-    (typeof d['owner_name'] === 'string' && d['owner_name'].trim()) ||
-    '';
-  return topName || null;
+  const existing = (
+    details as {
+      existing_customer?: CustomerNameLike & { in_store?: boolean };
+    } | null
+  )?.existing_customer;
+  if (existing?.in_store !== true) return null;
+  return customerDisplayName(existing, '') || null;
 }
 
 function isReadableConflictMessage(message: string | undefined): message is string {

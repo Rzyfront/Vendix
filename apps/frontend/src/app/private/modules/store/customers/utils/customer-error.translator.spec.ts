@@ -98,6 +98,7 @@ describe('translateCustomerError — conflictos SYS_CONFLICT_001 (QUI-1267)', ()
             id: 42,
             first_name: 'Ana',
             last_name: 'Pérez',
+            in_store: true,
           },
         },
       },
@@ -116,6 +117,7 @@ describe('translateCustomerError — conflictos SYS_CONFLICT_001 (QUI-1267)', ()
           existing_customer: {
             id: 43,
             legal_name: 'Ferretería El Norte S.A.S.',
+            in_store: true,
           },
         },
       },
@@ -124,6 +126,35 @@ describe('translateCustomerError — conflictos SYS_CONFLICT_001 (QUI-1267)', ()
       'Ya existe un cliente con este documento (Ferretería El Norte S.A.S.).',
     );
   });
+
+  for (const kind of ['document', 'email']) {
+    for (const inStore of [false, undefined]) {
+      it(`conflicto por ${kind} con in_store=${inStore} no nombra al dueño`, () => {
+        const message = translateCustomerError({
+          status: 409,
+          error: {
+            error_code: 'SYS_CONFLICT_001',
+            message:
+              kind === 'document'
+                ? 'Ya existe un cliente con este documento en la organización'
+                : 'Ya existe un cliente con ese correo; selecciónalo.',
+            details: {
+              kind,
+              existing_customer: {
+                id: 44,
+                first_name: 'Ana',
+                last_name: 'Pérez',
+                ...(inStore === undefined ? {} : { in_store: inStore }),
+              },
+            },
+          },
+        });
+        expect(message).toContain(kind === 'document' ? 'documento' : 'correo');
+        expect(message).not.toContain('Ana');
+        expect(message).not.toContain('Pérez');
+      });
+    }
+  }
 
   it('conflicto por documento sin existing_customer conserva el mensaje legible del backend', () => {
     const message = translateCustomerError({
