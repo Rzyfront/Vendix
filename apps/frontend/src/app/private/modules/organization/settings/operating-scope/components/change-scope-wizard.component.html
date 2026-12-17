@@ -156,6 +156,13 @@
           </app-alert-banner>
         }
 
+        @if (verifying()) {
+          <app-alert-banner variant="info" icon="info">
+            No recibimos una confirmación del servidor. Comprobando el modo
+            actual de la organización...
+          </app-alert-banner>
+        }
+
         @if (applyError()) {
           <app-alert-banner variant="danger" icon="alert-circle">
             {{ applyError() }}
@@ -237,6 +244,13 @@
           </p>
         }
 
+        @if (verifying()) {
+          <app-alert-banner variant="info" icon="info">
+            No recibimos una confirmación del servidor. Comprobando el modo
+            actual de la organización...
+          </app-alert-banner>
+        }
+
         @if (applyError()) {
           <app-alert-banner variant="danger" icon="alert-circle">
             {{ applyError() }}
@@ -282,21 +296,26 @@
           </p>
         </div>
 
-        <div
-          class="rounded-lg bg-[var(--color-surface)] p-3 text-xs text-[var(--color-text-secondary)]"
-        >
-          <p>
-            Anterior: <strong>{{ scopeLabel(r.previous_scope) }}</strong>
-          </p>
-          <p>
-            Audit log ID: <strong>#{{ r.audit_log_id }}</strong>
-          </p>
-          @if (r.forced) {
-            <p class="mt-1 text-yellow-700">
-              <strong>Forzado:</strong> sí (registrado en audit_logs)
+        <!-- A retry of a change already applied answers with the same mode. -->
+        @if (r.previous_scope !== r.new_scope) {
+          <div
+            class="rounded-lg bg-[var(--color-surface)] p-3 text-xs text-[var(--color-text-secondary)]"
+          >
+            <p>
+              Anterior: <strong>{{ scopeLabel(r.previous_scope) }}</strong>
             </p>
-          }
-        </div>
+            @if (r.audit_log_id) {
+              <p>
+                Audit log ID: <strong>#{{ r.audit_log_id }}</strong>
+              </p>
+            }
+            @if (r.forced) {
+              <p class="mt-1 text-yellow-700">
+                <strong>Forzado:</strong> sí (registrado en audit_logs)
+              </p>
+            }
+          </div>
+        }
       </div>
     }
   }
@@ -315,40 +334,58 @@
     @if (step() === 2) {
       <app-button
         variant="ghost"
-        [disabled]="applyLoading()"
+        [disabled]="applyLoading() || verifying()"
         (click)="goBackToStep1()"
         >Atrás</app-button
       >
-      @if (canShowForceOption()) {
+      @if (canShowForceOption() && !outcomeUnknown()) {
         <app-button
           variant="outline-warning"
-          [disabled]="applyLoading()"
+          [disabled]="applyLoading() || verifying()"
           (click)="goToForceConfirm()"
           >Forzar downgrade</app-button
         >
       }
-      <app-button
-        variant="primary"
-        [disabled]="!canApply()"
-        [loading]="applyLoading()"
-        (click)="applyChange()"
-        >Aplicar cambio</app-button
-      >
+      @if (outcomeUnknown()) {
+        <app-button
+          variant="primary"
+          [loading]="verifying()"
+          (click)="checkRealScope()"
+          >Comprobar modo actual</app-button
+        >
+      } @else {
+        <app-button
+          variant="primary"
+          [disabled]="!canApply()"
+          [loading]="applyLoading() || verifying()"
+          (click)="applyChange()"
+          >Aplicar cambio</app-button
+        >
+      }
     }
     @if (step() === 3) {
       <app-button
         variant="ghost"
-        [disabled]="applyLoading()"
+        [disabled]="applyLoading() || verifying()"
         (click)="goBackToPreview()"
         >Cancelar</app-button
       >
-      <app-button
-        variant="danger"
-        [disabled]="!canForceApply()"
-        [loading]="applyLoading()"
-        (click)="forceApplyChange()"
-        >Force downgrade</app-button
-      >
+      @if (outcomeUnknown()) {
+        <app-button
+          variant="primary"
+          [loading]="verifying()"
+          (click)="checkRealScope()"
+          >Comprobar modo actual</app-button
+        >
+      } @else {
+        <app-button
+          variant="danger"
+          [disabled]="!canForceApply()"
+          [loading]="applyLoading() || verifying()"
+          (click)="forceApplyChange()"
+          >Force downgrade</app-button
+        >
+      }
     }
     @if (step() === 4) {
       <app-button variant="primary" (click)="closeWizard()">Cerrar</app-button>
