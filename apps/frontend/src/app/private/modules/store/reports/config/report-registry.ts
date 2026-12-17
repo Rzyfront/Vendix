@@ -646,7 +646,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     description:
       'Ventas desglosadas por vendedor: el dueño del código de vendedor o, si no hay, quien registró la orden',
     detailedDescription:
-      'Analiza el rendimiento de tus vendedores por cantidad de pedidos, unidades vendidas, total vendido, devuelto y neto, y ticket promedio. El vendedor es el dueño del código registrado en la venta o, si no hay, quien registró la orden. Filtra por vendedor y por quién cobró. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
+      'Analiza el rendimiento de tus vendedores por cantidad de pedidos, unidades vendidas, total vendido, devuelto y neto, y ticket promedio. «Devuelto» suma los reembolsos de las ventas incluidas; una orden reembolsada por completo sale del reporte y no suma ni en vendido ni en devuelto. El vendedor es el dueño del código registrado en la venta o, si no hay, quien registró la orden. Filtra por vendedor y por quién cobró. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
     icon: 'user-check',
     route: '/admin/reports/sales/sales-by-user',
     requiresDateRange: true,
