@@ -1,7 +1,8 @@
 import { of } from 'rxjs';
 import { PriceTierCacheService } from '../../../price-tiers/services';
 import { PriceTier } from '../../../price-tiers/interfaces';
-import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
+import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   CustomerModalComponent,
@@ -14,6 +15,8 @@ import {
   AddressFormFieldsComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import { DianMunicipalityLookupService } from '../../../../../../shared/services/dian-municipality-lookup.service';
+import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
 import type { Customer, CreateCustomerRequest } from '../../models/customer.model';
 
 /**
@@ -746,5 +749,142 @@ describe('CustomerModalComponent', () => {
       expect(service.updateCustomerAddress).not.toHaveBeenCalled();
       expect(toast.success).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('CustomerModalComponent — dirección con el formulario real (QUI-1267)', () => {
+  const BOGOTA = {
+    code: '11001',
+    name: 'Bogotá, D.C.',
+    department_code: '11',
+    department_name: 'Bogotá, D.C.',
+    postal_code: '110111',
+  };
+  const CUSTOMER = {
+    id: 7,
+    email: 'maria@ejemplo.com',
+    first_name: 'María',
+    last_name: 'Rodríguez',
+    phone: '3001234567',
+    person_type: 'NATURAL',
+    document_type: 'CC',
+    document_number: '1020304050',
+    addresses: [
+      {
+        ...ADDRESS,
+        id: 91,
+        latitude: '4.65',
+        longitude: '-74.05',
+        type: 'shipping',
+        is_primary: true,
+      },
+    ],
+  } as unknown as Customer;
+
+  let fixture: ComponentFixture<CustomerModalComponent>;
+  let component: CustomerModalComponent;
+  let addressForm: AddressFormFieldsComponent;
+  let edits: (PendingCustomerAddressEdit | null)[];
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    TestBed.configureTestingModule({
+      imports: [CustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CustomersService,
+          useValue: jasmine.createSpyObj('CustomersService', [
+            'createCustomerAddress',
+            'updateCustomerAddress',
+          ]),
+        },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']),
+        },
+        { provide: PriceTierCacheService, useValue: { getActiveTiers: () => of([]) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            currencySymbol: signal('$'),
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
+            format: (v: number) => `$${v}`,
+          },
+        },
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of([{ code: '11', name: 'Bogotá, D.C.' }]),
+            listByDepartment: () => of([BOGOTA]),
+            resolveByName: () => of(BOGOTA),
+            resolveByCode: () => of(BOGOTA),
+            setBaseUrl: () => undefined,
+          },
+        },
+        {
+          // El mapa nunca logra ubicar la dirección escrita.
+          provide: GeocodingService,
+          useValue: {
+            forward: () => of(null),
+            reverse: () => of(null),
+            municipalityCenter: () => of(null),
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(CustomerModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('customer', CUSTOMER);
+    fixture.componentRef.setInput('deferAddressSave', true);
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+    await settle();
+    addressForm = fixture.debugElement.query(
+      By.directive(AddressFormFieldsComponent),
+    ).componentInstance;
+    edits = [];
+    component.addressEdit.subscribe((edit) => edits.push(edit));
+    // La dirección guardada llegó al formulario: sin esto, «null» no probaría nada.
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('sin tocar la dirección emite null', () => {
+    component.form.patchValue({ document_number: '9988776655' });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('mover el pin cuenta como cambio y envía las coordenadas nuevas', () => {
+    addressForm.onLocated({ lat: 4.7, lng: -74.1 });
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.existingAddressId).toBe(91);
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({ latitude: '4.7', longitude: '-74.1' }),
+    );
+  });
+
+  it('calle nueva que el mapa no ubica: envía las coordenadas en null', async () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Espera el debounce de 500 ms de la búsqueda en el mapa.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
   });
 });

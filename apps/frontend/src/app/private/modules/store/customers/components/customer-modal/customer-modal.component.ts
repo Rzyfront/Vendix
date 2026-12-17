@@ -1431,7 +1431,9 @@ export class CustomerModalComponent {
     }
     if (p.postal_code) dto.postal_code = p.postal_code;
     if (p.latitude != null) dto.latitude = String(p.latitude);
+    else if (isUpdate) dto.latitude = null; // dirección nueva sin ubicar: no conservar el punto viejo
     if (p.longitude != null) dto.longitude = String(p.longitude);
+    else if (isUpdate) dto.longitude = null;
     if (p.municipality_code) dto.municipality_code = p.municipality_code;
     if (!isUpdate && customerId != null) dto.customer_id = customerId;
     return dto;
