@@ -32,7 +32,8 @@ const OPTION_IDS_DOC = {
   description:
     'Adiciones elegidas (`product_options.id`). Forman parte de la identidad ' +
     'de la línea: el mismo producto con adiciones distintas es otra línea.',
-  type: [Number],
+  type: Number,
+  isArray: true,
 } as const;
 
 export class AddToCartDto {
