@@ -382,6 +382,7 @@ export class OrgStockLevelsComponent {
   // switchMap: a late answer of a previous filter never overwrites the current.
   private readonly reloadList$ = new Subject<void>();
   private readonly reloadSummary$ = new Subject<void>();
+  private filterOptionsRequested = false;
 
   constructor() {
     this.reloadList$
@@ -439,15 +440,6 @@ export class OrgStockLevelsComponent {
       )
       .subscribe((summary) => this.summary.set(summary));
 
-    this.service
-      .getStockLevelFilterOptions()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => this.filterOptions.set(res.data),
-        error: (err) =>
-          console.error('[OrgStockLevels] filter options failed', err),
-      });
-
     this.reload();
   }
 
@@ -467,8 +459,25 @@ export class OrgStockLevelsComponent {
     this.reloadList$.next();
   }
 
+  /** Loaded once; a failed load is repeated on the next reload. */
+  private loadFilterOptions(): void {
+    if (this.filterOptionsRequested) return;
+    this.filterOptionsRequested = true;
+    this.service
+      .getStockLevelFilterOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.filterOptions.set(res.data),
+        error: (err) => {
+          this.filterOptionsRequested = false;
+          console.error('[OrgStockLevels] filter options failed', err);
+        },
+      });
+  }
+
   /** Filters changed: first page and new totals. */
   private reload(): void {
+    this.loadFilterOptions();
     this.page.set(1);
     this.loadList();
     this.reloadSummary$.next();

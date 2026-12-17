@@ -11,6 +11,7 @@ import { OrgInventoryService } from '../../services/org-inventory.service';
 describe('OrgStockLevelsComponent (QUI-1269)', () => {
   let list: jasmine.Spy;
   let summary: jasmine.Spy;
+  let filterOptions: jasmine.Spy;
 
   const listResponse = (total: number, data: unknown[] = [{ id: 1 }]) => ({
     success: true,
@@ -27,21 +28,7 @@ describe('OrgStockLevelsComponent (QUI-1269)', () => {
           useValue: {
             getStockLevels: list,
             getStockLevelsSummary: summary,
-            getStockLevelFilterOptions: () =>
-              of({
-                success: true,
-                data: {
-                  stores: [
-                    { id: 2, name: 'Norte' },
-                    { id: 3, name: 'Sur' },
-                  ],
-                  locations: [
-                    { id: 20, name: 'Bodega', store_id: 2, store_name: 'Norte' },
-                    { id: 30, name: 'Bodega', store_id: 3, store_name: 'Sur' },
-                    { id: 40, name: 'Central', store_id: null, store_name: null },
-                  ],
-                },
-              }),
+            getStockLevelFilterOptions: filterOptions,
           },
         },
       ],
@@ -59,6 +46,22 @@ describe('OrgStockLevelsComponent (QUI-1269)', () => {
       .options!.map((o) => o.label);
 
   beforeEach(() => {
+    filterOptions = jasmine.createSpy('filterOptions').and.returnValue(
+      of({
+        success: true,
+        data: {
+          stores: [
+            { id: 2, name: 'Norte' },
+            { id: 3, name: 'Sur' },
+          ],
+          locations: [
+            { id: 20, name: 'Bodega', store_id: 2, store_name: 'Norte' },
+            { id: 30, name: 'Bodega', store_id: 3, store_name: 'Sur' },
+            { id: 40, name: 'Central', store_id: null, store_name: null },
+          ],
+        },
+      }),
+    );
     list = jasmine.createSpy('list').and.returnValue(of(listResponse(60)));
     summary = jasmine.createSpy('summary').and.returnValue(
       of({
@@ -71,6 +74,23 @@ describe('OrgStockLevelsComponent (QUI-1269)', () => {
         },
       }),
     );
+  });
+
+  it('si fallan las opciones de filtro, las vuelve a pedir en la siguiente recarga', () => {
+    const loaded = filterOptions();
+    filterOptions.calls.reset();
+    filterOptions.and.returnValues(throwError(() => new Error('red')), loaded);
+    const component = create();
+    expect(options(component, 'store_id')).toEqual(['Todas las tiendas']);
+
+    component.onSearch('camisa');
+    expect(options(component, 'store_id')).toEqual([
+      'Todas las tiendas',
+      'Norte',
+      'Sur',
+    ]);
+    component.onSearch('');
+    expect(filterOptions).toHaveBeenCalledTimes(2);
   });
 
   it('muestra totales y opciones de toda la organización, no de la página', () => {

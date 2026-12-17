@@ -90,6 +90,8 @@ export class ChangeScopeWizardComponent {
   readonly currentScope = input.required<OperatingScopeValue>();
   readonly targetScope = input.required<OperatingScopeValue>();
   readonly applied = output<OperatingScopeApplyResult>();
+  /** Closed after a lost answer: the change may have ended since the checks. */
+  readonly closedUnconfirmed = output<void>();
 
   // ---------- local state ----------
   readonly step = signal<WizardStep>(1);
@@ -112,6 +114,7 @@ export class ChangeScopeWizardComponent {
    */
   readonly outcomeUnknown = signal(false);
   private lastApplyForced = false;
+  private answerLost = false;
 
   // ---------- computed ----------
   readonly directionLabel = computed(() => {
@@ -193,6 +196,10 @@ export class ChangeScopeWizardComponent {
 
   closeWizard(): void {
     this.isOpen.set(false);
+    if (this.answerLost) {
+      this.answerLost = false;
+      this.closedUnconfirmed.emit();
+    }
     // Defer reset so the close animation finishes cleanly.
     setTimeout(() => this.resetState(), 250);
   }
@@ -329,6 +336,7 @@ export class ChangeScopeWizardComponent {
 
     this.outcomeUnknown.set(false);
     this.lastApplyForced = force;
+    this.answerLost = false;
 
     this.service
       .apply(this.targetScope(), reasonToSend, force)
@@ -383,6 +391,7 @@ export class ChangeScopeWizardComponent {
     // The backend answered with its own error: the transaction is over and one
     // read is enough. Otherwise (no answer, gateway timeout) it may be running.
     const answered = !!err?.status && err.status !== 502 && err.status !== 504;
+    if (!answered) this.answerLost = true;
 
     this.verifying.set(true);
     timer(0, LOST_RESPONSE_CHECK_INTERVAL_MS)
@@ -435,6 +444,7 @@ export class ChangeScopeWizardComponent {
   }
 
   private finishApplied(result: OperatingScopeApplyResult): void {
+    this.answerLost = false;
     // The page refreshes menu and state even if the wizard was closed.
     if (this.isOpen()) {
       this.applyError.set(null);
@@ -452,7 +462,7 @@ export class ChangeScopeWizardComponent {
 
   private serverErrorMessage(err: HttpErrorResponse | null): string {
     return err?.error?.error_code === 'SYS_BUSY_001'
-      ? 'El sistema está ocupado y el cambio no se completó.'
+      ? 'El sistema está ocupado y no se cambió nada.'
       : 'El servidor tuvo un problema al aplicar el cambio.';
   }
 

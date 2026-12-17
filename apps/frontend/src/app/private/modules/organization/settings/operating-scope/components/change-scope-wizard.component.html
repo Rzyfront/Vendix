@@ -296,23 +296,26 @@
           </p>
         </div>
 
-        <div
-          class="rounded-lg bg-[var(--color-surface)] p-3 text-xs text-[var(--color-text-secondary)]"
-        >
-          <p>
-            Anterior: <strong>{{ scopeLabel(r.previous_scope) }}</strong>
-          </p>
-          @if (r.audit_log_id) {
+        <!-- A retry of a change already applied answers with the same mode. -->
+        @if (r.previous_scope !== r.new_scope) {
+          <div
+            class="rounded-lg bg-[var(--color-surface)] p-3 text-xs text-[var(--color-text-secondary)]"
+          >
             <p>
-              Audit log ID: <strong>#{{ r.audit_log_id }}</strong>
+              Anterior: <strong>{{ scopeLabel(r.previous_scope) }}</strong>
             </p>
-          }
-          @if (r.forced) {
-            <p class="mt-1 text-yellow-700">
-              <strong>Forzado:</strong> sí (registrado en audit_logs)
-            </p>
-          }
-        </div>
+            @if (r.audit_log_id) {
+              <p>
+                Audit log ID: <strong>#{{ r.audit_log_id }}</strong>
+              </p>
+            }
+            @if (r.forced) {
+              <p class="mt-1 text-yellow-700">
+                <strong>Forzado:</strong> sí (registrado en audit_logs)
+              </p>
+            }
+          </div>
+        }
       </div>
     }
   }

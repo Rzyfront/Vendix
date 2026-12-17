@@ -149,8 +149,30 @@ describe('ChangeScopeWizardComponent (QUI-1269)', () => {
     jasmine.clock().tick(10000);
 
     expect(service.getCurrent).toHaveBeenCalledTimes(1);
-    expect(wizard.applyError()).toContain('El sistema está ocupado');
+    expect(wizard.applyError()).toContain(
+      'El sistema está ocupado y no se cambió nada. La organización sigue en modo Organización',
+    );
     expect(wizard.applyError()).not.toContain('Se perdió la respuesta');
+  });
+
+  it('al cerrar tras una respuesta perdida pide releer el modo; si hubo respuesta, no', () => {
+    const closed = jasmine.createSpy('closedUnconfirmed');
+    wizard.closedUnconfirmed.subscribe(closed);
+    service.getCurrent.and.returnValue(of(state('ORGANIZATION')));
+
+    failWith(503, { error_code: 'SYS_BUSY_001' });
+    wizard.applyChange();
+    jasmine.clock().tick(10000);
+    wizard.closeWizard();
+    expect(closed).not.toHaveBeenCalled();
+
+    jasmine.clock().tick(1000);
+    wizard.goToPreview();
+    failWith(0);
+    wizard.applyChange();
+    jasmine.clock().tick(10000);
+    wizard.closeWizard();
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it('no ofrece forzar cuando el bloqueo es el modo fiscal', () => {
