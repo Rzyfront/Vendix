@@ -46,6 +46,34 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(post.calls.mostRecent().args[1].order_id).toBe(41);
   });
 
+  it('QUI-1284: venta con envío, crédito y borrador llevan el código de vendedor; sin código no viaja la llave', async () => {
+    const send = async (payload: object) => {
+      const withCode = new PosPaymentService(
+        { post } as any,
+        { getUserId: () => 1, getStoreIdOrThrow: () => 1 } as any,
+        { isEnabled: false, getRegisterId: () => null } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        { payload: () => payload } as any,
+      );
+      const bodies: any[] = [];
+      const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+      for (const request of [
+        withCode.processShippingSale(cart(null), shipping, null, 'current_user'),
+        withCode.processCreditSaleWithTerms(cart(null), credit, 'current_user'),
+        withCode.saveDraft(cart(null), 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        bodies.push(post.calls.mostRecent().args[1]);
+      }
+      return bodies;
+    };
+    expect((await send({ seller_code: 'A1' })).map((b) => b.seller_code)).toEqual(['A1', 'A1', 'A1']);
+    expect((await send({})).some((b) => 'seller_code' in b)).toBeFalse();
+  });
+
   it('omits order_id for a fresh cart', async () => {
     await firstValueFrom(service.processShippingSale(cart(null), shipping, null, 'current_user'));
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();

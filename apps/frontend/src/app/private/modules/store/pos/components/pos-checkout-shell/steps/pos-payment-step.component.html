@@ -3,6 +3,11 @@
      <app-modal> ni Resumen/Cliente. El tipo de servicio (fulfillment) y la
      mesa viven ahora en el paso Entrega (`app-pos-entrega-step`). -->
 <div class="payment-step pos-payment-context">
+  <app-pos-seller-code-field
+    [orderId]="sellerOrderId()"
+    [askWithoutSeller]="askSellerWithoutOwner()"
+    [disabled]="isProcessing()"
+  ></app-pos-seller-code-field>
   <!-- Bloque de RECOLECCIÓN de pago delegado al collector headless. La
        orquestación (cliente, caja, horario, polling Wompi POST-submit) vive en
        este step; el fulfillment/mesa los provee el paso Entrega por input. -->

@@ -1,3 +1,7 @@
+import {
+  readSellerCodePolicy,
+  resolvePosSellerUserId,
+} from '../sellers/pos-seller.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
@@ -220,6 +224,8 @@ export interface CreateOpenSessionArgs {
   tableId: number;
   storeId: number;
   openedBy: number | null;
+  /** QUI-1284 — dueño del código digitado; sin él, el vendedor es quien abre. */
+  sellerUserId?: number | null;
   customerId: number | null;
   channel: 'pos' | 'ecommerce';
   deliveryType: 'direct_delivery' | 'dine_in';
@@ -486,6 +492,7 @@ export class TableSessionsService {
       data: {
         store_id: args.storeId,
         created_by_user_id: args.openedBy ?? null,
+        ...(args.sellerUserId ? { seller_user_id: args.sellerUserId } : {}),
         customer_id: args.customerId,
         // ADR-9 — cliente y alias son excluyentes (CHECK
         // `orders_customer_xor_alias`). Si la mesa se abre con cliente, el
@@ -616,6 +623,15 @@ export class TableSessionsService {
       }
     }
     const customerId = dto.customer_id ?? null;
+    // QUI-1284: abrir la mesa no cobra, así que aquí el código nunca se exige.
+    const sellerUserId = dto.seller_code
+      ? await resolvePosSellerUserId(this.prisma, {
+          storeId,
+          policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+          sellerCode: dto.seller_code,
+          isDraft: true,
+        })
+      : null;
 
     // 3. ATOMIC: create order (empty items) + table_session + flip
     //    table status to 'occupied'. Delegates to the shared
@@ -625,6 +641,7 @@ export class TableSessionsService {
       tableId: dto.table_id,
       storeId,
       openedBy: userId,
+      sellerUserId,
       customerId,
       channel: 'pos',
       deliveryType: 'dine_in',

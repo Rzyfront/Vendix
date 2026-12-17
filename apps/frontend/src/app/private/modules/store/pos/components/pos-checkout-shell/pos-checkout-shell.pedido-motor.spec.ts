@@ -20,6 +20,7 @@ import { PosShippingQuoteNoticeComponent } from './steps/pos-shipping-quote-noti
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { PosShippingService } from '../../services/pos-shipping.service';
 import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
@@ -79,6 +80,8 @@ class PaymentStub {
   readonly tableId = input<number | null>(null);
   readonly fulfillment = input('entrega');
   readonly sessionId = input<number | null>(null);
+  readonly sellerOrderId = input<number | null>(null);
+  readonly askSellerWithoutOwner = input(false);
   readonly isAnonymous = input(false);
   readonly isAlias = input(false);
   readonly customerAlias = input('');
@@ -96,6 +99,9 @@ class PaymentStub {
   readonly paymentReady = output<unknown>();
   readonly amountConfirmed = output<void>();
   readonly requestCustomer = output<void>();
+  focusSellerCode(): boolean {
+    return false;
+  }
 }
 
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
@@ -198,6 +204,8 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
         { provide: StoreSettingsFacade, useValue: { pos: () => null, checkout: () => null, settings: () => null } },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+        { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
         {
           provide: PosRestaurantIntegrationService,
           useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },

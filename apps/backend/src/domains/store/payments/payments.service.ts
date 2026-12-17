@@ -1329,7 +1329,16 @@ export class PaymentsService {
         this.prisma,
         {
           storeId: ctxStoreId,
-          policy: sellerPolicy,
+          // La exigencia es para ventas nuevas del POS: una orden ya guardada
+          // sin vendedor (p. ej. de la tienda en línea) no se bloquea.
+          policy: {
+            ...sellerPolicy,
+            required:
+              sellerPolicy.required &&
+              (createPosPaymentDto.order_id == null ||
+                createPosPaymentDto.table_session_id != null ||
+                createPosPaymentDto.table_id != null),
+          },
           sellerCode: createPosPaymentDto.seller_code,
           existingOrder: sellerPolicy.enabled
             ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
