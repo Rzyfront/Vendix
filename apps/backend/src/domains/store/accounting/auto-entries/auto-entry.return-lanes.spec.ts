@@ -592,3 +592,85 @@ describe('Devoluciones de una factura que contabilizó su propio ingreso (QUI-12
     expect(other.balance('417505')).toBe(800);
   });
 });
+
+describe('Re-emisión nominativa de una factura autorretenedora (QUI-1230)', () => {
+  const reissue = async (ctx: Ctx, new_id = 11) => {
+    const request: Row = {
+      order_id: ORDER,
+      invoice_id: 10,
+      status: 'processing',
+      new_invoice_id: null,
+    };
+    ctx.t.invoice_data_requests.push(request);
+    await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+    await ctx.invoice(new_id, { self: 25 });
+    Object.assign(request, { status: 'completed', new_invoice_id: new_id });
+  };
+
+  it('venta POS: factura original + nota espejo + factura nueva dejan UNA autorretención', async () => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { self: 25 });
+    expect(ctx.balance('236570')).toBe(-25);
+    await reissue(ctx);
+    expect(ctx.balance('236570')).toBe(-25);
+    expect(ctx.balance('135510')).toBe(25);
+    // The sale itself stays recognised once.
+    expect(ctx.balance('413505')).toBe(-1000);
+    expect(ctx.balance('417505')).toBe(0);
+    expect(ctx.balance('110505')).toBe(1190);
+  });
+
+  it('la nota espejo reintentada no reversa otra vez', async () => {
+    const ctx = build();
+    ctx.posSale();
+    await ctx.invoice(10, { self: 25 });
+    await reissue(ctx);
+    await ctx.note(20, 1000);
+    expect(ctx.balance('236570')).toBe(-25);
+  });
+
+  it('venta a crédito: el mismo neto', async () => {
+    const ctx = build();
+    ctx.t.accounting_entries.push({
+      id: 90,
+      organization_id: ORG,
+      status: 'posted',
+      source_type: 'credit_sale.created',
+      source_id: ORDER,
+      total_credit: 1190,
+      accounting_entry_lines: [],
+    });
+    await ctx.invoice(10, { self: 25 });
+    await reissue(ctx);
+    expect(ctx.balance('236570')).toBe(-25);
+    expect(ctx.balance('135510')).toBe(25);
+  });
+
+  it('factura que contabilizó su ingreso: el mismo neto, y la venta queda una vez', async () => {
+    const ctx = build();
+    await ctx.invoice(10, { self: 25 });
+    ctx.collect(1190);
+    await reissue(ctx);
+    expect(ctx.balance('236570')).toBe(-25);
+    expect(ctx.balance('413505') + ctx.balance('417505')).toBe(-1000);
+    expect(ctx.balance('240802')).toBe(-190);
+  });
+
+  it('devolución posterior: reversa la venta y la autorretención de la factura nueva', async () => {
+    for (const pos of [true, false]) {
+      const ctx = build();
+      if (pos) ctx.posSale();
+      await ctx.invoice(10, { self: 25 });
+      if (!pos) ctx.collect(1190);
+      await reissue(ctx);
+      await ctx.refund(31, 1000, { no_items: true });
+      await ctx.note(21, 1000, { of: 11, refund_id: 31 });
+      expect(ctx.balance('236570')).toBe(0);
+      expect(ctx.balance('135510')).toBe(0);
+      expect(ctx.balance('413505') + ctx.balance('417505')).toBe(0);
+      expect(ctx.balance('240802')).toBe(0);
+      expect(ctx.balance('110505')).toBe(0);
+    }
+  });
+});

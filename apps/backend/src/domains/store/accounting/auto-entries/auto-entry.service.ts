@@ -1568,6 +1568,50 @@ export class AutoEntryService {
     }
   }
 
+  /** L2/R3/QUI-1230 — autorretención taken back by an accepted credit note. */
+  private async reverseSelfWithholdingForCreditNote(data: {
+    invoice_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    total: number;
+    user_id?: number;
+  }): Promise<void> {
+    const source = {
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      source_type: 'credit_note.self_withholding_reversal',
+      source_id: data.invoice_id,
+    };
+    await this.guardedSelfWithholdingReversal(async () => {
+      const related = await this.prisma.withoutScope().invoices.findFirst({
+        where: { id: data.invoice_id, organization_id: data.organization_id },
+        select: {
+          related_invoice: { select: { id: true, total_amount: true } },
+        },
+      });
+      if (!related?.related_invoice) return;
+      if (
+        await this.selfWithholdingReversedByLane(
+          data.organization_id,
+          related.related_invoice.id,
+          ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
+          undefined,
+        )
+      )
+        return;
+      await this.reverseSelfWithholdingForNote({
+        ...source,
+        accounting_entity_id: data.accounting_entity_id,
+        original_invoice_id: related.related_invoice.id,
+        original_total: Number(related.related_invoice.total_amount ?? 0),
+        returned_total: data.total,
+        description: `Reversa autorretención nota crédito #${data.invoice_id}`,
+        user_id: data.user_id,
+      });
+    }, source);
+  }
+
   /**
    * Failed entries still waiting in the tray, with the lines their retry will
    * post. They count as posted when deciding how much is left to reverse;
@@ -5169,6 +5213,14 @@ export class AutoEntryService {
     /** `invoice_id` is a platform `fiscal_transmissions.id` (see AutoEntryEventData). */
     platform_transmission?: boolean;
   }) {
+    // L2: a credit note over a self-withholding invoice reverses its
+    // autorretención, whatever happens to the sale below. QUI-1230: the mirror
+    // note of a nominative re-issue posts no sale entry, but the original
+    // invoice and the new one each booked their own autorretención.
+    if (!data.platform_transmission) {
+      await this.reverseSelfWithholdingForCreditNote(data);
+    }
+
     // Factura de origen omitida porque su venta ya se reconoció en el carril POS
     // (`not_applicable`, ver findPriorSaleRecognition): la 1305 nunca se debitó,
     // así que la NC no puede acreditarla. Un solo carril reversa la venta por
@@ -5339,50 +5391,6 @@ export class AutoEntryService {
         source_id: data.invoice_id,
       })),
     );
-
-    // L2: a credit note over a self-withholding invoice reverses its
-    // autorretención in proportion to the note. R3: unless a refund / return
-    // of the same invoice already did (one lane per economic event).
-    if (!data.platform_transmission) {
-      await this.guardedSelfWithholdingReversal(
-        async () => {
-          const related = await this.prisma.withoutScope().invoices.findFirst({
-            where: { id: data.invoice_id, organization_id: data.organization_id },
-            select: {
-              related_invoice: { select: { id: true, total_amount: true } },
-            },
-          });
-          if (!related?.related_invoice) return;
-          if (
-            await this.selfWithholdingReversedByLane(
-              data.organization_id,
-              related.related_invoice.id,
-              ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
-              undefined,
-            )
-          )
-            return;
-          await this.reverseSelfWithholdingForNote({
-            organization_id: data.organization_id,
-            store_id: data.store_id,
-            accounting_entity_id: data.accounting_entity_id,
-            original_invoice_id: related.related_invoice.id,
-            original_total: Number(related.related_invoice.total_amount ?? 0),
-            returned_total: data.total,
-            source_type: 'credit_note.self_withholding_reversal',
-            source_id: data.invoice_id,
-            description: `Reversa autorretención nota crédito #${data.invoice_id}`,
-            user_id: data.user_id,
-          });
-        },
-        {
-          organization_id: data.organization_id,
-          store_id: data.store_id,
-          source_type: 'credit_note.self_withholding_reversal',
-          source_id: data.invoice_id,
-        },
-      );
-    }
 
     return this.createAutoEntry({
       source_type: 'credit_note.accepted',
