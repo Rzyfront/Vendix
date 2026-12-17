@@ -81,6 +81,55 @@ describe('OrdersService.updateSeller', () => {
     expect(order.registered_by).toEqual({ user_id: 9, name: 'Carla Mora' });
   });
 
+  it('detalle: dos abonos de Cartera de personas distintas salen con su cobrador y monto', async () => {
+    const { service, prisma } = build();
+    const luisa = { id: 4, first_name: 'Luisa', last_name: 'Gil' };
+    prisma.ar_payments = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, amount: 40000, payment_date: new Date('2026-12-01'), payment_method: 'cash', created_by: 3 },
+        { id: 2, amount: 60000, payment_date: new Date('2026-12-02'), payment_method: 'transfer', created_by: 4 },
+        { id: 3, amount: 5000, payment_date: new Date('2026-12-03'), payment_method: null, created_by: null },
+      ]),
+    };
+    prisma.users = { findMany: jest.fn().mockResolvedValue([juan, luisa]) };
+    const order: any = { id: 10, store_id: 1, channel: 'pos', payments: [] };
+
+    await service.attachReceivableCollections(order);
+
+    expect(prisma.ar_payments.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          payment_id: null,
+          accounts_receivable: {
+            store_id: 1,
+            source_type: { in: ['credit_sale', 'order'] },
+            source_id: 10,
+          },
+        },
+      }),
+    );
+    expect(prisma.users.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [3, 4] } } }),
+    );
+    expect(
+      order.receivable_collections.map((row: any) => [row.amount, row.collector]),
+    ).toEqual([
+      [40000, { kind: 'user', user_id: 3, name: 'Juan Paz' }],
+      [60000, { kind: 'user', user_id: 4, name: 'Luisa Gil' }],
+      [5000, { kind: 'unrecorded', user_id: null, name: 'Sin registro' }],
+    ]);
+  });
+
+  it('detalle: sin abonos de Cartera no consulta personas', async () => {
+    const { service, prisma } = build();
+    prisma.ar_payments = { findMany: jest.fn().mockResolvedValue([]) };
+    prisma.users = { findMany: jest.fn() };
+    const order: any = { id: 10, store_id: 1, payments: [] };
+    await service.attachReceivableCollections(order);
+    expect(order.receivable_collections).toEqual([]);
+    expect(prisma.users.findMany).not.toHaveBeenCalled();
+  });
+
   it('elegir al mismo vendedor no escribe nada', async () => {
     const { service, prisma, history } = build({ member: { user: juan } });
     await service.updateSeller(10, 3);

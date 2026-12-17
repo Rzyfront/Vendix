@@ -1,4 +1,4 @@
-import { STAFF_CREATOR_WHERE } from '../../sellers/order-people.util';
+import { staffCreatorWhere } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -793,12 +793,13 @@ describe('SalesAnalyticsService', () => {
       await service.getSalesByUser({ page: 1, limit: 10 } as any);
 
       const { where } = prisma.orders.findMany.mock.calls[0][0] as any;
+      expect(where.store_id).toBe(1);
       expect(where.OR).toEqual([
         { seller_user_id: { not: null } },
         {
           seller_user_id: null,
           created_by_user_id: { not: null },
-          users_orders_created_by: STAFF_CREATOR_WHERE,
+          users_orders_created_by: staffCreatorWhere(1),
         },
       ]);
       expect(where.payments).toBeUndefined();

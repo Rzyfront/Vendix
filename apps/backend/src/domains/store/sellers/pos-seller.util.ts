@@ -23,6 +23,7 @@ export function readSellerCodePolicy(settings: unknown): SellerCodePolicy {
 
 /** Lo que hay que leer de una orden guardada para saber quién es su vendedor. */
 export const ORDER_SELLER_SELECT = {
+  store_id: true,
   users_orders_seller: { select: ORDER_PERSON_SELECT },
   users_orders_created_by: { select: ORDER_CREATOR_SELECT },
 } satisfies Prisma.ordersSelect;

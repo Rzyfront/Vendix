@@ -16,6 +16,8 @@ import { readSellerCodePolicy } from '../../sellers/pos-seller.util';
  *   que imprimía antes.
  */
 export interface PrintPeopleOrder {
+  /** Tienda de la orden: solo cuentan los roles del creador en ella. */
+  store_id: number;
   channel?: string | null;
   users_orders_seller?: OrderPerson | null;
   users_orders_created_by?: OrderCreator | null;

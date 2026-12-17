@@ -279,6 +279,11 @@ export interface Order {
   /** QUI-1284 — quién registró la orden. */
   registered_by?: OrderPerson | null;
   /**
+   * QUI-1284 — abonos recibidos desde Cartera (sin fila en `payments`), cada uno
+   * con quién lo cobró. Solo los trae el detalle.
+   */
+  receivable_collections?: ReceivableCollection[];
+  /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
    * practicó sobre el cobro). Informativas: se declaran ante la DIAN, no son
    * saldo por cobrar. Solo las trae el detalle (`GET /store/orders/:id`).
@@ -781,6 +786,16 @@ export interface PaymentCollector {
   kind: 'user' | 'online' | 'unrecorded';
   user_id: number | null;
   name: string | null;
+}
+
+/** QUI-1284 — abono de Cartera de la orden; siempre lo recibió una persona. */
+export interface ReceivableCollection {
+  id: number;
+  /** Igual que `Payment.amount`: lo que recibió quien registró el abono. */
+  amount: number;
+  payment_date: string;
+  payment_method: string | null;
+  collector: PaymentCollector;
 }
 
 export interface Payment {

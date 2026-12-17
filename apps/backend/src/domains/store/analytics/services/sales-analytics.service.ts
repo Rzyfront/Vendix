@@ -38,7 +38,7 @@ import {
   sharesOfTotal,
   sqlStateList,
 } from '../analytics-metrics.contract';
-import { STAFF_CREATOR_WHERE, collectedByWhere } from '../../sellers/order-people.util';
+import { collectedByWhere, staffCreatorWhere } from '../../sellers/order-people.util';
 import {
   ORDER_PAYMENT_MEANS_INCLUDE,
   resolveOrderPaymentLabel,
@@ -1580,7 +1580,10 @@ export class SalesAnalyticsService {
   ): Prisma.ordersWhereInput {
     const sellers = query.seller_user_id;
     const collectors = query.collected_by_user_id;
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     return {
+      store_id: storeId,
       state: { in: [...this.COMPLETED_STATES] },
       created_at: { gte: startDate, lte: endDate },
       OR: [
@@ -1588,7 +1591,7 @@ export class SalesAnalyticsService {
         {
           seller_user_id: null,
           created_by_user_id: sellers?.length ? { in: sellers } : { not: null },
-          users_orders_created_by: STAFF_CREATOR_WHERE,
+          users_orders_created_by: staffCreatorWhere(storeId),
         },
       ],
       ...(collectors?.length && {

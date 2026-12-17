@@ -5,6 +5,7 @@ import {
   orderSeller,
   paymentCollector,
   personName,
+  receivableCollector,
 } from '../sellers/order-people.util';
 import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { findActiveSellerById } from '../sellers/seller-code.util';
@@ -2351,6 +2352,7 @@ export class OrdersService {
     await this.signOrderItemImages(order);
 
     this.attachOrderPeople(order);
+    await this.attachReceivableCollections(order);
 
     this.attachProductionInfo(order);
     await this.attachProductionRecipeStates(order);
@@ -8020,6 +8022,54 @@ export class OrdersService {
   }
 
   /**
+   * QUI-1284 — abonos recibidos desde Cartera. `registerPayment` los guarda en
+   * `ar_payments` (con `created_by`) sin fila en `payments`, así que
+   * {@link attachOrderPeople} no los ve. Solo los que no tienen `payment_id`: los
+   * que sí lo tienen ya salen en `order.payments` con su cobrador.
+   */
+  private async attachReceivableCollections(order: any): Promise<void> {
+    const rows = await this.prisma.ar_payments.findMany({
+      where: {
+        payment_id: null,
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+      },
+      select: {
+        id: true,
+        amount: true,
+        payment_date: true,
+        payment_method: true,
+        created_by: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    const userIds = [
+      ...new Set<number>(
+        rows.flatMap((row) => (row.created_by ? [row.created_by] : [])),
+      ),
+    ];
+    const people = userIds.length
+      ? await this.prisma.users.findMany({
+          where: { id: { in: userIds } },
+          select: ORDER_PERSON_SELECT,
+        })
+      : [];
+    const byId = new Map(people.map((person) => [person.id, person]));
+    order.receivable_collections = rows.map((row) => ({
+      id: row.id,
+      amount: row.amount,
+      payment_date: row.payment_date,
+      payment_method: row.payment_method,
+      collector: receivableCollector(
+        row.created_by ? byId.get(row.created_by) : null,
+      ),
+    }));
+  }
+
+  /**
    * QUI-1284 — corrige el vendedor de una orden. Exige permiso propio, valida que
    * el nuevo vendedor sea un usuario activo de la tienda y deja en el historial
    * quién lo cambió, el anterior y el nuevo. No toca quién cobró ni los pagos.
@@ -8045,7 +8095,7 @@ export class OrdersService {
           users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         },
       });
-      const previous = order ? orderSeller(order) : null;
+      const previous = order ? orderSeller({ ...order, store_id: storeId }) : null;
       if (previous?.user_id === next.id) return;
       await tx.orders.updateMany({
         where: { id: orderId, store_id: storeId },

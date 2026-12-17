@@ -1952,6 +1952,16 @@
                     <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Cobrado por</dt>
                     <dd class="font-semibold text-gray-900" data-testid="order-collected-by">{{ collectorNames().length > 0 ? collectorNames().join(', ') : 'Aún sin cobros' }}</dd>
                   </div>
+                  @if (order()?.receivable_collections?.length) {
+                    <div class="sm:col-span-2">
+                      <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Abonos en Cartera</dt>
+                      @for (abono of order()?.receivable_collections ?? []; track abono.id) {
+                        <dd class="text-gray-900" data-testid="order-receivable-collection">
+                          {{ abono.amount | currency }} · {{ paymentCollectorLabel(abono) }}
+                        </dd>
+                      }
+                    </div>
+                  }
                 </dl>
                 @if (canCorrectSeller()) {
                   <app-button variant="outline-secondary" size="sm" (clicked)="openSellerModal()" data-testid="order-correct-seller">

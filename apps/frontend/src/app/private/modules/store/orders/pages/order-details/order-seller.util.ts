@@ -18,10 +18,14 @@ export function paymentCollectorLabel(
 
 /** Nombres distintos de quienes recibieron los pagos de la orden. */
 export function orderCollectorNames(
-  order: Pick<Order, 'payments'> | null | undefined,
+  order: Pick<Order, 'payments' | 'receivable_collections'> | null | undefined,
 ): string[] {
   const names: string[] = [];
-  for (const payment of order?.payments ?? []) {
+  const received = [
+    ...(order?.payments ?? []),
+    ...(order?.receivable_collections ?? []),
+  ];
+  for (const payment of received) {
     const label = paymentCollectorLabel(payment);
     if (label && !names.includes(label)) names.push(label);
   }

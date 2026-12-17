@@ -24,10 +24,14 @@ export const ORDER_PERSON_SELECT = {
 
 const CUSTOMER_ROLE = 'customer';
 
-/** Quien registró la orden, con los roles que dicen si cuenta como vendedor. */
+/**
+ * Quien registró la orden, con los roles que dicen si cuenta como vendedor. Trae
+ * `store_id` de cada rol: solo cuentan los de la tienda de la orden o los de toda
+ * la organización (`store_id` nulo).
+ */
 export const ORDER_CREATOR_SELECT = {
   ...ORDER_PERSON_SELECT,
-  user_roles: { select: { roles: { select: { name: true } } } },
+  user_roles: { select: { store_id: true, roles: { select: { name: true } } } },
 } satisfies Prisma.usersSelect;
 
 /**
@@ -37,21 +41,36 @@ export const ORDER_CREATOR_SELECT = {
  * Es cliente quien tiene ÚNICAMENTE el rol de cliente. Un empleado que también
  * compra conserva sus ventas, y también alguien a quien ya le quitaron los roles.
  *
+ * Solo cuentan sus roles en la tienda de la orden o en toda la organización: ser
+ * cajero en otra tienda no lo hace vendedor en esta.
+ *
  * La regla tiene tres formas que deben dar lo mismo: esta, el filtro
- * {@link STAFF_CREATOR_WHERE} y el SQL {@link SELLER_ID_SQL}.
+ * {@link staffCreatorWhere} y el SQL {@link SELLER_ID_SQL}.
  */
-export function isStaffCreator(creator: OrderCreator): boolean {
-  const roles = (creator.user_roles ?? []).flatMap((row) => row.roles?.name ?? []);
+export function isStaffCreator(creator: OrderCreator, storeId: number): boolean {
+  const roles = (creator.user_roles ?? [])
+    .filter((row) => row.store_id == null || row.store_id === storeId)
+    .flatMap((row) => row.roles?.name ?? []);
   return roles.length === 0 || roles.some((role) => role !== CUSTOMER_ROLE);
 }
 
-/** {@link isStaffCreator} como filtro sobre `users`. */
-export const STAFF_CREATOR_WHERE = {
-  OR: [
-    { user_roles: { none: { roles: { name: CUSTOMER_ROLE } } } },
-    { user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE } } } } },
-  ],
-} satisfies Prisma.usersWhereInput;
+/**
+ * {@link isStaffCreator} como filtro sobre `users`, para órdenes de `storeId`
+ * (el llamador ya filtra las órdenes por esa tienda).
+ */
+export function staffCreatorWhere(storeId: number): Prisma.usersWhereInput {
+  const inStore = { OR: [{ store_id: null }, { store_id: storeId }] };
+  return {
+    OR: [
+      { user_roles: { none: { ...inStore, roles: { name: CUSTOMER_ROLE } } } },
+      {
+        user_roles: {
+          some: { ...inStore, roles: { name: { not: CUSTOMER_ROLE } } },
+        },
+      },
+    ],
+  };
+}
 
 /**
  * Único tipo de movimiento que registra un cobro con `payment_id`. Lo usan la
@@ -79,7 +98,7 @@ export interface OrderPerson {
 
 /** `user_roles` es obligatorio: sin él no se sabe si el creador es un cliente. */
 export interface OrderCreator extends OrderPerson {
-  user_roles: Array<{ roles: { name: string } | null }>;
+  user_roles: Array<{ store_id?: number | null; roles: { name: string } | null }>;
 }
 
 export type CollectorKind = 'user' | 'online' | 'unrecorded';
@@ -105,12 +124,14 @@ export function personName(person: OrderPerson | null | undefined): string {
 }
 
 export function orderSeller(order: {
+  store_id: number;
   users_orders_seller?: OrderPerson | null;
   users_orders_created_by?: OrderCreator | null;
 }): { user_id: number; name: string } | null {
   const creator = order.users_orders_created_by;
   const person =
-    order.users_orders_seller ?? (creator && isStaffCreator(creator) ? creator : null);
+    order.users_orders_seller ??
+    (creator && isStaffCreator(creator, order.store_id) ? creator : null);
   return person ? { user_id: person.id, name: personName(person) } : null;
 }
 
@@ -127,6 +148,18 @@ export function paymentCollector(
   }
   return isOnlinePayment(payment, channel)
     ? { kind: 'online', user_id: null, name: COLLECTOR_ONLINE_LABEL }
+    : { kind: 'unrecorded', user_id: null, name: COLLECTOR_UNRECORDED_LABEL };
+}
+
+/**
+ * Cobrador de un abono de Cartera sin `payment_id`: siempre lo registra una
+ * persona (`ar_payments.created_by`); sin ese dato, «Sin registro».
+ */
+export function receivableCollector(
+  person: OrderPerson | null | undefined,
+): PaymentCollector {
+  return person
+    ? { kind: 'user', user_id: person.id, name: personName(person) }
     : { kind: 'unrecorded', user_id: null, name: COLLECTOR_UNRECORDED_LABEL };
 }
 
@@ -177,7 +210,8 @@ export function collectedByWhere(userIds: number[]): Prisma.paymentsWhereInput {
 // ------------------------------------------------------------------- SQL crudo
 
 /**
- * Vendedor de la orden `o`; NULL si la registró un cliente. `bool_or` da NULL sin
+ * Vendedor de la orden `o`; NULL si la registró un cliente. Solo cuentan los
+ * roles de la tienda de la orden o de toda la organización. `bool_or` da NULL sin
  * roles (cuenta) y FALSE si todos son de cliente (no cuenta).
  */
 export const SELLER_ID_SQL = Prisma.sql`COALESCE(o.seller_user_id, CASE WHEN (
@@ -185,6 +219,7 @@ export const SELLER_ID_SQL = Prisma.sql`COALESCE(o.seller_user_id, CASE WHEN (
   FROM user_roles creator_roles
   JOIN roles creator_role ON creator_role.id = creator_roles.role_id
   WHERE creator_roles.user_id = o.created_by_user_id
+    AND (creator_roles.store_id IS NULL OR creator_roles.store_id = o.store_id)
 ) IS NOT FALSE THEN o.created_by_user_id END)`;
 
 /**
