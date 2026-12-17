@@ -22,6 +22,7 @@ import {
   ModalComponent,
   IconComponent,
   SpinnerComponent,
+  StationDepositLegendComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
@@ -29,6 +30,7 @@ import {
   consumableDepositOffCounterBlocker,
   linesMissingStationCharge,
   STATION_QUOTE_RETRY_MESSAGE,
+  stationChargeLegend,
   stationChargeOf,
 } from '../../utils/pos-station-deposit.util';
 import {
@@ -164,6 +166,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     FiscalModuleNoticeComponent,
     PosShippingQuoteNoticeComponent,
     SpinnerComponent,
+    StationDepositLegendComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -1310,6 +1313,13 @@ export class PosCheckoutShellComponent {
       (sum, item) => sum + Number(stationChargeOf(item)?.min_amount ?? 0),
       0,
     ),
+  );
+
+  /** QUI-1283: one explanation per reserved service whose station asks a deposit. */
+  readonly stationDepositLegends = computed(() =>
+    this.reservationItems()
+      .map((item) => stationChargeLegend(item))
+      .filter((legend) => legend !== null),
   );
 
   /** S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped. */

@@ -54,7 +54,18 @@ export interface PublicPaymentRequest {
   rejection_reason: string | null;
   has_receipt: boolean;
   methods: PublicPaymentMethod[];
+  /** QUI-1283: how the station treats this money; null or absent for any other request. */
+  station_deposit?: PublicStationDeposit | null;
 }
+
+export type PublicStationDeposit =
+  | {
+      mode: 'consumable';
+      optional: boolean;
+      leftover_policy: 'refund_or_credit' | 'minimum_spend';
+      accumulates_consumption: boolean;
+    }
+  | { mode: 'rental'; total_amount: number; balance_after: number };
 
 interface Envelope<T> {
   success: boolean;

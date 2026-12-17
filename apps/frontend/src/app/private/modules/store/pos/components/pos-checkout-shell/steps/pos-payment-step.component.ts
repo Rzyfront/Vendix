@@ -71,6 +71,7 @@ import {
   consumableDepositOffCounterBlocker,
   rentalMinimumBlocker,
   rentalMinimumTotal,
+  stationChargeLegend,
   salePaidNow,
   stationDepositSignature,
   stationDepositRejection,
@@ -394,6 +395,8 @@ export class PosPaymentStepComponent implements OnInit {
   private depositJustConfirmed = false;
   readonly depositModalOpen = signal(false);
   readonly depositModalAmount = signal(0);
+  /** QUI-1283: same name the cart legend shows. */
+  readonly depositModalTitle = signal('Anticipo de la estación');
   readonly depositModalSubtitle = signal<string | null>(null);
   private depositModalLineId: string | null = null;
   private depositModalMinimum = 0;
@@ -442,6 +445,7 @@ export class PosPaymentStepComponent implements OnInit {
     this.depositModalLineId = item.id;
     this.depositModalMinimum = minimum;
     this.depositModalAmount.set(minimum);
+    this.depositModalTitle.set(stationChargeLegend(item)?.title ?? 'Anticipo de la estación');
     this.depositModalSubtitle.set(
       [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
         .filter((part): part is string => !!part)

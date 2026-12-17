@@ -58,6 +58,8 @@ import {
   formatArrivalTime,
   isDateOnlyBookingService,
 } from '../../../store/reservations/utils/service-duration.util';
+import { StationDepositLegendComponent } from '../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
+import { stationDepositLegend } from '../../../../../shared/utils/station-deposit-legend.util';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 
 import { BookingCalendarComponent } from '../../components/booking/booking-calendar/booking-calendar.component';
@@ -87,6 +89,7 @@ import {
     BookingCalendarComponent,
     ProviderSelectorComponent,
     SlotGridComponent,
+    StationDepositLegendComponent,
   ],
   templateUrl: './booking.component.html',
   styleUrls: ['./booking.component.scss'],
@@ -419,6 +422,18 @@ export class BookingComponent implements OnInit {
     return charge?.mode === 'rental' && charge.max_amount != null && charge.max_amount > charge.min_amount;
   });
   readonly payFullRental = signal(false);
+  /** QUI-1283: name, amount and sentence of what is paid now; null when the station asks nothing. */
+  readonly chargeLegend = computed(() => {
+    const charge = this.onlineCharge();
+    if (!charge) return null;
+    return stationDepositLegend({
+      mode: charge.mode,
+      amount: this.canPayFullRental() && this.payFullRental() ? charge.max_amount : charge.min_amount,
+      total: charge.max_amount,
+      leftoverPolicy: charge.leftover_policy,
+      accumulatesConsumption: charge.accumulates_consumption,
+    });
+  });
   freeBookingTime = signal<string | null>(null);
   freeBookingEndTime = signal<string | null>(null);
   /**

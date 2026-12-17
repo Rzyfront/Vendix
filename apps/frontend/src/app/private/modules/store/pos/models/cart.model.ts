@@ -186,6 +186,10 @@ export interface StationLineCharge {
   /** `none`: the quote was read and the station asks nothing (tells it apart from a quote never read). */
   mode: 'rental' | 'consumable' | 'none';
   min_amount: number;
+  /** QUI-1283: only to explain the deposit (`rental`: value it is part of; `consumable`: the station rules). */
+  total_amount?: number;
+  leftover_policy?: 'refund_or_credit' | 'minimum_spend';
+  accumulates_consumption?: boolean;
 }
 
 export interface CartDiscount {
