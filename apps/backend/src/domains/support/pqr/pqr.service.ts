@@ -18,6 +18,42 @@ import {
   ticket_status_enum,
 } from '@prisma/client';
 
+/* ───────────────────────────── Source channels ────────────────────────────── */
+
+/**
+ * Server-assigned origin channel for PQR tickets (`support_tickets.source_channel`).
+ * Never read from client input:
+ *  - `public_form`: anonymous or storefront submissions via `POST /pqr`.
+ *    When `store_id` is set, the PQR is an end-customer request directed to the store.
+ *    When `store_id` is null, the PQR is a platform request directed to Vendix.
+ *  - `store_panel`: authenticated store-team requests created via `POST /store/support/pqr`
+ *    directed to Vendix support (visible to super-admin and to the owning store).
+ */
+export const PQR_SOURCE_CHANNELS = {
+  PUBLIC_FORM: 'public_form',
+  STORE_PANEL: 'store_panel',
+} as const;
+
+export type PqrSourceChannel =
+  (typeof PQR_SOURCE_CHANNELS)[keyof typeof PQR_SOURCE_CHANNELS];
+
+/**
+ * Canonical super-admin visibility filter for PQRs:
+ *  - Platform PQRs (`store_id: null`)
+ *  - Store-panel PQRs (`source_channel: 'store_panel'`)
+ * Storefront end-customer PQRs (`store_id != null` with `source_channel: 'public_form'`)
+ * remain isolated to their owning store/organization.
+ */
+export function buildSuperAdminPqrWhere(): Prisma.support_ticketsWhereInput {
+  return {
+    tags: { has: 'pqr' },
+    OR: [
+      { store_id: null },
+      { source_channel: PQR_SOURCE_CHANNELS.STORE_PANEL },
+    ],
+  };
+}
+
 /* ────────────────────────────── Event payloads ────────────────────────────── */
 
 export interface PqrCreatedEvent {
@@ -29,6 +65,7 @@ export interface PqrCreatedEvent {
     category: string;
     organization_id: number;
     store_id: number | null;
+    source_channel?: string;
   };
   contact: {
     name: string;
@@ -122,11 +159,41 @@ export class PqrService {
   ) {}
 
   /**
-   * Creates a PQR (Petición / Queja / Reclamo) ticket against the
-   * Vendix platform organization. The ticket is routed to the global
-   * admin inbox (admin@vendix.online) via the email service listener.
+   * Creates a PQR (Petición / Queja / Reclamo) ticket from the public
+   * endpoint (`POST /pqr`). Always stamps `source_channel = 'public_form'`
+   * server-side so callers cannot forge a store-panel origin.
    */
   async createPublic(dto: CreatePqrPublicDto, ip: string) {
+    return this.createPqrTicket(dto, ip, PQR_SOURCE_CHANNELS.PUBLIC_FORM);
+  }
+
+  /**
+   * Creates a PQR from the authenticated store admin panel
+   * (`POST /store/support/pqr`). Tenant scope (`storeId`, `organizationId`)
+   * and `source_channel = 'store_panel'` are pinned server-side from the
+   * verified session context — never trusted from the request body.
+   */
+  async createFromStorePanel(
+    dto: CreatePqrPublicDto,
+    scope: { storeId: number; organizationId: number },
+    ip: string,
+  ) {
+    return this.createPqrTicket(
+      {
+        ...dto,
+        store_id: scope.storeId,
+        organization_id: scope.organizationId,
+      },
+      ip,
+      PQR_SOURCE_CHANNELS.STORE_PANEL,
+    );
+  }
+
+  private async createPqrTicket(
+    dto: CreatePqrPublicDto,
+    ip: string,
+    sourceChannel: PqrSourceChannel,
+  ) {
     // 1. Resolve the owning organization.
     //
     // Two flows reach this endpoint:
@@ -211,7 +278,7 @@ export class PqrService {
             // P1-P4 by the DTO), otherwise default to P3 (medium).
             priority: dto.priority ?? ticket_priority_enum.P3,
             status: ticket_status_enum.NEW,
-            source_channel: 'public_form',
+            source_channel: sourceChannel,
             tags: ['pqr', dto.pqr_type.toLowerCase(), `ip:${ip}`],
             // Structured requester fields (preferred path)
             requester_first_name: dto.requester_first_name ?? inferredFirstName,
@@ -252,6 +319,7 @@ export class PqrService {
         category: ticket.category as string,
         organization_id: owningOrgId,
         store_id: ticket.store_id,
+        source_channel: ticket.source_channel,
       },
       contact: {
         name: dto.name,
@@ -603,24 +671,15 @@ export class PqrService {
       const ticket = await this.globalPrisma.support_tickets.findFirst({
         where: {
           id,
-          // PQR rows are tagged with 'pqr' by createPublic() (see
-          // pqr.service.ts line 177). This is the canonical, stable
-          // discriminator — we previously tried layering a category
-          // enum IN (...) check on top, but the running Prisma client
-          // (v7.4.1 in the container) crashed with PrismaClientValidationError
-          // because SUGGESTION wasn't in the deployed DB enum until the
-          // 20260627101500 migration runs. To keep the deployed build
-          // working regardless of migration state, we rely on the tags
-          // discriminator alone. Migration can add the enum-side
-          // check back once it's deployed everywhere.
-          tags: { has: 'pqr' },
-          store_id: null,
+          ...buildSuperAdminPqrWhere(),
         },
-        // Intentionally NOT including organization / store here — the
-        // mapping layer below only needs assigned_to + comments +
-        // status_history to render the admin view. Avoids pulling
-        // extra joins that aren't required by the response shape.
         include: {
+          organization: {
+            select: { id: true, name: true, slug: true },
+          },
+          store: {
+            select: { id: true, name: true, slug: true },
+          },
           assigned_to: {
             select: {
               id: true,
@@ -680,6 +739,9 @@ export class PqrService {
         success: true as const,
         data: {
           ...this.toAdminView(ticket),
+          category: ticket.category,
+          organization: ticket.organization ?? null,
+          store: ticket.store ?? null,
           description: ticket.description,
           requester_name: structuredName || requester.name,
           requester_first_name: firstName || undefined,
@@ -735,13 +797,17 @@ export class PqrService {
       requester_document_num?: string | null;
     },
     userId: number,
-    opts: { bypassStatusGuard?: boolean } = {},
+    opts: { bypassStatusGuard?: boolean; actor?: PqrResponseActor } = {},
   ) {
     const orgVendix = await this.getPlatformOrgOrThrow();
+    const scopeWhere =
+      opts.actor === 'platform' || opts.bypassStatusGuard
+        ? buildSuperAdminPqrWhere()
+        : this.buildPqrScope();
 
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: {
-        ...this.buildPqrScope(),
+        ...scopeWhere,
         id,
       },
     });
@@ -875,9 +941,13 @@ export class PqrService {
     userId: number,
     actor: PqrResponseActor = 'platform',
   ) {
+    const scopeWhere =
+      actor === 'platform'
+        ? buildSuperAdminPqrWhere()
+        : this.buildPqrScope();
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: {
-        ...this.buildPqrScope(),
+        ...scopeWhere,
         id,
       },
     });
@@ -959,10 +1029,19 @@ export class PqrService {
     return { success: true, data: this.toAdminView(updated) };
   }
 
-  async adminAssign(id: number, dto: AssignPqrDto, userId: number) {
+  async adminAssign(
+    id: number,
+    dto: AssignPqrDto,
+    userId: number,
+    actor: PqrResponseActor = 'platform',
+  ) {
+    const scopeWhere =
+      actor === 'platform'
+        ? buildSuperAdminPqrWhere()
+        : this.buildPqrScope();
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: {
-        ...this.buildPqrScope(),
+        ...scopeWhere,
         id,
       },
     });
@@ -1023,17 +1102,14 @@ export class PqrService {
     commentId: number,
     content: string,
     userId: number,
+    actor: PqrResponseActor = 'platform',
   ) {
-    // Mirror adminAddComment (commit 90588eea): drop the org-scope
-    // OR filter. The previous where clause required the ticket to
-    // belong to either the caller's org OR orgVendix, which silently
-    // excluded tenant-scoped PQRs when called by super-admin
-    // (callerOrgId is null/unrelated for them). The tag-based
-    // discriminator alone is enough — super-admin by design reaches
-    // every PQRS, and the authorship gate below still blocks
-    // cross-role rewriting.
+    const scopeWhere =
+      actor === 'platform'
+        ? buildSuperAdminPqrWhere()
+        : this.buildPqrScope();
     const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: { id, tags: { has: 'pqr' } },
+      where: { id, ...scopeWhere },
       select: { id: true, ticket_number: true, status: true },
     });
     if (!ticket) {
@@ -1106,21 +1182,12 @@ export class PqrService {
     userId: number,
     actor: PqrResponseActor = 'platform',
   ) {
-    // NOTE: we previously scoped by organization_id: orgVendix.id here
-    // assuming platform-wide PQRs only ever live under the Vendix
-    // platform org. That's only true for /api/public/pqr (anonymous
-    // storefront submissions with no tenant context). Store-admin
-    // "Nueva solicitud" creates PQRS under the owning org (e.g.
-    // Nike's org_id=6), which the previous filter excluded — so
-    // super-admin writes silently 404'd on tenant-scoped PQRS even
-    // though superAdminFindOne happily returned them.
-    //
-    // Mirror the read path: any row with tag 'pqr' is fair game.
-    // The frontend is the source of truth for tenant boundary (a
-    // store-admin writing to a Nike-owned PQRS is blocked upstream
-    // by org-scope guards; super-admin reaches everything by design).
+    const scopeWhere =
+      actor === 'platform'
+        ? buildSuperAdminPqrWhere()
+        : this.buildPqrScope();
     const ticket = await this.globalPrisma.support_tickets.findFirst({
-      where: { id, tags: { has: 'pqr' } },
+      where: { id, ...scopeWhere },
     });
     if (!ticket) {
       throw new VendixHttpException(ErrorCodes.SUP_PQR_003);

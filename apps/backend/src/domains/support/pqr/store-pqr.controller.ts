@@ -6,8 +6,10 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import { Request } from 'express';
 import {
   IsEmail,
   IsIn,
@@ -27,7 +29,10 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { extractClientIp } from '@common/utils/client-ip.util';
+import { SkipSubscriptionGate } from '../../store/subscriptions/decorators/skip-subscription-gate.decorator';
 import { PqrService } from './pqr.service';
+import { CreatePqrPublicDto } from './dto/create-pqr-public.dto';
 import { PqrQueryDto } from './dto/pqr-query.dto';
 import { UpdatePqrDto } from './dto/update-pqr.dto';
 import { UpdatePqrStatusDto } from './dto/update-pqr-status.dto';
@@ -101,6 +106,43 @@ export class EditPqrContentDto {
 @ApiBearerAuth()
 export class StorePqrController {
   constructor(private readonly pqrService: PqrService) {}
+
+  /**
+   * Creates a PQR from the store admin panel directed to Vendix support.
+   * Server-pinned tenant scope (JWT) and `source_channel = 'store_panel'`
+   * distinguish these requests from storefront end-customer PQRs without
+   * trusting client-supplied origin or tenant identifiers.
+   */
+  @Post()
+  @SkipSubscriptionGate()
+  @ApiOperation({
+    summary: 'Create a PQR from the store panel (directed to Vendix support)',
+  })
+  @ApiResponse({ status: 201, description: 'PQR created successfully' })
+  async create(@Body() dto: CreatePqrPublicDto, @Req() req: Request) {
+    const storeId = RequestContextService.getStoreId();
+    const organizationId = RequestContextService.getOrganizationId();
+    if (!storeId || !organizationId) {
+      throw new VendixHttpException(ErrorCodes.AUTH_CONTEXT_001);
+    }
+
+    const ip = extractClientIp(req);
+    const ticket = await this.pqrService.createFromStorePanel(
+      dto,
+      { storeId, organizationId },
+      ip,
+    );
+
+    return {
+      success: true,
+      data: {
+        id: ticket.id,
+        ticket_number: ticket.ticket_number,
+        message:
+          'Hemos recibido tu PQRS. Te responderemos pronto a ' + dto.email + '.',
+      },
+    };
+  }
 
   @Get()
   @Permissions('store:support:pqr:read')
@@ -180,6 +222,7 @@ export class StorePqrController {
         requester_document_num: dto.requester_document_num,
       },
       userId,
+      { actor: 'store' },
     );
   }
 
@@ -204,7 +247,7 @@ export class StorePqrController {
     @Body() dto: AssignPqrDto,
   ) {
     const userId = this.requireUserId();
-    return this.pqrService.adminAssign(+id, dto, userId);
+    return this.pqrService.adminAssign(+id, dto, userId, 'store');
   }
 
   @Post(':id/comments')
@@ -247,6 +290,7 @@ export class StorePqrController {
       +commentId,
       dto.content,
       userId,
+      'store',
     );
   }
 

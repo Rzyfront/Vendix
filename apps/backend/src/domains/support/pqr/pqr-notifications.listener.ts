@@ -10,6 +10,7 @@ import {
 } from '../../store/notifications/flows/notification-flow-policy.service';
 import { NotificationDispatcher } from '../../store/notifications/notification-dispatcher.service';
 import {
+  PQR_SOURCE_CHANNELS,
   PqrCreatedEvent,
   PqrResponseSentEvent,
 } from './pqr.service';
@@ -127,7 +128,10 @@ export class PqrNotificationsListener {
         SUGGESTION: 'Sugerencia',
       }[pqrType] ?? pqrType;
 
-      if (ticket.store_id) {
+      const isStorePanelPqr =
+        ticket.source_channel === PQR_SOURCE_CHANNELS.STORE_PANEL;
+
+      if (ticket.store_id && !isStorePanelPqr) {
         const flow = await this.flowPolicy.resolveEmission(ticket.store_id, 'pqr_new');
         // The email of «Nueva PQR» goes to the store address from
         // `PqrEmailService`: here only the bell.
@@ -238,7 +242,8 @@ export class PqrNotificationsListener {
         return;
       }
 
-      // PQR without store → super-admin platform feed (QUI-658).
+      // Platform PQR (no store) or store-panel PQR directed to Vendix →
+      // super-admin platform feed (QUI-658 / QUI-1271).
       const notified = await this.platformNotifications.notifyPlatform({
         type: 'pqr_new',
         title: `Nueva ${typeLabel}: ${ticket.ticket_number}`,

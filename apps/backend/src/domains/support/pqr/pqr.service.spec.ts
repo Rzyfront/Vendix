@@ -1,6 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { PqrService } from './pqr.service';
+import {
+  PqrService,
+  PQR_SOURCE_CHANNELS,
+  buildSuperAdminPqrWhere,
+} from './pqr.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
@@ -31,6 +35,9 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       findUnique: jest.fn(),
     },
     support_comments: {
+      create: jest.fn(),
+    },
+    support_status_history: {
       create: jest.fn(),
     },
     support_tickets: {
@@ -183,6 +190,7 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       expect(createData.store_id).toBe(10);
       expect(createData.title).toBe('Demora en entrega');
       expect(createData.requester_email).toBe('juan@gmail.com');
+      expect(createData.source_channel).toBe(PQR_SOURCE_CHANNELS.PUBLIC_FORM);
       expect(createData.tags).toEqual(['pqr', 'claim', 'ip:127.0.0.1']);
 
       expect(mockEventEmitter.emit).toHaveBeenCalledWith(
@@ -191,6 +199,7 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
           ticket: expect.objectContaining({
             organization_id: 6,
             store_id: 10,
+            source_channel: PQR_SOURCE_CHANNELS.PUBLIC_FORM,
             title: 'Demora en entrega',
           }),
           contact: expect.objectContaining({
@@ -260,6 +269,197 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       await expect(service.createPublic(dto as any, '127.0.0.1')).rejects.toMatchObject({
         errorCode: ErrorCodes.SUP_PQR_002.code,
       });
+    });
+
+    it('always stamps source_channel=public_form even if input attempts to spoof store_panel', async () => {
+      mockGlobalPrisma.stores.findUnique.mockResolvedValue(mockStore);
+
+      const dto = {
+        name: 'Cliente Tienda',
+        email: 'cliente@example.com',
+        subject: 'Demora en pedido',
+        description: 'Mi pedido lleva varios días sin actualizar estado',
+        pqr_type: 'CLAIM' as const,
+        store_id: 10,
+        source_channel: 'store_panel',
+      };
+
+      await service.createPublic(dto as any, '10.0.0.1');
+
+      const createData =
+        mockGlobalPrisma.support_tickets.create.mock.calls[0][0].data;
+      expect(createData.source_channel).toBe(PQR_SOURCE_CHANNELS.PUBLIC_FORM);
+    });
+  });
+
+  describe('createFromStorePanel() — QUI-1271', () => {
+    it('stamps source_channel=store_panel and pins tenant from server scope ignoring spoofed DTO ids', async () => {
+      const dto = {
+        name: 'Equipo Tienda',
+        email: 'equipo@tienda.co',
+        subject: 'Solicitud de soporte para tienda',
+        description: 'Necesitamos revisar la configuración del módulo de pagos',
+        pqr_type: 'PETITION' as const,
+        store_id: 999,
+        organization_id: 888,
+      };
+
+      const result = await service.createFromStorePanel(
+        dto as any,
+        { storeId: 10, organizationId: 6 },
+        '192.168.1.5',
+      );
+
+      const createData =
+        mockGlobalPrisma.support_tickets.create.mock.calls[0][0].data;
+      expect(createData.organization_id).toBe(6);
+      expect(createData.store_id).toBe(10);
+      expect(createData.source_channel).toBe(PQR_SOURCE_CHANNELS.STORE_PANEL);
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith(
+        'pqr.created',
+        expect.objectContaining({
+          ticket: expect.objectContaining({
+            organization_id: 6,
+            store_id: 10,
+            source_channel: PQR_SOURCE_CHANNELS.STORE_PANEL,
+          }),
+        }),
+      );
+      expect(result.id).toBe(101);
+    });
+  });
+
+  describe('superAdminFindOne() — QUI-1271', () => {
+    it('queries with buildSuperAdminPqrWhere() and returns store and organization info', async () => {
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValue({
+        id: 77,
+        ticket_number: 'PQRS-6-00001',
+        title: 'Soporte desde panel',
+        description: 'Detalle suficientemente largo para el servidor',
+        status: ticket_status_enum.NEW,
+        category: 'PETITION',
+        priority: ticket_priority_enum.P3,
+        organization_id: 6,
+        store_id: 10,
+        source_channel: PQR_SOURCE_CHANNELS.STORE_PANEL,
+        organization: { id: 6, name: 'Org Demo', slug: 'org-demo' },
+        store: { id: 10, name: 'Tienda Norte', slug: 'tienda-norte' },
+        assigned_to: null,
+        comments: [],
+        status_history: [],
+        requester_first_name: 'Ana',
+        requester_last_name: 'Pérez',
+        requester_email: 'ana@demo.co',
+        requester_phone: null,
+        requester_document_type: null,
+        requester_document_num: null,
+        created_at: new Date('2026-12-15'),
+        updated_at: new Date('2026-12-15'),
+        resolved_at: null,
+        closed_at: null,
+        first_response_at: null,
+      });
+
+      const res = await service.superAdminFindOne(77);
+
+      expect(mockGlobalPrisma.support_tickets.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: 77,
+            ...buildSuperAdminPqrWhere(),
+          },
+          include: expect.objectContaining({
+            organization: { select: { id: true, name: true, slug: true } },
+            store: { select: { id: true, name: true, slug: true } },
+          }),
+        }),
+      );
+      expect(res.success).toBe(true);
+      expect(res.data.store).toEqual({
+        id: 10,
+        name: 'Tienda Norte',
+        slug: 'tienda-norte',
+      });
+      expect(res.data.organization).toEqual({
+        id: 6,
+        name: 'Org Demo',
+        slug: 'org-demo',
+      });
+    });
+
+    it('throws SUP_PQR_003 when ticket is excluded by super-admin visibility filter (e.g. storefront customer PQR)', async () => {
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValue(null);
+
+      await expect(service.superAdminFindOne(88)).rejects.toMatchObject({
+        errorCode: ErrorCodes.SUP_PQR_003.code,
+      });
+    });
+  });
+
+  describe('store isolation vs super-admin scope on writes — QUI-1271', () => {
+    it('store-actor writes pin organization_id and store_id so another store cannot mutate them', async () => {
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(6);
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.adminUpdateStatus(
+          55,
+          { status: ticket_status_enum.IN_PROGRESS } as any,
+          20,
+          'store',
+        ),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.SUP_PQR_003.code });
+
+      expect(mockGlobalPrisma.support_tickets.findFirst).toHaveBeenCalledWith({
+        where: {
+          tags: { has: 'pqr' },
+          organization_id: 6,
+          store_id: 10,
+          id: 55,
+        },
+      });
+    });
+
+    it('platform-actor status update uses buildSuperAdminPqrWhere() to follow up store-panel PQRs across orgs', async () => {
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1);
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(undefined);
+      mockGlobalPrisma.support_tickets.findFirst.mockResolvedValue({
+        id: 77,
+        ticket_number: 'PQRS-6-00001',
+        description: 'Detalle de solicitud de tienda',
+        status: ticket_status_enum.NEW,
+        first_response_at: null,
+        requester_email: 'ana@demo.co',
+        requester_first_name: 'Ana',
+        requester_last_name: 'Pérez',
+      });
+      mockGlobalPrisma.support_tickets.update.mockResolvedValue({
+        id: 77,
+        ticket_number: 'PQRS-6-00001',
+        title: 'Soporte',
+        status: ticket_status_enum.IN_PROGRESS,
+        category: 'PETITION',
+        priority: ticket_priority_enum.P3,
+        created_at: new Date(),
+        updated_at: new Date(),
+      });
+      mockGlobalPrisma.support_status_history.create.mockResolvedValue({});
+
+      const res = await service.adminUpdateStatus(
+        77,
+        { status: ticket_status_enum.IN_PROGRESS } as any,
+        1,
+        'platform',
+      );
+
+      expect(mockGlobalPrisma.support_tickets.findFirst).toHaveBeenCalledWith({
+        where: {
+          ...buildSuperAdminPqrWhere(),
+          id: 77,
+        },
+      });
+      expect(res.success).toBe(true);
     });
   });
 

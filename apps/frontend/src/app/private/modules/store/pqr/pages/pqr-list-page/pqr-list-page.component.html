@@ -281,14 +281,31 @@
           rows="5"
           class="modal__textarea"
           placeholder="Cuéntanos con el mayor detalle posible qué pasó, qué necesitas o qué te gustaría cambiar…"
+          [attr.minlength]="descriptionMinLength"
+          [attr.maxlength]="descriptionMaxLength"
           [ngModel]="newPqrDescription()"
           (ngModelChange)="newPqrDescription.set($event)"
           name="description"
           required
         ></textarea>
-        <span class="modal__counter">
-          {{ newPqrDescription().length }} caracteres
-        </span>
+        <div class="modal__counter-row">
+          @if (descriptionRemainingChars() > 0) {
+          <span
+            class="modal__min-hint"
+            [class.modal__min-hint--warn]="descriptionTrimLength() > 0"
+          >
+            Mínimo {{ descriptionMinLength }} caracteres (faltan
+            {{ descriptionRemainingChars() }})
+          </span>
+          } @else {
+          <span class="modal__min-hint modal__min-hint--ok">
+            Mínimo {{ descriptionMinLength }} caracteres cumplido
+          </span>
+          }
+          <span class="modal__counter">
+            {{ descriptionTrimLength() }} / {{ descriptionMaxLength }} caracteres
+          </span>
+        </div>
       </label>
 
       <fieldset class="modal__field modal__field--grouped">

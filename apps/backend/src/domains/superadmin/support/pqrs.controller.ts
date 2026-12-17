@@ -23,7 +23,11 @@ import { RolesGuard } from '../../auth/guards/roles.guard';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
-import { PqrService } from '../../support/pqr/pqr.service';
+import { Prisma, ticket_category_enum } from '@prisma/client';
+import {
+  PqrService,
+  buildSuperAdminPqrWhere,
+} from '../../support/pqr/pqr.service';
 import { PqrQueryDto } from '../../support/pqr/dto/pqr-query.dto';
 import { UpdatePqrStatusDto } from '../../support/pqr/dto/update-pqr-status.dto';
 import { AssignPqrDto } from '../../support/pqr/dto/assign-pqr.dto';
@@ -65,29 +69,38 @@ export class SuperadminPqrsController {
   @ApiOperation({ summary: 'List all PQRs across the platform' })
   @ApiResponse({ status: 200, description: 'PQRs retrieved successfully' })
   async findAll(@Query() query: PqrQueryDto) {
-    const where: any = {
-      // PQR discriminator — solo PQRs de plataforma Vendix (las de tiendas pertenecen a su respectiva tienda)
-      tags: { has: 'pqr' },
-      store_id: null,
+    // Platform PQRs (store_id: null) + store-panel PQRs (source_channel: 'store_panel').
+    // End-customer storefront PQRs remain isolated to their owning store.
+    // Visibility OR is kept inside AND so `query.search` can never overwrite it.
+    const andClauses: Prisma.support_ticketsWhereInput[] = [
+      buildSuperAdminPqrWhere(),
+    ];
+    const where: Prisma.support_ticketsWhereInput = {
+      AND: andClauses,
     };
 
     if (query.status) where.status = query.status;
-    if (query.pqr_type) where.category = query.pqr_type;
+    if (query.pqr_type) {
+      where.category = query.pqr_type as ticket_category_enum;
+    }
     if (query.priority) where.priority = query.priority;
     if (query.assigned_to_user_id) {
       where.assigned_to_user_id = query.assigned_to_user_id;
     }
     if (query.search) {
-      where.OR = [
-        { title: { contains: query.search, mode: 'insensitive' } },
-        { description: { contains: query.search, mode: 'insensitive' } },
-        { ticket_number: { contains: query.search, mode: 'insensitive' } },
-      ];
+      andClauses.push({
+        OR: [
+          { title: { contains: query.search, mode: 'insensitive' } },
+          { description: { contains: query.search, mode: 'insensitive' } },
+          { ticket_number: { contains: query.search, mode: 'insensitive' } },
+        ],
+      });
     }
     if (query.date_from || query.date_to) {
-      where.created_at = {};
-      if (query.date_from) where.created_at.gte = new Date(query.date_from);
-      if (query.date_to) where.created_at.lte = new Date(query.date_to);
+      const createdAt: Prisma.DateTimeNullableFilter = {};
+      if (query.date_from) createdAt.gte = new Date(query.date_from);
+      if (query.date_to) createdAt.lte = new Date(query.date_to);
+      where.created_at = createdAt;
     }
 
     const page = Number(query.page) || 1;
@@ -142,7 +155,7 @@ export class SuperadminPqrsController {
   @Get('stats')
   @ApiOperation({ summary: 'Global PQR statistics' })
   async getStats() {
-    const where = { tags: { has: 'pqr' }, store_id: null };
+    const where = buildSuperAdminPqrWhere();
 
     const [
       total,
@@ -368,6 +381,7 @@ export class SuperadminPqrsController {
     }
     return this.pqrService.editContent(id, dto, userId, {
       bypassStatusGuard: true,
+      actor: 'platform',
     });
   }
 }
