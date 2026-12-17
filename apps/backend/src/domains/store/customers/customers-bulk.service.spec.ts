@@ -714,6 +714,7 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
   const addCustomerLocation = jest.fn();
   const recordCustomerConsent = jest.fn();
   const findFirst = jest.fn();
+  const customerHasDocument = jest.fn();
   let service: CustomersBulkService;
 
   const conflict = (id: number) =>
@@ -725,19 +726,24 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
     });
 
   beforeEach(() => {
-    [create, findByDocumentInOrganization, addCustomerLocation, recordCustomerConsent, findFirst].forEach((m) =>
+    [create, findByDocumentInOrganization, addCustomerLocation, recordCustomerConsent, findFirst, customerHasDocument].forEach((m) =>
       m.mockReset(),
     );
     findByDocumentInOrganization.mockResolvedValue(null);
     addCustomerLocation.mockResolvedValue({ address: { id: 1 }, created: true });
     recordCustomerConsent.mockResolvedValue(undefined);
     findFirst.mockResolvedValue({ id: 900 });
+    customerHasDocument.mockImplementation(
+      async (id: number, type: string, number: string) =>
+        id === 55 && type === 'CC' && number === '1023456789',
+    );
     service = new CustomersBulkService(
       { store_users: { findFirst } } as any,
       {
         create,
         findByDocumentInOrganization,
         recordCustomerConsent,
+        customerHasDocument,
         resolveDuplicateStoreFilter: jest.fn().mockResolvedValue(null),
       } as any,
       { addCustomerLocation } as any,
@@ -817,16 +823,15 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
 
   // QUI-1265 — el documento se busca por tienda.
   const emailConflict = (
-    document_number: string,
-    existing_customer: Record<string, unknown> = { id: 55, in_store: false },
+    owner: Record<string, unknown> = {
+      existing_customer_id: 55,
+      existing_customer: { id: 55, in_store: false },
+    },
   ) =>
     new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, 'dup', {
       kind: 'email',
       value: 'ana@x.co',
-      existing_customer_id: 55,
-      existing_customer_document_type: 'CC',
-      existing_customer_document_number: document_number,
-      existing_customer,
+      ...owner,
     });
   const rowWithAddress = {
     first_name: 'Ana',
@@ -846,7 +851,7 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
   });
 
   it('same email and document in another store: adds that customer here, no duplicate', async () => {
-    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    create.mockRejectedValueOnce(emailConflict());
     const result = await upload([rowWithAddress]);
     expect(addCustomerLocation).toHaveBeenCalledWith(55, expect.anything());
     expect(result.results[0].status).toBe('location_added');
@@ -859,7 +864,7 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
       linked = true;
       return { address: { id: 1 }, created: true };
     });
-    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    create.mockRejectedValueOnce(emailConflict());
     const result = await upload([{ ...rowWithAddress, contact_consent: 'No' }]);
     expect(recordCustomerConsent).toHaveBeenCalledWith(1, 55, { contact_consent: false }, 'import');
     expect(result.results[0].status).toBe('location_added');
@@ -867,7 +872,7 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
 
   it('location saved but permissions failed: warns instead of reporting the location as failed', async () => {
     recordCustomerConsent.mockRejectedValueOnce(new Error('db down'));
-    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    create.mockRejectedValueOnce(emailConflict());
     const result = await upload([{ ...rowWithAddress, contact_consent: 'No' }]);
     expect(result).toMatchObject({ failed: 0, successful: 1, warnings: 1, locations_added: 1 });
     expect(result.results[0]).toMatchObject({
@@ -877,15 +882,15 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
   });
 
   it('same email and document of a staff user (not a customer): keeps the email error', async () => {
-    create.mockRejectedValueOnce(emailConflict('1023456789', { id: 55 }));
+    create.mockRejectedValueOnce(emailConflict({}));
     const result = await upload([rowWithAddress]);
     expect(addCustomerLocation).not.toHaveBeenCalled();
     expect(result.results[0].row_error?.code).toBe('duplicate_email');
   });
 
   it('same email but another document: keeps the email error', async () => {
-    create.mockRejectedValueOnce(emailConflict('999'));
-    const result = await upload([rowWithAddress]);
+    create.mockRejectedValueOnce(emailConflict());
+    const result = await upload([{ ...rowWithAddress, document_number: '1099999999' }]);
     expect(addCustomerLocation).not.toHaveBeenCalled();
     expect(result.results[0].row_error?.code).toBe('duplicate_email');
   });

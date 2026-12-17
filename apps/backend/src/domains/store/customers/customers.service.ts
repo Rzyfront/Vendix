@@ -128,6 +128,11 @@ export interface InlineCustomerBillingAddressInput {
   postal_code?: string | null;
 }
 
+/** Direcciones de un cliente que usa una tienda: las suyas o sin tienda. */
+const storeAddressWhere = (storeId: number | null | undefined) => ({
+  OR: [...(storeId ? [{ store_id: storeId }] : []), { store_id: null }],
+});
+
 /**
  * Include de `addresses` para las lecturas de clientes: shipping (contrato
  * histórico) + billing (para `billing_address`) en UNA sola consulta anidada.
@@ -136,15 +141,16 @@ export interface InlineCustomerBillingAddressInput {
  * `store_id = null`. El `orderBy` es el mismo de siempre para no alterar el
  * orden de `addresses`; el desempate de billing se hace en memoria.
  */
-const CUSTOMER_ADDRESSES_INCLUDE = {
+const customerAddressesInclude = (storeId: number | null | undefined) => ({
   where: {
     type: { in: [address_type_enum.shipping, address_type_enum.billing] },
+    ...storeAddressWhere(storeId),
   },
   orderBy: { is_primary: 'desc' as const },
-};
+});
 
 /**
- * Separa las direcciones leídas con `CUSTOMER_ADDRESSES_INCLUDE`:
+ * Separa las direcciones leídas con `customerAddressesInclude`:
  * `addresses` queda IDÉNTICO al contrato previo (sólo shipping, mismo orden) y
  * `billing_address` es la billing primaria, si no la más reciente, o `null`.
  */
@@ -925,8 +931,8 @@ export class CustomersService {
     let matched_by: 'email' | 'document' | 'name' | null = null;
     let fromOtherStore = false;
 
-    const findByEmail = (email: string, onlyStoreId?: number) =>
-      this.prisma.users.findFirst({
+    const findByEmail = async (email: string, onlyStoreId?: number) => {
+      const found = await this.prisma.users.findFirst({
         where: {
           email: emailEquals(email),
           organization_id: store.organization_id,
@@ -937,7 +943,10 @@ export class CustomersService {
             : {}),
         },
         omit: CUSTOMER_PRIVATE_COLUMNS,
+        include: { addresses: customerAddressesInclude(storeId) },
       });
+      return found ? withBillingAddress(found) : null;
+    };
 
     if (effectiveEmail) {
       existing = await findByEmail(effectiveEmail, storeId);
@@ -1769,7 +1778,7 @@ export class CustomersService {
         matched_by: own.length ? own : [fallback],
         // Solo lo que la UI necesita: nada de documento/correo de terceros.
         other_matches: scopeMatches
-          .filter((m) => m.id !== id)
+          .filter((m) => m.id !== id && m.in_store)
           .map((m) => ({
             id: m.id,
             display_name: m.display_name,
@@ -1808,7 +1817,10 @@ export class CustomersService {
             select: { id: true },
           },
           addresses: {
-            where: { type: address_type_enum.billing },
+            where: {
+              type: address_type_enum.billing,
+              ...storeAddressWhere(storeId),
+            },
             orderBy: [{ is_primary: 'desc' }, { id: 'desc' }],
             take: 1,
             select: {
@@ -1835,24 +1847,45 @@ export class CustomersService {
         const inStore = (existingUser.store_users ?? []).some(
           (link) => link.store_id === storeId,
         );
+        const conflict = {
+          kind: 'email',
+          value: effectiveEmail,
+          ...(await describeMatches(existingUser.id, 'email')),
+        };
+        if (!isCustomer) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Ese correo ya está en uso en la organización; usa otro.',
+            conflict,
+          );
+        }
+        if (!inStore) {
+          // Solo lo necesario para ofrecer «Agregar a esta tienda»; la ficha
+          // llega en la respuesta de `resolve`, ya enlazado.
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda desde Clientes o el POS.',
+            {
+              ...conflict,
+              existing_customer_id: existingUser.id,
+              existing_customer: { id: existingUser.id, in_store: false },
+            },
+          );
+        }
         // Pasamos `details.kind` para que el bulk service pueda generar
         // un mensaje específico ("este correo ya está tomado") y NO un
         // genérico "Resource conflict" en inglés.
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          isCustomer && !inStore
-            ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda desde Clientes o el POS.'
-            : 'Ya existe un cliente con ese correo; selecciónalo.',
+          'Ya existe un cliente con ese correo; selecciónalo.',
           {
-            kind: 'email',
-            value: effectiveEmail,
-            ...(await describeMatches(existingUser.id, 'email')),
+            ...conflict,
             existing_customer_id: existingUser.id,
             existing_customer_document_number:
               existingUser.document_number ?? null,
             existing_customer_document_type: existingUser.document_type ?? null,
-            // Snapshot público explícito: permite seleccionar una ficha de
-            // otra tienda, incluso sin documento, sin enlazar ni editar nada.
+            // Snapshot público explícito: permite seleccionar la ficha,
+            // incluso sin documento, sin editar nada.
             // Nunca propagar la fila users cruda (password/TOTP incluidos).
             existing_customer: withBillingAddress({
               id: existingUser.id,
@@ -1871,7 +1904,7 @@ export class CustomersService {
               addresses: (existingUser.addresses ?? []).filter(
                 (address) => address.type === address_type_enum.billing,
               ),
-              ...(isCustomer ? { in_store: inStore } : {}),
+              in_store: true,
             }),
           },
         );
@@ -2277,6 +2310,7 @@ export class CustomersService {
           addresses: {
             some: {
               type: address_type_enum.shipping,
+              ...storeAddressWhere(storeId),
               label: { contains: search, mode: 'insensitive' },
             },
           },
@@ -2326,6 +2360,7 @@ export class CustomersService {
     if (stateProvince || city) {
       where.addresses = {
         some: {
+          ...storeAddressWhere(storeId),
           ...(stateProvince && {
             state_province: { equals: stateProvince, mode: 'insensitive' },
           }),
@@ -2347,7 +2382,7 @@ export class CustomersService {
         ],
         omit: CUSTOMER_PRIVATE_COLUMNS,
         include: {
-          addresses: CUSTOMER_ADDRESSES_INCLUDE,
+          addresses: customerAddressesInclude(storeId),
           store_users: customerTierInclude(storeId),
         },
       }),
@@ -2425,7 +2460,7 @@ export class CustomersService {
       },
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        addresses: customerAddressesInclude(storeId),
         store_users: customerTierInclude(storeId),
       },
     });
@@ -2463,7 +2498,7 @@ export class CustomersService {
       },
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        addresses: customerAddressesInclude(storeId),
         store_users: customerTierInclude(storeId),
       },
     });
@@ -2552,13 +2587,13 @@ export class CustomersService {
    * purpose: a top-level `addresses` query is store-scoped and would silently
    * drop POS-saved addresses with `store_id = null`.
    */
-  async findCustomerCitiesForAgent(ids: number[]) {
+  async findCustomerCitiesForAgent(storeId: number, ids: number[]) {
     return this.prisma.users.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
         addresses: {
-          where: { type: 'shipping' },
+          where: { type: 'shipping', ...storeAddressWhere(storeId) },
           orderBy: { is_primary: 'desc' },
           take: 1,
           select: { city: true },
@@ -3213,10 +3248,32 @@ export class CustomersService {
       include: {
         user_roles: true,
         store_users: true,
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        addresses: customerAddressesInclude(onlyStoreId),
       },
     });
     return user ? withBillingAddress(user) : null;
+  }
+
+  /** ¿La ficha de este cliente tiene exactamente ese tipo y número? */
+  async customerHasDocument(
+    customerId: number,
+    documentType: string,
+    documentNumber: string,
+  ): Promise<boolean> {
+    const doc = this.normalizeDocument({
+      type: documentType,
+      number: documentNumber,
+    });
+    if (!doc.type || !doc.number) return false;
+    const customer = await this.prisma.users.findFirst({
+      where: { id: customerId },
+      select: { document_type: true, document_number: true },
+    });
+    const own = this.normalizeDocument({
+      type: customer?.document_type ?? null,
+      number: customer?.document_number ?? null,
+    });
+    return own.type === doc.type && own.number === doc.number;
   }
 
   private documentConflictMessage(owner: {

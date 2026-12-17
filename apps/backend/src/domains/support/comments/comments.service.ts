@@ -6,6 +6,11 @@ import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { ImageContext } from '@common/config/image-presets';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  assertSupportTicket,
+  ticketStoreWhere,
+  visibleTicketCommentsWhere,
+} from '../tickets/ticket-access';
 
 @Injectable()
 export class CommentsService {
@@ -33,12 +38,11 @@ export class CommentsService {
           ticket_number: true,
           created_by_user_id: true,
           assigned_to_user_id: true,
+          tags: true,
         },
       });
 
-      if (!ticket) {
-        throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
-      }
+      assertSupportTicket(ticket);
 
       // Get user info
       const user = await this.prisma.users.findUnique({
@@ -109,13 +113,14 @@ export class CommentsService {
 
   async findByTicket(ticketId: number) {
     try {
-      // PQRs have their own endpoints, which keep each side's internal notes
-      // apart (QUI-1271): the generic ticket routes never serve them.
+      const ticket = await this.prisma.support_tickets.findFirst({
+        where: { id: ticketId, ...ticketStoreWhere() },
+        select: { id: true, tags: true },
+      });
+      assertSupportTicket(ticket);
+
       const comments = await this.prisma.support_comments.findMany({
-        where: {
-          ticket_id: ticketId,
-          ticket: { NOT: { tags: { has: 'pqr' } } },
-        },
+        where: { ticket_id: ticket.id, ...visibleTicketCommentsWhere() },
         orderBy: { created_at: 'asc' },
         include: {
           author: {
@@ -151,6 +156,12 @@ export class CommentsService {
         // TODO: Add role check for admin
         throw new Error('You can only delete your own comments');
       }
+
+      const ticket = await this.prisma.support_tickets.findFirst({
+        where: { id: comment.ticket_id },
+        select: { id: true, tags: true },
+      });
+      assertSupportTicket(ticket);
 
       await this.prisma.support_comments.delete({
         where: { id: commentId },

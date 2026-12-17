@@ -1785,7 +1785,7 @@ describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
   const setup = () => {
     const response = new Subject<Customer>();
     const page = {
-      conflictingCustomer: signal<unknown>({ id: 7, document: '', customer, otherStore: true }),
+      conflictingCustomer: signal<unknown>({ id: 7, document: '', email: 'ana@test.co', otherStore: true }),
       linkingConflictingCustomer: signal(false),
       customersService: {
         addToStoreByEmail: jasmine.createSpy('addToStoreByEmail').and.returnValue(response),

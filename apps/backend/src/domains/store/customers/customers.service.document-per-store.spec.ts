@@ -41,7 +41,7 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
     ...row,
     organization_id: ORG,
     addresses: [],
-    user_roles: [{ id: 1 }],
+    user_roles: row.staff ? [] : [{ id: 1 }],
     store_users: row.stores.map((store_id) => ({ store_id, price_tier_id: null })),
   });
 
@@ -124,13 +124,39 @@ describe('CustomersService — documento por tienda (QUI-1265)', () => {
       const body = error.getResponse();
       expect(body.message).toContain('otra tienda');
       expect(body.message).toContain('desde Clientes o el POS');
-      expect(body.details).toMatchObject({
+      expect(body.details).toEqual({
         kind: 'email',
+        value: 'ana@x.co',
+        matched_by: ['email'],
+        other_matches: [],
+        existing_customer_id: 10,
         existing_customer: { id: 10, in_store: false },
       });
-      expect(body.details.existing_customer).not.toHaveProperty('store_users');
-      expect(body.details.existing_customer).not.toHaveProperty('user_roles');
     });
+
+    it('correo que no es de un cliente: 409 sin ficha', async () => {
+      rows[0].staff = true;
+      const error = await fail(service.create(A, { first_name: 'Ana', email: 'ana@x.co' } as any));
+      const body = error.getResponse();
+      expect(error.errorCode).toBe('SYS_CONFLICT_001');
+      expect(body.details).toEqual({ kind: 'email', value: 'ana@x.co', matched_by: ['email'], other_matches: [] });
+      expect(body.message).toBe('Ese correo ya está en uso en la organización; usa otro.');
+    });
+
+    it('correo de un cliente de esta tienda: conserva la ficha para seleccionarlo', async () => {
+      const error = await fail(service.create(A, { first_name: 'Ana', email: 'ana@x.co' } as any));
+      expect(error.getResponse().details).toMatchObject({
+        existing_customer_id: 10,
+        existing_customer_document_number: '12345678',
+        existing_customer: { id: 10, in_store: true, phone: '3001', document_number: '12345678' },
+      });
+    });
+  });
+
+  it('customerHasDocument(): compara tipo y número normalizados', async () => {
+    await expect(service.customerHasDocument(10, 'CC', '12.345.678')).resolves.toBe(true);
+    await expect(service.customerHasDocument(10, 'CE', '12345678')).resolves.toBe(false);
+    await expect(service.customerHasDocument(10, 'CC', '999')).resolves.toBe(false);
   });
 
   describe('update()', () => {
