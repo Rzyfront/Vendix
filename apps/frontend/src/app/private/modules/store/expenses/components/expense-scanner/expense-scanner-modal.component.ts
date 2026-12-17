@@ -14,6 +14,7 @@ import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
   describeExpenseError,
+  expenseNotApprovedMessage,
   expenseSavedMessage,
 } from '../../utils/expense-feedback.util';
 import {
@@ -66,6 +67,7 @@ const MAX_DESCRIPTION_LENGTH = 500;
       [isOpen]="isOpen()"
       (isOpenChange)="onOpenChange($event)"
       (cancel)="onCancel()"
+      [canClose]="canClose"
       size="xl"
       title="Escanear Factura de Gasto"
       subtitle="Escanea una factura para registrar el gasto automáticamente"
@@ -530,13 +532,13 @@ const MAX_DESCRIPTION_LENGTH = 500;
       <div slot="footer" class="flex justify-between gap-3">
         <div>
           @if (currentStep() === 2) {
-            <app-button variant="outline" type="button" (clicked)="resetWizard()">
+            <app-button variant="outline" type="button" [disabled]="submitting()" (clicked)="resetWizard()">
               Escanear otra
             </app-button>
           }
         </div>
         <div class="flex gap-3">
-          <app-button variant="outline" type="button" (clicked)="onCancel()">
+          <app-button variant="outline" type="button" [disabled]="submitting()" (clicked)="onCancel()">
             Cancelar
           </app-button>
           @if (currentStep() === 0) {
@@ -644,6 +646,12 @@ export class ExpenseScannerModalComponent {
   readonly isScanning = signal(false);
   readonly isProcessingFile = signal(false);
   readonly submitting = signal(false);
+
+  /**
+   * Mientras sube el comprobante o se guarda el gasto, el modal no se cierra ni
+   * se reinicia: si el guardado falla, la persona conserva lo que corrigió.
+   */
+  readonly canClose = (): boolean => !this.submitting();
 
   // Scan results
   readonly scanResult = signal<ExpenseScanResult | null>(null);
@@ -1097,7 +1105,7 @@ export class ExpenseScannerModalComponent {
             }
             // Approve (required for both 'approved' and 'paid')
             this.expensesService
-              .approveExpense(expenseId)
+              .approveExpense(expenseId, { ownGateNotice: true })
               .pipe(takeUntilDestroyed(this.destroyRef))
               .subscribe({
                 next: () => {
@@ -1123,8 +1131,7 @@ export class ExpenseScannerModalComponent {
                   this.finishSubmit(
                     expense,
                     'pending',
-                    'Gasto registrado, pero no se pudo aprobar: ' +
-                      describeExpenseError(err),
+                    expenseNotApprovedMessage(err),
                   ),
               });
           },
@@ -1183,15 +1190,20 @@ export class ExpenseScannerModalComponent {
   // ============================================================
 
   onOpenChange(open: boolean): void {
-    if (!open) this.closeAndReset();
+    if (!open) {
+      if (!this.canClose()) return;
+      this.closeAndReset();
+    }
     this.isOpenChange.emit(open);
   }
 
   onCancel(): void {
+    if (!this.canClose()) return;
     this.closeAndReset();
   }
 
   resetWizard(): void {
+    if (!this.canClose()) return;
     // QUI-644: el descarte del escaneo anterior no debe sobrevivir al siguiente.
     this.discardedIndexes.set(new Set());
     this.currentStep.set(0);

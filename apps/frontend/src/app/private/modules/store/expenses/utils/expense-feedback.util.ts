@@ -33,6 +33,13 @@ export function describeExpenseError(error: unknown): string {
   return messages.length ? [...new Set(messages)].join(' ') : userMessage;
 }
 
+/** Aviso único cuando el gasto se guardó pero no quedó aprobado. */
+export function expenseNotApprovedMessage(error: unknown): string {
+  return parseApiError(error).errorCode === 'WORKFLOW_APPROVAL_PENDING'
+    ? 'Gasto registrado. Quedó pendiente de su solicitud de aprobación.'
+    : 'Gasto registrado, pero no se pudo aprobar: ' + describeExpenseError(error);
+}
+
 /** Aviso de éxito: dice en qué estado quedó el gasto y si ya suma. */
 export function expenseSavedMessage(state: ExpenseTargetState): string {
   switch (state) {

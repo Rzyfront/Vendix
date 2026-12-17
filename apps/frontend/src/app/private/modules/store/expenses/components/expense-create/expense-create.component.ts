@@ -24,6 +24,7 @@ import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
   describeExpenseError,
+  expenseNotApprovedMessage,
   expenseSavedMessage,
 } from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
@@ -455,7 +456,7 @@ export class ExpenseCreateComponent {
           }
 
           // Approve first (required for both 'approved' and 'paid')
-          this.expensesService.approveExpense(expenseId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+          this.expensesService.approveExpense(expenseId, { ownGateNotice: true }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
             next: () => {
               if (targetState === 'paid') {
                 this.expensesService.payExpense(expenseId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -472,11 +473,7 @@ export class ExpenseCreateComponent {
               }
             },
             error: (err) =>
-              this.finishSubmit(
-                'pending',
-                'Gasto registrado, pero no se pudo aprobar: ' +
-                  describeExpenseError(err),
-              ),
+              this.finishSubmit('pending', expenseNotApprovedMessage(err)),
           });
         },
         error: (err) => {
