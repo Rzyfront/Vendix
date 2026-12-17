@@ -823,7 +823,7 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     // Free the cash from the order so the whole 400.000 is free again, then label it.
     payments.forEach((p) => { p.state = 'cancelled'; });
     const tenders = await (service as any).advanceTendersInTx(tx, 3, { session_id: 11 }, 40000000);
-    expect(tenders).toEqual([{ cents: 40000000, store_payment_method_id: 4, bank_account_id: null }]);
+    expect(tenders).toEqual([{ cents: 40000000, store_payment_method_id: 4, bank_account_id: null, collected_by_user_id: 42, received: true }]);
   });
 
   it('P3-3: cash deposit already recognized, then a transfer recharge attached: the new advance carries the transfer method, the recognized payment keeps cash', async () => {

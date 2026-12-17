@@ -1,0 +1,214 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { RequestContextService } from '@common/context/request-context.service';
+import { CreatePosPaymentDto } from '../payments/dto/create-pos-payment.dto';
+import { collectorLabel, orderSeller, paymentCollector } from './order-people.util';
+import { currentCollectorUserId } from './payment-collector.util';
+import { readSellerCodePolicy, resolvePosSellerUserId } from './pos-seller.util';
+import {
+  assertSellerCodeFree,
+  findActiveSellerByCode,
+  saveSellerCode,
+} from './seller-code.util';
+
+const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz', state: 'active' };
+const juan = { id: 3, first_name: 'Juan', last_name: 'Paz', state: 'active' };
+
+/** `store_users` en memoria: respeta tienda, código y exclusión de persona. */
+function membershipDb(
+  rows: Array<{ id: number; store_id: number; seller_code: string | null; user: any }>,
+) {
+  return {
+    store_users: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        rows.find(
+          (row) =>
+            row.store_id === where.store_id &&
+            row.seller_code === where.seller_code &&
+            (where.user_id?.not === undefined || row.user.id !== where.user_id.not),
+        ) ?? null,
+      ),
+      update: jest.fn(async () => ({})),
+    },
+  } as any;
+}
+
+describe('código de vendedor', () => {
+  const db = () =>
+    membershipDb([
+      { id: 1, store_id: 1, seller_code: 'A1', user: ana },
+      { id: 2, store_id: 1, seller_code: 'J1', user: { ...juan, state: 'inactive' } },
+      { id: 3, store_id: 2, seller_code: 'Z9', user: juan },
+    ]);
+
+  it('encuentra al dueño sin importar espacios ni mayúsculas, y solo devuelve su nombre', async () => {
+    await expect(findActiveSellerByCode(db(), 1, ' a1 ')).resolves.toEqual({
+      id: 2,
+      first_name: 'Ana',
+      last_name: 'Ruiz',
+    });
+  });
+
+  it('distingue el código inexistente del de una persona inactiva', async () => {
+    await expect(findActiveSellerByCode(db(), 1, 'NO')).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_NOT_FOUND_001',
+    });
+    await expect(findActiveSellerByCode(db(), 1, 'J1')).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_INACTIVE_001',
+    });
+  });
+
+  it('el código de otra tienda no existe en esta', async () => {
+    await expect(findActiveSellerByCode(db(), 1, 'Z9')).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_NOT_FOUND_001',
+    });
+  });
+
+  it('un código repetido en la tienda dice a quién pertenece; el mismo en otra tienda vale', async () => {
+    await expect(assertSellerCodeFree(db(), 1, 3, 'A1')).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_TAKEN_001',
+      message: expect.stringContaining('Ana Ruiz'),
+    });
+    await expect(assertSellerCodeFree(db(), 2, 3, 'A1')).resolves.toBeUndefined();
+    await expect(assertSellerCodeFree(db(), 1, 2, 'A1')).resolves.toBeUndefined();
+  });
+
+  it('dos guardados a la vez: el índice decide y sale el mismo aviso', async () => {
+    const race = membershipDb([]);
+    race.store_users.update.mockRejectedValue({
+      code: 'P2002',
+      meta: { target: 'store_users_store_id_seller_code_key' },
+    });
+    await expect(saveSellerCode(race, 1, 3, 'A1')).rejects.toMatchObject({
+      errorCode: 'SELLER_CODE_TAKEN_001',
+    });
+  });
+
+  it('el DTO del cobro normaliza el código y rechaza caracteres raros', () => {
+    const of = (seller_code: unknown) =>
+      plainToInstance(CreatePosPaymentDto, { seller_code });
+    expect(of(' a1 ').seller_code).toBe('A1');
+    expect(of('  ').seller_code).toBeNull();
+    const codeErrors = (value: unknown) =>
+      validateSync(of(value)).filter((e) => e.property === 'seller_code');
+    expect(codeErrors('a1')).toHaveLength(0);
+    expect(codeErrors('a 1; x')).toHaveLength(1);
+  });
+});
+
+describe('vendedor de una venta del POS', () => {
+  const db = membershipDb([{ id: 1, store_id: 1, seller_code: 'A1', user: ana }]);
+  const on = { enabled: true, required: false };
+  const must = { enabled: true, required: true };
+
+  it('sin ajuste, o con la principal apagada, la función no existe', () => {
+    expect(readSellerCodePolicy(null)).toEqual({ enabled: false, required: false });
+    expect(
+      readSellerCodePolicy({
+        pos: { seller_code_enabled: false, seller_code_required: true },
+      }),
+    ).toEqual({ enabled: false, required: false });
+  });
+
+  it('apagada: ignora el código y no exige nada', async () => {
+    const off = { enabled: false, required: false };
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: off, sellerCode: 'A1' }),
+    ).resolves.toBeNull();
+  });
+
+  it('con código: el vendedor es su dueño; sin código: quien registra', async () => {
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: on, sellerCode: 'A1' }),
+    ).resolves.toBe(2);
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: on }),
+    ).resolves.toBeNull();
+  });
+
+  it('exigido: no cobra sin código ni con uno inválido', async () => {
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: must, sellerCode: ' ' }),
+    ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_REQUIRED_001' });
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: must, sellerCode: 'X' }),
+    ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_NOT_FOUND_001' });
+  });
+
+  it('exigido: un borrador se guarda sin código', async () => {
+    await expect(
+      resolvePosSellerUserId(db, { storeId: 1, policy: must, isDraft: true }),
+    ).resolves.toBeNull();
+  });
+
+  it('la orden guardada conserva su vendedor y no lo vuelve a pedir', async () => {
+    for (const existingOrder of [
+      { seller_user_id: 9, created_by_user_id: 3 },
+      { seller_user_id: null, created_by_user_id: 3 },
+    ]) {
+      await expect(
+        resolvePosSellerUserId(db, {
+          storeId: 1,
+          policy: must,
+          sellerCode: 'A1',
+          existingOrder,
+        }),
+      ).resolves.toBeNull();
+    }
+  });
+
+  it('una mesa abierta por el comensal no tiene vendedor: sí lo pide', async () => {
+    await expect(
+      resolvePosSellerUserId(db, {
+        storeId: 1,
+        policy: must,
+        existingOrder: { seller_user_id: null, created_by_user_id: null },
+      }),
+    ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_REQUIRED_001' });
+  });
+});
+
+describe('quién cobra', () => {
+  const as = (context: object) =>
+    RequestContextService.runIsolated(context as any, () => currentCollectorUserId());
+
+  it('es la persona autenticada de la petición', () => {
+    expect(as({ user_id: 3, roles: ['cashier'] })).toBe(3);
+  });
+
+  it('no hay cobrador fuera de una petición, con llave de API ni con un cliente', () => {
+    expect(currentCollectorUserId()).toBeNull();
+    expect(as({ user_id: 3, auth_source: 'api_key' })).toBeNull();
+    expect(as({ user_id: 3, app_type: 'STORE_ECOMMERCE' })).toBeNull();
+    expect(as({ user_id: 3, roles: ['customer'] })).toBeNull();
+  });
+});
+
+describe('vendedor y cobrador de una orden', () => {
+  const paid = (extra: object) =>
+    paymentCollector({ state: 'succeeded', ...extra }, 'pos');
+
+  it('vendedor: el registrado; si no hay, quien creó la orden', () => {
+    expect(
+      orderSeller({ users_orders_seller: ana, users_orders_created_by: juan }),
+    ).toEqual({ user_id: 2, name: 'Ana Ruiz' });
+    expect(orderSeller({ users_orders_created_by: juan })?.name).toBe('Juan Paz');
+    expect(orderSeller({})).toBeNull();
+  });
+
+  it('cobrador: el del pago; en pagos anteriores, el del movimiento de caja', () => {
+    const cash_register_movements = [{ user: ana }];
+    expect(paid({ collected_by: juan, cash_register_movements })?.name).toBe('Juan Paz');
+    expect(paid({ cash_register_movements })?.name).toBe('Ana Ruiz');
+  });
+
+  it('sin persona: «En línea» o «Sin registro»; pendiente: nadie ha cobrado', () => {
+    const method = (type: string) => ({
+      store_payment_method: { system_payment_method: { type } },
+    });
+    expect(paid(method('wompi'))?.name).toBe('En línea');
+    expect(paid(method('cash'))?.name).toBe('Sin registro');
+    expect(paymentCollector({ state: 'pending' }, 'pos')).toBeNull();
+    expect(collectorLabel('online', null, null)).toBe('En línea');
+  });
+});

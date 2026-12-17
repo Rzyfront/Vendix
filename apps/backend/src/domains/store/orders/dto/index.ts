@@ -7,3 +7,4 @@ export * from './update-order-editor.dto';
 export * from './assign-shipping-method.dto';
 export * from './apply-order-coupon.dto';
 export * from './bulk-orders.dto';
+export * from './update-order-seller.dto';

@@ -24,6 +24,7 @@ import { OrdersService } from './orders.service';
 import {
   CreateOrderDto,
   UpdateOrderDto,
+  UpdateOrderSellerDto,
   OrderQueryDto,
   UpdateOrderItemsDto,
   UpdateOrderEditorDto,
@@ -408,6 +409,17 @@ export class OrdersController {
         error.status || 400,
       );
     }
+  }
+
+  /** QUI-1284 — corregir el vendedor, también después de cobrar. */
+  @Patch(':id/seller')
+  @Permissions('store:orders:seller:update')
+  async updateSeller(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateOrderSellerDto,
+  ) {
+    const result = await this.ordersService.updateSeller(id, dto.seller_user_id);
+    return this.responseService.updated(result, 'Vendedor actualizado');
   }
 
   @Patch(':id')

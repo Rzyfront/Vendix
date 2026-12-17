@@ -1,0 +1,171 @@
+import { Prisma } from '@prisma/client';
+import { CASH_INCOME_PAYMENT_STATES } from '../analytics/analytics-metrics.contract';
+
+/**
+ * QUI-1284 · Quién vendió y quién cobró, con UN solo criterio para el detalle de
+ * la orden, la impresión y los reportes.
+ *
+ * - Vendedor: `orders.seller_user_id`; si es nulo, quien registró la orden.
+ * - Cobrador: `payments.collected_by_user_id`; en pagos anteriores a la columna,
+ *   el usuario del movimiento de caja de ese pago. Sin ninguno de los dos, el
+ *   pago es «En línea» (entró sin una persona de la tienda) o «Sin registro».
+ */
+export const COLLECTOR_ONLINE_LABEL = 'En línea';
+export const COLLECTOR_UNRECORDED_LABEL = 'Sin registro';
+
+export const ORDER_PERSON_SELECT = {
+  id: true,
+  first_name: true,
+  last_name: true,
+} satisfies Prisma.usersSelect;
+
+/** Lo que una consulta de pagos debe traer para resolver al cobrador. */
+export const PAYMENT_COLLECTOR_INCLUDE = {
+  collected_by: { select: ORDER_PERSON_SELECT },
+  cash_register_movements: {
+    select: { user: { select: ORDER_PERSON_SELECT } },
+    orderBy: { id: 'asc' },
+    take: 1,
+  },
+} satisfies Prisma.paymentsInclude;
+
+export interface OrderPerson {
+  id: number;
+  first_name: string | null;
+  last_name: string | null;
+}
+
+export type CollectorKind = 'user' | 'online' | 'unrecorded';
+
+export interface PaymentCollector {
+  kind: CollectorKind;
+  user_id: number | null;
+  name: string;
+}
+
+interface PaymentForCollector {
+  state?: string | null;
+  gateway_response?: unknown;
+  collected_by?: OrderPerson | null;
+  cash_register_movements?: Array<{ user?: OrderPerson | null }> | null;
+  store_payment_method?: {
+    system_payment_method?: { type?: string | null } | null;
+  } | null;
+}
+
+export function personName(person: OrderPerson | null | undefined): string {
+  return [person?.first_name, person?.last_name].filter(Boolean).join(' ').trim();
+}
+
+export function orderSeller(order: {
+  users_orders_seller?: OrderPerson | null;
+  users_orders_created_by?: OrderPerson | null;
+}): { user_id: number; name: string } | null {
+  const person = order.users_orders_seller ?? order.users_orders_created_by;
+  return person ? { user_id: person.id, name: personName(person) } : null;
+}
+
+/** `null` mientras el pago no se ha recibido (pendiente, fallido, anulado). */
+export function paymentCollector(
+  payment: PaymentForCollector,
+  channel: string | null | undefined,
+): PaymentCollector | null {
+  if (!CASH_INCOME_PAYMENT_STATES.some((state) => state === payment.state)) return null;
+  const person =
+    payment.collected_by ?? payment.cash_register_movements?.[0]?.user ?? null;
+  if (person) {
+    return { kind: 'user', user_id: person.id, name: personName(person) };
+  }
+  return isOnlinePayment(payment, channel)
+    ? { kind: 'online', user_id: null, name: COLLECTOR_ONLINE_LABEL }
+    : { kind: 'unrecorded', user_id: null, name: COLLECTOR_UNRECORDED_LABEL };
+}
+
+/** Mismo criterio que {@link onlinePaymentSql}: si cambia uno, cambia el otro. */
+function isOnlinePayment(
+  payment: PaymentForCollector,
+  channel: string | null | undefined,
+): boolean {
+  const type = payment.store_payment_method?.system_payment_method?.type ?? null;
+  if (type === 'wompi' || type === 'paypal') return true;
+  if (type === 'wallet' && channel != null && channel !== 'pos') return true;
+  const response = asRecord(payment.gateway_response);
+  return (
+    asRecord(response?.service_rental)?.method === 'wompi' ||
+    asRecord(response?.service_deposit)?.collected_online === true ||
+    asRecord(response?.lodging_folio)?.source === 'online_reservation_payment'
+  );
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Pagos recibidos por alguna de estas personas (mismo criterio que arriba). */
+export function collectedByWhere(userIds: number[]): Prisma.paymentsWhereInput {
+  return {
+    state: { in: [...CASH_INCOME_PAYMENT_STATES] },
+    OR: [
+      { collected_by_user_id: { in: userIds } },
+      {
+        collected_by_user_id: null,
+        cash_register_movements: { some: { user_id: { in: userIds } } },
+      },
+    ],
+  };
+}
+
+// ------------------------------------------------------------------- SQL crudo
+
+/** Vendedor de la orden `o`. */
+export const SELLER_ID_SQL = Prisma.sql`COALESCE(o.seller_user_id, o.created_by_user_id)`;
+
+/**
+ * Joins de personas para consultas con `payments p`, `orders o` y
+ * `system_payment_methods sys`. Exponen `seller` (users) y `collector` (users).
+ * El movimiento de caja solo se busca cuando el pago no trae cobrador.
+ */
+export function orderPeopleJoins(storeId: number): Prisma.Sql {
+  return Prisma.sql`
+    LEFT JOIN users seller ON seller.id = ${SELLER_ID_SQL}
+    LEFT JOIN LATERAL (
+      SELECT m.user_id
+      FROM cash_register_movements m
+      WHERE p.collected_by_user_id IS NULL
+        AND m.order_id = p.order_id
+        AND m.payment_id = p.id
+        AND m.store_id = ${storeId}
+      ORDER BY m.id ASC
+      LIMIT 1
+    ) collector_movement ON TRUE
+    LEFT JOIN users collector
+      ON collector.id = COALESCE(p.collected_by_user_id, collector_movement.user_id)
+  `;
+}
+
+const onlinePaymentSql = Prisma.sql`(
+  COALESCE(sys.type::text IN ('wompi', 'paypal'), FALSE)
+  OR COALESCE(sys.type::text = 'wallet' AND o.channel::text <> 'pos', FALSE)
+  OR COALESCE(p.gateway_response #>> '{service_rental,method}' = 'wompi', FALSE)
+  OR COALESCE(p.gateway_response #>> '{service_deposit,collected_online}' = 'true', FALSE)
+  OR COALESCE(p.gateway_response #>> '{lodging_folio,source}' = 'online_reservation_payment', FALSE)
+)`;
+
+/** 'user' | 'online' | 'unrecorded' del pago `p` (con {@link orderPeopleJoins}). */
+export const COLLECTOR_KIND_SQL = Prisma.sql`CASE
+  WHEN collector.id IS NOT NULL THEN 'user'
+  WHEN ${onlinePaymentSql} THEN 'online'
+  ELSE 'unrecorded'
+END`;
+
+/** Nombre para mostrar a partir de las columnas crudas. */
+export function collectorLabel(
+  kind: string | null | undefined,
+  firstName: string | null | undefined,
+  lastName: string | null | undefined,
+): string {
+  if (kind === 'user') return [firstName, lastName].filter(Boolean).join(' ').trim();
+  return kind === 'online' ? COLLECTOR_ONLINE_LABEL : COLLECTOR_UNRECORDED_LABEL;
+}

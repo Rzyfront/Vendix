@@ -7082,6 +7082,43 @@ describe('PaymentsService', () => {
       );
     });
 
+    it('QUI-1284: Juan cobra con el código de Ana: la orden queda a nombre de Ana y cada tramo cobrado por Juan', async () => {
+      const { tx } = arrangeMultiLegSale();
+      const create = jest.spyOn(service as any, 'createOrUpdateOrderFromPos');
+      jest.spyOn((service as any).settingsService, 'getSettings').mockResolvedValue({
+        pos: { seller_code_enabled: true, seller_code_required: true },
+      });
+      (prisma as any).store_users = {
+        ...(prisma as any).store_users,
+        findFirst: jest.fn().mockResolvedValue({
+          user: { id: 2, first_name: 'Ana', last_name: 'Ruiz', state: 'active' },
+        }),
+      };
+
+      await expect(
+        service.processPosPayment(buildMultiDto(), posUser),
+      ).rejects.toMatchObject({ errorCode: 'SELLER_CODE_REQUIRED_001' });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+
+      await RequestContextService.runIsolated(
+        { store_id: 1, organization_id: 1, user_id: 3, roles: ['cashier'] } as any,
+        () =>
+          service.processPosPayment(
+            // Un id enviado por el navegador no atribuye la venta.
+            buildMultiDto({ seller_code: 'A1', seller_user_id: 99 }),
+            posUser,
+          ),
+      );
+
+      const dto = create.mock.calls.flat().find(
+        (arg: any) => arg?.resolved_seller_user_id !== undefined,
+      ) as any;
+      expect(dto.resolved_seller_user_id).toBe(2);
+      expect(
+        tx.payments.create.mock.calls.map(([{ data }]: any) => data.collected_by_user_id),
+      ).toEqual([3, 3]);
+    });
+
     it('Wallet + efectivo debita el ledger dentro de la misma tx y emite ambos pagos liquidados', async () => {
       const { tx } = arrangeMultiLegSale();
       (prisma as any).payments = { findFirst: jest.fn().mockResolvedValue(null) };

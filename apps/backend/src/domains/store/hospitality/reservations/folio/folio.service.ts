@@ -1141,6 +1141,7 @@ export class LodgingFolioService {
             state: 'succeeded',
             paid_at: now,
             store_payment_method_id: method.id,
+            collected_by_user_id: user_id ?? null,
             transaction_id,
             // Booked as a customer advance (2805): the folio invoice crosses it.
             gateway_response: {
@@ -1212,7 +1213,8 @@ export class LodgingFolioService {
         }
         const rows = await tx.lodging_deposits.findMany({
           where: { store_id, reservation_id },
-          select: { kind: true, status: true, amount: true },
+          select: { kind: true, status: true, amount: true, created_by_user_id: true },
+          orderBy: { id: 'asc' },
         });
         const heldCents = toCents(depositTotals(rows).balance.toString());
         if (heldCents <= 0) {
@@ -1245,6 +1247,9 @@ export class LodgingFolioService {
             currency: order.currency,
             state: 'succeeded',
             paid_at: now,
+            // QUI-1284: aplicar el anticipo no es cobrarlo; cobró quien lo recibió.
+            collected_by_user_id:
+              rows.filter((row) => row.kind === 'received').at(-1)?.created_by_user_id ?? null,
             transaction_id: `FOLIO-${folio.id}-DEPOSIT-${applied + 1}`,
             gateway_response: {
               lodging_folio: {

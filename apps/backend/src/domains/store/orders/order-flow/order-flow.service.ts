@@ -1,3 +1,4 @@
+import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
 import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
@@ -3549,6 +3550,7 @@ export class OrderFlowService {
           amount: amountToCharge,
           currency: order.currency,
           state: 'pending',
+          collected_by_user_id: currentCollectorUserId(),
           transaction_id: transactionId,
           // The gateway owns the eventual reference. A client-provided value
           // must not masquerade as a confirmed provider transaction.
@@ -4157,9 +4159,19 @@ export class OrderFlowService {
         }
       }
       if (pendingPayment) {
+        const collectorId = currentCollectorUserId();
         const flipped = await tx.payments.updateMany({
           where: { id: pendingPayment.id, state: 'pending' },
-          data: { state: 'succeeded', paid_at: new Date(), updated_at: new Date() },
+          data: {
+            state: 'succeeded',
+            paid_at: new Date(),
+            updated_at: new Date(),
+            // QUI-1284: quien confirma que recibió el dinero. El webhook no es
+            // una persona y conserva a quien inició el cobro, si lo hubo.
+            ...(opts?.source !== 'webhook' && collectorId != null
+              ? { collected_by_user_id: collectorId }
+              : {}),
+          },
         });
         // QUI-1197: con un pago explícito, perder la carrera (otro request ya
         // lo confirmó o anuló) aborta la transacción en vez de seguir.
@@ -8155,6 +8167,8 @@ export class OrderFlowService {
      * it: route cash enters at planilla close.
      */
     cashUserId?: number;
+    /** QUI-1284 — persona que liquidó la parada o facturó la remisión. */
+    collectedByUserId?: number | null;
     /**
      * Origen del `order_events`. Los dos llamadores reales son listeners
      * (`DispatchNoteEventsListener` y `PaymentFromDispatchRouteListener`),
@@ -8277,6 +8291,8 @@ export class OrderFlowService {
           currency: input.currency ?? order.currency ?? 'COP',
           state: 'succeeded',
           gateway_reference: input.correlationKey,
+          collected_by_user_id:
+            input.collectedByUserId ?? input.cashUserId ?? null,
           paid_at: new Date(),
           gateway_response: {
             payment_type:
@@ -10599,6 +10615,7 @@ export class OrderFlowService {
           amount: paymentAmount,
           currency: order.currency,
           state: 'succeeded',
+          collected_by_user_id: currentCollectorUserId(),
           transaction_id: transactionId,
           paid_at: new Date(),
           gateway_response: {
@@ -11490,6 +11507,7 @@ export class OrderFlowService {
                 (sameMethod ? (inPlace.bank_account_id ?? null) : null),
               amount: leg.amount,
               state: 'succeeded',
+              collected_by_user_id: currentCollectorUserId(),
               transaction_id: transactionId,
               ...(historyCtx?.financialIdempotencyKey
                 ? { financial_idempotency_key: historyCtx.financialIdempotencyKey }
@@ -11544,6 +11562,7 @@ export class OrderFlowService {
               amount: leg.amount,
               currency,
               state: 'succeeded',
+              collected_by_user_id: currentCollectorUserId(),
               transaction_id: transactionId,
               ...(legIndex === 0 && historyCtx?.financialIdempotencyKey
                 ? { financial_idempotency_key: historyCtx.financialIdempotencyKey }

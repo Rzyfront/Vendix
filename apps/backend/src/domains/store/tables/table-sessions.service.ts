@@ -3298,6 +3298,7 @@ export class TableSessionsService {
           state: 'succeeded',
           paid_at: new Date(),
           updated_at: new Date(),
+          collected_by_user_id: userId ?? null,
         },
       });
       if (claimed.count !== 1) {

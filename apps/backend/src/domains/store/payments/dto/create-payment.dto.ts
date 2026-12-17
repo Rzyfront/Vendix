@@ -1,4 +1,8 @@
 import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
+import {
   IsNumber,
   IsString,
   IsOptional,
@@ -13,7 +17,7 @@ import {
   IsInt,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { payment_methods_type_enum } from '@prisma/client';
 
 /**
@@ -185,6 +189,12 @@ export class CreateOrderPaymentDto extends CreatePaymentDto {
   @IsString()
   @MaxLength(20)
   customerPhone?: string;
+
+  /** QUI-1284 · Código de vendedor digitado en el cobro. Lo valida el servidor. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 
   @IsOptional()
   @IsNumber()
