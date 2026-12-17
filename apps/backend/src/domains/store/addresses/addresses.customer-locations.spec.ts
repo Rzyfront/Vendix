@@ -55,7 +55,12 @@ describe('AddressesService customer locations', () => {
       users: {
         findFirst: jest.fn().mockImplementation(({ where }) =>
           (where.id === 101 || where.id === 202) && where.organization_id === 7
-            ? { id: where.id }
+            ? {
+                id: where.id,
+                document_type: 'CC',
+                document_number: '123',
+                store_users: where.id === 101 ? [{ id: 1 }] : [],
+              }
             : null,
         ),
       },
@@ -150,6 +155,50 @@ describe('AddressesService customer locations', () => {
       where: { store_id_user_id: { store_id: 10, user_id: 202 } },
       create: { store_id: 10, user_id: 202 },
       update: {},
+    });
+  });
+
+  describe('documento por tienda (QUI-1265)', () => {
+    // Otro cliente de la tienda 10 con el mismo documento que el 101 y el 202.
+    beforeEach(() => {
+      const findCustomer = prisma.users.findFirst.getMockImplementation();
+      prisma.users.findFirst.mockImplementation((args: any) =>
+        args.where.document_number
+          ? { id: 303, first_name: 'Luis', last_name: 'Gómez', legal_name: null }
+          : findCustomer(args),
+      );
+    });
+
+    it('no enlaza a un cliente de otra tienda si aquí otro ya tiene su documento', async () => {
+      const error = await service.addCustomerLocation(202, dto()).then(
+        () => null,
+        (e) => e,
+      );
+      expect(error?.errorCode).toBe('SYS_CONFLICT_001');
+      expect(error.getResponse()).toMatchObject({
+        message: 'Ya existe un cliente con este documento en esta tienda: Luis Gómez',
+        details: { kind: 'document', existing_customer_id: 303 },
+      });
+      expect(prisma.users.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: { not: 202 },
+            organization_id: 7,
+            document_type: 'CC',
+            document_number: { equals: '123', mode: 'insensitive' },
+            state: { not: 'archived' },
+            store_users: { some: { store_id: 10 } },
+          }),
+        }),
+      );
+      expect(prisma.store_users.upsert).not.toHaveBeenCalled();
+      expect(prisma.addresses.create).not.toHaveBeenCalled();
+    });
+
+    it('un cliente que ya es de la tienda sigue pudiendo agregar ubicaciones', async () => {
+      await expect(service.addCustomerLocation(101, dto())).resolves.toMatchObject({
+        created: true,
+      });
     });
   });
 

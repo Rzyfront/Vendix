@@ -369,6 +369,69 @@ describe('CustomerAiImportService', () => {
     expect(c.messages.join(' ')).toContain('El correo ya lo usa otro cliente (Otra Ana)');
   });
 
+  describe('mismo correo en otra tienda (QUI-1265)', () => {
+    const analyzeAna = (over: object = {}) => {
+      customersMock.findCustomerMatchesInScope.mockResolvedValue([
+        { id: 80, display_name: 'Ana Pérez', document_type: 'CC', document_number: '1', email: 'ana@x.co', in_store: false, matched_by: ['email'] },
+      ]);
+      return runInStore(() =>
+        service.analyze({
+          customers: [
+            {
+              first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co',
+              document_type: 'CC', document_number: '1',
+              locations: [{ address_line_1: 'Cl 1 # 2', city: 'Cali' }],
+              ...over,
+            },
+          ],
+        }),
+      ).then((r) => r.customers[0]);
+    };
+
+    it('con el mismo documento es la misma persona: se ofrece vincularla', async () => {
+      const c = await analyzeAna();
+      expect(c.match).toMatchObject({ existing_customer_id: 80, in_store: false });
+      expect(c.status).toBe('ready');
+    });
+
+    it.each([
+      ['otro número', { document_number: '2' }],
+      ['otro tipo', { document_type: 'CE' }],
+    ])('con %s de documento sigue siendo un error', async (_name, over) => {
+      const c = await analyzeAna(over);
+      expect(c.match).toBeNull();
+      expect(c.status).toBe('error');
+      expect(c.messages.join(' ')).toContain('El correo ya lo usa otro cliente');
+    });
+
+    it('sin dirección no se puede vincular y el mensaje lo dice', async () => {
+      const c = await analyzeAna({ locations: [] });
+      expect(c.match).toBeNull();
+      expect(c.status).toBe('error');
+      expect(c.messages.join(' ')).toContain('agrega una dirección');
+    });
+  });
+
+  it('commit: si su documento ya es de otro cliente de la tienda, la fila falla y no se actualiza (QUI-1265)', async () => {
+    addressesMock.addCustomerLocation.mockRejectedValue(
+      new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Ya existe un cliente con este documento en esta tienda: Luis Gómez',
+        { kind: 'document', existing_customer_id: 90 },
+      ),
+    );
+    const result = await runInStore(() =>
+      service.commit({
+        customers: [item({ action: 'add_locations', existing_customer_id: 50 })],
+      }),
+    );
+    expect(result).toMatchObject({ failed: 1, locations_added: 0 });
+    expect(result.results[0]).toMatchObject({
+      outcome: 'failed',
+      error: 'Ya existe un cliente con este documento en esta tienda: Luis Gómez',
+    });
+  });
+
   it('analyze: sin documento, la coincidencia por correo es el cliente existente', async () => {
     customersMock.findCustomerMatchesInScope.mockResolvedValue([
       { id: 80, display_name: 'Otra Ana', document_type: null, document_number: null, email: 'ana@x.co', in_store: true, matched_by: ['email'] },
