@@ -88,6 +88,7 @@ import {
 import { parseUserDocumentType } from '../../common/constants/document-types';
 import { bucketHash } from '@common/utils/client-ip.util';
 import {
+  LOGIN_COUNT_TTL_MS,
   LOGIN_LOCKED_MESSAGE,
   LOGIN_LOCK_MAX_ATTEMPTS,
   LOGIN_LOCK_MS,
@@ -125,6 +126,8 @@ interface GuardedLogin {
   account: LoginAccount | null;
   /** Solo en la tienda en línea. */
   store: { id: number; name: string } | null;
+  /** Tienda escrita en el ingreso del panel, si es de la organización de la cuenta. */
+  panelStore: { id: number; name: string } | null;
   /** La contraseña ya coincidió: lo que falle después no cuenta. */
   passwordMatched: boolean;
 }
@@ -1858,12 +1861,15 @@ export class AuthService {
     // When store_slug is provided, resolve the org slug from the store first
     // so multi-account disambiguation works correctly
     let orgIdentifierForLookup = organization_slug;
+    let requestedStore: { id: number; name: string; organization_id: number } | null =
+      null;
     if (store_slug && !organization_slug) {
       const storeForLookup = await this.prismaService.stores.findFirst({
         where: { slug: store_slug },
         include: { organizations: { select: { slug: true } } },
       });
       if (storeForLookup) {
+        requestedStore = storeForLookup;
         orgIdentifierForLookup = storeForLookup.organizations.slug;
       }
     }
@@ -1919,6 +1925,9 @@ export class AuthService {
     // Account resolved (single_account or account_resolved) → continue with login
     const user = accountLookup.user!;
     guard.account = user;
+    if (requestedStore?.organization_id === user.organization_id) {
+      guard.panelStore = requestedStore;
+    }
 
     // QUI-1264: la contraseña se valida ANTES que el estado, la tienda o la
     // organización: sin ella, toda respuesta es la misma que la de un correo
@@ -4158,11 +4167,12 @@ export class AuthService {
       attempt,
       account: null,
       store: null,
+      panelStore: null,
       passwordMatched: false,
     };
     try {
       const result = await run(guard);
-      await this.loginLockout.clear(surface, email);
+      await this.loginLockout.clear(attempt);
       return result;
     } catch (error) {
       if (!this.isInvalidCredentials(error)) {
@@ -4229,15 +4239,41 @@ export class AuthService {
     const { account } = guard;
     if (!account || this.isLockedInDatabase(guard)) return null;
     try {
-      // Un bloqueo vencido reinicia el conteo: vuelve a haber 5 intentos.
+      // Un bloqueo o un conteo vencido se reinicia: vuelve a haber 5 intentos.
+      // `updated_at` es al menos tan reciente como el último fallo, y
+      // renovarlo aquí impide que otro intento simultáneo reinicie de nuevo.
+      const now = Date.now();
       await this.prismaService.users.updateMany({
-        where: { id: account.id, locked_until: { lte: new Date() } },
-        data: { failed_login_attempts: 0, locked_until: null },
+        where: {
+          id: account.id,
+          OR: [
+            { locked_until: { lte: new Date(now) } },
+            {
+              locked_until: null,
+              failed_login_attempts: { gt: 0 },
+              updated_at: { lte: new Date(now - LOGIN_COUNT_TTL_MS) },
+            },
+            {
+              // Bloqueo de la tienda en línea: vive en Redis y ya venció.
+              locked_until: null,
+              failed_login_attempts: { gte: LOGIN_LOCK_MAX_ATTEMPTS },
+              updated_at: { lte: new Date(now - LOGIN_LOCK_MS) },
+            },
+          ],
+        },
+        data: {
+          failed_login_attempts: 0,
+          locked_until: null,
+          updated_at: new Date(now),
+        },
       });
       const { failed_login_attempts: count } =
         await this.prismaService.users.update({
           where: { id: account.id },
-          data: { failed_login_attempts: { increment: 1 } },
+          data: {
+            failed_login_attempts: { increment: 1 },
+            updated_at: new Date(),
+          },
           select: { failed_login_attempts: true },
         });
       const lockedUntil = new Date(Date.now() + LOGIN_LOCK_MS);
@@ -4280,7 +4316,10 @@ export class AuthService {
 
       const tenant = {
         organization_id: account.organization_id,
-        store_id: guard.store?.id ?? account.main_store_id ?? undefined,
+        store_id:
+          (guard.store ?? guard.panelStore)?.id ??
+          account.main_store_id ??
+          undefined,
       };
       const ip = client_info?.ip_address;
       const user_agent = client_info?.user_agent;
@@ -4319,7 +4358,7 @@ export class AuthService {
         ip,
         user_agent,
       );
-      await this.notifyAccountLocked(account, guard.store, failure, tenant);
+      await this.notifyAccountLocked(account, guard, failure, tenant);
     } catch (error) {
       this.logFailedLoginEffect(error);
     }
@@ -4345,6 +4384,7 @@ export class AuthService {
         where: { id: account.id },
         data: {
           failed_login_attempts: failure.count,
+          updated_at: new Date(),
           ...(locks
             ? { locked_until: failure.lockedUntil }
             : expired
@@ -4376,7 +4416,7 @@ export class AuthService {
   /** Correo del bloqueo, con un enlace de restablecimiento de un solo uso. */
   private async notifyAccountLocked(
     account: LoginAccount,
-    store: GuardedLogin['store'],
+    { store, panelStore }: GuardedLogin,
     failure: LoginFailure,
     tenant: { organization_id: number; store_id?: number },
   ): Promise<void> {
@@ -4412,7 +4452,8 @@ export class AuthService {
             : null,
         ]);
         const frontend = process.env.FRONTEND_URL || 'http://localhost:4200';
-        const storeName = store?.name ?? names.storeName;
+        // La tienda solo se nombra si el intento fue en ella.
+        const storeName = (store ?? panelStore)?.name;
         const email = accountLockedEmail({
           firstName: account.first_name,
           placeLabel: storeName

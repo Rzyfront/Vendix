@@ -91,8 +91,9 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
   const unknownNote = unknownCount
     ? `Detalle de los otros intentos (${unknownCount}): ${UNKNOWN_VALUE}.`
     : '';
-  const locationNote =
-    'La ubicación se calcula a partir de la dirección IP y es aproximada.';
+  const locationNote = data.attempts.some((attempt) => attempt.location)
+    ? 'La ubicación se calcula a partir de la dirección IP y es aproximada.'
+    : '';
 
   const attemptsHtml = rows
     .map(
@@ -132,8 +133,8 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${attemptsHtml}
           </table>
           ${unknownNote ? `<p style="margin:8px 0 0;font-size:14px;color:#374151;">${unknownNote}</p>` : ''}
-          <p style="margin:8px 0 24px;font-size:13px;line-height:1.6;color:#6B7280;">${locationNote}</p>
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:16px;border-radius:8px;background-color:#FEF2F2;color:#7F1D1D;font-size:14px;line-height:1.6;">
+          ${locationNote ? `<p style="margin:8px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">${locationNote}</p>` : ''}
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px;"><tr><td style="padding:16px;border-radius:8px;background-color:#FEF2F2;color:#7F1D1D;font-size:14px;line-height:1.6;">
             <strong>¿No fuiste tú?</strong> Cambia tu contraseña ahora con el botón de arriba. Vendix nunca te pide la contraseña por correo ni por teléfono.
           </td></tr></table>
           <p style="margin:24px 0 0;font-size:13px;line-height:1.6;color:#6B7280;">Si el botón no funciona, copia este enlace en tu navegador:<br><span style="word-break:break-all;">${escapeHtml(data.resetUrl)}</span></p>
@@ -160,7 +161,7 @@ export function accountLockedEmail(data: AccountLockedEmailData): {
         `- ${row.when} · IP: ${row.ip} · Dispositivo: ${row.device} · Ubicación aproximada: ${row.location}`,
     ),
     ...(unknownNote ? [unknownNote] : []),
-    locationNote,
+    ...(locationNote ? [locationNote] : []),
     '',
     '¿No fuiste tú? Cambia tu contraseña ahora con el enlace de arriba. Vendix nunca te pide la contraseña por correo ni por teléfono.',
   ].join('\n');

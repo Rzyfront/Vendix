@@ -1,11 +1,13 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   LOGIN_COUNT_TTL_MS,
   LOGIN_LOCK_MAX_ATTEMPTS,
   LOGIN_LOCK_MS,
+  LOGIN_PENDING_MS,
   LoginSurface,
   loginAccountBucketKey,
   loginLockoutKeys,
@@ -26,6 +28,7 @@ export interface FailedLoginAttempt {
 
 /** Intento admitido por la compuerta. */
 export interface LoginAttempt {
+  id: string;
   surface: LoginSurface;
   email: string;
   startedAt: number;
@@ -41,6 +44,9 @@ export interface LoginFailure {
   attempts: FailedLoginAttempt[];
 }
 
+/** Cada cuánto se vuelve a mirar si se liberó un cupo. */
+const PENDING_POLL_MS = 150;
+
 /** Hash de una clave aleatoria descartada: nunca coincide con nada. */
 const UNMATCHABLE_HASH =
   '$2b$12$s24BZMnm3MhfoU.AqB2IoOlblpjdYYPcq60XHOUgrG116r2e22.xy';
@@ -52,8 +58,9 @@ const UNMATCHABLE_HASH =
  * cuenta recorre exactamente el mismo camino que uno registrado. Vive en
  * Redis y todo lo que escribe vence.
  *
- * Cada intento se cuenta ANTES de comparar la contraseña (`begin`): una ráfaga
- * en paralelo no puede probar más de `LOGIN_LOCK_MAX_ATTEMPTS` contraseñas.
+ * Cada intento ocupa un cupo ANTES de comparar la contraseña (`begin`): una
+ * ráfaga en paralelo no puede probar más de `LOGIN_LOCK_MAX_ATTEMPTS`
+ * contraseñas. Un intento interrumpido devuelve su cupo al vencer.
  */
 @Injectable()
 export class LoginLockoutService {
@@ -62,30 +69,62 @@ export class LoginLockoutService {
   /** Tiempo mínimo de una respuesta de credenciales incorrectas. */
   protected readonly failureFloorMs: number = 600;
 
+  /** Espera máxima por una respuesta de Redis. */
+  protected readonly commandTimeoutMs: number = 1000;
+
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
 
-  /** Admite el intento, o responde `null` si el ingreso está bloqueado. */
+  /**
+   * Admite el intento, o responde `null` si el ingreso está bloqueado.
+   *
+   * Los fallos y los intentos en curso ocupan cupo. Sin cupo y sin bloqueo se
+   * espera a que los intentos en curso terminen: así solo se rechaza a alguien
+   * cuando el bloqueo existe de verdad.
+   */
   async begin(
     surface: LoginSurface,
     email: string,
   ): Promise<LoginAttempt | null> {
-    const attempt = { surface, email, startedAt: Date.now() };
+    const attempt: LoginAttempt = {
+      id: randomUUID(),
+      surface,
+      email,
+      startedAt: Date.now(),
+      degraded: false,
+    };
     const keys = loginLockoutKeys(surface, email);
+    const deadline = attempt.startedAt + LOGIN_PENDING_MS + PENDING_POLL_MS;
     try {
-      // Una sola transacción: la clave nace con vencimiento, y sumar antes de
-      // mirar el bloqueo impide colarse entre la lectura y el bloqueo de otro.
-      const [, count, locked] = await this.run([
-        ['set', keys.count, '0', 'PX', LOGIN_COUNT_TTL_MS, 'NX'],
-        ['incr', keys.count],
-        ['exists', keys.locked],
-      ]);
-      if (locked) return null;
-      if (Number(count) > LOGIN_LOCK_MAX_ATTEMPTS) {
-        // Rechazado sin bloqueo (ráfaga): no deja sumado un intento que no hubo.
-        await this.release({ ...attempt, degraded: false });
-        return null;
+      for (;;) {
+        const now = Date.now();
+        // Una sola transacción: ocupar el cupo antes de mirar el bloqueo
+        // impide colarse entre la lectura y el bloqueo de otro.
+        const [, , , pending, failures, locked] = await this.run([
+          ['zremrangebyscore', keys.pending, '-inf', now - LOGIN_PENDING_MS],
+          ['zadd', keys.pending, now, attempt.id],
+          ['pexpire', keys.pending, LOGIN_PENDING_MS],
+          ['zcard', keys.pending],
+          ['llen', keys.failures],
+          ['exists', keys.locked],
+        ]);
+        // `pending` incluye este intento. Si está solo, entra aunque ya haya 5
+        // fallos: es que el proceso murió antes de crear el bloqueo, y este
+        // intento, si falla, lo crea y dispara el aviso.
+        if (
+          !locked &&
+          (Number(pending) === 1 ||
+            Number(pending) + Number(failures) <= LOGIN_LOCK_MAX_ATTEMPTS)
+        ) {
+          return attempt;
+        }
+        await this.release(attempt);
+        if (locked) {
+          await this.restoreLoginBudget(attempt);
+          return null;
+        }
+        if (Date.now() >= deadline) return null;
+        await new Promise((done) => setTimeout(done, PENDING_POLL_MS));
       }
-      return { ...attempt, degraded: false };
     } catch (error) {
       this.warn('begin', error);
       return { ...attempt, degraded: true };
@@ -110,20 +149,21 @@ export class LoginLockoutService {
           JSON.stringify(this.describeAttempt(client)),
         ],
         ['pexpire', keys.failures, LOGIN_COUNT_TTL_MS],
-        ['pexpire', keys.count, LOGIN_COUNT_TTL_MS],
       ]);
       const count = Number(pushed);
       if (count < LOGIN_LOCK_MAX_ATTEMPTS) {
+        await this.release(attempt);
         return { count, justLocked: false, lockedUntil: null, attempts: [] };
       }
 
       // El conteo vence junto con el bloqueo: después hay 5 intentos de nuevo.
+      // El cupo se suelta al crear el bloqueo, nunca antes.
       const lockedUntil = new Date(Date.now() + LOGIN_LOCK_MS);
-      const [created, entries] = await this.run([
-        ['set', keys.locked, '1', 'PX', LOGIN_LOCK_MS, 'NX'],
+      const [entries, , created] = await this.run([
         ['lrange', keys.failures, 0, LOGIN_LOCK_MAX_ATTEMPTS - 1],
         ['pexpire', keys.failures, LOGIN_LOCK_MS],
-        ['pexpire', keys.count, LOGIN_LOCK_MS],
+        ['set', keys.locked, '1', 'PX', LOGIN_LOCK_MS, 'NX'],
+        ['zrem', keys.pending, attempt.id],
       ]);
       return {
         count,
@@ -139,24 +179,39 @@ export class LoginLockoutService {
     }
   }
 
-  /** El intento no terminó en contraseña incorrecta: no cuenta. */
+  /** Libera el cupo del intento. */
   async release(attempt: LoginAttempt): Promise<void> {
     if (attempt.degraded) return;
-    const { count } = loginLockoutKeys(attempt.surface, attempt.email);
+    const { pending } = loginLockoutKeys(attempt.surface, attempt.email);
     try {
-      if ((await this.redis.decr(count)) <= 0) await this.redis.del(count);
+      await this.run([['zrem', pending, attempt.id]]);
     } catch (error) {
       this.warn('release', error);
     }
   }
 
   /** Ingreso correcto: el conteo vuelve a cero. */
-  async clear(surface: LoginSurface, email: string): Promise<void> {
+  async clear(attempt: LoginAttempt): Promise<void> {
+    // Sin Redis no hay conteo que limpiar, y esperarlo demoraría el ingreso.
+    if (attempt.degraded) return;
+    const keys = loginLockoutKeys(attempt.surface, attempt.email);
     try {
-      await this.redis.del(...Object.values(loginLockoutKeys(surface, email)));
+      await this.run([['del', ...Object.values(keys)]]);
     } catch (error) {
       this.warn('clear', error);
     }
+  }
+
+  /**
+   * Durante el bloqueo no se compara ninguna contraseña, así que insistir no
+   * gasta la cubeta por cuenta: al vencer, la persona recupera sus 5 intentos.
+   * El límite por IP sigue contando.
+   */
+  private async restoreLoginBudget(attempt: LoginAttempt): Promise<void> {
+    if (attempt.surface !== 'panel') return;
+    await this.run([['del', loginAccountBucketKey(attempt.email)]]).catch(
+      (error) => this.warn('restoreLoginBudget', error),
+    );
   }
 
   /**
@@ -217,14 +272,31 @@ export class LoginLockoutService {
     return { ...raw, at: new Date(raw.at) };
   }
 
-  /** MULTI/EXEC: devuelve los resultados o lanza el primer error. */
+  /**
+   * MULTI/EXEC: devuelve los resultados o lanza el primer error. No espera los
+   * reintentos de conexión: pasado `commandTimeoutMs` cuenta como Redis caído.
+   */
   private async run(commands: Array<Array<string | number>>) {
-    const results = await this.redis.multi(commands).exec();
-    if (!results) throw new Error('transaction aborted');
-    return results.map(([error, value]) => {
-      if (error) throw error;
-      return value;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('redis timeout')),
+        this.commandTimeoutMs,
+      );
     });
+    try {
+      const results = await Promise.race([
+        this.redis.multi(commands).exec(),
+        timeout,
+      ]);
+      if (!results) throw new Error('transaction aborted');
+      return results.map(([error, value]) => {
+        if (error) throw error;
+        return value;
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private warn(step: string, error: unknown): void {

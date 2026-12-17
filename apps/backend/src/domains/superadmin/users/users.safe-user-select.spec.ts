@@ -1,4 +1,6 @@
 import { UsersService } from './users.service';
+import { LoginSurface } from '@common/utils/login-lockout.util';
+import { TestLoginLockoutService } from '../../../testing/fake-lockout-redis';
 import { fullUserRow } from '../../../testing/user-row-fixture';
 
 /**
@@ -22,6 +24,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
     },
   };
   let service: UsersService;
+  let lockout: TestLoginLockoutService;
 
   const expectCredentialsOutLockoutIn = (user: unknown) => {
     expect(user).not.toHaveProperty('password');
@@ -43,6 +46,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
     prisma.users.findFirst.mockResolvedValue(withRoles());
     prisma.users.findUnique.mockResolvedValue(fullUserRow(5));
     prisma.users.update.mockResolvedValue(withRoles());
+    lockout = new TestLoginLockoutService();
     service = new UsersService(
       prisma as never,
       {} as never,
@@ -56,7 +60,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
           throw error;
         }),
       } as never,
-      { clearAccount: jest.fn() } as never,
+      lockout,
       { logAuth: jest.fn() } as never,
     );
   });
@@ -75,5 +79,25 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
     expectCredentialsOutLockoutIn(await service.verifyEmail(5));
     expectCredentialsOutLockoutIn(await service.toggle2FA(5, true));
     expectCredentialsOutLockoutIn(await service.unlock(5));
+  });
+
+  it('unlock lifts the login lockout of the panel and of the online store (QUI-1264)', async () => {
+    const { email, organization_id } = fullUserRow(5) as {
+      email: string;
+      organization_id: number;
+    };
+    const surfaces: LoginSurface[] = ['panel', `customer:${organization_id}`];
+    for (const surface of surfaces) {
+      for (let i = 0; i < 5; i++) {
+        await lockout.fail((await lockout.begin(surface, email))!);
+      }
+      expect(await lockout.begin(surface, email)).toBeNull();
+    }
+
+    await service.unlock(5);
+
+    for (const surface of surfaces) {
+      expect(await lockout.begin(surface, email)).not.toBeNull();
+    }
   });
 });

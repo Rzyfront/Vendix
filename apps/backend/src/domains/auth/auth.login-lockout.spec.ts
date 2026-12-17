@@ -50,15 +50,23 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       main_store_id: 22,
       failed_login_attempts: 0,
       locked_until: null,
+      updated_at: new Date(),
       organizations: { id: 12, name: 'Org', slug: 'org', logo_url: null },
       store_users: [{ id: 1 }],
     };
     accounts = [account];
     tokens = [];
 
-    const matches = (where: any) =>
+    const matches = (where: any): any[] =>
       accounts.filter(
         (a) =>
+          (!where.OR ||
+            where.OR.some((or: any) => matches({ id: a.id, ...or }).length > 0)) &&
+          (!where.updated_at || a.updated_at <= where.updated_at.lte) &&
+          (where.failed_login_attempts?.gt === undefined ||
+            a.failed_login_attempts > where.failed_login_attempts.gt) &&
+          (where.failed_login_attempts?.gte === undefined ||
+            a.failed_login_attempts >= where.failed_login_attempts.gte) &&
           (!where.email || (where.email.equals ?? where.email) === a.email) &&
           (!where.id || (where.id.in ?? [where.id]).includes(a.id)) &&
           (where.locked_until === undefined ||
@@ -208,7 +216,9 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
       const [to, , html, text, , options] = email.sendEmail.mock.calls[0];
       expect(to).toBe('ana@x.com');
-      expect(text).toContain('la tienda Café Luna');
+      expect(text).toContain(
+        surface === 'panel' ? 'la organización Org' : 'la tienda Café Luna',
+      );
       expect(text.match(/190\.1\.2\.3 · Dispositivo: Chrome en Windows/g)).toHaveLength(5);
       expect(text).toContain(
         surface === 'panel'
@@ -366,6 +376,40 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ['4 fallos de hace más de 2 horas', 4, 121],
+      ['un bloqueo de la tienda en línea ya vencido', 5, 31],
+    ])('sin Redis, %s no bloquea con un solo error', async (_, failures, minutes) => {
+      lockout.fakeRedis.down = true;
+      account.failed_login_attempts = failures;
+      account.updated_at = new Date(Date.now() - minutes * 60_000);
+
+      await attempts(surface, 'ana@x.com', 1);
+      expect(account).toMatchObject({ failed_login_attempts: 1, locked_until: null });
+      expect(email.sendEmail).not.toHaveBeenCalled();
+
+      await attempts(surface, 'ana@x.com', 4);
+      expect(account.locked_until).not.toBeNull();
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin Redis, los fallos recientes sí siguen contando', async () => {
+      await attempts(surface, 'ana@x.com', 4);
+      lockout.fakeRedis.down = true;
+      await attempts(surface, 'ana@x.com', 1);
+      expect(account.locked_until).not.toBeNull();
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('sin Redis, el ingreso correcto solo lo consulta una vez', async () => {
+      lockout.fakeRedis.down = true;
+      const run = jest.fn().mockResolvedValue('dentro');
+      await expect(
+        (service as any).runGuardedLogin('panel', 'ana@x.com', CLIENT, run),
+      ).resolves.toBe('dentro');
+      expect(lockout.fakeRedis.calls).toBe(1);
+    });
+
     it('si no se puede guardar el intento, el bloqueo igual se avisa y se audita', async () => {
       prisma.users.update.mockRejectedValue(new Error('db'));
       await attempts(surface, 'ana@x.com', 5);
@@ -401,6 +445,28 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     }
     expect(account.failed_login_attempts).toBe(0);
     expect(email.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['de su organización', 12, 'la tienda Sede Norte', 33],
+    ['de otra organización', 99, 'la organización Org', 22],
+  ])('panel con una tienda %s: el correo nombra dónde fue el intento', async (_, org, place, storeId) => {
+    use('panel');
+    prisma.stores.findFirst.mockResolvedValue({
+      id: 33,
+      name: 'Sede Norte',
+      organization_id: org,
+      organizations: { slug: 'org' },
+    });
+    for (let i = 0; i < 5; i++) {
+      await service
+        .login({ email: 'ana@x.com', password: 'mala', store_slug: 'norte' } as any, CLIENT)
+        .catch(() => undefined);
+    }
+    await new Promise((done) => setImmediate(done));
+
+    expect(email.sendEmail.mock.calls[0][3]).toContain(place);
+    expect(audited(AuditAction.ACCOUNT_LOCKED)[0][2]).toMatchObject({ store_id: storeId });
   });
 
   it('varias cuentas del panel: el selector exige la contraseña y el bloqueo avisa una vez', async () => {

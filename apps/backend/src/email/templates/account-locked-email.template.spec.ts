@@ -30,10 +30,16 @@ describe('accountLockedEmail (QUI-1264)', () => {
     expect(body).toContain('vence en 1 hora');
     expect(body).toContain('190.1.2.3');
     expect(body).toContain('Chrome en Windows');
-    expect(body).toContain('es aproximada');
     expect(body).toContain('Vendix nunca te pide la contraseña por correo ni por teléfono');
     // 2 ubicaciones + IP y dispositivo del segundo intento + los otros 3.
     expect(body.match(/No disponible/g)).toHaveLength(5);
+  });
+
+  it.each(['html', 'text'] as const)('%s: explica la ubicación solo si hay alguna', (kind) => {
+    const note = 'se calcula a partir de la dirección IP';
+    expect(accountLockedEmail(data)[kind]).not.toContain(note);
+    const located = [{ at, ip: '190.1.2.3', device: null, location: 'Bogotá' }];
+    expect(accountLockedEmail({ ...data, attempts: located })[kind]).toContain(note);
   });
 
   it('escapa los valores variables y descarta colores y logos inválidos', () => {

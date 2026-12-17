@@ -8,9 +8,13 @@ import { LoginLockoutService } from '../domains/auth/services/login-lockout.serv
 export class FakeLockoutRedis {
   private readonly data = new Map<
     string,
-    { value: string | string[]; expiresAt: number | null }
+    { value: string | string[] | Map<string, number>; expiresAt: number | null }
   >();
   down = false;
+  /** Órdenes recibidas, también las que no se respondieron. */
+  calls = 0;
+  /** Conectado pero sin responder nunca. */
+  hangs = false;
 
   keys(): string[] {
     return [...this.data.keys()].filter((key) => this.read(key));
@@ -29,13 +33,6 @@ export class FakeLockoutRedis {
     return entry;
   }
 
-  private add(key: string, delta: number): number {
-    const entry = this.read(key) ?? { value: '0', expiresAt: null };
-    const next = Number(entry.value) + delta;
-    this.data.set(key, { ...entry, value: String(next) });
-    return next;
-  }
-
   private exec(command: Array<string | number>): unknown {
     const [name, key, ...args] = command.map(String);
     const entry = this.read(key);
@@ -47,8 +44,27 @@ export class FakeLockoutRedis {
           expiresAt: Date.now() + Number(args[2]),
         });
         return 'OK';
-      case 'incr':
-        return this.add(key, 1);
+      case 'zadd': {
+        const set = new Map((entry?.value as Map<string, number>) ?? []);
+        set.set(args[1], Number(args[0]));
+        this.data.set(key, { value: set, expiresAt: entry?.expiresAt ?? null });
+        return 1;
+      }
+      case 'zrem':
+      case 'zremrangebyscore': {
+        const set = entry?.value as Map<string, number> | undefined;
+        if (!set) return 0;
+        const gone = [...set].filter(([member, score]) =>
+          name === 'zrem' ? member === args[0] : score <= Number(args[1]),
+        );
+        gone.forEach(([member]) => set.delete(member));
+        if (!set.size) this.data.delete(key);
+        return gone.length;
+      }
+      case 'zcard':
+        return (entry?.value as Map<string, number> | undefined)?.size ?? 0;
+      case 'llen':
+        return ((entry?.value as string[]) ?? []).length;
       case 'exists':
         return [key, ...args].filter((k) => this.read(k)).length;
       case 'del':
@@ -79,31 +95,24 @@ export class FakeLockoutRedis {
   multi(commands: Array<Array<string | number>>) {
     return {
       exec: async () => {
+        this.calls++;
+        if (this.hangs) return new Promise<never>(() => undefined);
         this.assertUp();
         return commands.map((command) => [null, this.exec(command)]);
       },
     };
   }
 
-  async decr(key: string): Promise<number> {
-    this.assertUp();
-    return this.add(key, -1);
-  }
-
   async exists(key: string): Promise<number> {
     this.assertUp();
     return this.read(key) ? 1 : 0;
-  }
-
-  async del(...keys: string[]): Promise<number> {
-    this.assertUp();
-    return keys.filter((key) => this.data.delete(key)).length;
   }
 }
 
 /** Servicio real sobre Redis en memoria, sin la espera mínima del ingreso fallido. */
 export class TestLoginLockoutService extends LoginLockoutService {
-  protected override readonly failureFloorMs = 0;
+  protected override readonly failureFloorMs: number = 0;
+  protected override readonly commandTimeoutMs: number = 50;
 
   constructor(readonly fakeRedis = new FakeLockoutRedis()) {
     super(fakeRedis as unknown as Redis);
