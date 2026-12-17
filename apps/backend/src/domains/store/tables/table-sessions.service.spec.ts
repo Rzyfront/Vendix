@@ -436,6 +436,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         state: 'succeeded', payment_id: paymentId,
       });
 
+      // QUI-1284 — cobra quien confirma el pago del comensal.
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ collected_by_user_id: context.user_id }),
+      }));
       expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
       }));

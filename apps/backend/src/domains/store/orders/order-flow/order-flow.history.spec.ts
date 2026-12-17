@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentType } from './dto';
@@ -527,8 +528,15 @@ describe('OrderFlowService.confirmPayment — payment_registered + state_changed
     const { service, orderHistoryService } = buildHarness();
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder());
 
-    await service.confirmPayment(ORDER_ID);
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => service.confirmPayment(ORDER_ID),
+    );
 
+    // QUI-1284 — cobra quien confirma el pago pendiente.
+    expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
     expect(orderHistoryService.record).toHaveBeenCalledWith(
       prismaMock,
       expect.objectContaining({
@@ -1382,7 +1390,13 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
       amount: 30000,
       correlationKey: 'dispatch_route_stop:5',
       paymentMethod: 'transfer',
+      collectedByUserId: 33,
     });
+
+    // QUI-1284 — cobra quien liquidó la parada.
+    expect(prismaMock.payments.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
     expect(orderHistoryService.record).toHaveBeenCalledTimes(1);
