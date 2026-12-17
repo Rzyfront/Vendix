@@ -139,6 +139,11 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'notes',
         ],
         product_type: ['tipo', 'tipo producto', 'product type'],
+        kitchen_station: [
+          'estacion de cocina',
+          'estacion cocina',
+          'estacion de preparacion',
+        ],
         track_inventory: [
           'controlar inventario',
           'controla inventario',

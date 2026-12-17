@@ -6,6 +6,12 @@ import {
   parseProductTypeCell,
   unknownProductTypeMessage,
 } from '../../products/services/product-type-cell.util';
+import {
+  INITIAL_QUANTITY_NOT_FOR_PREPARED,
+  loadKitchenContext,
+  resolveKitchenFields,
+  type KitchenRow,
+} from '../../products/services/product-kitchen-fields.util';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BulkImportApplyOptions,
@@ -46,6 +52,7 @@ interface ParsedProductNode {
   category_names?: string[];
   description?: string;
   product_type?: string;
+  kitchen_station?: string;
   track_inventory?: boolean;
   is_on_sale?: boolean;
   sale_price?: number;
@@ -66,6 +73,8 @@ interface StoreProductRef {
   name: string;
   base_price: number;
   has_multiple_price_tiers: boolean;
+  product_type: string | null;
+  kds_id: number | null;
 }
 
 const DIRECT_VARIANT_AXES: Array<{ field: string; label: string }> = [
@@ -127,6 +136,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           name: true,
           base_price: true,
           has_multiple_price_tiers: true,
+          product_type: true,
+          kds_id: true,
         },
       }),
       this.prisma.product_variants.findMany({
@@ -146,6 +157,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           name: p.name,
           base_price: Number(p.base_price ?? 0),
           has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers),
+          product_type: p.product_type ?? null,
+          kds_id: p.kds_id ?? null,
         });
         existingSkuSet.add(key);
       }
@@ -204,6 +217,12 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     const preparedRows: BulkPreparedRow[] = [];
     const tierConflictRows: number[] = [];
     const parentStockIgnoredRows: number[] = [];
+    const preparedRowNumbers = new Set<number>();
+    const kitchenContext = await loadKitchenContext(
+      this.prisma,
+      nodes.map((n) => this.kitchenRowOf(n)),
+      ctx.store_id,
+    );
     const stockedVariantsByRow = new Map<number, ParsedVariantItem[]>();
     const occupiedVariantSkus = new Set<string>(existingSkuSet);
     let totalVariantsCount = 0;
@@ -287,8 +306,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       }
 
       // Misma regla de «Tipo» que aplica la carga (QUI-1274).
-      const nodeType = parseProductTypeCell(node.product_type);
-      if (nodeType === null) {
+      if (parseProductTypeCell(node.product_type) === null) {
         rowIssues.push({
           row: node.row_number,
           field: 'product_type',
@@ -343,6 +361,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
 
       let action: BulkPreparedRow['action'] = 'create';
       let existingId: number | undefined;
+      // Producto cuyo tipo y estación conserva la fila; null si crea uno nuevo.
+      let typeOwner = existing ?? null;
 
       if (node.store_parent_id) {
         // The rows point at a parent that already exists in the store: only
@@ -393,6 +413,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
             message: `SKU "${node.sku}" ya existía en la tienda; ajustado a "${uniqueSku}".`,
           });
           node.sku = uniqueSku;
+          typeOwner = null;
           occupiedVariantSkus.add(uniqueSku.toLowerCase());
         } else {
           action = 'update';
@@ -406,6 +427,43 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           severity: 'error',
           message: `No existe un producto con SKU "${node.sku}" para actualizar.`,
         });
+      }
+
+      // Tipo, estación y control de inventario: la misma regla de la carga.
+      const kitchen = resolveKitchenFields(
+        this.kitchenRowOf(node),
+        typeOwner,
+        kitchenContext,
+      );
+      if (kitchen.type === 'prepared') preparedRowNumbers.add(node.row_number);
+      if (action !== 'skip') {
+        const warnings = [...kitchen.warnings];
+        if (kitchen.typeChange && action === 'update') {
+          warnings.push(kitchen.typeChange.warning);
+        }
+        if (
+          kitchen.type === 'prepared' &&
+          node.stock_quantity !== undefined &&
+          node.variants.length === 0
+        ) {
+          warnings.push({
+            code: 'INITIAL_QUANTITY_NOT_FOR_PREPARED',
+            message: INITIAL_QUANTITY_NOT_FOR_PREPARED,
+            field: 'stock_quantity',
+          });
+        }
+        rowIssues.push(
+          ...kitchen.errors.map((e) => ({
+            ...e,
+            row: node.row_number,
+            severity: 'error' as const,
+          })),
+          ...warnings.map((w) => ({
+            ...w,
+            row: node.row_number,
+            severity: 'warning' as const,
+          })),
+        );
       }
 
       // F7: Exclusivity check between variants and price tiers (`assertVariantsAllowed`)
@@ -519,8 +577,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         );
         const untracked =
           node.track_inventory === false ||
-          nodeType === 'service' ||
-          nodeType === 'prepared';
+          kitchen.type === 'service' ||
+          kitchen.type === 'prepared';
         if (stockedVariants.length > 0 && untracked) {
           rowIssues.push({
             row: node.row_number,
@@ -599,7 +657,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         variantsWithStock > 0 ||
         preparedRows.some(
           (row) =>
-            row.action !== 'skip' && Number(row.data.stock_quantity ?? 0) > 0,
+            row.action !== 'skip' &&
+            !preparedRowNumbers.has(row.row_number) &&
+            Number(row.data.stock_quantity ?? 0) > 0,
         ),
       pending_decisions: pendingDecisions,
       orphan_decision: orphanDecision,
@@ -1014,6 +1074,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       category_names: categories,
       description: m['description']?.trim() || undefined,
       product_type: m['product_type']?.trim() || undefined,
+      kitchen_station: m['kitchen_station']?.trim() || undefined,
       track_inventory: trackInventory,
       is_on_sale: isOnSale,
       sale_price: salePrice,
@@ -1158,6 +1219,14 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     return acc;
   }
 
+  private kitchenRowOf(node: ParsedProductNode): KitchenRow {
+    return {
+      type: parseProductTypeCell(node.product_type),
+      station: node.kitchen_station,
+      trackInventory: node.track_inventory,
+    };
+  }
+
   private nextUniqueSku(base: string, occupied: ReadonlySet<string>): string {
     let n = 1;
     let candidate = `${base}-${n}`;
@@ -1185,6 +1254,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     }
     if (node.description) payload.description = node.description;
     if (node.product_type) payload.product_type = node.product_type;
+    if (node.kitchen_station) payload.kitchen_station = node.kitchen_station;
     if (node.track_inventory !== undefined) {
       payload.track_inventory = node.track_inventory;
     }

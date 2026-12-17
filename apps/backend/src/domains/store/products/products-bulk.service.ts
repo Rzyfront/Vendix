@@ -43,8 +43,13 @@ import {
 import { Workbook } from 'exceljs';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import {
+  INITIAL_QUANTITY_NOT_FOR_PREPARED,
+  loadKitchenContext,
+  resolveKitchenFields,
+  type KitchenRow,
+} from './services/product-kitchen-fields.util';
+import {
   PRODUCT_TYPE_CELL_LABELS,
-  normalizeCellText,
   parseProductTypeCell,
   unknownProductTypeMessage,
   type BulkProductType,
@@ -65,20 +70,6 @@ interface VariantStockEntry {
   sku: string;
   quantity: number;
   unitCost: number | null;
-}
-
-/** Datos de la tienda para resolver platos preparados y su estación. */
-interface KitchenContext {
-  isRestaurant: boolean;
-  stations: { id: number; name: string; is_active: boolean }[];
-}
-
-/** Tipo y estación finales de una fila; `kdsId` undefined = no tocar. */
-interface KitchenResolution {
-  type: BulkProductType;
-  kdsId?: number | null;
-  errors: BulkValidationMessage[];
-  warnings: BulkValidationMessage[];
 }
 
 interface BarcodeOwner {
@@ -164,9 +155,6 @@ export class ProductsBulkService {
   // Tipo del producto existente cuando la fila no trae «Tipo».
   private readonly EXISTING_TYPE_KEY = '__existing_type';
   private readonly VARIANT_ATTR_SLOTS = [1, 2, 3];
-
-  private readonly INITIAL_QUANTITY_NOT_FOR_PREPARED =
-    'La cantidad inicial no aplica a platos preparados y se ignora: su inventario son los ingredientes de la receta.';
 
   private readonly INITIAL_LOAD_DESCRIPTION =
     'Carga inicial (carga masiva de productos)';
@@ -818,119 +806,24 @@ export class ProductsBulkService {
     }
   }
 
-  /**
-   * Industria y estaciones de la tienda, solo si el archivo trae platos o la
-   * columna de estación: el resto de cargas no consulta nada nuevo.
-   */
-  private async loadKitchenContext(
-    products: Record<string, any>[],
-    storeId: number,
-  ): Promise<KitchenContext> {
-    const needed = products.some(
-      (p) =>
-        p.product_type === 'prepared' || p.kitchen_station !== undefined,
-    );
-    if (!needed) return { isRestaurant: false, stations: [] };
-    const [store, stations] = await Promise.all([
-      this.prisma.stores.findUnique({
-        where: { id: storeId },
-        select: { industries: true },
-      }),
-      this.prisma.kds.findMany({
-        where: { store_id: storeId },
-        select: { id: true, name: true, is_active: true },
-        orderBy: { id: 'asc' },
-      }),
-    ]);
-    return { isRestaurant: storeIsRestaurant(store?.industries), stations };
-  }
-
-  /**
-   * Regla única de tipo y estación de una fila, compartida por la vista previa
-   * y la carga. `existing` es el producto que la fila actualizaría.
-   */
-  private resolveKitchenFields(
-    product: Record<string, any>,
-    existing: { product_type?: string | null; kds_id?: number | null } | null,
-    context: KitchenContext,
-  ): KitchenResolution {
-    const currentType = existing?.product_type as BulkProductType | undefined;
-    const type: BulkProductType =
-      product.product_type ?? currentType ?? 'physical';
-    const result: KitchenResolution = { type, errors: [], warnings: [] };
-
-    // Misma regla del formulario: «Plato preparado» solo se elige en tiendas
-    // de restaurante; un producto que ya lo es, lo conserva.
-    if (
-      type === 'prepared' &&
-      currentType !== 'prepared' &&
-      !context.isRestaurant
-    ) {
-      result.errors.push({
-        code: 'PREPARED_REQUIRES_RESTAURANT',
-        message:
-          'El tipo «preparado» es solo para tiendas de restaurante. Usa físico o servicio.',
-        field: 'product_type',
-      });
-      return result;
-    }
-
-    const cell = product.kitchen_station;
+  /** Celdas de tipo, estación y control de una fila para la regla compartida. */
+  private kitchenRowOf(product: Record<string, any>): KitchenRow {
     const typeIsUnknown = this.cellErrorsOf(product).some(
       (e) => e.field === 'product_type',
     );
-    if (cell === undefined || cell === null || cell === '' || typeIsUnknown) {
-      return result;
-    }
-    if (type !== 'prepared') {
-      result.warnings.push({
-        code: 'KITCHEN_STATION_ONLY_PREPARED',
-        message:
-          'La estación de cocina solo aplica a platos preparados: se ignora en esta fila.',
-        field: 'kitchen_station',
-      });
-      return result;
-    }
-    if (cell === this.NULL_MARKER) {
-      result.kdsId = null;
-      return result;
-    }
-
-    const wanted = normalizeCellText(cell);
-    const matches = context.stations.filter(
-      (s) => normalizeCellText(s.name) === wanted,
-    );
-    // Es la que ya tiene: no hay cambio, aunque esté inactiva o repetida.
-    if (
-      existing?.kds_id != null &&
-      matches.some((s) => s.id === existing.kds_id)
-    ) {
-      return result;
-    }
-    const active = matches.filter((s) => s.is_active);
-    if (active.length === 1) {
-      result.kdsId = active[0].id;
-    } else if (active.length > 1) {
-      result.errors.push({
-        code: 'KITCHEN_STATION_AMBIGUOUS',
-        message: `Hay ${active.length} estaciones de cocina llamadas «${String(cell).trim()}» en esta tienda. Cambia el nombre de una para poder distinguirlas.`,
-        field: 'kitchen_station',
-      });
-    } else {
-      const names = context.stations
-        .filter((s) => s.is_active)
-        .map((s) => s.name);
-      result.errors.push({
-        code: 'KITCHEN_STATION_NOT_FOUND',
-        message:
-          `La estación de cocina «${String(cell).trim()}» no existe en esta tienda. ` +
-          (names.length > 0
-            ? `Estaciones disponibles: ${names.join(', ')}.`
-            : 'La tienda no tiene estaciones activas: créala primero en Cocina.'),
-        field: 'kitchen_station',
-      });
-    }
-    return result;
+    const station = product.kitchen_station;
+    const tracked = product.track_inventory;
+    return {
+      type: typeIsUnknown ? null : product.product_type,
+      station: station === this.NULL_MARKER ? null : (station ?? undefined),
+      trackInventory:
+        tracked === undefined ||
+        tracked === null ||
+        tracked === '' ||
+        tracked === this.NULL_MARKER
+          ? undefined
+          : this.normalizeBooleanValue(tracked),
+    };
   }
 
   private cellErrorsOf(product: Record<string, any>): BulkValidationMessage[] {
@@ -1086,6 +979,9 @@ export class ProductsBulkService {
       if (!parent) {
         const orphan: Record<string, any> = { ...row };
         this.stripVariantColumns(orphan);
+        // Una variante no tiene tipo ni estación propios.
+        delete orphan.product_type;
+        delete orphan.kitchen_station;
         orphan[this.ORPHAN_VARIANT_KEY] = true;
         orphan[this.CELL_ERRORS_KEY] = [
           ...(Array.isArray(row[this.CELL_ERRORS_KEY])
@@ -1769,7 +1665,11 @@ export class ProductsBulkService {
       const found = skuMap.get(this.cleanCellText(sku).toLowerCase());
       return found && !found.archived ? found : null;
     };
-    const kitchenContext = await this.loadKitchenContext(products, storeId);
+    const kitchenContext = await loadKitchenContext(
+      this.prisma,
+      products.map((p) => this.kitchenRowOf(p)),
+      storeId,
+    );
     const productIdsWithRecipe = await this.loadProductIdsWithActiveRecipe(
       products
         .filter((p) => p.product_type === 'prepared')
@@ -1845,32 +1745,23 @@ export class ProductsBulkService {
       // Tipo y estación: el archivo manda; sin «Tipo», un producto existente
       // conserva el suyo y uno nuevo es físico.
       const existingForType = activeProductBySku(product.sku);
-      const kitchen = this.resolveKitchenFields(
-        product,
+      const kitchen = resolveKitchenFields(
+        this.kitchenRowOf(product),
         existingForType,
         kitchenContext,
       );
-      const typeIsUnknown = cellErrors.some((e) => e.field === 'product_type');
-      item.product_type = typeIsUnknown ? null : kitchen.type;
+      item.product_type = kitchen.type;
       if (item.product_type) typeSummary[item.product_type]++;
       item.errors.push(...kitchen.errors);
       item.warnings.push(...kitchen.warnings);
-      const typeChanges =
-        item.product_type !== null &&
-        existingForType !== null &&
-        existingForType.product_type !== item.product_type;
-      if (typeChanges) {
-        item.previous_product_type = existingForType.product_type;
-        item.warnings.push({
-          code: 'PRODUCT_TYPE_CHANGE',
-          message: `Esta carga cambia el tipo del producto: de «${PRODUCT_TYPE_CELL_LABELS[existingForType.product_type]}» a «${PRODUCT_TYPE_CELL_LABELS[kitchen.type]}».`,
-          field: 'product_type',
-        });
+      if (kitchen.typeChange) {
+        item.previous_product_type = kitchen.typeChange.from;
+        item.warnings.push(kitchen.typeChange.warning);
       }
       if (
         item.product_type === 'prepared' &&
         (!existingForType ||
-          (typeChanges && !productIdsWithRecipe.has(existingForType.id)))
+          (kitchen.typeChange && !productIdsWithRecipe.has(existingForType.id)))
       ) {
         item.warnings.push({
           code: 'PREPARED_WITHOUT_RECIPE',
@@ -1881,7 +1772,9 @@ export class ProductsBulkService {
       }
 
       // Resolve track_inventory: explicit > default-by-type
-      if (
+      if (kitchen.trackInventory !== undefined) {
+        item.track_inventory = kitchen.trackInventory;
+      } else if (
         product.track_inventory !== undefined &&
         product.track_inventory !== null &&
         product.track_inventory !== ''
@@ -1921,7 +1814,7 @@ export class ProductsBulkService {
         } else if (item.product_type === 'prepared') {
           item.warnings.push({
             code: 'INITIAL_QUANTITY_NOT_FOR_PREPARED',
-            message: this.INITIAL_QUANTITY_NOT_FOR_PREPARED,
+            message: INITIAL_QUANTITY_NOT_FOR_PREPARED,
             field: 'stock_quantity',
           });
         } else if (
@@ -3601,8 +3494,8 @@ export class ProductsBulkService {
           SKU: p.sku ?? '',
           'Código de barras': p.barcode ?? '',
           Tipo:
-            PRODUCT_TYPE_CELL_LABELS[p.product_type as BulkProductType] ??
-            PRODUCT_TYPE_CELL_LABELS.physical,
+            // Un tipo sin etiqueta sale vacío: al recargar se conserva.
+            PRODUCT_TYPE_CELL_LABELS[p.product_type as BulkProductType] ?? '',
           'Estación de cocina':
             p.product_type === 'prepared' ? (p.kds?.name ?? '') : '',
           Estado:
@@ -4100,8 +3993,9 @@ export class ProductsBulkService {
     for (const p of products as any[]) {
       if (!p[this.ORPHAN_VARIANT_KEY]) this.normalizeProductType(p);
     }
-    const kitchenContext = await this.loadKitchenContext(
-      products as any[],
+    const kitchenContext = await loadKitchenContext(
+      this.prisma,
+      (products as any[]).map((p) => this.kitchenRowOf(p)),
       storeId,
     );
 
@@ -4261,28 +4155,24 @@ export class ProductsBulkService {
         // ya trabaja con los FKs resueltos.
         this.applyUnitColumns(productData as any, uomCatalog);
 
-        // Pre-procesar: Crear marcas y categorías si son strings
-        await this.preprocessProductData(productData, storeId);
-
-        // Validar datos
-        await this.validateProductData(productData, storeId);
-
         // QUI-1097: «Archivado» = eliminado y nunca se reactiva. Solo un
         // producto NO archivado se actualiza; si el SKU solo lo tuvo uno
         // eliminado, la fila crea un producto nuevo (el archivado ya no ocupa
         // el SKU: índice único parcial `state <> 'archived'`).
-        const existingProduct = await this.prisma.products.findFirst({
-          where: {
-            store_id: storeId,
-            sku: productData.sku,
-            state: { not: 'archived' },
-          },
-        });
+        // Sin SKU no se busca: `validateProductData` rechaza la fila.
+        const existingProduct = productData.sku
+          ? await this.prisma.products.findFirst({
+              where: {
+                store_id: storeId,
+                sku: productData.sku,
+                state: { not: 'archived' },
+              },
+            })
+          : null;
 
-        let resultProduct;
-
-        const kitchen = this.resolveKitchenFields(
-          productData as any,
+        // Antes de crear marcas o categorías: una fila rechazada no deja nada.
+        const kitchen = resolveKitchenFields(
+          this.kitchenRowOf(productData as any),
           existingProduct,
           kitchenContext,
         );
@@ -4292,9 +4182,20 @@ export class ProductsBulkService {
         rowWarnings.push(...kitchen.warnings.map((w) => w.message));
         // Solo el id resuelto aquí llega a persistencia.
         (productData as any).kds_id = kitchen.kdsId;
-        if (kitchen.type === 'prepared' && rawInitialQty !== null) {
-          rowWarnings.push(this.INITIAL_QUANTITY_NOT_FOR_PREPARED);
+        if (kitchen.trackInventory !== undefined) {
+          (productData as any).track_inventory = kitchen.trackInventory;
         }
+        if (kitchen.type === 'prepared' && rawInitialQty !== null) {
+          rowWarnings.push(INITIAL_QUANTITY_NOT_FOR_PREPARED);
+        }
+
+        // Pre-procesar: Crear marcas y categorías si son strings
+        await this.preprocessProductData(productData, storeId);
+
+        // Validar datos
+        await this.validateProductData(productData, storeId);
+
+        let resultProduct;
 
         // Elegibilidad final de la carga inicial (producto existente incluido):
         // servicios y productos que no controlan inventario ignoran la

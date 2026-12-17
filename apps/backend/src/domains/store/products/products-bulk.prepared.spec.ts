@@ -344,35 +344,241 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     expect((await analyze(buffer)).with_errors).toBe(0);
   });
 
-  it('el importador asistido usa la misma regla de «Tipo» que la carga', async () => {
-    const handler = new ProductsBulkImportHandler(
-      prisma,
-      service,
-      new BulkColumnMapperService(),
+  describe('control de inventario de un plato', () => {
+    const HT = 'Nombre,SKU,Precio Venta,Tipo,Controla Inventario';
+
+    it('plato nuevo con la celda vacía o sin la columna: sin control, igual en vista previa y carga', async () => {
+      for (const buffer of [
+        csv(HT, 'A,A-1,1000,preparado,'),
+        csv('Nombre,SKU,Precio Venta,Tipo', 'A,A-1,1000,preparado'),
+      ]) {
+        productsService.create.mockClear();
+        const [row] = (await analyze(buffer)).products;
+        expect(row.track_inventory).toBe(false);
+        expect(codes(row.warnings)).not.toContain('PREPARED_TRACKS_INVENTORY');
+        await load(buffer);
+        expect(productsService.create.mock.calls[0][0].track_inventory).toBe(
+          false,
+        );
+      }
+    });
+
+    it('un «sí» explícito se respeta con aviso; un «no» no avisa', async () => {
+      const buffer = csv(HT, 'A,A-1,1000,preparado,sí', 'B,B-1,1000,preparado,no');
+      const preview = await analyze(buffer);
+      expect(preview.products.map((p) => p.track_inventory)).toEqual([true, false]);
+      expect(codes(preview.products[0].warnings)).toContain(
+        'PREPARED_TRACKS_INVENTORY',
+      );
+      expect(codes(preview.products[1].warnings)).not.toContain(
+        'PREPARED_TRACKS_INVENTORY',
+      );
+      const result = await load(buffer);
+      expect(result.results[0].message).toContain('«Agotado»');
+      expect(
+        productsService.create.mock.calls.map((c: any[]) => c[0].track_inventory),
+      ).toEqual([true, false]);
+    });
+
+    it('en un producto existente la celda vacía no toca el control', async () => {
+      db = [
+        product({ id: 1, name: 'A', sku: 'A-1', product_type: 'prepared' }),
+        product({ id: 2, name: 'B', sku: 'B-1', product_type: 'physical' }),
+      ];
+      const buffer = csv(HT, 'A,A-1,1000,,', 'B,B-1,1000,preparado,');
+      expect((await load(buffer)).failed).toBe(0);
+      for (const [, dto] of productsService.update.mock.calls) {
+        expect(dto).not.toHaveProperty('track_inventory');
+      }
+    });
+
+    it('físicos y servicios nuevos conservan su valor por defecto', async () => {
+      const buffer = csv(HT, 'A,A-1,1000,físico,', 'B,B-1,1000,servicio,', 'C,C-1,1000,,');
+      expect(
+        (await analyze(buffer)).products.map((p) => p.track_inventory),
+      ).toEqual([true, false, true]);
+      await load(buffer);
+      expect(
+        productsService.create.mock.calls.map((c: any[]) => c[0].track_inventory),
+      ).toEqual([true, false, true]);
+    });
+  });
+
+  it('una variante sin padre no arrastra «Tipo» ni estación', async () => {
+    db = [product({ id: 1, name: 'A', sku: 'A-1', product_type: 'prepared' })];
+    const preview = await analyze(
+      csv(
+        'Nombre,SKU,Precio Venta,Tipo,Estación de cocina,SKU Padre',
+        'A,A-1,1000,físico,Parrilla,NO-EXISTE',
+      ),
     );
-    const mapped = ['Plato', 'bebida'].map((product_type, i) => ({
-      name: `P${i}`,
-      sku: `P-${i}`,
-      base_price: '1000',
-      product_type,
-    }));
-    const out = await handler.dryRun({
-      store_id: STORE,
-      raw_rows: mapped.map((m, i) => ({ row_number: i + 2, raw: m, mapped: m })),
-      headers: [],
-      mapped_columns: [],
-      unmapped_with_data: [],
-      missing_required: [],
-      untrusted_warnings: [],
-      input: {
-        entity: 'products',
-        mode: 'create',
-        uniqueness_rule: 'reject',
-        orphan_variant_policy: 'ask',
+    expect(codes(preview.products[0].errors)).toEqual(['VARIANT_PARENT_NOT_FOUND']);
+    expect(codes(preview.products[0].warnings)).not.toContain('PRODUCT_TYPE_CHANGE');
+    expect(preview.type_summary).toEqual({ physical: 0, prepared: 1, service: 0 });
+  });
+
+  it('una fila rechazada por su estación no crea marca ni categorías', async () => {
+    const brand = jest.spyOn(service as any, 'findOrCreateBrand').mockResolvedValue(1);
+    const category = jest
+      .spyOn(service as any, 'findOrCreateCategory')
+      .mockResolvedValue(1);
+    const header = 'Nombre,SKU,Precio Venta,Tipo,Estación de cocina,Marca,Categorías';
+    expect(
+      (await load(csv(header, 'A,A-1,1000,plato,Sushi,Nueva,Nueva'))).failed,
+    ).toBe(1);
+    expect(brand).not.toHaveBeenCalled();
+    expect(category).not.toHaveBeenCalled();
+    await load(csv(header, 'A,A-1,1000,plato,Parrilla,Nueva,Nueva'));
+    expect(brand).toHaveBeenCalledTimes(1);
+    expect(category).toHaveBeenCalledTimes(1);
+  });
+
+  it('un tipo que la plantilla no conoce se exporta vacío y se conserva al recargar', async () => {
+    db = [product({ id: 1, name: 'A', sku: 'A-1', product_type: 'manufactured' })];
+    const buffer = await service.exportCurrentProductsAsTemplate();
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const [row] = XLSX.utils.sheet_to_json<any>(wb.Sheets[wb.SheetNames[0]]);
+    expect(row.Tipo).toBe('');
+
+    const preview = await analyze(buffer);
+    expect(preview.products[0].product_type).toBeNull();
+    expect(preview.type_summary).toEqual({ physical: 0, prepared: 0, service: 0 });
+    expect((await load(buffer)).failed).toBe(0);
+    expect(productsService.update.mock.calls[0][1]).not.toHaveProperty(
+      'product_type',
+    );
+  });
+
+  describe('importador asistido: valida con la misma regla de la carga', () => {
+    const mapper = new BulkColumnMapperService();
+    const dryRun = (rows: Record<string, string>[], mode = 'create') =>
+      new ProductsBulkImportHandler(prisma, service, mapper).dryRun({
+        store_id: STORE,
+        raw_rows: rows.map((m, i) => {
+          const mapped = { name: `P${i}`, sku: `P-${i}`, base_price: '1000', ...m };
+          return { row_number: i + 2, raw: mapped, mapped };
+        }),
+        headers: [],
+        mapped_columns: [],
+        unmapped_with_data: [],
+        missing_required: [],
+        untrusted_warnings: [],
+        input: {
+          entity: 'products',
+          mode,
+          uniqueness_rule: 'reject',
+          orphan_variant_policy: 'ask',
+        },
+      } as any);
+    const apply = (out: any) =>
+      service.uploadProducts(
+        { products: out.rows.map((r: any) => ({ ...r.data })) } as any,
+        user,
+        { initialLoad: true, allowVariantStock: true },
+      );
+
+    it('marca el tipo desconocido', async () => {
+      const out = await dryRun([{ product_type: 'Plato' }, { product_type: 'bebida' }]);
+      expect(out.rows.map((r) => r.action)).toEqual(['create', 'error']);
+      expect(codes(out.issues)).toEqual(['UNKNOWN_PRODUCT_TYPE']);
+    });
+
+    it('escenario A: fuera de restaurante «preparado» es error, salvo si ya lo es', async () => {
+      industries = ['retail'];
+      db = [product({ id: 1, name: 'P0', sku: 'P-0', product_type: 'prepared' })];
+      const out = await dryRun(
+        [{ product_type: 'preparado' }, { product_type: 'preparado' }],
+        'upsert',
+      );
+      expect(out.rows.map((r) => r.action)).toEqual(['update', 'error']);
+      expect(codes(out.issues)).toEqual(['PREPARED_REQUIRES_RESTAURANT']);
+      expect(await apply(out)).toMatchObject({ successful: 1, failed: 1 });
+      expect(prisma.stores.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: STORE } }),
+      );
+    });
+
+    it.each(['upsert', 'update'])(
+      'escenario B (%s): avisa el cambio de tipo; con la celda vacía no cambia nada',
+      async (mode) => {
+        db = [
+          product({ id: 1, name: 'P0', sku: 'P-0', product_type: 'prepared', kds_id: 10 }),
+          product({ id: 2, name: 'P1', sku: 'P-1', product_type: 'prepared', kds_id: 10 }),
+        ];
+        const out = await dryRun([{ product_type: 'físico' }, {}], mode);
+        expect(out.rows.map((r) => r.action)).toEqual(['update', 'update']);
+        expect(out.issues).toEqual([
+          expect.objectContaining({
+            row: 2,
+            severity: 'warning',
+            code: 'PRODUCT_TYPE_CHANGE',
+            message: expect.stringContaining('de «preparado» a «físico»'),
+          }),
+        ]);
+        await apply(out);
+        const dto = productsService.update.mock.calls[1][1];
+        expect(dto).not.toHaveProperty('product_type');
+        expect(dto).not.toHaveProperty('kds_id');
       },
-    } as any);
-    expect(out.rows.map((r) => r.action)).toEqual(['create', 'error']);
-    expect(codes(out.issues)).toEqual(['UNKNOWN_PRODUCT_TYPE']);
+    );
+
+    it('escenario C: la cantidad de un plato avisa y no pide confirmar la carga inicial', async () => {
+      db = [product({ id: 1, name: 'P0', sku: 'P-0', product_type: 'prepared' })];
+      // Uno por el tipo guardado y otro por el archivo.
+      const rows = [
+        { stock_quantity: '5' },
+        { stock_quantity: '7', product_type: 'plato' },
+      ];
+      const out = await dryRun(rows, 'upsert');
+      expect(codes(out.issues)).toEqual([
+        'INITIAL_QUANTITY_NOT_FOR_PREPARED',
+        'INITIAL_QUANTITY_NOT_FOR_PREPARED',
+      ]);
+      expect(out.initial_load_requires_ack).toBe(false);
+      expect((await apply(out)).failed).toBe(0);
+      expect(adjustments.createAdjustment).not.toHaveBeenCalled();
+
+      const physical = await dryRun([...rows, { stock_quantity: '1' }], 'upsert');
+      expect(physical.initial_load_requires_ack).toBe(true);
+    });
+
+    it('las existencias de las variantes de un plato avisan y no piden confirmación', async () => {
+      const variants = [
+        { name: 'Pizza', sku: 'Z-1', variant_size: 'S', stock_quantity: '3' },
+        { name: 'Pizza', sku: 'Z-2', variant_size: 'M', stock_quantity: '4' },
+      ];
+      const dish = await dryRun(variants.map((v) => ({ ...v, product_type: 'plato' })));
+      expect(codes(dish.issues)).toEqual(['VARIANT_STOCK_NOT_TRACKED']);
+      expect(dish.variants_summary).toMatchObject({ variants_with_stock: 0 });
+      expect(dish.initial_load_requires_ack).toBe(false);
+
+      const physical = await dryRun(variants);
+      expect(physical.variants_summary).toMatchObject({ variants_with_stock: 2 });
+      expect(physical.initial_load_requires_ack).toBe(true);
+    });
+
+    it('reconoce «Estación de cocina» y la resuelve con la misma regla', async () => {
+      const { headerToField, unmapped_with_data } = mapper.mapHeaders(
+        'products',
+        ['Nombre', 'SKU', 'Precio Venta', 'Tipo', 'Estación de cocina'],
+        [{ 'Estación de cocina': 'Parrilla' }],
+      );
+      expect(headerToField.get('Estación de cocina')).toBe('kitchen_station');
+      expect(unmapped_with_data).toEqual([]);
+
+      const out = await dryRun([
+        { product_type: 'plato', kitchen_station: 'parrilla' },
+        { product_type: 'plato', kitchen_station: 'Sushi' },
+      ]);
+      expect(out.rows.map((r) => r.action)).toEqual(['create', 'error']);
+      expect(codes(out.issues)).toEqual(['KITCHEN_STATION_NOT_FOUND']);
+      await apply(out);
+      expect(productsService.create).toHaveBeenCalledTimes(1);
+      expect(productsService.create.mock.calls[0][0]).toMatchObject({
+        kds_id: 10,
+        track_inventory: false,
+      });
+    });
   });
 
   describe('tienda que no es restaurante', () => {
