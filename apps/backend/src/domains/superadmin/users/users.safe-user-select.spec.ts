@@ -56,6 +56,8 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
           throw error;
         }),
       } as never,
+      { clearAccount: jest.fn() } as never,
+      { logAuth: jest.fn() } as never,
     );
   });
 

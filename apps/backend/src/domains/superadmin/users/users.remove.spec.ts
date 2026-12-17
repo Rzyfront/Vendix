@@ -29,6 +29,8 @@ describe('Superadmin UsersService.remove — plant access', () => {
       {} as never,
       {} as never,
       {} as never,
+      { clearAccount: jest.fn() } as never,
+      { logAuth: jest.fn() } as never,
     );
   });
 

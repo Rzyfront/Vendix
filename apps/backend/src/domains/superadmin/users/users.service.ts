@@ -22,6 +22,8 @@ import { UsernameService } from '../../../common/services/username.service';
 import { normalizeUsername } from '@common/utils/username.util';
 import { PRIVILEGED_ROLE_NAMES } from '../../../common/utils/privileged-roles.util';
 import { omitUserCredentials } from '@common/utils/safe-user-select.util';
+import { AuditAction, AuditService } from '@common/audit/audit.service';
+import { LoginLockoutService } from '../../auth/services/login-lockout.service';
 import { SuperadminRoleAssignmentService } from '../roles/superadmin-role-assignment.service';
 import {
   CUSTOMER_ROLE_NAME,
@@ -41,6 +43,8 @@ export class UsersService {
     private readonly staffProvisioning: StaffProvisioningService,
     private readonly roleAssignments: SuperadminRoleAssignmentService,
     private readonly usernames: UsernameService,
+    private readonly loginLockout: LoginLockoutService,
+    private readonly audit: AuditService,
   ) {}
 
   async create(createUserDto: CreateUserDto) {
@@ -672,6 +676,14 @@ export class UsersService {
           },
         },
       },
+    });
+
+    // QUI-1264: el bloqueo del ingreso se decide por correo, en Redis.
+    await this.loginLockout.clearAccount(updatedUser);
+    await this.audit.logAuth(id, AuditAction.ACCOUNT_UNLOCKED, {
+      method: 'superadmin',
+      organization_id: updatedUser.organization_id,
+      store_id: updatedUser.main_store_id ?? undefined,
     });
 
     return omitUserCredentials(updatedUser);

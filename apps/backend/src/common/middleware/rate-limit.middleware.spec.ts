@@ -1,5 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
 import {
+  LOGIN_LOCKED_MESSAGE,
+  loginLockoutKeys,
+} from '../utils/login-lockout.util';
+import {
   LoginRateLimitMiddleware,
   RefreshRateLimitMiddleware,
 } from './rate-limit.middleware';
@@ -37,6 +41,10 @@ class FakeRedis {
       exec: async () => ops.map((op) => op()),
     };
     return chain;
+  }
+
+  async exists(key: string) {
+    return this.counts.has(key) ? 1 : 0;
   }
 
   async ttl(key: string) {
@@ -94,6 +102,38 @@ describe('rate limit por cubetas compuestas', () => {
   const refresh = () => new (RefreshRateLimitMiddleware as any)(redis);
 
   describe('login', () => {
+    it('QUI-1264: frenado y con el ingreso bloqueado responde la guía (423), sin dejar pasar', async () => {
+      process.env.LOGIN_RATE_LIMIT_MAX_PER_ACCOUNT = '1';
+      redis.counts.set(loginLockoutKeys('panel', 'ana@x.com').locked, 1);
+      const body = { email: ' Ana@X.com ' };
+      await login().use(makeReq('190.85.1.20', body), makeRes(), next);
+      const res = makeRes();
+      await login().use(makeReq('190.85.1.20', body), res, next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(res.statusCode).toBe(423);
+      expect(res.body).toEqual({
+        statusCode: 423,
+        error_code: 'AUTH_ACCOUNT_LOCKED_001',
+        message: LOGIN_LOCKED_MESSAGE,
+      });
+    });
+
+    it('QUI-1264: frenado sin bloqueo (o si falla la consulta) conserva el 429', async () => {
+      process.env.LOGIN_RATE_LIMIT_MAX_PER_ACCOUNT = '0';
+      const res = makeRes();
+      await login().use(makeReq('1.1.1.1', { email: 'a@x.com' }), res, next);
+      expect(res.statusCode).toBe(429);
+
+      redis.exists = async () => {
+        throw new Error('Redis caído');
+      };
+      const second = makeRes();
+      await login().use(makeReq('1.1.1.1', { email: 'a@x.com' }), second, next);
+      expect(second.statusCode).toBe(429);
+      expect(next).not.toHaveBeenCalled();
+    });
+
     it('consume una cubeta por IP y otra por cuenta, sin escribir el correo en claro', async () => {
       await login().use(
         makeReq('190.85.1.20', { email: 'rafael@vendix.com' }),

@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { LoginLockoutService } from './services/login-lockout.service';
+import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
@@ -183,6 +185,10 @@ describe('AuthService.login — aliado API (S14)', () => {
         { provide: EventEmitter2, useValue: mockEventEmitter },
         // DEPENDENCIA MUERTA: inyectada en AuthService y nunca usada.
         { provide: CustomersService, useValue: {} },
+        {
+          provide: LoginLockoutService,
+          useValue: new TestLoginLockoutService(),
+        },
         {
           provide: ConcurrentSessionsService,
           useValue: mockConcurrentSessions,

@@ -173,7 +173,7 @@ export class AuthController {
       // lista de sesiones (`details.sessions`) para que elija cuál cerrar. El
       // AllExceptionsFilter lo entrega con su status (403/409); devolverlo
       // como `responseService.error` lo perdería.
-      if (isSessionLimitError(error)) {
+      if (isSessionLimitError(error) || isLoginLockedError(error)) {
         throw error;
       }
       return this.responseService.error(
@@ -209,6 +209,9 @@ export class AuthController {
       );
       return this.responseService.success(result, 'Login de cliente exitoso');
     } catch (error) {
+      if (isLoginLockedError(error)) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al iniciar sesión como cliente',
         error.response?.message || error.message,
@@ -776,7 +779,7 @@ export class AuthController {
     } catch (error) {
       // QUI-1093: el tope de sesiones viaja con su código y la lista de
       // sesiones (`details`) para que el owner elija cuál cerrar.
-      if (isSessionLimitError(error)) {
+      if (isSessionLimitError(error) || isLoginLockedError(error)) {
         throw error;
       }
       return this.responseService.error(
@@ -876,6 +879,14 @@ function isSessionLimitError(error: unknown): error is VendixHttpException {
   return (
     error instanceof VendixHttpException &&
     SESSION_LIMIT_CODES.includes(error.errorCode)
+  );
+}
+
+/** QUI-1264: sale con su código (423) para que la pantalla muestre la guía. */
+function isLoginLockedError(error: unknown): error is VendixHttpException {
+  return (
+    error instanceof VendixHttpException &&
+    error.errorCode === ErrorCodes.AUTH_ACCOUNT_LOCKED_001.code
   );
 }
 

@@ -37,6 +37,8 @@ describe('Superadmin UsersService — only Vendix users', () => {
           throw error;
         }),
       } as never,
+      { clearAccount: jest.fn() } as never,
+      { logAuth: jest.fn() } as never,
     );
   });
 
