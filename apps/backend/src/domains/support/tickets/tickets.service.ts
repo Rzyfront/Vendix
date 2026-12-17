@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -94,9 +95,6 @@ export class TicketsService {
         throw new VendixHttpException(ErrorCodes.SUP_ORG_001);
       }
 
-      // Generate ticket number
-      const ticketNumber = await this.generateTicketNumber(organizationId);
-
       // Calculate SLA deadline based on priority
       const slaDeadline = this.calculateSlaDeadline(
         createTicketDto.priority || ticket_priority_enum.P3,
@@ -112,7 +110,6 @@ export class TicketsService {
         createTicketDto.attachments.length > 0
       ) {
         preparedAttachments = await this.uploadAttachments(
-          ticketNumber,
           organization,
           createTicketDto.attachments,
           userId,
@@ -122,47 +119,49 @@ export class TicketsService {
 
       // Create ticket and attachment rows atomically; if DB persistence fails,
       // clean up the S3 objects that were already uploaded.
-      const ticket = await this.prisma.support_tickets
-        .create({
-          data: {
-            ticket_number: ticketNumber,
-            organization_id: organizationId,
-            store_id: storeId,
-            created_by_user_id: userId,
-            title: createTicketDto.title,
-            description: createTicketDto.description,
-            category: createTicketDto.category || ticket_category_enum.QUESTION,
-            priority: createTicketDto.priority || ticket_priority_enum.P3,
-            status: ticket_status_enum.NEW,
-            related_order_id: createTicketDto.related_order_id,
-            related_order_type: createTicketDto.related_order_type,
-            related_product_id: createTicketDto.related_product_id,
-            tags: (createTicketDto.tags || []).filter(
-              (tag) =>
-                options.allowReservedTags || !isReservedCapabilityTag(tag),
-            ),
-            sla_deadline: slaDeadline,
-            created_at: new Date(),
-            updated_at: new Date(),
-            ...(preparedAttachments.length > 0
-              ? { attachments: { create: preparedAttachments } }
-              : {}),
-          },
-          include: {
-            created_by: {
-              select: {
-                id: true,
-                email: true,
-                first_name: true,
-                last_name: true,
+      const ticket = await this.insertWithTicketNumber(
+        organizationId,
+        async (ticketNumber) =>
+          this.prisma.support_tickets.create({
+            data: {
+              ticket_number: ticketNumber,
+              organization_id: organizationId,
+              store_id: storeId,
+              created_by_user_id: userId,
+              title: createTicketDto.title,
+              description: createTicketDto.description,
+              category: createTicketDto.category || ticket_category_enum.QUESTION,
+              priority: createTicketDto.priority || ticket_priority_enum.P3,
+              status: ticket_status_enum.NEW,
+              related_order_id: createTicketDto.related_order_id,
+              related_order_type: createTicketDto.related_order_type,
+              related_product_id: createTicketDto.related_product_id,
+              tags: (createTicketDto.tags || []).filter(
+                (tag) =>
+                  options.allowReservedTags || !isReservedCapabilityTag(tag),
+              ),
+              sla_deadline: slaDeadline,
+              created_at: new Date(),
+              updated_at: new Date(),
+              ...(preparedAttachments.length > 0
+                ? { attachments: { create: preparedAttachments } }
+                : {}),
+            },
+            include: {
+              created_by: {
+                select: {
+                  id: true,
+                  email: true,
+                  first_name: true,
+                  last_name: true,
+                },
               },
             },
-          },
-        })
-        .catch(async (dbError) => {
-          await this.cleanupUploadedKeys(uploadedKeys);
-          throw dbError;
-        });
+          }),
+      ).catch(async (dbError) => {
+        await this.cleanupUploadedKeys(uploadedKeys);
+        throw dbError;
+      });
 
       // Emit event for notifications
       this.eventEmitter.emit('ticket.created', {
@@ -176,7 +175,7 @@ export class TicketsService {
         title: ticket.title,
       });
 
-      this.logger.log(`Ticket created: ${ticketNumber}`);
+      this.logger.log(`Ticket created: ${ticket.ticket_number}`);
       return { success: true, data: ticket };
     } catch (error) {
       this.logger.error(`Error creating ticket: ${error.message}`);
@@ -869,6 +868,30 @@ export class TicketsService {
     return `${prefix}${organizationId}${String(count + 1).padStart(4, '0')}`;
   }
 
+  /**
+   * Numbers the ticket right before inserting it. The number comes from
+   * `count + 1`, so two simultaneous requests can pick the same one: the
+   * unique index rejects the second (P2002), which retries with a new number.
+   */
+  private async insertWithTicketNumber<T>(
+    organizationId: number,
+    insert: (ticketNumber: string) => Promise<T>,
+  ): Promise<T> {
+    const maxAttempts = 5;
+    for (let attempt = 1; ; attempt++) {
+      const ticketNumber = await this.generateTicketNumber(organizationId);
+      try {
+        return await insert(ticketNumber);
+      } catch (error) {
+        const isDuplicate = (error as { code?: string })?.code === 'P2002';
+        if (!isDuplicate || attempt >= maxAttempts) throw error;
+        this.logger.warn(
+          `Ticket number ${ticketNumber} already taken, retrying (${attempt}/${maxAttempts})`,
+        );
+      }
+    }
+  }
+
   private calculateSlaDeadline(priority: ticket_priority_enum): Date {
     const slaMinutes: Record<ticket_priority_enum, number> = {
       [ticket_priority_enum.P0]: 60,
@@ -890,7 +913,6 @@ export class TicketsService {
   }
 
   private async uploadAttachments(
-    ticketNumber: string,
     organization: { id: number; slug: string },
     attachments: Array<{
       base64_data: string;
@@ -901,18 +923,27 @@ export class TicketsService {
     uploadedBy: number,
     uploadedKeys: string[],
   ): Promise<Prisma.support_attachmentsUncheckedCreateWithoutTicketInput[]> {
-    const basePath = this.s3PathHelper.buildOrgEntityPath(
+    // The ticket has no id or number yet, so its files get a random folder.
+    const basePath = `${this.s3PathHelper.buildOrgEntityPath(
       organization,
       'support',
-    );
+    )}/${randomUUID()}`;
     const prepared: Prisma.support_attachmentsUncheckedCreateWithoutTicketInput[] =
       [];
 
     for (const attachment of attachments) {
       try {
-        const safeFileName = attachment.file_name.replace(/[/\\]+/g, '_');
-        const fileName = `${Date.now()}-${safeFileName}`;
-        const s3Key = `${basePath}/${ticketNumber}/${fileName}`;
+        // Characters like "%" make the key unsafe to sign or delete later; the
+        // original name is kept in the `file_name` column.
+        const safeName = attachment.file_name
+          .replace(/\.[^.]*$/, '')
+          .replace(/[^a-zA-Z0-9_-]+/g, '_');
+        // Images are stored as WebP. Using that extension here keeps the final
+        // key equal to this one, so the main file can be cleaned up even when
+        // the upload fails halfway (e.g. on the thumbnail).
+        const fileName = `${Date.now()}-${safeName}.webp`;
+        const s3Key = `${basePath}/${fileName}`;
+        uploadedKeys.push(s3Key);
 
         const uploadResult = await this.s3Service.uploadBase64(
           attachment.base64_data,
@@ -924,7 +955,6 @@ export class TicketsService {
           },
         );
 
-        uploadedKeys.push(uploadResult.key);
         if (uploadResult.thumbKey) {
           uploadedKeys.push(uploadResult.thumbKey);
         }
