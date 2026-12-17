@@ -1185,17 +1185,31 @@ export class InvoiceDataRequestsService {
         throw new Error('Organization not found for store');
       }
 
-      // 1. Find or create customer in the organization
-      let customer = await this.prisma.users.findFirst({
-        where: {
-          document_number: {
-            equals: request.document_number,
-            mode: 'insensitive',
-          },
-          organization_id: organizationId,
-          user_roles: { some: { roles: { name: 'customer' } } },
+      // 1. Find or create the customer of this store (QUI-1265: the document is
+      // per store). A customer of another store with the same document AND
+      // email is the same person: it is added to this store, not duplicated.
+      const documentWhere = {
+        document_number: {
+          equals: request.document_number,
+          mode: 'insensitive' as const,
         },
+        organization_id: organizationId,
+        user_roles: { some: { roles: { name: 'customer' } } },
+      };
+      let customer = await this.prisma.users.findFirst({
+        where: { ...documentWhere, store_users: { some: { store_id: storeId } } },
       });
+      let fromOtherStore = false;
+      const requestEmail = normalizeEmail(request.email ?? '');
+      if (!customer && requestEmail) {
+        customer = await this.prisma.users.findFirst({
+          where: {
+            ...documentWhere,
+            email: { equals: requestEmail, mode: 'insensitive' },
+          },
+        });
+        fromOtherStore = customer !== null;
+      }
 
       // P1-B — la ficha existente puede venir de ANTES de que el formulario
       // pidiera `document_type` (67 fichas prod en esa forma). Si el token
@@ -1265,6 +1279,17 @@ export class InvoiceDataRequestsService {
           this.logger.warn(
             `Invoice data request #${requestId}: document_type='${request.document_type}' del formulario no normaliza a un código DIAN válido para customer #${customer.id}; se deja sin backfill.`,
           );
+        }
+
+        // After the type check: a rejected request must not link the customer.
+        if (fromOtherStore) {
+          await this.prisma.store_users.upsert({
+            where: {
+              store_id_user_id: { store_id: storeId, user_id: customer.id },
+            },
+            create: { store_id: storeId, user_id: customer.id },
+            update: {},
+          });
         }
       }
 

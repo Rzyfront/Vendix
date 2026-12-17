@@ -1766,10 +1766,18 @@ export function createCustomerWriteTools(
             organizationId,
           );
         if (emailConflict) {
+          // QUI-1265: find_customer solo ve los clientes de esta tienda.
+          const otherStoreCustomer =
+            (emailConflict.user_roles ?? []).length > 0 &&
+            !(emailConflict.store_users ?? []).some(
+              (link: { store_id: number }) => link.store_id === storeId,
+            );
           return failure(
             newLabel,
             `El correo ${email} ya lo tiene ${fullName(emailConflict) || `el usuario ${emailConflict.id}`}.`,
-            'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
+            otherStoreCustomer
+              ? 'Es cliente de otra tienda de la organización: indica al usuario que lo agregue desde Clientes o el POS, creándolo con ese correo y eligiendo «Agregar a esta tienda».'
+              : 'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
           );
         }
       }
@@ -1780,6 +1788,7 @@ export function createCustomerWriteTools(
             organizationId,
             documentNumber,
             documentType,
+            storeId,
           );
         if (documentConflict) {
           return failure(
@@ -1888,7 +1897,7 @@ export function createCustomerWriteTools(
       );
     }
 
-    // Unicidad de documento dentro de la organización, réplica de
+    // Unicidad de documento dentro de la tienda, réplica de
     // `CustomersService.update`.
     if (payload.document_number || payload.document_type) {
       const effectiveType =
@@ -1905,12 +1914,17 @@ export function createCustomerWriteTools(
             existing.organization_id,
             effectiveNumber,
             effectiveType,
+            storeId,
+            customerId,
           );
         if (conflict && conflict.id !== customerId) {
-          return failure(
-            currentLabel,
-            `El documento ${effectiveType} ${effectiveNumber} ya lo tiene ${fullName(conflict) || `el cliente ${conflict.id}`}.`,
+          // QUI-1265: si el otro cliente no es de esta tienda, no se nombra.
+          const { message } = await customersService.documentConflict(
+            storeId,
+            customerId,
+            conflict,
           );
+          return failure(currentLabel, `${message}.`);
         }
       }
     }
@@ -1955,7 +1969,7 @@ export function createCustomerWriteTools(
       domain: 'customers',
       requiresConfirmation: true,
       description:
-        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la organización. No borra clientes ni cambia contraseñas.',
+        'Crea un cliente nuevo o corrige los datos de uno existente. Sin customer_id crea: persona natural con nombres y apellidos, empresa (JURIDICA) con razón social (legal_name) sin nombres. Con customer_id edita solo los campos que le pases. Antes de crear, busca siempre con find_customer: si el cliente ya existe hay que editarlo, porque un cliente duplicado parte su historial de compras y su cartera en dos. El documento (tipo + número) es lo que permite facturarle y no se puede repetir en la tienda. No borra clientes ni cambia contraseñas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1996,7 +2010,7 @@ export function createCustomerWriteTools(
           document_number: {
             type: 'string',
             description:
-              'Número de documento. Debe ir acompañado del tipo y no puede repetirse en la organización.',
+              'Número de documento. Debe ir acompañado del tipo y no puede repetirse en la tienda.',
           },
           person_type: {
             type: 'string',

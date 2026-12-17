@@ -564,6 +564,18 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   <p class="text-sm text-[var(--color-text-primary)] min-w-0">
                     {{ otherStoreNotice }}
                   </p>
+                  @if (existingCustomerMatch()?.field === 'email') {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      customClasses="min-h-[44px] shrink-0"
+                      [loading]="useExistingLoading()"
+                      (clicked)="addExistingToStore()"
+                    >
+                      <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+                      Agregar a esta tienda
+                    </app-button>
+                  }
                 } @else {
                   <!-- The name already shows in the field error: keep this short. -->
                   <p class="text-sm text-[var(--color-text-primary)] min-w-0">
@@ -749,7 +761,7 @@ export class PosCustomerModalComponent {
   readonly existingCustomerMatch = signal<{
     id: number;
     field: DuplicateCustomerField;
-    /** Registered in another store: it cannot be picked here (no button). */
+    /** Registered in another store: by email it can be added to this one. */
     otherStore: boolean;
   } | null>(null);
   readonly useExistingLoading = signal(false);
@@ -1557,6 +1569,39 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       });
   }
 
+  /**
+   * QUI-1265 — the email belongs to a customer of another store: `resolve` links
+   * that customer to this store (no duplicate) and it is selected for the sale.
+   */
+  addExistingToStore(): void {
+    const match = this.existingCustomerMatch();
+    const email = String(this.customerForm.get('email')?.value ?? '').trim();
+    if (!match?.otherStore || match.field !== 'email' || !email) return;
+    if (this.useExistingLoading()) return;
+    this.useExistingLoading.set(true);
+    this.useExistingSub = this.customerService
+      .resolveCustomer({ email } as CreatePosCustomerRequest)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ customer }) => {
+          this.useExistingLoading.set(false);
+          this.useExistingSub = null;
+          if (this.existingCustomerMatch() !== match) return;
+          this.selectCustomer(customer);
+        },
+        error: (error: unknown) => {
+          this.useExistingLoading.set(false);
+          this.useExistingSub = null;
+          this.toastService.error(
+            resolveCustomerSaveError(
+              error,
+              'No se pudo agregar el cliente a esta tienda. Intenta de nuevo.',
+            ).message,
+          );
+        },
+      });
+  }
+
   private cancelUseExisting(): void {
     this.useExistingSub?.unsubscribe();
     this.useExistingSub = null;
@@ -1734,7 +1779,61 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         },
         error: (error: unknown) => {
           this.fullCreateLoading.set(false);
-          this.toastService.error(resolveCustomerSaveError(error).message);
+          const resolved = resolveCustomerSaveError(error);
+          if (
+            resolved.duplicateField === 'email' &&
+            resolved.inStore === false &&
+            request.email
+          ) {
+            void this.offerFullCreateAddToStore(
+              request.email,
+              resolved.existingCustomerName,
+            );
+            return;
+          }
+          this.toastService.error(resolved.message);
+        },
+      });
+  }
+
+  /**
+   * QUI-1265 — creación completa con el correo de un cliente de otra tienda:
+   * ofrece agregarlo a esta (sin duplicarlo) y lo selecciona para la venta, con
+   * la dirección que el cajero escribió. Cancelar deja el formulario abierto.
+   */
+  private async offerFullCreateAddToStore(
+    email: string,
+    name: string | null,
+  ): Promise<void> {
+    const accepted = await this.dialogService.confirm({
+      title: 'Este cliente ya existe',
+      message: `El correo ${email} ya es de ${name ?? 'un cliente'} en otra tienda de la organización. Agrégalo a esta tienda para usarlo aquí: no se creará un cliente duplicado.`,
+      confirmText: 'Agregar a esta tienda',
+      cancelText: 'Cancelar',
+    });
+    if (!accepted || this.fullCreateLoading()) return;
+    this.fullCreateLoading.set(true);
+    this.customerService
+      .resolveCustomer({ email } as CreatePosCustomerRequest)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ customer }) =>
+          this.persistFullCreateAddress(customer.id, (address) => {
+            this.fullCreateLoading.set(false);
+            this.selectCustomer(
+              address
+                ? { ...customer, addresses: [...(customer.addresses ?? []), address] }
+                : customer,
+            );
+          }, 'Cliente agregado a esta tienda, pero no se pudo guardar la dirección.'),
+        error: (error: unknown) => {
+          this.fullCreateLoading.set(false);
+          this.toastService.error(
+            resolveCustomerSaveError(
+              error,
+              'No se pudo agregar el cliente a esta tienda. Intenta de nuevo.',
+            ).message,
+          );
         },
       });
   }
@@ -1749,6 +1848,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   private persistFullCreateAddress(
     customerId: number,
     done: (address: PosCustomerAddress | null) => void,
+    failureMessage = 'Cliente creado, pero no se pudo guardar la dirección.',
   ): void {
     const addr = this.pendingFullCreateAddress();
     this.pendingFullCreateAddress.set(null);
@@ -1793,9 +1893,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
           });
         },
         error: () => {
-          this.toastService.warning(
-            'Cliente creado, pero no se pudo guardar la dirección.',
-          );
+          this.toastService.warning(failureMessage);
           done(null);
         },
       });

@@ -476,7 +476,7 @@ export class PosCustomerService {
   }
 
   /**
-   * Lookup customer by document number across the organization
+   * Lookup customer by document number in the current store (QUI-1265)
    */
   lookupByDocument(documentNumber: string, documentType?: string): Observable<PosCustomer | null> {
     let params = new HttpParams().set('document_number', documentNumber);

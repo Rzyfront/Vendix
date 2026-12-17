@@ -125,6 +125,7 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
       'createCustomer',
       'updateCustomer',
       'lookupCustomerById',
+      'resolveCustomer',
     ]);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
     TestBed.configureTestingModule({
@@ -418,7 +419,8 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(events.closed()).toBe(0);
     expect(component.useExistingLoading()).toBeFalse();
     expect(notice()?.textContent).toContain(OTHER_STORE);
-    expect(useExistingButton()).toBeNull();
+    // QUI-1265: en vez de dejarlo sin salida, ofrece agregarlo.
+    expect(useExistingButton()?.textContent).toContain('Agregar a esta tienda');
   });
 
   it('error de red: toast de error, no selecciona y el botón sigue disponible', () => {
@@ -460,6 +462,59 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(useExistingButton()).toBeNull();
     component.useExistingCustomer();
     expect(service.lookupCustomerById).not.toHaveBeenCalled();
+  });
+
+  const emailOfOtherStore = () =>
+    service.createCustomer.and.returnValue(
+      throwError(() =>
+        conflictWith({
+          kind: 'email',
+          existing_customer_id: 7,
+          existing_customer: { id: 7, first_name: 'Ana', last_name: 'Pérez', in_store: false },
+        }),
+      ),
+    );
+
+  it('QUI-1265: correo de otra tienda ofrece «Agregar a esta tienda», lo enlaza y lo selecciona', () => {
+    emailOfOtherStore();
+    service.resolveCustomer.and.returnValue(
+      of({
+        customer: existingAna,
+        was_created: false,
+        was_updated: false,
+        matched_by: 'email' as const,
+        document_conflict: false,
+      }),
+    );
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    fixture.detectChanges();
+
+    expect(notice()?.textContent).toContain(OTHER_STORE);
+    expect(useExistingButton()?.textContent).toContain('Agregar a esta tienda');
+    useExistingButton()!.click();
+
+    expect(service.resolveCustomer).toHaveBeenCalledOnceWith({ email: 'ana@test.co' } as never);
+    expect(events.selected).toEqual([existingAna]);
+    expect(events.created).toEqual([]);
+    expect(events.closed()).toBe(1);
+  });
+
+  it('QUI-1265: si no se puede agregar, muestra el motivo y deja el formulario abierto', () => {
+    emailOfOtherStore();
+    const reason = 'Ya existe un cliente con este documento en esta tienda: Luis Gómez';
+    service.resolveCustomer.and.returnValue(throwError(() => conflict('document', reason)));
+    openCreateStep();
+    const events = watch();
+
+    component.onSave();
+    component.addExistingToStore();
+
+    expect(toast.error).toHaveBeenCalledWith(reason);
+    expect(events.selected).toEqual([]);
+    expect(component.useExistingLoading()).toBeFalse();
   });
 
   it('409 sin existing_customer_id ni snapshot: no hay aviso', () => {
@@ -642,6 +697,7 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
   let service: jasmine.SpyObj<PosCustomerService>;
   let customers: { createCustomerAddress: jasmine.Spy };
   let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
   const created: PosCustomer = {
     id: 4703, email: 'mariana@test.co', first_name: 'Mariana', last_name: 'Ospina',
     created_at: new Date(), updated_at: new Date(),
@@ -653,10 +709,14 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
   };
 
   beforeEach(() => {
-    service = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', ['createCustomer']);
+    service = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', [
+      'createCustomer',
+      'resolveCustomer',
+    ]);
     service.createCustomer.and.returnValue(of(created));
     customers = { createCustomerAddress: jasmine.createSpy('createCustomerAddress') };
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
     TestBed.configureTestingModule({
       imports: [PosCustomerModalComponent],
       providers: [
@@ -669,7 +729,7 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
         { provide: PosQueueService, useValue: {} },
         { provide: DocumentPrintService, useValue: {} },
         { provide: StoreContextService, useValue: {} },
-        { provide: DialogService, useValue: {} },
+        { provide: DialogService, useValue: dialog },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
         { provide: ToastService, useValue: toast },
       ],
@@ -725,5 +785,104 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
 
     expect(customers.createCustomerAddress).not.toHaveBeenCalled();
     expect(emitted).toEqual([created]);
+  });
+
+  // QUI-1265 — como cajero de la tienda B, quiero agregar desde «Creación
+  // completa» a un cliente que ya es de otra tienda, sin volver a empezar.
+  describe('correo de un cliente de otra tienda (QUI-1265)', () => {
+    const save = async (inStore = false) => {
+      service.createCustomer.and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: {
+                error_code: 'SYS_CONFLICT_001',
+                message: 'Mensaje del servidor',
+                details: {
+                  kind: 'email',
+                  existing_customer_id: created.id,
+                  existing_customer: { id: created.id, first_name: 'Mariana', in_store: inStore },
+                },
+              },
+            }),
+        ),
+      );
+      component.showFullCreate.set(true);
+      component.onFullCreateSave({ email: created.email, first_name: 'M' } as CreateCustomerRequest);
+      await Promise.resolve();
+    };
+    const watchSelected = () => {
+      const selected: PosCustomer[] = [];
+      component.customerSelected.subscribe((c) => selected.push(c));
+      return selected;
+    };
+
+    it('ofrece «Agregar a esta tienda», lo enlaza y lo selecciona con la dirección escrita', async () => {
+      dialog.confirm.and.resolveTo(true);
+      service.resolveCustomer.and.returnValue(
+        of({
+          customer: created,
+          was_created: false,
+          was_updated: false,
+          matched_by: 'email' as const,
+          document_conflict: false,
+        }),
+      );
+      customers.createCustomerAddress.and.returnValue(of({ id: 9001 }));
+      component.pendingFullCreateAddress.set(typedAddress);
+      const selected = watchSelected();
+
+      await save();
+
+      expect(dialog.confirm).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ confirmText: 'Agregar a esta tienda' }),
+      );
+      expect(service.resolveCustomer).toHaveBeenCalledOnceWith({ email: created.email } as never);
+      expect(selected.length).toBe(1);
+      expect(selected[0].id).toBe(created.id);
+      expect(selected[0].addresses?.[0].id).toBe(9001);
+      expect(component.showFullCreate()).toBeFalse();
+      expect(component.fullCreateLoading()).toBeFalse();
+    });
+
+    it('al cancelar no enlaza nada y el formulario sigue abierto', async () => {
+      dialog.confirm.and.resolveTo(false);
+      const selected = watchSelected();
+
+      await save();
+
+      expect(service.resolveCustomer).not.toHaveBeenCalled();
+      expect(selected).toEqual([]);
+      expect(component.showFullCreate()).toBeTrue();
+      expect(component.fullCreateLoading()).toBeFalse();
+    });
+
+    it('si no se puede agregar, muestra el motivo y deja el formulario abierto', async () => {
+      dialog.confirm.and.resolveTo(true);
+      const reason = 'Ya existe un cliente con este documento en esta tienda: Luis Gómez';
+      service.resolveCustomer.and.returnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 409,
+              error: { error_code: 'SYS_CONFLICT_001', message: reason, details: { kind: 'document' } },
+            }),
+        ),
+      );
+
+      await save();
+
+      expect(toast.error).toHaveBeenCalledOnceWith(reason);
+      expect(component.showFullCreate()).toBeTrue();
+      expect(component.fullCreateLoading()).toBeFalse();
+    });
+
+    it('si el cliente ya es de esta tienda conserva el aviso de siempre', async () => {
+      await save(true);
+
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledOnceWith('Mensaje del servidor');
+    });
   });
 });

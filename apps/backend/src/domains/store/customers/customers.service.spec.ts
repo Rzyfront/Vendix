@@ -306,7 +306,6 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         password: 'secret-hash',
         user_roles: [],
       });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce(null);
 
       const error: any = await service
         .create(1, {
@@ -326,7 +325,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
             legal_name: 'Distribuidora Andes SAS',
             document_number: '900123456',
             person_type: 'JURIDICA',
-            in_store: false,
+            in_store: true,
           },
         },
       });
@@ -341,7 +340,6 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         password: 'secret-hash',
         user_roles: [],
       });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce({ id: 1 });
 
       const error: any = await service
         .create(1, {
@@ -366,12 +364,11 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         { getOperatingScope: jest.fn().mockResolvedValue(scope) } as any,
       );
 
-    it('D6: en scope STORE el bloqueo sigue siendo por organización y solo la info se limita a la tienda', async () => {
+    it('QUI-1265: el correo bloquea por organización; el documento, solo por tienda', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([]);
       mockPrismaService.users.findFirst
         .mockResolvedValueOnce(null) // correo libre en la organización
         .mockResolvedValueOnce({ id: 77, document_type: 'CC', document_number: '12345678', user_roles: [] });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce(null);
 
       const error: any = await build('STORE')
         .create(1, {
@@ -383,18 +380,18 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         } as any)
         .catch((e) => e);
 
-      // El documento existe en otra tienda de la org: igual se bloquea.
       expect(error.getResponse().details).toMatchObject({
         kind: 'document',
-        existing_customer: { id: 77, in_store: false },
+        existing_customer: { id: 77, in_store: true },
       });
       const hardChecks = (mockPrismaService.users.findFirst as jest.Mock).mock.calls.map(
         (c) => c[0].where,
       );
-      for (const w of hardChecks) {
-        expect(w.organization_id).toBe(100);
-        expect(w.store_users).toBeUndefined();
-      }
+      const [byEmail, byDocument] = hardChecks;
+      expect(byEmail.organization_id).toBe(100);
+      expect(byEmail.store_users).toBeUndefined();
+      expect(byDocument.organization_id).toBe(100);
+      expect(byDocument.store_users).toEqual({ some: { store_id: 1 } });
       // La información de coincidencias sí se limita a la tienda.
       expect(
         (mockPrismaService.users.findMany as jest.Mock).mock.calls[0][0].where
@@ -414,7 +411,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
     });
 
-    it('en scope ORGANIZATION busca en toda la organización', async () => {
+    it('en scope ORGANIZATION el documento también es por tienda (QUI-1265)', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([]);
       await build('ORGANIZATION').create(1, {
         first_name: 'Ana',
@@ -426,7 +423,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         .map((c) => c[0].where)
         .find((w) => w.document_number);
       expect(docCall.organization_id).toBe(100);
-      expect(docCall.store_users).toBeUndefined();
+      expect(docCall.store_users).toEqual({ some: { store_id: 1 } });
     });
 
     it('informa por qué datos coincide y los otros clientes que coinciden', async () => {
@@ -437,7 +434,6 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       mockPrismaService.users.findFirst
         .mockResolvedValueOnce(null) // correo: no hay en este alcance (otro mock de findMany sí)
         .mockResolvedValueOnce({ id: 77, legal_name: 'Andes SAS', document_type: 'NIT', document_number: '900123456', user_roles: [] });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce({ id: 1 });
 
       const error: any = await build('ORGANIZATION')
         .create(1, {
@@ -796,6 +792,8 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         expect(sqlText).toContain('organization_id');
         expect(sqlText).toContain("'archived'");
         expect(call.values).toContain(100);
+        // QUI-1265: solo homónimos de esta tienda.
+        expect(sqlText).toContain('su.store_id');
         expect(call.values).toContain('Ana Lucia Gomez');
       });
 

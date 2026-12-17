@@ -14,7 +14,11 @@ describe('MemberBulkScannerService (scan)', () => {
   let prismaMock: any;
   let plansServiceMock: { create: jest.Mock };
   let membershipsMock: { createFromImport: jest.Mock };
-  let customersMock: { create: jest.Mock; linkCustomerToStore: jest.Mock };
+  let customersMock: {
+    create: jest.Mock;
+    linkCustomerToStore: jest.Mock;
+    findStoreLinkConflict: jest.Mock;
+  };
 
   const AI_FIXTURE = JSON.stringify({
     document_type: 'roster',
@@ -81,6 +85,7 @@ describe('MemberBulkScannerService (scan)', () => {
     customersMock = {
       create: jest.fn().mockResolvedValue({ id: 900 }),
       linkCustomerToStore: jest.fn(),
+      findStoreLinkConflict: jest.fn().mockResolvedValue(null),
     };
     service = new MemberBulkScannerService(
       prismaMock,
@@ -333,6 +338,72 @@ describe('MemberBulkScannerService (scan)', () => {
         { ref_index: 0, plan_id: 77 },
         { ref_index: 1, plan_id: 12 },
       ]);
+    });
+
+    // QUI-1265 — el correo es de un cliente de otra tienda.
+    describe('cliente de otra tienda encontrado por correo', () => {
+      const taken = 'Ya existe un cliente con este documento en esta tienda: Luis Gómez';
+      const takenHere = () =>
+        customersMock.findStoreLinkConflict.mockResolvedValue(
+          new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, taken, { kind: 'document' }),
+        );
+      const analyze = () => {
+        const scoped = prismaMock.withoutScope();
+        prismaMock.withoutScope = () => ({
+          ...scoped,
+          stores: { findFirst: jest.fn().mockResolvedValue({ organization_id: 9 }) },
+        });
+        prismaMock.users = { findFirst: jest.fn().mockResolvedValue({ id: 10 }) };
+        return runInStore(() =>
+          service.analyzeRoster({
+            document_type: 'spreadsheet',
+            detected_plans: [],
+            members: [{ first_name: 'Ana', last_name: 'Lopez', email: 'ana@x.co' } as any],
+            warnings: [],
+            confidence: 100,
+          } as RosterScanResult),
+        );
+      };
+      const commit = () =>
+        runInStore(() =>
+          service.commitRoster({
+            plans: [{ ref_index: 0, status: 'existing', plan_id: 12 }],
+            members: [
+              { row_number: 1, plan_ref_index: 0, existing_customer_id: 10, status: 'active' },
+            ],
+          } as any),
+        );
+
+      it('analyze marca la fila con error si su cédula ya es de otro cliente de aquí', async () => {
+        takenHere();
+        const analysis = await analyze();
+        expect(customersMock.findStoreLinkConflict).toHaveBeenCalledWith(10, 5);
+        expect(analysis.members[0]).toMatchObject({ status: 'error', errors: [taken] });
+        expect(analysis.with_errors_count).toBe(1);
+      });
+
+      it('analyze lo reutiliza sin error si su cédula está libre aquí', async () => {
+        const analysis = await analyze();
+        expect(analysis.members[0]).toMatchObject({
+          action: 'reuse',
+          existing_customer_id: 10,
+          errors: [],
+        });
+      });
+
+      it('commit no lo enlaza ni le crea membresía, y la fila dice por qué', async () => {
+        takenHere();
+        const result = await commit();
+        expect(customersMock.linkCustomerToStore).not.toHaveBeenCalled();
+        expect(membershipsMock.createFromImport).not.toHaveBeenCalled();
+        expect(result.results).toEqual([{ row_number: 1, status: 'error', error: taken }]);
+      });
+
+      it('commit lo enlaza si no hay conflicto', async () => {
+        const result = await commit();
+        expect(customersMock.linkCustomerToStore).toHaveBeenCalledWith(10, 5);
+        expect(result.succeeded).toBe(1);
+      });
     });
   });
 });

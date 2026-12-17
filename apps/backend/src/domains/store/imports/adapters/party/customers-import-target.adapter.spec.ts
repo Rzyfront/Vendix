@@ -15,7 +15,7 @@ import { CustomersImportTargetAdapter } from './customers-import-target.adapter'
  *
  * Como dueño de una tienda que importa su base de clientes en el Importador,
  * quiero que la revisión muestre lo mismo que hará la carga: un cliente que ya
- * existe en la organización (por documento, NIT sin su DV) solo recibe la
+ * existe en la tienda (por documento, NIT sin su DV) solo recibe la
  * dirección de la fila, un correo ya usado en la organización se rechaza, un
  * NIT con el DV equivocado se marca antes de cargar, y al deshacer un cliente
  * creado solo se archiva si nadie lo usó, para no duplicar clientes ni romper
@@ -129,7 +129,7 @@ describe('CustomersImportTargetAdapter — contract', () => {
 });
 
 describe('CustomersImportTargetAdapter — validateRows', () => {
-  it('matches a NIT written with dots and DV against the stored number, inside the organization', async () => {
+  it('matches a NIT written with dots and DV against the stored number, inside the store', async () => {
     const { adapter, users } = setup();
     users.findMany.mockResolvedValue([
       { id: 70, document_type: 'NIT', document_number: '900123456' },
@@ -164,6 +164,8 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     expect(keyFilter).toContain('"equals":"900123456"');
     expect(keyFilter).toContain('"state":{"not":"archived"}');
     expect(keyFilter).toContain('"name":"customer"');
+    // QUI-1265: solo clientes de esta tienda.
+    expect(keyFilter).toContain('"store_users":{"some":{"store_id":22}}');
     // Only the document resolves an existing customer.
     expect(keyFilter).not.toContain('"email"');
   });
@@ -228,6 +230,34 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
         { organization_id: 11 },
       ],
     });
+  });
+
+  it('QUI-1265: same email and document in another store is an update when the row has an address', async () => {
+    const run = async (document_number: string, user_roles = [{ id: 1 }]) => {
+      const { adapter, users } = setup();
+      users.findMany.mockImplementation((args: { where: unknown }) =>
+        Promise.resolve(
+          JSON.stringify(args.where).includes('"email":{"in"')
+            ? [{ id: 70, email: 'ana@acme.co', document_type: 'CC', document_number: '1020', user_roles }]
+            : [],
+        ),
+      );
+      const [v] = await inStore(() =>
+        adapter.validateRows(
+          [row(1, { first_name: 'Ana', email: 'ana@acme.co', document_number, address_line_1: 'Cra 1', city: 'Cali' })],
+          { table_id: '1', movement: 'upsert' },
+        ),
+      );
+      return v;
+    };
+    expect(await run('1020')).toMatchObject({ action: 'update', existing_id: 70, status: 'valid' });
+    expect((await run('9999')).issues).toContainEqual(
+      expect.objectContaining({ code: 'email_in_use' }),
+    );
+    // Staff user (no customer role): the writer rejects it, so does the preview.
+    expect((await run('1020', [])).issues).toContainEqual(
+      expect.objectContaining({ code: 'email_in_use' }),
+    );
   });
 
   it('flags a NIT whose DV does not match the DIAN modulo 11', async () => {

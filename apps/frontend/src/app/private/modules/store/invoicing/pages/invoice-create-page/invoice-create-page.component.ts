@@ -38,6 +38,7 @@ import {
   debounceTime,
   distinctUntilChanged,
   filter,
+  finalize,
   map,
   switchMap,
 } from 'rxjs/operators';
@@ -178,6 +179,7 @@ import {
   ruesIdentityToPrefill,
 } from '../../../customers/components/rues-identity-card/rues-identity-card.component';
 import { CustomersService } from '../../../customers/services/customers.service';
+import { translateCustomerError } from '../../../customers/utils/customer-error.translator';
 import {
   CreateCustomerRequest as CustomerModalPrefill,
   Customer,
@@ -2478,8 +2480,8 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
               </ul>
             }
             @if (conflictingCustomer()) {
-              <button type="button" class="mt-2 min-h-[44px] underline focus-visible:outline" (click)="selectConflictingCustomer()">
-                Seleccionar el cliente existente
+              <button type="button" class="mt-2 min-h-[44px] underline focus-visible:outline disabled:opacity-60" [disabled]="linkingConflictingCustomer()" (click)="selectConflictingCustomer()">
+                {{ conflictingCustomer()?.otherStore ? 'Agregar a esta tienda' : 'Seleccionar el cliente existente' }}
               </button>
             }
           </app-alert-banner>
@@ -4791,7 +4793,9 @@ export class InvoiceCreatePageComponent implements OnInit {
   private clientRequestId: string | null = null;
   private pendingCreatePayload: CreateInvoiceDto | null = null;
   private createResultUncertain = false;
-  readonly conflictingCustomer = signal<{ id: number; document: string; customer?: Customer } | null>(null);
+  readonly conflictingCustomer = signal<{ id: number; document: string; customer?: Customer; otherStore?: boolean } | null>(null);
+  /** «Agregar a esta tienda» en curso: evita enviar dos veces. */
+  readonly linkingConflictingCustomer = signal(false);
   /** Keeps every editor control unmounted while a requested invoice is checked. */
   readonly contractInvoiceEditRedirecting = signal(false);
   readonly customerModalOpen = signal(false);
@@ -9876,9 +9880,9 @@ export class InvoiceCreatePageComponent implements OnInit {
   }
 
   /**
-   * Documento sin coincidencia en la tienda: primero la ORGANIZACIÓN
-   * (`GET /store/customers/lookup`, que además lo vincula a la tienda) y sólo
-   * si tampoco existe ahí, RUES y fuentes públicas. Mismo orden que POS y
+   * Documento sin coincidencia en el buscador: primero la coincidencia exacta
+   * en la tienda (`GET /store/customers/lookup`, QUI-1265) y sólo si tampoco
+   * existe ahí, RUES y fuentes públicas. Mismo orden que POS y
    * «Cambiar titular». Lo encontrado se ofrece en la lista de resultados para
    * que el operador lo confirme; vincularlo solo mientras escribe sería una
    * sorpresa.
@@ -10216,7 +10220,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   /**
    * Adquiriente del borrador, de más a menos resuelto: el cliente que el
    * backend ya reconoció (`existing_customer_id`), la búsqueda por documento
-   * de la tienda y luego la de la organización (la misma de la tanda A), y si
+   * en la tienda, y si
    * no existe, cliente nuevo con lo leído más lo que RUES complete.
    *
    * El borrador REEMPLAZA al adquiriente que hubiera: se parte de cero, igual
@@ -10276,9 +10280,9 @@ export class InvoiceCreatePageComponent implements OnInit {
   }
 
   /**
-   * Tienda primero (búsqueda paginada, coincidencia EXACTA de documento) y
-   * luego la organización (`lookupByDocument`, que además lo vincula a la
-   * tienda). `null` si no está en ninguna; los errores también son `null`.
+   * Búsqueda paginada con coincidencia EXACTA de documento y luego
+   * `lookupByDocument`; las dos solo miran esta tienda (QUI-1265). `null` si
+   * no está; los errores también son `null`.
    */
   private findCustomerByDocument(digits: string): Observable<Customer | null> {
     return this.customersService.getCustomers(1, 10, { search: digits }).pipe(
@@ -12005,13 +12009,16 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.submitError.set(uncertain
       ? 'No se confirmó el resultado. Reintenta para recuperar la misma factura; no se creará otra.'
       : failure.error);
-    const details = failure.details as { existing_customer_id?: unknown; existing_customer_document_number?: unknown; existing_customer?: Customer } | null;
+    const details = failure.details as { existing_customer_id?: unknown; existing_customer_document_number?: unknown; existing_customer?: Customer & { in_store?: boolean } } | null;
     const existingId = Number(details?.existing_customer_id);
     if (failure.errorCode === 'SYS_CONFLICT_001' && existingId > 0) {
       this.conflictingCustomer.set({ id: existingId,
         document: draftDocumentDigits(details?.existing_customer_document_number),
-        customer: details?.existing_customer?.id === existingId ? details.existing_customer : undefined });
-      this.submitError.set('Ya existe un cliente con ese correo; selecciónalo.');
+        customer: details?.existing_customer?.id === existingId ? details.existing_customer : undefined,
+        otherStore: details?.existing_customer?.in_store === false });
+      this.submitError.set(details?.existing_customer?.in_store === false
+        ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda.'
+        : 'Ya existe un cliente con ese correo; selecciónalo.');
     }
     // La causa viaja para el encabezado: un rechazo aritmético no es un
     // «formulario incompleto» y su encabezado lo dice (ver
@@ -12112,7 +12119,30 @@ export class InvoiceCreatePageComponent implements OnInit {
 
   selectConflictingCustomer(): void {
     const conflict = this.conflictingCustomer();
-    if (!conflict) return;
+    if (!conflict || this.linkingConflictingCustomer()) return;
+    // QUI-1265 — cliente de otra tienda: se enlaza a esta antes de usarlo.
+    if (conflict.otherStore && conflict.customer?.email) {
+      this.linkingConflictingCustomer.set(true);
+      this.customersService
+        .addToStoreByEmail(conflict.customer.email)
+        .pipe(
+          takeUntilDestroyed(this.destroyRef),
+          finalize(() => this.linkingConflictingCustomer.set(false)),
+        )
+        .subscribe({
+          next: () => {
+            if (this.conflictingCustomer() !== conflict) return;
+            this.selectCustomer(conflict.customer!);
+            this.conflictingCustomer.set(null);
+            this.clearSubmitError();
+          },
+          error: (error: unknown) =>
+            this.toastService.error(
+              translateCustomerError(error, 'No se pudo agregar el cliente a esta tienda.'),
+            ),
+        });
+      return;
+    }
     if (conflict.customer) {
       this.selectCustomer(conflict.customer);
       this.conflictingCustomer.set(null);

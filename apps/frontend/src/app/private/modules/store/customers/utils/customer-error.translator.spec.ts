@@ -59,3 +59,37 @@ describe('translateCustomerError — usuario de WhatsApp repetido (QUI-1257)', (
     expect(message).toBe('Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.');
   });
 });
+
+describe('translateCustomerError — documento repetido en la tienda (QUI-1265)', () => {
+  it('muestra el mensaje del backend, que dice qué cliente lo tiene', () => {
+    const message = 'Ya existe un cliente con este documento en esta tienda: Ana Pérez';
+    expect(
+      translateCustomerError({
+        status: 409,
+        error: { error_code: 'SYS_CONFLICT_001', message, details: { kind: 'document' } },
+      }),
+    ).toBe(message);
+  });
+
+  it('un correo repetido se anuncia como correo, nunca como documento', () => {
+    const translated = translateCustomerError({
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        message: 'Ya existe un cliente con este correo en la organización',
+        details: { kind: 'email', value: 'ana@test.co' },
+      },
+    });
+    expect(translated).toContain('correo');
+    expect(translated).not.toContain('documento');
+  });
+
+  it('un conflicto que no dice cuál dato choca no culpa al documento', () => {
+    const translated = translateCustomerError({
+      status: 409,
+      error: { error_code: 'SYS_CONFLICT_001', message: 'Resource conflict' },
+    });
+    expect(translated).toContain('Ya existe un cliente');
+    expect(translated).not.toContain('documento');
+  });
+});

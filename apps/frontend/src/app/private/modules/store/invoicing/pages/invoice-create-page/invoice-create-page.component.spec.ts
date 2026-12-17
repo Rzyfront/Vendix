@@ -1,3 +1,5 @@
+import { DestroyRef, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 import { FormArray, FormControl, FormGroup } from '@angular/forms';
 import { AIU_TAXABLE_BUCKETS_BY_BASIS } from '../../../../../../core/utils/invoice-profile-config.contract';
 import { computeLineMath } from '../../utils/invoice-line-math';
@@ -7,6 +9,7 @@ import type {
 } from '../../../../../../shared/components/tax-selector';
 import type { Customer } from '../../../customers/models/customer.model';
 import {
+  InvoiceCreatePageComponent,
   addressPayloadToAcquirerAddress,
   buildInlineCustomerFromForm,
   customerInvoiceAddress,
@@ -1747,5 +1750,66 @@ describe('invoice-create-page · aviso de FacturIA', () => {
     expect(zero).toContain('FacturIA');
     expect(zero.toLowerCase()).not.toContain('borrador');
     expect(facturiaFilledHeadline(Number.NaN)).toBe(zero);
+  });
+});
+
+/**
+ * QUI-1265 — Como quien factura en la tienda B, quiero agregar a mi tienda al
+ * cliente de otra tienda que ya tiene ese correo, y usarlo en la factura.
+ *
+ * Se ejecuta el método real sobre los campos que usa: montar la página completa
+ * exige el harness del store (ver la nota del primer spec).
+ */
+describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
+  const customer = { id: 7, email: 'ana@test.co', first_name: 'Ana' } as Customer;
+  const setup = () => {
+    const response = new Subject<Customer>();
+    const page = {
+      conflictingCustomer: signal<unknown>({ id: 7, document: '', customer, otherStore: true }),
+      linkingConflictingCustomer: signal(false),
+      customersService: {
+        addToStoreByEmail: jasmine.createSpy('addToStoreByEmail').and.returnValue(response),
+      },
+      destroyRef: { onDestroy: () => () => undefined } as unknown as DestroyRef,
+      toastService: { error: jasmine.createSpy('error') },
+      selectCustomer: jasmine.createSpy('selectCustomer'),
+      clearSubmitError: jasmine.createSpy('clearSubmitError'),
+    };
+    const click = () =>
+      InvoiceCreatePageComponent.prototype.selectConflictingCustomer.call(
+        page as unknown as InvoiceCreatePageComponent,
+      );
+    return { page, response, click };
+  };
+
+  it('enlaza por correo y luego selecciona; un doble clic envía una sola petición', () => {
+    const { page, response, click } = setup();
+    click();
+    click();
+
+    expect(page.customersService.addToStoreByEmail).toHaveBeenCalledOnceWith('ana@test.co');
+    expect(page.linkingConflictingCustomer()).toBeTrue();
+    expect(page.selectCustomer).not.toHaveBeenCalled();
+
+    response.next(customer);
+    response.complete();
+
+    expect(page.selectCustomer).toHaveBeenCalledOnceWith(customer);
+    expect(page.conflictingCustomer()).toBeNull();
+    expect(page.linkingConflictingCustomer()).toBeFalse();
+  });
+
+  it('si falla muestra el motivo, no selecciona y deja reintentar', () => {
+    const { page, response, click } = setup();
+    const message = 'Ya existe un cliente con este documento en esta tienda: Luis Gómez';
+    click();
+    response.error({
+      status: 409,
+      error: { error_code: 'SYS_CONFLICT_001', message, details: { kind: 'document' } },
+    });
+
+    expect(page.toastService.error).toHaveBeenCalledOnceWith(message);
+    expect(page.selectCustomer).not.toHaveBeenCalled();
+    expect(page.linkingConflictingCustomer()).toBeFalse();
   });
 });

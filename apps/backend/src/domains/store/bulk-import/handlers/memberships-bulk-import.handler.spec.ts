@@ -482,6 +482,7 @@ describe('u0-06 characterization — MemberBulkScannerService.commitRoster (writ
     const customers = {
       create: jest.fn().mockResolvedValue({ id: 900 }),
       linkCustomerToStore: jest.fn().mockResolvedValue({}),
+      findStoreLinkConflict: jest.fn().mockResolvedValue(null),
     };
     const scanner = new RealScanner(
       prisma,
