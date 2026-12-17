@@ -7,8 +7,10 @@ import { CASH_INCOME_PAYMENT_STATES } from '../analytics/analytics-metrics.contr
  *
  * - Vendedor: `orders.seller_user_id`; si es nulo, quien registró la orden.
  * - Cobrador: `payments.collected_by_user_id`; en pagos anteriores a la columna,
- *   el usuario del movimiento de caja de ese pago. Sin ninguno de los dos, el
- *   pago es «En línea» (entró sin una persona de la tienda) o «Sin registro».
+ *   el usuario del movimiento de VENTA de ese pago (un reembolso también deja
+ *   movimiento, pero a nombre de quien devolvió, no de quien cobró). Sin ninguno
+ *   de los dos, el pago es «En línea» (entró sin una persona de la tienda) o
+ *   «Sin registro».
  */
 export const COLLECTOR_ONLINE_LABEL = 'En línea';
 export const COLLECTOR_UNRECORDED_LABEL = 'Sin registro';
@@ -19,10 +21,18 @@ export const ORDER_PERSON_SELECT = {
   last_name: true,
 } satisfies Prisma.usersSelect;
 
+/**
+ * Único tipo de movimiento que registra un cobro con `payment_id`. Lo usan la
+ * consulta, el filtro y el SQL de abajo (`m.type = 'sale'`, literal para poder
+ * usar el índice parcial): los tres deben dar la misma persona.
+ */
+const COLLECTION_MOVEMENT_TYPE = 'sale' as const;
+
 /** Lo que una consulta de pagos debe traer para resolver al cobrador. */
 export const PAYMENT_COLLECTOR_INCLUDE = {
   collected_by: { select: ORDER_PERSON_SELECT },
   cash_register_movements: {
+    where: { type: COLLECTION_MOVEMENT_TYPE },
     select: { user: { select: ORDER_PERSON_SELECT } },
     orderBy: { id: 'asc' },
     take: 1,
@@ -111,7 +121,9 @@ export function collectedByWhere(userIds: number[]): Prisma.paymentsWhereInput {
       { collected_by_user_id: { in: userIds } },
       {
         collected_by_user_id: null,
-        cash_register_movements: { some: { user_id: { in: userIds } } },
+        cash_register_movements: {
+          some: { type: COLLECTION_MOVEMENT_TYPE, user_id: { in: userIds } },
+        },
       },
     ],
   };
@@ -137,6 +149,7 @@ export function orderPeopleJoins(storeId: number): Prisma.Sql {
         AND m.order_id = p.order_id
         AND m.payment_id = p.id
         AND m.store_id = ${storeId}
+        AND m.type = 'sale'
       ORDER BY m.id ASC
       LIMIT 1
     ) collector_movement ON TRUE

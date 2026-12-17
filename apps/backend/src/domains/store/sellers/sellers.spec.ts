@@ -2,7 +2,14 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { CreatePosPaymentDto } from '../payments/dto/create-pos-payment.dto';
-import { collectorLabel, orderSeller, paymentCollector } from './order-people.util';
+import {
+  PAYMENT_COLLECTOR_INCLUDE,
+  collectedByWhere,
+  collectorLabel,
+  orderPeopleJoins,
+  orderSeller,
+  paymentCollector,
+} from './order-people.util';
 import { currentCollectorUserId } from './payment-collector.util';
 import { readSellerCodePolicy, resolvePosSellerUserId } from './pos-seller.util';
 import {
@@ -200,6 +207,51 @@ describe('vendedor y cobrador de una orden', () => {
     const cash_register_movements = [{ user: ana }];
     expect(paid({ collected_by: juan, cash_register_movements })?.name).toBe('Juan Paz');
     expect(paid({ cash_register_movements })?.name).toBe('Ana Ruiz');
+  });
+
+  describe('un reembolso no convierte en cobrador a quien devolvió el dinero', () => {
+    const luisa = { id: 4, first_name: 'Luisa', last_name: 'Gil' };
+    type Movement = { type: string; user_id: number; user: typeof luisa };
+    const sale: Movement = { type: 'sale', user_id: juan.id, user: juan };
+    const refund: Movement = { type: 'refund', user_id: luisa.id, user: luisa };
+
+    /** Lo que la base devuelve con el `include` real. */
+    const loaded = (movements: Movement[]) => {
+      const { where, take } = PAYMENT_COLLECTOR_INCLUDE.cash_register_movements;
+      return movements.filter((m) => m.type === where.type).slice(0, take);
+    };
+    /** ¿El filtro real «Cobrado por» incluye este pago sin cobrador propio? */
+    const matches = (movements: Movement[], userId: number) => {
+      const byMovement = (collectedByWhere([userId]).OR ?? [])[1];
+      const some = byMovement.cash_register_movements?.some as {
+        type: string;
+        user_id: { in: number[] };
+      };
+      return movements.some(
+        (m) => m.type === some.type && some.user_id.in.includes(m.user_id),
+      );
+    };
+
+    it('pago en línea con solo un reembolso: sigue «En línea»', () => {
+      const payment = {
+        cash_register_movements: loaded([refund]),
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      };
+      expect(paid(payment)).toMatchObject({ kind: 'online', name: 'En línea' });
+      expect(matches([refund], luisa.id)).toBe(false);
+    });
+
+    it('pago antiguo cobrado por Juan y reembolsado por Luisa: es de Juan', () => {
+      // El reembolso va primero: el orden no decide, decide el tipo.
+      const movements = [refund, sale];
+      expect(paid({ cash_register_movements: loaded(movements) })?.name).toBe('Juan Paz');
+      expect(matches(movements, juan.id)).toBe(true);
+      expect(matches(movements, luisa.id)).toBe(false);
+    });
+
+    it('el SQL de los reportes usa el mismo tipo de movimiento', () => {
+      expect(orderPeopleJoins(1).sql).toContain("AND m.type = 'sale'");
+    });
   });
 
   it('sin persona: «En línea» o «Sin registro»; pendiente: nadie ha cobrado', () => {
