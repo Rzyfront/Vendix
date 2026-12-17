@@ -1374,8 +1374,10 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         switch (fieldName) {
           case 'phone':
             return 'El teléfono debe tener 10 dígitos';
-          case 'documentNumber':
-            return 'El formato del documento no es válido';
+          case 'documentNumber': {
+            const format = this.selectedDocumentType()?.format;
+            return `El formato del documento no es válido${format ? `: ${format}` : ''}`;
+          }
           default:
             return 'Formato inválido';
         }
