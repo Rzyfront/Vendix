@@ -3,6 +3,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { By } from '@angular/platform-browser';
 
 import { CreateTicketModalComponent } from './create-ticket-modal.component';
+import { ModalComponent } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import {
   CreateTicketRequest,
@@ -34,48 +35,76 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     fixture = TestBed.createComponent(CreateTicketModalComponent);
     component = fixture.componentInstance;
     component.isOpen.set(true);
-    fixture.detectChanges();
+    await fixture.whenStable();
   });
 
-  function fillValidForm() {
+  async function fillValidForm() {
     component.form.patchValue({
       title: 'Unable to export sales report',
       description: 'Clicking export on the sales report returns no file.',
       category: TicketCategory.PROBLEM,
       priority: TicketPriority.P2,
     });
-    fixture.detectChanges();
+    await fixture.whenStable();
   }
 
-  function findSubmitButton(): HTMLButtonElement {
+  function findButtonByText(label: string): HTMLButtonElement {
     const buttons = fixture.debugElement.queryAll(By.css('button'));
-    const submitBtn = buttons.find((el) =>
-      (el.nativeElement as HTMLButtonElement).textContent?.includes(
-        'Crear Ticket',
-      ),
+    const btn = buttons.find((el) =>
+      (el.nativeElement as HTMLButtonElement).textContent?.includes(label),
     );
-    expect(submitBtn).toBeDefined();
-    return submitBtn!.nativeElement as HTMLButtonElement;
+    expect(btn).toBeDefined();
+    return btn!.nativeElement as HTMLButtonElement;
   }
 
-  it('disables submit when form is invalid and enables it once valid in zoneless mode', () => {
-    const submitButton = findSubmitButton();
+  it('disables submit when form is invalid and enables it once valid in zoneless mode', async () => {
+    const submitButton = findButtonByText('Crear Ticket');
     expect(component.isSubmitDisabled()).toBeTrue();
     expect(submitButton.disabled).toBeTrue();
 
-    fillValidForm();
+    await fillValidForm();
 
     expect(component.isSubmitDisabled()).toBeFalse();
     expect(submitButton.disabled).toBeFalse();
   });
 
-  it('emits save with form values when submitted with valid data', () => {
+  it('enforces maxLength(5000) on description to match backend DTO', async () => {
     const emitted: CreateTicketRequest[] = [];
     component.save.subscribe((payload) => emitted.push(payload));
 
-    fillValidForm();
-    findSubmitButton().click();
-    fixture.detectChanges();
+    component.form.patchValue({
+      title: 'Long log paste',
+      description: 'a'.repeat(5001),
+    });
+    component.onFieldBlur('description');
+    await fixture.whenStable();
+
+    expect(component.form.get('description')?.hasError('maxlength')).toBeTrue();
+    expect(component.getFieldError('description')).toBe(
+      'Máximo 5000 caracteres',
+    );
+    expect(component.isSubmitDisabled()).toBeTrue();
+    expect(findButtonByText('Crear Ticket').disabled).toBeTrue();
+
+    component.onSubmit();
+    expect(emitted.length).toBe(0);
+
+    component.form.patchValue({
+      description: 'a'.repeat(5000),
+    });
+    await fixture.whenStable();
+
+    expect(component.form.get('description')?.valid).toBeTrue();
+    expect(component.isSubmitDisabled()).toBeFalse();
+  });
+
+  it('emits save with form values when submitted with valid data', async () => {
+    const emitted: CreateTicketRequest[] = [];
+    component.save.subscribe((payload) => emitted.push(payload));
+
+    await fillValidForm();
+    findButtonByText('Crear Ticket').click();
+    await fixture.whenStable();
 
     expect(emitted.length).toBe(1);
     expect(emitted[0]).toEqual({
@@ -86,25 +115,41 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     });
   });
 
-  it('prevents duplicate submissions while loading is true', () => {
+  it('prevents duplicate submissions and blocks cancel/close while loading is true', async () => {
     const emitted: CreateTicketRequest[] = [];
+    let closedCalls = 0;
     component.save.subscribe((payload) => emitted.push(payload));
+    component.closed.subscribe(() => closedCalls++);
 
-    fillValidForm();
+    await fillValidForm();
     component.loading.set(true);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
-    const submitButton = findSubmitButton();
+    const submitButton = findButtonByText('Crear Ticket');
+    const cancelButton = findButtonByText('Cancelar');
     expect(component.isSubmitDisabled()).toBeTrue();
     expect(submitButton.disabled).toBeTrue();
+    expect(cancelButton.disabled).toBeTrue();
 
     submitButton.click();
     component.onSubmit();
-
     expect(emitted.length).toBe(0);
+
+    // Cancel button, onCancel(), and app-modal close (X / Escape) must all stay blocked
+    cancelButton.click();
+    component.onCancel();
+    const innerModal = fixture.debugElement.query(By.directive(ModalComponent))
+      .componentInstance as ModalComponent;
+    innerModal.close();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await fixture.whenStable();
+
+    expect(component.isOpen()).toBeTrue();
+    expect(closedCalls).toBe(0);
+    expect(component.form.value.title).toBe('Unable to export sales report');
   });
 
-  it('renders image preview via signal after FileReader loads and attaches image to emitted request', async () => {
+  it('auto-renders image preview in zoneless mode after FileReader loads without detectChanges and attaches image to emitted request', async () => {
     const emitted: CreateTicketRequest[] = [];
     component.save.subscribe((payload) => emitted.push(payload));
 
@@ -114,6 +159,8 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     class MockFileReader {
       result: string | ArrayBuffer | null = null;
       onload: ((event: ProgressEvent<FileReader>) => void) | null = null;
+      onerror: ((event: ProgressEvent<FileReader>) => void) | null = null;
+      onabort: ((event: ProgressEvent<FileReader>) => void) | null = null;
       readAsDataURL(_file: Blob) {
         this.result = fakeDataUrl;
         queueMicrotask(() => {
@@ -138,7 +185,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
       } as unknown as Event);
 
       await Promise.resolve();
-      fixture.detectChanges();
+      await fixture.whenStable();
 
       expect(input.value).toBe('');
       expect(component.selectedImages().length).toBe(1);
@@ -149,7 +196,7 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
         fakeDataUrl,
       );
 
-      fillValidForm();
+      await fillValidForm();
       component.onSubmit();
 
       expect(emitted.length).toBe(1);
@@ -165,7 +212,126 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     }
   });
 
-  it('removes attached image and updates preview reactively', () => {
+  it('blocks submit while reading an image and discards stale reads on close or file replacement', async () => {
+    const emitted: CreateTicketRequest[] = [];
+    component.save.subscribe((payload) => emitted.push(payload));
+
+    const originalFileReader = window.FileReader;
+    const readers: Array<{
+      result: string | null;
+      onload: ((event: ProgressEvent<FileReader>) => void) | null;
+      onerror: ((event: ProgressEvent<FileReader>) => void) | null;
+      triggerLoad: (dataUrl: string) => void;
+      triggerError: () => void;
+    }> = [];
+
+    class DeferredFileReader {
+      result: string | null = null;
+      onload: ((event: ProgressEvent<FileReader>) => void) | null = null;
+      onerror: ((event: ProgressEvent<FileReader>) => void) | null = null;
+      onabort: ((event: ProgressEvent<FileReader>) => void) | null = null;
+
+      constructor() {
+        readers.push(this);
+      }
+
+      readAsDataURL(_file: Blob) {
+        // Completes only when triggerLoad/triggerError is invoked by the test
+      }
+
+      triggerLoad(dataUrl: string) {
+        this.result = dataUrl;
+        this.onload?.({
+          target: this,
+        } as unknown as ProgressEvent<FileReader>);
+      }
+
+      triggerError() {
+        this.onerror?.({
+          target: this,
+        } as unknown as ProgressEvent<FileReader>);
+      }
+    }
+
+    (window as unknown as { FileReader: typeof FileReader }).FileReader =
+      DeferredFileReader as unknown as typeof FileReader;
+
+    try {
+      await fillValidForm();
+
+      // 1. Selecting a file blocks submit until onload finishes
+      const firstFile = new File(['one'], 'first.png', { type: 'image/png' });
+      component.onFileSelected({
+        target: { files: [firstFile], value: 'first.png' },
+      } as unknown as Event);
+      await fixture.whenStable();
+
+      expect(component.isReadingImage()).toBeTrue();
+      expect(component.isSubmitDisabled()).toBeTrue();
+      expect(findButtonByText('Crear Ticket').disabled).toBeTrue();
+      component.onSubmit();
+      expect(emitted.length).toBe(0);
+
+      // 2. Selecting a second file invalidates the first pending read
+      const secondFile = new File(['two'], 'second.png', { type: 'image/png' });
+      component.onFileSelected({
+        target: { files: [secondFile], value: 'second.png' },
+      } as unknown as Event);
+      await fixture.whenStable();
+
+      readers[0].triggerLoad('data:image/png;base64,FIRST');
+      await fixture.whenStable();
+      expect(component.selectedImages().length).toBe(0);
+      expect(component.isReadingImage()).toBeTrue();
+
+      readers[1].triggerLoad('data:image/png;base64,SECOND');
+      await fixture.whenStable();
+      expect(component.isReadingImage()).toBeFalse();
+      expect(component.selectedImages().length).toBe(1);
+      expect(component.selectedImages()[0].file.name).toBe('second.png');
+      expect(component.isSubmitDisabled()).toBeFalse();
+
+      // 3. Closing and reopening before onload discards the stale read
+      const thirdFile = new File(['three'], 'third.png', { type: 'image/png' });
+      component.removeImage(0);
+      component.onFileSelected({
+        target: { files: [thirdFile], value: 'third.png' },
+      } as unknown as Event);
+      await fixture.whenStable();
+      expect(component.isReadingImage()).toBeTrue();
+
+      component.onCancel();
+      await fixture.whenStable();
+      component.isOpen.set(true);
+      await fixture.whenStable();
+
+      readers[2].triggerLoad('data:image/png;base64,STALE');
+      await fixture.whenStable();
+      expect(component.selectedImages().length).toBe(0);
+      expect(fixture.debugElement.query(By.css('img'))).toBeNull();
+      expect(component.isReadingImage()).toBeFalse();
+
+      // 4. FileReader error clears isReadingImage so submit is not stuck
+      await fillValidForm();
+      const fourthFile = new File(['four'], 'fourth.png', {
+        type: 'image/png',
+      });
+      component.onFileSelected({
+        target: { files: [fourthFile], value: 'fourth.png' },
+      } as unknown as Event);
+      await fixture.whenStable();
+      expect(component.isReadingImage()).toBeTrue();
+
+      readers[3].triggerError();
+      await fixture.whenStable();
+      expect(component.isReadingImage()).toBeFalse();
+      expect(component.isSubmitDisabled()).toBeFalse();
+    } finally {
+      window.FileReader = originalFileReader;
+    }
+  });
+
+  it('removes attached image and updates preview reactively without detectChanges', async () => {
     const file = new File(['png'], 'capture.png', { type: 'image/png' });
     component.selectedImages.set([
       {
@@ -174,19 +340,19 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
         base64: 'AAAA',
       },
     ]);
-    fixture.detectChanges();
+    await fixture.whenStable();
     expect(fixture.debugElement.query(By.css('img'))).not.toBeNull();
 
     component.removeImage(0);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(component.selectedImages().length).toBe(0);
     expect(fixture.debugElement.query(By.css('img'))).toBeNull();
   });
 
-  it('resets form and selected images when modal closes after being open', () => {
+  it('resets form and selected images when modal closes after being open', async () => {
     const file = new File(['png'], 'capture.png', { type: 'image/png' });
-    fillValidForm();
+    await fillValidForm();
     component.selectedImages.set([
       {
         file,
@@ -194,10 +360,10 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
         base64: 'AAAA',
       },
     ]);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     component.isOpen.set(false);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(component.form.value).toEqual({
       title: '',
@@ -208,15 +374,15 @@ describe('CreateTicketModalComponent (QUI-1205)', () => {
     expect(component.selectedImages().length).toBe(0);
   });
 
-  it('updates isOpen model and emits closed on cancel', () => {
+  it('updates isOpen model and emits closed on cancel', async () => {
     let closedCalls = 0;
     const isOpenChanges: boolean[] = [];
     component.closed.subscribe(() => closedCalls++);
     component.isOpen.subscribe((val) => isOpenChanges.push(val));
 
-    fillValidForm();
+    await fillValidForm();
     component.onCancel();
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(component.isOpen()).toBeFalse();
     expect(closedCalls).toBe(1);

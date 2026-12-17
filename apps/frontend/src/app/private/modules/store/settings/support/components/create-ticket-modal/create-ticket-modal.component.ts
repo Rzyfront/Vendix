@@ -48,6 +48,7 @@ import {
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
+      [canClose]="canCloseModal"
       (cancel)="onCancel()"
       [size]="'lg'"
       [title]="'Crear Nuevo Ticket'"
@@ -163,7 +164,13 @@ import {
 
       <!-- Footer -->
       <div slot="footer" class="flex justify-end gap-3">
-        <app-button variant="ghost" (clicked)="onCancel()">Cancelar</app-button>
+        <app-button
+          variant="ghost"
+          [disabled]="loading()"
+          (clicked)="onCancel()"
+        >
+          Cancelar
+        </app-button>
         <app-button
           variant="primary"
           [disabled]="isSubmitDisabled()"
@@ -202,7 +209,11 @@ export class CreateTicketModalComponent {
     ],
     description: [
       this.defaultFormValues.description,
-      [Validators.required, Validators.minLength(10)],
+      [
+        Validators.required,
+        Validators.minLength(10),
+        Validators.maxLength(5000),
+      ],
     ],
     category: [this.defaultFormValues.category],
     priority: [this.defaultFormValues.priority],
@@ -213,9 +224,14 @@ export class CreateTicketModalComponent {
     { initialValue: this.form.status },
   );
 
+  readonly isReadingImage = signal(false);
+
   readonly isSubmitDisabled = computed(
-    () => this.formStatus() !== 'VALID' || this.loading(),
+    () =>
+      this.formStatus() !== 'VALID' || this.loading() || this.isReadingImage(),
   );
+
+  readonly canCloseModal = (): boolean => !this.loading();
 
   categoryOptions = [
     { value: 'QUESTION', label: 'Duda' },
@@ -240,6 +256,7 @@ export class CreateTicketModalComponent {
   readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
 
   private wasOpen = false;
+  private imageReadVersion = 0;
 
   constructor() {
     effect(() => {
@@ -252,13 +269,16 @@ export class CreateTicketModalComponent {
   }
 
   onCancel() {
+    if (this.loading()) {
+      return;
+    }
     this.isOpen.set(false);
     this.closed.emit();
     this.resetForm();
   }
 
   onSubmit() {
-    if (this.loading()) {
+    if (this.loading() || this.isReadingImage()) {
       return;
     }
 
@@ -296,6 +316,8 @@ export class CreateTicketModalComponent {
   }
 
   removeImage(index: number) {
+    this.imageReadVersion++;
+    this.isReadingImage.set(false);
     this.selectedImages.update((images) =>
       images.filter((_, i) => i !== index),
     );
@@ -333,8 +355,14 @@ export class CreateTicketModalComponent {
       return;
     }
 
+    const readVersion = ++this.imageReadVersion;
+    this.isReadingImage.set(true);
+
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (readVersion !== this.imageReadVersion || !this.isOpen()) {
+        return;
+      }
       const dataUrl = (e.target as FileReader).result as string;
       const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
       // Replace any existing image with the new one
@@ -345,11 +373,24 @@ export class CreateTicketModalComponent {
           base64,
         },
       ]);
+      this.isReadingImage.set(false);
+    };
+    reader.onerror = () => {
+      if (readVersion === this.imageReadVersion) {
+        this.isReadingImage.set(false);
+      }
+    };
+    reader.onabort = () => {
+      if (readVersion === this.imageReadVersion) {
+        this.isReadingImage.set(false);
+      }
     };
     reader.readAsDataURL(file);
   }
 
   private resetForm() {
+    this.imageReadVersion++;
+    this.isReadingImage.set(false);
     this.form.reset(this.defaultFormValues);
     this.selectedImages.set([]);
     this.isDragging.set(false);

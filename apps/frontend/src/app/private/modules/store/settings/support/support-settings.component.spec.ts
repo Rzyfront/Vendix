@@ -102,17 +102,17 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
 
     fixture = TestBed.createComponent(SupportSettingsComponent);
     component = fixture.componentInstance;
-    fixture.detectChanges();
+    await fixture.whenStable();
   });
 
   async function openAndRenderCreateModal(): Promise<CreateTicketModalComponent> {
     component.openCreateModal();
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     const deferBlocks = await fixture.getDeferBlocks();
     expect(deferBlocks.length).toBe(1);
     await deferBlocks[0].render(DeferBlockState.Complete);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     const modalDebugEl = fixture.debugElement.query(
       By.directive(CreateTicketModalComponent),
@@ -121,11 +121,12 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
     return modalDebugEl.componentInstance as CreateTicketModalComponent;
   }
 
-  it('wires (save) and [loading] to create a ticket, close the modal, and refresh list and stats', async () => {
+  it('wires (save) and [loading] to create a ticket, automatically closes the modal DOM without detectChanges, and refreshes list and stats', async () => {
     const response$ = new Subject<Ticket>();
     supportServiceSpy.createTicket.and.returnValue(response$.asObservable());
 
     const modal = await openAndRenderCreateModal();
+    expect(fixture.debugElement.query(By.css('[role="dialog"]'))).not.toBeNull();
 
     const payload: CreateTicketRequest = {
       title: 'POS sync issue',
@@ -154,10 +155,10 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
         base64: 'AAAA',
       },
     ]);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     modal.onSubmit();
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(supportServiceSpy.createTicket).toHaveBeenCalledOnceWith(payload);
     expect(component.actionLoading()).toBeTrue();
@@ -190,14 +191,16 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
       }),
     );
 
+    // Emit HTTP response and rely solely on zoneless auto-repaint (whenStable)
     response$.next(mockTicket);
     response$.complete();
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(component.actionLoading()).toBeFalse();
     expect(modal.loading()).toBeFalse();
     expect(component.isCreateModalOpen()).toBeFalse();
     expect(modal.isOpen()).toBeFalse();
+    expect(fixture.debugElement.query(By.css('[role="dialog"]'))).toBeNull();
     expect(toastServiceSpy.success).toHaveBeenCalledWith(
       '¡Ticket creado exitosamente! Te responderemos pronto.',
     );
@@ -207,7 +210,33 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
     expect(component.stats()?.open_tickets).toBe(1);
   });
 
-  it('keeps the modal open with form data and shows error toast when createTicket fails', async () => {
+  it('resets pagination to page 1 after creating a ticket from page 2 or later', async () => {
+    supportServiceSpy.createTicket.and.returnValue(of(mockTicket));
+    component.onPageChange(2);
+    await fixture.whenStable();
+    expect(component.page()).toBe(2);
+
+    supportServiceSpy.getTickets.calls.reset();
+
+    const modal = await openAndRenderCreateModal();
+    modal.form.patchValue({
+      title: 'Created from page 2',
+      description: 'Ticket created while viewing the second page of results.',
+      category: TicketCategory.QUESTION,
+      priority: TicketPriority.P3,
+    });
+    await fixture.whenStable();
+
+    modal.onSubmit();
+    await fixture.whenStable();
+
+    expect(component.page()).toBe(1);
+    expect(supportServiceSpy.getTickets).toHaveBeenCalledWith(
+      jasmine.objectContaining({ page: 1 }),
+    );
+  });
+
+  it('keeps the modal open in DOM with form data and shows error toast when createTicket fails', async () => {
     spyOn(console, 'error');
     supportServiceSpy.createTicket.and.returnValue(
       throwError(() => new Error('Server error')),
@@ -228,15 +257,16 @@ describe('SupportSettingsComponent — create ticket flow (QUI-1205)', () => {
         base64: 'BBBB',
       },
     ]);
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     modal.onSubmit();
-    fixture.detectChanges();
+    await fixture.whenStable();
 
     expect(component.actionLoading()).toBeFalse();
     expect(modal.loading()).toBeFalse();
     expect(component.isCreateModalOpen()).toBeTrue();
     expect(modal.isOpen()).toBeTrue();
+    expect(fixture.debugElement.query(By.css('[role="dialog"]'))).not.toBeNull();
     expect(toastServiceSpy.error).toHaveBeenCalledWith(
       'Error al crear ticket. Intenta nuevamente.',
     );

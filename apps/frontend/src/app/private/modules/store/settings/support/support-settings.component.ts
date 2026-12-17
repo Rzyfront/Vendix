@@ -66,7 +66,7 @@ import { FilterValues } from '../../../../../shared/components/options-dropdown/
         [tickets]="tickets()"
         [loading]="loading()"
         [totalItems]="totalItems()"
-        [page]="page"
+        [page]="page()"
         [limit]="limit"
         (search)="onSearch($event)"
         (filter)="onFilter($event)"
@@ -100,7 +100,7 @@ export class SupportSettingsComponent implements OnInit {
   readonly actionLoading = signal(false);
 
   // Pagination
-  page = 1;
+  readonly page = signal(1);
   limit = 10;
   readonly totalItems = signal(0);
   searchQuery = '';
@@ -147,7 +147,7 @@ loadStats() {
     this.loading.set(true);
     this.supportService
       .getTickets({
-        page: this.page,
+        page: this.page(),
         limit: this.limit,
         search: this.searchQuery || undefined,
         status: (this.filters['status'] as string) || undefined,
@@ -170,18 +170,18 @@ loadStats() {
 
   onSearch(query: string) {
     this.searchQuery = query;
-    this.page = 1;
+    this.page.set(1);
     this.loadTickets();
   }
 
   onFilter(filterValues: FilterValues) {
     this.filters = filterValues;
-    this.page = 1;
+    this.page.set(1);
     this.loadTickets();
   }
 
   onPageChange(page: number) {
-    this.page = page;
+    this.page.set(page);
     this.loadTickets();
   }
 
@@ -211,6 +211,7 @@ loadStats() {
           this.toastService.success(
             '¡Ticket creado exitosamente! Te responderemos pronto.',
           );
+          this.page.set(1);
           this.closeCreateModal();
           this.loadTickets();
           this.loadStats();
