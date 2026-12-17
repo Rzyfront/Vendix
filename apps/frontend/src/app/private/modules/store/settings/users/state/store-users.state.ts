@@ -35,6 +35,8 @@ export interface StoreUsersState {
   selected_user_detail: StoreUserDetail | null;
   detail_loading: boolean;
   available_roles: Role[];
+  available_roles_loading: boolean;
+  available_roles_error: string | null;
 }
 
 export const initialStoreUsersState: StoreUsersState = {
@@ -54,4 +56,6 @@ export const initialStoreUsersState: StoreUsersState = {
   selected_user_detail: null,
   detail_loading: false,
   available_roles: [],
+  available_roles_loading: false,
+  available_roles_error: null,
 };

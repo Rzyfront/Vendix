@@ -166,9 +166,20 @@ export const storeUsersReducer = createReducer(
   })),
 
   // ── Available Roles ─────────────────────────────────────────────
+  on(StoreUsersActions.loadAvailableRoles, (state) => ({
+    ...state,
+    available_roles_loading: true,
+    available_roles_error: null,
+  })),
   on(StoreUsersActions.loadAvailableRolesSuccess, (state, { roles }) => ({
     ...state,
     available_roles: roles,
+    available_roles_loading: false,
+  })),
+  on(StoreUsersActions.loadAvailableRolesFailure, (state, { error }) => ({
+    ...state,
+    available_roles_loading: false,
+    available_roles_error: error,
   })),
 
   // ── Filters ─────────────────────────────────────────────────────
