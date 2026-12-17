@@ -2,7 +2,11 @@ import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
 import { AuditAction } from '../../common/audit/audit.service';
 import { bucketHash } from '@common/utils/client-ip.util';
-import { LOGIN_LOCKED_MESSAGE, loginAccountBucketKey } from '@common/utils/login-lockout.util';
+import {
+  LOGIN_LOCKED_MESSAGE,
+  loginAccountBucketKey,
+  loginLockoutKeys,
+} from '@common/utils/login-lockout.util';
 import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
 import { RequestContextService } from '@common/context/request-context.service';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -822,6 +826,66 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
           await asAdmin(path);
           expect(account.state).toBe(state);
         }
+      },
+    );
+
+    /** Bloqueo del panel y cubeta por cuenta de ese correo, de otra cuenta. */
+    async function lockPanelOf(email: string) {
+      const panel = loginLockoutKeys('panel', email);
+      await lockout.fakeRedis
+        .multi([
+          ['set', panel.locked, '1', 'PX', 60_000],
+          ['set', loginAccountBucketKey(email), '5', 'PX', 60_000],
+        ])
+        .exec();
+      return [panel.locked, loginAccountBucketKey(email)];
+    }
+
+    it.each(Object.keys(PATHS))(
+      '%s: un cliente no borra el bloqueo del panel ni la cubeta de su correo',
+      async (path) => {
+        use('tienda');
+        await attempts('tienda', 'ana@x.com', 5);
+        const foreign = await lockPanelOf('ana@x.com');
+
+        await asAdmin(path);
+
+        // Solo se borra lo de la tienda en línea de su organización.
+        expect(lockout.fakeRedis.keys().sort()).toEqual([...foreign].sort());
+        expect(await attempt('tienda', 'ana@x.com', ADMIN_PASSWORD)).toBe(
+          'dentro',
+        );
+        expect(
+          audited(AuditAction.ACCOUNT_UNLOCKED, 'admin_password_change'),
+        ).toHaveLength(1);
+      },
+    );
+
+    it.each(Object.keys(PATHS))(
+      '%s: un cliente sin bloqueo propio no audita el bloqueo ajeno del panel',
+      async (path) => {
+        use('tienda');
+        const foreign = await lockPanelOf('ana@x.com');
+
+        await asAdmin(path);
+
+        expect(lockout.fakeRedis.keys().sort()).toEqual([...foreign].sort());
+        expect(audited(AuditAction.ACCOUNT_UNLOCKED)).toHaveLength(0);
+      },
+    );
+
+    it.each(Object.keys(PATHS))(
+      '%s: un usuario del panel sí borra el bloqueo del panel y su cubeta',
+      async (path) => {
+        use('panel');
+        await lockPanelOf('ana@x.com');
+
+        await asAdmin(path);
+
+        expect(lockout.fakeRedis.keys()).toEqual([]);
+        expect(
+          audited(AuditAction.ACCOUNT_UNLOCKED, 'admin_password_change'),
+        ).toHaveLength(1);
       },
     );
 

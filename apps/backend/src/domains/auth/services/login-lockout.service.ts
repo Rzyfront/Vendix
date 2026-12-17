@@ -215,29 +215,34 @@ export class LoginLockoutService {
   }
 
   /**
-   * Desbloquea una cuenta en el panel y en la tienda en línea de su
-   * organización, y vacía su cubeta del rate limit de ingreso para que pueda
-   * entrar enseguida. El límite por IP no se toca. Responde si había un
-   * bloqueo vigente.
+   * Desbloquea una cuenta en la tienda en línea de su organización y, salvo
+   * `{ panel: false }`, también en el panel junto con su cubeta del rate limit
+   * de ingreso, para que pueda entrar enseguida. El límite por IP no se toca.
+   * Responde si había un bloqueo vigente en lo que se borró.
+   *
+   * Las claves del panel y la cubeta son globales por correo: solo se borran
+   * cuando la cuenta es dueña de ese correo en el panel (enlace recibido en el
+   * correo, o una cuenta con rol del panel, cuyo correo es único).
    */
-  async clearAccount(account: {
-    email: string | null;
-    organization_id: number;
-  }): Promise<boolean> {
+  async clearAccount(
+    account: { email: string | null; organization_id: number },
+    scope: { panel: boolean } = { panel: true },
+  ): Promise<boolean> {
     if (!account.email) return false;
-    const panel = loginLockoutKeys('panel', account.email);
     const customer = loginLockoutKeys(
       `customer:${account.organization_id}`,
       account.email,
     );
+    const panel = scope.panel ? loginLockoutKeys('panel', account.email) : null;
     try {
       const [locked] = await this.run([
-        ['exists', panel.locked, customer.locked],
+        ['exists', customer.locked, ...(panel ? [panel.locked] : [])],
         [
           'del',
-          ...Object.values(panel),
           ...Object.values(customer),
-          loginAccountBucketKey(account.email),
+          ...(panel
+            ? [...Object.values(panel), loginAccountBucketKey(account.email)]
+            : []),
         ],
       ]);
       return Number(locked) > 0;

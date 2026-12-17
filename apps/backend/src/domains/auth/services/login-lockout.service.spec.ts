@@ -160,6 +160,22 @@ describe('LoginLockoutService (QUI-1264)', () => {
     expect(await service.clearAccount(account)).toBe(false);
   });
 
+  it('clearAccount sin el panel solo borra la tienda de su organización', async () => {
+    for (let i = 0; i < 5; i++) {
+      await failOnce();
+      await failOnce('ana@x.com', 'customer:1');
+    }
+    const panelKeys = service.fakeRedis
+      .keys()
+      .filter((key) => key.startsWith('auth:lockout:panel:'));
+    expect(panelKeys).not.toHaveLength(0);
+    const account = { email: 'ana@x.com', organization_id: 1 };
+    expect(await service.clearAccount(account, { panel: false })).toBe(true);
+    expect(service.fakeRedis.keys()).toEqual(panelKeys);
+    // Solo cuenta como bloqueo lo que se borró.
+    expect(await service.clearAccount(account, { panel: false })).toBe(false);
+  });
+
   it('sin Redis admite el intento y avisa que decide la base', async () => {
     service.fakeRedis.down = true;
     const attempt = await service.begin('panel', 'ana@x.com');

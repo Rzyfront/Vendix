@@ -11,11 +11,22 @@ export const ADMIN_UNLOCK_SELECT = {
   organization_id: true,
   main_store_id: true,
   locked_until: true,
+  user_roles: { select: { roles: { select: { name: true } } } },
 } as const satisfies Prisma.usersSelect;
 
 export type AdminUnlockAccount = Prisma.usersGetPayload<{
   select: typeof ADMIN_UNLOCK_SELECT;
 }>;
+
+/** Rol de los clientes de la tienda en línea; cualquier otro es del panel. */
+const CUSTOMER_ROLE = 'customer';
+
+/** ¿La cuenta tiene algún rol del panel (cualquiera distinto de cliente)? */
+function hasPanelRole(account: AdminUnlockAccount): boolean {
+  return account.user_roles.some(
+    (assignment) => assignment.roles?.name !== CUSTOMER_ROLE,
+  );
+}
 
 /** Se agregan al mismo `update` que guarda la contraseña nueva. */
 export const ADMIN_UNLOCK_RESET_DATA = {
@@ -48,19 +59,26 @@ export class AdminPasswordUnlockService {
    * Borra el bloqueo y el conteo en Redis de la cuenta (antes y después del
    * cambio, por si el mismo guardado cambió el correo) y audita quién
    * desbloqueó, solo si había un bloqueo vigente.
+   *
+   * El bloqueo del panel y la cubeta por cuenta son globales por correo: solo
+   * se borran si la cuenta tiene un rol del panel (su correo es único entre
+   * organizaciones). Una cuenta solo cliente borra únicamente el bloqueo de la
+   * tienda en línea de su organización.
    */
   async afterPasswordSet(
     before: AdminUnlockAccount,
     source: AdminPasswordSource,
     after?: Pick<AdminUnlockAccount, 'email' | 'organization_id'>,
   ): Promise<void> {
-    let wasLocked = await this.loginLockout.clearAccount(before);
+    const scope = { panel: hasPanelRole(before) };
+    let wasLocked = await this.loginLockout.clearAccount(before, scope);
     if (
       after &&
       (after.email !== before.email ||
         after.organization_id !== before.organization_id)
     ) {
-      wasLocked = (await this.loginLockout.clearAccount(after)) || wasLocked;
+      wasLocked =
+        (await this.loginLockout.clearAccount(after, scope)) || wasLocked;
     }
     const lockedInDatabase =
       !!before.locked_until && before.locked_until > new Date();
