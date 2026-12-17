@@ -153,6 +153,11 @@ export class OptionPricingService {
    * Con el ajuste apagado (o fuera de restaurante) la línea se vende sola y
    * los ids enviados se rechazan con OPT_DISABLED.
    *
+   * Los grupos obligatorios se exigen solo a quien puede elegir: la petición
+   * trae `option_ids` (aunque sea vacío; así lo mandan los clientes web con
+   * selector) o es un pedido programado (`scheduled`, como siempre). Sin el
+   * campo —app móvil, Vexi, escáner— el producto se vende solo, como antes.
+   *
    * QUI-1005: `channel: 'ecommerce'` marca la tienda en línea. Con
    * «Permitir adiciones en la tienda en línea» apagado, ids enviados →
    * OPT_ONLINE_DISABLED y, sin ids, el producto se vende solo (sin exigir
@@ -167,14 +172,18 @@ export class OptionPricingService {
       client?: Prisma.TransactionClient;
       /** Sales channel; only the online store honours `allow_online`. */
       channel?: 'ecommerce';
+      /** Scheduled order: required groups apply even without `option_ids`. */
+      scheduled?: boolean;
     } = {},
   ): Promise<ResolvedOptions> {
     const ids = option_ids ?? [];
-    const { client, channel } = options;
+    const { client, channel, scheduled } = options;
     if (!product_id) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_SELECTION_INVALID);
       return EMPTY;
     }
+    // Cliente sin selector: nada que validar ni cobrar.
+    if (option_ids === undefined && !scheduled) return EMPTY;
     const enabled = await this.productOptions.isEnabled(store_id);
     if (!enabled) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);

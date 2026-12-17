@@ -123,6 +123,13 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(cart.cart()!.items).toEqual([]);
   });
 
+  it('en la mesa por QR sin adiciones manda la lista vacía para que el servidor exija los obligatorios', () => {
+    const addOrder = jasmine.createSpy('addOrder').and.returnValue(of(null));
+    const cart = setup(false, { isOpenTab: () => true, isActive: () => true, addOrder });
+    cart.addProduct(100, 1, {});
+    expect(addOrder.calls.mostRecent().args[0][0].option_ids).toEqual([]);
+  });
+
   it('conserva las adiciones que la versión anterior guardaba aparte', () => {
     localStorage.setItem('vendix_cart', JSON.stringify([{ product_id: 100, quantity: 1 }]));
     localStorage.setItem('vendix_cart_options', JSON.stringify({ '100:0:0': pick([11]) }));

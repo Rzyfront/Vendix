@@ -179,7 +179,20 @@ describe('OptionPricingService.resolve', () => {
     );
   });
 
-  it('con grupo obligatorio y sin ids rechaza la venta', async () => {
+  it('con grupo obligatorio y el campo vacío (cliente con selector) rechaza la venta', async () => {
     await expect(build(true, [cubierta]).resolve(1, 5, [], 1)).rejects.toThrow('Elige 1 opción en Cubierta');
+  });
+
+  it('sin el campo (app móvil, Vexi, escáner) el grupo obligatorio no bloquea: se vende sin adiciones', async () => {
+    const service = build(true, [cubierta]);
+    const result = await service.resolve(1, 5, undefined, 1);
+    expect(result.unit_price_delta.toNumber()).toBe(0);
+    expect(result.snapshots).toEqual([]);
+  });
+
+  it('un pedido programado sin el campo sigue exigiendo el grupo obligatorio, como antes', async () => {
+    await expect(build(true, [cubierta]).resolve(1, 5, undefined, 1, { scheduled: true })).rejects.toThrow(
+      'Elige 1 opción en Cubierta',
+    );
   });
 });

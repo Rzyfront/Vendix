@@ -514,6 +514,22 @@ export interface CartValidationError {
 }
 
 /**
+ * QUI-1277 — `option_ids` que la caja manda al servidor por línea. Viaja
+ * siempre (vacío si no se eligió nada) cuando la caja ofrece el selector, así
+ * el servidor exige los grupos obligatorios. Las líneas por peso o con
+ * seriales nunca abren el selector: van sin el campo, como la app móvil.
+ */
+export function posLineOptionIds(
+  item: Pick<CartItem, 'option_ids' | 'product'>,
+): number[] | undefined {
+  if (item.option_ids?.length) return item.option_ids;
+  if (item.product?.pricing_type === 'weight' || item.product?.requires_serial_numbers === true) {
+    return undefined;
+  }
+  return [];
+}
+
+/**
  * Adiciones de una línea listas para pintar (carrito y recibo): nombre y nota.
  * `option_labels` es paralelo a `option_ids`; sin nombres devuelve [].
  */

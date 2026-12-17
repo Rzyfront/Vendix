@@ -23,7 +23,13 @@ describe('PaymentsService — adiciones en borradores POS', () => {
   it('QUI-1277: la caja usa la validación común, sin reglas propias por tipo de venta', async () => {
     const { service, tx, optionPricingService } = build(0, ['restaurant']);
     await service.resolvePosLineOptions(tx, { product_id: 5, option_ids: [11], quantity: 3 }, 1);
-    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 3, { client: tx });
+    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 3, { client: tx, scheduled: false });
+  });
+
+  it('QUI-1277: un pedido programado conserva su regla (obligatorios aunque no llegue el campo)', async () => {
+    const { service, tx, optionPricingService } = build(0, ['restaurant']);
+    await service.resolvePosLineOptions(tx, { product_id: 5, quantity: 1 }, 1, true);
+    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, undefined, 1, { client: tx, scheduled: true });
   });
 
   it('QUI-1277: una línea sin adiciones también pasa por la validación (grupo obligatorio)', async () => {

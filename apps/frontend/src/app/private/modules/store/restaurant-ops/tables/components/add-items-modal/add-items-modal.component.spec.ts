@@ -272,7 +272,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
         { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
         { provide: TablesService, useValue: {} },
         { provide: PosProductOptionsService, useValue: { getGroupsForProduct } },
-        { provide: ToastService, useValue: { warning: () => {}, error: () => {} } },
+        { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
       ],
     })
       .overrideComponent(AddItemsModalComponent, { set: { template: '', imports: [] } })
@@ -324,11 +324,34 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
+  it('la mesa manda siempre option_ids (vacío sin adiciones) para que el servidor exija los obligatorios', () => {
+    getGroupsForProduct.and.returnValue(of([]));
+    const c = fixture.componentInstance;
+    const sent: any[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    c.onRowBodyClick(pizza);
+    c.onSubmit();
+    expect(sent.map((i) => i.option_ids)).toEqual([[]]);
+  });
+
   it('la cuenta de una estación de servicio no pregunta adiciones', () => {
     fixture.componentRef.setInput('context', 'station');
     const c = fixture.componentInstance;
+    const sent: any[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
     c.onRowBodyClick(pizza);
     expect(getGroupsForProduct).not.toHaveBeenCalled();
     expect(c.quantityOf(70)).toBe(1);
+    c.onSubmit();
+    expect('option_ids' in sent[0]).toBeFalse();
+  });
+
+  it('escribir una cantidad mayor en un producto con adiciones avisa que se eligen por unidad', () => {
+    const info = spyOn(TestBed.inject(ToastService) as any, 'info');
+    const c = fixture.componentInstance;
+    c.setQty(pizza, 3);
+    expect(info).toHaveBeenCalled();
+    expect(c.optionSelector()?.product.id).toBe(70);
+    expect(c.quantityOf(70)).toBe(0);
   });
 });

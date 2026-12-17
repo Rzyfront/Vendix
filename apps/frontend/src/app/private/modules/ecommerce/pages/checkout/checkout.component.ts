@@ -4522,10 +4522,9 @@ export class CheckoutComponent implements OnInit {
         // y el comprador paga otra cosa de la que eligió.
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       // Pedido programado: solo si el cliente eligió una franja.
       ...(this.scheduled_slot()
@@ -4815,10 +4814,9 @@ export class CheckoutComponent implements OnInit {
         quantity: item.quantity,
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       ...(this.scheduled_slot()
         ? { schedule: { ...this.scheduled_slot()! } }

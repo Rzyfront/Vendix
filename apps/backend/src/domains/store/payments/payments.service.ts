@@ -4834,12 +4834,15 @@ export class PaymentsService {
    * Adiciones de una línea POS (venta directa, borrador, pedido programado o
    * línea agregada al cobrar la mesa). Las reglas y el precio viven en
    * `OptionPricingService`, iguales para todos los canales (QUI-1277). Sin el
-   * servicio (sólo en specs) y sin `option_ids` → sin efecto.
+   * servicio (sólo en specs) y sin `option_ids` → sin efecto. `scheduled`
+   * mantiene la regla de siempre del pedido programado (obligatorios exigidos
+   * aunque no llegue el campo).
    */
   private async resolvePosLineOptions(
     tx: any,
     item: any,
     storeId: number,
+    scheduled = false,
   ): Promise<ResolvedOptions> {
     const optionIds: number[] | undefined = item.option_ids;
     if (!this.optionPricingService) {
@@ -4851,7 +4854,7 @@ export class PaymentsService {
       item.product_id,
       optionIds,
       Number(item.quantity) || 1,
-      { client: tx },
+      { client: tx, scheduled },
     );
     return applyOptionNotes(resolved, item.option_notes);
   }
@@ -4939,6 +4942,9 @@ export class PaymentsService {
     // `resolveLineDestinations`). `null` = no matrix decision (non
     // restaurant store, custom line): the client `skip_kds` stays as today.
     lineDestination: ResolvedLineDestination | null = null,
+    // Venta con pedido programado (ver `resolvePosLineOptions`). El cierre de
+    // mesa nunca agenda.
+    scheduled = false,
   ): Promise<any> {
     const isCustomItem = item.item_type === 'custom' || !item.product_id;
     const lineUnits = this.getPosLineUnits(item);
@@ -5278,7 +5284,7 @@ export class PaymentsService {
     // Adiciones (S3): el servidor valida las reglas y calcula el delta FINAL
     // por unidad; el cliente solo manda `option_ids`. Sin adiciones el delta
     // es 0 y nada de este bloque cambia el cálculo de hoy.
-    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId);
+    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId, scheduled);
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
@@ -7521,6 +7527,7 @@ export class PaymentsService {
               tierSnapshots[index],
               orderNumber,
               saleLineDestinations[index] ?? null,
+              !!dto.schedule,
             ),
           ),
         );

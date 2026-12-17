@@ -830,6 +830,15 @@ export class AddItemsModalComponent {
     if (target === current) return;
     this.withOptionGroups(product, (groups) => {
       if (groups.length > 0) {
+        // Cada unidad lleva sus propias adiciones: una cantidad escrita a mano
+        // agrega solo la unidad que se elige ahora.
+        if (target - current > 1) {
+          this.toastService.info(
+            `"${product.name}": las adiciones se eligen por unidad, se agrega una a la vez.`,
+            undefined,
+            4000,
+          );
+        }
         this.optionSelector.set({ product: product as AddItemsProductOption, groups });
         return;
       }
@@ -959,16 +968,19 @@ export class AddItemsModalComponent {
       };
       // QUI-1277 — una línea por combinación de adiciones; el servidor valida
       // las reglas y calcula el precio.
+      // En la mesa siempre viaja `option_ids` (vacío si no se eligió): tiene
+      // selector, así que el servidor le exige los grupos obligatorios. La
+      // estación no ofrece adiciones y va sin el campo.
       const optionLines = this.optionLinesOf(productId);
       if (optionLines.length === 0) {
-        items.push(line);
+        items.push(this.isStation() ? line : { ...line, option_ids: [] });
         continue;
       }
       for (const { quantity, selection } of optionLines) {
         items.push({
           ...line,
           quantity,
-          ...(selection.option_ids.length > 0 && { option_ids: selection.option_ids }),
+          option_ids: selection.option_ids,
           ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
         });
       }

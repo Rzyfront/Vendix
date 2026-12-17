@@ -564,15 +564,19 @@ export class CheckoutService {
    * guardadas. Un cliente sin actualizar solo las manda en `dto.items`: se
    * toman de ahí si la línea es inequívoca (ver `dtoItemForLine`). Sin servicio (specs) → sin efecto. Programar
    * día y hora es decisión del cliente: las adiciones no lo exigen (QUI-1277).
+   * La línea del carrito guardado siempre trae su lista (vacía si no eligió),
+   * así que los grupos obligatorios se le exigen; un pedido programado
+   * (`scheduled`) los exige como siempre.
    */
   private async resolveCheckoutLineOptions(
     item: { product_id: number; product_variant_id?: number | null; applied_price_tier_id?: number | null; quantity: number; option_ids?: number[] },
     dto_items: Array<{ product_id: number; product_variant_id?: number | null; price_tier_id?: number | null; option_ids?: number[] }> | undefined,
     cart_items: ReadonlyArray<object>,
+    scheduled = false,
   ): Promise<ResolvedOptions> {
     const option_ids = item.option_ids?.length
       ? item.option_ids
-      : CheckoutService.dtoItemForLine(item, cart_items, dto_items)?.option_ids;
+      : (CheckoutService.dtoItemForLine(item, cart_items, dto_items)?.option_ids ?? item.option_ids);
     const store_id = RequestContextService.getStoreId();
     if (!this.optionPricingService || !store_id) {
       if (option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
@@ -581,6 +585,7 @@ export class CheckoutService {
     // QUI-1005: tienda en línea → respeta «Permitir adiciones en la tienda en línea».
     return this.optionPricingService.resolve(store_id, item.product_id, option_ids, Number(item.quantity) || 1, {
       channel: 'ecommerce',
+      scheduled,
     });
   }
 
@@ -2782,7 +2787,7 @@ export class CheckoutService {
         // Adiciones (S3): delta FINAL (con impuestos) por unidad calculado en
         // el servidor sobre los `option_ids` de la línea, igual que en POS.
         // Sin adiciones → 0 y nada de este bloque cambia el cálculo de hoy.
-        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, cart_items);
+        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, cart_items, !!dto.schedule);
         const optionDelta = Number(lineOptions.unit_price_delta);
 
         const stockUnitsConsumed = line.stock_units_consumed;
@@ -3890,15 +3895,12 @@ export class CheckoutService {
       }
     }
 
-    // Este endpoint heredado cobra el producto solo: con adiciones se rechaza en
-    // vez de perderlas. La tienda paga por el checkout, también por WhatsApp.
+    // Este endpoint heredado cobra el producto solo: una línea con adiciones
+    // elegidas se rechaza en vez de perderlas. La tienda paga por el checkout,
+    // también por WhatsApp. Su DTO no admite `option_ids` (un invitado que las
+    // mande recibe 400), así que solo las trae el carrito guardado.
     for (const item of cart_items) {
-      const { snapshots } = await this.resolveCheckoutLineOptions(
-        item,
-        undefined,
-        cart_items,
-      );
-      if (snapshots.length) {
+      if ((item as { option_ids?: number[] | null }).option_ids?.length) {
         throw new VendixHttpException(
           ErrorCodes.OPT_SELECTION_INVALID,
           'Los productos con adiciones se pagan desde el carrito de la tienda.',

@@ -4073,6 +4073,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       product_id: 9,
       quantity: 2,
       product_variant_id: undefined,
+      // QUI-1277 — la caja tiene selector: el campo viaja aunque esté vacío.
+      option_ids: [],
     });
     expect(lines[1]).toEqual(
       jasmine.objectContaining({ product_id: 10, is_takeaway: true }),

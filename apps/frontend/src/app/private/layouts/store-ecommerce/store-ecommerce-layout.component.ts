@@ -1056,9 +1056,9 @@ export class StoreEcommerceLayoutComponent {
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
-      ...(item.options?.option_ids?.length
-        ? { option_ids: item.options.option_ids }
-        : {}),
+      // QUI-1277 — siempre viaja (vacío si no se eligió): el servidor exige
+      // los grupos obligatorios a quien tiene selector.
+      option_ids: item.options?.option_ids ?? [],
     }));
     try {
       await firstValueFrom(
