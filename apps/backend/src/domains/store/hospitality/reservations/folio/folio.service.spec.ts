@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { paymentCollector } from '../../../sellers/order-people.util';
 import { LodgingFolioService } from './folio.service';
 import { nightAuditCutoff } from './folio-nights';
 
@@ -76,7 +77,15 @@ function build(
     },
   };
   // H3.5 — deposit ledger of the reservation and the holder's wallet.
-  const deposits: Array<{ kind: string; status: string; amount: number; payment_id?: number }> = [];
+  const deposits: Array<{
+    kind: string;
+    status: string;
+    amount: number;
+    payment_id?: number;
+    payment_link_id?: number | null;
+    method?: string;
+    created_by_user_id?: number | null;
+  }> = [];
   if (options.deposit) deposits.push({ kind: 'received', status: 'completed', amount: options.deposit });
   const wallet = { id: 60, balance: options.deposit ?? 0, held_balance: 0 };
   const lineTotal = (it: Item) =>
@@ -684,6 +693,7 @@ describe('LodgingFolioService (H3.4)', () => {
         order_id: 500,
         amount: 100000,
         state: 'succeeded',
+        collected_by_user_id: 42,
         transaction_id: `FOLIO-70-${request_id}`,
       });
       expect(order.total_paid).toBe(100000);
@@ -794,6 +804,48 @@ describe('LodgingFolioService (H3.4)', () => {
       // Already a 2805 advance since received: no new entry, no register money.
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       expect(cashMovements.recordSaleMovement).not.toHaveBeenCalled();
+    });
+
+    // QUI-1284 — quién cobró el anticipo que se aplica.
+    const JUAN = 3;
+    const LUISA = 4;
+    const link = (status: string) => ({
+      kind: 'received',
+      status,
+      amount: 50000,
+      method: 'wompi_link',
+      payment_link_id: 12,
+      created_by_user_id: LUISA,
+    });
+
+    it.each(['pending', 'cancelled'])(
+      'un link %s posterior no le quita el cobro a quien recibió el efectivo',
+      async (status) => {
+        const { service, payments, deposits } = build({ deposit: 200000 });
+        Object.assign(deposits[0], { method: 'cash', created_by_user_id: JUAN });
+        deposits.push(link(status));
+        await service.postNights(1);
+
+        await service.applyDeposit(1);
+
+        expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: JUAN });
+        expect(JSON.stringify(payments[0])).not.toContain('collected_online');
+      },
+    );
+
+    it('un link pagado es «En línea», no de quien lo generó', async () => {
+      const { service, payments, deposits } = build({ deposit: 200000 });
+      Object.assign(deposits[0], link('completed'), { amount: 200000 });
+      await service.postNights(1);
+
+      await service.applyDeposit(1);
+
+      expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: null });
+      expect(paymentCollector(payments[0], 'pos')).toEqual({
+        kind: 'online',
+        user_id: null,
+        name: 'En línea',
+      });
     });
 
     it('applies only the folio balance when the deposit is larger, and nothing twice', async () => {

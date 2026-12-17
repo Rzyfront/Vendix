@@ -351,7 +351,7 @@ describe('ServiceDepositsService', () => {
       expect(result.applied).toBe(true);
       expect(result.amount).toBe(250000);
       expect(wallet.balance).toBe(150000);
-      expect(payments[0]).toMatchObject({ order_id: 500, amount: 250000, state: 'succeeded' });
+      expect(payments[0]).toMatchObject({ order_id: 500, amount: 250000, state: 'succeeded', collected_by_user_id: 42 });
       expect(payments[0].transaction_id).toMatch(/^SVC-/);
       const applied = rows.find((r) => r.kind === 'applied')!;
       expect(applied).toMatchObject({ amount: 250000, payment_id: payments[0].id, status: 'completed', booking_id: 70, session_id: 8 });
@@ -592,6 +592,23 @@ describe('ServiceDepositsService', () => {
       expect(rows[0]).toMatchObject({ status: 'completed', wallet_transaction_id: 801 });
     });
 
+    it.each([
+      ['paid online: nobody collected it', null],
+      ['transfer confirmed by staff: they collected it', 12],
+    ])('QUI-1284: a deposit asked through a link is not of whoever opened the link (%s)', async (_case, confirmed_by_user_id) => {
+      const { service, tx, rows, payments } = build({ orderGrand: 250000 });
+      await service.createPendingInTx(tx, {
+        store_id: 3, customer_id: 9, booking_id: 70, amount: 250000, method: 'wompi', payment_request_id: 15, request_id: 'req-15', user_id: 42,
+      });
+      (rows[0] as any).payment_request = { confirmed_by_user_id };
+      await service.completePendingInTx(tx, { payment_request_id: 15, user_id: confirmed_by_user_id });
+
+      await service.applyToOrderInTx(tx, { store_id: 3, order_id: 500, booking_id: 70, user_id: 42 });
+
+      expect(payments[0].collected_by_user_id).toBe(confirmed_by_user_id);
+      expect(payments[0].gateway_response.service_deposit.collected_online).toBe(confirmed_by_user_id == null ? true : undefined);
+    });
+
     it('a cancelled pending deposit is not credited', async () => {
       const { service, tx, rows, wallet } = build();
       await service.createPendingInTx(tx, {
@@ -824,6 +841,17 @@ describe('ServiceDepositsService · deposit as a payment of the account (cierre)
     payments.forEach((p) => { p.state = 'cancelled'; });
     const tenders = await (service as any).advanceTendersInTx(tx, 3, { session_id: 11 }, 40000000);
     expect(tenders).toEqual([{ cents: 40000000, store_payment_method_id: 4, bank_account_id: null, collected_by_user_id: 42, received: true }]);
+  });
+
+  it('QUI-1284: a paid link attached to the open account is online, not of whoever opened the link', async () => {
+    const { service, tx, rows, payments } = buildOnOrder();
+    rows.push({
+      id: 40, store_id: 3, session_id: 11, booking_id: null, customer_id: 9, kind: 'received', status: 'completed', amount: 100000, on_order: true,
+      store_payment_method_id: null, bank_account_id: null, created_by_user_id: 42, payment_request_id: 15, payment_request: { confirmed_by_user_id: null },
+    });
+    await (service as any).createAdvanceInTx(tx, { store_id: 3, session_id: 11, order_id: 500, user_id: 42 }, 10000000);
+    expect(payments[0].collected_by_user_id).toBeNull();
+    expect(payments[0].gateway_response.service_deposit.collected_online).toBe(true);
   });
 
   it('P3-3: cash deposit already recognized, then a transfer recharge attached: the new advance carries the transfer method, the recognized payment keeps cash', async () => {
