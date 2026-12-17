@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ProductsBulkService } from '../../products/products-bulk.service';
 import { assertVariantsAllowed } from '../../products/services/tiers-variants-exclusive.util';
+import {
+  parseProductTypeCell,
+  unknownProductTypeMessage,
+} from '../../products/services/product-type-cell.util';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BulkImportApplyOptions,
@@ -282,6 +286,18 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         }
       }
 
+      // Misma regla de «Tipo» que aplica la carga (QUI-1274).
+      const nodeType = parseProductTypeCell(node.product_type);
+      if (nodeType === null) {
+        rowIssues.push({
+          row: node.row_number,
+          field: 'product_type',
+          code: 'UNKNOWN_PRODUCT_TYPE',
+          severity: 'error',
+          message: unknownProductTypeMessage(node.product_type),
+        });
+      }
+
       // Basic required validations
       if (!node.name || node.name.trim().length === 0) {
         rowIssues.push({
@@ -503,16 +519,15 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         );
         const untracked =
           node.track_inventory === false ||
-          ['servicio', 'service'].includes(
-            (node.product_type ?? '').trim().toLowerCase(),
-          );
+          nodeType === 'service' ||
+          nodeType === 'prepared';
         if (stockedVariants.length > 0 && untracked) {
           rowIssues.push({
             row: node.row_number,
             field: 'stock_quantity',
             code: 'VARIANT_STOCK_NOT_TRACKED',
             severity: 'warning',
-            message: `Las variantes de "${node.name}" traen stock, pero el producto es un servicio o no controla inventario: no se cargará.`,
+            message: `Las variantes de "${node.name}" traen stock, pero el producto es un servicio, un plato preparado o no controla inventario: no se cargará.`,
           });
         } else if (stockedVariants.length > 0) {
           stockedVariantsByRow.set(node.row_number, stockedVariants);

@@ -570,4 +570,41 @@ describe('BulkUploadModalComponent — carga durable (QUI-1009)', () => {
     expect(component.durationLabel({ service_duration_minutes: 1080000, service_duration_unit: 'day' })).toBe('750 días');
     expect(component.durationLabel({ service_duration_minutes: 90, service_duration_unit: 'minute' })).toBe('90 min');
   });
+
+  it('QUI-1274: la vista previa muestra el tipo de cada fila, el cambio de tipo y el resumen', () => {
+    const row = (row_number: number, over: object) => ({
+      row_number,
+      name: `P${row_number}`,
+      sku: `S${row_number}`,
+      base_price: 1000,
+      action: 'create',
+      status: 'ready',
+      warnings: [],
+      errors: [],
+      ...over,
+    });
+    products.analyzeBulkProducts.and.returnValue(
+      of({
+        ...analysis,
+        type_summary: { physical: 4, prepared: 5, service: 6 },
+        products: [
+          row(2, { product_type: 'prepared' }),
+          row(3, { product_type: 'physical', previous_product_type: 'prepared', action: 'update' }),
+          row(4, { product_type: null, status: 'error' }),
+        ],
+      } as unknown as BulkProductAnalysisResult),
+    );
+    open();
+    component.selectedFile.set(new File(['x'], 'productos.csv'));
+    component.analyzeFile();
+    fixture.detectChanges();
+
+    expect(text()).toContain('Físicos: 4');
+    expect(text()).toContain('Preparados: 5');
+    expect(text()).toContain('Servicios: 6');
+    expect(text()).toContain('Preparado → Físico');
+    expect(component.typeLabel({ product_type: 'prepared' })).toBe('Preparado');
+    expect(component.typeLabel({ product_type: 'service' })).toBe('Servicio');
+    expect(component.typeLabel({ product_type: null })).toBe('—');
+  });
 });
