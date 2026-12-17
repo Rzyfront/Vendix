@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { SKIP_APPROVAL_GATE_NOTICE } from '../../../../../core/interceptors/approval-gate.interceptor';
 import { environment } from '../../../../../../environments/environment';
 import {
   Expense,
@@ -52,10 +53,15 @@ export class ExpensesService {
     );
   }
 
-  approveExpense(id: number): Observable<ApiResponse<Expense>> {
+  /** `ownGateNotice`: la pantalla avisa ella misma si falta la aprobación. */
+  approveExpense(
+    id: number,
+    { ownGateNotice = false } = {},
+  ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/approve`),
       {},
+      { context: new HttpContext().set(SKIP_APPROVAL_GATE_NOTICE, ownGateNotice) },
     );
   }
 
