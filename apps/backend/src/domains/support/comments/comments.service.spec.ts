@@ -1,11 +1,7 @@
 import { CommentsService } from './comments.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
-/**
- * QUI-1281 — comentarios de tickets de soporte.
- * El doble filtra de verdad: `support_tickets` aplica organización (como
- * `OrganizationPrismaService`) y `support_comments` no aplica ninguna.
- */
+/** QUI-1281 — Doble en memoria de tickets y comentarios. */
 describe('CommentsService (QUI-1281)', () => {
   const tickets = [
     { id: 1, organization_id: 3, store_id: 7, tags: [] as string[] },
@@ -94,10 +90,10 @@ describe('CommentsService (QUI-1281)', () => {
     expect(prisma.support_comments.create).toHaveBeenCalledTimes(1);
   });
 
-  it('crear: una PQRS responde 404 y no escribe ni avisa', async () => {
+  it.each([2, 3, 4, 404])('crear: el ticket %s responde 404 y no escribe ni avisa', async (id) => {
     const { service, prisma, events } = build();
     await expect(
-      as({}, () => service.create(4, 11, { ticket_id: 4, content: 'Hola' })),
+      as({}, () => service.create(id, 11, { ticket_id: id, content: 'Hola' })),
     ).rejects.toMatchObject(notFound);
     expect(prisma.support_comments.create).not.toHaveBeenCalled();
     expect(events.emit).not.toHaveBeenCalled();
@@ -109,9 +105,21 @@ describe('CommentsService (QUI-1281)', () => {
     expect(prisma.support_comments.delete).toHaveBeenCalledWith({ where: { id: 10 } });
   });
 
-  it('borrar: un comentario de una PQRS responde 404', async () => {
+  it.each([
+    [{}, false],
+    [{ is_super_admin: true }, true],
+  ])('crear: nota interna con sesión %o → %s', async (ctx, expected) => {
+    const { service, prisma, events } = build();
+    await as(ctx, () => service.create(1, 11, { ticket_id: 1, content: 'Hola', is_internal: true }));
+    expect(prisma.support_comments.create.mock.calls[0][0].data.is_internal).toBe(expected);
+    expect(events.emit).toHaveBeenCalledWith(
+      'ticket.comment_added', expect.objectContaining({ is_internal: expected }),
+    );
+  });
+
+  it.each([20, 30, 40])('borrar: el comentario %s responde 404', async (id) => {
     const { service, prisma } = build();
-    await expect(as({}, () => service.delete(40, 11))).rejects.toMatchObject(notFound);
+    await expect(as({}, () => service.delete(id, 11))).rejects.toMatchObject(notFound);
     expect(prisma.support_comments.delete).not.toHaveBeenCalled();
   });
 });

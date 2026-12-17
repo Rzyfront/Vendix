@@ -29,9 +29,12 @@ import {
 } from './capability-tags';
 import {
   assertSupportTicket,
+  loadTicketForWrite,
   ticketStoreWhere,
   visibleTicketCommentsWhere,
+  withoutPqrTag,
 } from './ticket-access';
+import { assertTicketAssignee } from './ticket-assignee';
 
 export {
   CAPABILITY_REQUEST_TAG,
@@ -141,7 +144,7 @@ export class TicketsService {
               related_order_id: createTicketDto.related_order_id,
               related_order_type: createTicketDto.related_order_type,
               related_product_id: createTicketDto.related_product_id,
-              tags: (createTicketDto.tags || []).filter(
+              tags: withoutPqrTag(createTicketDto.tags || []).filter(
                 (tag) =>
                   options.allowReservedTags || !isReservedCapabilityTag(tag),
               ),
@@ -405,7 +408,7 @@ export class TicketsService {
             },
             _count: {
               select: {
-                comments: true,
+                comments: { where: visibleTicketCommentsWhere() },
               },
             },
           },
@@ -533,18 +536,15 @@ export class TicketsService {
     userId: number,
   ) {
     try {
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-      });
-
-      assertSupportTicket(ticket);
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
+      await this.assertAssignee(ticket, updateTicketDto.assigned_to_user_id, userId);
 
       // Capability tags are owned by the capability flow: an HTTP update can
       // neither add them nor drop the ones the ticket already has.
       const data = { ...updateTicketDto } as Record<string, unknown>;
       if (Array.isArray(data.tags)) {
         data.tags = withoutReservedCapabilityTags(
-          data.tags as string[],
+          withoutPqrTag(data.tags as string[]),
           ticket.tags ?? [],
         );
       }
@@ -573,11 +573,8 @@ export class TicketsService {
 
   async assign(ticketId: number, assignDto: AssignTicketDto, userId: number) {
     try {
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-      });
-
-      assertSupportTicket(ticket);
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
+      await this.assertAssignee(ticket, assignDto.assigned_to_user_id, userId);
 
       // Update ticket
       const updated = await this.prisma.support_tickets.update({
@@ -632,11 +629,7 @@ export class TicketsService {
     userId: number,
   ) {
     try {
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-      });
-
-      assertSupportTicket(ticket);
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
 
       const updateData: any = {
         status: statusDto.status,
@@ -686,11 +679,7 @@ export class TicketsService {
 
   async close(ticketId: number, closeDto: CloseTicketDto, userId: number) {
     try {
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-      });
-
-      assertSupportTicket(ticket);
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
 
       const resolutionTime = this.calculateResolutionTime(ticket.created_at);
 
@@ -736,11 +725,7 @@ export class TicketsService {
 
   async reopen(ticketId: number, userId: number) {
     try {
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-      });
-
-      assertSupportTicket(ticket);
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
 
       const reopened = await this.prisma.support_tickets.update({
         where: { id: ticketId },
@@ -852,6 +837,19 @@ export class TicketsService {
   }
 
   // Private helper methods
+
+  private assertAssignee(
+    ticket: { organization_id: number; assigned_to_user_id: number | null },
+    assigneeId: number | null | undefined,
+    actingUserId: number,
+  ): Promise<void> {
+    return assertTicketAssignee(this.prisma, {
+      assigneeId,
+      currentAssigneeId: ticket.assigned_to_user_id,
+      actingUserId,
+      team: { organization_id: ticket.organization_id, ...ticketStoreWhere() },
+    });
+  }
 
   private async generateTicketNumber(organizationId: number): Promise<string> {
     const prefix = 'TKT';

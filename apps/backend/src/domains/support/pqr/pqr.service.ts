@@ -7,6 +7,7 @@ import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { CreatePqrPublicDto } from './dto/create-pqr-public.dto';
 import { PqrQueryDto } from './dto/pqr-query.dto';
 import { UpdatePqrDto } from './dto/update-pqr.dto';
+import { assertTicketAssignee } from '../tickets/ticket-assignee';
 import { withoutReservedCapabilityTags } from '../tickets/capability-tags';
 import { UpdatePqrStatusDto } from './dto/update-pqr-status.dto';
 import { AddPqrCommentDto } from './dto/add-pqr-comment.dto';
@@ -1163,11 +1164,17 @@ export class PqrService {
         ...this.buildPqrScope(),
         id,
       },
-      select: { id: true, tags: true },
+      select: {
+        id: true,
+        tags: true,
+        organization_id: true,
+        assigned_to_user_id: true,
+      },
     });
     if (!existing) {
       throw new VendixHttpException(ErrorCodes.SUP_PQR_003);
     }
+    await this.assertAssignee(existing, dto.assigned_to_user_id, userId, 'store');
 
     const updated = await this.globalPrisma.support_tickets.update({
       where: { id },
@@ -1267,6 +1274,27 @@ export class PqrService {
     return { success: true, data: this.toAdminView(updated) };
   }
 
+  /** Vendix assigns to its own team; a store or organization, to its staff. */
+  private assertAssignee(
+    ticket: { organization_id: number; assigned_to_user_id: number | null },
+    assigneeId: number | null | undefined,
+    actingUserId: number,
+    actor: PqrResponseActor,
+  ): Promise<void> {
+    return assertTicketAssignee(this.globalPrisma, {
+      assigneeId,
+      currentAssigneeId: ticket.assigned_to_user_id,
+      actingUserId,
+      team:
+        actor === 'platform'
+          ? { platform: true }
+          : {
+              organization_id: ticket.organization_id,
+              store_id: RequestContextService.getStoreId(),
+            },
+    });
+  }
+
   async adminAssign(
     id: number,
     dto: AssignPqrDto,
@@ -1274,6 +1302,7 @@ export class PqrService {
     actor: PqrResponseActor,
   ) {
     const ticket = await this.findTicketForWrite(id, actor);
+    await this.assertAssignee(ticket, dto.assigned_to_user_id, userId, actor);
 
     const updated = await this.globalPrisma.support_tickets.update({
       where: { id },

@@ -1,4 +1,5 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, support_tickets } from '@prisma/client';
+import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 
@@ -26,4 +27,22 @@ export function assertSupportTicket<T extends { tags?: string[] | null }>(
   if (!ticket || ticket.tags?.includes('pqr')) {
     throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
   }
+}
+
+/** The ticket a generic route is about to change, or 404. */
+export async function loadTicketForWrite(
+  prisma: OrganizationPrismaService,
+  ticketId: number,
+): Promise<support_tickets> {
+  const ticket: support_tickets | null =
+    await prisma.support_tickets.findUnique({
+      where: { id: ticketId, ...ticketStoreWhere() },
+    });
+  assertSupportTicket(ticket);
+  return ticket;
+}
+
+/** Tags only the PQR flow may write. */
+export function withoutPqrTag(tags: string[]): string[] {
+  return tags.filter((tag) => tag !== 'pqr');
 }
