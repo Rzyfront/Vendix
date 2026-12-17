@@ -1,3 +1,4 @@
+import { staffCreatorWhere } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -791,17 +792,47 @@ describe('SalesAnalyticsService', () => {
       prisma.orders.findMany.mockResolvedValue([] as any);
       await service.getSalesByUser({ page: 1, limit: 10 } as any);
 
-      expect(prisma.orders.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            users_orders_created_by: {
-              user_roles: {
-                none: { roles: { name: 'customer' } },
-              },
-            },
-          }),
-        }),
-      );
+      const { where } = prisma.orders.findMany.mock.calls[0][0] as any;
+      expect(where.store_id).toBe(1);
+      expect(where.OR).toEqual([
+        { seller_user_id: { not: null } },
+        {
+          seller_user_id: null,
+          created_by_user_id: { not: null },
+          users_orders_created_by: staffCreatorWhere(1),
+        },
+      ]);
+      expect(where.payments).toBeUndefined();
+    });
+
+    it('QUI-1284: la venta es del dueño del código, no de quien la registró, y muestra lo devuelto', async () => {
+      const ana = { id: 2, first_name: 'Ana', last_name: 'Ruiz', email: 'ana@x.co' };
+      const juan = { id: 3, first_name: 'Juan', last_name: 'Paz', email: 'juan@x.co' };
+      const base = { created_at: new Date(), order_items: [{ quantity: 1 }], created_by_user_id: 3, users_orders_created_by: juan };
+      const orders = [
+        { ...base, id: 1, grand_total: 100, seller_user_id: 2, users_orders_seller: ana, refunds: [{ amount: 30 }] },
+        { ...base, id: 2, grand_total: 50, seller_user_id: null, users_orders_seller: null, refunds: [] },
+      ];
+      prisma.orders.findMany.mockResolvedValue(orders as any);
+
+      const { data } = await service.getSalesByUser({ page: 1, limit: 10 } as any);
+      expect(data).toEqual([
+        expect.objectContaining({ user_id: 2, user_name: 'Ana Ruiz', orders_count: 1, grand_total: 100, refunded_total: 30, net_total: 70 }),
+        expect.objectContaining({ user_id: 3, user_name: 'Juan Paz', orders_count: 1, grand_total: 50, refunded_total: 0, net_total: 50 }),
+      ]);
+
+      // El archivo trae los mismos vendedores y los mismos valores.
+      const exported = await service.getSalesByUserForExport({} as any);
+      expect(exported.summary).toEqual(data);
+    });
+
+    it('QUI-1284: filtra por vendedor y por quién cobró', async () => {
+      prisma.orders.findMany.mockResolvedValue([] as any);
+      await service.getSalesByUser({ seller_user_id: [2], collected_by_user_id: [3] } as any);
+      const { where } = prisma.orders.findMany.mock.calls[0][0] as any;
+      expect(where.OR[0]).toEqual({ seller_user_id: { in: [2] } });
+      expect(where.OR[1]).toMatchObject({ seller_user_id: null, created_by_user_id: { in: [2] } });
+      expect(where.payments.some.OR[0]).toEqual({ collected_by_user_id: { in: [3] } });
     });
   });
 

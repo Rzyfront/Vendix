@@ -253,6 +253,8 @@ export const reportsRoutes: Routes = [
             path: 'payments-list',
             loadComponent: () => import('./pages/payments/payments-report-page.component').then(c => c.PaymentsReportPageComponent),
           },
+          { path: 'payments-by-collector', data: { reportId: 'payments-by-collector' }, loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
+          { path: 'payments-sales-detail',  data: { reportId: 'payments-sales-detail' },  loadComponent: () => import('./pages/generic-report-page/generic-report-page.component').then(c => c.GenericReportPageComponent) },
         ],
       },
       {

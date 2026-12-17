@@ -129,8 +129,8 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       const expo = getTool(tools, 'export_report');
       expect(analyze.parameters.required).toEqual(['report_id']);
       expect(expo.parameters.required).toEqual(['report_id']);
-      // 49 reportes del registry del frontend.
-      expect(analyze.parameters.properties.report_id.enum).toHaveLength(49);
+      // 51 reportes del registry del frontend.
+      expect(analyze.parameters.properties.report_id.enum).toHaveLength(51);
       expect(analyze.parameters.properties.report_id.enum).toContain(
         'sales-summary',
       );

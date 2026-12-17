@@ -87,10 +87,43 @@ describe('PaymentsAnalyticsService', () => {
       expect(count.text).not.toContain('50%');
     });
 
+    it('QUI-1284: vendedor y cobrador filtran igual en la lista, el resumen y los cobros por usuario', async () => {
+      const query = { ...QUERY, seller_user_id: [2], collected_by_user_id: [3] };
+      await service.getPayments(query);
+      await service.getSummary(query);
+      await service.getPaymentsByCollector(query);
+      await service.getCollectedPayments(query);
+      for (const { text, values } of capturedSql()) {
+        expect(text).toContain('seller.id IN (?)');
+        expect(text).toContain('collector.id IN (?)');
+        expect(values).toEqual(expect.arrayContaining([7, 2, 3]));
+      }
+    });
+
     it('lanza si no hay store en el contexto', async () => {
       (RequestContextService.getContext as jest.Mock).mockReturnValue({});
       await expect(service.getSummary(QUERY)).rejects.toBeDefined();
       expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getPaymentsByCollector', () => {
+    it('una fila por persona con su desglose por método; lo que entró solo queda «En línea»', async () => {
+      const ana = { collector_kind: 'user', collector_id: 2, collector_first_name: 'Ana', collector_last_name: 'Ruiz' };
+      prisma.$queryRaw.mockResolvedValueOnce([
+        { ...ana, method_id: 1, method_name: 'Efectivo', collected_count: 2n, collected_amount: '100.10' },
+        { ...ana, method_id: 5, method_name: 'Nequi', collected_count: 1n, collected_amount: '50.20' },
+        { collector_kind: 'online', collector_id: null, method_id: 8, method_name: 'Wompi', collected_count: 1n, collected_amount: '300' },
+      ]);
+      const rows = await service.getPaymentsByCollector(QUERY);
+      expect(rows.map((r) => [r.collector_name, r.payments_count, r.total_collected])).toEqual([
+        ['En línea', 1, 300],
+        ['Ana Ruiz', 3, 150.3],
+      ]);
+      expect(rows[1].by_method.map((m) => [m.display_name, m.count, m.collected_amount])).toEqual([
+        ['Efectivo', 2, 100.1],
+        ['Nequi', 1, 50.2],
+      ]);
     });
   });
 

@@ -83,6 +83,27 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     expect(options.extraParams?.['limit']).toBeUndefined();
   });
 
+  it('QUI-1284 sends date + seller + collector identically to load and export', () => {
+    state = {
+      ...state,
+      selectedReportId: 'payments-sales-detail',
+      dataFilters: { seller_user_id: '4', collected_by_user_id: '9' },
+    };
+    store.setState({ reports: state });
+    subscriptions.add(effects.loadReportData$.subscribe());
+    subscriptions.add(effects.exportReport$.subscribe());
+    send(ReportsActions.loadReportData());
+    send(ReportsActions.exportReport());
+    const options = data.fetchReportData.calls.mostRecent().args[2]!;
+    expect(options.dateRange).toEqual(range);
+    expect(options.extraParams).toEqual({ seller_user_id: '4', collected_by_user_id: '9' });
+    expect(data.exportFromBackend).toHaveBeenCalledWith(
+      'store/analytics/payments/detail/export',
+      range,
+      { seller_user_id: '4', collected_by_user_id: '9' },
+    );
+  });
+
   it('sends dates for a temporal report on both load and export', () => {
     state = { ...state, selectedReportId: 'sales-summary' };
     store.setState({ reports: state });

@@ -424,6 +424,18 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1284 — corrige quién vendió la orden (`PATCH store/orders/:id/seller`). */
+  updateSeller(orderId: string, sellerUserId: number): Observable<Order> {
+    const url = `${this.apiUrl}/store/orders/${orderId}/seller`;
+    return this.http.patch<any>(url, { seller_user_id: sellerUserId }).pipe(
+      map((r) => (r?.data ?? r) as Order),
+      catchError((error) => {
+        console.error('Error updating order seller:', error);
+        return throwError(() => this.buildApiError(error));
+      }),
+    );
+  }
+
   updateOrderStatus(
     orderId: string,
     status: OrderState,

@@ -12,6 +12,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
 
 /**
  * DTO to open a new table session.
@@ -56,6 +60,15 @@ export class OpenTableSessionDto {
     typeof value === 'string' && value.trim() === '' ? undefined : value,
   )
   customer_alias?: string;
+
+  /**
+   * QUI-1284 · Código de vendedor digitado al guardar la cuenta desde el POS.
+   * Lo resuelve el servidor; sin código, el vendedor es quien abre la mesa.
+   */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 }
 
 /**

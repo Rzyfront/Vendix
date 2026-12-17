@@ -384,6 +384,8 @@ export class AnalyticsController {
       { key: 'orders_count', header: 'Órdenes', type: 'number' },
       { key: 'items_sold', header: 'Unidades Vendidas', type: 'number' },
       { key: 'grand_total', header: 'Total Vendido', type: 'currency' },
+      { key: 'refunded_total', header: 'Devuelto', type: 'currency' },
+      { key: 'net_total', header: 'Neto', type: 'currency' },
       { key: 'avg_order', header: 'Ticket Promedio', type: 'currency' },
       { key: 'last_order_date', header: 'Última Venta', type: 'date', tz },
     ];

@@ -31,6 +31,10 @@ export interface PaymentData {
    * Únicamente para `bank_transfer`; el resto de métodos lo ignoran.
    */
   bankAccountId?: number;
+  /** QUI-1284 — persona de la tienda que cobra; ausente en pagos en línea. */
+  collectedByUserId?: number | null;
+  /** QUI-1284 — vendedor ya validado, para la orden que nace con el pago. */
+  sellerUserId?: number | null;
   /**
    * Cuenta bancaria YA resuelta y validada por el gateway (existe + activa +
    * pertenece a la organización + scope de tienda). Se le pasa al processor como

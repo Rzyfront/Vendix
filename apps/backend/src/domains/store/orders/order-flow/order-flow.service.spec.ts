@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -171,10 +172,15 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
 
   it('reserva antes del pago, mantiene processing durante el cobro y audita el conteo', async () => {
     const h = harness();
-    await h.service.payOrder(1, DTO);
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => h.service.payOrder(1, DTO),
+    );
     expect(h.reservations).toHaveLength(1);
     expect(h.events).toEqual(['reserve', 'payment']);
     expect(h.prismaMock.payments.create).toHaveBeenCalledTimes(1);
+    // QUI-1284 — cobra quien está autenticado.
+    expect((h.prismaMock.payments.create.mock.calls as any)[0][0].data.collected_by_user_id).toBe(33);
     const args = h.stock.reserveStock.mock.calls[0];
     expect(args.slice(0, 6)).toEqual([701, undefined, 11, 2, 'order', 1]);
     expect([args[7], args[8], args[10], args[12]]).toEqual([
@@ -6773,12 +6779,19 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
           },
     );
 
-    await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 });
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 }),
+    );
 
     expect(h.prismaMock.orders.update).toHaveBeenCalledWith({
       where: { id: 1 },
       data: { total_paid: 90, remaining_balance: 70 },
     });
+    // QUI-1284 — el abono es de quien lo recibió.
+    expect(h.prismaMock.payments.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
   });
 
   it('rechaza el abono con SPLIT_ACCOUNT_LOCKED si la orden tiene cuentas independientes', async () => {

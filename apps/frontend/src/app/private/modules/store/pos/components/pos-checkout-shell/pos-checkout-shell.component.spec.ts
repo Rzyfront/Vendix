@@ -35,6 +35,7 @@ import { shouldAutoPrintDispatchTicket } from '../../../../../../shared/services
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { PosShippingService } from '../../services/pos-shipping.service';
 
@@ -129,6 +130,13 @@ class EntregaStub {
   }
 }
 
+/** QUI-1284 — campo del código de vendedor (solo en «guardar borrador»). */
+@Component({ selector: 'app-pos-seller-code-field', standalone: true, template: `` })
+class SellerCodeFieldStub {
+  readonly orderId = input<number | null>(null);
+  readonly disabled = input(false);
+}
+
 @Component({ selector: 'app-pos-payment-step', standalone: true, template: `` })
 class PaymentStub {
   readonly cartState = input<unknown>(null);
@@ -137,6 +145,8 @@ class PaymentStub {
   readonly tableId = input<number | null>(null);
   readonly fulfillment = input('entrega');
   readonly sessionId = input<number | null>(null);
+  readonly sellerOrderId = input<number | null>(null);
+  readonly askSellerWithoutOwner = input(false);
   readonly isAnonymous = input(false);
   readonly isAlias = input(false);
   readonly customerAlias = input('');
@@ -179,6 +189,9 @@ class PaymentStub {
   triggerSubmit(): void {}
   requestSubmit(): void {
     this.triggerSubmit();
+  }
+  focusSellerCode(): boolean {
+    return false;
   }
 }
 
@@ -393,6 +406,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   /** Store industries seen by the industry helper of the menu (QUI-1001). */
   let industryAllowsScheduled: WritableSignal<boolean>;
   /** QUI-576 — certificado de retención del cliente (el real inyecta HttpClient). */
+  // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+  let sellerCodeMock: { ready: () => boolean; payload: () => object; clear: jasmine.Spy };
   let certificateMock: {
     pendingFile: WritableSignal<File | null>;
     finishSale: jasmine.Spy;
@@ -528,6 +543,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       activate: () => scheduledMock.active.set(true),
     };
 
+    sellerCodeMock = { ready: () => true, payload: () => ({}), clear: jasmine.createSpy('clear') };
     certificateMock = {
       pendingFile: signal<File | null>(null),
       finishSale: jasmine.createSpy('finishSale'),
@@ -551,6 +567,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: StoreSettingsFacade, useValue: settingsMock },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        { provide: PosSellerCodeService, useValue: sellerCodeMock },
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
@@ -581,6 +598,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           SpinnerStub,
           StationDepositLegendStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
@@ -678,6 +696,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(args[2]).toBe('Portería torre B');
     expect(args[3].shippingAddressId).toBeUndefined();
     expect(args[3].shippingAddress.address_line1).toBe('Calle 1');
+  });
+
+  it('QUI-1284: al salir del cobro sin cobrar, el código de vendedor no pasa a la siguiente venta', () => {
+    sellerCodeMock.clear.calls.reset();
+    fixture.destroy();
+    expect(sellerCodeMock.clear).toHaveBeenCalledTimes(1);
   });
 
   it('→ en paso intermedio llama a Siguiente con source arrows y no cobra', () => {
@@ -4712,6 +4736,8 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+        { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
         {
           provide: PosRestaurantIntegrationService,
           useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
@@ -4749,6 +4775,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           IconStub,
           SpinnerStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
@@ -4935,6 +4962,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
           IconStub,
           SpinnerStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PosPaymentStepComponent,
           ShippingStub,
           CustomerSelectorStub,
@@ -5161,5 +5189,21 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     await pressEnter();
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1284: con el código obligatorio, Enter no cobra sin vendedor', async () => {
+    posSettings.set({
+      allow_anonymous_sales: true,
+      anonymous_sales_as_default: true,
+      seller_code_enabled: true,
+      seller_code_required: true,
+    });
+    fixture.detectChanges();
+    await methodsArrive();
+    await pressEnter();
+    await pressEnter();
+    await pressEnter();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).not.toHaveBeenCalled();
   });
 });

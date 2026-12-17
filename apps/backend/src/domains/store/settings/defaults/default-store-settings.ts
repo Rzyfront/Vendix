@@ -155,6 +155,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // DTO garantiza que nunca se guarde true con allow_alias_sales=false.
       allow_alias_sales: false,
       alias_sales_as_default: false,
+      // QUI-1284 — código de vendedor en el cobro, apagado por defecto.
+      seller_code_enabled: false,
+      seller_code_required: false,
       business_hours: getDefaultBusinessHours(),
       schedule_mode: 'continuous',
       enable_schedule_validation: false,

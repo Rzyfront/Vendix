@@ -371,6 +371,8 @@
               [deliveryType]="deliveryTypeForPayment()"
               [takeawayOrder]="isTakeawayOrder()"
               [sessionId]="checkoutSessionId()"
+              [sellerOrderId]="sellerOrderId()"
+              [askSellerWithoutOwner]="askSellerWithoutOwner()"
               [isAnonymous]="isAnonymousSale()"
               [isAlias]="saleMode() === 'alias'"
               [customerAlias]="customerAlias()"
@@ -393,6 +395,13 @@
 
           <div class="cliente-grid">
             <div class="cliente-main">
+              <!-- Un borrador no pasa por Cobro: el código de vendedor va aquí. -->
+              @if (effectiveMode() === 'create-draft') {
+                <app-pos-seller-code-field
+                  [orderId]="sellerOrderId()"
+                  [disabled]="submittingDraft()"
+                ></app-pos-seller-code-field>
+              }
               <!-- Tipo (Consumidor final / Alias / Cliente registrado). Rafael 15:21:
                    un solo paso: el tipo queda siempre a la vista y, debajo, el
                    alias o el buscador del cliente (sin tarjeta intermedia). -->

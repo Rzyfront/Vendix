@@ -229,6 +229,12 @@ export class StoreUsersSettingsComponent implements OnInit {
     },
     { key: 'email', label: 'Email', sortable: true },
     {
+      key: 'seller_code',
+      label: 'Código de vendedor',
+      priority: 2,
+      defaultValue: '—',
+    },
+    {
       key: 'state',
       label: 'Estado',
       badge: true,
@@ -275,6 +281,12 @@ export class StoreUsersSettingsComponent implements OnInit {
     footerStyle: 'prominent',
     footerTransform: (val: any) => this.getStateLabel(val),
     detailKeys: [
+      {
+        key: 'seller_code',
+        label: 'Código de vendedor',
+        icon: 'tag',
+        transform: (val: any) => val || '—',
+      },
       {
         key: 'created_at',
         label: 'Creado',

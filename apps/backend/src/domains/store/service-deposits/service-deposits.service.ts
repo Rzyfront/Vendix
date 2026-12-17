@@ -40,6 +40,26 @@ export { isDepositAdvancePayment };
 /** Orders that can still hold the deposit as a payment of the account (open, not billed nor cancelled). */
 const ACCOUNT_ORDER_STATES: string[] = ['draft', 'created', 'pending_payment', 'processing'];
 
+/** QUI-1284: what tells who collected a received deposit. */
+const DEPOSIT_COLLECTOR_SELECT = {
+  created_by_user_id: true,
+  payment_request_id: true,
+  payment_request: { select: { confirmed_by_user_id: true } },
+} satisfies Prisma.service_depositsSelect;
+
+/**
+ * A deposit asked through a payment link was created by whoever opened the link, who
+ * collected nothing: it belongs to the person who confirmed the transfer, or to nobody
+ * when the customer paid online.
+ */
+function depositCollectorId(
+  row: Prisma.service_depositsGetPayload<{ select: typeof DEPOSIT_COLLECTOR_SELECT }>,
+): number | null {
+  return row.payment_request_id != null
+    ? (row.payment_request?.confirmed_by_user_id ?? null)
+    : (row.created_by_user_id ?? null);
+}
+
 /** Payload of `service_deposit.received` (booked DR cash/bank, CR 2805). */
 export interface ServiceDepositReceivedEvent {
   store_id: number;
@@ -528,6 +548,13 @@ export class ServiceDepositsService {
       where: this.targetWhere(input.store_id, input, { kind: 'applied' }),
       select: { id: true },
     });
+    // QUI-1284: applying the deposit is not collecting it. Who collected it is who received it.
+    const lastReceived = await tx.service_deposits.findFirst({
+      where: this.targetWhere(input.store_id, input, { kind: 'received', status: 'completed' }),
+      orderBy: { id: 'desc' },
+      select: DEPOSIT_COLLECTOR_SELECT,
+    });
+    const collectorId = lastReceived ? depositCollectorId(lastReceived) : null;
     const ref = input.session_id ?? input.booking_id;
     const currency = order.currency ?? 'COP';
     const payment = await tx.payments.create({
@@ -540,6 +567,7 @@ export class ServiceDepositsService {
         paid_at: now,
         // `payments.transaction_id` is unique table-wide and booking/session ids come from separate sequences,
         // so a booking-only apply (no-show retain) gets its own prefix. Still deterministic per logical payment.
+        collected_by_user_id: collectorId,
         transaction_id: `${input.session_id ? 'SVC' : 'RSV'}-${ref}-DEPOSIT-${appliedCount.length + 1}`,
         gateway_response: {
           service_deposit: {
@@ -548,6 +576,7 @@ export class ServiceDepositsService {
             created_by_user_id: input.user_id,
             accounting: 'customer_advance',
             source: 'deposit',
+            ...(lastReceived && collectorId == null ? { collected_online: true } : {}),
           },
         },
         updated_at: now,
@@ -1016,10 +1045,10 @@ export class ServiceDepositsService {
     store_id: number,
     target: { booking_id?: number | null; session_id?: number | null },
     cents: number,
-  ): Promise<Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }>> {
+  ): Promise<Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null; collected_by_user_id: number | null; received: boolean }>> {
     const rows = await tx.service_deposits.findMany({
       where: this.targetWhere(store_id, target, { kind: { in: ['received', 'refunded', 'released', 'applied'] }, status: 'completed', on_order: true }),
-      select: { id: true, kind: true, amount: true, store_payment_method_id: true, bank_account_id: true },
+      select: { id: true, kind: true, amount: true, store_payment_method_id: true, bank_account_id: true, ...DEPOSIT_COLLECTOR_SELECT },
     });
     // Invariant: the payments of the deposit on the order are created oldest deposit first and everything that
     // leaves the order (`detachInTx`: refund, release) takes the NEWEST payment first, so the free money is always
@@ -1053,7 +1082,7 @@ export class ServiceDepositsService {
       onOrders -= take;
     }
     const received = pools.filter((pool) => pool.left > 0).map((pool) => ({ ...pool, amount: centsToAmount(pool.left) }));
-    const chunks: Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null }> = [];
+    const chunks: Array<{ cents: number; store_payment_method_id: number | null; bank_account_id: number | null; collected_by_user_id: number | null; received: boolean }> = [];
     let left = cents;
     for (const row of [...received].sort((a, b) => b.id - a.id)) {
       if (left <= 0) break;
@@ -1062,11 +1091,13 @@ export class ServiceDepositsService {
       const last = chunks[chunks.length - 1];
       const spm = row.store_payment_method_id ?? null;
       const bank = row.bank_account_id ?? null;
-      if (last && last.store_payment_method_id === spm && last.bank_account_id === bank) last.cents += take;
-      else chunks.push({ cents: take, store_payment_method_id: spm, bank_account_id: bank });
+      // QUI-1284: deposits received by different people stay apart, so each payment keeps who collected it.
+      const by = depositCollectorId(row);
+      if (last && last.store_payment_method_id === spm && last.bank_account_id === bank && last.collected_by_user_id === by) last.cents += take;
+      else chunks.push({ cents: take, store_payment_method_id: spm, bank_account_id: bank, collected_by_user_id: by, received: true });
       left -= take;
     }
-    if (left > 0) chunks.push({ cents: left, store_payment_method_id: null, bank_account_id: null });
+    if (left > 0) chunks.push({ cents: left, store_payment_method_id: null, bank_account_id: null, collected_by_user_id: null, received: false });
     // Payments are created oldest deposit first, so `detachInTx` (newest payment first) takes the newest deposit
     // off the order first and what stays carries the method of the deposits still held.
     return chunks.reverse();
@@ -1105,6 +1136,7 @@ export class ServiceDepositsService {
           transaction_id: `${prefix}${used}`,
           store_payment_method_id: tender.store_payment_method_id,
           bank_account_id: tender.bank_account_id,
+          collected_by_user_id: tender.collected_by_user_id,
           gateway_response: {
             service_deposit: {
               booking_id: input.booking_id ?? null,
@@ -1112,6 +1144,7 @@ export class ServiceDepositsService {
               created_by_user_id: input.user_id,
               accounting: 'customer_advance',
               source: 'advance',
+              ...(tender.received && tender.collected_by_user_id == null ? { collected_online: true } : {}),
             },
           },
           updated_at: now,
