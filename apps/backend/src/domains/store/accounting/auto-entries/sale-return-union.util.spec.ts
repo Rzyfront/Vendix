@@ -1,4 +1,4 @@
-import { ReturnDocument, returnedUnionCents } from './sale-return-union.util';
+import { ReturnDocument, returnedUnionCents, splitOwnCents } from './sale-return-union.util';
 
 const doc = (
   id: number,
@@ -42,5 +42,67 @@ describe('returnedUnionCents · valor devuelto de una venta', () => {
   it('líneas guardadas sin impuesto: se reparten al valor del documento', () => {
     const note = doc(20, 1190, [[1, 1190]]);
     expect(returnedUnionCents([note], [doc(31, 1190, [[1, 1000]])])).toBe(1190n);
+  });
+});
+
+describe('splitOwnCents · lo que a un documento le falta por reversar', () => {
+  const map = (values: Record<string, number>) =>
+    new Map(Object.entries(values).map(([key, cents]) => [key, BigInt(cents)]));
+  const lines = (values: [string, number][]) =>
+    values.map(([component, cents]) => ({ component, cents: BigInt(cents) }));
+
+  it('descuenta de cada componente lo que ya reversó el otro documento', () => {
+    expect(
+      splitOwnCents({
+        own_cents: 59500n,
+        lines: lines([['base', 90000], ['tax:iva', 9500]]),
+        shared: map({ base: 40000 }),
+        left: map({ base: 80000, 'tax:iva': 9500 }),
+      }),
+    ).toEqual([50000n, 9500n]);
+  });
+
+  it('ningún impuesto pasa de lo que le queda en el libro; el resto es ingreso', () => {
+    expect(
+      splitOwnCents({
+        own_cents: 59500n,
+        lines: lines([['base', 90000], ['tax:iva', 9500]]),
+        shared: map({ base: 40000 }),
+        left: map({ base: 80000, 'tax:iva': 9499 }),
+      }),
+    ).toEqual([50001n, 9499n]);
+  });
+
+  it('el documento que completa la venta cierra cada impuesto en cero', () => {
+    expect(
+      splitOwnCents({
+        own_cents: 30000n,
+        lines: lines([['base', 90000], ['tax:iva', 9500], ['tax:inc', 2000]]),
+        shared: map({ base: 81500 }),
+        left: map({ base: 26001, 'tax:iva': 3000, 'tax:inc': 999 }),
+      }),
+    ).toEqual([26001n, 3000n, 999n]);
+  });
+
+  it('dos líneas del mismo impuesto se reparten su parte', () => {
+    expect(
+      splitOwnCents({
+        own_cents: 1500n,
+        lines: lines([['base', 2000], ['tax:iva', 100], ['tax:iva', 300]]),
+        shared: map({ base: 700, 'tax:iva': 200 }),
+        left: map({ base: 9000, 'tax:iva': 900 }),
+      }),
+    ).toEqual([1300n, 50n, 150n]);
+  });
+
+  it('sin datos para separar: proporcional, y siempre suma lo propio', () => {
+    expect(
+      splitOwnCents({
+        own_cents: 59500n,
+        lines: lines([['base', 100000], ['tax:iva', 19000]]),
+        shared: new Map(),
+        left: map({ base: 90000, 'tax:iva': 19000 }),
+      }),
+    ).toEqual([50000n, 9500n]);
   });
 });
