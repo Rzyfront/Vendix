@@ -5617,6 +5617,11 @@ model cart_items {
   /// Nota libre del comprador para la linea (max 200). Viaja a order_items.notes.
   notes String?
 
+  /// QUI-1277: adiciones elegidas (`product_options.id`), SIEMPRE ordenadas de
+  /// menor a mayor: forman parte de la identidad de la linea. El precio no se
+  /// guarda aqui; lo calcula el servidor al leer el carrito y al cobrar.
+  option_ids Int[] @default([])
+
   cart            carts             @relation(fields: [cart_id], references: [id], onDelete: Cascade)
   product         products          @relation(fields: [product_id], references: [id], onDelete: Cascade)
   product_variant product_variants? @relation(fields: [product_variant_id], references: [id], onDelete: Cascade)
@@ -5625,13 +5630,13 @@ model cart_items {
 
   /// OJO: la unicidad REAL la impone un indice `NULLS NOT DISTINCT` que Prisma
   /// no sabe expresar y que vive SOLO en la migracion
-  /// `20260818140000_cart_items_sale_unit`. Bajo el default de Postgres
+  /// `20270406130000_cart_items_option_ids`. Bajo el default de Postgres
   /// (NULLS DISTINCT) esta declaracion no protege nada en el caso que importa:
   /// los productos con presentacion NO tienen variantes (regla tiers (+)
   /// variantes, QUI-648), asi que product_variant_id es siempre NULL ahi y dos
   /// NULL nunca colisionan. No regeneres esta tabla sin reponer el indice
   /// manual -- mismo criterio que product_price_tier_assignments.is_default.
-  @@unique([cart_id, product_id, product_variant_id, applied_price_tier_id], map: "cart_items_line_identity_key")
+  @@unique([cart_id, product_id, product_variant_id, applied_price_tier_id, option_ids], map: "cart_items_line_options_identity_key")
   @@index([cart_id])
   @@index([applied_price_tier_id])
 }

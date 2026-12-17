@@ -276,3 +276,40 @@ describe('ProductOptionsService — imagen del componente', () => {
     expect(groups[0].options[0].component_product.image_url).toBe('signed:k/f.webp');
   });
 });
+
+describe('ProductOptionsService.onlineProductIds (QUI-1277)', () => {
+  function build(product_options: unknown, industries = ['restaurant']) {
+    const client = {
+      product_option_group_assignments: {
+        findMany: jest.fn(async () => [
+          { product_id: 5, category_id: null },
+          { product_id: null, category_id: 9 },
+        ]),
+      },
+      product_categories: { findMany: jest.fn(async () => [{ product_id: 5 }, { product_id: 6 }]) },
+    };
+    const prisma: any = {
+      store_settings: {
+        findFirst: jest.fn(async () => ({ settings: { product_options }, stores: { industries } })),
+      },
+      withoutScope: () => client,
+    };
+    return { service: new ProductOptionsService(prisma, {} as any), client };
+  }
+
+  it('reúne productos y categorías con adiciones, siempre de la tienda', async () => {
+    const { service, client } = build({ enabled: true });
+    expect(await service.onlineProductIds(1)).toEqual([5, 6]);
+    const calls: any[] = [client.product_option_group_assignments, client.product_categories].map(
+      (m) => (m.findMany.mock.calls as any[])[0][0].where,
+    );
+    expect(calls[0].store_id).toBe(1);
+    expect(calls[1].products).toEqual({ store_id: 1 });
+  });
+
+  it('vacío si están apagadas, no se permiten en línea o no es restaurante', async () => {
+    expect(await build({ enabled: false }).service.onlineProductIds(1)).toEqual([]);
+    expect(await build({ enabled: true, allow_online: false }).service.onlineProductIds(1)).toEqual([]);
+    expect(await build({ enabled: true }, ['retail']).service.onlineProductIds(1)).toEqual([]);
+  });
+});

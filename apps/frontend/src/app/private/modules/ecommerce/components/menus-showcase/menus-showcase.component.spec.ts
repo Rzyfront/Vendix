@@ -10,6 +10,7 @@ import {
   PublicMenusResponse,
 } from '../../services/catalog.service';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 
 /** Minimal product shape attached to each item (only fields the showcase reads). */
@@ -96,6 +97,7 @@ describe('MenusShowcaseComponent', () => {
           useValue: { getMenus: () => of(getMenus$) },
         },
         { provide: CartService, useValue: {} },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
         { provide: ToastService, useValue: {} },
       ],
     });

@@ -79,6 +79,30 @@ export class ProductOptionsService {
   }
 
   /**
+   * QUI-1277: productos que ofrecen adiciones en la tienda en línea, para que
+   * «agregar rápido» abra la ficha en vez de venderlos sin preguntar. Vacío si
+   * la tienda no las usa o no las permite en línea.
+   */
+  async onlineProductIds(store_id: number): Promise<number[]> {
+    if (!(await this.isEnabled(store_id)) || !(await this.isAllowedOnline(store_id))) return [];
+    const client = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const assignments = await client.product_option_group_assignments.findMany({
+      where: { store_id, group: { store_id, is_active: true, options: { some: { is_active: true } } } },
+      select: { product_id: true, category_id: true },
+    });
+    const ids = new Set(assignments.flatMap((a) => (a.product_id ? [a.product_id] : [])));
+    const categoryIds = assignments.flatMap((a) => (a.category_id ? [a.category_id] : []));
+    if (categoryIds.length) {
+      const inCategories = await client.product_categories.findMany({
+        where: { category_id: { in: categoryIds }, products: { store_id } },
+        select: { product_id: true },
+      });
+      for (const { product_id } of inCategories) ids.add(product_id);
+    }
+    return [...ids];
+  }
+
+  /**
    * QUI-1005 — «Permitir adiciones en la tienda en línea». Solo lo leen la
    * vitrina y el checkout público; el POS sigue con `isEnabled`. Default
    * `true`: se lee con `!== false`. No sustituye a `isEnabled`, se suma.

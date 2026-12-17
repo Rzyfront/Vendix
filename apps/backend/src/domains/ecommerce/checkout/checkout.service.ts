@@ -560,24 +560,19 @@ export class CheckoutService {
 
   /**
    * Adiciones de una línea del checkout. La línea armada desde `dto.items`
-   * (invitado) trae sus `option_ids`; la del carrito de backend las toma del
-   * `dto.items` que coincida por producto + variante + presentación (mismo
-   * emparejamiento que `notes`). Sin servicio (specs) → sin efecto. Programar
+   * (invitado) trae sus `option_ids` y la del carrito de backend las tiene
+   * guardadas. Un cliente sin actualizar solo las manda en `dto.items`: se
+   * toman de ahí si la línea es inequívoca (ver `dtoItemForLine`). Sin servicio (specs) → sin efecto. Programar
    * día y hora es decisión del cliente: las adiciones no lo exigen (QUI-1277).
    */
   private async resolveCheckoutLineOptions(
     item: { product_id: number; product_variant_id?: number | null; applied_price_tier_id?: number | null; quantity: number; option_ids?: number[] },
     dto_items: Array<{ product_id: number; product_variant_id?: number | null; price_tier_id?: number | null; option_ids?: number[] }> | undefined,
+    cart_items: ReadonlyArray<object>,
   ): Promise<ResolvedOptions> {
-    const option_ids =
-      item.option_ids ??
-      dto_items?.find(
-        (d) =>
-          d.option_ids !== undefined &&
-          d.product_id === item.product_id &&
-          (d.product_variant_id ?? null) === (item.product_variant_id ?? null) &&
-          (d.price_tier_id ?? null) === (item.applied_price_tier_id ?? null),
-      )?.option_ids;
+    const option_ids = item.option_ids?.length
+      ? item.option_ids
+      : CheckoutService.dtoItemForLine(item, cart_items, dto_items)?.option_ids;
     const store_id = RequestContextService.getStoreId();
     if (!this.optionPricingService || !store_id) {
       if (option_ids?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
@@ -590,8 +585,41 @@ export class CheckoutService {
   }
 
   /**
+   * Ítem de `dto.items` que corresponde a una línea del carrito: mismo
+   * producto + variante + presentación + adiciones. Si las adiciones no
+   * coinciden, solo se acepta cuando no hay duda posible: una única línea y un
+   * único ítem de ese producto (cliente que aún no guarda las adiciones en el
+   * carrito). Con dos candidatos, adivinar cobraría las adiciones de la otra.
+   */
+  private static dtoItemForLine<
+    D extends {
+      product_id: number;
+      product_variant_id?: number | null;
+      price_tier_id?: number | null;
+      option_ids?: number[];
+    },
+  >(line: object, cart_items: ReadonlyArray<object>, dto_items?: D[]): D | undefined {
+    const key = (i: any, tier: number | null | undefined) =>
+      `${i.product_id}:${i.product_variant_id ?? ''}:${tier ?? ''}`;
+    const options = (i: any) =>
+      [...(i.option_ids ?? [])].sort((a: number, b: number) => a - b).join(',');
+    const lineKey = key(line, (line as any).applied_price_tier_id);
+    const candidates = (dto_items ?? []).filter(
+      (d) => key(d, d.price_tier_id) === lineKey,
+    );
+    const exact = candidates.find((d) => options(d) === options(line));
+    if (exact) return exact;
+    const sameLines = cart_items.filter(
+      (ci: any) => key(ci, ci.applied_price_tier_id) === lineKey,
+    );
+    return candidates.length === 1 && sameLines.length === 1
+      ? candidates[0]
+      : undefined;
+  }
+
+  /**
    * Usuario autenticado con carrito de backend: la nota que llega en
-   * `dto.items` (emparejada por producto + variante + presentación) manda
+   * `dto.items` (emparejada con `dtoItemForLine`) manda
    * sobre la persistida en `cart_items.notes`, así funciona aunque el frontend
    * aún no haya sincronizado la nota. Sin coincidencia o sin nota en el DTO,
    * queda la del carrito. Solo toca `notes`; no cambia nada del cálculo.
@@ -602,21 +630,19 @@ export class CheckoutService {
       product_id: number;
       product_variant_id?: number | null;
       price_tier_id?: number | null;
+      option_ids?: number[];
       notes?: string | null;
     }>,
   ): T[] {
     if (!dto_items?.some((d) => d.notes !== undefined)) return cart_items;
     return cart_items.map((ci) => {
-      const line = ci as any;
-      const match = dto_items.find(
-        (d) =>
-          d.notes !== undefined &&
-          d.product_id === line.product_id &&
-          (d.product_variant_id ?? null) === (line.product_variant_id ?? null) &&
-          (d.price_tier_id ?? null) === (line.applied_price_tier_id ?? null),
+      const match = CheckoutService.dtoItemForLine(
+        ci,
+        cart_items,
+        dto_items.filter((d) => d.notes !== undefined),
       );
       return match
-        ? ({ ...line, notes: match.notes?.trim() || null } as T)
+        ? ({ ...ci, notes: match.notes?.trim() || null } as T)
         : ci;
     });
   }
@@ -2756,7 +2782,7 @@ export class CheckoutService {
         // Adiciones (S3): delta FINAL (con impuestos) por unidad calculado en
         // el servidor sobre los `option_ids` de la línea, igual que en POS.
         // Sin adiciones → 0 y nada de este bloque cambia el cálculo de hoy.
-        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items);
+        const lineOptions = await this.resolveCheckoutLineOptions(item, dto.items, cart_items);
         const optionDelta = Number(lineOptions.unit_price_delta);
 
         const stockUnitsConsumed = line.stock_units_consumed;
@@ -3861,6 +3887,22 @@ export class CheckoutService {
         cart_items = await buildItemsFromDto();
       } else {
         throw new VendixHttpException(ErrorCodes.ECOM_CART_001);
+      }
+    }
+
+    // Este endpoint heredado cobra el producto solo: con adiciones se rechaza en
+    // vez de perderlas. La tienda paga por el checkout, también por WhatsApp.
+    for (const item of cart_items) {
+      const { snapshots } = await this.resolveCheckoutLineOptions(
+        item,
+        undefined,
+        cart_items,
+      );
+      if (snapshots.length) {
+        throw new VendixHttpException(
+          ErrorCodes.OPT_SELECTION_INVALID,
+          'Los productos con adiciones se pagan desde el carrito de la tienda.',
+        );
       }
     }
 

@@ -129,6 +129,8 @@ export interface OrderDetail extends Order {
     product_name: string;
     variant_sku: string | null;
     variant_attributes: any;
+    /** Adiciones elegidas, ya listas para mostrar. */
+    addons?: string[];
     quantity: number;
     unit_price: number;
     total_price: number;

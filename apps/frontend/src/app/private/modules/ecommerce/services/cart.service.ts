@@ -29,7 +29,8 @@ export interface CartItem {
   unit_price: number;
   total_price: number;
   /**
-   * Identidad de la línea: `producto:variante:tarifa` (ver `cartLineKey`).
+   * Identidad de la línea: producto, variante, tarifa y adiciones (ver
+   * `cartLineKey`).
    *
    * Es lo que la UI debe usar en `@for (... ; track ...)` y para marcar qué
    * línea está ocupada. `id` NO sirve: en el carrito invitado vale
@@ -276,6 +277,8 @@ interface LocalCartItem {
   variant_name?: string;
   variant_sku?: string;
   variant_price?: number;
+  /** Adiciones elegidas; sus ids entran en `cartLineKey`. */
+  options?: CartOptionSelection;
   // ── v2: presentación de venta elegida (price_tiers.kind='sale_unit') ──
   /** `price_tiers.id` de la presentación elegida. */
   price_tier_id?: number;
@@ -342,9 +345,8 @@ export function guestLineTaxRate(
 export class CartService {
   private api_url = `${environment.apiUrl}/ecommerce/cart`;
   private local_storage_key = 'vendix_cart';
-  // Adiciones por línea (clave `producto:variante:tarifa`). El carrito del
-  // backend no las guarda, así que viven aquí tanto para invitado como
-  // autenticado; el checkout las envía como `items[].option_ids`.
+  // Donde versiones anteriores guardaban las adiciones, aparte del carrito.
+  // Solo se lee una vez para pasarlas a su línea (ver `adoptLegacyOptions`).
   private options_storage_key = 'vendix_cart_options';
 
   // Estado del carrito como signal (zoneless-friendly).
@@ -611,11 +613,13 @@ export class CartService {
                       product.id,
                       localItem.product_variant_id,
                       localItem.price_tier_id,
+                      localItem.options?.option_ids,
                     ),
                     product_id: product.id,
                     product_variant_id: localItem.product_variant_id || null,
                     quantity: localItem.quantity,
                     notes: localItem.notes ?? null,
+                    options: localItem.options ?? null,
                     unit_price: price,
                     total_price: price * localItem.quantity,
                     tax_rate: guestLineTaxRate(product),
@@ -688,56 +692,34 @@ export class CartService {
   }
 
   /**
-   * Rellena `line_key` en todas las líneas del carrito.
+   * Rellena `line_key` en todas las líneas del carrito y suma el valor de las
+   * adiciones.
    *
-   * Se aplica en CADA `cart.set(...)` (API y localStorage) para que la UI
-   * tenga siempre una identidad estable por línea, incluso en las respuestas
-   * del backend, donde la tarifa llega en `price_tier.id`.
+   * Se aplica UNA vez por carrito recibido (API y localStorage): ambos traen el
+   * precio del producto sin adiciones y aquí es el único punto que las suma,
+   * repartidas con la cantidad real de la línea, como el servidor.
    */
   private normalizeCart(cart: Cart): Cart {
-    if (!cart?.items?.length) {
-      // Sin líneas no quedan adiciones que recordar.
-      if (cart && Object.keys(this.readOptionsMap()).length > 0) {
-        this.writeOptionsMap({});
-      }
-      return cart;
-    }
-    const optionsMap = this.readOptionsMap();
-    const hasOptions = Object.keys(optionsMap).length > 0;
-    const liveKeys = new Set<string>();
+    if (!cart?.items?.length) return cart;
     let extraSubtotal = 0;
     const items = cart.items.map((item) => {
-      const base = cartLineKey(
+      const selection = item.options?.option_ids?.length ? item.options : null;
+      const line_key = cartLineKey(
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        selection?.option_ids,
       );
-      liveKeys.add(base);
-      const selection = hasOptions ? optionsMap[base] : undefined;
-      if (!selection) return { ...item, line_key: base };
-      // El delta se suma una sola vez: aquí es el único punto que lo hace. Con
-      // las partes se reparte con la cantidad real de la línea, como el servidor.
-      const delta = selection.delta_parts
-        ? optionUnitDelta(selection.delta_parts, item.quantity)
-        : Number(selection.delta_unit) || 0;
+      if (!selection) return { ...item, line_key };
+      const delta = this.optionsDelta(selection, item.quantity);
       extraSubtotal += delta * item.quantity;
       return {
         ...item,
-        line_key: base,
-        options: selection,
+        line_key,
         unit_price: Number(item.unit_price) + delta,
         total_price: Number(item.total_price) + delta * item.quantity,
       };
     });
-    // Poda entradas de líneas que ya no existen en el carrito.
-    if (hasOptions) {
-      const pruned = Object.fromEntries(
-        Object.entries(optionsMap).filter(([k]) => liveKeys.has(k)),
-      );
-      if (Object.keys(pruned).length !== Object.keys(optionsMap).length) {
-        this.writeOptionsMap(pruned);
-      }
-    }
     return {
       ...cart,
       // Sin adiciones el subtotal queda intacto (mismo valor y tipo que hoy).
@@ -746,77 +728,89 @@ export class CartService {
     };
   }
 
-  private readOptionsMap(): Record<string, CartOptionSelection> {
-    try {
-      const raw = localStorage.getItem(this.options_storage_key);
-      return raw ? (JSON.parse(raw) as Record<string, CartOptionSelection>) : {};
-    } catch {
-      return {};
-    }
+  /** Valor por unidad de las adiciones de una línea. */
+  private optionsDelta(selection: CartOptionSelection, quantity: number): number {
+    return selection.delta_parts
+      ? optionUnitDelta(selection.delta_parts, quantity)
+      : Number(selection.delta_unit) || 0;
   }
 
-  private writeOptionsMap(map: Record<string, CartOptionSelection>): void {
-    if (Object.keys(map).length === 0) {
-      localStorage.removeItem(this.options_storage_key);
-    } else {
-      localStorage.setItem(this.options_storage_key, JSON.stringify(map));
+  /**
+   * Pasa a cada línea las adiciones que una versión anterior guardó aparte
+   * (`producto:variante:tarifa` → selección), para no perderlas al actualizar.
+   */
+  private adoptLegacyOptions(items: LocalCartItem[]): LocalCartItem[] {
+    const raw = localStorage.getItem(this.options_storage_key);
+    if (!raw) return items;
+    localStorage.removeItem(this.options_storage_key);
+    let legacy: Record<string, CartOptionSelection>;
+    try {
+      legacy = JSON.parse(raw) ?? {};
+    } catch {
+      return items;
     }
+    const adopted = items.map((i) => {
+      const options =
+        i.options ??
+        legacy[cartLineKey(i.product_id, i.product_variant_id, i.price_tier_id)];
+      return options ? { ...i, options } : i;
+    });
+    this.writeLocalCart(adopted);
+    return adopted;
   }
 
   /**
    * QUI-1005: la tienda no permite adiciones en la tienda en línea. Olvida las
-   * adiciones guardadas y recarga el carrito: las líneas quedan a su precio sin
-   * delta y el checkout ya no las envía. No-op si no hay adiciones guardadas.
+   * adiciones del carrito: las líneas quedan a su precio y, si dos se volvieron
+   * iguales, se juntan. No-op si no hay adiciones.
    */
   discardOptions(): void {
-    if (Object.keys(this.readOptionsMap()).length === 0) return;
-    this.writeOptionsMap({});
-    if (this.is_authenticated) {
-      this.getCart().subscribe({ error: () => undefined });
-    } else {
-      this.loadLocalCart();
+    if (!this.is_authenticated) {
+      const items = this.getLocalCart();
+      if (!items.some((i) => i.options?.option_ids?.length)) return;
+      const merged = new Map<string, LocalCartItem>();
+      for (const { options: _options, ...item } of items) {
+        const key = cartLineKey(item.product_id, item.product_variant_id, item.price_tier_id);
+        const previous = merged.get(key);
+        if (previous) previous.quantity += item.quantity;
+        else merged.set(key, { ...item });
+      }
+      this.saveLocalCart([...merged.values()]);
+      return;
     }
-  }
-
-  /** Firma estable de un conjunto de adiciones ('' = sin adiciones). */
-  private optionsSignature(ids?: number[] | null): string {
-    return [...(ids ?? [])].sort((a, b) => a - b).join(',');
-  }
-
-  /**
-   * Registra las adiciones de la línea que se va a agregar.
-   * Devuelve false si la línea ya existe con OTRAS adiciones: el carrito del
-   * backend fusiona por producto+variante+tarifa, así que no se mezclan.
-   */
-  private registerLineOptions(
-    product_id: number,
-    options: AddProductOptions,
-  ): boolean {
-    const map = this.readOptionsMap();
-    const base = cartLineKey(
-      product_id,
-      options.variantId,
-      options.priceTierId,
-    );
-    const incoming = this.optionsSignature(options.optionSelection?.option_ids);
-    const existing = map[base];
-    // Camino sin adiciones: no toca nada (comportamiento de siempre).
-    if (!incoming && !existing) return true;
-
-    const lineExists = !!this.cart()?.items?.some((i) => i.line_key === base);
-    if (lineExists && this.optionsSignature(existing?.option_ids) !== incoming) {
-      this.toastService.warning(
-        'Ya tienes este producto en el carrito con otras adiciones. Quítalo para agregarlo con una selección distinta.',
-      );
-      return false;
-    }
-    if (options.optionSelection && incoming) {
-      map[base] = options.optionSelection;
-    } else {
-      delete map[base];
-    }
-    this.writeOptionsMap(map);
-    return true;
+    // El carrito guardado se reescribe sin adiciones; puede no estar cargado aún.
+    this.getCart()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({
+        next: () => {
+          const items = this.cart()?.items ?? [];
+          if (!items.some((i) => i.options?.option_ids?.length)) return;
+          this.http
+            .post<{ success: boolean; data: Cart }>(
+              `${this.api_url}/sync`,
+              {
+                items: items.map((i) => ({
+                  product_id: i.product_id,
+                  product_variant_id: i.product_variant_id ?? undefined,
+                  quantity: i.quantity,
+                  ...(i.price_tier ? { price_tier_id: i.price_tier.id } : {}),
+                  ...(i.notes ? { notes: i.notes } : {}),
+                })),
+              },
+              { headers: this.getHeaders() },
+            )
+            .pipe(takeUntilDestroyed(this.destroy_ref))
+            .subscribe({
+              next: (response) => {
+                if (!response.success) return;
+                this.setCart(this.normalizeCart(response.data));
+                this.enrichCartWithSummary();
+              },
+              error: () => undefined,
+            });
+        },
+        error: () => undefined,
+      });
   }
 
   /**
@@ -894,7 +888,6 @@ export class CartService {
   }
 
   private emitEmptyCart() {
-    this.writeOptionsMap({});
     const cart: Cart = {
       id: 0,
       currency: this.currencyFormatService.currencyCode() || 'USD',
@@ -911,13 +904,13 @@ export class CartService {
       try {
         const parsed = JSON.parse(stored) as LocalCartItem[] | StoredLocalCart;
         if (Array.isArray(parsed)) {
-          return parsed;
+          return this.adoptLegacyOptions(parsed);
         }
         if (this.isStoredCartExpired(parsed)) {
           localStorage.removeItem(this.local_storage_key);
           return [];
         }
-        return parsed.items || [];
+        return this.adoptLegacyOptions(parsed.items || []);
       } catch {
         return [];
       }
@@ -1022,9 +1015,15 @@ export class CartService {
     quantity: number,
     product_variant_id?: number,
     variantInfo?: { name: string; sku: string; price: number },
-    options?: Pick<AddProductOptions, 'priceTierId' | 'saleUnitInfo'>,
+    options?: Pick<
+      AddProductOptions,
+      'priceTierId' | 'saleUnitInfo' | 'optionSelection'
+    >,
   ): void {
     const items = this.getLocalCart();
+    const selection = options?.optionSelection?.option_ids.length
+      ? options.optionSelection
+      : undefined;
     // La identidad de línea incluye la TARIFA: sin ella, "Rollo 20 m" y
     // "Metro" del mismo producto se fusionarían en una sola línea, perdiendo
     // la elección del comprador y mezclando dos escalas de precio.
@@ -1032,12 +1031,9 @@ export class CartService {
       product_id,
       product_variant_id,
       options?.priceTierId,
+      selection?.option_ids,
     );
-    const existing = items.find(
-      (i) =>
-        cartLineKey(i.product_id, i.product_variant_id, i.price_tier_id) ===
-        target,
-    );
+    const existing = items.find((i) => this.localLineKey(i) === target);
 
     if (existing) {
       const nextQuantity = existing.quantity + quantity;
@@ -1060,6 +1056,7 @@ export class CartService {
         sale_unit_units_per_package:
           options?.saleUnitInfo?.units_per_package ?? undefined,
         sale_unit_price: options?.saleUnitInfo?.price,
+        options: selection,
       });
     }
 
@@ -1075,14 +1072,16 @@ export class CartService {
     quantity: number,
     product_variant_id?: number,
     price_tier_id?: number,
+    option_ids?: number[],
   ): void {
     const items = this.getLocalCart();
-    const target = cartLineKey(product_id, product_variant_id, price_tier_id);
-    const item = items.find(
-      (i) =>
-        cartLineKey(i.product_id, i.product_variant_id, i.price_tier_id) ===
-        target,
+    const target = cartLineKey(
+      product_id,
+      product_variant_id,
+      price_tier_id,
+      option_ids,
     );
+    const item = items.find((i) => this.localLineKey(i) === target);
 
     if (item) {
       const maxQuantity = this.getMaxQuantityPerItem();
@@ -1098,15 +1097,26 @@ export class CartService {
     product_id: number,
     product_variant_id?: number,
     price_tier_id?: number,
+    option_ids?: number[],
   ): void {
     let items = this.getLocalCart();
-    const target = cartLineKey(product_id, product_variant_id, price_tier_id);
-    items = items.filter(
-      (i) =>
-        cartLineKey(i.product_id, i.product_variant_id, i.price_tier_id) !==
-        target,
+    const target = cartLineKey(
+      product_id,
+      product_variant_id,
+      price_tier_id,
+      option_ids,
     );
+    items = items.filter((i) => this.localLineKey(i) !== target);
     this.saveLocalCart(items);
+  }
+
+  private localLineKey(item: LocalCartItem): string {
+    return cartLineKey(
+      item.product_id,
+      item.product_variant_id,
+      item.price_tier_id,
+      item.options?.option_ids,
+    );
   }
 
   /**
@@ -1136,6 +1146,7 @@ export class CartService {
     quantity: number,
     product_variant_id?: number,
     price_tier_id?: number,
+    option_ids?: number[],
   ): Observable<any> {
     return this.http
       .post(
@@ -1149,6 +1160,8 @@ export class CartService {
           // mantenerlo condicional deja explícito que la ruta sin
           // presentaciones sigue mandando exactamente el mismo body de antes.
           ...(price_tier_id ? { price_tier_id } : {}),
+          // Adiciones: solo los ids; el servidor las valida y pone el precio.
+          ...(option_ids?.length ? { option_ids } : {}),
         },
         { headers: this.getHeaders() },
       )
@@ -1242,6 +1255,9 @@ export class CartService {
       variant_sku: i.variant_sku,
       variant_price: i.variant_price,
       ...(i.price_tier_id ? { price_tier_id: i.price_tier_id } : {}),
+      ...(i.options?.option_ids?.length
+        ? { option_ids: i.options.option_ids }
+        : {}),
     }));
     return this.http
       .post(`${this.api_url}/sync`, { items }, { headers: this.getHeaders() })
@@ -1344,7 +1360,8 @@ export class CartService {
             promotion_discount: Number(data.promotion_discount) || 0,
             promotional_subtotal:
               data.promotional_subtotal != null
-                ? Number(data.promotional_subtotal)
+                ? // El resumen cotiza los productos solos: se suman las adiciones.
+                  Number(data.promotional_subtotal) + this.optionsTotal(now)
                 : now.subtotal,
             applied_promotions: data.applied_promotions ?? [],
             tier_progress: data.tier_progress ?? [],
@@ -1377,6 +1394,17 @@ export class CartService {
           this.toastService.warning('No se pudieron actualizar las promociones');
         },
       });
+  }
+
+  /** Valor de las adiciones de todo el carrito. */
+  private optionsTotal(cart: Cart): number {
+    return cart.items.reduce(
+      (sum, i) =>
+        i.options?.option_ids?.length
+          ? sum + this.optionsDelta(i.options, i.quantity) * i.quantity
+          : sum,
+      0,
+    );
   }
 
   // ========== UNIFIED PUBLIC METHODS ==========
@@ -1434,17 +1462,13 @@ export class CartService {
       this.store_availability.reopen();
     }
 
-    // Adiciones: si chocan con las de una línea existente no se agrega.
-    if (!this.registerLineOptions(product_id, options)) {
-      return;
-    }
-
     if (this.is_authenticated) {
       return this.addItem(
         product_id,
         quantity,
         options.variantId,
         options.priceTierId,
+        options.optionSelection?.option_ids,
       );
     } else {
       this.addToLocalCart(
@@ -1455,6 +1479,7 @@ export class CartService {
         {
           priceTierId: options.priceTierId,
           saleUnitInfo: options.saleUnitInfo,
+          optionSelection: options.optionSelection,
         },
       );
     }
@@ -1607,6 +1632,8 @@ export class CartService {
        * línea del producto, que con multitarifa puede ser otra presentación.
        */
       price_tier_id?: number;
+      /** Adiciones de la línea: mismo motivo que la tarifa. */
+      option_ids?: number[];
     },
     quantity: number,
   ): Observable<any> | void {
@@ -1618,14 +1645,15 @@ export class CartService {
         quantity,
         identifier.product_variant_id,
         identifier.price_tier_id,
+        identifier.option_ids,
       );
     }
   }
 
   /**
    * Actualiza la nota de una línea (máx. 200, trim, vacío => null).
-   * Invitado: localStorage (la línea se identifica por producto+variante+
-   * tarifa, porque su `id` es `product_id`). Autenticado: PUT con la
+   * Invitado: localStorage (la línea se identifica por su `cartLineKey`,
+   * porque su `id` es `product_id`). Autenticado: PUT con la
    * cantidad actual. Recibe la línea completa, no sólo el id, para no
    * editar la presentación equivocada de un mismo producto.
    */
@@ -1642,12 +1670,9 @@ export class CartService {
       item.product_id,
       item.product_variant_id ?? undefined,
       item.price_tier?.id,
+      item.options?.option_ids,
     );
-    const local = items.find(
-      (i) =>
-        cartLineKey(i.product_id, i.product_variant_id, i.price_tier_id) ===
-        target,
-    );
+    const local = items.find((i) => this.localLineKey(i) === target);
     if (local) {
       local.notes = clean;
       this.saveLocalCart(items);
@@ -1663,6 +1688,7 @@ export class CartService {
     product_variant_id?: number;
     /** Ver `updateCartItem`: identifica la línea, no sólo el producto. */
     price_tier_id?: number;
+    option_ids?: number[];
   }): Observable<any> | void {
     if (this.is_authenticated && identifier.item_id) {
       return this.removeItem(identifier.item_id);
@@ -1671,6 +1697,7 @@ export class CartService {
         identifier.product_id,
         identifier.product_variant_id,
         identifier.price_tier_id,
+        identifier.option_ids,
       );
     }
   }

@@ -2,6 +2,7 @@ import {
   IsInt,
   IsOptional,
   IsArray,
+  ArrayMaxSize,
   ValidateNested,
   Min,
 } from 'class-validator';
@@ -26,6 +27,14 @@ const PRICE_TIER_ID_DOC = {
   example: 72,
 } as const;
 
+/** Adiciones elegidas: solo ids; el servidor valida la selección y pone el precio. */
+const OPTION_IDS_DOC = {
+  description:
+    'Adiciones elegidas (`product_options.id`). Forman parte de la identidad ' +
+    'de la línea: el mismo producto con adiciones distintas es otra línea.',
+  type: [Number],
+} as const;
+
 export class AddToCartDto {
   @IsInt()
   @Min(1)
@@ -45,6 +54,13 @@ export class AddToCartDto {
   @Min(1)
   price_tier_id?: number;
 
+  @ApiPropertyOptional(OPTION_IDS_DOC)
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  option_ids?: number[];
+
   @ApiPropertyOptional({
     description: 'Nota libre del comprador para la linea (max 200).',
     nullable: true,
@@ -60,7 +76,7 @@ export class AddToCartDto {
  * agregar*, no un update. Si este DTO pudiera mover la tarifa, el servicio
  * tendría que resolver la colisión con la línea que ya exista en la
  * presentación destino — justo lo que el índice único
- * `(cart_id, product_id, product_variant_id, applied_price_tier_id)` acaba de
+ * `(cart_id, product_id, product_variant_id, applied_price_tier_id, option_ids)` acaba de
  * prohibir, y el fallo saldría como un P2002 crudo en la cara del comprador.
  */
 export class UpdateCartItemDto {
@@ -96,6 +112,13 @@ export class SyncCartItemDto {
   @IsInt()
   @Min(1)
   price_tier_id?: number;
+
+  @ApiPropertyOptional(OPTION_IDS_DOC)
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  option_ids?: number[];
 
   @ApiPropertyOptional({
     description: 'Nota libre del comprador para la linea (max 200).',

@@ -8,6 +8,7 @@ import { InventoryModule } from '../../store/inventory/inventory.module';
 import { ProductsModule } from '../../store/products/products.module';
 import { PromotionsModule } from '../../store/promotions/promotions.module';
 import { MenusModule } from '../../store/menus/menus.module';
+import { ProductOptionsModule } from '../../store/product-options/product-options.module';
 import { StorefrontSharedModule } from '../shared/storefront-shared.module';
 
 @Module({
@@ -26,6 +27,8 @@ import { StorefrontSharedModule } from '../shared/storefront-shared.module';
     // checkout. Sin el, el carrito volvia a resolver por su cuenta y publicaba
     // el precio de la unidad donde la vitrina publicaba el del paquete.
     StorefrontSharedModule,
+    // Adiciones: misma validación y precio que caja, mesa y checkout.
+    ProductOptionsModule,
   ],
   controllers: [CartController],
   providers: [CartService],
