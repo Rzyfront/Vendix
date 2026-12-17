@@ -20,7 +20,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
       <app-stats
         title="Total Gastos"
         [value]="formatCurrency(totalAmount() || 0)"
-        [smallText]="totalCount() + ' registros'"
+        [smallText]="totalCount() + ' aprobados o pagados'"
         iconName="dollar-sign"
         iconBgColor="bg-blue-100"
         iconColor="text-blue-600"

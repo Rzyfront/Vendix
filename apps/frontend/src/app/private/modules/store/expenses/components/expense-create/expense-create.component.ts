@@ -3,7 +3,7 @@ import { FormBuilder, FormGroup, Validators, ReactiveFormsModule, FormsModule } 
 import { Store } from '@ngrx/store';
 import { map } from 'rxjs';
 import {toSignal, takeUntilDestroyed} from '@angular/core/rxjs-interop';
-import { loadExpenses, loadExpensesSummary, loadExpenseCategories } from '../../state/actions/expenses.actions';
+import { clearFilters, loadExpenseCategories } from '../../state/actions/expenses.actions';
 import { selectActiveExpenseCategories } from '../../state/selectors/expenses.selectors';
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { ExpensesService } from '../../services/expenses.service';
@@ -20,7 +20,12 @@ import {
   StepsLineItem,
   ToastService,
 } from '../../../../../../shared/components';
-import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import {
+  EXPENSE_SAVED_TOAST_MS,
+  ExpenseTargetState,
+  describeExpenseError,
+  expenseSavedMessage,
+} from '../../utils/expense-feedback.util';
 import { ExpenseCategoryQuickCreateComponent } from '../expense-category-quick-create.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
@@ -364,8 +369,8 @@ export class ExpenseCreateComponent {
   @ViewChild('dropzone') dropzoneRef!: FileUploadDropzoneComponent;
 
   expenseForm: FormGroup = this.fb.group({
-    description: ['', [Validators.required, Validators.minLength(3)]],
-    amount: [null, [Validators.required, Validators.min(0.01)]],
+    description: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(500)]],
+    amount: [null, [Validators.required, Validators.min(0.01), Validators.max(9999999999.99)]],
     category_id: [null],
     expense_date: [toLocalDateString(), [Validators.required]],
     notes: ['']
@@ -418,7 +423,7 @@ export class ExpenseCreateComponent {
 
   // --- Submit ---
 
-  onSubmit(targetState: 'pending' | 'approved' | 'paid' = 'pending') {
+  onSubmit(targetState: ExpenseTargetState = 'pending') {
     if (this.expenseForm.invalid) {
       this.expenseForm.markAllAsTouched();
       return;
@@ -445,7 +450,7 @@ export class ExpenseCreateComponent {
         next: (response) => {
           const expenseId = response.data?.id;
           if (!expenseId || targetState === 'pending') {
-            this.finishSubmit();
+            this.finishSubmit('pending');
             return;
           }
 
@@ -454,26 +459,28 @@ export class ExpenseCreateComponent {
             next: () => {
               if (targetState === 'paid') {
                 this.expensesService.payExpense(expenseId).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-                  next: () => this.finishSubmit(),
+                  next: () => this.finishSubmit('paid'),
                   error: (err) =>
                     this.finishSubmit(
+                      'approved',
                       'Gasto registrado y aprobado, pero no se pudo marcar como pagado: ' +
-                        parseApiError(err).userMessage,
+                        describeExpenseError(err),
                     ),
                 });
               } else {
-                this.finishSubmit();
+                this.finishSubmit('approved');
               }
             },
             error: (err) =>
               this.finishSubmit(
+                'pending',
                 'Gasto registrado, pero no se pudo aprobar: ' +
-                  parseApiError(err).userMessage,
+                  describeExpenseError(err),
               ),
           });
         },
         error: (err) => {
-          this.toastService.error(parseApiError(err).userMessage);
+          this.toastService.error(describeExpenseError(err));
           this.submitting.set(false);
         }
       });
@@ -494,14 +501,19 @@ export class ExpenseCreateComponent {
     }
   }
 
-  private finishSubmit(warning?: string): void {
+  private finishSubmit(state: ExpenseTargetState, warning?: string): void {
     if (warning) {
       this.toastService.warning(warning);
     } else {
-      this.toastService.success('Gasto registrado');
+      this.toastService.success(
+        expenseSavedMessage(state),
+        undefined,
+        EXPENSE_SAVED_TOAST_MS,
+      );
     }
-    this.store.dispatch(loadExpenses());
-    this.store.dispatch(loadExpensesSummary());
+    // Recarga lista y totales sin filtros y en la página 1: con un filtro
+    // activo el gasto recién guardado podía quedar fuera de la vista.
+    this.store.dispatch(clearFilters());
     this.submitting.set(false);
     this.resetForm();
     this.onClose();

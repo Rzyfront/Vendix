@@ -108,4 +108,18 @@ describe('ExpensesEffects — toasts (QUI-360)', () => {
       }),
     ]);
   });
+
+  it('quitar los filtros recarga la lista y los totales (QUI-1270, al guardar un gasto)', () => {
+    const emitted: Action[] = [];
+    const subs = [
+      effects.filterChanged$.subscribe((a) => emitted.push(a)),
+      effects.summaryRangeChanged$.subscribe((a) => emitted.push(a)),
+    ];
+    actions$.next(ExpensesActions.clearFilters());
+    subs.forEach((s) => s.unsubscribe());
+    expect(emitted).toEqual([
+      ExpensesActions.loadExpenses(),
+      ExpensesActions.loadExpensesSummary(),
+    ]);
+  });
 });

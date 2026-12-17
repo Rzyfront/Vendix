@@ -4,12 +4,18 @@ import {FormsModule} from '@angular/forms';
 import {Store} from '@ngrx/store';
 import {Observable, Subscription, map} from 'rxjs';
 
-import {loadExpenses, loadExpensesSummary, loadExpenseCategories} from '../../state/actions/expenses.actions';
+import {clearFilters, loadExpenseCategories} from '../../state/actions/expenses.actions';
 import {selectActiveExpenseCategories} from '../../state/selectors/expenses.selectors';
 import {Expense, ExpenseCategory, CreateExpenseDto} from '../../interfaces/expense.interface';
 import {ExpenseLineItem, ExpenseScanResponse, ExpenseScanResult} from '../../interfaces/expense-scanner.interface';
 import {ExpensesService} from '../../services/expenses.service';
 import {ExpenseScannerService} from '../../services/expense-scanner.service';
+import {
+  EXPENSE_SAVED_TOAST_MS,
+  ExpenseTargetState,
+  describeExpenseError,
+  expenseSavedMessage,
+} from '../../utils/expense-feedback.util';
 import {
   ModalComponent,
   ButtonComponent,
@@ -32,6 +38,8 @@ import {CurrencyPipe} from '../../../../../../shared/pipes/currency/currency.pip
 import {toLocalDateString} from '../../../../../../shared/utils/date.util';
 import {injectAiJobProgress} from '../../../../../../shared/utils/ai-job-progress';
 import {AiJobProgressComponent} from '../../../../../../shared/components/ai-job-progress/ai-job-progress.component';
+
+const MAX_DESCRIPTION_LENGTH = 500;
 
 @Component({
   selector: 'app-expense-scanner-modal',
@@ -886,13 +894,19 @@ export class ExpenseScannerModalComponent {
 
           this.scanResult.set(scan);
           this.matchedCategory.set(matched);
-          this.scanWarnings.set(result.warnings ?? []);
+          const invoiceDate = this.readInvoiceDate(scan.invoice_date);
+          this.scanWarnings.set([
+            ...(result.warnings ?? []),
+            ...(invoiceDate
+              ? []
+              : [`No pudimos leer la fecha de la factura («${scan.invoice_date}»). Elígela antes de guardar.`]),
+          ]);
           this.scanPages.set(result.scan_source?.pages ?? null);
 
           // Pre-fill editable fields from scan
           this.editSupplierName.set(scan.supplier_name || '');
           this.editInvoiceNumber.set(scan.invoice_number || '');
-          this.editInvoiceDate.set(scan.invoice_date || toLocalDateString());
+          this.editInvoiceDate.set(invoiceDate);
           this.editCurrency.set(scan.currency || 'COP');
           this.editAmount.set(scan.total ?? 0);
           this.editCategoryId.set(matched?.id ?? null);
@@ -910,13 +924,17 @@ export class ExpenseScannerModalComponent {
               ? ` y ${allItems.length - 3} ítem(s) más`
               : '';
           this.editDescription.set(
-            itemsSummary ? `${supplierName} — ${itemsSummary}${more}` : supplierName,
+            // El servidor acepta hasta 500 caracteres en la descripción.
+            (itemsSummary
+              ? `${supplierName} — ${itemsSummary}${more}`
+              : supplierName
+            ).slice(0, MAX_DESCRIPTION_LENGTH),
           );
 
           // Editable items copy
           this.editableItems.set(
             allItems.map((it, idx) => ({
-              description: it.description,
+              description: it.description.slice(0, MAX_DESCRIPTION_LENGTH),
               quantity: Number(it.quantity) || 0,
               unit_price: Number(it.unit_price) || 0,
               amount: Number(it.amount) || Number(it.quantity) * Number(it.unit_price) || 0,
@@ -941,6 +959,21 @@ export class ExpenseScannerModalComponent {
           this.isScanning.set(false);
         },
       });
+  }
+
+  /**
+   * Fecha leída por la IA como YYYY-MM-DD. Sin fecha → hoy; con un texto que no
+   * es esa fecha → vacía: el campo se ve en blanco y la persona la elige, en
+   * vez de enviar un valor que el servidor rechaza sin que se vea cuál es.
+   */
+  private readInvoiceDate(raw: string | null): string {
+    if (!raw?.trim()) return toLocalDateString();
+    const day = /^\d{4}-\d{2}-\d{2}(?=$|[T ])/.exec(raw.trim())?.[0];
+    if (!day) return '';
+    const date = new Date(`${day}T00:00:00Z`);
+    return !isNaN(date.getTime()) && date.toISOString().startsWith(day)
+      ? day
+      : '';
   }
 
   // ============================================================
@@ -1006,12 +1039,17 @@ export class ExpenseScannerModalComponent {
   // Submit (rewritten from expense-create onSubmit)
   // ============================================================
 
-  onSubmit(targetState: 'pending' | 'approved' | 'paid'): void {
+  onSubmit(targetState: ExpenseTargetState): void {
     // Guard de reentrada: un doble clic no debe disparar dos gastos.
     if (this.submitting()) return;
 
     if (!this.editDescription() || this.editAmount() <= 0) {
       this.toastService.error('Completa la descripción y el monto');
+      return;
+    }
+
+    if (!this.editInvoiceDate()) {
+      this.toastService.error('Elige la fecha de la factura');
       return;
     }
 
@@ -1024,36 +1062,37 @@ export class ExpenseScannerModalComponent {
 
     this.submitting.set(true);
 
-    const createAndFinish = (receiptKey?: string) => {
-      const payload: CreateExpenseDto = {
-        description: this.editDescription(),
-        amount: Number(this.editAmount()),
-        currency: this.editCurrency() || 'COP',
-        category_id: this.editCategoryId() ?? undefined,
-        expense_date: this.editInvoiceDate() || toLocalDateString(),
-        notes: this.editNotes() || undefined,
-        receipt_url: receiptKey,
-        // QUI-644: solo los ítems no descartados. `line_index` se reindexa
-        // sobre los conservados para no dejar huecos que el consumidor del
-        // gasto interpretaría como líneas perdidas.
-        items: this.keptItems().map((it, idx) => ({
-          description: it.description,
-          quantity: it.quantity,
-          unit_price: it.unit_price,
-          amount: it.amount,
-          line_index: idx,
-        })),
-      };
+    // Se arma antes de subir el comprobante: cerrar el modal durante la subida
+    // reinicia los campos y el gasto se creaba vacío y en $0.
+    const basePayload: CreateExpenseDto = {
+      description: this.editDescription(),
+      amount: Number(this.editAmount()),
+      currency: this.editCurrency() || 'COP',
+      category_id: this.editCategoryId() ?? undefined,
+      expense_date: this.editInvoiceDate(),
+      notes: this.editNotes() || undefined,
+      // QUI-644: solo los ítems no descartados. `line_index` se reindexa
+      // sobre los conservados para no dejar huecos que el consumidor del
+      // gasto interpretaría como líneas perdidas.
+      items: this.keptItems().map((it, idx) => ({
+        description: it.description,
+        quantity: it.quantity,
+        unit_price: it.unit_price,
+        amount: it.amount,
+        line_index: idx,
+      })),
+    };
 
+    const createAndFinish = (receiptKey?: string) => {
       this.expensesService
-        .createExpense(payload)
+        .createExpense({...basePayload, receipt_url: receiptKey})
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: response => {
             const expense = response.data;
             const expenseId = expense?.id;
             if (!expenseId || targetState === 'pending') {
-              this.finishSubmit(expense);
+              this.finishSubmit(expense, 'pending');
               return;
             }
             // Approve (required for both 'approved' and 'paid')
@@ -1067,19 +1106,31 @@ export class ExpenseScannerModalComponent {
                       .payExpense(expenseId)
                       .pipe(takeUntilDestroyed(this.destroyRef))
                       .subscribe({
-                        next: () => this.finishSubmit(expense),
-                        error: () => this.finishSubmit(expense),
+                        next: () => this.finishSubmit(expense, 'paid'),
+                        error: err =>
+                          this.finishSubmit(
+                            expense,
+                            'approved',
+                            'Gasto registrado y aprobado, pero no se pudo marcar como pagado: ' +
+                              describeExpenseError(err),
+                          ),
                       });
                   } else {
-                    this.finishSubmit(expense);
+                    this.finishSubmit(expense, 'approved');
                   }
                 },
-                error: () => this.finishSubmit(expense),
+                error: err =>
+                  this.finishSubmit(
+                    expense,
+                    'pending',
+                    'Gasto registrado, pero no se pudo aprobar: ' +
+                      describeExpenseError(err),
+                  ),
               });
           },
-          error: () => {
+          error: err => {
             this.submitting.set(false);
-            this.toastService.error('Error al crear el gasto');
+            this.toastService.error(describeExpenseError(err));
           },
         });
     };
@@ -1093,17 +1144,35 @@ export class ExpenseScannerModalComponent {
         .subscribe({
           next: (result: {key: string; url: string}) =>
             createAndFinish(result.key),
-          error: () => createAndFinish(),
+          error: () => {
+            this.toastService.warning(
+              'No se pudo subir el recibo; el gasto se registrará sin él',
+            );
+            createAndFinish();
+          },
         });
     } else {
       createAndFinish();
     }
   }
 
-  private finishSubmit(expense?: Expense): void {
-    this.store.dispatch(loadExpenses());
-    this.store.dispatch(loadExpensesSummary());
-    this.toastService.success('Gasto registrado exitosamente');
+  private finishSubmit(
+    expense: Expense | undefined,
+    state: ExpenseTargetState,
+    warning?: string,
+  ): void {
+    // Recarga lista y totales sin filtros y en la página 1: con un filtro
+    // activo el gasto recién guardado podía quedar fuera de la vista.
+    this.store.dispatch(clearFilters());
+    if (warning) {
+      this.toastService.warning(warning);
+    } else {
+      this.toastService.success(
+        expenseSavedMessage(state),
+        undefined,
+        EXPENSE_SAVED_TOAST_MS,
+      );
+    }
     this.submitting.set(false);
     if (expense) this.created.emit(expense);
     this.closeAndReset();
