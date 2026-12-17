@@ -26,6 +26,8 @@ import {
   KdsDisplayService,
   KDS_TICKET_SIZES,
   KdsStationsService,
+  KdsVoicePreferencesService,
+  KdsVoiceService,
 } from '../../services';
 import type { KdsTicketSize } from '../../services';
 import type {
@@ -34,6 +36,11 @@ import type {
   KdsSession,
   KdsStation,
 } from '../../interfaces';
+import { KDS_VOICE_KINDS, type KdsVoiceKind } from '../../utils/kds-voice-phrases.util';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import type { RestaurantSettings } from '../../../../../../../core/models/store-settings.interface';
+import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
 
 /**
@@ -164,6 +171,68 @@ export class KdsManagePageComponent implements OnInit {
 
   setTicketSize(size: KdsTicketSize): void {
     this.display.setTicketSize(size);
+  }
+
+  // ------------------------------------------------------ voz (QUI-1272)
+  private readonly authFacade = inject(AuthFacade);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly storeSettingsService = inject(StoreSettingsService);
+  readonly voice = inject(KdsVoiceService);
+  readonly voicePreferences = inject(KdsVoicePreferencesService);
+  readonly voiceKinds = KDS_VOICE_KINDS;
+
+  readonly isVirtualKitchen = computed(
+    () => this.storeSettings.settings()?.restaurant?.kitchen_mode !== 'physical',
+  );
+  /** Mismo permiso que exige `PATCH /store/settings`. */
+  readonly canConfigureVoice = computed(() =>
+    this.authFacade.hasPermission('store:settings:update'),
+  );
+  /** Valor en vuelo mientras se guarda; `null` = manda lo guardado. */
+  private readonly pendingVoice = signal<boolean | null>(null);
+  readonly savingVoice = computed(() => this.pendingVoice() !== null);
+  readonly voiceSwitch = computed(() => this.pendingVoice() ?? this.voice.available());
+
+  voiceKindLabel(kind: KdsVoiceKind): string {
+    switch (kind) {
+      case 'new':
+        return 'Nuevo';
+      case 'preparing':
+        return 'En preparación';
+      case 'ready':
+        return 'Listo';
+      case 'delivered':
+        return 'Entregado';
+      case 'cancelled':
+        return 'Cancelado';
+      case 'reverted':
+        return 'Devuelto a un estado anterior';
+      case 'delayed':
+        return 'Demorado';
+      case 'expired':
+        return 'Vencido al cerrar el día';
+    }
+  }
+
+  /** Interruptor de la TIENDA: el servidor solo genera voz si está encendido. */
+  setStoreVoice(enabled: boolean): void {
+    if (this.savingVoice()) return;
+    this.pendingVoice.set(enabled);
+    const restaurant: Partial<RestaurantSettings> = { kds_voice_enabled: enabled };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingVoice.set(null),
+        error: (e) => {
+          this.pendingVoice.set(null);
+          this.fail(e, 'No se pudo guardar la voz del KDS');
+        },
+      });
+  }
+
+  setVoiceVolume(event: Event): void {
+    this.voicePreferences.setVolume(Number((event.target as HTMLInputElement).value));
   }
 
   ngOnInit(): void {

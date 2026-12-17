@@ -612,6 +612,8 @@ export interface RestaurantSettings {
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;
+  /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
+  kds_voice_enabled?: boolean;
 }
 
 /**
