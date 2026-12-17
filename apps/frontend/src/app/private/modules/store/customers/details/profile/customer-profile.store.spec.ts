@@ -592,6 +592,31 @@ describe('CustomerProfileStore', () => {
       expect(toast.error).not.toHaveBeenCalled();
     });
 
+    it('si solo falla completar el código DANE, no avisa de la dirección', async () => {
+      const customersApi = TestBed.inject(CustomersService) as unknown as {
+        updateCustomerAddress: jasmine.Spy;
+      };
+      customersApi.updateCustomerAddress.and.returnValue(throwError(() => ({ status: 500 })));
+      store.load(5);
+      await flush();
+
+      const ok = await store.updateCustomer(
+        { document_number: '9988776655' },
+        {
+          existingAddressId: 91,
+          dto: { municipality_code: '05001' },
+          municipalityCodeOnly: true,
+        },
+      );
+
+      expect(ok).toBeTrue();
+      expect(customersApi.updateCustomerAddress).toHaveBeenCalledOnceWith(91, {
+        municipality_code: '05001',
+      });
+      expect(toast.success).toHaveBeenCalledOnceWith('Cliente actualizado');
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
     it('si se guarda el cliente pero falla la dirección, avisa qué se guardó y qué no', async () => {
       const customersApi = TestBed.inject(CustomersService) as unknown as {
         updateCustomer: jasmine.Spy;

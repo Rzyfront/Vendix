@@ -1,4 +1,4 @@
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PriceTierCacheService } from '../../../price-tiers/services';
 import { PriceTier } from '../../../price-tiers/interfaces';
 import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
@@ -36,6 +36,7 @@ class AddressFormFieldsStubComponent {
   readonly showErrors = input<boolean>(false);
   readonly addressChange = output<AddressPayload>();
   readonly validChange = output<boolean>();
+  readonly locatingChange = output<boolean>();
 }
 
 const ADDRESS: AddressPayload = {
@@ -873,6 +874,91 @@ describe('CustomerModalComponent — dirección con el formulario real (QUI-1267
     expect(edits[0]?.dto).toEqual(
       jasmine.objectContaining({ latitude: '4.7', longitude: '-74.1' }),
     );
+  });
+
+  const openWith = async (address: Record<string, unknown>) => {
+    const saved = (CUSTOMER as unknown as { addresses: object[] }).addresses[0];
+    fixture.componentRef.setInput('customer', {
+      ...CUSTOMER,
+      addresses: [{ ...saved, ...address }],
+    });
+    await settle();
+    await settle();
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.municipality_code).toBe('11001');
+  };
+  const LEGACY = { city: 'Bogota', state_province: 'Bogota', municipality_code: null };
+  const CODE_ONLY: PendingCustomerAddressEdit = {
+    existingAddressId: 91,
+    dto: { municipality_code: '11001' },
+    municipalityCodeOnly: true,
+  };
+
+  it('dirección antigua sin código DANE y sin tocar: completa solo el código', async () => {
+    await openWith({ ...LEGACY, type: 'billing', is_primary: false });
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('sin código DANE y guardando desde el modo rápido: también completa solo el código', async () => {
+    await openWith(LEGACY);
+    component.switchToQuick();
+    await settle();
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('si la ficha no trae el dato del código, no lo da por vacío', async () => {
+    await openWith({ ...LEGACY, municipality_code: undefined });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('sin código DANE pero con la calle cambiada: envía la dirección completa', async () => {
+    await openWith(LEGACY);
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    component.onSubmit();
+    expect(edits[0]?.municipalityCodeOnly).toBeFalsy();
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({
+        address_line_1: 'Carrera 43A # 1-50',
+        municipality_code: '11001',
+      }),
+    );
+  });
+
+  it('sin deferAddressSave: si falla completar el código, guarda el cliente sin avisos', async () => {
+    await openWith(LEGACY);
+    fixture.componentRef.setInput('deferAddressSave', false);
+    await settle();
+    const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+    const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+    service.updateCustomerAddress.and.returnValue(throwError(() => ({ status: 500 })));
+    const saves: CreateCustomerRequest[] = [];
+    component.save.subscribe((data) => saves.push(data));
+
+    component.onSubmit();
+
+    expect(service.updateCustomerAddress).toHaveBeenCalledOnceWith(91, {
+      municipality_code: '11001',
+    });
+    expect(saves.length).toBe(1);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('guardar antes de que el mapa responda: no conserva el punto anterior', () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Sin esperar el debounce: el formulario aún tiene las coordenadas viejas.
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+    component.onSubmit();
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
   });
 
   it('calle nueva que el mapa no ubica: envía las coordenadas en null', async () => {

@@ -534,6 +534,7 @@ function areAddressPayloadsEqual(
                 [showErrors]="addressShowErrors()"
                 (addressChange)="onAddressChange($event)"
                 (validChange)="onAddressValid($event)"
+                (locatingChange)="addressLocating.set($event)"
               ></app-address-form-fields>
             </div>
           </section>
@@ -748,6 +749,13 @@ export class CustomerModalComponent {
   readonly addressPayload = signal<AddressPayload | null>(null);
   /** Validez del formulario hijo. */
   readonly addressValid = signal(false);
+  /** El formulario hijo aún busca en el mapa la dirección recién escrita. */
+  readonly addressLocating = signal(false);
+  /**
+   * Si la dirección estaba tocada al pasar a modo rápido, donde el formulario
+   * hijo deja de existir; `null` si nunca se pasó.
+   */
+  private addressTouchedOnQuick: boolean | null = null;
   /**
    * `true` tras el primer intento de guardar. Junto con el prefill enciende
    * `showErrors` en la dirección para que los obligatorios vacíos salgan en
@@ -780,7 +788,8 @@ export class CustomerModalComponent {
       phone_number: addr.phone_number ?? null,
       latitude: lat,
       longitude: lng,
-      municipality_code: addr.municipality_code ?? null,
+      // Sin `?? null`: `undefined` (la ficha no trae el dato) no es «sin código».
+      municipality_code: addr.municipality_code,
     };
   });
 
@@ -1194,6 +1203,7 @@ export class CustomerModalComponent {
         // cuando el hijo aplique el effect de prefill.
         this.addressPayload.set(null);
         this.addressValid.set(false);
+        this.addressLocating.set(false);
         // Editar: arrancar en advanced para mostrar todos los campos DIAN.
         this.mode.set('advanced');
         this.needsInvoicing.set(true);
@@ -1363,6 +1373,7 @@ export class CustomerModalComponent {
 
   /** Cambia del modal rápido (md) al modal completo (DIAN). */
   switchToAdvanced(): void {
+    if (this.mode() === 'quick') this.addressLocating.set(false);
     this.mode.set('advanced');
     this.needsInvoicing.set(true);
     this.applyModeValidators('advanced');
@@ -1374,6 +1385,7 @@ export class CustomerModalComponent {
 
   /** Vuelve del modal completo al modal rápido. */
   switchToQuick(): void {
+    this.addressTouchedOnQuick = this.addressFormRef()?.form.dirty ?? null;
     this.mode.set('quick');
     this.needsInvoicing.set(false);
     this.applyModeValidators('quick');
@@ -1455,14 +1467,13 @@ export class CustomerModalComponent {
       return true;
     }
     const coordsChanged = !areAddressCoordsEqual(initial, payload);
-    const addressForm = this.addressFormRef();
-    if (addressForm) {
-      if (
-        !addressForm.form.dirty &&
-        !(payload.pin_confirmed === true && coordsChanged)
-      ) {
-        return false;
-      }
+    const touched =
+      this.addressFormRef()?.form.dirty ?? this.addressTouchedOnQuick;
+    if (
+      touched === false &&
+      !(payload.pin_confirmed === true && coordsChanged)
+    ) {
+      return false;
     }
     return !areAddressPayloadsEqual(initial, payload);
   }
@@ -1472,13 +1483,52 @@ export class CustomerModalComponent {
     customerId: number,
   ): PendingCustomerAddressEdit | null {
     const payload = this.addressPayload();
-    if (!this.hasAddressChanged() || !payload) {
-      return null;
+    if (!payload) return null;
+    if (!this.hasAddressChanged()) {
+      return this.buildMissingMunicipalityCodeEdit(payload);
     }
+    // Mientras el mapa busca la dirección nueva, las coordenadas del
+    // formulario son de la anterior: no se guardan con el texto nuevo.
+    const current = this.addressLocating()
+      ? { ...payload, latitude: null, longitude: null }
+      : payload;
     const existingAddressId = this.existingAddressId();
+    if (existingAddressId == null) {
+      return {
+        existingAddressId: null,
+        dto: this.mapAddressToDto(current, customerId),
+      };
+    }
     return {
       existingAddressId,
-      dto: this.mapAddressToDto(payload, customerId, existingAddressId != null),
+      dto: this.mapAddressToDto(current, customerId, true),
+    };
+  }
+
+  /**
+   * Dirección antigua guardada sin código DANE y sin tocar: completa solo ese
+   * código con el municipio que el formulario resolvió por nombre. Sin él la
+   * factura electrónica se bloquea con `CITY_CODE_REQUIRED`.
+   */
+  private buildMissingMunicipalityCodeEdit(
+    payload: AddressPayload,
+  ): PendingCustomerAddressEdit | null {
+    const existingAddressId = this.existingAddressId();
+    const savedCode = this.existingAddress()?.municipality_code;
+    const resolvedCode = normalizeAddressText(payload.municipality_code);
+    if (
+      existingAddressId == null ||
+      !this.addressValid() ||
+      savedCode === undefined ||
+      normalizeAddressText(savedCode) ||
+      !resolvedCode
+    ) {
+      return null;
+    }
+    return {
+      existingAddressId,
+      dto: { municipality_code: resolvedCode },
+      municipalityCodeOnly: true,
     };
   }
 
@@ -1596,9 +1646,11 @@ export class CustomerModalComponent {
             },
             error: (err: unknown) => {
               console.error('Error saving customer address:', err);
-              this.toast.warning(
-                'No se pudo guardar la dirección. Se intentarán guardar los datos del cliente.',
-              );
+              if (!pendingAddressEdit.municipalityCodeOnly) {
+                this.toast.warning(
+                  'No se pudo guardar la dirección. Se intentarán guardar los datos del cliente.',
+                );
+              }
               this.save.emit(data);
             },
           });

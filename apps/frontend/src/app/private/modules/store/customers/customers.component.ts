@@ -569,7 +569,8 @@ export class CustomersComponent {
               map(() => ({ addressFailed: false })),
               catchError((err: unknown) => {
                 console.error('Error persisting customer address:', err);
-                return of({ addressFailed: true });
+                // Completar el código DANE no lo pidió la persona: no se avisa.
+                return of({ addressFailed: !addressEdit.municipalityCodeOnly });
               }),
             );
           }),

@@ -1,9 +1,10 @@
-import { computed, provideZonelessChangeDetection, signal } from '@angular/core';
+import { computed, CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { SelectorComponent } from '../../../../../../../shared/components';
 import type { CreateCustomerRequest, Customer } from '../../../models/customer.model';
+import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -376,5 +377,43 @@ describe('CustomerProfileSidebarComponent', () => {
       expect(pencil.classList).toContain('min-h-11');
       expect(pencil.classList).toContain('min-w-11');
     });
+  });
+});
+
+describe('CustomerProfileSidebarComponent — conexión con el modal (QUI-1267)', () => {
+  it('difiere la dirección y la entrega al store junto con el cliente', async () => {
+    const store = createStoreMock();
+    await TestBed.configureTestingModule({
+      imports: [CustomerProfileSidebarComponent],
+      providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
+        provideZonelessChangeDetection(),
+        { provide: CustomerProfileStore, useValue: store },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+        { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
+      ],
+    })
+      .overrideComponent(CustomerProfileSidebarComponent, {
+        remove: { imports: [CustomerModalComponent] },
+        add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      })
+      .compileComponents();
+    const fixture = TestBed.createComponent(CustomerProfileSidebarComponent);
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLButtonElement>('[aria-label="Editar datos fiscales"]')!
+      .click();
+    fixture.detectChanges();
+    const modal = fixture.debugElement.query(By.css('app-customer-modal'));
+    expect(modal.nativeElement.deferAddressSave).toBeTrue();
+
+    const edit = { existingAddressId: 1, dto: { municipality_code: '11001' } };
+    modal.triggerEventHandler('addressEdit', edit);
+    modal.triggerEventHandler('save', { first_name: 'Ana' });
+    await fixture.whenStable();
+    expect(store.updateCustomer).toHaveBeenCalledOnceWith({ first_name: 'Ana' }, edit);
   });
 });

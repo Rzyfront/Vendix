@@ -1,5 +1,6 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmTagsManagerModalComponent } from '../../../crm/shared/crm-tags-manager-modal.component';
@@ -306,6 +307,20 @@ describe('CustomerProfileHeaderComponent', () => {
       await state.saveEdit({ first_name: 'Ana' });
       expect(store.updateCustomer).toHaveBeenCalledWith({ first_name: 'Ana' });
       expect(state.editOpen()).toBeFalse();
+    });
+
+    it('wires the form so the address is saved after the customer (QUI-1267)', async () => {
+      const { store } = await setup();
+      q('edit-customer')!.querySelector('button')!.click();
+      fixture.detectChanges();
+      const modal = fixture.debugElement.query(By.css('app-customer-modal'));
+      expect(modal.nativeElement.deferAddressSave).toBeTrue();
+
+      const edit = { existingAddressId: 91, dto: { municipality_code: '05001' } };
+      modal.triggerEventHandler('addressEdit', edit);
+      modal.triggerEventHandler('save', { first_name: 'Ana' });
+      await fixture.whenStable();
+      expect(store.updateCustomer).toHaveBeenCalledOnceWith({ first_name: 'Ana' }, edit);
     });
 
     it('«Agregar teléfono / correo» of the contact chips opens the same form', async () => {

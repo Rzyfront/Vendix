@@ -54,12 +54,23 @@ export interface CustomerAddressPayload {
  * el padre guarde primero al cliente y luego persista la dirección solo si
  * cambió.
  */
-export interface PendingCustomerAddressEdit {
-    /** ID de la dirección existente a actualizar, o `null` si es nueva. */
-    existingAddressId: number | null;
-    /** DTO listo para `updateCustomerAddress` o `createCustomerAddress`. */
-    dto: CustomerAddressPayload;
-}
+export type PendingCustomerAddressEdit =
+    | {
+          /** Dirección nueva: DTO completo para `createCustomerAddress`. */
+          existingAddressId: null;
+          dto: CustomerAddressPayload;
+          municipalityCodeOnly?: false;
+      }
+    | {
+          /** Dirección existente: DTO para `updateCustomerAddress`. */
+          existingAddressId: number;
+          dto: Partial<CustomerAddressPayload>;
+          /**
+           * La persona no tocó la dirección: solo se completa el código DANE
+           * que le faltaba. Si falla, no se avisa.
+           */
+          municipalityCodeOnly?: boolean;
+      };
 
 /** Payload de `POST /store/customers/:id/locations`. */
 export type CustomerLocationPayload = Omit<

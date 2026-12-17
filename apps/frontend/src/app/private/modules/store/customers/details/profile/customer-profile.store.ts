@@ -328,7 +328,8 @@ export class CustomerProfileStore {
             : this.customersApi.createCustomerAddress(addressEdit.dto);
         await firstValueFrom(addressReq$);
       } catch {
-        addressFailed = true;
+        // Completar el código DANE no lo pidió la persona: no se avisa.
+        addressFailed = !addressEdit.municipalityCodeOnly;
       }
     }
 

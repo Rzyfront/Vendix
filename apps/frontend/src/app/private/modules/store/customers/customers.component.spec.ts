@@ -1,5 +1,6 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
@@ -168,6 +169,36 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
 
     expect(order).toEqual(['customer', 'address']);
     expect(customersService.updateCustomerAddress).toHaveBeenCalledOnceWith(55, addressEdit.dto);
+    expect(toastService.success).toHaveBeenCalledOnceWith('Cliente actualizado correctamente');
+    expect(component.isModalOpen()).toBeFalse();
+  });
+
+  it('la plantilla conecta el modal: difiere la dirección y entrega addressEdit antes de save', () => {
+    component.openEditModal(existingCustomer);
+    fixture.detectChanges();
+    const modal = fixture.debugElement.query(By.css('app-customer-modal'));
+    expect(modal.nativeElement.deferAddressSave).toBeTrue();
+
+    modal.triggerEventHandler('addressEdit', addressEdit);
+    modal.triggerEventHandler('save', payload);
+
+    expect(customersService.updateCustomer).toHaveBeenCalledOnceWith(12, payload);
+    expect(customersService.updateCustomerAddress).toHaveBeenCalledOnceWith(55, addressEdit.dto);
+  });
+
+  it('si solo falla completar el código DANE, no avisa de la dirección', () => {
+    customersService.updateCustomerAddress.and.returnValue(throwError(() => ({ status: 500 })));
+
+    component.openEditModal(existingCustomer);
+    component.onAddressEdit({
+      existingAddressId: 55,
+      dto: { municipality_code: '05001' },
+      municipalityCodeOnly: true,
+    });
+    component.onSave(payload);
+
+    expect(customersService.updateCustomerAddress).toHaveBeenCalledTimes(1);
+    expect(toastService.warning).not.toHaveBeenCalled();
     expect(toastService.success).toHaveBeenCalledOnceWith('Cliente actualizado correctamente');
     expect(component.isModalOpen()).toBeFalse();
   });
