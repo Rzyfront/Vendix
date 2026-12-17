@@ -1,5 +1,9 @@
-import { DestroyRef, signal } from '@angular/core';
-import { Subject } from 'rxjs';
+import { DestroyRef, provideZonelessChangeDetection, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, Router } from '@angular/router';
+import { Actions } from '@ngrx/effects';
+import { Store } from '@ngrx/store';
+import { NEVER, Subject, of } from 'rxjs';
 import { FormArray, FormControl, FormGroup } from '@angular/forms';
 import { AIU_TAXABLE_BUCKETS_BY_BASIS } from '../../../../../../core/utils/invoice-profile-config.contract';
 import { computeLineMath } from '../../utils/invoice-line-math';
@@ -7,7 +11,23 @@ import type {
   TaxOption,
   TaxSelection,
 } from '../../../../../../shared/components/tax-selector';
-import type { Customer } from '../../../customers/models/customer.model';
+import type {
+  Customer,
+  ExternalCustomerLookupResult,
+} from '../../../customers/models/customer.model';
+import { CustomersService } from '../../../customers/services/customers.service';
+import { InvoicingService } from '../../services/invoicing.service';
+import { InvoiceEmitReadinessService } from '../../services/invoice-emit-readiness.service';
+import { ExchangeRateService } from '../../services/exchange-rate.service';
+import { InvoiceProfileService } from '../../services/invoice-profile.service';
+import { InvoiceTaxCatalogService } from '../../components/invoice-create/invoice-tax-catalog.service';
+import { InvoiceAiuSettingsService } from '../../components/invoice-create/invoice-aiu-settings.service';
+import { InvoiceWithholdingCatalogService } from '../../components/invoice-create/invoice-withholding-catalog.service';
+import { DialogService } from '../../../../../../shared/components/index';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import {
   InvoiceCreatePageComponent,
   addressPayloadToAcquirerAddress,
@@ -1811,5 +1831,161 @@ describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
     expect(page.toastService.error).toHaveBeenCalledOnceWith(message);
     expect(page.selectCustomer).not.toHaveBeenCalled();
     expect(page.linkingConflictingCustomer()).toBeFalse();
+  });
+});
+
+/**
+ * QUI-1266 — Como quien factura, quiero corregir el número buscado sin ver el
+ * resultado anterior ni que el sistema elija un cliente por mí.
+ */
+describe('invoice-create-page · corregir el número buscado (QUI-1266)', () => {
+  interface SearchMethods {
+    onCustomerQuery(event: Event): void;
+    onCustomerSearchResults(term: string, results: Customer[]): void;
+  }
+  const methods = InvoiceCreatePageComponent.prototype as unknown as SearchMethods;
+  const ana = { id: 7, document_number: '10203040' } as Customer;
+  const setup = () => {
+    const page = {
+      customerQuery: signal(''),
+      customerResults: signal<Customer[]>([]),
+      externalResult: signal<unknown>(null),
+      externalLoading: signal(false),
+      clearExternalLookup: jasmine.createSpy('clearExternalLookup'),
+      customerSearch$: new Subject<string>(),
+      lookupDocumentThenExternal: jasmine.createSpy('lookupDocumentThenExternal'),
+      selectCustomer: jasmine.createSpy('selectCustomer'),
+    };
+    const type = (value: string) =>
+      methods.onCustomerQuery.call(page, { target: { value } } as unknown as Event);
+    const answer = (term: string, results: Customer[]) =>
+      methods.onCustomerSearchResults.call(page, term, results);
+    return { page, type, answer };
+  };
+
+  it('al cambiar el número quita los resultados anteriores e ignora la respuesta tardía', () => {
+    const { page, type, answer } = setup();
+    type('10203040');
+    answer('10203040', [ana]);
+    expect(page.customerResults()).toEqual([ana]);
+
+    type('99999999');
+    expect(page.customerResults()).toEqual([]);
+    answer('10203040', [ana]);
+    expect(page.customerResults()).toEqual([]);
+  });
+
+  it('un número con el mismo prefijo ofrece el cliente en la lista, sin elegirlo', () => {
+    const { page, type, answer } = setup();
+    type('102030');
+    answer('102030', [ana]);
+    expect(page.customerResults()).toEqual([ana]);
+    expect(page.selectCustomer).not.toHaveBeenCalled();
+  });
+
+  it('sin coincidencias sigue consultando el documento exacto', () => {
+    const { page, type, answer } = setup();
+    type('900123456');
+    answer('900123456', []);
+    expect(page.lookupDocumentThenExternal).toHaveBeenCalledOnceWith('900123456');
+  });
+});
+
+/**
+ * QUI-1266 — la página real (constructor incluido, sin plantilla): lo que se
+ * teclea pasa por el debounce y el `switchMap` de verdad.
+ */
+describe('invoice-create-page · volver a buscar el mismo número (QUI-1266)', () => {
+  const ana = { id: 7, first_name: 'Ana', document_number: '10203040' } as Customer;
+  let page: InvoiceCreatePageComponent;
+  let customers: jasmine.SpyObj<CustomersService>;
+
+  const search = (value: string) => {
+    page.onCustomerQuery({ target: { value } } as unknown as Event);
+    jasmine.clock().tick(300);
+  };
+
+  beforeEach(() => {
+    customers = jasmine.createSpyObj<CustomersService>('CustomersService', [
+      'getCustomers',
+      'getCustomer',
+      'lookupByDocument',
+      'lookupExternalByDocument',
+    ]);
+    customers.getCustomers.and.returnValue(of({ data: [ana] }) as never);
+    customers.getCustomer.and.returnValue(NEVER);
+    customers.lookupByDocument.and.returnValue(of(null));
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CustomersService, useValue: customers },
+        {
+          provide: Store,
+          useValue: { select: () => of([]), selectSignal: () => signal(null), dispatch: () => undefined },
+        },
+        { provide: Actions, useValue: NEVER },
+        { provide: Router, useValue: {} },
+        { provide: ActivatedRoute, useValue: {} },
+        { provide: InvoicingService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: {} },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
+        { provide: InvoiceTaxCatalogService, useValue: { catalogState: signal(null) } },
+        { provide: InvoiceAiuSettingsService, useValue: {} },
+        { provide: InvoiceWithholdingCatalogService, useValue: {} },
+        { provide: ExchangeRateService, useValue: {} },
+        { provide: InvoiceEmitReadinessService, useValue: {} },
+        { provide: InvoiceProfileService, useValue: {} },
+        { provide: PrintGatewayClientService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota', settings: signal(null) } },
+      ],
+    });
+    page = TestBed.runInInjectionContext(() => new InvoiceCreatePageComponent());
+    jasmine.clock().install();
+    jasmine.clock().mockDate(new Date(2026, 11, 17));
+  });
+
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('elegir, «Cambiar cliente» y repetir el número consulta otra vez', () => {
+    search('10203040');
+    page.selectCustomer(page.customerResults()[0]);
+    page.changeCustomer();
+    expect(page.customerResults()).toEqual([]);
+
+    search('10203040');
+    expect(customers.getCustomers).toHaveBeenCalledTimes(2);
+    expect(page.customerResults()).toEqual([ana]);
+  });
+
+  it('cambiar el número y dejarlo igual corta la consulta externa vieja: no pisa la identidad hallada', () => {
+    const first = new Subject<ExternalCustomerLookupResult>();
+    const second = new Subject<ExternalCustomerLookupResult>();
+    const found = { found: true } as ExternalCustomerLookupResult;
+    customers.getCustomers.and.returnValue(of({ data: [] }) as never);
+    customers.lookupExternalByDocument.and.returnValues(first, second);
+
+    search('900123456');
+    expect(first.observed).toBeTrue();
+    page.onCustomerQuery({ target: { value: '9001234567' } } as unknown as Event);
+    expect(first.observed).toBeFalse();
+    search('900123456');
+
+    second.next(found);
+    first.next({ found: false, unavailable: true });
+    expect(page.externalResult()).toBe(found);
+    expect(page.externalLoading()).toBeFalse();
+  });
+
+  it('elegir un cliente corta la consulta por documento en vuelo', () => {
+    const lookup = new Subject<Customer | null>();
+    customers.getCustomers.and.returnValue(of({ data: [] }) as never);
+    customers.lookupByDocument.and.returnValue(lookup);
+    search('900123456');
+    expect(page.externalLoading()).toBeTrue();
+
+    page.selectCustomer(ana);
+    expect(lookup.observed).toBeFalse();
+    expect(page.externalLoading()).toBeFalse();
   });
 });

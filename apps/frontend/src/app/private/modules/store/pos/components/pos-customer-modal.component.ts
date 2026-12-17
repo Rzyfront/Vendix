@@ -17,7 +17,7 @@ import {
   FormGroup,
   Validators,
   ReactiveFormsModule } from '@angular/forms';
-import { Subject, Subscription, debounceTime, distinctUntilChanged, take } from 'rxjs';
+import { Subject, Subscription, catchError, map, of, switchMap, take } from 'rxjs';
 
 
 import {
@@ -169,13 +169,21 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
     
       <!-- Modal Content -->
         <!-- Search Step -->
-        @if (currentStep() === 'search') {
+        <!-- isOpen(): el contenido proyectado no se destruye al cerrar app-modal; así el
+             buscador nace limpio en cada apertura y su debounce pendiente muere al cerrar. -->
+        @if (isOpen() && currentStep() === 'search') {
           <div class="space-y-4">
             <app-inputsearch
               placeholder="Buscar por nombre, email o documento..."
               (search)="onSearch($event)"
               [debounceTime]="300"
             ></app-inputsearch>
+            @if (searching()) {
+              <div role="status" class="flex items-center justify-center gap-2 text-sm text-[var(--color-neutral-600)]">
+                <app-icon name="loader-2" [size]="16" class="animate-spin"></app-icon>
+                Buscando clientes…
+              </div>
+            }
             <!-- Search Results -->
             @if (searchResults().length > 0) {
               <div class="space-y-2">
@@ -227,7 +235,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
               </div>
             }
             <!-- No Results -->
-            @if (searchPerformed() && searchResults().length === 0) {
+            @if (searchPerformed() && searchResults().length === 0 && !searching()) {
               <div
                 class="text-center py-8"
                 >
@@ -471,6 +479,13 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   >
                 </app-input>
               </div>
+              @if (personTypeValue() === 'JURIDICA' && !legalPersonDocumentTypeWarning()) {
+                <!-- QUI-1266 — el tipo queda bloqueado en NIT: decir por qué y cómo cambiarlo. -->
+                <p class="text-xs text-[var(--color-text-secondary)]" data-testid="legal-person-nit-hint">
+                  Una persona jurídica solo puede usar NIT. Para elegir otro tipo de
+                  documento, cambia «Tipo de persona» a Persona natural.
+                </p>
+              }
               @if (existingCustomerMatch()?.field === 'documentNumber') {
                 <ng-container [ngTemplateOutlet]="useExistingCustomerNotice"></ng-container>
               }
@@ -778,6 +793,7 @@ export class PosCustomerModalComponent {
     buildCustomerEstablishmentRows(this.searchResults(), this.searchQuery()),
   );
   readonly searchPerformed = signal(false);
+  readonly searching = signal(false);
 
   // Queue
   readonly queueEntries = signal<QueueEntry[]>([]);
@@ -884,6 +900,8 @@ export class PosCustomerModalComponent {
   /** Consulta en fuentes públicas (RUES, SECOP, RNT; sólo tras un no-encontrado local). */
   readonly externalResult = signal<ExternalCustomerLookupResult | null>(null);
   readonly externalLoading = signal(false);
+  /** Consultas en vuelo de la búsqueda avanzada; se cortan al cambiar el número. */
+  private lookupSub = new Subscription();
 
   /** Salto a creación completa (app-customer-modal canónico). */
   readonly showFullCreate = signal(false);
@@ -908,7 +926,7 @@ export class PosCustomerModalComponent {
           ? 'Selecciona un cliente de la cola de espera'
           : 'Agrega un nuevo cliente para la venta actual',
   );
-private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
+private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap search stream
   private hostRef = inject(ElementRef);
   private dialogService = inject(DialogService);
   private fb = inject(FormBuilder);
@@ -1168,40 +1186,39 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     legal.updateValueAndValidity({ emitEvent: false });
   }
 
+  /**
+   * QUI-1266 — sin `distinctUntilChanged`: este stream sobrevive al cierre del
+   * modal y, con él, volver a buscar el mismo número no consultaba hasta
+   * refrescar la página. `app-inputsearch` ya aplica debounce y filtra repetidos
+   * (se recrea en cada apertura, ver template); el `switchMap` descarta la
+   * respuesta de la búsqueda anterior.
+   */
   private setupSearchSubscription(): void {
     this.searchSubject$
-      .pipe(debounceTime(300), distinctUntilChanged(), takeUntilDestroyed(this.destroyRef))
-      .subscribe((query) => {
-        if (query.trim()) {
-          this.performSearch(query);
-        } else {
+      .pipe(
+        switchMap((query) => {
           this.searchResults.set([]);
-          this.searchPerformed.set(false);
-        }
+          this.searchQuery.set(query.trim());
+          if (!query.trim()) return of(null);
+          this.searching.set(true);
+          return this.customerService
+            .searchCustomers({ query, limit: 10 })
+            .pipe(
+              map((response) => response.data || []),
+              catchError(() => of([] as PosCustomer[])),
+            );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((customers) => {
+        this.searchResults.set(customers ?? []);
+        this.searchPerformed.set(customers !== null);
+        this.searching.set(false);
       });
   }
 
   onSearch(query: string): void {
     this.searchSubject$.next(query);
-  }
-
-  private performSearch(query: string): void {
-    this.searchQuery.set(query.trim());
-    this.loading.set(true);
-    this.customerService
-      .searchCustomers({ query: query, limit: 10 })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (response) => {
-          this.searchResults.set(response.data || []);
-          this.searchPerformed.set(true);
-          this.loading.set(false);
-        },
-        error: (error) => {
-          this.loading.set(false);
-          this.searchResults.set([]);
-          this.searchPerformed.set(true);
-        } });
   }
 
   selectCustomer(customer: PosCustomer): void {
@@ -1226,13 +1243,10 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     const doc = this.lookupQuery().trim();
     if (doc.length < 5 || this.lookupLoading()) return;
 
+    this.clearLookup();
     this.lookupLoading.set(true);
-    this.lookupPerformed.set(false);
-    this.lookupResult.set(null);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
 
-    this.customerService
+    const lookup = this.customerService
       .lookupByDocument(doc)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1248,10 +1262,21 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
           this.lookupLoading.set(false);
           this.lookupExternal(doc);
         } });
+    this.lookupSub.add(lookup);
   }
 
   onLookupQueryChange(value: string): void {
     this.lookupQuery.set(value);
+    this.clearLookup();
+  }
+
+  /** QUI-1266 — corta lo que esté en vuelo y borra el resultado anterior de la búsqueda avanzada. */
+  private clearLookup(): void {
+    this.lookupSub.unsubscribe();
+    this.lookupSub = new Subscription();
+    this.lookupResult.set(null);
+    this.lookupPerformed.set(false);
+    this.lookupLoading.set(false);
     this.externalResult.set(null);
     this.externalLoading.set(false);
   }
@@ -1259,15 +1284,14 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   /** Una sola consulta a fuentes públicas por búsqueda; el service nunca lanza. */
   private lookupExternal(doc: string): void {
     this.externalLoading.set(true);
-    this.customersService
+    const external = this.customersService
       .lookupExternalByDocument(doc)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((res) => {
-        // Descarta respuesta rancia si el operador cambió el texto.
-        if (this.lookupQuery().trim() !== doc) return;
         this.externalResult.set(res);
         this.externalLoading.set(false);
       });
+    this.lookupSub.add(external);
   }
 
   createFromExternal(): void {
@@ -1318,11 +1342,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
   switchToSearchMode(): void {
     this.currentStep.set('search');
     this.customerForm.reset();
-    this.searchResults.set([]);
-    this.searchPerformed.set(false);
+    this.searchSubject$.next('');
     this.lookupQuery.set('');
-    this.lookupResult.set(null);
-    this.lookupPerformed.set(false);
+    this.clearLookup();
   }
 
   /** Plain methods (not computed): read the row fresh on each CD run. */
@@ -1904,11 +1926,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
     this.existingCustomerMatch.set(null);
     this.customerForm.reset();
     this.currentStep.set('search');
-    this.searchResults.set([]);
-    this.searchPerformed.set(false);
+    this.searchSubject$.next('');
     this.lookupQuery.set('');
-    this.lookupResult.set(null);
-    this.lookupPerformed.set(false);
+    this.clearLookup();
     this.queueEntries.set([]);
     this.queueQrData.set(null);
     this.showFullCreate.set(false);

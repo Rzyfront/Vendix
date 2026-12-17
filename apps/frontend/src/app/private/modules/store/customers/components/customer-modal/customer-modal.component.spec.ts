@@ -247,6 +247,23 @@ describe('CustomerModalComponent', () => {
       expect(raw.document_number).toBe('900123456');
       expect(raw.legal_name).toBe('Acme S.A.S');
     });
+
+    it('QUI-1266: persona jurídica explica por qué el tipo queda en NIT y cómo cambiarlo', async () => {
+      await open({
+        initialValues: { person_type: 'JURIDICA', document_type: 'NIT', document_number: '900123456' },
+      });
+      component.switchToAdvanced();
+      await settle();
+      const hint = () =>
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="legal-person-nit-hint"]');
+      expect(component.form.controls['document_type'].disabled).toBeTrue();
+      expect(hint()?.textContent).toContain('cambia «Tipo de persona» a Persona natural');
+
+      component.form.patchValue({ person_type: 'NATURAL' });
+      await settle();
+      expect(component.form.controls['document_type'].enabled).toBeTrue();
+      expect(hint()).toBeNull();
+    });
   });
 
   describe('onSubmit en modo completo', () => {

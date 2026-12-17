@@ -36,7 +36,6 @@ import {
 import {
   catchError,
   debounceTime,
-  distinctUntilChanged,
   filter,
   finalize,
   map,
@@ -2927,6 +2926,13 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                     </button>
                   </div>
                 </div>
+                @if (isLinkedToExistingCustomer()) {
+                  <p class="-mt-1 mb-3 text-xs text-[var(--color-text-secondary)]">
+                    La identificación y el nombre vienen de la ficha y aquí no se
+                    editan. Para corregirlos usa «Editar ficha del cliente»;
+                    para elegir otro, «Cambiar cliente».
+                  </p>
+                }
               }
 
               @if (acquirerMissing().length > 0) {
@@ -6129,6 +6135,8 @@ export class InvoiceCreatePageComponent implements OnInit {
   /** Consulta RUES/fuentes públicas del documento buscado sin coincidencias. */
   readonly externalResult = signal<ExternalCustomerLookupResult | null>(null);
   readonly externalLoading = signal(false);
+  /** Consultas por documento en vuelo; se cortan al cambiar el texto o elegir cliente. */
+  private externalLookupSub = new Subscription();
 
   /**
    * El operador pidió ver los campos de un cliente vinculado completo
@@ -8665,30 +8673,27 @@ export class InvoiceCreatePageComponent implements OnInit {
 
     // Búsqueda de clientes. `switchMap` cancela la petición anterior: un
     // tecleo rápido no puede dejar que una respuesta vieja pise a una nueva.
+    // Sin `distinctUntilChanged` (QUI-1266): tras «Cambiar cliente», buscar el
+    // mismo número otra vez no consultaba hasta refrescar la página.
     this.customerSearch$
       .pipe(
         debounceTime(300),
-        distinctUntilChanged(),
         switchMap((term) =>
-          term.trim().length < 2
+          (term.trim().length < 2
             ? of([] as Customer[])
             : this.customersService
                 .getCustomers(1, 10, { search: term.trim() })
                 .pipe(
                   map((response) => response?.data ?? []),
                   catchError(() => of([] as Customer[])),
-                ),
+                )
+          ).pipe(map((results) => ({ term: term.trim(), results }))),
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((results) => {
-        this.customerResults.set(results);
-        // Sin cliente local y el término parece un documento → RUES.
-        const term = this.customerQuery().trim();
-        if (results.length === 0 && isDocumentLikeTerm(term)) {
-          this.lookupDocumentThenExternal(term);
-        }
-      });
+      .subscribe(({ term, results }) =>
+        this.onCustomerSearchResults(term, results),
+      );
   }
 
   get itemsArray(): FormArray {
@@ -9874,9 +9879,32 @@ export class InvoiceCreatePageComponent implements OnInit {
   onCustomerQuery(event: Event): void {
     const term = (event.target as HTMLInputElement).value;
     this.customerQuery.set(term);
+    this.customerResults.set([]);
+    this.clearExternalLookup();
+    this.customerSearch$.next(term);
+  }
+
+  /**
+   * QUI-1266 — corta la consulta por documento en vuelo y borra su resultado.
+   * Comparar el texto no basta: si el operador lo cambia y lo vuelve a dejar
+   * igual, la respuesta vieja pasaría el filtro y pisaría a la nueva.
+   */
+  private clearExternalLookup(): void {
+    this.externalLookupSub.unsubscribe();
+    this.externalLookupSub = new Subscription();
     this.externalResult.set(null);
     this.externalLoading.set(false);
-    this.customerSearch$.next(term);
+  }
+
+  /** Sólo ofrece los resultados en la lista: elegir siempre es un clic. */
+  private onCustomerSearchResults(term: string, results: Customer[]): void {
+    // Descarta respuesta rancia: el texto cambió o ya se eligió un cliente.
+    if (this.customerQuery().trim() !== term) return;
+    this.customerResults.set(results);
+    // Sin cliente local y el término parece un documento → RUES.
+    if (results.length === 0 && isDocumentLikeTerm(term)) {
+      this.lookupDocumentThenExternal(term);
+    }
   }
 
   /**
@@ -9890,7 +9918,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   private lookupDocumentThenExternal(doc: string): void {
     this.externalLoading.set(true);
     const digits = doc.split('-')[0].replace(/\D/g, '');
-    this.customersService
+    const lookup = this.customersService
       .lookupByDocument(digits)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((found) => {
@@ -9902,6 +9930,7 @@ export class InvoiceCreatePageComponent implements OnInit {
         }
         this.lookupExternal(doc);
       });
+    this.externalLookupSub.add(lookup);
   }
 
   /**
@@ -9910,7 +9939,7 @@ export class InvoiceCreatePageComponent implements OnInit {
    */
   private lookupExternal(doc: string): void {
     this.externalLoading.set(true);
-    this.customersService
+    const external = this.customersService
       .lookupExternalByDocument(doc)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((res) => {
@@ -9919,6 +9948,7 @@ export class InvoiceCreatePageComponent implements OnInit {
         this.externalResult.set(res);
         this.externalLoading.set(false);
       });
+    this.externalLookupSub.add(external);
   }
 
   /** «Crear manualmente»: alta con el documento digitado. */
@@ -9930,8 +9960,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   private openCustomerCreateWith(
     prefill: Partial<CustomerModalPrefill> | null,
   ): void {
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearExternalLookup();
     this.customerQuery.set('');
     this.customerResults.set([]);
     this.customerModalTarget.set(null);
@@ -9960,8 +9989,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.acquirerEditing.set(false);
     this.customerResults.set([]);
     this.customerQuery.set('');
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearExternalLookup();
     // La búsqueda paginada no siempre trae la dirección: se pide la ficha
     // completa antes de dar por faltante lo que sí está guardado.
     if (customerNeedsFullRecord(customer)) {
@@ -10042,8 +10070,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.acquirerMoreOpen.set(false);
     this.customerQuery.set('');
     this.customerResults.set([]);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearExternalLookup();
   }
 
   /**
@@ -10075,8 +10102,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.linkedCustomerLabel.set(name ? name + ' (se creará al emitir)' : null);
     this.customerQuery.set('');
     this.customerResults.set([]);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearExternalLookup();
   }
 
   // ── Borrador IA («Cargar documentos») ───────────────────────
@@ -12305,8 +12331,7 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.linkedCustomerLabel.set(null);
     this.customerQuery.set('');
     this.customerResults.set([]);
-    this.externalResult.set(null);
-    this.externalLoading.set(false);
+    this.clearExternalLookup();
     this.linkedCustomer.set(null);
     this.acquirerEditing.set(false);
     this.acquirerMoreOpen.set(false);

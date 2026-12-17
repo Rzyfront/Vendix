@@ -886,3 +886,257 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
     });
   });
 });
+
+/**
+ * QUI-1266 — Como cajero en el POS, quiero corregir o volver a buscar un número
+ * de documento después de elegir un cliente, sin refrescar la página.
+ */
+describe('PosCustomerModalComponent — corregir y volver a buscar (QUI-1266)', () => {
+  let fixture: ComponentFixture<PosCustomerModalComponent>;
+  let component: PosCustomerModalComponent;
+  let service: jasmine.SpyObj<PosCustomerService>;
+  let external: jasmine.Spy;
+
+  const ana = {
+    id: 1, email: 'ana@test.co', first_name: 'Ana', document_type: 'CC', document_number: '10203040',
+    created_at: new Date(), updated_at: new Date(),
+  } as PosCustomer;
+  const page = (data: PosCustomer[]) => ({ data, total: data.length, page: 1, limit: 10, totalPages: 1 });
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+  const lookupInput = () =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>(
+      'input[placeholder="Ingrese cédula o NIT..."]',
+    )!;
+  const type = async (value: string) => {
+    const el = lookupInput();
+    el.value = value;
+    el.dispatchEvent(new Event('input'));
+    await settle();
+  };
+  const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  beforeEach(async () => {
+    service = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', [
+      'searchCustomers',
+      'lookupByDocument',
+    ]);
+    service.searchCustomers.and.returnValue(of(page([ana])));
+    service.lookupByDocument.and.returnValue(of(ana));
+    external = jasmine.createSpy('lookupExternalByDocument').and.returnValue(of({ found: false }));
+    TestBed.configureTestingModule({
+      imports: [PosCustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({ initialState: { tenant: {} } }),
+        { provide: PosCustomerService, useValue: service },
+        { provide: CustomersService, useValue: { lookupExternalByDocument: external } },
+        { provide: PosQueueService, useValue: {} },
+        { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreContextService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']),
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(PosCustomerModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+  });
+
+  it('con un resultado a la vista el número se puede cambiar y el resultado anterior desaparece', async () => {
+    await type('10203040');
+    component.onDocumentLookup();
+    await settle();
+    expect(text()).toContain('ana@test.co');
+
+    expect(lookupInput().disabled).toBeFalse();
+    expect(lookupInput().readOnly).toBeFalse();
+    await type('1020304');
+
+    expect(text()).not.toContain('ana@test.co');
+    expect(component.lookupPerformed()).toBeFalse();
+    component.onDocumentLookup();
+    expect(service.lookupByDocument.calls.allArgs()).toEqual([['10203040'], ['1020304']]);
+  });
+
+  it('una respuesta tardía del número anterior no aparece y se puede buscar el nuevo de inmediato', async () => {
+    const slow = new Subject<PosCustomer | null>();
+    service.lookupByDocument.and.returnValues(slow, of(null));
+    await type('10203040');
+    component.onDocumentLookup();
+    await type('99999999');
+    expect(component.lookupLoading()).toBeFalse();
+
+    component.onDocumentLookup();
+    slow.next(ana);
+    await settle();
+
+    expect(service.lookupByDocument).toHaveBeenCalledTimes(2);
+    expect(component.lookupResult()).toBeNull();
+    expect(external).toHaveBeenCalledOnceWith('99999999');
+  });
+
+  it('cerrar el modal descarta la consulta en vuelo', async () => {
+    const slow = new Subject<PosCustomer | null>();
+    service.lookupByDocument.and.returnValue(slow);
+    await type('10203040');
+    component.onDocumentLookup();
+    component.onModalClosed();
+    slow.next(ana);
+
+    expect(component.lookupResult()).toBeNull();
+    expect(component.lookupLoading()).toBeFalse();
+  });
+
+  it('un número con el mismo prefijo de un cliente no lo elige: solo el clic en «Seleccionar»', async () => {
+    const emitted: PosCustomer[] = [];
+    component.customerSelected.subscribe((c) => emitted.push(c));
+
+    await type('102030');
+    component.onSearch('102030');
+    component.onDocumentLookup();
+    await settle();
+    expect(emitted).toEqual([]);
+    expect(lookupInput().disabled).toBeFalse();
+
+    component.selectCustomer(ana);
+    expect(emitted).toEqual([ana]);
+  });
+
+  it('tras elegir, volver a buscar el mismo número consulta otra vez sin refrescar', () => {
+    component.onSearch('10203040');
+    component.selectRow(component.searchRows()[0]);
+    expect(component.searchRows()).toEqual([]);
+
+    component.onSearch('10203040');
+    expect(service.searchCustomers).toHaveBeenCalledTimes(2);
+    expect(component.searchRows().length).toBe(1);
+  });
+
+  it('en la búsqueda general gana la última: la respuesta vieja se descarta', () => {
+    const slow = new Subject<ReturnType<typeof page>>();
+    service.searchCustomers.and.returnValues(slow, of(page([])));
+    component.onSearch('1020');
+    component.onSearch('9999');
+    slow.next(page([ana]));
+
+    expect(component.searchResults()).toEqual([]);
+  });
+
+  it('persona jurídica: explica por qué el tipo queda en NIT y al pasar a natural lo libera', async () => {
+    component.switchToCreateMode();
+    component.customerForm.patchValue({ personType: 'JURIDICA' });
+    await settle();
+    expect(component.customerForm.controls['documentType'].disabled).toBeTrue();
+    expect(text()).toContain('Una persona jurídica solo puede usar NIT');
+    expect(text()).toContain('cambia «Tipo de persona» a Persona natural');
+
+    component.customerForm.patchValue({ personType: 'NATURAL' });
+    await settle();
+    expect(component.customerForm.controls['documentType'].enabled).toBeTrue();
+    expect(text()).not.toContain('Una persona jurídica solo puede usar NIT');
+  });
+
+  describe('buscador general escribiendo en el campo real', () => {
+    const searchInput = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('app-inputsearch input')!;
+    const write = (value: string) => {
+      searchInput().value = value;
+      searchInput().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    const wait = (ms: number) => {
+      jasmine.clock().tick(ms);
+      fixture.detectChanges();
+    };
+    const setOpen = (isOpen: boolean) => {
+      fixture.componentRef.setInput('isOpen', isOpen);
+      fixture.detectChanges();
+    };
+    const clickButton = (selector: string) => {
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(selector)!.click();
+      fixture.detectChanges();
+    };
+    const chooseResult = () => clickButton('button[aria-label^="Seleccionar"]');
+
+    beforeEach(() => {
+      // Igual que las pantallas que lo usan: elegir o cerrar baja `isOpen`.
+      component.customerSelected.subscribe(() => fixture.componentRef.setInput('isOpen', false));
+      component.closed.subscribe(() => fixture.componentRef.setInput('isOpen', false));
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date(2026, 11, 17));
+    });
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('tras elegir y reabrir, el campo está vacío y repetir el mismo número consulta otra vez', () => {
+      write('10203040');
+      wait(300);
+      chooseResult();
+      expect(searchInput()).toBeNull();
+
+      setOpen(true);
+      expect(searchInput().value).toBe('');
+      expect(text()).not.toContain('ana@test.co');
+
+      write('10203040');
+      wait(300);
+      expect(service.searchCustomers).toHaveBeenCalledTimes(2);
+      expect(text()).toContain('ana@test.co');
+    });
+
+    for (const [how, leave] of [
+      ['elegir', chooseResult],
+      ['cerrar', () => clickButton('button[aria-label="Cerrar modal"]')],
+    ] as const) {
+      it(`${how} con una búsqueda pendiente la cancela: al reabrir no reaparecen resultados`, () => {
+        write('10203040');
+        wait(300);
+        write('102030401');
+        wait(100);
+        leave();
+        wait(300);
+        expect(service.searchCustomers).toHaveBeenCalledTimes(1);
+
+        setOpen(true);
+        wait(300);
+        expect(service.searchCustomers).toHaveBeenCalledTimes(1);
+        expect(text()).not.toContain('ana@test.co');
+      });
+    }
+
+    it('cada apertura empieza en «Buscar» con el foco en la ventana, no en el campo', async () => {
+      setOpen(false);
+      for (let i = 0; i < 2; i++) {
+        setOpen(true);
+        await Promise.resolve();
+        expect(component.currentStep()).toBe('search');
+        expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+        setOpen(false);
+      }
+    });
+
+    it('mientras consulta muestra «Buscando clientes…»', () => {
+      const slow = new Subject<ReturnType<typeof page>>();
+      service.searchCustomers.and.returnValue(slow);
+      write('10203040');
+      wait(300);
+      expect(text()).toContain('Buscando clientes…');
+
+      slow.next(page([ana]));
+      fixture.detectChanges();
+      expect(text()).not.toContain('Buscando clientes…');
+      expect(text()).toContain('ana@test.co');
+    });
+  });
+});
