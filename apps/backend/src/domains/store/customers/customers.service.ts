@@ -3435,8 +3435,12 @@ export class CustomersService {
     });
   }
 
-  /** 404 si no es un cliente de esta tienda. */
-  async assertStoreCustomer(storeId: number, customerId: number): Promise<void> {
+  /** 404 si no es un cliente de esta tienda. `detail` personaliza el mensaje. */
+  async assertStoreCustomer(
+    storeId: number,
+    customerId: number,
+    detail?: string,
+  ): Promise<void> {
     const customer = await this.prisma.users.findFirst({
       where: {
         id: customerId,
@@ -3445,7 +3449,7 @@ export class CustomersService {
       },
       select: { id: true },
     });
-    if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+    if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001, detail);
   }
 
   /** Enlaza a un cliente de la organización de la tienda; si no lo es, 404. */
