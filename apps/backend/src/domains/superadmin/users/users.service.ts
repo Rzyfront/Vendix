@@ -653,7 +653,7 @@ export class UsersService {
     return omitUserCredentials(updatedUser);
   }
 
-  async unlock(id: number) {
+  async unlock(id: number, adminId?: number) {
     const user = await this.prisma.users.findUnique({
       where: { id },
     });
@@ -679,12 +679,18 @@ export class UsersService {
     });
 
     // QUI-1264: el bloqueo del ingreso se decide por correo, en Redis.
-    await this.loginLockout.clearAccount(updatedUser);
-    await this.audit.logAuth(id, AuditAction.ACCOUNT_UNLOCKED, {
-      method: 'superadmin',
-      organization_id: updatedUser.organization_id,
-      store_id: updatedUser.main_store_id ?? undefined,
-    });
+    const loginWasLocked = await this.loginLockout.clearAccount(updatedUser);
+    if (
+      loginWasLocked ||
+      (user.locked_until && user.locked_until > new Date())
+    ) {
+      await this.audit.logAuth(id, AuditAction.ACCOUNT_UNLOCKED, {
+        method: 'superadmin',
+        unlocked_by: adminId,
+        organization_id: updatedUser.organization_id,
+        store_id: updatedUser.main_store_id ?? undefined,
+      });
+    }
 
     return omitUserCredentials(updatedUser);
   }

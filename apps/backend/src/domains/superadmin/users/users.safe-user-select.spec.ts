@@ -25,6 +25,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
   };
   let service: UsersService;
   let lockout: TestLoginLockoutService;
+  let audit: { logAuth: jest.Mock };
 
   const expectCredentialsOutLockoutIn = (user: unknown) => {
     expect(user).not.toHaveProperty('password');
@@ -46,6 +47,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
     prisma.users.findFirst.mockResolvedValue(withRoles());
     prisma.users.findUnique.mockResolvedValue(fullUserRow(5));
     prisma.users.update.mockResolvedValue(withRoles());
+    audit = { logAuth: jest.fn() };
     lockout = new TestLoginLockoutService();
     service = new UsersService(
       prisma as never,
@@ -61,7 +63,7 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
         }),
       } as never,
       lockout,
-      { logAuth: jest.fn() } as never,
+      audit as never,
     );
   });
 
@@ -94,10 +96,27 @@ describe('Superadmin UsersService — no credentials, lockout kept for the unloc
       expect(await lockout.begin(surface, email)).toBeNull();
     }
 
-    await service.unlock(5);
+    await service.unlock(5, 77);
 
+    expect(audit.logAuth).toHaveBeenCalledTimes(1);
+    expect(audit.logAuth).toHaveBeenCalledWith(
+      5,
+      'ACCOUNT_UNLOCKED',
+      expect.objectContaining({ method: 'superadmin', unlocked_by: 77 }),
+    );
     for (const surface of surfaces) {
       expect(await lockout.begin(surface, email)).not.toBeNull();
     }
+  });
+
+  it.each([
+    ['sin bloqueo', null, 0],
+    ['con un bloqueo vencido', new Date(Date.now() - 60_000), 0],
+    ['con un bloqueo vigente en la cuenta', new Date(Date.now() + 60_000), 1],
+  ])('unlock %s: audita solo si había un bloqueo vigente (QUI-1264)', async (_, locked_until, times) => {
+    prisma.users.findUnique.mockResolvedValue({ ...fullUserRow(5), locked_until });
+    await service.unlock(5, 77);
+    expect(prisma.users.update).toHaveBeenCalledTimes(1);
+    expect(audit.logAuth).toHaveBeenCalledTimes(times);
   });
 });
