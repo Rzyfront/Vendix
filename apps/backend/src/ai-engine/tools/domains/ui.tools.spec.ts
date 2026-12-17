@@ -9,7 +9,7 @@ import {
 /**
  * Paso 9 (P0 UI) + paso 14 (P1/P2 UI) — spec de contrato de las tools
  * clientSide: G1 (fillForm), U-1 (ui_export), G3 (paginación/orden),
- * U-2/U-3/U-4 (tours), U-5 (close_modal), U-6 (confirm_dialog),
+ * U-5 (close_modal), U-6 (confirm_dialog),
  * U-7 (read_selection + `selection` en setFilter), U-8 (explain_screen),
  * G8 (hosts nuevos), G9 (whenReady), G10 (`web_only`) y G12 (auditoría UI).
  *
@@ -31,8 +31,6 @@ import {
  * - ui_close_modal cierra vía `host.closeModal?()` o `no_open_modal`.
  * - ui_confirm_dialog responde el `pendingConfirm` solo con confirmación
  *   explícita previa; `danger` exige la consecuencia escrita por el usuario.
- * - ui_list/start/reset_tour operan sobre el mapa inyectable + estado
- *   `user_settings.config.tours`; nunca fuerzan un tour.
  * - ui_explain_screen compone readScreen + listActions + diagnoseModule.
  */
 function byName(name: string): RegisteredTool {
@@ -248,54 +246,6 @@ describe('ui.tools · ui_confirm_dialog (U-6)', () => {
   });
 });
 
-describe('ui.tools · ui_tour (U-2/U-3/U-4)', () => {
-  it('las 3 declaradas clientSide sin handler', () => {
-    for (const name of ['ui_list_tours', 'ui_start_tour', 'ui_reset_tour']) {
-      const tool = byName(name);
-      expect(tool.clientSide).toBe(true);
-      expect(tool.handler).toBeUndefined();
-      expect(tool.domain).toBe('ui');
-      expect(tool.version).toBe('1');
-    }
-  });
-
-  it('start y reset exigen tour_id; list no pide nada', () => {
-    expect(byName('ui_list_tours').parameters.required ?? []).toEqual([]);
-    expect(byName('ui_start_tour').parameters.required).toEqual(['tour_id']);
-    expect(byName('ui_reset_tour').parameters.required).toEqual(['tour_id']);
-  });
-
-  it('las descripciones fijan nunca-forzar + mapa inyectable', () => {
-    expect(byName('ui_list_tours').description).toContain('nunca lo fuerces');
-    expect(byName('ui_start_tour').description).toContain('ui_list_tours');
-    expect(byName('ui_start_tour').description).toContain('ui_reset_tour');
-    expect(byName('ui_reset_tour').description).toContain('este usuario');
-  });
-
-  it('sad documentado: tour inexistente → unknown_tour + next_step', () => {
-    // Contrato del lado cliente (ramas tour en vexi-ui-command.service.ts):
-    // `tour_id` fuera del mapa inyectable →
-    // `{status: 'unknown_tour', available, next_step}`.
-    const shape = {
-      status: 'unknown_tour',
-      available: expect.any(Array),
-      next_step: expect.any(String),
-    };
-    expect({
-      status: 'unknown_tour',
-      available: [],
-      next_step: 'x',
-    }).toMatchObject(shape);
-  });
-
-  it('sad documentado: tour completado/saltado no se abre sin reset previo', () => {
-    // `TourService.startTour` no-op cuando `canShowTour` es falso; el
-    // dispatcher lo reporta como `already_done` en vez de afirmar que abrió.
-    const shape = { status: 'already_done', next_step: expect.any(String) };
-    expect({ status: 'already_done', next_step: 'x' }).toMatchObject(shape);
-  });
-});
-
 describe('ui.tools · ui_explain_screen (U-8)', () => {
   it('happy: declarada clientSide sin parámetros', () => {
     const tool = byName('ui_explain_screen');
@@ -332,7 +282,7 @@ describe('ui.tools · ui_explain_screen (U-8)', () => {
 });
 
 describe('ui.tools · registro final + web_only (G10)', () => {
-  it('expone exactamente las 25 ui_* (18 previas + U-2..U-8)', () => {
+  it('expone exactamente las 22 ui_* (18 previas + U-5..U-8)', () => {
     expect(uiTools.map((tool) => tool.name)).toEqual([
       'ui_list_modules',
       'ui_explain_module',
@@ -352,9 +302,6 @@ describe('ui.tools · registro final + web_only (G10)', () => {
       'ui_click_action',
       'ui_open_modal',
       'ui_wait_for',
-      'ui_list_tours',
-      'ui_start_tour',
-      'ui_reset_tour',
       'ui_close_modal',
       'ui_confirm_dialog',
       'ui_read_selection',
@@ -362,7 +309,7 @@ describe('ui.tools · registro final + web_only (G10)', () => {
     ]);
   });
 
-  it('las 25 descripciones llevan el marcado web_only (G10)', () => {
+  it('las 22 descripciones llevan el marcado web_only (G10)', () => {
     // Hasta que exista dispatcher móvil, ninguna escritura iniciada desde
     // móvil puede confirmarse: el marcado le dice al modelo que estos
     // comandos solo corren en el panel web.
@@ -371,7 +318,7 @@ describe('ui.tools · registro final + web_only (G10)', () => {
     }
     expect(
       uiTools.filter((tool) => tool.description.includes('web_only')).length,
-    ).toBe(25);
+    ).toBe(22);
   });
 });
 
