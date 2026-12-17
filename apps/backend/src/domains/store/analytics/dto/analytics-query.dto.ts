@@ -6,10 +6,12 @@ import {
   IsEnum,
   IsDateString,
   IsIn,
+  IsInt,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { order_channel_enum } from '@prisma/client';
 import { BaseReportQueryDto } from '@common/reports/base-report-query.dto';
+import { normalizeIntMultiValue } from './multi-value.util';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum DatePreset {
@@ -75,6 +77,18 @@ export class SalesAnalyticsQueryDto extends AnalyticsQueryDto {
   @IsOptional()
   @IsEnum(order_channel_enum)
   channel?: order_channel_enum;
+
+  /** QUI-1284 · Vendedor de la orden (solo «Ventas por vendedor»). */
+  @IsOptional()
+  @Transform(normalizeIntMultiValue)
+  @IsInt({ each: true })
+  seller_user_id?: number[];
+
+  /** QUI-1284 · Órdenes con algún pago recibido por estas personas. */
+  @IsOptional()
+  @Transform(normalizeIntMultiValue)
+  @IsInt({ each: true })
+  collected_by_user_id?: number[];
 }
 
 export class ProductsAnalyticsQueryDto extends AnalyticsQueryDto {
