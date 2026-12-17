@@ -848,4 +848,91 @@ describe('QUI-1271 r1 · el superadmin ve todas las PQRS', () => {
       });
     });
   });
+
+  describe('historial: el motivo, las notas y la persona no pasan al otro lado', () => {
+    const created_at = new Date('2026-12-15T10:00:00Z');
+    const row = (
+      id: number,
+      author: { role: string; organization_id: number } | null,
+    ) => ({
+      id,
+      ticket_id: 80,
+      old_status: 'NEW',
+      new_status: 'OPEN',
+      change_reason: `motivo ${id}`,
+      change_notes: `notas ${id}`,
+      changed_by_user_id: author ? id : null,
+      created_at,
+      changed_by: author && {
+        id,
+        email: `persona${id}@example.com`,
+        first_name: 'Persona',
+        last_name: String(id),
+        organization_id: author.organization_id,
+        user_roles: [{ roles: { name: author.role } }],
+      },
+    });
+    const VENDIX = 1;
+    const STORE = 2;
+    const DELETED = 3;
+    const OTHER_ORG = 4;
+    const status_history = [
+      row(VENDIX, { role: 'super_admin', organization_id: 1 }),
+      row(STORE, { role: 'manager', organization_id: 6 }),
+      row(DELETED, null),
+      row(OTHER_ORG, { role: 'manager', organization_id: 1 }),
+    ];
+
+    const read = async (actor: 'store' | 'platform', store_id: number | null = 10) => {
+      jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(6);
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      const { service } = build({
+        ...baseTicket,
+        store_id,
+        source_channel: 'store_panel',
+        status_history,
+      });
+      const { data } =
+        actor === 'store'
+          ? await service.adminFindOne(80)
+          : await service.superAdminFindOne(80);
+      return data.status_history;
+    };
+
+    it.each([
+      ['store', STORE],
+      ['platform', VENDIX],
+    ] as const)('%s solo lee el detalle de sus cambios y ve los demás sin él', async (actor, ownId) => {
+      const history = await read(actor);
+      expect(history).toHaveLength(status_history.length);
+      for (const h of history) {
+        // The change and its date always reach both sides.
+        expect(h).toMatchObject({ old_status: 'NEW', new_status: 'OPEN', created_at });
+        if (h.id === ownId) {
+          expect(h.change_reason).toBe(`motivo ${ownId}`);
+          expect(h.change_notes).toBe(`notas ${ownId}`);
+          expect(h.changed_by).toEqual({
+            id: ownId,
+            email: `persona${ownId}@example.com`,
+            first_name: 'Persona',
+            last_name: String(ownId),
+          });
+        } else {
+          expect(h).toMatchObject({
+            change_reason: null,
+            change_notes: null,
+            changed_by_user_id: null,
+            changed_by: null,
+          });
+        }
+      }
+    });
+
+    it('en una PQRS sin tienda Vendix lee todo el historial', async () => {
+      const history = await read('platform', null);
+      expect(history.map((h) => h.change_reason)).toEqual(
+        status_history.map((h) => h.change_reason),
+      );
+    });
+  });
 });

@@ -193,6 +193,65 @@ export function filterVisibleCommentsForActor<
   });
 }
 
+/** `changed_by` of a history row, with what is needed to tell its side. */
+export const PQR_HISTORY_CHANGED_BY_SELECT = {
+  id: true,
+  email: true,
+  first_name: true,
+  last_name: true,
+  organization_id: true,
+  user_roles: { select: { roles: { select: { name: true } } } },
+} satisfies Prisma.usersSelect;
+
+type PqrHistoryRow = Prisma.support_status_historyGetPayload<{
+  include: { changed_by: { select: typeof PQR_HISTORY_CHANGED_BY_SELECT } };
+}>;
+
+/**
+ * Status history one side may read: every status change and its date, but the
+ * reason, the notes and who made it only when that same side made it.
+ *
+ * The row does not store its side, so it comes from its author: a Vendix
+ * super-admin is `platform`; anyone else of the ticket's organization is
+ * `store`. Without a reliable author (deleted, or of another organization)
+ * neither side reads those fields, except `platform` on tickets without a store.
+ */
+export function redactStatusHistoryForActor(
+  history: PqrHistoryRow[],
+  actor: PqrResponseActor,
+  ticket: { store_id: number | null; organization_id: number },
+) {
+  return history.map(({ changed_by, ...row }) => {
+    const isPlatform = !!changed_by?.user_roles.some((r) =>
+      PLATFORM_SUPER_ADMIN_ROLE_NAMES.includes(r.roles?.name ?? ''),
+    );
+    const isOwn =
+      actor === 'platform'
+        ? isPlatform || ticket.store_id === null
+        : !!changed_by &&
+          !isPlatform &&
+          changed_by.organization_id === ticket.organization_id;
+    if (!isOwn) {
+      return {
+        ...row,
+        change_reason: null,
+        change_notes: null,
+        changed_by_user_id: null,
+        changed_by: null,
+      };
+    }
+    return {
+      ...row,
+      changed_by: changed_by && {
+        id: changed_by.id,
+        email: changed_by.email,
+        first_name: changed_by.first_name,
+        last_name: changed_by.last_name,
+      },
+    };
+  });
+}
+
 /* ────────────────────────────── Event payloads ────────────────────────────── */
 
 export interface PqrCreatedEvent {
@@ -747,14 +806,7 @@ export class PqrService {
         status_history: {
           orderBy: { created_at: 'desc' },
           include: {
-            changed_by: {
-              select: {
-                id: true,
-                email: true,
-                first_name: true,
-                last_name: true,
-              },
-            },
+            changed_by: { select: PQR_HISTORY_CHANGED_BY_SELECT },
           },
         },
       },
@@ -800,7 +852,11 @@ export class PqrService {
           'store',
           ticket.store_id ?? null,
         ),
-        status_history: ticket.status_history,
+        status_history: redactStatusHistoryForActor(
+          ticket.status_history,
+          'store',
+          ticket,
+        ),
       },
     };
   }
@@ -858,14 +914,7 @@ export class PqrService {
           status_history: {
             orderBy: { created_at: 'desc' },
             include: {
-              changed_by: {
-                select: {
-                  id: true,
-                  email: true,
-                  first_name: true,
-                  last_name: true,
-                },
-              },
+              changed_by: { select: PQR_HISTORY_CHANGED_BY_SELECT },
             },
           },
         },
@@ -915,7 +964,11 @@ export class PqrService {
             'platform',
             ticket.store_id ?? null,
           ),
-          status_history: ticket.status_history,
+          status_history: redactStatusHistoryForActor(
+            ticket.status_history,
+            'platform',
+            ticket,
+          ),
         },
       };
     } catch (err) {
