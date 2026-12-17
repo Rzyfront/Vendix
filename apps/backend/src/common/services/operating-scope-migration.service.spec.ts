@@ -1,0 +1,184 @@
+import { ConflictException } from '@nestjs/common';
+import {
+  OPERATING_SCOPE_TX_OPTIONS,
+  OperatingScopeMigrationService,
+} from './operating-scope-migration.service';
+
+/**
+ * QUI-1269. Historia: como administrador de una organización, en Configuración
+ * › Modo operativo, quiero que el cambio termine y confirme el resultado, o me
+ * diga qué lo impide.
+ */
+describe('OperatingScopeMigrationService.applyChange (QUI-1269)', () => {
+  const REASON = 'cierre de la bodega central';
+
+  const build = (overrides: {
+    scope: 'STORE' | 'ORGANIZATION';
+    fiscalScope?: 'STORE' | 'ORGANIZATION';
+    openPos?: Array<{ id: number }>;
+    stores?: Array<{ id: number }>;
+  }) => {
+    const stores = overrides.stores ?? [{ id: 1 }, { id: 2 }];
+    const tx: any = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([
+        {
+          id: 7,
+          operating_scope: overrides.scope,
+          is_partner: false,
+          account_type: 'MULTI_STORE_ORG',
+          is_platform: false,
+        },
+      ]),
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      stores: { findMany: jest.fn().mockResolvedValue(stores) },
+      purchase_orders: {
+        findMany: jest.fn(async ({ where }: any) =>
+          where.location.is_central_warehouse ? (overrides.openPos ?? []) : [],
+        ),
+      },
+      stock_reservations: { count: jest.fn().mockResolvedValue(0) },
+      accounting_entities: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue(stores.map((s) => ({ store_id: s.id }))),
+        findFirst: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+      accounting_entries: {
+        updateMany: jest.fn().mockResolvedValue({ count: 3 }),
+      },
+      organizations: { update: jest.fn().mockResolvedValue({}) },
+      operating_scope_audit_log: {
+        create: jest
+          .fn()
+          .mockResolvedValue({ id: 55, changed_at: new Date(0) }),
+      },
+    };
+    const globalPrisma = {
+      $transaction: jest.fn((cb: any, _options?: unknown) => cb(tx)),
+    };
+    const scope = { invalidateScopeCache: jest.fn() };
+    const audit = { log: jest.fn() };
+    const locations = {
+      ensureCentralWarehouse: jest.fn(),
+      deactivateCentralWarehouse: jest.fn(),
+    };
+    const service = new OperatingScopeMigrationService(
+      globalPrisma as any,
+      scope as any,
+      {
+        getFiscalScope: jest
+          .fn()
+          .mockResolvedValue(overrides.fiscalScope ?? 'STORE'),
+      } as any,
+      audit as any,
+      locations as any,
+    );
+    return { service, tx, globalPrisma, scope, audit, locations };
+  };
+
+  it.each([
+    ['ORGANIZATION', 'STORE'],
+    ['STORE', 'ORGANIZATION'],
+  ] as const)(
+    '%s → %s: una sola transacción con límite explícito, auditoría y caché',
+    async (from, to) => {
+      const ctx = build({ scope: from });
+
+      const result = await ctx.service.applyChange(7, to, 10);
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          previous_scope: from,
+          new_scope: to,
+          audit_log_id: 55,
+        }),
+      );
+      expect(ctx.globalPrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(ctx.globalPrisma.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        OPERATING_SCOPE_TX_OPTIONS,
+      );
+      expect(ctx.tx.operating_scope_audit_log.create).toHaveBeenCalledTimes(1);
+      expect(ctx.scope.invalidateScopeCache).toHaveBeenCalledWith(7);
+      expect(ctx.audit.log).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('el límite supera los 5 s por defecto y cabe en los 60 s del proxy', () => {
+    const { maxWait, timeout } = OPERATING_SCOPE_TX_OPTIONS;
+    expect(timeout).toBeGreaterThan(5_000);
+    expect(maxWait + timeout).toBeLessThan(60_000);
+  });
+
+  it('a Por tienda: no toca asientos de periodos fiscales cerrados', async () => {
+    const ctx = build({ scope: 'ORGANIZATION' });
+
+    await ctx.service.applyChange(7, 'STORE', 10);
+
+    expect(ctx.tx.accounting_entries.updateMany).toHaveBeenCalledWith({
+      where: {
+        organization_id: 7,
+        store_id: null,
+        is_historical_consolidated: false,
+        fiscal_period: { status: { not: 'closed' } },
+      },
+      data: { is_historical_consolidated: true },
+    });
+  });
+
+  it('con bloqueos responde 409 con la lista y no escribe nada', async () => {
+    const ctx = build({ scope: 'ORGANIZATION', openPos: [{ id: 1 }] });
+
+    const error = await ctx.service
+      .applyChange(7, 'STORE', 10)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).getResponse()).toEqual(
+      expect.objectContaining({
+        blockers: [expect.objectContaining({ code: 'OPEN_POS_TO_CENTRAL' })],
+      }),
+    );
+    expect(ctx.tx.accounting_entries.updateMany).not.toHaveBeenCalled();
+    expect(ctx.tx.organizations.update).not.toHaveBeenCalled();
+    expect(ctx.tx.operating_scope_audit_log.create).not.toHaveBeenCalled();
+  });
+
+  it('los bloqueos operativos se siguen pudiendo forzar con razón', async () => {
+    const ctx = build({ scope: 'ORGANIZATION', openPos: [{ id: 1 }] });
+
+    await expect(
+      ctx.service.applyChange(7, 'STORE', 10, REASON, true),
+    ).resolves.toEqual(expect.objectContaining({ forced: true }));
+  });
+
+  it('el modo fiscal consolidado no se puede forzar: 409 con el bloqueo', async () => {
+    const ctx = build({ scope: 'ORGANIZATION', fiscalScope: 'ORGANIZATION' });
+
+    const error = await ctx.service
+      .applyChange(7, 'STORE', 10, REASON, true)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).getResponse()).toEqual(
+      expect.objectContaining({
+        blockers: [
+          expect.objectContaining({
+            code: 'OPERATING_SCOPE_FISCAL_COMBINATION_INVALID',
+          }),
+        ],
+      }),
+    );
+    expect(ctx.tx.organizations.update).not.toHaveBeenCalled();
+  });
+
+  it('reintentar un cambio ya aplicado no lo repite', async () => {
+    const ctx = build({ scope: 'STORE' });
+
+    await ctx.service.applyChange(7, 'STORE', 10);
+
+    expect(ctx.tx.organizations.update).not.toHaveBeenCalled();
+    expect(ctx.tx.operating_scope_audit_log.create).not.toHaveBeenCalled();
+    expect(ctx.audit.log).not.toHaveBeenCalled();
+  });
+});

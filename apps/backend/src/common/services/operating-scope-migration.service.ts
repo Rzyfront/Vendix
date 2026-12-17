@@ -18,6 +18,25 @@ import { assertNotPlatformOrganizationScopeChange } from './platform-org-scope.g
 import { OrgLocationsService } from '../../domains/organization/inventory/locations/org-locations.service';
 
 /**
+ * Limits of the single apply transaction. Prisma's default (5 s) aborts the
+ * downgrade of an organization with a long accounting history every time:
+ * the bulk update of `accounting_entries` is one row trigger plus several
+ * indexes per entry. Both limits add up to 50 s, below the 60 s nginx waits
+ * for `/api` (`nginx.conf`), so the browser gets an answer instead of a cut
+ * connection. The organization row stays locked meanwhile: do not raise them.
+ */
+export const OPERATING_SCOPE_TX_OPTIONS = { maxWait: 5_000, timeout: 45_000 };
+
+/**
+ * Blockers `force` cannot override. The database rejects
+ * `operating_scope=STORE` with `fiscal_scope=ORGANIZATION` (CHECK constraint),
+ * so forcing it only turned a clear explanation into a 500.
+ */
+const NON_FORCEABLE_BLOCKERS: readonly string[] = [
+  'OPERATING_SCOPE_FISCAL_COMBINATION_INVALID',
+];
+
+/**
  * Result returned by {@link OperatingScopeMigrationService.proposeChange}
  * (a.k.a. "preview"). Reports validation findings *without* mutating data so
  * the frontend wizard can render the readiness checklist before the user
@@ -268,7 +287,12 @@ export class OperatingScopeMigrationService {
 
       // Force is only meaningful on DOWN migrations. UP path treats
       // `force=true` as a no-op (blockers there are not safe to bypass).
-      const canForce = inTxPreview.direction === 'DOWN' && force === true;
+      const canForce =
+        inTxPreview.direction === 'DOWN' &&
+        force === true &&
+        !inTxPreview.blockers.some((b) =>
+          NON_FORCEABLE_BLOCKERS.includes(b.code),
+        );
 
       if (hadBlockers && !canForce) {
         throw new ConflictException({
@@ -331,7 +355,7 @@ export class OperatingScopeMigrationService {
         forced: canForce && hadBlockers,
         forcedBlockerSnapshot,
       };
-    });
+    }, OPERATING_SCOPE_TX_OPTIONS);
 
     // Invalidate the in-process scope cache so subsequent requests in this
     // worker see the new value immediately. Other workers converge after the
@@ -436,7 +460,7 @@ export class OperatingScopeMigrationService {
       preview.blockers.push({
         code: 'NOT_ENOUGH_STORES',
         message:
-          'Upgrading to ORGANIZATION scope requires at least 2 active stores.',
+          'Para operar como Organización se necesitan al menos 2 tiendas activas.',
         details: { active_store_count: activeStores.length },
       });
     }
@@ -551,7 +575,7 @@ export class OperatingScopeMigrationService {
       preview.blockers.push({
         code: 'OPEN_PURCHASE_ORDERS',
         message:
-          'Open consolidated purchase orders must be received or cancelled before downgrading.',
+          'Hay órdenes de compra abiertas. Recíbelas o cancélalas antes de pasar a Por tienda.',
         details: {
           count: openPos.length,
           purchase_order_ids: openPos.map((p: any) => p.id),
@@ -660,7 +684,7 @@ export class OperatingScopeMigrationService {
       preview.blockers.push({
         code: 'NO_ACTIVE_STORES',
         message:
-          'Cannot downgrade to STORE scope when the organization has no active stores.',
+          'No se puede pasar a Por tienda: la organización no tiene tiendas activas.',
       });
     } else {
       const missing = await this.findStoresMissingEntity(
@@ -699,11 +723,16 @@ export class OperatingScopeMigrationService {
     // the org operated under ORGANIZATION scope (consolidated entity). Once
     // we downgrade to STORE scope, those rows become read-only historical
     // artifacts and must not be reassigned to a per-store entity.
+    //
+    // Entries of CLOSED fiscal periods are left untouched: the trigger
+    // `fn_block_closed_fiscal_period` rejects any update on them, so a single
+    // one aborted the whole migration. They are already immutable.
     const flagged = await tx.accounting_entries.updateMany({
       where: {
         organization_id,
         store_id: null,
         is_historical_consolidated: false,
+        fiscal_period: { status: { not: 'closed' } },
       },
       data: { is_historical_consolidated: true },
     });

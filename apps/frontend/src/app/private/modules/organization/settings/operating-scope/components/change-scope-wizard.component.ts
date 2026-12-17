@@ -11,6 +11,16 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HttpErrorResponse } from '@angular/common/http';
 import { RouterLink } from '@angular/router';
+import {
+  catchError,
+  exhaustMap,
+  last,
+  map,
+  of,
+  take,
+  takeWhile,
+  timer,
+} from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -24,6 +34,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   OperatingScopeApplyResult,
   OperatingScopeBlocker,
+  OperatingScopeCurrentState,
   OperatingScopePreview,
   OperatingScopeValue,
   OperatingScopeWizardService,
@@ -40,6 +51,19 @@ import {
 type WizardStep = 1 | 2 | 3 | 4;
 
 const FORCE_REASON_MIN_LENGTH = 10;
+
+/** Blockers the server never lets `force` override. */
+const NON_FORCEABLE_BLOCKERS: readonly string[] = [
+  'PARTNER_LOCKED',
+  'OPERATING_SCOPE_FISCAL_COMBINATION_INVALID',
+];
+
+/**
+ * When the answer of `/apply` is lost the change may still be running, so the
+ * real mode is read a few times before telling the user it did not change.
+ */
+const LOST_RESPONSE_CHECKS = 3;
+const LOST_RESPONSE_CHECK_INTERVAL_MS = 3000;
 
 @Component({
   selector: 'app-change-scope-wizard',
@@ -80,6 +104,14 @@ export class ChangeScopeWizardComponent {
   readonly applyLoading = signal(false);
   readonly applyError = signal<string | null>(null);
   readonly applyResult = signal<OperatingScopeApplyResult | null>(null);
+  /** Reading the real mode after an apply without a usable answer. */
+  readonly verifying = signal(false);
+  /**
+   * The apply got no usable answer and the real mode could not be read: the
+   * wizard only offers to check again, never to apply again.
+   */
+  readonly outcomeUnknown = signal(false);
+  private lastApplyForced = false;
 
   // ---------- computed ----------
   readonly directionLabel = computed(() => {
@@ -103,14 +135,15 @@ export class ChangeScopeWizardComponent {
   /** Force-flow is only offered when:
    *   - direction is DOWN (server ignores `force` on UP migrations),
    *   - blockers come from the server,
-   *   - none of the blockers are PARTNER_LOCKED (security rail — never
-   *     bypassable),
+   *   - none of the blockers is in NON_FORCEABLE_BLOCKERS,
    *   - the user has the write permission. */
   readonly canShowForceOption = computed(() => {
     const p = this.preview();
     if (!p || p.blockers.length === 0) return false;
     if (p.direction !== 'DOWN') return false;
-    if (p.blockers.some((b) => b.code === 'PARTNER_LOCKED')) return false;
+    if (p.blockers.some((b) => NON_FORCEABLE_BLOCKERS.includes(b.code))) {
+      return false;
+    }
     return this.hasWritePermission();
   });
 
@@ -154,6 +187,8 @@ export class ChangeScopeWizardComponent {
     this.applyLoading.set(false);
     this.applyError.set(null);
     this.applyResult.set(null);
+    this.verifying.set(false);
+    this.outcomeUnknown.set(false);
   }
 
   closeWizard(): void {
@@ -188,11 +223,19 @@ export class ChangeScopeWizardComponent {
         next: (preview) => {
           this.preview.set(preview);
           this.previewLoading.set(false);
+          // The validation just read the real mode.
+          this.outcomeUnknown.set(false);
+          this.applyError.set(null);
           this.step.set(2);
         },
         error: (err: HttpErrorResponse) => {
           this.previewLoading.set(false);
-          this.previewError.set(this.businessMessageFor(err));
+          this.previewError.set(
+            this.businessMessageFor(
+              err,
+              'El servidor tuvo un problema al validar el cambio. No se modificó nada; intenta de nuevo o contacta soporte.',
+            ),
+          );
         },
       });
   }
@@ -260,6 +303,8 @@ export class ChangeScopeWizardComponent {
         return 'Stock en bodega central';
       case 'ACTIVE_RESERVATIONS_AT_CENTRAL':
         return 'Reservas activas en bodega central';
+      case 'OPERATING_SCOPE_FISCAL_COMBINATION_INVALID':
+        return 'El modo fiscal sigue en Organización';
       case 'PARTNER_LOCKED':
         return 'Organización partner bloqueada';
       case 'NOT_ENOUGH_STORES':
@@ -273,6 +318,7 @@ export class ChangeScopeWizardComponent {
 
   // ---------- private ----------
   private runApply(force: boolean): void {
+    if (this.applyLoading() || this.verifying()) return;
     this.applyLoading.set(true);
     this.applyError.set(null);
     this.applyResult.set(null);
@@ -281,36 +327,133 @@ export class ChangeScopeWizardComponent {
     // optional informational reason captured on step 1.
     const reasonToSend = force ? this.forceReason().trim() : this.reason();
 
+    this.outcomeUnknown.set(false);
+    this.lastApplyForced = force;
+
     this.service
       .apply(this.targetScope(), reasonToSend, force)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           this.applyLoading.set(false);
-          this.applyResult.set(result);
-          this.step.set(4);
-          this.applied.emit(result);
+          this.finishApplied(result);
         },
         error: (err: HttpErrorResponse) => {
           this.applyLoading.set(false);
-          this.applyError.set(this.businessMessageFor(err));
+
+          if (!err?.status || err.status >= 500) {
+            this.verifyRealScope(err);
+            return;
+          }
 
           // 409 with fresh blockers means the server-side state changed
-          // (e.g. another user closed/created a PO). Refresh the preview
-          // so the user can re-evaluate before retrying.
-          if (err?.status === 409 && Array.isArray(err?.error?.blockers)) {
-            const refreshed: OperatingScopePreview | null = this.preview()
-              ? {
-                  ...this.preview()!,
-                  blockers: err.error.blockers,
-                  can_apply: false,
-                }
-              : null;
-            if (refreshed) this.preview.set(refreshed);
+          // (e.g. another user created a PO). Show them in the validation
+          // step so the user can re-evaluate before retrying.
+          const blockers = this.blockersFrom(err);
+          const preview = this.preview();
+          if (err.status === 409 && blockers.length > 0 && preview) {
+            this.preview.set({ ...preview, blockers, can_apply: false });
+            this.applyError.set(
+              'El cambio no se aplicó: hay condiciones por resolver. Revisa los bloqueadores.',
+            );
             this.step.set(2);
+            return;
           }
+
+          this.applyError.set(this.businessMessageFor(err));
         },
       });
+  }
+
+  /** "Comprobar modo actual", offered while the outcome is unknown. */
+  checkRealScope(): void {
+    if (this.verifying()) return;
+    this.applyError.set(null);
+    this.verifyRealScope(null);
+  }
+
+  /**
+   * The apply ended without a usable answer: the change may have been applied,
+   * rolled back or still be running. Reads the real mode before offering a
+   * retry.
+   */
+  private verifyRealScope(err: HttpErrorResponse | null): void {
+    const target = this.targetScope();
+    const previous = this.currentScope();
+    // The backend answered with its own error: the transaction is over and one
+    // read is enough. Otherwise (no answer, gateway timeout) it may be running.
+    const answered = !!err?.status && err.status !== 502 && err.status !== 504;
+
+    this.verifying.set(true);
+    timer(0, LOST_RESPONSE_CHECK_INTERVAL_MS)
+      .pipe(
+        take(answered ? 1 : LOST_RESPONSE_CHECKS),
+        exhaustMap(() =>
+          this.service.getCurrent().pipe(
+            map((state): OperatingScopeCurrentState | null => state),
+            catchError(() => of(null)),
+          ),
+        ),
+        takeWhile((state) => state?.current !== target, true),
+        last(),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((state) => {
+        this.verifying.set(false);
+
+        if (!state) {
+          this.outcomeUnknown.set(true);
+          this.applyError.set(
+            'Se perdió la respuesta del servidor y no pudimos comprobar si el cambio quedó aplicado. Revisa tu conexión y comprueba el modo actual antes de reintentar.',
+          );
+          return;
+        }
+
+        this.outcomeUnknown.set(false);
+        if (state.current === target) {
+          const entry = state.audit_log_recent.find(
+            (log) => log.new_value === target,
+          );
+          this.finishApplied({
+            organization_id: this.preview()?.organization_id ?? 0,
+            previous_scope: previous,
+            new_scope: target,
+            audit_log_id: entry?.id ?? 0,
+            applied_at: entry?.changed_at ?? '',
+            forced: this.lastApplyForced,
+          });
+          return;
+        }
+
+        const stillIn = `La organización sigue en modo ${this.scopeLabel(state.current)}.`;
+        this.applyError.set(
+          answered
+            ? `${this.serverErrorMessage(err)} ${stillIn} Puedes intentarlo de nuevo.`
+            : `Se perdió la respuesta del servidor. ${stillIn} Si el cambio aún se está procesando puede tardar cerca de un minuto; reintentar no lo aplica dos veces.`,
+        );
+      });
+  }
+
+  private finishApplied(result: OperatingScopeApplyResult): void {
+    // The page refreshes menu and state even if the wizard was closed.
+    if (this.isOpen()) {
+      this.applyError.set(null);
+      this.applyResult.set(result);
+      this.step.set(4);
+    }
+    this.applied.emit(result);
+  }
+
+  /** The global error filter sends them under `details.blockers`. */
+  private blockersFrom(err: HttpErrorResponse): OperatingScopeBlocker[] {
+    const blockers = err?.error?.details?.blockers ?? err?.error?.blockers;
+    return Array.isArray(blockers) ? blockers : [];
+  }
+
+  private serverErrorMessage(err: HttpErrorResponse | null): string {
+    return err?.error?.error_code === 'SYS_BUSY_001'
+      ? 'El sistema está ocupado y el cambio no se completó.'
+      : 'El servidor tuvo un problema al aplicar el cambio.';
   }
 
   private extractMessage(err: HttpErrorResponse, fallback: string): string {
@@ -336,7 +479,10 @@ export class ChangeScopeWizardComponent {
     return err.message || fallback;
   }
 
-  private businessMessageFor(err: HttpErrorResponse): string {
+  private businessMessageFor(
+    err: HttpErrorResponse,
+    serverError = 'Error en el servidor al aplicar el cambio. Intenta de nuevo o contacta soporte.',
+  ): string {
     const status = err?.status;
     const code: string | undefined = err?.error?.error_code;
 
@@ -358,15 +504,6 @@ export class ChangeScopeWizardComponent {
     }
 
     if (status === 409) {
-      const blockers = err?.error?.blockers as
-        | Array<{ message: string; code?: string }>
-        | undefined;
-      if (blockers?.length) {
-        return `No se pudo aplicar el cambio: ${blockers
-          .map((b) => b.message || b.code)
-          .filter(Boolean)
-          .join(' • ')}`;
-      }
       return this.extractMessage(
         err,
         'Hay condiciones que bloquean el cambio operativo.',
@@ -378,7 +515,7 @@ export class ChangeScopeWizardComponent {
     }
 
     if (status >= 500) {
-      return 'Error en el servidor al aplicar el cambio. Intenta de nuevo o contacta soporte.';
+      return serverError;
     }
 
     return this.extractMessage(err, 'No se pudo aplicar el cambio operativo.');
