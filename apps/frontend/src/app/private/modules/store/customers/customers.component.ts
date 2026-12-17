@@ -1,9 +1,12 @@
 import { Component, inject, signal, computed, DestroyRef, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, finalize, of, switchMap } from 'rxjs';
+import { Observable, catchError, finalize, map, of, switchMap } from 'rxjs';
 import { CustomerListComponent, CustomerLocationFilter, CustomerModalComponent, CustomerBulkUploadModalComponent, CustomerAiImportModalComponent } from './components';
-import { CUSTOMER_MODAL_FILLABLE_FIELDS } from './components/customer-modal/customer-modal.component';
+import {
+  CUSTOMER_MODAL_FILLABLE_FIELDS,
+  type PendingCustomerAddressEdit,
+} from './components/customer-modal/customer-modal.component';
 import { DuplicateCustomerDialogComponent } from './components/customer-modal/duplicate-customer-dialog.component';
 import { translateCustomerError, extractDocumentConflict } from './utils/customer-error.translator';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
@@ -106,9 +109,11 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
         [customer]="selectedCustomer()"
         [loading]="actionLoading()"
         [showPriceTier]="true"
+        [deferAddressSave]="true"
         (closed)="closeModal()"
         (save)="onSave($event)"
         (addressData)="onAddressData($event)"
+        (addressEdit)="onAddressEdit($event)"
       ></app-customer-modal>
 
       <!-- Documento ya registrado: editar / agregar ubicación / cancelar -->
@@ -182,6 +187,9 @@ export class CustomersComponent {
    */
   private pendingAddress = signal<AddressPayload | null>(null);
   readonly hasPendingAddress = computed(() => this.pendingAddress() !== null);
+
+  /** Cambio de dirección pendiente en editar-mode (se guarda después del cliente). */
+  private pendingAddressEdit = signal<PendingCustomerAddressEdit | null>(null);
 
   /** Cliente existente cuando crear chocó por documento (abre el diálogo). */
   readonly duplicateExisting = signal<ExistingCustomerSummary | null>(null);
@@ -522,6 +530,7 @@ export class CustomersComponent {
   closeModal() {
     this.isModalOpen.set(false);
     this.selectedCustomer.set(null);
+    this.pendingAddressEdit.set(null);
   }
 
   /** El modal abierto en forma accionable (U-5): `ui_close_modal` cierra este. */
@@ -536,34 +545,79 @@ export class CustomersComponent {
   onSave(data: CreateCustomerRequest) {
     this.actionLoading.set(true);
 
-    const isCreate = !this.selectedCustomer();
-    const request$ = this.selectedCustomer()
-      ? this.customersService.updateCustomer(this.selectedCustomer()!.id, data)
-      : this.customersService.createCustomer(data);
+    const editingCustomer = this.selectedCustomer();
+    const isCreate = !editingCustomer;
 
-    request$
+    if (!isCreate) {
+      const addressEdit = this.pendingAddressEdit();
+      this.pendingAddressEdit.set(null);
+
+      this.customersService
+        .updateCustomer(editingCustomer.id, data)
+        .pipe(
+          switchMap(() => {
+            if (!addressEdit) {
+              return of({ addressFailed: false });
+            }
+            const addressReq$ =
+              addressEdit.existingAddressId != null
+                ? this.customersService.updateCustomerAddress(
+                    addressEdit.existingAddressId,
+                    addressEdit.dto,
+                  )
+                : this.customersService.createCustomerAddress(addressEdit.dto);
+            return addressReq$.pipe(
+              map(() => ({ addressFailed: false })),
+              catchError((err: unknown) => {
+                console.error('Error persisting customer address:', err);
+                // Completar el código DANE no lo pidió la persona: no se avisa.
+                return of({ addressFailed: !addressEdit.municipalityCodeOnly });
+              }),
+            );
+          }),
+          takeUntilDestroyed(this.destroyRef),
+          finalize(() => this.actionLoading.set(false)),
+        )
+        .subscribe({
+          next: ({ addressFailed }) => {
+            if (addressFailed) {
+              this.toastService.warning(
+                'Se actualizaron los datos del cliente, pero no se pudo guardar la dirección.',
+              );
+            } else {
+              this.toastService.success('Cliente actualizado correctamente');
+            }
+            this.closeModal();
+            this.loadCustomers();
+            this.customersService.invalidateCache(
+              parseInt(this.storeId()!, 10),
+            );
+            this.loadStats();
+          },
+          error: (error) => {
+            console.error('Error saving customer:', error);
+            this.toastService.error(
+              translateCustomerError(error),
+              'Error al actualizar cliente',
+            );
+          },
+        });
+      return;
+    }
+
+    this.customersService
+      .createCustomer(data)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.actionLoading.set(false)),
       )
       .subscribe({
         next: (customer: Customer) => {
-          this.toastService.success(
-            this.selectedCustomer()
-              ? 'Cliente actualizado correctamente'
-              : 'Cliente creado correctamente',
-          );
-          // En crear-mode, si el modal capturó una dirección, persistirla ahora
-          // que ya conocemos el `customer.id`. El modal emite `addressData`
-          // solo en alta (en edición la persiste él mismo), y en editar-mode
-          // `pendingAddress` siempre estará vacío. No bloqueamos el éxito del
-          // cliente si la dirección falla: lanzamos un toast y seguimos.
-          if (isCreate) {
-            const addr = this.pendingAddress();
-            this.pendingAddress.set(null);
-            if (addr) {
-              this.persistCustomerAddress(customer.id, addr);
-            }
+          this.toastService.success('Cliente creado correctamente');
+          const addr = this.pendingAddress();
+          this.pendingAddress.set(null);
+          if (addr) {
+            this.persistCustomerAddress(customer.id, addr);
           }
           this.closeModal();
           this.loadCustomers();
@@ -580,19 +634,17 @@ export class CustomersComponent {
           // Documento ya registrado: en vez del toast, preguntar qué hacer.
           // La dirección pendiente se conserva para poder agregarla como
           // ubicación del cliente existente.
-          const existing = isCreate ? extractDocumentConflict(error) : null;
+          const existing = extractDocumentConflict(error);
           if (existing) {
             this.duplicateExisting.set(existing);
             return;
           }
           // Limpiar la dirección pendiente si la creación falló, para no
           // arrastrarla a una próxima alta.
-          if (isCreate) this.pendingAddress.set(null);
+          this.pendingAddress.set(null);
           this.toastService.error(
             translateCustomerError(error),
-            this.selectedCustomer()
-              ? 'Error al actualizar cliente'
-              : 'Error al crear cliente',
+            'Error al crear cliente',
           );
         },
       });
@@ -705,6 +757,15 @@ export class CustomersComponent {
    */
   onAddressData(payload: AddressPayload): void {
     this.pendingAddress.set(payload);
+  }
+
+  /**
+   * Handler del output `addressEdit` del customer-modal en editar-mode. Solo
+   * captura el cambio pendiente; se guarda en `onSave` después de que
+   * `updateCustomer` tenga éxito.
+   */
+  onAddressEdit(edit: PendingCustomerAddressEdit | null): void {
+    this.pendingAddressEdit.set(edit);
   }
 
   /**

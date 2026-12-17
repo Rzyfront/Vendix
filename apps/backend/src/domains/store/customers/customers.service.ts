@@ -2729,6 +2729,7 @@ export class CustomersService {
   private static readonly CUSTOMER_UPDATE_SELECT = {
     id: true,
     organization_id: true,
+    email: true,
     document_type: true,
     document_number: true,
     verification_digit: true,
@@ -2835,7 +2836,12 @@ export class CustomersService {
         ? this.resolveCustomerEmail(dto.email)
         : undefined;
 
-    if (effectiveEmail && user.organization_id) {
+    // Un correo que no cambió no se revalida: si ya estaba repetido de antes,
+    // no debe impedir corregir otro dato del cliente (QUI-1267).
+    const isChangingEmail =
+      !!effectiveEmail && effectiveEmail !== normalizeEmail(user.email ?? '');
+
+    if (isChangingEmail && user.organization_id) {
       const emailConflict = await this.prisma.users.findFirst({
         where: {
           email: emailEquals(effectiveEmail),

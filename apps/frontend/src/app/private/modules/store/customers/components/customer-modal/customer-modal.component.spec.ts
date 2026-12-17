@@ -1,9 +1,13 @@
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PriceTierCacheService } from '../../../price-tiers/services';
 import { PriceTier } from '../../../price-tiers/interfaces';
-import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
+import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { CustomerModalComponent } from './customer-modal.component';
+import {
+  CustomerModalComponent,
+  type PendingCustomerAddressEdit,
+} from './customer-modal.component';
 import { CustomersService } from '../../services/customers.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -11,6 +15,8 @@ import {
   AddressFormFieldsComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import { DianMunicipalityLookupService } from '../../../../../../shared/services/dian-municipality-lookup.service';
+import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
 import type { Customer, CreateCustomerRequest } from '../../models/customer.model';
 
 /**
@@ -30,6 +36,7 @@ class AddressFormFieldsStubComponent {
   readonly showErrors = input<boolean>(false);
   readonly addressChange = output<AddressPayload>();
   readonly validChange = output<boolean>();
+  readonly locatingChange = output<boolean>();
 }
 
 const ADDRESS: AddressPayload = {
@@ -617,5 +624,370 @@ describe('CustomerModalComponent', () => {
       expect(result.valid).toBeFalse();
       expect(result.validation_errors.some((e) => e.field === 'address')).toBeTrue();
     });
+  });
+
+  describe('edición coordinada de dirección (QUI-1267)', () => {
+    const customerWithAddress = (
+      addressOverrides: Record<string, unknown> = {},
+    ): Customer =>
+      ({
+        id: 7,
+        email: 'maria@ejemplo.com',
+        first_name: 'María',
+        last_name: 'Rodríguez',
+        phone: '3001234567',
+        person_type: 'NATURAL',
+        document_type: 'CC',
+        document_number: '1020304050',
+        addresses: [
+          {
+            id: 91,
+            address_line1: ADDRESS.address_line1,
+            address_line2: null,
+            city: ADDRESS.city,
+            state_province: ADDRESS.state_province,
+            country_code: ADDRESS.country_code,
+            postal_code: null,
+            phone_number: null,
+            latitude: null,
+            longitude: null,
+            municipality_code: ADDRESS.municipality_code,
+            type: 'shipping',
+            is_primary: true,
+            ...addressOverrides,
+          },
+        ],
+      }) as Customer;
+
+    it('sin tocar la dirección: no llama updateCustomerAddress, no muestra toast y emite addressEdit(null) antes de save', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      // Simula hidratación de la dirección existente sin cambios.
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+      component.form.patchValue({ document_number: '9988776655' });
+      await settle();
+
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeNull();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(service.createCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('al cambiar una dirección billing no principal: emite addressEdit sin pisar type ni is_primary', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({
+        customer: customerWithAddress({ type: 'billing', is_primary: false }),
+      });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      component.addressValid.set(true);
+      component.addressPayload.set({
+        ...ADDRESS,
+        address_line1: 'Carrera 43A # 1-50',
+      });
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBe(91);
+      expect(emittedEdit!.dto.address_line_1).toBe('Carrera 43A # 1-50');
+      expect('type' in emittedEdit!.dto).toBeFalse();
+      expect('is_primary' in emittedEdit!.dto).toBeFalse();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('cliente sin dirección previa: emite addressEdit con existingAddressId=null y type=shipping', async () => {
+      const withoutAddress = {
+        ...customerWithAddress(),
+        addresses: [],
+      } as Customer;
+      await open({ customer: withoutAddress });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+      });
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBeNull();
+      expect(emittedEdit!.dto.type).toBe('shipping');
+      expect(emittedEdit!.dto.is_primary).toBeTrue();
+      expect(emittedEdit!.dto.customer_id).toBe(7);
+    });
+
+    it('consumidor legacy (deferAddressSave=false) sin cambios en dirección no llama PATCH ni muestra toast', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('CustomerModalComponent — dirección con el formulario real (QUI-1267)', () => {
+  const BOGOTA = {
+    code: '11001',
+    name: 'Bogotá, D.C.',
+    department_code: '11',
+    department_name: 'Bogotá, D.C.',
+    postal_code: '110111',
+  };
+  const CUSTOMER = {
+    id: 7,
+    email: 'maria@ejemplo.com',
+    first_name: 'María',
+    last_name: 'Rodríguez',
+    phone: '3001234567',
+    person_type: 'NATURAL',
+    document_type: 'CC',
+    document_number: '1020304050',
+    addresses: [
+      {
+        ...ADDRESS,
+        id: 91,
+        latitude: '4.65',
+        longitude: '-74.05',
+        type: 'shipping',
+        is_primary: true,
+      },
+    ],
+  } as unknown as Customer;
+
+  let fixture: ComponentFixture<CustomerModalComponent>;
+  let component: CustomerModalComponent;
+  let addressForm: AddressFormFieldsComponent;
+  let edits: (PendingCustomerAddressEdit | null)[];
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    TestBed.configureTestingModule({
+      imports: [CustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CustomersService,
+          useValue: jasmine.createSpyObj('CustomersService', [
+            'createCustomerAddress',
+            'updateCustomerAddress',
+          ]),
+        },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']),
+        },
+        { provide: PriceTierCacheService, useValue: { getActiveTiers: () => of([]) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            currencySymbol: signal('$'),
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
+            format: (v: number) => `$${v}`,
+          },
+        },
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of([{ code: '11', name: 'Bogotá, D.C.' }]),
+            listByDepartment: () => of([BOGOTA]),
+            resolveByName: () => of(BOGOTA),
+            resolveByCode: () => of(BOGOTA),
+            setBaseUrl: () => undefined,
+          },
+        },
+        {
+          // El mapa nunca logra ubicar la dirección escrita.
+          provide: GeocodingService,
+          useValue: {
+            forward: () => of(null),
+            reverse: () => of(null),
+            municipalityCenter: () => of(null),
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(CustomerModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('customer', CUSTOMER);
+    fixture.componentRef.setInput('deferAddressSave', true);
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+    await settle();
+    addressForm = fixture.debugElement.query(
+      By.directive(AddressFormFieldsComponent),
+    ).componentInstance;
+    edits = [];
+    component.addressEdit.subscribe((edit) => edits.push(edit));
+    // La dirección guardada llegó al formulario: sin esto, «null» no probaría nada.
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('sin tocar la dirección emite null', () => {
+    component.form.patchValue({ document_number: '9988776655' });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('mover el pin cuenta como cambio y envía las coordenadas nuevas', () => {
+    addressForm.onLocated({ lat: 4.7, lng: -74.1 });
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.existingAddressId).toBe(91);
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({ latitude: '4.7', longitude: '-74.1' }),
+    );
+  });
+
+  const openWith = async (address: Record<string, unknown>) => {
+    const saved = (CUSTOMER as unknown as { addresses: object[] }).addresses[0];
+    fixture.componentRef.setInput('customer', {
+      ...CUSTOMER,
+      addresses: [{ ...saved, ...address }],
+    });
+    await settle();
+    await settle();
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.municipality_code).toBe('11001');
+  };
+  const LEGACY = { city: 'Bogota', state_province: 'Bogota', municipality_code: null };
+  const CODE_ONLY: PendingCustomerAddressEdit = {
+    existingAddressId: 91,
+    dto: { municipality_code: '11001' },
+    municipalityCodeOnly: true,
+  };
+
+  it('dirección antigua sin código DANE y sin tocar: completa solo el código', async () => {
+    await openWith({ ...LEGACY, type: 'billing', is_primary: false });
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('sin código DANE y guardando desde el modo rápido: también completa solo el código', async () => {
+    await openWith(LEGACY);
+    component.switchToQuick();
+    await settle();
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('si la ficha no trae el dato del código, no lo da por vacío', async () => {
+    await openWith({ ...LEGACY, municipality_code: undefined });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('sin código DANE pero con la calle cambiada: envía la dirección completa', async () => {
+    await openWith(LEGACY);
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    component.onSubmit();
+    expect(edits[0]?.municipalityCodeOnly).toBeFalsy();
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({
+        address_line_1: 'Carrera 43A # 1-50',
+        municipality_code: '11001',
+      }),
+    );
+  });
+
+  it('sin deferAddressSave: si falla completar el código, guarda el cliente sin avisos', async () => {
+    await openWith(LEGACY);
+    fixture.componentRef.setInput('deferAddressSave', false);
+    await settle();
+    const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+    const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+    service.updateCustomerAddress.and.returnValue(throwError(() => ({ status: 500 })));
+    const saves: CreateCustomerRequest[] = [];
+    component.save.subscribe((data) => saves.push(data));
+
+    component.onSubmit();
+
+    expect(service.updateCustomerAddress).toHaveBeenCalledOnceWith(91, {
+      municipality_code: '11001',
+    });
+    expect(saves.length).toBe(1);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('guardar antes de que el mapa responda: no conserva el punto anterior', () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Sin esperar el debounce: el formulario aún tiene las coordenadas viejas.
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+    component.onSubmit();
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
+  });
+
+  it('calle nueva que el mapa no ubica: envía las coordenadas en null', async () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Espera el debounce de 500 ms de la búsqueda en el mapa.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
   });
 });
