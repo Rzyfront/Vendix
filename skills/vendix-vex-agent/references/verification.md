@@ -3,7 +3,7 @@
 
 | What | How |
 |------|-----|
-| Agent row | `psql "$DATABASE_URL" -c "select key, app_key, max_iterations from ai_agents where key='vex'"` — 25 `ui_*` in `denied_tools` |
+| Agent row | `psql "$DATABASE_URL" -c "select key, app_key, max_iterations from ai_agents where key='vex'"` — 22 `ui_*` in `denied_tools` |
 | Deny filter | `npm run test:path -w apps/backend -- src/ai-engine/ai-agent.service.spec.ts` — `ui_navigate` absent from vex catalog, present for vexi |
 | Plan approval | `npm run test:path -w apps/backend -- src/domains/store/vex/services/plan-approval.service.spec.ts` — legacy token coverage plus the single-step loop policy; drifted args and `send_invoice_dian` reconfirm; token replay rejected |
 | Irreversible coverage | `npm run test:path -w apps/backend -- src/ai-engine/tools/irreversible-coverage.spec.ts` — fails if a dangerous-domain write lacks `irreversible: true` (check by reverting `close_cash_session` locally) |

@@ -1785,7 +1785,7 @@ describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
   const setup = () => {
     const response = new Subject<Customer>();
     const page = {
-      conflictingCustomer: signal<unknown>({ id: 7, document: '', customer, otherStore: true }),
+      conflictingCustomer: signal<unknown>({ id: 7, document: '', email: 'ana@test.co', otherStore: true }),
       linkingConflictingCustomer: signal(false),
       customersService: {
         addToStoreByEmail: jasmine.createSpy('addToStoreByEmail').and.returnValue(response),
@@ -1801,6 +1801,38 @@ describe('invoice-create-page · «Agregar a esta tienda» (QUI-1265)', () => {
       );
     return { page, response, click };
   };
+
+  it('el 409 de un cliente de otra tienda conserva el correo escrito y ofrece agregarlo', () => {
+    const page = {
+      submitting: signal(true),
+      createResultUncertain: false,
+      persistPendingRequestKey: () => undefined,
+      submitError: signal<string | null>(null),
+      submitErrorCode: signal<string | null>(null),
+      submitErrorDetails: signal<string[]>([]),
+      conflictingCustomer: signal<unknown>(null),
+      isArithmeticRejection: () => false,
+    };
+    const fail = (existing_customer: object) =>
+      (InvoiceCreatePageComponent.prototype as unknown as {
+        onCreateFailed(failure: unknown, form: null): void;
+      }).onCreateFailed.call(page, {
+        error: 'Conflicto', errorCode: 'SYS_CONFLICT_001', httpStatus: 409,
+        details: { kind: 'email', value: 'ana@test.co', existing_customer_id: 7, existing_customer },
+      }, null);
+
+    fail({ id: 7, in_store: false });
+    expect(page.conflictingCustomer()).toEqual({
+      id: 7, document: '', otherStore: true, email: 'ana@test.co',
+    });
+    expect(page.submitError()).toContain('agrégalo a esta tienda');
+
+    page.submitting.set(true);
+    fail({ ...customer, in_store: true });
+    expect(page.conflictingCustomer()).toEqual({
+      id: 7, document: '', otherStore: false, customer: { ...customer, in_store: true } as never,
+    });
+  });
 
   it('enlaza por correo y luego selecciona; un doble clic envía una sola petición', () => {
     const { page, response, click } = setup();

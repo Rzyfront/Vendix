@@ -767,6 +767,8 @@ describe('SplitAccountPaymentService', () => {
       await service.pay(100, 11, makeRequest());
       expect(orderFlow.assertSplitSourceSettleable).not.toHaveBeenCalled();
       expect(db.payments.create).toHaveBeenCalledTimes(1);
+      // QUI-1284 — cobra quien está autenticado.
+      expect(db.payments.create.mock.calls[0][0].data.collected_by_user_id).toBe(15);
     });
 
     it('si settle lanza dentro de reconcilePayment: no marca efectos ni emite payment.received, y pay resuelve', async () => {
@@ -863,6 +865,12 @@ describe('SplitAccountPaymentService', () => {
       });
       expect(payments[1].state).toBe('pending');
       expect(movements).toHaveLength(0);
+    });
+
+    it('QUI-1284: el pago pendiente queda cobrado por quien lo confirma', async () => {
+      pendingCash();
+      await service.confirm(100, 11, 2, {});
+      expect(payments.find((p) => p.id === 2).collected_by_user_id).toBe(15);
     });
 
     it('caja deshabilitada: confirma sin movimiento ni sesión', async () => {

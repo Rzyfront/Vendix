@@ -96,5 +96,14 @@
     (openChange)="onIsOpenChange($event)"
     (submit)="onCollectorSubmit($event)"
     (closed)="onModalClosed()"
-  />
+  >
+    @if (isOpen()) {
+      <app-pos-seller-code-field
+        paymentHeader
+        [orderId]="orderId()"
+        [askWithoutSeller]="true"
+        [disabled]="isProcessing()"
+      />
+    }
+  </app-payment-modal>
 }

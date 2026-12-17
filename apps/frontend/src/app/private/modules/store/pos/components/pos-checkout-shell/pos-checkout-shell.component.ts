@@ -22,6 +22,7 @@ import {
   ModalComponent,
   IconComponent,
   SpinnerComponent,
+  StationDepositLegendComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type { StepsLineItem, PaymentSubmit } from '../../../../../../shared/components';
@@ -29,6 +30,7 @@ import {
   consumableDepositOffCounterBlocker,
   linesMissingStationCharge,
   STATION_QUOTE_RETRY_MESSAGE,
+  stationChargeLegend,
   stationChargeOf,
 } from '../../utils/pos-station-deposit.util';
 import {
@@ -120,6 +122,8 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
+import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 /**
@@ -154,6 +158,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     PosCustomerSelectorComponent,
     PosCustomerQuickEditComponent,
     PosEntregaStepComponent,
+    PosSellerCodeFieldComponent,
     PosPaymentStepComponent,
     PosShippingStepComponent,
     NgTemplateOutlet,
@@ -164,6 +169,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     FiscalModuleNoticeComponent,
     PosShippingQuoteNoticeComponent,
     SpinnerComponent,
+    StationDepositLegendComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -252,6 +258,7 @@ export class PosCheckoutShellComponent {
   private readonly cartService = inject(PosCartService);
   private readonly paymentService = inject(PosPaymentService);
   private readonly scheduledOrders = inject(PosScheduledOrderService);
+  private readonly sellerCode = inject(PosSellerCodeService);
   private readonly integration = inject(PosRestaurantIntegrationService);
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   // CP-POS-MODAL-SCOPE-001 / Phase A.2 — orderService for PUT /editor
@@ -743,6 +750,23 @@ export class PosCheckoutShellComponent {
     if (!session || session.table_id !== tableId) return null;
     return session.id ?? null;
   });
+
+  /** QUI-1284 — orden ya guardada que se cobra: muestra su vendedor. */
+  readonly sellerOrderId = computed<number | null>(
+    () =>
+      this.editingOrderId() ??
+      this.cartState()?.linkedOrderId ??
+      (this.checkoutSessionId() != null
+        ? (this.integration.currentTableSession()?.order_id ?? null)
+        : null),
+  );
+  /** Una cuenta de mesa abierta por el comensal no tiene vendedor: se pide el código. */
+  readonly askSellerWithoutOwner = computed<boolean>(
+    () =>
+      this.checkoutSessionId() != null &&
+      this.editingOrderId() == null &&
+      this.cartState()?.linkedOrderId == null,
+  );
 
   /**
    * POS 'Para llevar' a nivel de orden.
@@ -1312,6 +1336,13 @@ export class PosCheckoutShellComponent {
     ),
   );
 
+  /** QUI-1283: one explanation per reserved service whose station asks a deposit. */
+  readonly stationDepositLegends = computed(() =>
+    this.reservationItems()
+      .map((item) => stationChargeLegend(item))
+      .filter((legend) => legend !== null),
+  );
+
   /** S8: Cobro is optional (muted) while a table is chosen and «Cobrar ahora» was not tapped. */
   readonly cobroOptional = computed<boolean>(
     () =>
@@ -1828,6 +1859,7 @@ export class PosCheckoutShellComponent {
       canChargeDefault:
         this.currentStepKey() === 'cobro' &&
         !this.footerProcessing() &&
+        this.sellerCode.ready() &&
         (awaitingMethod || (cta?.kind === 'pay' && !cta.disabled)),
     };
   }
@@ -1987,6 +2019,9 @@ export class PosCheckoutShellComponent {
     this.destroyRef.onDestroy(() => {
       if (this.shippingNoticeFlashTimer) clearTimeout(this.shippingNoticeFlashTimer);
       this.clearMainGateTimers();
+      // QUI-1284 — el servicio vive en `root`: salir del POS sin cobrar no deja
+      // el código de vendedor puesto para la siguiente venta.
+      this.sellerCode.clear();
     });
 
     // Capture phase, so it runs before any handler of the section that an
@@ -2410,6 +2445,7 @@ export class PosCheckoutShellComponent {
   /** Resets child/shell state after success or when a genuinely new checkout replaces the current one. */
   private resetState(): void {
     this.withholdingCertificate.clearPending();
+    this.sellerCode.clear();
     this.lastReservationLocation = null;
     this.cobroExpanded.set(false);
     this.autoAdvancePending.set(true);
@@ -3478,6 +3514,7 @@ export class PosCheckoutShellComponent {
     }
     const active = document.activeElement;
     if (active && active !== panel && panel.contains(active)) return;
+    if (this.currentStepKey() === 'cobro' && this.paymentStep()?.focusSellerCode()) return;
     const choice = this.currentStepKey() === 'cobro'
       ? null
       : panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])') ??
@@ -4013,6 +4050,7 @@ export class PosCheckoutShellComponent {
         ...(this.saleMode() === 'alias'
           ? { customer_alias: this.customerAlias() || undefined }
           : {}),
+        ...this.sellerCode.payload(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

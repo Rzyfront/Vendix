@@ -1,4 +1,9 @@
 import {
+  SELLER_CODE_MESSAGE,
+  normalizeSellerCode,
+  sellerCodeValidator,
+} from '../../../../../../shared/utils/seller-code.util';
+import {
   Component,
   input,
   output,
@@ -260,6 +265,16 @@ interface RoleScopeGroup {
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
                       />
+                      <app-input
+                        formControlName="seller_code"
+                        label="Código de vendedor"
+                        placeholder="JUAN01"
+                        helperText="Opcional. Es el código con el que se registran sus ventas. No se repite."
+                        [maxlength]="20"
+                        [control]="infoForm.get('seller_code')"
+                        [error]="sellerCodeError()"
+                        data-testid="user-seller-code"
+                      ></app-input>
                       <app-input
                         formControlName="whatsapp_username"
                         label="Usuario de WhatsApp"
@@ -931,7 +946,17 @@ export class StoreUserEditModalComponent implements OnChanges {
       ],
       phone: [''],
       whatsapp_username: ['', [whatsappUsernameValidator]],
+      seller_code: ['', [sellerCodeValidator]],
     });
+
+    // El código se ve siempre en mayúsculas.
+    this.infoForm.controls['seller_code'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value) => {
+        if (typeof value === 'string' && value !== value.toUpperCase()) {
+          this.infoForm.controls['seller_code'].setValue(value.toUpperCase(), { emitEvent: false });
+        }
+      });
 
     this.usernameState = createUsernameFieldState(
       this.infoForm.controls['username'],
@@ -997,6 +1022,7 @@ export class StoreUserEditModalComponent implements OnChanges {
           username: detail.username || '',
           phone: detail.phone || '',
           whatsapp_username: detail.whatsapp_username || '',
+          seller_code: detail.seller_code || '',
         });
         // Sólo las asignaciones PROPIAS de esta tienda son editables. Las
         // heredadas (`assignment_store_id === null`) viven en
@@ -1078,6 +1104,11 @@ export class StoreUserEditModalComponent implements OnChanges {
     return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
   }
 
+  protected sellerCodeError(): string | undefined {
+    const control = this.infoForm.controls['seller_code'];
+    return control.touched && control.invalid ? SELLER_CODE_MESSAGE : undefined;
+  }
+
   saveInfo(): void {
     const currentUser = this.user();
     if (this.infoForm.invalid || this.infoForm.pending || !currentUser) return;
@@ -1088,7 +1119,11 @@ export class StoreUserEditModalComponent implements OnChanges {
     this.store.dispatch(
       StoreUsersActions.updateUser({
         id: currentUser.id,
-        user: this.infoForm.value,
+        user: {
+          ...this.infoForm.value,
+          // Vacío lo quita: el backend espera null.
+          seller_code: normalizeSellerCode(this.infoForm.value.seller_code),
+        },
       }),
     );
   }

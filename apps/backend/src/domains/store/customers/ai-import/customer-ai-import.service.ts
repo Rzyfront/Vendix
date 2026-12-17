@@ -673,15 +673,20 @@ export class CustomerAiImportService implements OnModuleInit {
       );
       match = {
         existing_customer_id: existing.id,
-        display_name: existing.display_name,
+        display_name: existing.in_store
+          ? existing.display_name
+          : 'Cliente de otra tienda',
         in_store: existing.in_store,
         existing_locations: existingLocations,
         matched_by: existing.matched_by,
-        other_matches: matches.slice(1).map((m) => ({
-          id: m.id,
-          display_name: m.display_name,
-          matched_by: m.matched_by,
-        })),
+        other_matches: matches
+          .slice(1)
+          .filter((m) => m.in_store)
+          .map((m) => ({
+            id: m.id,
+            display_name: m.display_name,
+            matched_by: m.matched_by,
+          })),
       };
     }
 
@@ -696,8 +701,10 @@ export class CustomerAiImportService implements OnModuleInit {
       raise(
         'error',
         samePerson
-          ? `Ya es cliente de otra tienda (${emailOwner.display_name}); agrega una dirección para vincularlo a esta.`
-          : `El correo ya lo usa otro cliente (${emailOwner.display_name}); corrígelo o déjalo vacío.`,
+          ? 'Ya es cliente de otra tienda; agrega una dirección para vincularlo a esta.'
+          : emailOwner.in_store
+            ? `El correo ya lo usa otro cliente (${emailOwner.display_name}); corrígelo o déjalo vacío.`
+            : 'El correo ya lo usa un cliente de otra tienda; corrígelo o déjalo vacío.',
       );
     }
 

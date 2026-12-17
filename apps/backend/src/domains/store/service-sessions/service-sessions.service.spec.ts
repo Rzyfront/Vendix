@@ -1786,6 +1786,33 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     return { tx, items, order, budgets };
   };
 
+  describe('depositQuote — datos para explicar el anticipo (QUI-1283)', () => {
+    const station = {
+      deposit_policy: 'required', deposit_amount: 50000, deposit_amount_mode: 'fixed', deposit_percent: null,
+      leftover_policy: 'refund_or_credit', rental_at_start_same_account: true, pricing_mode: 'per_block',
+      rental_billing_mode: 'elapsed', rental_charge_timing: 'at_close', rental_block_minutes: null, rental_block_price: null,
+    };
+    const product = {
+      id: 7, base_price: 100000, sale_price: null, is_on_sale: false, service_pricing_type: null,
+      service_duration_minutes: 60, rental_pricing_mode: null,
+    };
+    const quote = (over: Record<string, unknown> = {}) => {
+      prisma.service_stations = { findFirst: jest.fn().mockResolvedValue({ ...station, ...over }) };
+      prisma.products = { findFirst: jest.fn().mockResolvedValue(product) };
+      return service.depositQuote({ station_id: 3, product_id: 7 } as any);
+    };
+
+    it('servicio con precio: el anticipo paga parte de ese valor', async () => {
+      await expect(quote()).resolves.toEqual({ policy: 'required', minimum_amount: 50000, total_amount: 100000, covered_amount: 100000 });
+    });
+
+    it('consumo mínimo más alquiler: el alquiler suma al total, pero el anticipo no lo cubre', async () => {
+      await expect(
+        quote({ leftover_policy: 'minimum_spend', rental_block_minutes: 60, rental_block_price: 80000 }),
+      ).resolves.toEqual({ policy: 'required', minimum_amount: 50000, total_amount: 180000, covered_amount: 100000 });
+    });
+  });
+
   describe('open — anticipo (S4/S5)', () => {
     let tx: any;
     let sessionCreate: jest.Mock;

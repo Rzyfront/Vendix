@@ -138,6 +138,7 @@ const MODEL_ENTRIES: Entry[] = [
   entry('order', 'document.notes', 'Notas', 'Entregar en portería'),
   entry('order', 'document.internal_notes', 'Notas internas', 'Cliente frecuente'),
   entry('order', 'document.cashier_name', 'Cajero', 'Ana Torres'),
+  entry('order', 'document.seller_name', 'Vendedor', 'Laura Gómez'),
   entry('order', 'document.pos_terminal', 'Caja o terminal', 'Caja 1'),
   entry('order', 'document.non_fiscal_disclaimer', 'Leyenda no fiscal', 'Este documento no es factura electrónica de venta.'),
   entry('order', 'document.cancellation_policy_text', 'Política de cancelación', 'Cancelación gratuita hasta 24 horas antes.'),
@@ -369,6 +370,9 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
       ...withFormatted('amount_received', 'change_due'),
       'cancellation_policy_text',
       'customer_alias',
+      // `cashier_name` se llena solo con la función de vendedor encendida: no se
+      // ofrece como variable para no cambiar la muestra de los tiquetes guardados.
+      'seller_name',
     ],
     totals: [
       ...STANDARD_TOTALS,
@@ -392,7 +396,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
   },
   pos_electronic_invoice: {
     ...FISCAL_MAPPER,
-    document: [...FISCAL_MAPPER.document, 'cashier_name', 'table_number'],
+    document: [...FISCAL_MAPPER.document, 'cashier_name', 'seller_name', 'table_number'],
     totals: [...FISCAL_MAPPER.totals, ...withFormatted('tip_amount', 'total_paid'), 'tip_outside_total'],
   },
   fiscal_electronic_invoice: FISCAL_MAPPER,

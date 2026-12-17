@@ -183,7 +183,7 @@ describe('KnowledgeSearchService B', () => {
 
 /**
  * Recall de la recuperación LÉXICA (el piso en prod sin vectores) sobre el
- * catálogo real (snapshot de 316 tools, `test/agentic/fixtures`), con las
+ * catálogo real (snapshot de 313 tools, `test/agentic/fixtures`), con las
  * consultas sintéticas versionadas. Meta del plan: ≥27/30 en top-8.
  * Regenerar el snapshot: volcar `AIToolRegistry.getAll()` del backend vivo.
  */

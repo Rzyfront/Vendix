@@ -3,6 +3,11 @@
      <app-modal> ni Resumen/Cliente. El tipo de servicio (fulfillment) y la
      mesa viven ahora en el paso Entrega (`app-pos-entrega-step`). -->
 <div class="payment-step pos-payment-context">
+  <app-pos-seller-code-field
+    [orderId]="sellerOrderId()"
+    [askWithoutSeller]="askSellerWithoutOwner()"
+    [disabled]="isProcessing()"
+  ></app-pos-seller-code-field>
   <!-- Bloque de RECOLECCIÓN de pago delegado al collector headless. La
        orquestación (cliente, caja, horario, polling Wompi POST-submit) vive en
        este step; el fulfillment/mesa los provee el paso Entrega por input. -->
@@ -116,7 +121,7 @@
 <!-- QUI-1193: anticipo de la estación de un servicio gratis, cobrado antes de enviar la venta. -->
 <app-deposit-payment-modal
   [(open)]="depositModalOpen"
-  title="Anticipo de la estación"
+  [title]="depositModalTitle()"
   [subtitle]="depositModalSubtitle()"
   [amount]="depositModalAmount()"
   [minimum]="depositModalAmount()"

@@ -4799,7 +4799,7 @@ export class InvoiceCreatePageComponent implements OnInit {
   private clientRequestId: string | null = null;
   private pendingCreatePayload: CreateInvoiceDto | null = null;
   private createResultUncertain = false;
-  readonly conflictingCustomer = signal<{ id: number; document: string; customer?: Customer; otherStore?: boolean } | null>(null);
+  readonly conflictingCustomer = signal<{ id: number; document: string; customer?: Customer; email?: string; otherStore?: boolean } | null>(null);
   /** «Agregar a esta tienda» en curso: evita enviar dos veces. */
   readonly linkingConflictingCustomer = signal(false);
   /** Keeps every editor control unmounted while a requested invoice is checked. */
@@ -12035,13 +12035,15 @@ export class InvoiceCreatePageComponent implements OnInit {
     this.submitError.set(uncertain
       ? 'No se confirmó el resultado. Reintenta para recuperar la misma factura; no se creará otra.'
       : failure.error);
-    const details = failure.details as { existing_customer_id?: unknown; existing_customer_document_number?: unknown; existing_customer?: Customer & { in_store?: boolean } } | null;
+    const details = failure.details as { value?: unknown; existing_customer_id?: unknown; existing_customer_document_number?: unknown; existing_customer?: Customer & { in_store?: boolean } } | null;
     const existingId = Number(details?.existing_customer_id);
     if (failure.errorCode === 'SYS_CONFLICT_001' && existingId > 0) {
       this.conflictingCustomer.set({ id: existingId,
         document: draftDocumentDigits(details?.existing_customer_document_number),
-        customer: details?.existing_customer?.id === existingId ? details.existing_customer : undefined,
-        otherStore: details?.existing_customer?.in_store === false });
+        // De otra tienda solo llega el id: la ficha se toma al enlazarlo.
+        ...(details?.existing_customer?.in_store === false
+          ? { otherStore: true, email: typeof details.value === 'string' ? details.value : undefined }
+          : { otherStore: false, customer: details?.existing_customer?.id === existingId ? details.existing_customer : undefined }) });
       this.submitError.set(details?.existing_customer?.in_store === false
         ? 'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda.'
         : 'Ya existe un cliente con ese correo; selecciónalo.');
@@ -12147,18 +12149,18 @@ export class InvoiceCreatePageComponent implements OnInit {
     const conflict = this.conflictingCustomer();
     if (!conflict || this.linkingConflictingCustomer()) return;
     // QUI-1265 — cliente de otra tienda: se enlaza a esta antes de usarlo.
-    if (conflict.otherStore && conflict.customer?.email) {
+    if (conflict.otherStore && conflict.email) {
       this.linkingConflictingCustomer.set(true);
       this.customersService
-        .addToStoreByEmail(conflict.customer.email)
+        .addToStoreByEmail(conflict.email)
         .pipe(
           takeUntilDestroyed(this.destroyRef),
           finalize(() => this.linkingConflictingCustomer.set(false)),
         )
         .subscribe({
-          next: () => {
+          next: (customer) => {
             if (this.conflictingCustomer() !== conflict) return;
-            this.selectCustomer(conflict.customer!);
+            this.selectCustomer(customer);
             this.conflictingCustomer.set(null);
             this.clearSubmitError();
           },

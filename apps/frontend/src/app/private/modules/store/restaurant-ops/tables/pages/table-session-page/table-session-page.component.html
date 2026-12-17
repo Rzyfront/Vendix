@@ -918,6 +918,7 @@
       [total]="orderTotal()"
       [tipBase]="tipBase()"
       [tableName]="session()?.table?.name ?? ''"
+      [orderId]="session()?.order_id ?? null"
       [isProcessing]="isPaying()"
       (isOpenChange)="isPayOpen.set($event)"
       (pay)="onPay($event)"

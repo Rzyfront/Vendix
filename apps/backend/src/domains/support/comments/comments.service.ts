@@ -5,7 +5,14 @@ import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { ImageContext } from '@common/config/image-presets';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  assertSupportTicket,
+  loadTicketForWrite,
+  ticketStoreWhere,
+  visibleTicketCommentsWhere,
+} from '../tickets/ticket-access';
 
 @Injectable()
 export class CommentsService {
@@ -24,21 +31,9 @@ export class CommentsService {
     createCommentDto: CreateCommentDto,
   ) {
     try {
-      // Get ticket to verify it exists and get organization
-      const ticket = await this.prisma.support_tickets.findUnique({
-        where: { id: ticketId },
-        select: {
-          id: true,
-          organization_id: true,
-          ticket_number: true,
-          created_by_user_id: true,
-          assigned_to_user_id: true,
-        },
-      });
-
-      if (!ticket) {
-        throw new VendixHttpException(ErrorCodes.SUP_TICKET_001);
-      }
+      const ticket = await loadTicketForWrite(this.prisma, ticketId);
+      const isInternal =
+        RequestContextService.isSuperAdmin() && !!createCommentDto.is_internal;
 
       // Get user info
       const user = await this.prisma.users.findUnique({
@@ -79,7 +74,7 @@ export class CommentsService {
         data: {
           ticket_id: ticketId,
           content: createCommentDto.content,
-          is_internal: createCommentDto.is_internal || false,
+          is_internal: isInternal,
           author_id: userId,
           author_type: 'admin',
           author_name: `${user.first_name} ${user.last_name}`.trim(),
@@ -95,7 +90,7 @@ export class CommentsService {
         ticket_number: ticket.ticket_number,
         comment_id: comment.id,
         author_id: userId,
-        is_internal: createCommentDto.is_internal || false,
+        is_internal: isInternal,
         organization_id: ticket.organization_id,
       });
 
@@ -109,13 +104,14 @@ export class CommentsService {
 
   async findByTicket(ticketId: number) {
     try {
-      // PQRs have their own endpoints, which keep each side's internal notes
-      // apart (QUI-1271): the generic ticket routes never serve them.
+      const ticket = await this.prisma.support_tickets.findFirst({
+        where: { id: ticketId, ...ticketStoreWhere() },
+        select: { id: true, tags: true },
+      });
+      assertSupportTicket(ticket);
+
       const comments = await this.prisma.support_comments.findMany({
-        where: {
-          ticket_id: ticketId,
-          ticket: { NOT: { tags: { has: 'pqr' } } },
-        },
+        where: { ticket_id: ticket.id, ...visibleTicketCommentsWhere() },
         orderBy: { created_at: 'asc' },
         include: {
           author: {
@@ -151,6 +147,8 @@ export class CommentsService {
         // TODO: Add role check for admin
         throw new Error('You can only delete your own comments');
       }
+
+      await loadTicketForWrite(this.prisma, comment.ticket_id);
 
       await this.prisma.support_comments.delete({
         where: { id: commentId },

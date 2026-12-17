@@ -1,3 +1,8 @@
+import {
+  SELLER_CODE_MESSAGE,
+  normalizeSellerCode,
+  sellerCodeValidator,
+} from '../../../../../../shared/utils/seller-code.util';
 import {Component,
   computed,
   effect,
@@ -138,6 +143,18 @@ const ROLE_SCOPE_ORDER: readonly RoleScope[] = [
             [error]="whatsappUsernameError()"
             [disabled]="isCreating()"
             data-testid="user-whatsapp-username"
+          ></app-input>
+
+          <app-input
+            formControlName="seller_code"
+            label="Código de vendedor"
+            placeholder="JUAN01"
+            helperText="Opcional. Es el código con el que se registran sus ventas. No se repite."
+            [maxlength]="20"
+            [control]="userForm.get('seller_code')"
+            [error]="sellerCodeError()"
+            [disabled]="isCreating()"
+            data-testid="user-seller-code"
           ></app-input>
 
           <app-input
@@ -298,6 +315,7 @@ export class StoreUserCreateModalComponent {
         [Validators.required, Validators.email, Validators.maxLength(255)],
       ],
       whatsapp_username: ['', [whatsappUsernameValidator]],
+      seller_code: ['', [sellerCodeValidator]],
       // Política única: `core/utils/password-policy`. El regex anterior exigía
       // uno de `@$!%*?&`, así que rechazaba símbolos legítimos como el punto y
       // divergía del resto de la app.
@@ -321,6 +339,15 @@ export class StoreUserCreateModalComponent {
           ?.id ?? null,
       );
     });
+
+    // El código se ve siempre en mayúsculas.
+    this.userForm.controls['seller_code'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value) => {
+        if (typeof value === 'string' && value !== value.toUpperCase()) {
+          this.userForm.controls['seller_code'].setValue(value.toUpperCase(), { emitEvent: false });
+        }
+      });
 
     this.usernameState = createUsernameFieldState(
       this.userForm.controls['username'],
@@ -365,6 +392,11 @@ export class StoreUserCreateModalComponent {
     return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
   }
 
+  protected sellerCodeError(): string | undefined {
+    const control = this.userForm.controls['seller_code'];
+    return control.touched && control.invalid ? SELLER_CODE_MESSAGE : undefined;
+  }
+
   onSubmit(): void {
     if (
       this.userForm.invalid ||
@@ -386,6 +418,12 @@ export class StoreUserCreateModalComponent {
     if (!userData.whatsapp_username?.trim()) {
       delete userData.whatsapp_username;
     }
+    const sellerCode = normalizeSellerCode(userData.seller_code);
+    if (sellerCode) {
+      userData.seller_code = sellerCode;
+    } else {
+      delete userData.seller_code;
+    }
 
     this.store.dispatch(StoreUsersActions.createUser({ user: userData }));
   }
@@ -406,6 +444,7 @@ export class StoreUserCreateModalComponent {
       username: '',
       email: '',
       whatsapp_username: '',
+      seller_code: '',
       password: '',
       role_id: null});
   }

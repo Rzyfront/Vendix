@@ -8,8 +8,6 @@ import { ReportsActions } from '../../private/modules/store/reports/state/report
 import { selectSelectedReport } from '../../private/modules/store/reports/state/reports.selectors';
 import { getReportById } from '../../private/modules/store/reports/config/report-registry';
 import { DialogService } from '../../shared/components/dialog/dialog.service';
-import { TourService } from '../../shared/components/tour/services/tour.service';
-import { VEXI_TOUR_CONFIGS } from '../../shared/components/tour/configs/tour-registry';
 import {
   VexiPosBridgeService,
   VexiPosActionResult,
@@ -75,8 +73,6 @@ export class VexiUiCommandService {
   private store = inject(Store);
   private actions$ = inject(Actions);
   private dialogs = inject(DialogService);
-  private tours = inject(TourService);
-  private tourConfigs = inject(VEXI_TOUR_CONFIGS);
 
   /** True for names this service owns. Callers use it to intercept. */
   handles(toolName: string): boolean {
@@ -156,12 +152,6 @@ export class VexiUiCommandService {
             dateFrom: args['date_from'] ? String(args['date_from']) : undefined,
             dateTo: args['date_to'] ? String(args['date_to']) : undefined,
           });
-        case 'ui_list_tours':
-          return this.listTours();
-        case 'ui_start_tour':
-          return this.startTour(String(args['tour_id'] ?? ''));
-        case 'ui_reset_tour':
-          return this.resetTour(String(args['tour_id'] ?? ''));
         case 'ui_close_modal':
           return await this.hostAction('closeModal', (host) =>
             host.closeModal!(),
@@ -887,121 +877,6 @@ export class VexiUiCommandService {
       message,
       next_step:
         'No hay un export que disparar desde aquí. Si necesita los datos, consúltelos con las herramientas de datos y preséntaselos en el chat.',
-    });
-  }
-
-  // ── Tours (U-2/U-3/U-4) ───────────────────────────────────────────────
-  //
-  // Vexi offers to guide but never forces: listing reads the injectable map
-  // plus `user_settings.config.tours` state, starting sets the signal the
-  // layout shell observes (the shell stays the owner of `isOpen`), and reset
-  // only touches this user's own skipped/completed flags.
-
-  private listTours(): string {
-    const tours = Object.values(this.tourConfigs).map((config) => {
-      const active = this.tours.getCurrentTourId() === config.id;
-      const status = active
-        ? 'en_curso'
-        : this.tours.isTourCompleted(config.id)
-          ? 'completado'
-          : this.tours.isTourSkipped(config.id)
-            ? 'saltado'
-            : 'disponible';
-      return {
-        id: config.id,
-        name: config.name,
-        steps: config.steps.length,
-        status,
-      };
-    });
-
-    return JSON.stringify({
-      status: 'ok',
-      tours,
-      total: tours.length,
-      next_step:
-        'Ofrécele uno disponible con ui_start_tour pasando su `id`. Los completados o saltados solo se reinician si la persona lo pide.',
-    });
-  }
-
-  private startTour(tourId: string): string {
-    const config = tourId ? this.tourConfigs[tourId] : undefined;
-
-    if (!config) {
-      return JSON.stringify({
-        status: 'unknown_tour',
-        requested: tourId,
-        available: Object.keys(this.tourConfigs),
-        next_step:
-          'Ese tour no existe. Elige uno de los disponibles o pregúntale a la persona qué pantalla quiere recorrer.',
-      });
-    }
-
-    if (!this.tours.canShowTour(tourId)) {
-      const state = this.tours.isTourCompleted(tourId)
-        ? 'ya lo completó'
-        : 'lo saltó antes';
-      return JSON.stringify({
-        status: 'already_done',
-        tour: config.name,
-        next_step: `La persona ${state}. Solo reinícialo con ui_reset_tour si te lo pide explícitamente; nunca reabras un tour sin su sí.`,
-      });
-    }
-
-    this.tours.startTour(tourId);
-
-    // Verified, not assumed: `startTour` no-ops when the tour cannot show,
-    // and reporting `ok` over that would narrate a modal that never opened.
-    if (this.tours.getCurrentTourId() !== tourId) {
-      return JSON.stringify({
-        status: 'error',
-        tour: config.name,
-        next_step:
-          'El tour no se activó. Dile que no pudiste abrirlo y ofrécele guiarla por el chat paso a paso.',
-      });
-    }
-
-    return JSON.stringify({
-      status: 'ok',
-      tour: config.name,
-      steps: config.steps.length,
-      next_step:
-        'El tour se abrió en paso 1. Confírmalo con ui_read_screen y acompaña cada paso sin adelantarte.',
-    });
-  }
-
-  private resetTour(tourId: string): string {
-    const config = tourId ? this.tourConfigs[tourId] : undefined;
-
-    if (!config) {
-      return JSON.stringify({
-        status: 'unknown_tour',
-        requested: tourId,
-        available: Object.keys(this.tourConfigs),
-        next_step:
-          'Ese tour no existe. Elige uno de los disponibles con ui_list_tours.',
-      });
-    }
-
-    if (
-      !this.tours.isTourCompleted(tourId) &&
-      !this.tours.isTourSkipped(tourId)
-    ) {
-      return JSON.stringify({
-        status: 'nothing_to_reset',
-        tour: config.name,
-        next_step:
-          'Ese tour está disponible, no hay nada que resetear. Ábrelo directo con ui_start_tour.',
-      });
-    }
-
-    this.tours.resetTour(tourId);
-
-    return JSON.stringify({
-      status: 'ok',
-      tour: config.name,
-      next_step:
-        'El tour quedó disponible de nuevo. Ábrelo con ui_start_tour si la persona te lo pidió.',
     });
   }
 
