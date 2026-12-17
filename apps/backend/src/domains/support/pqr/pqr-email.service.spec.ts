@@ -466,6 +466,17 @@ describe('PqrEmailService — solicitud del panel de tienda dirigida a Vendix (Q
     expect(customerFlows.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['store_panel', 'platform'],
+    ['store_panel', 'store'],
+    ['storefront', 'store'],
+  ] as const)('cierre sin resumen (%s, %s): no sale un correo de respuesta vacío', async (channel, actor) => {
+    const { service, email, customerFlows } = build(channel);
+    await service.handlePqrResponseSent(response(actor, '  '));
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    expect(customerFlows.send).not.toHaveBeenCalled();
+  });
+
   it('réplica de la tienda: va a Vendix y no vuelve al solicitante', async () => {
     const { service, email } = build();
     await service.handlePqrResponseSent(response('store', 'Adjunto más datos'));

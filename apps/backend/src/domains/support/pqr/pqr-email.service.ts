@@ -116,6 +116,9 @@ export class PqrEmailService {
    */
   @OnEvent('pqr.response_sent')
   async handlePqrResponseSent(payload: PqrResponseSentEvent) {
+    // Resolving or closing without a summary carries no message: the status
+    // email already tells the requester.
+    if (!payload.comment_content.trim()) return;
     // Prefer the structured requester contact emitted by PqrService
     // (the canonical source since migration 20260628101500). Falls
     // back to parsing the description for legacy tickets that
@@ -439,8 +442,6 @@ export class PqrEmailService {
     ticket: { title: string; store_id: number | null; organization_id: number },
     contact: { name: string; email: string },
   ) {
-    // Resolving without a summary carries no message.
-    if (!payload.comment_content.trim()) return;
     const storeName = (
       await this.getStoreInfo(ticket.store_id, ticket.organization_id)
     )?.name;

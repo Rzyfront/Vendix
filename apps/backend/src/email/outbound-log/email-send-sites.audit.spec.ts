@@ -178,6 +178,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/store/settings/email-template-library/email-template-library.service.ts', member: 'testSend', calls: 1, reason: 'Prueba de plantilla al asesor' },
   { file: 'domains/store/workflows/connectors/connectors.service.ts', member: 'testEmail', calls: 1, reason: 'Prueba del conector' },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyAdmin', calls: 1, reason: 'Aviso de PQR al administrador' },
+  { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyVendixOfStoreFollowUp', calls: 1, reason: 'Réplica de la tienda al buzón de Vendix (QUI-1271)' },
   { file: 'domains/support/notifications/support-notifications.service.ts', member: '*', calls: 5, reason: 'Soporte Vendix y tienda' },
   { file: 'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts', member: '*', calls: 2, reason: 'Factura de Vendix a la tienda' },
   { file: 'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts', member: '*', calls: 1, reason: 'Alertas operativas de la plataforma' },

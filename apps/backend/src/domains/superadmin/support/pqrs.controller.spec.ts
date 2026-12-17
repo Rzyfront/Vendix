@@ -110,11 +110,12 @@ describe('SuperadminPqrsController — QUI-1271', () => {
       }),
     );
     expect(res.data.total).toBe(3);
-    // Sidebar badge: only PQRs addressed to Vendix without a public answer.
+    // Sidebar badge: only open PQRs addressed to Vendix without a public answer.
     expect(res.data.unanswered_count).toBe(3);
     expect(mockPrisma.support_tickets.count).toHaveBeenLastCalledWith({
       where: {
         ...buildSuperAdminPqrWriteWhere(),
+        status: { notIn: ['RESOLVED', 'CLOSED'] },
         comments: {
           none: {
             author_type: { in: ['platform_admin', 'admin'] },

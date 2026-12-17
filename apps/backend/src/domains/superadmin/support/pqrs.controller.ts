@@ -165,7 +165,8 @@ export class SuperadminPqrsController {
    * Global PQR stats (counts by status, type, priority; SLA overdue;
    * avg resolution time; unanswered_count for the sidebar badge).
    * Global KPIs cover ALL PQRs; `unanswered_count` counts actionable
-   * Vendix-directed PQRs awaiting a platform response.
+   * Vendix-directed PQRs, neither resolved nor closed, awaiting a platform
+   * response.
    */
   @Get('stats')
   @ApiOperation({ summary: 'Global PQR statistics' })
@@ -219,6 +220,7 @@ export class SuperadminPqrsController {
       this.prisma.support_tickets.count({
         where: {
           ...actionableWhere,
+          status: { notIn: ['RESOLVED', 'CLOSED'] },
           comments: {
             none: {
               author_type: {
