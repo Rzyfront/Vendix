@@ -757,3 +757,41 @@ describe('Autorretención: se reversa hasta lo devuelto acumulado (QUI-1244)', (
     expect(ctx.balance('236570')).toBe(-15);
   });
 });
+
+describe('Reverso de autorretención que falla dentro de la transacción del reembolso (QUI-1243)', () => {
+  const prepare = async () => {
+    const ctx = build();
+    await ctx.invoice(10, { self: 25 });
+    ctx.collect(1190);
+    ctx.failing.add('refund.self_withholding_reversal');
+    return ctx;
+  };
+
+  it('fallo de base de datos: se relanza y la bandeja queda sin fila', async () => {
+    const ctx = await prepare();
+    const tx = { ...ctx.db };
+    // Postgres rejects every statement once the transaction is aborted.
+    ctx.recordSkip.mockImplementation(async (_row: any, client: any) => {
+      if (client) throw new Error('current transaction is aborted');
+    });
+    await expect(ctx.refund(31, 400, { tx })).rejects.toThrow('boom');
+    for (const call of ctx.recordSkip.mock.calls) expect(call[1]).toBe(tx);
+    expect(ctx.t.accounting_entries.some((e) => e.source_type === 'refund.completed')).toBe(false);
+  });
+
+  it('fallo de configuración: el reembolso sigue y el aviso viaja en su transacción', async () => {
+    const ctx = await prepare();
+    const tx = { ...ctx.db };
+    await ctx.refund(31, 400, { tx });
+    expect(ctx.recordSkip).toHaveBeenCalledTimes(1);
+    expect(ctx.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_type: 'refund.self_withholding_reversal',
+        source_id: 31,
+        cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
+      }),
+      tx,
+    );
+    expect(ctx.balance('417505')).toBe(400);
+  });
+});

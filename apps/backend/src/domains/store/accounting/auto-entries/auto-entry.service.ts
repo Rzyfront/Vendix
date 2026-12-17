@@ -1389,6 +1389,7 @@ export class AutoEntryService {
       source_type: string;
       source_id: number;
     },
+    transaction?: Prisma.TransactionClient,
   ): Promise<void> {
     try {
       await run();
@@ -1398,16 +1399,28 @@ export class AutoEntryService {
         `la reversa de autorretención no pudo prepararse: ${message}`,
       );
       // R6: the failure must be visible to the merchant, not only in the log.
-      await this.entry_failure_service.recordSkip({
+      const notice = {
         organization_id: origin.organization_id,
         store_id: origin.store_id ?? null,
         source_type: origin.source_type,
         source_id: origin.source_id,
-        cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
+        cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED' as const,
         detail:
           `no se pudo preparar la reversa de la autorretención (${message}); ` +
           `revisar el asiento de autorretención de la factura y reclasificar con un asiento manual`,
-      });
+      };
+      if (!transaction) {
+        await this.entry_failure_service.recordSkip(notice);
+        return;
+      }
+      // QUI-1243: the notice lives and dies with the caller's transaction. If
+      // it cannot be written, a database error already aborted it: the caller
+      // must see the original error, not go on over a dead transaction.
+      try {
+        await this.entry_failure_service.recordSkip(notice, transaction);
+      } catch {
+        throw error;
+      }
     }
   }
 
@@ -1557,23 +1570,15 @@ export class AutoEntryService {
         user_id: params.user_id,
       }, transaction);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      // Inside a caller transaction `createAutoEntry` records no failure
+      // itself: `guardedSelfWithholdingReversal` decides.
+      if (transaction) throw error;
       this.logger.error(
         `${params.source_type} #${params.source_id}: la reversa de autorretención falló ` +
-          `(queda en la bandeja de contabilidad para reintento): ${message}`,
+          `(queda en la bandeja de contabilidad para reintento): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
       );
-      // Inside a caller transaction `createAutoEntry` records no failure
-      // itself (the caller owns it): leave the tray row here.
-      if (transaction) {
-        await this.entry_failure_service.recordSkip({
-          organization_id: params.organization_id,
-          store_id: params.store_id ?? null,
-          source_type: params.source_type,
-          source_id: params.source_id,
-          cause: 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED',
-          detail: `la reversa de la autorretención no se pudo postear (${message})`,
-        });
-      }
     }
   }
 
@@ -8055,6 +8060,7 @@ export class AutoEntryService {
           );
         },
         source,
+        transaction,
       );
     }
     /** Payout of a sale a credit note already reversed against `account_code`. */
