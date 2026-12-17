@@ -20,8 +20,8 @@ export function openDepositError(
   const minimum = quotedMinimum ?? Number(station.deposit_amount ?? 0);
   if (station.deposit_policy === 'required') {
     if (!customerId) return 'Esta estación exige anticipo: identifica al cliente antes de abrir la atención.';
-    if (!deposit) return 'Esta estación exige un anticipo mínimo: registra el monto y el medio de pago.';
-    if (deposit.amount < minimum) return `Esta estación exige un anticipo mínimo de ${formatMoney(minimum)}.`;
+    if (!deposit) return 'Esta estación exige un anticipo: registra el monto y el medio de pago.';
+    if (deposit.amount < minimum) return `El anticipo de esta estación es de al menos ${formatMoney(minimum)}.`;
     return null;
   }
   // Optional deposit: the amount comes prefilled, and the API only takes it from a known customer (SERVICE_DEPOSIT_002).
@@ -29,7 +29,7 @@ export function openDepositError(
     return 'Identifica al cliente para recibir el anticipo, o vacía el monto para abrir sin anticipo.';
   }
   if (deposit && deposit.amount > 0 && deposit.amount < minimum) {
-    return `Esta estación exige un anticipo mínimo de ${formatMoney(minimum)}.`;
+    return `El anticipo de esta estación es de al menos ${formatMoney(minimum)}.`;
   }
   return null;
 }

@@ -2211,6 +2211,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.stationDepositLegends()).toEqual([
           jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200, purpose: 'para reservar' }),
         ]);
+        // QUI-1283 (M3): read without opening «Ver resumen» on a phone, and painted once on every screen.
+        const frame = window.frameElement as HTMLElement | null;
+        const width = frame?.style.width ?? '';
+        try {
+          for (const size of ['360px', '1280px']) {
+            if (frame) frame.style.width = size;
+            const legends = fixture.nativeElement.querySelectorAll('app-station-deposit-legend');
+            expect(component.summaryExpanded()).toBeFalse();
+            expect(legends.length).toBe(1);
+            expect(legends[0].checkVisibility()).withContext(size).toBeTrue();
+          }
+        } finally {
+          if (frame) frame.style.width = width;
+        }
+        expect(fixture.nativeElement.querySelector('.summary-details app-station-deposit-legend')).toBeNull();
         const secondary = component.secondaryCta()!;
         expect(secondary.disabled).toBeTrue();
         expect(secondary.hint).toBe('Este servicio exige anticipo');

@@ -40,7 +40,7 @@ describe('pos-station-deposit.util (QUI-1193)', () => {
       title: 'Consumo mínimo',
       amount: 20000,
       purpose: 'para reservar (se cobra aparte)',
-      text: 'Se descuenta de lo que consuma el cliente; lo que no consuma no se devuelve.',
+      text: 'Se descuenta del consumo; lo que no se consuma no se devuelve.',
     });
   });
 

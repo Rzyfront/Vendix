@@ -37,6 +37,14 @@ describe('StationDepositLegendComponent (QUI-1283)', () => {
     expect(host.classList).toContain('hidden');
   });
 
+  it('an optional deposit without an amount shows its name, without $0', async () => {
+    const host = await render({ mode: 'consumable', amount: 0, optional: true, leftoverPolicy: 'minimum_spend', accumulatesConsumption: true });
+    expect(host.querySelector('[data-testid="station-deposit-legend-title"]')!.textContent!.trim()).toBe('Anticipo opcional');
+    expect(host.querySelector('[data-testid="station-deposit-legend-amount"]')).toBeNull();
+    expect(host.textContent).not.toContain('$');
+    expect(host.classList).not.toContain('hidden');
+  });
+
   it('without a sentence leaves no empty line', async () => {
     const host = await render({ mode: 'consumable', amount: 50000, accumulatesConsumption: false });
     expect(host.querySelector('[data-testid="station-deposit-legend-text"]')).toBeNull();

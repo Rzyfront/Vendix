@@ -165,6 +165,8 @@ export interface StationBookingCharge {
 export interface StationRentalQuote {
   amount: number;
   charge: StationBookingCharge;
+  /** QUI-1283 (display): least amount of an optional deposit for this quote; null when the deposit is not optional. */
+  optional_deposit_minimum?: number | null;
 }
 
 /** Method + payment method row used by every deposit request (open, recharge, refund). */

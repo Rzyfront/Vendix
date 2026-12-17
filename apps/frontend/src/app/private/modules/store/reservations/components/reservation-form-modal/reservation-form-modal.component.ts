@@ -283,7 +283,7 @@ export class ReservationFormModalComponent {
     const policy = this.depositPolicy();
     if (policy === 'none') return null;
     const optional = policy === 'optional';
-    const minimum = this.depositMinimum();
+    const minimum = optional ? this.optionalDepositMinimum() : this.depositMinimum();
     const chosen = {
       none: minimum,
       desk: this.depositPayment()?.amount ?? minimum,
@@ -298,10 +298,24 @@ export class ReservationFormModalComponent {
       audience: 'staff',
     });
   });
+  /** Optional minimum of the server quote. Only for the legend: it never prefills nor validates an amount. */
+  private readonly quotedOptionalMinimum = signal<number | null>(null);
+  /**
+   * Without a quote only a fixed amount is known; a percent deposit shows no figure (0). Neither does the percent
+   * of a plan: it is priced by its group, not by this quote.
+   */
+  private readonly optionalDepositMinimum = computed(() => {
+    const station = this.selectedStation();
+    const known = station?.deposit_amount_mode === 'percent' ? 0 : Number(station?.deposit_amount ?? 0);
+    return this.isPlan() ? known : (this.quotedOptionalMinimum() ?? known);
+  });
   /** Payment link of the rental charge handed over after creating (amount of the link). */
   readonly linkedPrepayAmount = signal<number | null>(null);
 
-  /** Only stations that charge to reserve are quoted; a failed quote keeps the previous behaviour. */
+  /**
+   * Stations that charge to reserve are quoted; a failed quote keeps the previous behaviour. An optional deposit
+   * is quoted too, but only its legend reads the answer (QUI-1283).
+   */
   private readonly stationQuoteLoader = effect((onCleanup) => {
     const station = this.selectedStation();
     const productId = Number(this.selectedService()?.id ?? 0);
@@ -309,12 +323,18 @@ export class ReservationFormModalComponent {
     const date = this.selectedDate().slice(0, 10);
     const start = this.startTime();
     const charges = station?.deposit_policy === 'required' || (station?.booking_prepay_mode ?? 'none') !== 'none';
-    untracked(() => this.stationQuote.set(null));
-    if (!this.requiresStation() || !station?.id || !charges || !(productId > 0) || !date || !start) return;
+    const explainsOptional = station?.deposit_policy === 'optional';
+    untracked(() => {
+      this.stationQuote.set(null);
+      this.quotedOptionalMinimum.set(null);
+    });
+    if (!this.requiresStation() || !station?.id || !(charges || explainsOptional) || !(productId > 0) || !date || !start) return;
     const sub = this.serviceStationsService
       .getRentalQuote(station.id, { product_id: productId, variant_id: variantId, date, start_time: start })
       .subscribe({
         next: (quote) => {
+          if (explainsOptional) this.quotedOptionalMinimum.set(quote.optional_deposit_minimum ?? null);
+          if (!charges) return;
           this.stationQuote.set(quote);
           if (quote.charge.mode === 'rental') this.prepayAmount.set(quote.charge.min_amount);
           if (quote.charge.mode === 'consumable' && this.depositAmount() < quote.charge.min_amount) {

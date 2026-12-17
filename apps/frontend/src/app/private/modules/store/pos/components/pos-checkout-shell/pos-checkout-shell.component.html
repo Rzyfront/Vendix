@@ -770,12 +770,16 @@
                 >
               </div>
             }
-            @if (isReservation() && stationDepositMin() > 0) {
+          </div>
+
+          <!-- QUI-1283: fuera del detalle plegable, para que en celular se lea sin tocar «Ver resumen». -->
+          @if (isReservation() && stationDepositMin() > 0) {
+            <div class="station-deposit-legends">
               @for (legend of stationDepositLegends(); track $index) {
                 <app-station-deposit-legend [legend]="legend" />
               }
-            }
-          </div>
+            </div>
+          }
 
           <!-- F-134 (C.9, major) -->
           <div class="total-section" aria-live="polite" aria-atomic="true">

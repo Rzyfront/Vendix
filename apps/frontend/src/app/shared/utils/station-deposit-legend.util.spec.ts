@@ -81,16 +81,36 @@ describe('stationDepositLegend (QUI-1283)', () => {
     }
   });
 
+  it('an optional deposit without a known amount keeps its name and never invents a figure', () => {
+    for (const amount of [0, null, undefined]) {
+      expect(stationDepositLegend(consumable({ optional: true, amount, chargedApart: true }))).toEqual({
+        title: 'Anticipo opcional',
+        amount: null,
+        purpose: '',
+        text: 'Se descuenta de lo que consumas; si sobra, se te devuelve o queda a tu favor.',
+      });
+    }
+    expect(stationDepositLegend({ mode: 'none', amount: 0, optional: true })).toBeNull();
+  });
+
+  it('an opening never says the deposit is the whole value nor speaks of a balance', () => {
+    for (const total of [30000, 20000, 100000, null]) {
+      expect(stationDepositLegend(rental({ moment: 'opening', audience: 'staff', total }))!.text).toBe(
+        'Es parte del valor de la atención.',
+      );
+    }
+  });
+
   it('speaks to the staff in third person with the same names', () => {
     const staff = { audience: 'staff' as const };
     expect(stationDepositLegend(consumable(staff))).toEqual(
       jasmine.objectContaining({
         title: 'Anticipo consumible',
-        text: 'Se descuenta de lo que consuma el cliente; si sobra, se le devuelve o queda a su favor.',
+        text: 'Se descuenta del consumo; si sobra, se devuelve o queda a favor.',
       }),
     );
     expect(stationDepositLegend(consumable({ ...staff, leftoverPolicy: 'minimum_spend' }))!.text).toBe(
-      'Se descuenta de lo que consuma el cliente; lo que no consuma no se devuelve.',
+      'Se descuenta del consumo; lo que no se consuma no se devuelve.',
     );
     expect(stationDepositLegend(rental(staff))!.text).toBe('Es parte del valor de la reserva; el saldo lo paga después.');
   });
@@ -98,7 +118,7 @@ describe('stationDepositLegend (QUI-1283)', () => {
   it('opening without a booking and a charge apart from the sale change only the first line and the noun', () => {
     expect(stationDepositLegend(consumable({ moment: 'opening' }))!.purpose).toBe('para abrir la estación');
     expect(stationDepositLegend(rental({ moment: 'opening', audience: 'staff' }))!.text).toBe(
-      'Es parte del valor de la atención; el saldo lo paga después.',
+      'Es parte del valor de la atención.',
     );
     expect(stationDepositLegend(consumable({ chargedApart: true }))!.purpose).toBe('para reservar (se cobra aparte)');
   });

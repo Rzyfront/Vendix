@@ -23,9 +23,11 @@ import { IconComponent } from '../icon/icon.component';
         <div class="flex items-start gap-2">
           <app-icon name="wallet" [size]="16" class="mt-0.5 shrink-0 text-primary" />
           <p class="min-w-0 flex-1 text-sm text-text-primary">
-            <span class="font-semibold" data-testid="station-deposit-legend-title">{{ l.title }}:</span>
-            <strong class="font-bold tabular-nums" data-testid="station-deposit-legend-amount"> {{ l.amount | currency }}</strong>
-            &ngsp;<span class="inline-block">{{ l.purpose }}</span>
+            <span class="font-semibold" data-testid="station-deposit-legend-title">{{ l.title }}{{ l.amount === null ? '' : ':' }}</span>
+            @if (l.amount !== null) {
+              <strong class="font-bold tabular-nums" data-testid="station-deposit-legend-amount"> {{ l.amount | currency }}</strong>&ngsp;
+            }
+            <span class="inline-block">{{ l.purpose }}</span>
           </p>
         </div>
         @if (l.text) {

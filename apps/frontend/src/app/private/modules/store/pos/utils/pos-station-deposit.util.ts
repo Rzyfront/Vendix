@@ -151,8 +151,8 @@ export function rentalMinimumBlocker(
   if (!(minimum > 0) || paidNow === 'full' || paidNow >= minimum) return null;
   const needed = format(minimum);
   return paidNow > 0
-    ? `La venta incluye un anticipo mínimo de estación de ${needed}. El abono inicial no lo cubre: cobra al menos ${needed} ahora.`
-    : `La venta incluye un anticipo mínimo de estación de ${needed} que debe cobrarse ahora. Crédito, link de pago, pasarela y contra entrega no lo cubren: cobra al menos ${needed} en efectivo, tarjeta o transferencia.`;
+    ? `La venta incluye un anticipo obligatorio de estación de ${needed}. El abono inicial no lo cubre: cobra al menos ${needed} ahora.`
+    : `La venta incluye un anticipo obligatorio de estación de ${needed} que debe cobrarse ahora. Crédito, link de pago, pasarela y contra entrega no lo cubren: cobra al menos ${needed} en efectivo, tarjeta o transferencia.`;
 }
 
 export const STATION_DEPOSIT_CUSTOMER_MESSAGE =

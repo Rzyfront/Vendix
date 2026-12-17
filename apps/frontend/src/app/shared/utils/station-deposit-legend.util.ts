@@ -31,7 +31,8 @@ export interface StationDepositLegendInput {
 
 export interface StationDepositLegend {
   title: string;
-  amount: number;
+  /** Null only for an optional deposit with no known amount: the screen shows the name without a figure. */
+  amount: number | null;
   /** Follows the amount on the first line ("para reservar"); empty for an optional deposit. */
   purpose: string;
   /** Second line; empty when there is nothing that can be promised. */
@@ -54,38 +55,45 @@ const TEXTS = {
     opening: 'tu atención',
   },
   staff: {
-    refundable: 'Se descuenta de lo que consuma el cliente; si sobra, se le devuelve o queda a su favor.',
-    minimumSpend: 'Se descuenta de lo que consuma el cliente; lo que no consuma no se devuelve.',
+    refundable: 'Se descuenta del consumo; si sobra, se devuelve o queda a favor.',
+    minimumSpend: 'Se descuenta del consumo; lo que no se consuma no se devuelve.',
     balanceLater: 'el saldo lo paga después.',
     booking: 'la reserva',
     opening: 'la atención',
   },
 } as const;
 
-/** Null when the station asks nothing: the screen shows no legend and no empty space. */
+/**
+ * Null when the station asks nothing: the screen shows no legend and no empty space. An optional deposit is
+ * always named, even while its amount is unknown or zero.
+ */
 export function stationDepositLegend(input: StationDepositLegendInput): StationDepositLegend | null {
-  const amount = Number(input.amount ?? 0);
-  if ((input.mode !== 'rental' && input.mode !== 'consumable') || !(amount > 0)) return null;
+  const value = Number(input.amount ?? 0);
+  const hasAmount = value > 0;
+  if ((input.mode !== 'rental' && input.mode !== 'consumable') || (!hasAmount && !input.optional)) return null;
+  const amount = hasAmount ? value : null;
 
   const texts = TEXTS[input.audience ?? 'customer'];
   const moment = input.moment ?? 'booking';
   const purpose = [
     input.optional ? '' : moment === 'opening' ? 'para abrir la estación' : 'para reservar',
-    input.chargedApart ? '(se cobra aparte)' : '',
+    input.chargedApart && hasAmount ? '(se cobra aparte)' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   if (input.mode === 'rental') {
     const total = input.total != null ? Number(input.total) : null;
-    const balance = input.balance ?? (total != null ? total - amount : null);
-    const value = texts[moment];
+    const balance = input.balance ?? (total != null ? total - value : null);
+    const whole = texts[moment];
+    // The total of an opening is a guide (the time really used is charged later): neither "whole value" nor balance.
+    const exactTotal = moment === 'booking' && hasAmount;
     const text =
-      total != null && total > 0 && amount >= total
-        ? `Es el valor completo de ${value}.`
-        : balance != null && balance > 0
-          ? `Es parte del valor de ${value}; ${texts.balanceLater}`
-          : `Es parte del valor de ${value}.`;
+      exactTotal && total != null && total > 0 && value >= total
+        ? `Es el valor completo de ${whole}.`
+        : exactTotal && balance != null && balance > 0
+          ? `Es parte del valor de ${whole}; ${texts.balanceLater}`
+          : `Es parte del valor de ${whole}.`;
     return { title: input.optional ? TITLES.optional : TITLES.required, amount, purpose, text };
   }
 
