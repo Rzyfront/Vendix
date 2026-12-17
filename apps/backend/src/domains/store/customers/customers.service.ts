@@ -2672,6 +2672,7 @@ export class CustomersService {
   private static readonly CUSTOMER_UPDATE_SELECT = {
     id: true,
     organization_id: true,
+    email: true,
     document_type: true,
     document_number: true,
     verification_digit: true,
@@ -2778,7 +2779,12 @@ export class CustomersService {
         ? this.resolveCustomerEmail(dto.email)
         : undefined;
 
-    if (effectiveEmail && user.organization_id) {
+    // Un correo que no cambió no se revalida: si ya estaba repetido de antes,
+    // no debe impedir corregir otro dato del cliente (QUI-1267).
+    const isChangingEmail =
+      !!effectiveEmail && effectiveEmail !== normalizeEmail(user.email ?? '');
+
+    if (isChangingEmail && user.organization_id) {
       const emailConflict = await this.prisma.users.findFirst({
         where: {
           email: emailEquals(effectiveEmail),
@@ -2835,10 +2841,7 @@ export class CustomersService {
       );
 
       if (conflict && conflict.id !== user.id) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con este documento en la organización',
-        );
+        throw this.documentConflict(storeId, conflict);
       }
     }
 
@@ -3116,6 +3119,41 @@ export class CustomersService {
       },
     });
     return user ? withBillingAddress(user) : null;
+  }
+
+  /**
+   * 409 por documento repetido al editar un cliente. Solo se nombra a quien lo
+   * tiene si es cliente de esta tienda; si es de otra, ni su nombre ni su id.
+   */
+  private documentConflict(
+    storeId: number,
+    owner: {
+      id: number;
+      first_name?: string | null;
+      last_name?: string | null;
+      legal_name?: string | null;
+      store_users?: { store_id: number }[];
+    },
+  ): VendixHttpException {
+    const inStore = (owner.store_users ?? []).some(
+      (link) => link.store_id === storeId,
+    );
+    if (!inStore) {
+      return new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        'Este documento ya lo tiene un cliente de otra tienda de la organización',
+        { kind: 'document' },
+      );
+    }
+    const name =
+      owner.legal_name?.trim() ||
+      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
+      `Cliente #${owner.id}`;
+    return new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Ya existe un cliente con este documento en esta tienda: ${name}`,
+      { kind: 'document', existing_customer_id: owner.id },
+    );
   }
 
   /**

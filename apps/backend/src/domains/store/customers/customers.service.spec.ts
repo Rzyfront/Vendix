@@ -1710,5 +1710,118 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       expect(body.details).not.toHaveProperty('existing_customer_id');
       expect(mockPrismaService.users.update).not.toHaveBeenCalled();
     });
+
+    const documentConflictBody = async (owner: Record<string, unknown>) => {
+      mockPrismaService.users.findFirst
+        .mockResolvedValueOnce(makeExistingUser())
+        .mockResolvedValueOnce({
+          id: 77,
+          first_name: 'Ana',
+          last_name: 'Gómez',
+          legal_name: null,
+          email: 'privado@ejemplo.co',
+          phone: '3000000000',
+          document_type: 'CC',
+          document_number: '222',
+          addresses: [],
+          ...owner,
+        });
+      const error = await service
+        .update(STORE_ID, CUSTOMER_ID, {
+          document_type: 'CC',
+          document_number: '222',
+        } as any)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect((error as VendixHttpException).errorCode).toBe('SYS_CONFLICT_001');
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      return (error as VendixHttpException).getResponse() as {
+        message: string;
+        details?: Record<string, unknown>;
+      };
+    };
+
+    it('documento repetido en esta tienda: dice qué cliente lo tiene y no envía el resto de su ficha (QUI-1267)', async () => {
+      const body = await documentConflictBody({
+        store_users: [{ store_id: STORE_ID }],
+      });
+
+      expect(body.message).toBe(
+        'Ya existe un cliente con este documento en esta tienda: Ana Gómez',
+      );
+      expect(body.details).toEqual({
+        kind: 'document',
+        existing_customer_id: 77,
+      });
+    });
+
+    it('documento repetido en otra tienda: avisa sin nombre ni id (QUI-1267)', async () => {
+      const body = await documentConflictBody({
+        store_users: [{ store_id: STORE_ID + 1 }],
+      });
+
+      expect(body.message).toContain('otra tienda');
+      expect(body.details).toEqual({ kind: 'document' });
+      expect(JSON.stringify(body)).not.toMatch(/Ana|Gómez|77|privado/);
+    });
+
+    describe('correo que ya estaba repetido antes de editar (QUI-1267)', () => {
+      beforeEach(() => {
+        // Otro usuario de la organización comparte el correo; el documento
+        // nuevo está libre.
+        mockPrismaService.users.findFirst.mockImplementation(
+          async ({ where }: any) => {
+            if (where.email) return { id: 999 };
+            if (where.document_number) return null;
+            return makeExistingUser({ email: 'Compartido@Ejemplo.co' });
+          },
+        );
+      });
+      afterEach(() => mockPrismaService.users.findFirst.mockReset());
+
+      it.each([
+        ['ficha', {}],
+        ['edición masiva (lectura mínima)', { lean: true }],
+      ])('guarda el documento nuevo si el correo no cambió: %s', async (_, options) => {
+        await service.update(
+          STORE_ID,
+          CUSTOMER_ID,
+          {
+            email: ' compartido@ejemplo.co ',
+            document_type: 'CC',
+            document_number: '222',
+          } as any,
+          undefined,
+          options,
+        );
+
+        expect(mockPrismaService.users.update).toHaveBeenCalledTimes(1);
+        expect(
+          mockPrismaService.users.update.mock.calls[0][0].data.document_number,
+        ).toBe('222');
+      });
+
+      it('la lectura mínima trae el correo guardado para poder compararlo', async () => {
+        await service.update(
+          STORE_ID,
+          CUSTOMER_ID,
+          { email: 'compartido@ejemplo.co' } as any,
+          undefined,
+          { lean: true },
+        );
+        expect(
+          mockPrismaService.users.findFirst.mock.calls[0][0].select.email,
+        ).toBe(true);
+      });
+
+      it('sigue rechazando un correo distinto que ya usa otro', async () => {
+        await expect(
+          service.update(STORE_ID, CUSTOMER_ID, {
+            email: 'otro@ejemplo.co',
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
+    });
   });
 });

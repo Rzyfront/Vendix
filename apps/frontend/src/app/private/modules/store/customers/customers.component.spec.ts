@@ -130,11 +130,8 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
         status: 409,
         error: {
           error_code: 'SYS_CONFLICT_001',
-          message: 'Ya existe un cliente con este documento',
-          details: {
-            kind: 'document',
-            existing_customer: { id: 99, first_name: 'Sofía', last_name: 'Gómez' },
-          },
+          message: 'Ya existe un cliente con este documento en esta tienda: Sofía Gómez',
+          details: { kind: 'document', existing_customer_id: 99 },
         },
       })),
     );
@@ -148,7 +145,7 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
     expect(toastService.success).not.toHaveBeenCalled();
     expect(toastService.warning).not.toHaveBeenCalled();
     expect(toastService.error).toHaveBeenCalledWith(
-      'Ya existe un cliente con este documento (Sofía Gómez).',
+      'Ya existe un cliente con este documento en esta tienda: Sofía Gómez',
       'Error al actualizar cliente',
     );
     expect(component.isModalOpen()).toBeTrue();
