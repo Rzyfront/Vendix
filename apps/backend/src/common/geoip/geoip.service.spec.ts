@@ -52,13 +52,15 @@ describe('GeoIpService (QUI-1264)', () => {
     delete process.env.GEOIP_CITY_DB_PATH;
   });
 
-  it('carga la base de la variable de entorno al arrancar', () => {
+  it('carga la base de la variable de entorno en el primer uso, una sola vez', () => {
     process.env.GEOIP_CITY_DB_PATH = path;
-    service.onModuleInit();
+    const load = jest.spyOn(service, 'load');
+    expect(load).not.toHaveBeenCalled();
     expect(service.available).toBe(true);
     expect(service.describe('203.0.113.7')).toBe(
       'Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
     );
+    expect(load).toHaveBeenCalledTimes(1);
   });
 
   it('reconoce la IPv4 que llega como IPv6 y las IPv6', () => {
@@ -86,7 +88,7 @@ describe('GeoIpService (QUI-1264)', () => {
 
   it('sin la base, nada falla y la ubicación queda «No disponible»', () => {
     process.env.GEOIP_CITY_DB_PATH = join(dir, 'no-existe.mmdb');
-    expect(() => service.onModuleInit()).not.toThrow();
+    expect(() => service.available).not.toThrow();
     expect(service.available).toBe(false);
     expect(service.describe('203.0.113.7')).toBeNull();
   });

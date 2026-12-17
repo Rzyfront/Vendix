@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { readFileSync } from 'fs';
 import { BlockList, isIP } from 'net';
 import { resolve } from 'path';
@@ -42,18 +42,23 @@ for (const [network, prefix] of [
 
 /**
  * QUI-1264 — ubicación aproximada de una IP con una base descargable
- * (DB-IP «IP to City Lite», formato MMDB). La base se lee una sola vez al
- * arrancar y se consulta en memoria: la IP nunca sale del servidor.
+ * (DB-IP «IP to City Lite», formato MMDB). La base se lee una sola vez, en
+ * el primer uso (no al arrancar: así el proceso que nunca envía el correo no
+ * la carga en memoria), y se consulta en memoria: la IP nunca sale del
+ * servidor.
  *
  * Sin base, o con una IP privada, local o desconocida, responde `null` y el
  * correo muestra «No disponible».
  */
 @Injectable()
-export class GeoIpService implements OnModuleInit {
+export class GeoIpService {
   private readonly logger = new Logger(GeoIpService.name);
   private reader: Reader<CityResponse> | null = null;
+  private loaded = false;
 
-  onModuleInit(): void {
+  /** Carga la base de la variable de entorno la primera vez que se necesita. */
+  private ensureLoaded(): void {
+    if (this.loaded) return;
     this.load(
       process.env.GEOIP_CITY_DB_PATH?.trim() || DEFAULT_GEOIP_CITY_DB_PATH,
     );
@@ -61,6 +66,7 @@ export class GeoIpService implements OnModuleInit {
 
   /** Carga la base; si falta o está dañada, la ubicación queda desactivada. */
   load(path: string): boolean {
+    this.loaded = true;
     try {
       this.reader = new Reader<CityResponse>(readFileSync(resolve(path)));
       this.logger.log(
@@ -77,13 +83,16 @@ export class GeoIpService implements OnModuleInit {
   }
 
   get available(): boolean {
+    this.ensureLoaded();
     return this.reader !== null;
   }
 
   /** «Ciudad, Región, País (aproximada)», o `null` si no se conoce. */
   describe(ip: string | null | undefined): string | null {
     const address = this.publicAddress(ip);
-    if (!address || !this.reader) return null;
+    if (!address) return null;
+    this.ensureLoaded();
+    if (!this.reader) return null;
     let found: CityResponse | null;
     try {
       found = this.reader.get(address);
@@ -104,7 +113,10 @@ export class GeoIpService implements OnModuleInit {
   private publicAddress(ip: string | null | undefined): string | null {
     let address = ip?.trim().toLowerCase();
     if (!address) return null;
-    if (address.startsWith(IPV4_MAPPED_PREFIX) && isIP(address.slice(7)) === 4) {
+    if (
+      address.startsWith(IPV4_MAPPED_PREFIX) &&
+      isIP(address.slice(7)) === 4
+    ) {
       address = address.slice(IPV4_MAPPED_PREFIX.length);
     }
     const version = isIP(address);
