@@ -9428,6 +9428,29 @@ export const ErrorCodes = {
     devMessage:
       'La estación tiene productos asignados: reasígnalos a otra estación antes de eliminarla',
   },
+  // QUI-1272 — voz del KDS. Códigos propios y no `SUBSCRIPTION_005/006`: esos
+  // abren el modal de planes del panel, y un aviso automático nunca debe tapar
+  // el tablero de cocina.
+  KDS_VOICE_DISABLED: {
+    code: 'KDS_VOICE_DISABLED',
+    httpStatus: 409,
+    devMessage: 'La voz del KDS está apagada en la configuración de la tienda',
+  },
+  KDS_VOICE_NOT_IN_PLAN: {
+    code: 'KDS_VOICE_NOT_IN_PLAN',
+    httpStatus: 403,
+    devMessage: 'El plan de la tienda no incluye voz con IA',
+  },
+  KDS_VOICE_QUOTA_EXHAUSTED: {
+    code: 'KDS_VOICE_QUOTA_EXHAUSTED',
+    httpStatus: 429,
+    devMessage: 'Se acabó el cupo de voz con IA de este mes',
+  },
+  KDS_VOICE_UNAVAILABLE: {
+    code: 'KDS_VOICE_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'No se pudo generar la voz en este momento',
+  },
   KDS_SESSION_NOT_FOUND: {
     code: 'KDS_SESSION_NOT_FOUND',
     httpStatus: 404,

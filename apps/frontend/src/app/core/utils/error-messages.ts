@@ -1378,6 +1378,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Kitchen tickets (Restaurant Suite Fase K audit jun-2026)
   KDS_STATION_LOCKED:
     'Otro operador tiene esta estación. Pídele que cierre su turno o solicita a un administrador que tome la estación.',
+  KDS_VOICE_DISABLED:
+    'La voz está apagada en la configuración del KDS. El tablero sigue funcionando.',
+  KDS_VOICE_NOT_IN_PLAN:
+    'Tu plan no incluye voz con IA. El tablero sigue funcionando sin voz.',
+  KDS_VOICE_QUOTA_EXHAUSTED:
+    'Se acabó el cupo de voz con IA de este mes. El tablero sigue funcionando sin voz.',
+  KDS_VOICE_UNAVAILABLE:
+    'No se pudo generar la voz en este momento. El tablero sigue funcionando.',
   KITCHEN_TICKET_NOT_TAKEAWAY:
     'Este ticket incluye platos de mesa. Entrégalos desde la mesa, no desde cocina.',
   ORDER_ITEM_NOT_DELIVERABLE:
