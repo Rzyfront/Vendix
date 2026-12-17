@@ -85,6 +85,15 @@ describe('frases de la voz del KDS (QUI-1272)', () => {
     expect(say('Don Carlos Ruiz')).toBe('Listo, Don Carlos');
   });
 
+  it('un cliente escrito en MAYÚSCULAS se dice como nombre, no deletreado', () => {
+    const say = (first_name: string) =>
+      ticketPhrase('ready', ticket({ table: null, order: { users: { first_name } } }));
+    expect(say('MARÍA PÉREZ')).toBe('Listo, María');
+    expect(say('ANA')).toBe('Listo, Ana');
+    expect(say('DON JOSÉ')).toBe('Listo, Don José');
+    expect(say('JJ')).toBe('Listo, JJ');
+  });
+
   it('con mesa y cliente dice solo la mesa', () => {
     const t = ticket({ order: { customer_alias: 'Ana' } });
     expect(ticketPhrase('ready', t)).toBe('Listo, mesa 4');

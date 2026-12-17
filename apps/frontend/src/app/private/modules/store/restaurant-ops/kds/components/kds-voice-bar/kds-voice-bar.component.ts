@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { KdsStationsService } from '../../services/kds-stations.service';
 import { KdsVoiceService } from '../../services/kds-voice.service';
 
 /**
@@ -25,8 +26,8 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
           <app-icon [name]="voice.enabled() ? 'volume-2' : 'volume-x'" [size]="16" />
           {{ voice.enabled() ? 'Voz encendida' : 'Voz apagada' }}
         </button>
-        @if (voice.enabled() && voice.notice(); as notice) {
-          <span class="kds-voice__notice" role="status">{{ notice.message }}</span>
+        @if (message(); as text) {
+          <span class="kds-voice__notice" role="status">{{ text }}</span>
         }
       </div>
     }
@@ -73,4 +74,14 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
 })
 export class KdsVoiceBarComponent {
   readonly voice = inject(KdsVoiceService);
+  private readonly stations = inject(KdsStationsService);
+
+  /** Sin estación la voz calla, porque no sabe qué tickets son suyos: se dice. */
+  readonly message = computed(() => {
+    if (!this.voice.enabled()) return null;
+    if (this.stations.selectedStationId() == null && !this.stations.isLoading()) {
+      return 'La voz no puede anunciar porque no hay una estación de cocina cargada. Recarga el tablero.';
+    }
+    return this.voice.notice()?.message ?? null;
+  });
 }

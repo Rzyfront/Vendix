@@ -150,7 +150,16 @@ function shortCustomerName(raw: string | null | undefined): string {
   if (!words.length || GENERIC_CUSTOMERS.has(words[0].toLowerCase())) return '';
   const first = words[0].toLowerCase().replace('.', '');
   if (SURNAME_TITLES.has(first)) return '';
-  return words.slice(0, NAME_PREFIXES.has(first) ? 2 : 1).join(' ').slice(0, MAX_NAME_LENGTH);
+  return words
+    .slice(0, NAME_PREFIXES.has(first) ? 2 : 1)
+    .map(withoutShouting)
+    .join(' ')
+    .slice(0, MAX_NAME_LENGTH);
+}
+
+/** «MARÍA» → «María»: en mayúsculas se deletrea. «JJ» y «DJ» sí son siglas. */
+function withoutShouting(word: string): string {
+  return /^[\p{Lu}'’-]{3,}$/u.test(word) ? word.charAt(0) + word.slice(1).toLowerCase() : word;
 }
 
 /** Sin símbolos, sin MAYÚSCULAS sostenidas (se deletrean) y con largo acotado. */

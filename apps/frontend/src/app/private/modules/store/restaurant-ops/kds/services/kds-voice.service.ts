@@ -1,6 +1,6 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Injectable, computed, inject, signal } from '@angular/core';
-import { firstValueFrom, timeout } from 'rxjs';
+import { Injectable, computed, inject, linkedSignal, signal } from '@angular/core';
+import { firstValueFrom, timeout, type Subscription } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
@@ -41,6 +41,8 @@ interface Announcement {
 const REQUEST_TIMEOUT_MS = 15_000;
 /** Frases guardadas en esta pantalla, para no volver a pedirlas. */
 const MAX_CACHED_PHRASES = 100;
+/** Avisos que se guardan con el sonido bloqueado: los últimos, no todo lo perdido. */
+const MAX_HELD = 3;
 const TEST_PHRASE = 'Así suena la voz de la cocina';
 
 /** Sin remedio por ahora: las frases en espera tampoco podrían generarse. */
@@ -79,15 +81,26 @@ export class KdsVoiceService {
   private queue: Announcement[] = [];
   private current: Announcement | null = null;
   private speaking = false;
+  /** La fila quedó esperando un toque que desbloquee el sonido. */
+  private held = false;
+  /** Lo último que mostró el tablero: decide qué avisos retenidos siguen en pie. */
+  private tickets: KitchenTicket[] = [];
+  private switchRead: Subscription | null = null;
   private stationId: number | null = null;
   private versionAtEntry = 0;
   private stopWaitingForTouch: (() => void) | null = null;
 
-  /** Interruptor de la tienda. La cocina física no usa este tablero. */
-  readonly available = computed(() => {
+  /**
+   * Interruptor de la tienda. La cocina física no usa este tablero. Parte de los
+   * ajustes de la sesión, que en la pantalla de cocina pueden ser de hace días:
+   * al entrar al tablero lo corrige `readSwitch`, y si los ajustes cambian en
+   * esta misma pantalla vuelven a mandar ellos.
+   */
+  private readonly storeSwitch = linkedSignal(() => {
     const restaurant = this.settings.settings()?.restaurant;
     return restaurant?.kds_voice_enabled === true && restaurant.kitchen_mode !== 'physical';
   });
+  readonly available = this.storeSwitch.asReadonly();
   readonly enabled = computed(() => this.available() && this.preferences.enabled());
 
   private readonly _notice = signal<KdsVoiceNotice | null>(null);
@@ -101,11 +114,14 @@ export class KdsVoiceService {
     this.tracker.reset();
     this._notice.set(null);
     if (this.enabled()) void this.ensureSound();
+    this.readSwitch();
   }
 
   /** El tablero se cerró: se calla y olvida los audios (llevan nombres). */
   leave(): void {
+    this.switchRead?.unsubscribe();
     this.silence();
+    this.tickets = [];
     this.tracker.reset();
     this.phrases.clear();
   }
@@ -119,6 +135,7 @@ export class KdsVoiceService {
   }
 
   observe(view: KdsVoiceView): void {
+    this.tickets = view.tickets;
     if (view.stationId !== this.stationId || !view.available) {
       this.stationId = view.stationId;
       this.tracker.reset();
@@ -143,6 +160,23 @@ export class KdsVoiceService {
     } finally {
       this._testing.set(false);
     }
+  }
+
+  /** Si la lectura falla, queda lo que ya decía la sesión. */
+  private readSwitch(): void {
+    this.switchRead?.unsubscribe();
+    this.switchRead = this.http
+      .get<{ data: { enabled: boolean } }>(`${environment.apiUrl}/store/kds/voice/status`)
+      .subscribe({
+        next: (response) => {
+          const enabled = response?.data?.enabled;
+          if (typeof enabled !== 'boolean' || enabled === this.available()) return;
+          this.storeSwitch.set(enabled);
+          if (!enabled) this.silence();
+          else if (this.enabled()) void this.ensureSound();
+        },
+        error: () => undefined,
+      });
   }
 
   private announce(events: KdsVoiceEvent[]): void {
@@ -179,8 +213,13 @@ export class KdsVoiceService {
     try {
       while (this.queue.length) {
         if (!(await this.ensureSound())) {
-          this.queue = [];
+          this.held = true;
+          this.queue = this.stillTrue().slice(-MAX_HELD);
           break;
+        }
+        if (this.held) {
+          this.held = false;
+          this.queue = this.stillTrue();
         }
         const item = this.takeNext();
         if (!item) break;
@@ -191,6 +230,22 @@ export class KdsVoiceService {
       this.current = null;
       this.speaking = false;
     }
+  }
+
+  /**
+   * De los avisos retenidos, los que siguen siendo ciertos: el ticket sigue en el
+   * tablero, vale uno solo por ticket (el último) y los platos son los de ahora.
+   * Los que cambiaron de estado ya los quitó `forgetOlder`.
+   */
+  private stillTrue(): Announcement[] {
+    const visible = new Map(this.tickets.map((ticket) => [ticket.id, ticket]));
+    return this.queue.flatMap((item, index) => {
+      if (item.ticketId == null) return [item];
+      const ticket = visible.get(item.ticketId);
+      const repeated = this.queue.some((i, at) => at > index && i.ticketId === item.ticketId);
+      if (!ticket || repeated) return [];
+      return [item.kind === 'new' ? { ...item, phrase: ticketPhrase('new', ticket) } : item];
+    });
   }
 
   /** Nuevos y demorados primero; el resto en orden de llegada. */
@@ -259,7 +314,9 @@ export class KdsVoiceService {
 
   private waitForTouch(): void {
     if (this.stopWaitingForTouch) return;
-    const onTouch = () => void this.ensureSound();
+    const onTouch = async () => {
+      if (await this.ensureSound()) void this.speakQueue();
+    };
     document.addEventListener('click', onTouch, true);
     this.stopWaitingForTouch = () => {
       document.removeEventListener('click', onTouch, true);
@@ -270,6 +327,7 @@ export class KdsVoiceService {
   private dropQueue(): void {
     this.queue = [];
     this.current = null;
+    this.held = false;
   }
 
   private silence(): void {

@@ -57,6 +57,13 @@ describe('KdsVoiceService (QUI-1272)', () => {
     return req.request.body.text;
   };
 
+  /** Responde (o falla, sin valor) la lectura del interruptor al entrar. */
+  const answerSwitch = (enabled?: boolean) => {
+    const req = http.expectOne((r) => r.method === 'GET' && r.url.endsWith('/store/kds/voice/status'));
+    if (enabled === undefined) req.flush(null, { status: 500, statusText: 'x' });
+    else req.flush({ data: { enabled } });
+  };
+
   const finish = async () => {
     finishPlaying?.();
     await settle();
@@ -88,6 +95,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     voice = TestBed.inject(KdsVoiceService);
     preferences.setEnabled(true);
     voice.enter(0);
+    answerSwitch(true);
     observe([]);
   });
 
@@ -211,6 +219,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
 
   it('hasta la primera foto nueva del servidor no hay línea base ni avisos', async () => {
     voice.enter(1);
+    answerSwitch(true);
     observe([], { snapshotVersion: 1 });
     observe([ticket(1), ticket(2)], { snapshotVersion: 2 });
     await settle();
@@ -225,6 +234,104 @@ describe('KdsVoiceService (QUI-1272)', () => {
     expect(player.play).not.toHaveBeenCalled();
   });
 
+  describe('interruptor leído al entrar al tablero', () => {
+    it('la encendieron desde otro equipo: aparece y habla sin volver a iniciar sesión', async () => {
+      settings.set({ restaurant: { kds_voice_enabled: false } });
+      voice.enter(0);
+      expect(voice.available()).toBeFalse();
+      answerSwitch(true);
+      expect(voice.available()).toBeTrue();
+
+      observe([]);
+      observe([ticket(1)]);
+      expect(await answer()).toBe('Nuevo, mesa 1');
+      await finish();
+    });
+
+    it('la apagaron desde otro equipo: se calla', async () => {
+      voice.enter(0);
+      answerSwitch(false);
+      expect(voice.enabled()).toBeFalse();
+      observe([ticket(1)]);
+      await settle();
+      expect(player.play).not.toHaveBeenCalled();
+    });
+
+    it('si la lectura falla queda lo que decía la sesión, sin avisos', () => {
+      voice.enter(0);
+      answerSwitch();
+      expect(voice.available()).toBeTrue();
+      expect(voice.notice()).toBeNull();
+
+      settings.set({ restaurant: {} });
+      voice.enter(0);
+      answerSwitch();
+      expect(voice.available()).toBeFalse();
+    });
+
+    it('un cambio guardado después en esta misma pantalla manda sobre lo leído', () => {
+      settings.set({ restaurant: { kds_voice_enabled: false } });
+      voice.enter(0);
+      answerSwitch(true);
+      settings.set({ restaurant: { kds_voice_enabled: false } });
+      expect(voice.available()).toBeFalse();
+    });
+
+    it('al salir antes de la respuesta la lectura se cancela', () => {
+      voice.enter(0);
+      const req = http.expectOne((r) => r.url.endsWith('/status'));
+      voice.leave();
+      expect(req.cancelled).toBeTrue();
+    });
+  });
+
+  describe('avisos que llegaron con el sonido bloqueado', () => {
+    const touch = async () => {
+      player.unlock.and.resolveTo(true);
+      document.body.click();
+      await settle();
+    };
+
+    beforeEach(() => player.unlock.and.resolveTo(false));
+
+    it('se dicen tras el toque, con el último estado y solo si siguen en el tablero', async () => {
+      observe([ticket(1), ticket(2), ticket(3)]);
+      await settle();
+      // El 1 ya está listo y el 2 salió del tablero.
+      observe([ticket(1, 'ready', 1), ticket(3)]);
+      await settle();
+      await touch();
+
+      expect(await answer()).toBe('Nuevo, mesa 3');
+      await finish();
+      expect(await answer()).toBe('Listo, mesa 1');
+      await finish();
+      expect(player.play).toHaveBeenCalledTimes(2);
+    });
+
+    it('no lee una lista larga: solo los tres últimos', async () => {
+      observe([1, 2, 3, 4, 5].map((id) => ticket(id)));
+      await settle();
+      await touch();
+
+      for (const id of [3, 4, 5]) {
+        expect(await answer()).toBe(`Nuevo, mesa ${id}`);
+        await finish();
+      }
+      expect(player.play).toHaveBeenCalledTimes(3);
+    });
+
+    it('si el toque es para apagar la voz no dice nada', async () => {
+      observe([ticket(1)]);
+      await settle();
+      player.unlock.and.resolveTo(true);
+      document.body.click();
+      voice.setEnabled(false);
+      await settle();
+      expect(player.play).not.toHaveBeenCalled();
+    });
+  });
+
   it('con el sonido bloqueado avisa y no gasta una generación', async () => {
     player.unlock.and.resolveTo(false);
     observe([ticket(1)]);
@@ -235,6 +342,8 @@ describe('KdsVoiceService (QUI-1272)', () => {
     document.body.click();
     await settle();
     expect(voice.notice()).toBeNull();
+    expect(await answer()).toBe('Nuevo, mesa 1');
+    await finish();
   });
 
   it('sin cupo avisa, vacía la fila y sigue atendiendo los avisos siguientes', async () => {
