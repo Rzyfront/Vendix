@@ -131,6 +131,18 @@ describe('KdsVoiceService', () => {
   });
 
   it.each([
+    ['encendida', { kds_voice_enabled: true, qr_auto_fire: true }, true],
+    ['apagada', { kds_voice_enabled: false }, false],
+    ['sin sección restaurant', undefined, false],
+    ['con cocina física', { kds_voice_enabled: true, kitchen_mode: 'physical' }, false],
+  ])('status %s: solo el interruptor de la tienda del contexto', async (_label, value, enabled) => {
+    restaurant = value;
+    expect(await service.status()).toEqual({ enabled });
+    expect(prisma.store_settings.findFirst.mock.calls[0][0].where).toEqual({ store_id: STORE });
+    expect(access.canUseAIFeature).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['SUBSCRIPTION_005', 'KDS_VOICE_NOT_IN_PLAN'],
     ['SUBSCRIPTION_006', 'KDS_VOICE_QUOTA_EXHAUSTED'],
     ['SUBSCRIPTION_INTERNAL_ERROR', 'KDS_VOICE_UNAVAILABLE'],
@@ -162,6 +174,7 @@ describe('KdsVoiceService', () => {
   it('sin tienda en la sesión no hace nada', async () => {
     storeId = undefined;
     await expectCode(service.speak('Listo, mesa 4'), 'STORE_CONTEXT_001');
+    await expectCode(service.status(), 'STORE_CONTEXT_001');
     expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
   });
 });

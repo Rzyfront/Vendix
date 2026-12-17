@@ -51,11 +51,17 @@ export class KdsVoiceService {
     private readonly gateConfig: SubscriptionGateConfig,
   ) {}
 
-  async speak(text: string): Promise<KdsVoiceAudio> {
-    const storeId = RequestContextService.getContext()?.store_id;
-    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+  /** Solo el interruptor de la tienda del contexto; ningún otro ajuste. */
+  async status(): Promise<{ enabled: boolean }> {
+    return { enabled: await this.isEnabled(this.requireStoreId()) };
+  }
 
-    await this.assertEnabled(storeId);
+  async speak(text: string): Promise<KdsVoiceAudio> {
+    const storeId = this.requireStoreId();
+
+    if (!(await this.isEnabled(storeId))) {
+      throw new VendixHttpException(ErrorCodes.KDS_VOICE_DISABLED);
+    }
     await this.assertPlan(storeId);
 
     const key = `${storeId}:${text}`;
@@ -69,8 +75,14 @@ export class KdsVoiceService {
     return generation;
   }
 
+  private requireStoreId(): number {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return storeId;
+  }
+
   /** Interruptor de la tienda. La cocina física no usa tablero: nunca habla. */
-  private async assertEnabled(storeId: number): Promise<void> {
+  private async isEnabled(storeId: number): Promise<boolean> {
     const row = await this.prisma.store_settings.findFirst({
       where: { store_id: storeId },
       select: { settings: true },
@@ -80,12 +92,10 @@ export class KdsVoiceService {
         restaurant?: { kds_voice_enabled?: unknown; kitchen_mode?: unknown };
       } | null
     )?.restaurant;
-    if (
-      restaurant?.kds_voice_enabled !== true ||
-      normalizeKitchenMode(restaurant.kitchen_mode) === 'physical'
-    ) {
-      throw new VendixHttpException(ErrorCodes.KDS_VOICE_DISABLED);
-    }
+    return (
+      restaurant?.kds_voice_enabled === true &&
+      normalizeKitchenMode(restaurant.kitchen_mode) !== 'physical'
+    );
   }
 
   /**

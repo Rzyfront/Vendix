@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Post,
@@ -25,6 +26,18 @@ export class KdsVoiceController {
     private readonly voice: KdsVoiceService,
     private readonly responseService: ResponseService,
   ) {}
+
+  /**
+   * ¿La tienda tiene encendida la voz? El tablero lo lee al entrar: quien cocina
+   * no siempre puede leer la configuración. Lleva `/status` porque
+   * `GET store/kds/voice` lo atendería `GET store/kds/:id`.
+   */
+  @Get('status')
+  @Permissions('store:kds:read')
+  async status() {
+    const result = await this.voice.status();
+    return this.responseService.success(result);
+  }
 
   /**
    * Audio de una frase corta. No escribe datos del negocio. Se exime de la
