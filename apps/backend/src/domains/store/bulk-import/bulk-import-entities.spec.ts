@@ -372,6 +372,45 @@ describe('BulkImport F2 entity handlers — 500-row batches & per-row rejections
       expect(customersBulkSvc.uploadCustomers).toHaveBeenCalledTimes(5);
     });
   });
+
+  it('Clientes: la cédula se valida en la tienda y el correo en la organización (QUI-1265)', async () => {
+    type Saved = { email: string | null; doc: string; store: number; state: string; role: string };
+    const saved: Saved[] = [
+      { email: 'ana@x.co', doc: '11111111', store: 999, state: 'active', role: 'customer' },
+      { email: null, doc: '22222222', store: 10, state: 'active', role: 'customer' },
+      { email: null, doc: '33333333', store: 10, state: 'archived', role: 'customer' },
+      { email: null, doc: '44444444', store: 10, state: 'active', role: 'employee' },
+    ];
+    // Filtra de verdad por tienda, estado y rol.
+    const findMany = jest.fn(async ({ where }: any) =>
+      saved
+        .filter(
+          (u) =>
+            (!where.store_users || u.store === where.store_users.some.store_id) &&
+            (!where.state || u.state !== where.state.not) &&
+            (!where.user_roles || u.role === where.user_roles.some.roles.name),
+        )
+        .map((u) => ({ email: u.email, document_type: 'CC', document_number: u.doc })),
+    );
+    prisma.withoutScope.mockReturnValue({ users: { findMany } });
+    const row = (doc: string, email = '') => ({
+      Nombre: 'Luis', Apellido: 'Gómez', Documento: doc, 'Tipo Documento': 'CC', Correo: email,
+    });
+
+    await runWithContext(async () => {
+      const dry = await service.dryRun('customers', {
+        rows: [row('11111111'), row('22222222'), row('33333333'), row('44444444'), row('55555555', 'ana@x.co')],
+      });
+      expect(
+        dry.issues.filter((i) => i.severity === 'error').map((i) => [i.row, i.code]),
+      ).toEqual([
+        [expect.any(Number), 'DOCUMENT_ALREADY_EXISTS'],
+        [expect.any(Number), 'EMAIL_ALREADY_EXISTS'],
+      ]);
+      expect(dry.summary).toMatchObject({ valid_rows: 3, invalid_rows: 2 });
+    });
+  });
+
   it('Permisos (hallazgo 1): una sesión de estaciones solo se aplica por service-stations/apply y con store:reservations:update', async () => {
     const stationRows = [
       {
