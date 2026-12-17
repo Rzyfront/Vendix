@@ -132,6 +132,17 @@ export class StoreUserLookupService {
   }
 
   /**
+   * QUI-1284 — todo el personal de la tienda, también inactivo, para los filtros
+   * por persona de los reportes (`store:analytics:read`). A diferencia de
+   * {@link search}, deja pasar el error: una falla no es «no hay nadie».
+   */
+  reportPeople(): Observable<StoreUserOption[]> {
+    return this.http
+      .get<PaginatedEnvelope<RawStoreUser>>(`${this.baseUrl}/report-people`)
+      .pipe(map((res) => (res?.data ?? []).map(toStoreUserOption)));
+  }
+
+  /**
    * Resolve a single user by id so `writeValue(id)`/the `value` input can
    * render a name. Returns `null` when the id is not found.
    *

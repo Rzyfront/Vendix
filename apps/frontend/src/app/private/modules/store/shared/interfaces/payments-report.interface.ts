@@ -67,6 +67,14 @@ export interface PaymentReportRow {
   bank_account: { id: number; name: string } | null;
   cash_register: { session_id: number; register_name: string } | null;
   has_receipt: boolean;
+  /** QUI-1284 — quien vendió (dueño del código o quien registró la orden). */
+  seller?: { user_id: number | null; name: string } | null;
+  /** QUI-1284 — quien recibió el pago; `online`/`unrecorded` no tienen persona. */
+  collected_by?: {
+    kind: 'user' | 'online' | 'unrecorded';
+    user_id: number | null;
+    name: string | null;
+  } | null;
 }
 
 export interface PaymentsSummaryByMethod {
@@ -119,6 +127,10 @@ export interface PaymentsReportQuery {
   limit?: number;
   state?: PaymentState[];
   payment_method_id?: number[];
+  /** QUI-1284 — ids de vendedor (CSV al enviarse). */
+  seller_user_id?: number[];
+  /** QUI-1284 — ids de quien cobró (CSV al enviarse). */
+  collected_by_user_id?: number[];
   search?: string;
   sort_by?: PaymentsSortBy;
   sort_order?: PaymentsSortOrder;
@@ -136,6 +148,12 @@ export interface PaymentsListResponse {
   success: boolean;
   data: PaymentReportRow[];
   meta: PaymentsListMeta;
+}
+
+/** Opción de los filtros de persona (vendedor, cobrador). */
+export interface StorePersonOption {
+  id: number;
+  label: string;
 }
 
 /** Opción del filtro de método de pago de la tienda. */

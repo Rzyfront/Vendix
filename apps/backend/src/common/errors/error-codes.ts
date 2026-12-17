@@ -2121,6 +2121,38 @@ export const ErrorCodes = {
   // Política canónica: `settings.checkout.require_customer_data=true`. Una orden
   // POS sin cliente queda huérfana y no se puede cobrar, facturar ni atender
   // soporte. Se valida en backend ANTES de abrir la transacción de pago.
+  // QUI-1284 — código de vendedor
+  SELLER_CODE_REQUIRED_001: {
+    code: 'SELLER_CODE_REQUIRED_001',
+    httpStatus: 422,
+    devMessage: 'Digita el código de vendedor para registrar la venta',
+  },
+  SELLER_CODE_NOT_FOUND_001: {
+    code: 'SELLER_CODE_NOT_FOUND_001',
+    httpStatus: 422,
+    devMessage: 'Ese código de vendedor no existe en esta tienda',
+  },
+  SELLER_CODE_INACTIVE_001: {
+    code: 'SELLER_CODE_INACTIVE_001',
+    httpStatus: 422,
+    devMessage: 'Ese código pertenece a un usuario inactivo',
+  },
+  SELLER_CODE_TAKEN_001: {
+    code: 'SELLER_CODE_TAKEN_001',
+    httpStatus: 409,
+    devMessage: 'Ese código de vendedor ya lo tiene otra persona de la tienda',
+  },
+  SELLER_FEATURE_OFF_001: {
+    code: 'SELLER_FEATURE_OFF_001',
+    httpStatus: 422,
+    devMessage:
+      'Activa «Registrar ventas con código de vendedor» para corregir el vendedor',
+  },
+  SELLER_INVALID_001: {
+    code: 'SELLER_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'El vendedor debe ser un usuario activo de esta tienda',
+  },
   POS_CUSTOMER_REQUIRED_001: {
     code: 'POS_CUSTOMER_REQUIRED_001',
     httpStatus: 422,

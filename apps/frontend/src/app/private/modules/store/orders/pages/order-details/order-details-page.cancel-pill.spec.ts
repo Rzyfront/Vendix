@@ -63,6 +63,7 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
           provide: AuthFacade,
           useValue: {
             getCurrentUser: () => null,
+            hasPermission: () => false,
             isAdmin: () => true,
             isOwner: () => true,
             isRestaurant: () => false,
@@ -75,6 +76,7 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
           provide: StoreSettingsFacade,
           useValue: {
             dispatch: () => undefined,
+            pos: () => null,
             receipts: () => null,
             settings: () => null,
             timezone: () => 'America/Bogota',

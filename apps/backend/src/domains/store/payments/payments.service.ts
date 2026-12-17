@@ -1,3 +1,11 @@
+import {
+  readSellerCodePolicy,
+  ORDER_SELLER_SELECT,
+  type OrderSellerRef,
+  chargeSavedOrderWithSeller,
+  resolvePosSellerUserId,
+} from '../sellers/pos-seller.util';
+import { currentCollectorUserId } from '../sellers/payment-collector.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureLines } from '../products/services/product-usage-nature.util';
 import {
@@ -367,7 +375,7 @@ export class PaymentsService {
         RequestContextService.getUserId(),
       );
 
-      const result = await this.paymentGateway.processPayment({
+      const charge = () => this.paymentGateway.processPayment({
         orderId: createPaymentDto.orderId,
         customerId: createPaymentDto.customerId,
         amount: createPaymentDto.amount,
@@ -383,9 +391,28 @@ export class PaymentsService {
         // safety requires the caller to start passing a stable key.
         idempotencyKey: crypto.randomUUID(),
         metadata: createPaymentDto.metadata,
+        collectedByUserId: currentCollectorUserId(),
         returnUrl: createPaymentDto.returnUrl,
         cancelUrl: createPaymentDto.cancelUrl,
       }, this.counterSaleOptions());
+
+      // QUI-1284: orden guardada sin vendedor (p. ej. una reserva en línea) que
+      // el POS cobra con un código digitado.
+      const result = createPaymentDto.seller_code
+        ? await chargeSavedOrderWithSeller(
+            this.prisma,
+            {
+              storeId: createPaymentDto.storeId,
+              orderId: createPaymentDto.orderId,
+              policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+              sellerCode: createPaymentDto.seller_code,
+            },
+            charge,
+            (error) => this.logger.error(
+              `Seller not saved on order ${createPaymentDto.orderId}: ${String(error)}`,
+            ),
+          )
+        : await charge();
 
       return {
         success: true,
@@ -493,9 +520,20 @@ export class PaymentsService {
   async processPaymentWithOrder(
     createOrderPaymentDto: CreateOrderPaymentDto,
     user: any,
+    options?: { isPosSale?: boolean },
   ) {
     try {
       await this.validateUserAccess(user, createOrderPaymentDto.storeId);
+
+      // QUI-1284: solo la venta del POS pide código de vendedor; la renovación
+      // de membresías y la IA usan este mismo método y no se bloquean.
+      const sellerUserId = options?.isPosSale
+        ? await resolvePosSellerUserId(this.prisma, {
+            storeId: createOrderPaymentDto.storeId,
+            policy: readSellerCodePolicy(await this.settingsService.getSettings()),
+            sellerCode: createOrderPaymentDto.seller_code,
+          })
+        : null;
 
       // Insumo y Uso interno nunca se cobran: mismo guard que el cobro POS,
       // antes de crear la orden. Este DTO usa `productId` (camelCase).
@@ -526,6 +564,8 @@ export class PaymentsService {
         // Back-compat: see comment in processPayment above.
         idempotencyKey: crypto.randomUUID(),
         metadata: createOrderPaymentDto.metadata,
+        collectedByUserId: currentCollectorUserId(),
+        sellerUserId,
         returnUrl: createOrderPaymentDto.returnUrl,
         cancelUrl: createOrderPaymentDto.cancelUrl,
         customerEmail: createOrderPaymentDto.customerEmail,
@@ -1164,6 +1204,36 @@ export class PaymentsService {
     return { withholding: { total, lines } };
   }
 
+  /**
+   * QUI-1284 — orden ya guardada sobre la que cobra el POS (carrito retomado o
+   * mesa abierta), con lo necesario para saber si ya trae vendedor. `null` en
+   * una venta nueva, también cuando la mesa elegida aún no tiene cuenta.
+   */
+  private async findPosSaleOrderSeller(
+    dto: CreatePosPaymentDto,
+    storeId: number,
+  ): Promise<OrderSellerRef | null> {
+    const select = ORDER_SELLER_SELECT;
+    if (dto.table_session_id != null || dto.table_id != null) {
+      const session = await this.prisma.table_sessions.findFirst({
+        where: {
+          store_id: storeId,
+          ...(dto.table_session_id != null
+            ? { id: dto.table_session_id }
+            : { table_id: dto.table_id, closed_at: null }),
+        },
+        orderBy: { opened_at: 'desc' },
+        select: { order: { select } },
+      });
+      return session?.order ?? null;
+    }
+    if (dto.order_id == null) return null;
+    return this.prisma.orders.findFirst({
+      where: { id: dto.order_id, store_id: storeId },
+      select,
+    });
+  }
+
   async processPosPayment(
     createPosPaymentDto: CreatePosPaymentDto,
     user: any,
@@ -1270,6 +1340,31 @@ export class PaymentsService {
       }
 
       const settings = await this.settingsService.getSettings();
+
+      // QUI-1284 — vendedor de la venta. Siempre lo resuelve el servidor desde
+      // el código: `seller_user_id` del navegador no atribuye nada.
+      const sellerPolicy = readSellerCodePolicy(settings);
+      createPosPaymentDto.resolved_seller_user_id = await resolvePosSellerUserId(
+        this.prisma,
+        {
+          storeId: ctxStoreId,
+          // La exigencia es para ventas nuevas del POS: una orden ya guardada
+          // sin vendedor (p. ej. de la tienda en línea) no se bloquea.
+          policy: {
+            ...sellerPolicy,
+            required:
+              sellerPolicy.required &&
+              (createPosPaymentDto.order_id == null ||
+                createPosPaymentDto.table_session_id != null ||
+                createPosPaymentDto.table_id != null),
+          },
+          sellerCode: createPosPaymentDto.seller_code,
+          existingOrder: sellerPolicy.enabled
+            ? await this.findPosSaleOrderSeller(createPosPaymentDto, ctxStoreId)
+            : null,
+          isDraft: createPosPaymentDto.is_draft === true,
+        },
+      );
 
       // ----------------------------------------------------------------
       // CP-POS-CREAR-EDITAR-COBRAR-001 — B.2 draft/payment invariant.
@@ -3624,6 +3719,7 @@ export class PaymentsService {
             transaction_id: transactionId,
             paid_at: new Date(),
             store_payment_method_id: terms.initial_payment_method_id || null,
+            collected_by_user_id: currentCollectorUserId(),
             // QUI-1159 — cuenta de destino validada de la transferencia.
             bank_account_id: initial.bank_account_id,
             gateway_response: {
@@ -6355,9 +6451,7 @@ export class PaymentsService {
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
 
-    const tableSellerUserId = dto.seller_user_id
-      ? (Number(dto.seller_user_id) || null)
-      : (user?.id ?? null);
+    const tableRegisteredBy = user?.id ?? null;
 
     const tableOrderNote = mergeOrderNote(
       session.order?.notes,
@@ -6371,8 +6465,12 @@ export class PaymentsService {
       where: { id: session.order_id },
       data: {
         delivery_type: 'dine_in',
-        ...(session.order?.created_by_user_id == null && tableSellerUserId
-          ? { created_by_user_id: tableSellerUserId }
+        ...(session.order?.created_by_user_id == null && tableRegisteredBy
+          ? { created_by_user_id: tableRegisteredBy }
+          : {}),
+        // QUI-1284: solo llega cuando la mesa aún no tenía vendedor.
+        ...(dto.resolved_seller_user_id != null
+          ? { seller_user_id: dto.resolved_seller_user_id }
           : {}),
         // ADR-9 (CP-POLLO-ARABE-727): alias↔cliente mutuamente excluyentes
         // (CHECK orders_customer_xor_alias). El alias también aplica a mesas
@@ -7728,9 +7826,8 @@ export class PaymentsService {
           }
         }
 
-        const sellerUserId = dto.seller_user_id
-          ? (Number(dto.seller_user_id) || null)
-          : (user?.id ?? context?.user_id ?? null);
+        // Quién la registra en el sistema: siempre el usuario autenticado.
+        const registeredByUserId = user?.id ?? context?.user_id ?? null;
 
         // Build order data - only include customer_id if provided (for anonymous sales)
         // Initial state is 'created' - state transitions handled by OrderFlowService.
@@ -7739,7 +7836,12 @@ export class PaymentsService {
         const orderData: any = {
           store_id: dto.store_id,
           order_number: orderNumber,
-          created_by_user_id: sellerUserId,
+          created_by_user_id: registeredByUserId,
+          // QUI-1284 — dueño del código digitado. En una orden adoptada solo
+          // llega si aún no tenía vendedor; si ya lo tenía, se conserva.
+          ...(dto.resolved_seller_user_id != null
+            ? { seller_user_id: dto.resolved_seller_user_id }
+            : {}),
           state: dto.is_draft ? 'draft' : 'created',
           channel: 'pos', // POS orders are assigned 'pos' channel
           subtotal_amount: calculatedSubtotal,
@@ -8407,6 +8509,7 @@ export class PaymentsService {
         data: {
           order_id: order.id,
           store_payment_method_id: leg.store_payment_method_id,
+          collected_by_user_id: currentCollectorUserId(),
           // QUI-728 — cuenta bancaria de destino del pago por transferencia.
           bank_account_id: resolvedBankAccountId,
           // Sin redondeo: el DTO ya limita a 2 decimales y la Σ en centavos
@@ -8697,6 +8800,7 @@ export class PaymentsService {
           customerEmail: dto.customer_email,
           is_pos_payment: true,
         },
+        collectedByUserId: currentCollectorUserId(),
         returnUrl: dto.return_url,
       });
 
@@ -8823,6 +8927,7 @@ export class PaymentsService {
       data: {
         order_id: order.id,
         store_payment_method_id: dto.store_payment_method_id,
+        collected_by_user_id: currentCollectorUserId(),
         // QUI-728 — cuenta bancaria de destino del pago por transferencia.
         bank_account_id: resolvedBankAccountId,
         amount: netPayable,

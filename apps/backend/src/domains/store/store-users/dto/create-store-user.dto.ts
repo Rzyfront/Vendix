@@ -16,6 +16,10 @@ import {
   IsWhatsappUsername,
   normalizeWhatsappUsernameInput,
 } from '@common/utils/whatsapp-username.util';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
 import { IsStrongPassword } from '../../../../common/validators/password-policy';
 
 /**
@@ -72,6 +76,12 @@ export class CreateStoreUserDto {
   @IsOptional()
   @IsWhatsappUsername()
   whatsapp_username?: string | null;
+
+  /** QUI-1284 · Código de vendedor. Único por tienda; vacío lo quita. */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 
   /**
    * Rol operativo a asignar. Por defecto `employee` (preserva el

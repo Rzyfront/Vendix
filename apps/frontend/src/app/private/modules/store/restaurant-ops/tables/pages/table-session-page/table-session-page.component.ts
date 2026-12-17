@@ -1990,6 +1990,7 @@ export class TableSessionPageComponent implements OnInit {
       .payTableSession({
         table_session_id: sessionId,
         store_payment_method_id: payload.store_payment_method_id,
+        seller_code: payload.seller_code,
         subtotal: this.orderSubtotal(),
         total_amount: this.orderTotal(),
         amount_received: payload.amount_received,

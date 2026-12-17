@@ -24,16 +24,16 @@ Vex is the second agent on the existing engine: row `vex` in `ai_agents` + app `
 
 ## Source of Truth
 
-- Seed `apps/backend/prisma/seeds/ai-agents.seed.ts` (`vex`: 40 iterations, 25 `ui_*` denied); migrations `20261001120000_vex_agent_registration`, `20261002150000_vex_hidden_plan_prompt`.
+- Seed `apps/backend/prisma/seeds/ai-agents.seed.ts` (`vex`: 40 iterations, 22 `ui_*` denied); migrations `20261001120000_vex_agent_registration`, `20261002150000_vex_hidden_plan_prompt`.
 - `apps/backend/src/domains/store/vex/` — `vex.controller.ts` (plans approve/reject/step confirmation, `confirmations/apply`, objectives, `blocks/:id`, `blocks/:id/interaction`, `activity-feed`, `attachments`), `services/plan-approval.service.ts`, `services/vex-block.service.ts`, `services/vex-activity-feed.service.ts`, `guards/vex-enabled.guard.ts`.
 - `apps/backend/src/ai-engine/tools/domains/vex-blocks.tools.ts` (7 block tools, all `readOnly`); `ai-agent.service.ts` (deny filter, per-agent budget, `ui_block`, compaction, single `plan_approval` frame, `vex_agent` metering); `ai-chat/ai-chat.plan.spec.ts` (wiring).
 - Frontend `apps/frontend/src/app/private/modules/store/vex/`, `core/guards/vex-access.guard.ts`, settings `private/modules/store/settings/ai-agents/` (Vexi/Vex tabs).
 
 ## Managed row with `denied_tools`
 
-Vex is configuration: superadmin edits prompt, model, voice, `max_iterations` and timeout in the single agent sheet (`superadmin/ai-engine/agent-runtime/vex`, `AgentRuntimeConfigService`); the store configures nothing agentic. Catalog = user's role permissions ∩ `allowed_tools` (if non-empty) − `denied_tools`, deny last (`vendix-ai-tool-routing`). The plan does NOT cut tools (`tools_allowed` is inert): the role is the only limit, and Vex explains it ("tu rol no permite <acción>"). Vex denies the 25 `ui_*` tools; Vexi denies nothing.
+Vex is configuration: superadmin edits prompt, model, voice, `max_iterations` and timeout in the single agent sheet (`superadmin/ai-engine/agent-runtime/vex`, `AgentRuntimeConfigService`); the store configures nothing agentic. Catalog = user's role permissions ∩ `allowed_tools` (if non-empty) − `denied_tools`, deny last (`vendix-ai-tool-routing`). The plan does NOT cut tools (`tools_allowed` is inert): the role is the only limit, and Vex explains it ("tu rol no permite <acción>"). Vex denies the 22 `ui_*` tools; Vexi denies nothing.
 
-1. A new `ui_*` tool goes into the Vex `denied_tools` in the seed AND a corrective migration.
+1. A new `ui_*` tool goes into the Vex `denied_tools` in the seed AND a corrective migration. A retired tool goes into `RETIRED_TOOLS` of that seed, which cleans existing rows on every deploy.
 2. A hallucinated denied `ui_*` call dies at execution with `AI_AGENT_TOOL_NOT_ALLOWED` before the `clientSide` branch: no browser dispatch, no execution, no quota.
 3. Never reintroduce `ui_context` into the Vex snapshot (`buildVexSnapshot`, with `vex_blocks`).
 

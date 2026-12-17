@@ -1,5 +1,9 @@
 import { IsOptional, IsString, IsInt, Min, Max, Matches } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
 
 /**
  * Query for `GET /store/users/staff-lookup` (B9).
@@ -32,4 +36,11 @@ export class QueryStaffLookupDto {
   @IsOptional()
   @Matches(/^[1-9]\d{0,8}(,[1-9]\d{0,8}){0,49}$/, { message: 'ids debe ser una lista de ids separados por coma (máx. 50)' })
   ids?: string;
+}
+
+/** QUI-1284 · `GET /store/users/seller-by-code`: dueño de un código exacto. */
+export class QuerySellerByCodeDto {
+  @Transform(normalizeSellerCodeInput)
+  @IsSellerCode()
+  code: string;
 }

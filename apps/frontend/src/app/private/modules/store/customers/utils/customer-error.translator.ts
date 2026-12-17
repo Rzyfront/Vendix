@@ -325,9 +325,15 @@ export function extractDocumentConflict(
     | undefined;
   if (!existing || typeof existing.id !== 'number') return null;
   const matchedBy = details?.['matched_by'];
+  // De un cliente de otra tienda solo llega el id: el correo es el que se
+  // escribió, y es el que usa «Agregar a esta tienda».
+  const typedEmail = kind === 'email' ? details?.['value'] : undefined;
   const otherMatches = details?.['other_matches'];
   return {
     ...existing,
+    ...(existing.in_store === false && typeof typedEmail === 'string'
+      ? { email: typedEmail }
+      : {}),
     matched_by: Array.isArray(matchedBy)
       ? (matchedBy as ExistingCustomerSummary['matched_by'])
       : [kind],

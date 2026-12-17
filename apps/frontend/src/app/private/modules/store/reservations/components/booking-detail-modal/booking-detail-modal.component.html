@@ -288,9 +288,10 @@
                 <span class="deposit-badge pending">Esperando pago</span>
               }
             </div>
+            <app-station-deposit-legend [legend]="depositLegend()" />
             <div class="deposit-figures">
-              @if (dep.required != null) {
-                <span>Requerido <strong>{{ dep.required | currency }}</strong></span>
+              @if (dep.required != null && !depositLegend()) {
+                <span>{{ dep.terms?.policy === 'optional' ? 'Mínimo' : 'Requerido' }} <strong>{{ dep.required | currency }}</strong></span>
               }
               @if (dep.received > 0) {
                 <span>Recibido <strong>{{ dep.received | currency }}</strong></span>
@@ -418,10 +419,11 @@
               }
             </div>
             @if (prepay(); as block) {
+              <app-station-deposit-legend [legend]="prepayLegend()" />
               @if (block.paid_amount > 0 || (block.min_amount ?? 0) > 0) {
                 <div class="deposit-figures">
-                  @if ((block.min_amount ?? 0) > 0) {
-                    <span>Anticipo mínimo <strong>{{ block.min_amount | currency }}</strong></span>
+                  @if ((block.min_amount ?? 0) > 0 && !prepayLegend()) {
+                    <span>Anticipo obligatorio <strong>{{ block.min_amount | currency }}</strong></span>
                   }
                   @if (block.paid_amount > 0) {
                     <span>Pagado <strong>{{ block.paid_amount | currency }}</strong></span>

@@ -390,7 +390,9 @@ describe('CustomerAiImportService', () => {
 
     it('con el mismo documento es la misma persona: se ofrece vincularla', async () => {
       const c = await analyzeAna();
-      expect(c.match).toMatchObject({ existing_customer_id: 80, in_store: false });
+      expect(c.match).toMatchObject({
+        existing_customer_id: 80, in_store: false, display_name: 'Cliente de otra tienda',
+      });
       expect(c.status).toBe('ready');
     });
 
@@ -401,7 +403,8 @@ describe('CustomerAiImportService', () => {
       const c = await analyzeAna(over);
       expect(c.match).toBeNull();
       expect(c.status).toBe('error');
-      expect(c.messages.join(' ')).toContain('El correo ya lo usa otro cliente');
+      expect(c.messages.join(' ')).toContain('El correo ya lo usa un cliente de otra tienda');
+      expect(c.messages.join(' ')).not.toContain('Ana');
     });
 
     it('sin dirección no se puede vincular y el mensaje lo dice', async () => {
@@ -409,6 +412,24 @@ describe('CustomerAiImportService', () => {
       expect(c.match).toBeNull();
       expect(c.status).toBe('error');
       expect(c.messages.join(' ')).toContain('agrega una dirección');
+      expect(c.messages.join(' ')).not.toContain('Ana');
+    });
+
+    it('las otras coincidencias son solo de esta tienda (QUI-1281)', async () => {
+      const found = (id: number, in_store: boolean, by: string) => ({
+        id, in_store, display_name: `Ficha ${id}`, document_type: 'CC', document_number: String(id),
+        email: 'ana@x.co', matched_by: [by],
+      });
+      customersMock.findCustomerMatchesInScope.mockResolvedValue([
+        found(81, true, 'document'), found(82, true, 'email'), found(80, false, 'email'),
+      ]);
+      const { customers } = await runInStore(() =>
+        service.analyze({
+          customers: [{ first_name: 'Ana', email: 'ana@x.co', document_type: 'CC', document_number: '81', locations: [] }],
+        }),
+      );
+      expect(customers[0].match).toMatchObject({ existing_customer_id: 81, display_name: 'Ficha 81' });
+      expect(customers[0].match!.other_matches.map((m) => m.id)).toEqual([82]);
     });
   });
 

@@ -632,12 +632,8 @@
                       Total del alquiler: {{ charge.max_amount | currency }}
                     </label>
                   </div>
-                  <p class="text-sm text-text-secondary">Lo que no pagues ahora queda pendiente y lo pagas en el lugar.</p>
-                } @else {
-                  <p class="text-sm text-text-primary" data-testid="booking-prepay-amount">
-                    Pagas {{ charge.min_amount | currency }} para reservar{{ charge.mode === 'consumable' ? '; se descuenta de lo que consumas' : '' }}.
-                  </p>
                 }
+                <app-station-deposit-legend [legend]="chargeLegend()" />
               }
             }
 

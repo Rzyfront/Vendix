@@ -707,24 +707,26 @@ export class CustomersComponent {
     if (!existing || !address) return;
     this.addingLocation.set(true);
     // QUI-1265 — el de otra tienda se enlaza primero, con sus validaciones.
-    const ready$: Observable<unknown> =
+    const ready$: Observable<Customer | null> =
       existing.in_store === false && existing.email
         ? this.customersService.addToStoreByEmail(existing.email)
         : of(null);
     ready$
       .pipe(
-        switchMap(() =>
-          this.customersService.addCustomerLocation(
-            existing.id,
-            addressToLocationPayload(address, siteName),
-          ),
+        switchMap((linked) =>
+          this.customersService
+            .addCustomerLocation(
+              existing.id,
+              addressToLocationPayload(address, siteName),
+            )
+            .pipe(map((result) => ({ ...result, customer: linked ?? existing }))),
         ),
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.addingLocation.set(false)),
       )
       .subscribe({
         next: (result) => {
-          const name = customerDisplayName(existing, 'el cliente');
+          const name = customerDisplayName(result.customer, 'el cliente');
           if (result.created) {
             this.toastService.success(`Ubicación agregada a ${name}`);
           } else {

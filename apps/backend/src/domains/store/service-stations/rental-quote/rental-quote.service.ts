@@ -8,7 +8,15 @@ import { resolveStoreTimezone, zonedWallClockToUtc } from '../../../../common/ut
 import { ShippingTaxService } from '../../shipping/services/shipping-tax.service';
 import { resolveCatalogUnitPrice, type FullTaxRow } from '../../orders/utils/catalog-line-pricing.util';
 import { buildSessionTaxedLine } from '../../service-sessions/utils/session-order-lines.util';
-import { STATION_CHARGE_SELECT, stationBookingCharge, type StationChargeMode } from '../station-booking-charge.util';
+import {
+  STATION_CHARGE_SELECT,
+  STATION_DEPOSIT_TERMS_SELECT,
+  stationBookingCharge,
+  stationDepositMinimumCents,
+  stationDepositTerms,
+  type StationChargeMode,
+  type StationDepositTerms,
+} from '../station-booking-charge.util';
 
 export interface RentalQuote {
   amount: number;
@@ -71,17 +79,34 @@ export class RentalQuoteService {
     return zonedWallClockToUtc(y, m, d, hh, mm, 0, 0, tz);
   }
 
-  async bookingCharge(stationId: number, quotedAmount: number): Promise<{ mode: StationChargeMode; min_amount: number; max_amount: number | null }> {
+  async bookingCharge(
+    stationId: number,
+    quotedAmount: number,
+  ): Promise<{ mode: StationChargeMode; min_amount: number; max_amount: number | null } & Partial<StationDepositTerms>> {
     const station = await this.prisma.service_stations.findFirst({
       where: { id: stationId, store_id: this.storeId },
-      select: STATION_CHARGE_SELECT,
+      select: { ...STATION_CHARGE_SELECT, ...STATION_DEPOSIT_TERMS_SELECT },
     });
     const charge = stationBookingCharge(station, quotedAmount);
     return {
       mode: charge.mode,
       min_amount: charge.min_cents / 100,
       max_amount: charge.max_cents != null ? charge.max_cents / 100 : null,
+      // QUI-1283: only a consumable deposit needs them to be explained; nothing else of the station is exposed.
+      ...(charge.mode === 'consumable' ? stationDepositTerms(station) : {}),
     };
+  }
+
+  /**
+   * QUI-1283: least amount of an OPTIONAL deposit for `quotedAmount`, same rule that validates it when the booking
+   * is created. Display only and for the staff quote; null when the deposit of the station is not optional.
+   */
+  async optionalDepositMinimum(stationId: number, quotedAmount: number): Promise<number | null> {
+    const station = await this.prisma.service_stations.findFirst({
+      where: { id: stationId, store_id: this.storeId },
+      select: STATION_CHARGE_SELECT,
+    });
+    return station?.deposit_policy === 'optional' ? stationDepositMinimumCents(station, quotedAmount) / 100 : null;
   }
 
   private async loadStation(stationId: number) {

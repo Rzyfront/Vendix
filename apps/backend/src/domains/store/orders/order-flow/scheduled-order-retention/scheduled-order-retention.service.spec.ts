@@ -238,6 +238,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(tx.payments.create).toHaveBeenCalledTimes(1);
     expect(tx.payments.create.mock.calls[0][0].data).toMatchObject({
       order_id: 500, amount: 30000, state: 'succeeded', store_payment_method_id: 61, transaction_id: 'GR-10-21',
+      collected_by_user_id: 8,
       // P2-1 — debited to the same bank account as the advance.
       bank_account_id: 12,
     });

@@ -115,3 +115,46 @@ export const STATION_CHARGE_SELECT = {
   booking_prepay_percent: true,
   booking_prepay_amount: true,
 } as const;
+
+/**
+ * QUI-1283: what the customer may know about a consumable deposit, so every screen explains it with the same
+ * legend. Presentation only: no amount is decided with it, and no other station rule is exposed.
+ */
+export interface StationDepositTerms {
+  leftover_policy: 'refund_or_credit' | 'minimum_spend';
+  /** False: the attention takes no consumption, so a screen must not promise the deposit is deducted from it. */
+  accumulates_consumption: boolean;
+}
+
+/** Columns a Prisma `select` needs to evaluate `stationDepositTerms`. */
+export const STATION_DEPOSIT_TERMS_SELECT = {
+  leftover_policy: true,
+  accumulates_consumption: true,
+} as const;
+
+/** Same defaults a session copies when it opens. */
+export function stationDepositTerms(
+  station: { leftover_policy?: string | null; accumulates_consumption?: boolean | null } | null | undefined,
+): StationDepositTerms {
+  return {
+    leftover_policy: station?.leftover_policy === 'minimum_spend' ? 'minimum_spend' : 'refund_or_credit',
+    accumulates_consumption: station?.accumulates_consumption ?? true,
+  };
+}
+
+/**
+ * QUI-1283: part of the expected account of a walk-in its deposit really pays, in cents (display only).
+ * The minimum spend is compared against the consumption WITHOUT rental lines (`planSettlement`), and a rental
+ * charged on its own order is never paid with the deposit: in both cases the rental is left out.
+ */
+export function depositCoveredValueCents(input: {
+  leftover_policy: string | null | undefined;
+  product_cents: number;
+  product_is_rental: boolean;
+  rental_cents: number;
+  rental_on_own_order: boolean;
+}): number {
+  const rentalCounts = input.leftover_policy !== 'minimum_spend' && !input.rental_on_own_order;
+  const product = input.product_is_rental && !rentalCounts ? 0 : input.product_cents;
+  return product + (rentalCounts ? input.rental_cents : 0);
+}

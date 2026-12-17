@@ -41,6 +41,7 @@ describe('StoreUserCreateModalComponent (QUI-554)', () => {
     last_name: 'Spec',
     username: '',
     whatsapp_username: '',
+    seller_code: '',
     email: 'qui554.spec@roku.test',
     password: 'Repro554@x',
     role_id: 3,
@@ -91,6 +92,20 @@ describe('StoreUserCreateModalComponent (QUI-554)', () => {
       user: { whatsapp_username?: string };
     };
     expect(dispatched.user.whatsapp_username).toBe('@Laura.G');
+  });
+
+  it('QUI-1284: envía el código de vendedor en mayúsculas y frena uno inválido', () => {
+    const dispatch = spyOn(store, 'dispatch');
+    component.userForm.setValue({ ...validUser, seller_code: 'ab cd' });
+    component.onSubmit();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    component.userForm.patchValue({ seller_code: ' juan_01 ' });
+    component.onSubmit();
+    const dispatched = dispatch.calls.mostRecent().args[0] as unknown as {
+      user: { seller_code?: string };
+    };
+    expect(dispatched.user.seller_code).toBe('JUAN_01');
   });
 
   it('despacha createUser en un submit válido y no hace ninguna petición HTTP', () => {

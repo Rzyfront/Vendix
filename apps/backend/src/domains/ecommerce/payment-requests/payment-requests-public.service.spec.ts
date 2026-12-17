@@ -142,6 +142,71 @@ describe('PaymentRequestsPublicService', () => {
     });
   });
 
+  describe('station_deposit (QUI-1283)', () => {
+    beforeEach(() => {
+      prisma.service_deposits = { findFirst: jest.fn().mockResolvedValue({ booking_id: 77 }) };
+      prisma.service_allocations = {
+        findFirst: jest.fn().mockResolvedValue({
+          station: { deposit_policy: 'required', leftover_policy: 'minimum_spend', accumulates_consumption: true },
+        }),
+      };
+      prisma.bookings = { findFirst: jest.fn().mockResolvedValue({ quoted_amount: '100000.00', order_id: null }) };
+      prisma.orders = { findFirst: jest.fn() };
+    });
+
+    it('tells what happens with a consumable deposit, read inside the store of the request', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      const out = await service.get('t');
+      expect(out.station_deposit).toEqual({
+        mode: 'consumable',
+        optional: false,
+        leftover_policy: 'minimum_spend',
+        accumulates_consumption: true,
+      });
+      expect(prisma.service_deposits.findFirst.mock.calls[0][0].where).toEqual({ store_id: 7, payment_request_id: 5, kind: 'received' });
+      expect(prisma.service_allocations.findFirst.mock.calls[0][0].where).toEqual({ store_id: 7, booking_id: 77 });
+    });
+
+    it('marks an optional deposit as optional', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      prisma.service_allocations.findFirst.mockResolvedValue({
+        station: { deposit_policy: 'optional', leftover_policy: 'refund_or_credit', accumulates_consumption: true },
+      });
+      expect((await service.get('t')).station_deposit).toMatchObject({ mode: 'consumable', optional: true });
+    });
+
+    it('a priced booking tells its value and what is left after paying', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ purpose: 'service_rental:77', amount: '30000.00' }));
+      expect((await service.get('t')).station_deposit).toEqual({ mode: 'rental', total_amount: 100000, balance_after: 70000 });
+      expect(prisma.bookings.findFirst.mock.calls[0][0].where).toEqual({ id: 77, store_id: 7 });
+    });
+
+    it('counts what the order already has paid', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ purpose: 'service_rental:77', amount: '30000.00' }));
+      prisma.bookings.findFirst.mockResolvedValue({ quoted_amount: '100000.00', order_id: 9 });
+      prisma.orders.findFirst.mockResolvedValue({
+        grand_total: '100000.00',
+        payments: [{ amount: '70000.00', withheld_amount: null, state: 'succeeded' }],
+      });
+      expect((await service.get('t')).station_deposit).toEqual({ mode: 'rental', total_amount: 100000, balance_after: 0 });
+      expect(prisma.orders.findFirst.mock.calls[0][0].where).toEqual({ id: 9, store_id: 7 });
+    });
+
+    it('is null for other requests and once the request is closed', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ purpose: 'lodging_hold:3' }));
+      expect((await service.get('t')).station_deposit).toBeNull();
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ status: 'paid' }));
+      expect((await service.get('t')).station_deposit).toBeNull();
+      expect(prisma.service_deposits.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('a failed read never blocks the payment page', async () => {
+      prisma.payment_requests.findFirst.mockResolvedValue(baseRow());
+      prisma.service_deposits.findFirst.mockRejectedValue(new Error('db'));
+      await expect(service.get('t')).resolves.toMatchObject({ amount: 400000, station_deposit: null });
+    });
+  });
+
   describe('transfer', () => {
     it('rejects a missing file', async () => {
       prisma.payment_requests.findFirst.mockResolvedValue(baseRow());

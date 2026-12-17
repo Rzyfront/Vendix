@@ -198,6 +198,7 @@ describe('PaymentsController', () => {
       expect(service.processPaymentWithOrder).toHaveBeenCalledWith(
         createOrderPaymentDto,
         mockUser,
+        { isPosSale: true },
       );
       expect(result).toEqual(mockPaymentResult);
     });

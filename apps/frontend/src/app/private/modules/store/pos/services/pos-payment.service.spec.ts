@@ -46,6 +46,34 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(post.calls.mostRecent().args[1].order_id).toBe(41);
   });
 
+  it('QUI-1284: venta con envío, crédito y borrador llevan el código de vendedor; sin código no viaja la llave', async () => {
+    const send = async (payload: object) => {
+      const withCode = new PosPaymentService(
+        { post } as any,
+        { getUserId: () => 1, getStoreIdOrThrow: () => 1 } as any,
+        { isEnabled: false, getRegisterId: () => null } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        { payload: () => payload } as any,
+      );
+      const bodies: any[] = [];
+      const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+      for (const request of [
+        withCode.processShippingSale(cart(null), shipping, null, 'current_user'),
+        withCode.processCreditSaleWithTerms(cart(null), credit, 'current_user'),
+        withCode.saveDraft(cart(null), 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        bodies.push(post.calls.mostRecent().args[1]);
+      }
+      return bodies;
+    };
+    expect((await send({ seller_code: 'A1' })).map((b) => b.seller_code)).toEqual(['A1', 'A1', 'A1']);
+    expect((await send({})).some((b) => 'seller_code' in b)).toBeFalse();
+  });
+
   it('omits order_id for a fresh cart', async () => {
     await firstValueFrom(service.processShippingSale(cart(null), shipping, null, 'current_user'));
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();
@@ -583,6 +611,39 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(result.success).toBe(true);
     expect(result.order?.id).toBe(41);
     expect(result.payments).toEqual(jasmine.any(Array));
+  });
+
+  it('QUI-1284: todos los cobros de una orden guardada llevan el código de vendedor; sin código no viaja la llave', async () => {
+    const charge = async (payload: object) => {
+      const withCode = new PosPaymentService(
+        { post } as any,
+        { getUserId: () => 1, getStoreIdOrThrow: () => 1, getStoreId: () => 1 } as any,
+        { isEnabled: false, getRegisterId: () => null } as any,
+        {} as any,
+        { processPaymentForExistingOrder, processReservedPosPayment } as any,
+        { flowPayOrder, getOrderById } as any,
+        undefined,
+        { payload: () => payload } as any,
+      );
+      flowPayOrder.calls.reset();
+      processPaymentForExistingOrder.calls.reset();
+      const cash = { id: '1', type: 'cash' };
+      const tip = { tip_amount: 100, tip_type: 'fixed', tip_value: 100 };
+      for (const request of [
+        { paymentMethod: cash },
+        { paymentMethod: cash, ...tip },
+        { paymentMethod: cash, payments: [{ store_payment_method_id: 1, amount: 600 }, { store_payment_method_id: 2, amount: 400 }] },
+        { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 }, ...tip },
+      ]) {
+        await firstValueFrom(withCode.processSaleWithPayment(cart, request as any, 'current_user'));
+      }
+      return [
+        processPaymentForExistingOrder.calls.mostRecent().args[0],
+        ...flowPayOrder.calls.allArgs().map(([, dto]) => dto),
+      ];
+    };
+    expect((await charge({ seller_code: 'A1' })).map((b) => b.seller_code)).toEqual(['A1', 'A1', 'A1', 'A1']);
+    expect((await charge({})).some((b) => 'seller_code' in b)).toBeFalse();
   });
 
   it('1 tramo en una orden adoptada conserva el camino escalar existente (sin flow/pay)', async () => {

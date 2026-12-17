@@ -51,7 +51,15 @@ export class PosStationBookingService {
         map((quote): StationLineCharge =>
           (quote.charge.mode === 'rental' || quote.charge.mode === 'consumable') &&
           quote.charge.min_amount > 0
-            ? { mode: quote.charge.mode, min_amount: quote.charge.min_amount }
+            ? {
+                mode: quote.charge.mode,
+                min_amount: quote.charge.min_amount,
+                ...(quote.charge.max_amount != null ? { total_amount: quote.charge.max_amount } : {}),
+                ...(quote.charge.leftover_policy ? { leftover_policy: quote.charge.leftover_policy } : {}),
+                ...(quote.charge.accumulates_consumption != null
+                  ? { accumulates_consumption: quote.charge.accumulates_consumption }
+                  : {}),
+              }
             : { mode: 'none', min_amount: 0 },
         ),
         catchError(() => of(null)),

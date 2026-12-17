@@ -32,6 +32,9 @@ export type OrderEventType =
    * `dispatch_note_id`, `return_dispatch_note_id`, `route_id`, `stop_id`. */
   | 'balance_adjusted'
   | 'customer_changed'
+  /** QUI-1284: corrección del vendedor de la orden. Payload: `from_user_id`,
+   * `from_label`, `to_user_id`, `to_label` (nombres congelados). */
+  | 'seller_changed'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'

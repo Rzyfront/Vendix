@@ -1016,6 +1016,7 @@
               ></app-toggle>
               <span class="toggle-label">Cobrar ahora</span>
             </div>
+            <app-station-deposit-legend [legend]="rentalCharge() ? stationChargeLegend() : null" />
             @if (chargeNow()) {
               <app-selector
                 label="Medio de pago"
@@ -1040,7 +1041,7 @@
                   [required]="true"
                 ></app-input>
                 <p class="deposit-panel-hint">
-                  Entre {{ charge.min_amount | currency }} (anticipo) y {{ charge.max_amount | currency }} (alquiler). Lo que no se pague queda pendiente en la orden.
+                  Entre {{ charge.min_amount | currency }} (anticipo) y {{ charge.max_amount | currency }} (valor de la reserva).
                 </p>
               } @else {
                 <p class="deposit-panel-hint">Se crea la reserva y se registra el cobro con el valor pendiente de la estación.</p>
@@ -1061,8 +1062,9 @@
           <div class="deposit-panel">
             <div class="deposit-panel-title">
               <app-icon name="wallet" [size]="16"></app-icon>
-              Anticipo {{ depositPolicy() === 'required' ? 'obligatorio' : 'opcional' }}
+              Anticipo de la estación
             </div>
+            <app-station-deposit-legend [legend]="stationChargeLegend()" />
             @if (depositPolicy() === 'optional') {
               <div class="deposit-modes" role="radiogroup" aria-label="Cobro del anticipo">
                 <button type="button" role="radio" class="deposit-mode" [class.active]="depositMode() === 'none'" [attr.aria-checked]="depositMode() === 'none'" (click)="depositMode.set('none')">Sin anticipo</button>
@@ -1076,9 +1078,6 @@
               </div>
             }
             @if (depositMode() === 'desk') {
-              @if (depositMinimum() > 0) {
-                <p class="deposit-panel-hint">Mínimo de la estación: {{ depositMinimum() | currency }}.</p>
-              }
               @if (depositPayment(); as paid) {
                 <div class="deposit-panel-hint" data-testid="deposit-registered">
                   <app-icon name="check-circle" [size]="14"></app-icon>
@@ -1113,7 +1112,7 @@
                 [required]="true"
               ></app-input>
               @if (depositMinimum() > 0) {
-                <p class="deposit-panel-hint">Mínimo de la estación: {{ depositMinimum() | currency }}.</p>
+                <p class="deposit-panel-hint">Puede ser mayor, nunca menor que {{ depositMinimum() | currency }}.</p>
               }
               <p class="deposit-panel-hint">
                 Se aparta la estación mientras el cliente paga ({{ selectedStation()?.hold_minutes ?? 30 }} min). Al crear la reserva recibes el enlace.

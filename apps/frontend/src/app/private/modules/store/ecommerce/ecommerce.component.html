@@ -464,7 +464,6 @@
         <div class="space-y-6">
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="inicio-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -713,7 +712,6 @@
           <!-- SECCIÓN 5: CARRITO Y CHECKOUT -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="checkout-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -890,7 +888,6 @@
           <!-- SECCIÓN 5.1: PEDIDOS (vista pública /pedido/:token) -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="orders-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -925,7 +922,6 @@
           <!-- SECCIÓN 4: CATÁLOGO -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="catalog-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -990,7 +986,6 @@
           <div
             formGroupName="slider"
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm order-first"
-            data-tour="slider-section"
           >
             <div class="flex items-center justify-between mb-4">
               <h2
@@ -1326,14 +1321,6 @@
       (closed)="isShareModalOpen.set(false)"
     >
     </app-store-share-modal>
-  }
-
-  @defer (when showTourModal()) {
-    <app-tour-modal
-      [(isOpen)]="showTourModal"
-      [tourConfig]="ecommerceTourConfig"
-    >
-    </app-tour-modal>
   }
 
   @defer (when sliderModalOpen()) {

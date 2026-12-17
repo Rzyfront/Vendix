@@ -138,6 +138,8 @@ export class PosSettingsForm implements OnInit {
           {
             ...current,
             business_hours: current.business_hours || this.getDefaultBusinessHours(),
+            seller_code_enabled: current.seller_code_enabled ?? false,
+            seller_code_required: current.seller_code_required ?? false,
             barcode_scanner: {
               enabled: current.barcode_scanner?.enabled ?? null,
               variable_barcodes: {
@@ -172,6 +174,9 @@ export class PosSettingsForm implements OnInit {
     // Decisión del usuario 2026-08-31 — habilita «Venta con nombre o
     // referencia» en el wizard del POS (alias, customer_id=null).
     allow_alias_sales: new FormControl<boolean | null>(null),
+    // QUI-1284 — código de vendedor en el POS (apagado por defecto).
+    seller_code_enabled: new FormControl<boolean | null>(null),
+    seller_code_required: new FormControl<boolean | null>(null),
     anonymous_sales_as_default: new FormControl<boolean | null>(null),
     business_hours: new FormControl<Record<string, BusinessHours> | null>(null),
     schedule_mode: new FormControl<'continuous' | 'custom'>('continuous'),
@@ -236,6 +241,14 @@ export class PosSettingsForm implements OnInit {
 
   get allowAliasSalesControl(): FormControl<boolean> {
     return this.form.get('allow_alias_sales') as FormControl<boolean>;
+  }
+
+  get sellerCodeEnabledControl(): FormControl<boolean> {
+    return this.form.get('seller_code_enabled') as FormControl<boolean>;
+  }
+
+  get sellerCodeRequiredControl(): FormControl<boolean> {
+    return this.form.get('seller_code_required') as FormControl<boolean>;
   }
 
   get anonymousSalesAsDefaultControl(): FormControl<boolean> {
@@ -436,6 +449,7 @@ export class PosSettingsForm implements OnInit {
 
   private readonly dependentLinks = (): Array<[FormControl<boolean>, FormControl[]]> => [
     [this.allowAnonymousSalesControl, [this.anonymousSalesAsDefaultControl]],
+    [this.sellerCodeEnabledControl, [this.sellerCodeRequiredControl]],
     [this.scaleEnabledControl, [this.allowManualWeightEntryControl]],
     [
       this.cashRegisterEnabledControl,

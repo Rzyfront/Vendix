@@ -188,6 +188,21 @@ describe('PosStationBookingService (QUI-1089)', () => {
       expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'rental', min_amount: 15000 });
     });
 
+    it('QUI-1283: keeps the data that explains the deposit', async () => {
+      stationsApi.getRentalQuote.and.returnValue(
+        of({
+          amount: 0,
+          charge: { mode: 'consumable', min_amount: 20000, max_amount: null, leftover_policy: 'minimum_spend', accumulates_consumption: false },
+        }),
+      );
+      expect(await firstValueFrom(service.stationCharge(query))).toEqual({
+        mode: 'consumable',
+        min_amount: 20000,
+        leftover_policy: 'minimum_spend',
+        accumulates_consumption: false,
+      });
+    });
+
     it('returns a `none` quote when the station asks nothing (S2.4), told apart from a quote never read', async () => {
       quoted('none', 0);
       expect(await firstValueFrom(service.stationCharge(query))).toEqual({ mode: 'none', min_amount: 0 });

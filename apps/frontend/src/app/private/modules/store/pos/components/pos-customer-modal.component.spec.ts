@@ -470,7 +470,7 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
         conflictWith({
           kind: 'email',
           existing_customer_id: 7,
-          existing_customer: { id: 7, first_name: 'Ana', last_name: 'Pérez', in_store: false },
+          existing_customer: { id: 7, in_store: false },
         }),
       ),
     );
@@ -802,7 +802,7 @@ describe('PosCustomerModalComponent — creación completa con dirección (hotfi
                 details: {
                   kind: 'email',
                   existing_customer_id: created.id,
-                  existing_customer: { id: created.id, first_name: 'Mariana', in_store: inStore },
+                  existing_customer: { id: created.id, in_store: inStore },
                 },
               },
             }),

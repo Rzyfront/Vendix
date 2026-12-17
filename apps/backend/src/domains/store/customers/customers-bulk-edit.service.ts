@@ -4,6 +4,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { ErrorCodeEntry } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { CustomersService } from './customers.service';
+import { storeAddressWhere } from './store-address-where';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import {
   BulkCustomerFieldDiffDto,
@@ -404,7 +405,10 @@ export class CustomersBulkEditService {
             },
           },
           addresses: {
-            where: { type: { in: [...LIST_ADDRESS_TYPES] } },
+            where: {
+              type: { in: [...LIST_ADDRESS_TYPES] },
+              ...storeAddressWhere(storeId),
+            },
             select: {
               type: true,
               is_primary: true,
@@ -987,6 +991,7 @@ export class CustomersBulkEditService {
           some: {
             city: { equals: filters.city.trim(), mode: 'insensitive' },
             type: { in: [...LIST_ADDRESS_TYPES] },
+            ...storeAddressWhere(storeId),
           },
         },
       });
@@ -1001,6 +1006,7 @@ export class CustomersBulkEditService {
               mode: 'insensitive',
             },
             type: { in: [...LIST_ADDRESS_TYPES] },
+            ...storeAddressWhere(storeId),
           },
         },
       });

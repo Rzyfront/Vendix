@@ -1,4 +1,8 @@
-import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
+import {
+  HttpContextToken,
+  HttpErrorResponse,
+  HttpInterceptorFn,
+} from '@angular/common/http';
 import { inject } from '@angular/core';
 import { catchError, throwError } from 'rxjs';
 import { ToastService } from '../../shared/components/toast/toast.service';
@@ -13,6 +17,9 @@ export const APPROVAL_GATE_CODES: readonly string[] = [
   'WORKFLOW_APPROVAL_REQUIRED',
 ];
 
+/** Marca una petición cuya pantalla muestra su propio aviso de aprobación. */
+export const SKIP_APPROVAL_GATE_NOTICE = new HttpContextToken<boolean>(() => false);
+
 /**
  * A governed operation (purchase order, expense, adjustment, credit note…)
  * waits for its approval request. The server message already names the
@@ -22,6 +29,7 @@ export const APPROVAL_GATE_CODES: readonly string[] = [
  * for the same message.
  */
 export const approvalGateInterceptor: HttpInterceptorFn = (req, next) => {
+  if (req.context.get(SKIP_APPROVAL_GATE_NOTICE)) return next(req);
   const toast = inject(ToastService);
   return next(req).pipe(
     catchError((err: unknown) => {

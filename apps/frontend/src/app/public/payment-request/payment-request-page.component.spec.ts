@@ -27,7 +27,11 @@ function request(status: PaymentRequestStatus): PublicPaymentRequest {
   };
 }
 
-async function render(status: PaymentRequestStatus, volver: string | null) {
+async function render(
+  status: PaymentRequestStatus,
+  volver: string | null,
+  extra: Partial<PublicPaymentRequest> = {},
+) {
   await TestBed.configureTestingModule({
     imports: [PaymentRequestPageComponent],
     providers: [
@@ -42,8 +46,8 @@ async function render(status: PaymentRequestStatus, volver: string | null) {
           },
         },
       },
-      { provide: PaymentRequestService, useValue: { get: () => of(request(status)) } },
-      { provide: CurrencyFormatService, useValue: { format: (value: number) => String(value) } },
+      { provide: PaymentRequestService, useValue: { get: () => of({ ...request(status), ...extra }) } },
+      { provide: CurrencyFormatService, useValue: { format: (value: number) => String(value), loadCurrency: () => Promise.resolve() } },
     ],
   }).compileComponents();
   const fixture = TestBed.createComponent(PaymentRequestPageComponent);
@@ -66,5 +70,37 @@ describe('PaymentRequestPageComponent — «Ver mi reserva» (QUI-1063)', () => 
   it('sin una ruta de retorno permitida no muestra el enlace', async () => {
     const page = await render('expired', 'https://evil.example/hotel/reserva/40');
     expect(page.querySelector('[data-testid="payment-return-link"]')).toBeNull();
+  });
+});
+
+describe('PaymentRequestPageComponent — leyenda del anticipo (QUI-1283)', () => {
+  const legendOf = (page: HTMLElement) =>
+    page.querySelector('[data-testid="station-deposit-legend"]')?.textContent?.replace(/\s+/g, ' ').trim();
+
+  it('explica el anticipo consumible con el valor del enlace', async () => {
+    const page = await render('pending', null, {
+      amount: 50000,
+      station_deposit: {
+        mode: 'consumable',
+        optional: false,
+        leftover_policy: 'refund_or_credit',
+        accumulates_consumption: true,
+      },
+    });
+    expect(legendOf(page)).toContain('Anticipo consumible: 50000 para reservar');
+    expect(legendOf(page)).toContain('si sobra, se te devuelve o queda a tu favor');
+  });
+
+  it('en una reserva con precio dice si queda saldo', async () => {
+    const page = await render('pending', null, {
+      amount: 30000,
+      station_deposit: { mode: 'rental', total_amount: 100000, balance_after: 70000 },
+    });
+    expect(legendOf(page)).toContain('Anticipo obligatorio: 30000 para reservar');
+    expect(legendOf(page)).toContain('el saldo lo pagas después');
+  });
+
+  it('otros cobros no muestran leyenda', async () => {
+    expect(legendOf(await render('pending', null, { station_deposit: null }))).toBeUndefined();
   });
 });

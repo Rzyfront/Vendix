@@ -19,7 +19,8 @@ describe('DuplicateCustomerDialogComponent — cliente de otra tienda (QUI-1265)
     });
     const fixture = TestBed.createComponent(DuplicateCustomerDialogComponent);
     fixture.componentRef.setInput('existing', {
-      id: 7, first_name: 'Ana', email: 'ana@test.co', matched_by: ['email'], in_store,
+      id: 7, email: 'ana@test.co', matched_by: ['email'], in_store,
+      ...(in_store ? { first_name: 'Ana' } : {}),
     });
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
@@ -33,6 +34,7 @@ describe('DuplicateCustomerDialogComponent — cliente de otra tienda (QUI-1265)
     let added = 0;
     fixture.componentInstance.addToStore.subscribe(() => added++);
     expect(button('Editar cliente existente')).toBeUndefined();
+    expect(fixture.componentInstance.name()).toBe('Cliente de otra tienda');
     button('Agregar a esta tienda')!.click();
     expect(added).toBe(1);
   });

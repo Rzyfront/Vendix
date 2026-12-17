@@ -41,6 +41,7 @@ import {
 } from '../models/shipping.model';
 import { PosApiService } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
+import { PosSellerCodeService } from './pos-seller-code.service';
 import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // B15(2) — cobro multimétodo sobre una orden adoptada: reusa el mismo
 // `flow/pay` que ya usa `pos-payment-step.component.ts` para el borrador
@@ -285,6 +286,7 @@ export class PosPaymentService {
     private ordersService: StoreOrdersService,
     // Opcional: los specs construyen el servicio a mano sin este colaborador.
     private scheduledOrders?: PosScheduledOrderService,
+    private sellerCode?: PosSellerCodeService,
   ) {}
 
   /**
@@ -548,6 +550,7 @@ export class PosPaymentService {
       return_url: window.location.origin + '/pos/payment-callback',
       register_id: register_id,
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: '',
       update_inventory: false,
     };
@@ -749,6 +752,7 @@ export class PosPaymentService {
       return_url: window.location.origin + '/pos/payment-callback',
       register_id: register_id,
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
@@ -945,6 +949,7 @@ export class PosPaymentService {
       // POS meta
       register_id: register_id,
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: shippingData.deliveryNotes || cartState.notes || '',
       // B7 — canal que SÍ sobrevive al ticket de despacho (`order.notes`).
       notes: buildShippingNotes(cartState.notes, shippingData.deliveryNotes) || undefined,
@@ -1109,6 +1114,7 @@ export class PosPaymentService {
       requires_payment: false,
       register_id: register_id,
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
@@ -1204,6 +1210,7 @@ export class PosPaymentService {
       credit_type: creditType,
       register_id: register_id,
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
       coupon_id: cartState.appliedCoupon?.id,
@@ -1331,6 +1338,7 @@ export class PosPaymentService {
         : {}),
       ...(register_id ? { register_id } : {}),
       seller_user_id: user_id,
+      ...this.sellerCode?.payload(),
       internal_notes: shipping?.deliveryNotes || cartState.notes || '',
       // B7 — el borrador también debe conservar la nota de envío en el canal
       // que el ticket de despacho lee (`order.notes`), no solo en
@@ -1523,6 +1531,7 @@ export class PosPaymentService {
           store_payment_method_id: multiPayments[0].store_payment_method_id,
           payment_type: 'direct',
           payments: multiPayments,
+          ...this.sellerCode?.payload(),
           ...tipFields,
         } as any)
         .pipe(
@@ -1588,6 +1597,7 @@ export class PosPaymentService {
         ...(methodType === 'bank_transfer' && paymentRequest.bank_account_id != null
           ? { bank_account_id: paymentRequest.bank_account_id }
           : {}),
+        ...this.sellerCode?.payload(),
         ...tipFields,
       };
       return this.ordersService.flowPayOrder(String(orderId), directTipPayment).pipe(map((response: any) => ({
@@ -1635,6 +1645,7 @@ export class PosPaymentService {
       ...(paymentRequest.bank_account_id != null
         ? { bank_account_id: paymentRequest.bank_account_id }
         : {}),
+      ...this.sellerCode?.payload(),
       // Hotfix post-PR-576: la firma del helper ignoraba tableSessionId
       // y tableId, así que los pagos sobre órdenes adoptadas con mesa
       // abierta nunca cerraban la mesa en backend. Propagamos ambos.
@@ -1735,6 +1746,7 @@ export class PosPaymentService {
     return this.ordersService.flowPayOrder(String(orderId), {
       store_payment_method_id: Number(paymentRequest.paymentMethod.id),
       payment_type: 'online',
+      ...this.sellerCode?.payload(),
       ...tipFields,
     }).pipe(
       // A timeout after reservation is ambiguous: never create a second row.

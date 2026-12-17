@@ -1,5 +1,5 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
-import { formatPaymentMethods, formatPercentFromFraction, formatStockMoneyCell } from './report-formatters';
+import { formatCollectorMethods, formatPaymentMethods, formatPercentFromFraction, formatStockMoneyCell } from './report-formatters';
 import { acquisitionChannelLabel } from '../../analytics/utils/acquisition-channel.util';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
@@ -643,9 +643,10 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'sales-by-user',
     category: 'sales',
     title: 'Por Vendedor',
-    description: 'Ventas desglosadas por vendedor o usuario que registró la orden',
+    description:
+      'Ventas desglosadas por vendedor: el dueño del código de vendedor o, si no hay, quien registró la orden',
     detailedDescription:
-      'Analiza el rendimiento de tus vendedores y cajeros por cantidad de pedidos, unidades vendidas, monto total y ticket promedio. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
+      'Analiza el rendimiento de tus vendedores por cantidad de pedidos, unidades vendidas, total vendido, devuelto y neto, y ticket promedio. «Devuelto» suma los reembolsos de las ventas incluidas; una orden reembolsada por completo sale del reporte y no suma ni en vendido ni en devuelto. El vendedor es el dueño del código registrado en la venta o, si no hay, quien registró la orden. Filtra por vendedor y por quién cobró. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
     icon: 'user-check',
     route: '/admin/reports/sales/sales-by-user',
     requiresDateRange: true,
@@ -658,8 +659,14 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'orders_count', header: 'Órdenes', type: 'number', footer: 'sum' },
       { key: 'items_sold', header: 'Unidades Vendidas', type: 'number', footer: 'sum' },
       { key: 'grand_total', header: 'Total Vendido', type: 'currency', footer: 'sum' },
+      { key: 'refunded_total', header: 'Devuelto', type: 'currency', footer: 'sum' },
+      { key: 'net_total', header: 'Neto', type: 'currency', footer: 'sum' },
       { key: 'avg_order', header: 'Ticket Promedio', type: 'currency', footer: 'average' },
       { key: 'last_order_date', header: 'Última Venta', type: 'date' },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
     ],
     exportFilename: 'ventas_por_vendedor',
     stats: [
@@ -2128,6 +2135,73 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/analytics/payments',
     exportEndpoint: 'store/analytics/payments/export',
+  },
+
+  {
+    // QUI-1284: cobros agrupados por quien recibió el pago. La API no pagina.
+    id: 'payments-by-collector',
+    category: 'payments',
+    title: 'Cobros por usuario',
+    description: 'Cuánto cobró cada persona y por qué métodos de pago',
+    detailedDescription:
+      'Muestra, por cada persona que recibió pagos, cuántos pagos cobró, el total cobrado y el desglose por método. Los pagos en línea y los que no tienen registro aparecen en filas aparte. Filtra por vendedor y por quién cobró.',
+    icon: 'user-check',
+    route: '/admin/reports/payments/payments-by-collector',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'id',
+    columns: [
+      { key: 'collector_name', header: 'Cobrado por', type: 'text' },
+      { key: 'payments_count', header: 'Pagos', type: 'number', footer: 'sum' },
+      { key: 'total_collected', header: 'Total cobrado', type: 'currency', footer: 'sum' },
+      // Los montos de by_method vienen en `collected_amount`, no en `total`.
+      { key: 'by_method', header: 'Métodos', type: 'text', transform: formatCollectorMethods },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
+    ],
+    exportFilename: 'cobros_por_usuario',
+    stats: [
+      { key: 'total_collected', label: 'Total cobrado', type: 'currency', icon: 'wallet' },
+      { key: 'payments_count', label: 'Pagos', type: 'number', icon: 'credit-card' },
+    ],
+    dataEndpoint: 'store/analytics/payments/by-collector',
+    exportEndpoint: 'store/analytics/payments/by-collector/export',
+  },
+
+  {
+    // QUI-1284: una fila por pago con la orden, el vendedor y quién cobró.
+    id: 'payments-sales-detail',
+    category: 'payments',
+    title: 'Detalle de ventas y cobros',
+    description: 'Cada cobro con su orden, el vendedor, quién cobró, la caja y el método',
+    detailedDescription:
+      'Lista cada pago recibido con el número de orden, la fecha, el vendedor, quién lo cobró, la caja y el método de pago. Filtra por vendedor y por quién cobró; el archivo trae el rango completo.',
+    icon: 'receipt',
+    route: '/admin/reports/payments/payments-sales-detail',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'id',
+    serverPagination: true,
+    columns: [
+      { key: 'order_number', header: '# Orden', type: 'text' },
+      { key: 'effective_date', header: 'Fecha', type: 'date' },
+      { key: 'seller_name', header: 'Vendedor', type: 'text' },
+      { key: 'collector_name', header: 'Cobrado por', type: 'text' },
+      { key: 'register_name', header: 'Caja', type: 'text' },
+      { key: 'method_name', header: 'Método de pago', type: 'text' },
+      { key: 'amount', header: 'Monto', type: 'currency', footer: 'sum' },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
+    ],
+    exportFilename: 'detalle_ventas_cobros',
+    dataEndpoint: 'store/analytics/payments/detail',
+    exportEndpoint: 'store/analytics/payments/detail/export',
   },
 
   // ─── HOTELERÍA (5) ───────────────────────────────────────────────────────────────

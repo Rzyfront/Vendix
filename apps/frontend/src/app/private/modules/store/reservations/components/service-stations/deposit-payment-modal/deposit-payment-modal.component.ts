@@ -104,7 +104,7 @@ export class DepositPaymentModalComponent {
     }
     const minimum = this.minimum();
     if (minimum != null && minimum > 0 && input.amount < minimum) {
-      this.toast.error(`El anticipo mínimo es ${this.currency.format(minimum)}.`);
+      this.toast.error(`El anticipo debe ser de al menos ${this.currency.format(minimum)}.`);
       return;
     }
     this.confirmed.emit(input);

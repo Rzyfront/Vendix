@@ -20,7 +20,6 @@ import {
   localPeriodSql,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import {
   formatQuantityInSaleUnit,
   resolveSaleUnitCodes,
@@ -32,12 +31,14 @@ import {
   LINE_REVENUE_WEIGHT_SQL,
   ORDER_GOODS_REVENUE_SQL,
   ORDER_SHIPPING_REVENUE_SQL,
+  REFUND_CASH_OUT_STATES,
   computeGrowth,
   OPERATING_REVENUE_SQL,
   round2,
   sharesOfTotal,
   sqlStateList,
 } from '../analytics-metrics.contract';
+import { collectedByWhere, staffCreatorWhere } from '../../sellers/order-people.util';
 import {
   ORDER_PAYMENT_MEANS_INCLUDE,
   resolveOrderPaymentLabel,
@@ -64,6 +65,29 @@ const CATEGORY_ATTRIBUTION_POLICY = 'primary' as const;
 // non-attributable row, so the rows add up to the operating revenue.
 const SHIPPING_CATEGORY_ID = -1;
 const SHIPPING_CATEGORY_NAME = 'Envío';
+
+const SALES_BY_USER_PERSON_SELECT = {
+  id: true,
+  first_name: true,
+  last_name: true,
+  email: true,
+} satisfies Prisma.usersSelect;
+
+/** Vendedor de la orden y lo devuelto de ella (QUI-1284). */
+const SALES_BY_USER_SELLER_SELECT = {
+  created_by_user_id: true,
+  seller_user_id: true,
+  users_orders_created_by: { select: SALES_BY_USER_PERSON_SELECT },
+  users_orders_seller: { select: SALES_BY_USER_PERSON_SELECT },
+  refunds: {
+    where: { state: { in: [...REFUND_CASH_OUT_STATES] } },
+    select: { amount: true },
+  },
+} satisfies Prisma.ordersSelect;
+
+function sumRefunds(refunds?: Array<{ amount: unknown }>): number {
+  return (refunds ?? []).reduce((sum, refund) => sum + Number(refund.amount), 0);
+}
 
 /**
  * Instante del pago MÁS RECIENTE de la orden, o `null` si no hay ninguno
@@ -1546,6 +1570,37 @@ export class SalesAnalyticsService {
   }
 
   /**
+   * Órdenes de «Ventas por vendedor». El vendedor es `seller_user_id` y, si no
+   * hay, quien registró la orden si es personal y no un cliente (QUI-1284).
+   */
+  private salesByUserWhere(
+    query: SalesAnalyticsQueryDto,
+    startDate: Date,
+    endDate: Date,
+  ): Prisma.ordersWhereInput {
+    const sellers = query.seller_user_id;
+    const collectors = query.collected_by_user_id;
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return {
+      store_id: storeId,
+      state: { in: [...this.COMPLETED_STATES] },
+      created_at: { gte: startDate, lte: endDate },
+      OR: [
+        { seller_user_id: sellers?.length ? { in: sellers } : { not: null } },
+        {
+          seller_user_id: null,
+          created_by_user_id: sellers?.length ? { in: sellers } : { not: null },
+          users_orders_created_by: staffCreatorWhere(storeId),
+        },
+      ],
+      ...(collectors?.length && {
+        payments: { some: collectedByWhere(collectors) },
+      }),
+    };
+  }
+
+  /**
    * QUI-551: Ventas por usuario / vendedor (preview paginado).
    * Desglosa ventas por el usuario/vendedor interno que registró la orden.
    * Consulta hasta un tope de seguridad defensivo de 10,000 órdenes para agregar
@@ -1554,35 +1609,15 @@ export class SalesAnalyticsService {
   async getSalesByUser(query: SalesAnalyticsQueryDto) {
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
+    const where = this.salesByUserWhere(query, startDate, endDate);
 
     const orders = await this.prisma.orders.findMany({
-      where: {
-        state: { in: this.COMPLETED_STATES },
-        created_at: {
-          gte: startDate,
-          lte: endDate,
-        },
-        // Excluir clientes ecommerce del reporte: solo usuarios internos
-        // (admin/settings/users) deben contar como vendedores.
-        users_orders_created_by: {
-          user_roles: {
-            none: { roles: { name: StaffProvisioningService.CUSTOMER_ROLE } },
-          },
-        },
-      },
+      where,
       select: {
         id: true,
         created_at: true,
         grand_total: true,
-        created_by_user_id: true,
-        users_orders_created_by: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-          },
-        },
+        ...SALES_BY_USER_SELLER_SELECT,
         order_items: {
           select: {
             quantity: true,
@@ -1603,13 +1638,15 @@ export class SalesAnalyticsService {
         orders_count: number;
         items_sold: number;
         grand_total: number;
+        refunded_total: number;
         last_order_date: Date | null;
       }
     >();
 
     for (const order of orders) {
-      const seller = order.users_orders_created_by;
-      const sellerId = order.created_by_user_id;
+      const seller =
+        order.users_orders_seller ?? order.users_orders_created_by;
+      const sellerId = order.seller_user_id ?? order.created_by_user_id;
       const sellerKey = sellerId ? String(sellerId) : 'unassigned';
 
       let entry = sellerMap.get(sellerKey);
@@ -1627,6 +1664,7 @@ export class SalesAnalyticsService {
           orders_count: 0,
           items_sold: 0,
           grand_total: 0,
+          refunded_total: 0,
           last_order_date: null,
         };
         sellerMap.set(sellerKey, entry);
@@ -1639,6 +1677,7 @@ export class SalesAnalyticsService {
       );
       entry.items_sold += orderItemsCount;
       entry.grand_total += Number(order.grand_total);
+      entry.refunded_total += sumRefunds(order.refunds);
 
       if (order.created_at) {
         if (!entry.last_order_date || order.created_at > entry.last_order_date) {
@@ -1651,6 +1690,8 @@ export class SalesAnalyticsService {
       (entry) => ({
         ...entry,
         grand_total: round2(entry.grand_total),
+        refunded_total: round2(entry.refunded_total),
+        net_total: round2(entry.grand_total - entry.refunded_total),
         avg_order:
           entry.orders_count > 0
             ? round2(entry.grand_total / entry.orders_count)
@@ -1700,6 +1741,7 @@ export class SalesAnalyticsService {
   ): Promise<SalesByUserExportResult> {
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
+    const where = this.salesByUserWhere(query, startDate, endDate);
 
     let totalProcessedOrders = 0;
     let truncated = false;
@@ -1714,6 +1756,7 @@ export class SalesAnalyticsService {
         orders_count: number;
         items_sold: number;
         grand_total: number;
+        refunded_total: number;
         last_order_date: Date | null;
       }
     >();
@@ -1744,33 +1787,12 @@ export class SalesAnalyticsService {
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const batch = await this.prisma.orders.findMany({
-        where: {
-          state: { in: this.COMPLETED_STATES },
-          created_at: {
-            gte: startDate,
-            lte: endDate,
-          },
-          // Excluir clientes ecommerce del export: solo usuarios internos
-          // (admin/settings/users) deben contar como vendedores.
-          users_orders_created_by: {
-            user_roles: {
-              none: { roles: { name: StaffProvisioningService.CUSTOMER_ROLE } },
-            },
-          },
-        },
+        where,
         select: {
           id: true,
           created_at: true,
           grand_total: true,
-          created_by_user_id: true,
-          users_orders_created_by: {
-            select: {
-              id: true,
-              first_name: true,
-              last_name: true,
-              email: true,
-            },
-          },
+          ...SALES_BY_USER_SELLER_SELECT,
           order_items: {
             select: {
               id: true,
@@ -1809,8 +1831,9 @@ export class SalesAnalyticsService {
       });
 
       for (const order of batch) {
-        const seller = order.users_orders_created_by;
-        const sellerId = order.created_by_user_id;
+        const seller =
+        order.users_orders_seller ?? order.users_orders_created_by;
+        const sellerId = order.seller_user_id ?? order.created_by_user_id;
         const sellerKey = sellerId ? String(sellerId) : 'unassigned';
 
         const userName = seller
@@ -1830,6 +1853,7 @@ export class SalesAnalyticsService {
             orders_count: 0,
             items_sold: 0,
             grand_total: 0,
+            refunded_total: 0,
             last_order_date: null,
           };
           summaryMap.set(sellerKey, sumEntry);
@@ -1837,6 +1861,7 @@ export class SalesAnalyticsService {
 
         sumEntry.orders_count += 1;
         sumEntry.grand_total += Number(order.grand_total);
+        sumEntry.refunded_total += sumRefunds(order.refunds);
         if (order.created_at) {
           if (!sumEntry.last_order_date || order.created_at > sumEntry.last_order_date) {
             sumEntry.last_order_date = order.created_at;
@@ -1900,6 +1925,8 @@ export class SalesAnalyticsService {
       .map((entry) => ({
         ...entry,
         grand_total: round2(entry.grand_total),
+        refunded_total: round2(entry.refunded_total),
+        net_total: round2(entry.grand_total - entry.refunded_total),
         avg_order:
           entry.orders_count > 0
             ? round2(entry.grand_total / entry.orders_count)
@@ -2085,7 +2112,12 @@ export interface SalesByUserSummaryRow {
   user_email: string;
   orders_count: number;
   items_sold: number;
+  /** Vendido: total de las órdenes, con impuestos. */
   grand_total: number;
+  /** Devuelto de esas mismas órdenes. */
+  refunded_total: number;
+  /** Vendido − devuelto. */
+  net_total: number;
   avg_order: number;
   last_order_date: Date | null;
 }
