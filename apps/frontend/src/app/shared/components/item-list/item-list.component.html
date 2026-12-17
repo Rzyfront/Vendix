@@ -195,7 +195,7 @@
                         }
                       } @else {
                         <div class="detail-value-wrap">
-                          <span class="detail-value">{{
+                          <span class="detail-value" [ngClass]="getDetailValueClass(item, field)">{{
                             getDetailValue(item, field)
                           }}</span>
                           @if (getInfoIcon(item, field)) {

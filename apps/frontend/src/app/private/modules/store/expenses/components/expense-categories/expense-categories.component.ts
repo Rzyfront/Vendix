@@ -22,7 +22,7 @@ import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../s
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
-import { DEFAULT_MAPPING_KEYS, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
+import { DEFAULT_MAPPING_KEYS, defaultAccountLabelClass, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
 import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 @Component({
@@ -180,6 +180,10 @@ export class ExpenseCategoriesComponent {
     (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), !!this.defaultAccountProblem()) })),
   );
 
+  /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
+  private readonly accountClass = (_label: string, category: ExpenseCategory): string =>
+    defaultAccountLabelClass(category.account_code, this.defaultAccountProblem());
+
   // r5 H13 — typed form (vendix-angular-forms): `name` is a string.
   readonly categoryForm = this.fb.nonNullable.group({
     name: ['', [Validators.required, Validators.minLength(3)]],
@@ -196,14 +200,14 @@ export class ExpenseCategoriesComponent {
   columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     { key: 'description', label: 'Descripción', priority: 2 },
-    { key: 'account_display', label: 'Cuenta contable', priority: 2 },
+    { key: 'account_display', label: 'Cuenta contable', priority: 2, cellClass: this.accountClass },
   ];
 
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'description',
     detailKeys: [
-      { key: 'account_display', label: 'Cuenta contable', defaultValue: 'Por defecto' },
+      { key: 'account_display', label: 'Cuenta contable', defaultValue: 'Por defecto', valueClass: this.accountClass },
     ],
   };
 
