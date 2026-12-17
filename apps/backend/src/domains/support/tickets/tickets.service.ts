@@ -11,6 +11,7 @@ import {
   ticket_status_enum,
   ticket_priority_enum,
   ticket_category_enum,
+  ticket_attachment_type_enum,
 } from '@prisma/client';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
@@ -101,52 +102,67 @@ export class TicketsService {
         createTicketDto.priority || ticket_priority_enum.P3,
       );
 
-      // Create ticket
-      const ticket = await this.prisma.support_tickets.create({
-        data: {
-          ticket_number: ticketNumber,
-          organization_id: organizationId,
-          store_id: storeId,
-          created_by_user_id: userId,
-          title: createTicketDto.title,
-          description: createTicketDto.description,
-          category: createTicketDto.category || ticket_category_enum.QUESTION,
-          priority: createTicketDto.priority || ticket_priority_enum.P3,
-          status: ticket_status_enum.NEW,
-          related_order_id: createTicketDto.related_order_id,
-          related_order_type: createTicketDto.related_order_type,
-          related_product_id: createTicketDto.related_product_id,
-          tags: (createTicketDto.tags || []).filter(
-            (tag) => options.allowReservedTags || !isReservedCapabilityTag(tag),
-          ),
-          sla_deadline: slaDeadline,
-          created_at: new Date(),
-          updated_at: new Date(),
-        },
-        include: {
-          created_by: {
-            select: {
-              id: true,
-              email: true,
-              first_name: true,
-              last_name: true,
-            },
-          },
-        },
-      });
-
-      // Handle attachments if any
+      // Process and upload attachments BEFORE persisting the ticket so a
+      // failed image/S3 upload never leaves an orphaned ticket in the DB.
+      const uploadedKeys: string[] = [];
+      let preparedAttachments: Prisma.support_attachmentsUncheckedCreateWithoutTicketInput[] =
+        [];
       if (
         createTicketDto.attachments &&
         createTicketDto.attachments.length > 0
       ) {
-        await this.handleAttachments(
-          ticket.id,
+        preparedAttachments = await this.uploadAttachments(
+          ticketNumber,
           organization,
           createTicketDto.attachments,
           userId,
+          uploadedKeys,
         );
       }
+
+      // Create ticket and attachment rows atomically; if DB persistence fails,
+      // clean up the S3 objects that were already uploaded.
+      const ticket = await this.prisma.support_tickets
+        .create({
+          data: {
+            ticket_number: ticketNumber,
+            organization_id: organizationId,
+            store_id: storeId,
+            created_by_user_id: userId,
+            title: createTicketDto.title,
+            description: createTicketDto.description,
+            category: createTicketDto.category || ticket_category_enum.QUESTION,
+            priority: createTicketDto.priority || ticket_priority_enum.P3,
+            status: ticket_status_enum.NEW,
+            related_order_id: createTicketDto.related_order_id,
+            related_order_type: createTicketDto.related_order_type,
+            related_product_id: createTicketDto.related_product_id,
+            tags: (createTicketDto.tags || []).filter(
+              (tag) =>
+                options.allowReservedTags || !isReservedCapabilityTag(tag),
+            ),
+            sla_deadline: slaDeadline,
+            created_at: new Date(),
+            updated_at: new Date(),
+            ...(preparedAttachments.length > 0
+              ? { attachments: { create: preparedAttachments } }
+              : {}),
+          },
+          include: {
+            created_by: {
+              select: {
+                id: true,
+                email: true,
+                first_name: true,
+                last_name: true,
+              },
+            },
+          },
+        })
+        .catch(async (dbError) => {
+          await this.cleanupUploadedKeys(uploadedKeys);
+          throw dbError;
+        });
 
       // Emit event for notifications
       this.eventEmitter.emit('ticket.created', {
@@ -873,8 +889,8 @@ export class TicketsService {
     return Math.round((now - created) / (1000 * 60));
   }
 
-  private async handleAttachments(
-    ticketId: number,
+  private async uploadAttachments(
+    ticketNumber: string,
     organization: { id: number; slug: string },
     attachments: Array<{
       base64_data: string;
@@ -883,13 +899,20 @@ export class TicketsService {
       description?: string;
     }>,
     uploadedBy: number,
-  ): Promise<void> {
-    const basePath = this.s3PathHelper.buildSupportPath(organization, ticketId);
+    uploadedKeys: string[],
+  ): Promise<Prisma.support_attachmentsUncheckedCreateWithoutTicketInput[]> {
+    const basePath = this.s3PathHelper.buildOrgEntityPath(
+      organization,
+      'support',
+    );
+    const prepared: Prisma.support_attachmentsUncheckedCreateWithoutTicketInput[] =
+      [];
 
     for (const attachment of attachments) {
       try {
-        const fileName = `${Date.now()}-${attachment.file_name}`;
-        const s3Key = `${basePath}/${ticketId}/${fileName}`;
+        const safeFileName = attachment.file_name.replace(/[/\\]+/g, '_');
+        const fileName = `${Date.now()}-${safeFileName}`;
+        const s3Key = `${basePath}/${ticketNumber}/${fileName}`;
 
         const uploadResult = await this.s3Service.uploadBase64(
           attachment.base64_data,
@@ -901,6 +924,11 @@ export class TicketsService {
           },
         );
 
+        uploadedKeys.push(uploadResult.key);
+        if (uploadResult.thumbKey) {
+          uploadedKeys.push(uploadResult.thumbKey);
+        }
+
         // Get file size from base64
         const buffer = Buffer.from(
           attachment.base64_data.split(',')[1] || attachment.base64_data,
@@ -910,29 +938,49 @@ export class TicketsService {
 
         // Determine file type
         const fileType = attachment.mime_type.startsWith('image/')
-          ? 'IMAGE'
-          : 'DOCUMENT';
+          ? ticket_attachment_type_enum.IMAGE
+          : ticket_attachment_type_enum.DOCUMENT;
 
-        // Save attachment record (only store keys, URLs are generated on demand)
-        await this.prisma.support_attachments.create({
-          data: {
-            ticket_id: ticketId,
-            file_name: attachment.file_name,
-            file_key: uploadResult.key,
-            file_size: fileSize,
-            file_type: fileType,
-            mime_type: attachment.mime_type,
-            thumbnail_key: uploadResult.thumbKey,
-            uploaded_by_user_id: uploadedBy,
-            description: attachment.description,
-            created_at: new Date(),
-          },
+        // Only store keys, URLs are generated on demand
+        prepared.push({
+          file_name: attachment.file_name,
+          file_key: uploadResult.key,
+          file_size: fileSize,
+          file_type: fileType,
+          mime_type: attachment.mime_type,
+          thumbnail_key: uploadResult.thumbKey,
+          uploaded_by_user_id: uploadedBy,
+          description: attachment.description,
+          created_at: new Date(),
         });
 
         this.logger.log(`Attachment uploaded successfully: ${fileName}`);
       } catch (error) {
         this.logger.error(`Error uploading attachment: ${error.message}`);
+        await this.cleanupUploadedKeys(uploadedKeys);
         throw error;
+      }
+    }
+
+    return prepared;
+  }
+
+  private async cleanupUploadedKeys(keys: string[]): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
+
+    for (const key of keys) {
+      try {
+        await this.s3Service.deleteFile(key);
+      } catch (cleanupError) {
+        const message =
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError);
+        this.logger.warn(
+          `Failed to clean up orphaned S3 object ${key}: ${message}`,
+        );
       }
     }
   }
