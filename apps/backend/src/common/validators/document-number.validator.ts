@@ -93,7 +93,8 @@ export class DocumentNumberMatchesTypeConstraint
       case 'pattern_mismatch': {
         if (result.type) {
           const rule = DOCUMENT_TYPE_RULES[result.type];
-          return `document_number no cumple el formato de ${rule.label}`;
+          const format = rule.format ? `: ${rule.format}` : '';
+          return `document_number no cumple el formato de ${rule.label}${format}`;
         }
         return 'document_number inválido';
       }

@@ -1539,6 +1539,11 @@ export class CustomerModalComponent {
       }
     }
 
+    const documentFormat = this.selectedDocumentType()?.format;
+    if (field === 'document_number' && documentFormat && (errors['maxlength'] || errors['pattern'])) {
+      return `Número de documento inválido para ${this.selectedDocumentType()?.label}: ${documentFormat}`;
+    }
+
     if (errors['maxlength']) {
       const type = this.selectedDocumentType();
       if (field === 'document_number' && type) {

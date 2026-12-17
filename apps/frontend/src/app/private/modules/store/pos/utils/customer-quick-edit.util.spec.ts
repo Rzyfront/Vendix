@@ -149,6 +149,11 @@ describe('customer-quick-edit.util (QUI-1255)', () => {
       expect(withDoc('CC', '1020304050')).toBeUndefined();
     });
 
+    it('PPT acepta números reales y el error dice el formato esperado (QUI-1268)', () => {
+      expect(withDoc('PPT', '4829137')).toBeUndefined();
+      expect(withDoc('PPT', '482913756')).toContain('solo números, de 1 a 8 dígitos');
+    });
+
     it('no deja convertir al cliente en el «Consumidor final» compartido', () => {
       expect(withDoc('PEP', '222222222222')).toContain('Consumidor final');
     });
