@@ -1017,6 +1017,8 @@ export class AccountingEventsListener {
     accounting_delivery?: 'manual_durable';
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
+    /** QUI-1231 — part of `amount` that returns the tip (its liability). */
+    tip_amount?: number;
   }) {
     if (event.accounting_delivery === 'manual_durable') return;
     try {
@@ -1046,6 +1048,9 @@ export class AccountingEventsListener {
         source: event.source === 'return_order' ? 'return_order' : undefined,
         ...(event.withholding_reversal?.length
           ? { withholding_reversal: event.withholding_reversal }
+          : {}),
+        ...(Number(event.tip_amount ?? 0) > 0
+          ? { tip_amount: Number(event.tip_amount) }
           : {}),
       });
       this.logger.log(

@@ -16,7 +16,7 @@ import type { ExistingCustomerSummary } from '../models/customer.model';
  *   }
  *
  * Códigos relevantes (ver `apps/backend/src/common/errors/error-codes.ts`):
- *   - SYS_CONFLICT_001       (409) -> documento duplicado en organización
+ *   - SYS_CONFLICT_001       (409) -> documento o correo duplicado (ver `details.kind`)
  *   - SYS_VALIDATION_001     (422) -> validación de DTO (class-validator)
  *   - SYS_NOT_FOUND_001      (404) -> recurso no encontrado
  *   - SYS_FORBIDDEN_001      (403) -> acceso denegado
@@ -62,7 +62,7 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
 
   // System (used by customers domain)
   SYS_CONFLICT_001:
-    'Ya existe un cliente con este documento en la organización',
+    'Ya existe un cliente con uno de estos datos.',
   SYS_VALIDATION_001:
     'Datos del formulario inválidos. Revisa los campos marcados.',
   SYS_NOT_FOUND_001: 'No se encontró el recurso solicitado',
@@ -161,6 +161,14 @@ export function translateCustomerError(
       if (touchesDocument) {
         return 'Datos del documento inválidos. Revisa el tipo y número.';
       }
+    }
+    // QUI-1265 — el 409 ya dice si es el documento (y de quién) o el correo.
+    if (
+      code === 'SYS_CONFLICT_001' &&
+      (details?.kind === 'document' || details?.kind === 'email') &&
+      apiMessage?.trim()
+    ) {
+      return apiMessage.trim();
     }
     return ERROR_CODE_MESSAGES[code];
   }

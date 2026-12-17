@@ -14,6 +14,7 @@ import { AlertBannerComponent } from '../../../../../../../shared/components/ale
 import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
+import { smallestPrepMinutes } from '../../utils/kds-urgency.util';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
@@ -189,19 +190,9 @@ export class KdsTicketCardComponent {
    * default 10 min"). A value of 0 or negative is treated as the
    * default too.
    */
-  readonly smallestPrepMinutes = computed<number>(() => {
-    const DEFAULT_MIN = 10;
-    const items = this.ticket()?.items ?? [];
-    if (items.length === 0) return DEFAULT_MIN;
-    let smallest = Number.POSITIVE_INFINITY;
-    for (const item of items) {
-      const raw = item.product?.preparation_time_minutes;
-      const v = Number(raw ?? 0);
-      const minutes = v > 0 ? v : DEFAULT_MIN;
-      if (minutes < smallest) smallest = minutes;
-    }
-    return Number.isFinite(smallest) ? smallest : DEFAULT_MIN;
-  });
+  readonly smallestPrepMinutes = computed<number>(() =>
+    smallestPrepMinutes(this.ticket()),
+  );
 
   /** Warning tier: `elapsed >= smallestPrepMinutes`. */
   readonly isWarning = computed(() => {

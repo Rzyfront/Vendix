@@ -14,7 +14,7 @@ jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
  *
  * Fija el contrato que el camino inline comparte con el modal de clientes:
  * jurídica ⇔ NIT con nombres en '' y razón social obligatoria, natural con
- * nombres, y documento repetido en la organización ⇒ se reutiliza la ficha.
+ * nombres, y documento repetido en la tienda ⇒ se reutiliza la ficha.
  */
 describe('CustomersService.resolveInlineCustomer', () => {
   const prisma = {
@@ -108,7 +108,7 @@ describe('CustomersService.resolveInlineCustomer', () => {
     expect(data.person_type).toBe('NATURAL');
   });
 
-  it('documento ya existente en la organización: reutiliza la ficha y la vincula a la tienda', async () => {
+  it('documento ya existente en la tienda: reutiliza la ficha y no mira otras tiendas (QUI-1265)', async () => {
     prisma.users.findFirst.mockResolvedValueOnce({ id: 41 });
 
     const result = await service.resolveInlineCustomer(7, {
@@ -128,11 +128,7 @@ describe('CustomersService.resolveInlineCustomer', () => {
       equals: '900123456',
       mode: 'insensitive',
     });
-    expect(prisma.store_users.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({
-        create: { user_id: 41, store_id: 7 },
-      }),
-    );
+    expect(where.store_users).toEqual({ some: { store_id: 7 } });
   });
 
   it('correo ya tomado por otro cliente: 409 SYS_CONFLICT_001, nunca 500', async () => {
@@ -315,7 +311,7 @@ describe('CustomersService.resolveInlineCustomer', () => {
       expect(warn).toHaveBeenCalled();
     });
 
-    it('cliente existente por documento: no crea ni toca su ficha/direcciones, sólo upsert de store_users', async () => {
+    it('cliente existente por documento: no crea ni toca su ficha/direcciones', async () => {
       prisma.users.findFirst.mockResolvedValueOnce({ id: 41, addresses: [] });
 
       const result = await service.resolveInlineCustomer(7, natural, {
@@ -325,11 +321,6 @@ describe('CustomersService.resolveInlineCustomer', () => {
       expect(result).toEqual({ customer_id: 41, was_created: false });
       expect(prisma.users.create).not.toHaveBeenCalled();
       expect(prisma.addresses.create).not.toHaveBeenCalled();
-      expect(prisma.store_users.upsert).toHaveBeenCalledWith({
-        where: { user_id_store_id: { user_id: 41, store_id: 7 } },
-        create: { user_id: 41, store_id: 7 },
-        update: {},
-      });
     });
   });
 });

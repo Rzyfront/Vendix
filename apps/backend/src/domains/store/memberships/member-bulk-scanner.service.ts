@@ -532,9 +532,10 @@ export class MemberBulkScannerService implements OnModuleInit {
       // 1) Customer resolution (document first, then email).
       let existingCustomerId: number | null = null;
       let action: 'reuse' | 'create' = 'create';
+      let linkConflict: string | null = null;
 
       if (raw.document_number) {
-        const byDoc = await this.findCustomerByDocumentInOrg(
+        const byDoc = await this.findCustomerByDocumentInStore(
           storeId,
           raw.document_number,
           raw.document_type ?? null,
@@ -552,6 +553,14 @@ export class MemberBulkScannerService implements OnModuleInit {
         if (byEmail) {
           existingCustomerId = byEmail.id;
           action = 'reuse';
+          // QUI-1265: de otra tienda, y aquí otro cliente ya tiene su cédula.
+          linkConflict =
+            (
+              await this.customersService.findStoreLinkConflict(
+                byEmail.id,
+                storeId,
+              )
+            )?.message ?? null;
         }
       }
 
@@ -614,6 +623,7 @@ export class MemberBulkScannerService implements OnModuleInit {
       if (!hasName && !hasDoc) {
         errors.push('Falta nombre y documento: no se puede identificar al socio.');
       }
+      if (linkConflict) errors.push(linkConflict);
 
       if (raw.plan_name && planRef == null) {
         warnings.push(
@@ -790,6 +800,11 @@ export class MemberBulkScannerService implements OnModuleInit {
         let customerId: number;
         if (m.existing_customer_id) {
           customerId = m.existing_customer_id;
+          const conflict = await this.customersService.findStoreLinkConflict(
+            customerId,
+            storeId,
+          );
+          if (conflict) throw conflict;
           // Idempotent link — ignores "already linked" by design.
           try {
             await this.customersService.linkCustomerToStore(
@@ -1316,7 +1331,7 @@ export class MemberBulkScannerService implements OnModuleInit {
     return d2;
   }
 
-  private async findCustomerByDocumentInOrg(
+  private async findCustomerByDocumentInStore(
     storeId: number,
     documentNumber: string,
     documentType: string | null,
@@ -1337,6 +1352,8 @@ export class MemberBulkScannerService implements OnModuleInit {
     const where: any = {
       organization_id: store.organization_id,
       document_number: { equals: normalized, mode: 'insensitive' },
+      // QUI-1265: la cédula es por tienda.
+      store_users: { some: { store_id: storeId } },
       user_roles: { some: { roles: { name: 'customer' } } },
     };
     if (documentType) where.document_type = documentType.toUpperCase();

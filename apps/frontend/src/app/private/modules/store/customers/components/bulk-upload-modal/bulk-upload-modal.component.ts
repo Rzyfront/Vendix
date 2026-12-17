@@ -216,6 +216,52 @@ export function detectCustomerRowIssues(rows: Record<string, any>[]): CustomerRo
   return issues;
 }
 
+export interface CustomerRowWarning {
+  row_number: number;
+  name: string;
+  /** Todos los motivos de la fila en un solo texto. */
+  message: string;
+}
+
+/**
+ * QUI-1273: avisos que no impiden cargar la fila, uno por fila con todos sus
+ * motivos. Las filas adicionales del mismo documento son otras ubicaciones del
+ * mismo cliente: no repiten el aviso de correo.
+ */
+export function collectCustomerRowWarnings(rows: Record<string, any>[]): CustomerRowWarning[] {
+  const warnings: CustomerRowWarning[] = [];
+  const seenDocs = new Set<string>();
+  for (const row of rows) {
+    const docKey = customerDocKey(row);
+    const isContinuation = !!docKey && seenDocs.has(docKey);
+    if (docKey) seenDocs.add(docKey);
+
+    const missing: string[] = [];
+    if (!row['email'] && !isContinuation) missing.push('correo electrónico');
+    if (!row['document_number']) missing.push('número de documento');
+
+    const reasons: string[] = [];
+    if (missing.length) {
+      reasons.push(`${missing.length === 1 ? 'falta' : 'faltan'}: ${missing.join(', ')}`);
+    }
+    if (String(row['person_type'] ?? '').toUpperCase() === 'JURIDICA' && !row['legal_name']) {
+      reasons.push('persona jurídica sin razón social');
+    }
+    if (row['address_line_1'] && !row['city']) reasons.push('la dirección no tiene ciudad');
+    if (!reasons.length) continue;
+
+    warnings.push({
+      row_number: Number(row['row_number'] ?? 0),
+      name:
+        row['legal_name'] ||
+        [row['first_name'], row['last_name']].filter(Boolean).join(' ') ||
+        'Sin nombre',
+      message: reasons.join('; '),
+    });
+  }
+  return warnings;
+}
+
 /** Fila del resultado tal como la devuelve el servidor (forma de la página de clientes). */
 interface CustomerUploadRow extends BulkUploadJobResultRow {
   row_number?: number | null;
@@ -444,8 +490,8 @@ interface CustomerUploadResults {
                 Advertencias
               </div>
               <ul class="list-disc list-inside space-y-0.5 max-h-32 overflow-y-auto">
-                @for (w of warnings(); track w) {
-                  <li>{{ w }}</li>
+                @for (w of warnings(); track w.row_number) {
+                  <li>Fila {{ w.row_number }}: {{ w.name }} — {{ w.message }}</li>
                 }
               </ul>
             </div>
@@ -726,7 +772,7 @@ export class CustomerBulkUploadModalComponent {
   uploadError = signal<string | string[] | null>(null);
   parsedData = signal<Record<string, any>[] | null>(null);
   uploadResults = signal<CustomerUploadResults | null>(null);
-  warnings = signal<string[]>([]);
+  warnings = signal<CustomerRowWarning[]>([]);
   /** Última lectura del trabajo del servidor (QUI-1009). */
   readonly job = signal<BulkUploadJobView | null>(null);
   /** Cronómetro, estimado por ritmo real y «lote x/y» (QUI-1009). */
@@ -1022,8 +1068,6 @@ export class CustomerBulkUploadModalComponent {
         });
 
         const customers: any[] = [];
-        const warnings: string[] = [];
-        const seenDocs = new Set<string>();
 
         for (let i = 1; i < rawData.length; i++) {
           const row = rawData[i] as any[];
@@ -1047,28 +1091,6 @@ export class CustomerBulkUploadModalComponent {
           // Fix: no requerir email — solo nombre O documento
           if (hasData && (customer['first_name'] || customer['legal_name'] || customer['document_number'])) {
             customer['row_number'] = i + 1; // fila Excel (1-based + header)
-
-            // Filas adicionales del mismo documento son otras ubicaciones del
-            // mismo cliente: no repiten advertencias de correo/documento.
-            const docKey = customerDocKey(customer);
-            const isContinuation = !!docKey && seenDocs.has(docKey);
-            if (docKey) seenDocs.add(docKey);
-            const displayName = customer['legal_name'] || customer['first_name'] || 'Sin nombre';
-
-            // Generar warnings
-            if (!customer['email'] && !isContinuation) {
-              warnings.push(`Fila ${i + 1}: ${displayName} ${customer['last_name'] || ''} — sin correo electrónico`);
-            }
-            if (!customer['document_number']) {
-              warnings.push(`Fila ${i + 1}: ${displayName} ${customer['last_name'] || ''} — sin número de documento`);
-            }
-            if (customer['person_type'] && String(customer['person_type']).toUpperCase() === 'JURIDICA' && !customer['legal_name']) {
-              warnings.push(`Fila ${i + 1}: persona jurídica sin razón social`);
-            }
-            if (customer['address_line_1'] && !customer['city']) {
-              warnings.push(`Fila ${i + 1}: la dirección no tiene ciudad`);
-            }
-
             customers.push(customer);
           }
         }
@@ -1087,7 +1109,7 @@ export class CustomerBulkUploadModalComponent {
         }
 
         this.parsedData.set(customers);
-        this.warnings.set(warnings);
+        this.warnings.set(collectCustomerRowWarnings(customers));
         // Auto-advance to step 1
         this.currentStep.set(1);
       } catch (err) {

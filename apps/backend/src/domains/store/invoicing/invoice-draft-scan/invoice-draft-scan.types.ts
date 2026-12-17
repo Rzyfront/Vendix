@@ -78,7 +78,7 @@ export interface InvoiceDraftScanAcquirer {
   tax_regime: DraftField<string>;
   /** Códigos RUT casilla 53 (`O-13`, `R-99-PN`, ...). */
   fiscal_responsibilities: DraftField<string[]>;
-  /** Cliente existente en la organización con ese documento (solo lectura). En plataforma: null. */
+  /** Cliente existente en la tienda con ese documento (solo lectura). En plataforma: null. */
   existing_customer_id: number | null;
   /**
    * Solo contexto `platform`: adquiriente ya conocido por la plataforma con ese

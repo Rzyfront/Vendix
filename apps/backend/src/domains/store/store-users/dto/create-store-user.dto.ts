@@ -5,6 +5,8 @@ import {
   IsEmail,
   IsOptional,
   IsIn,
+  IsInt,
+  IsPositive,
   MinLength,
   MaxLength,
   Matches,
@@ -78,4 +80,14 @@ export class CreateStoreUserDto {
   @IsOptional()
   @IsIn(ASSIGNABLE_STORE_USER_ROLES as unknown as string[])
   role?: string;
+
+  /**
+   * QUI-1276 — Id del rol a asignar (`GET /store/roles`): admite también roles
+   * personalizados de la tienda y heredados de la organización. Lo autoriza el
+   * servicio igual que al editar. Si llega, tiene prioridad sobre `role`.
+   */
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  role_id?: number;
 }

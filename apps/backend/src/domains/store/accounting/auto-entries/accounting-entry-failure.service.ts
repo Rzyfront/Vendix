@@ -283,13 +283,20 @@ export class AccountingEntryFailureService {
    *
    * Best-effort: nunca lanza. Registrar la omisión no puede tumbar la
    * operación de negocio que ya se completó.
+   *
+   * Con `transaction` (QUI-1243) la fila se escribe dentro de ella y, si no se
+   * puede escribir, lanza: la operación de negocio aún no se ha completado y
+   * la bandeja no debe hablar de algo que se revirtió.
    */
-  async recordSkip(skip: AutoEntrySkipRecord): Promise<void> {
+  async recordSkip(
+    skip: AutoEntrySkipRecord,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<void> {
     const message = `${skip.cause}: ${skip.detail}`;
     try {
       // `withoutScope()` a propósito: se registra desde listeners y jobs que
       // corren fuera de una petición; el tenant viaja en `skip`.
-      const db = this.prisma.withoutScope();
+      const db = transaction ?? this.prisma.withoutScope();
       const request_id = RequestContextService.getRequestId();
       const payload = {
         ...(typeof skip.event_payload === 'object' && skip.event_payload
@@ -351,6 +358,7 @@ export class AccountingEntryFailureService {
         } — recorded row #${row.id}, no retry queued. ${skip.detail}`,
       );
     } catch (persistError: any) {
+      if (transaction) throw persistError;
       this.logger.error(
         `Could not persist auto-entry skip (${skip.cause}) for ${skip.source_type}` +
           `#${skip.source_id ?? '?'}: ${persistError.message}`,

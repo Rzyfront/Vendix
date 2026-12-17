@@ -277,6 +277,17 @@ describe('PqrService — QUI-791 multi-tenant PQR flow', () => {
       });
     });
 
+    it.each(['SUP_PQR_001', 'SUP_PQR_002'] as const)(
+      'QUI-1202: %s never shows internal causes to the visitor',
+      (code) => {
+        const { message } = new VendixHttpException(ErrorCodes[code]).getResponse() as {
+          message: string;
+        };
+        expect(message).toContain('Intenta de nuevo');
+        expect(message).not.toMatch(/seeder|base de datos|usuario anónimo|organización/i);
+      },
+    );
+
     it('stamps source_channel=storefront for a store even if input attempts to spoof store_panel', async () => {
       mockGlobalPrisma.stores.findUnique.mockResolvedValue(mockStore);
 

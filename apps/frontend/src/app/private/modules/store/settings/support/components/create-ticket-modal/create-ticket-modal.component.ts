@@ -1,11 +1,16 @@
 import {
   Component,
-  input,
   output,
   model,
-  ViewChild,
+  signal,
+  computed,
+  effect,
+  inject,
+  viewChild,
   ElementRef,
 } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { startWith } from 'rxjs';
 
 import {
   ModalComponent,
@@ -21,7 +26,11 @@ import {
   Validators,
   ReactiveFormsModule,
 } from '@angular/forms';
-import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
+import {
+  CreateTicketRequest,
+  TicketCategory,
+  TicketPriority,
+} from '../../models/ticket.model';
 
 @Component({
   selector: 'app-create-ticket-modal',
@@ -38,7 +47,8 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
   template: `
     <app-modal
       [isOpen]="isOpen()"
-      (isOpenChange)="isOpenChange.emit($event)"
+      (isOpenChange)="isOpen.set($event)"
+      [canClose]="canCloseModal"
       (cancel)="onCancel()"
       [size]="'lg'"
       [title]="'Crear Nuevo Ticket'"
@@ -97,15 +107,15 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
           </p>
 
           <!-- Upload area - only show if no image selected -->
-          @if (selectedImages.length === 0) {
+          @if (selectedImages().length === 0) {
             <div
               class="border-2 border-dashed border-border rounded-xl p-6 text-center hover:border-primary hover:bg-primary/5 transition-all cursor-pointer"
               (dragover)="onDragOver($event)"
               (dragleave)="onDragLeave($event)"
               (drop)="onDrop($event)"
               (click)="triggerFileSelect()"
-              [class.border-primary]="isDragging"
-              [class.bg-primary/5]="isDragging"
+              [class.border-primary]="isDragging()"
+              [class.bg-primary/5]="isDragging()"
             >
               <input
                 type="file"
@@ -119,7 +129,7 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
                   name="upload-cloud"
                   [size]="32"
                   class="text-gray-400 mb-2"
-                  [class.text-primary]="isDragging"
+                  [class.text-primary]="isDragging()"
                 ></app-icon>
                 <p class="text-sm font-medium text-gray-700">
                   Arrastra una imagen aquí
@@ -132,11 +142,11 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
           }
 
           <!-- Preview of selected image -->
-          @if (selectedImages.length > 0) {
+          @if (selectedImages().length > 0) {
             <div class="mt-3">
               <div class="relative group inline-block">
                 <img
-                  [src]="selectedImages[0].preview"
+                  [src]="selectedImages()[0].preview"
                   class="w-32 h-32 object-cover rounded-lg border border-border"
                 />
                 <button
@@ -149,15 +159,27 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
               </div>
             </div>
           }
+
+          @if (imageError()) {
+            <p class="text-xs text-destructive mt-2" role="alert">
+              {{ imageError() }}
+            </p>
+          }
         </div>
       </form>
 
       <!-- Footer -->
       <div slot="footer" class="flex justify-end gap-3">
-        <app-button variant="ghost" (clicked)="onCancel()">Cancelar</app-button>
+        <app-button
+          variant="ghost"
+          [disabled]="loading()"
+          (clicked)="onCancel()"
+        >
+          Cancelar
+        </app-button>
         <app-button
           variant="primary"
-          [disabled]="form.invalid || loading()"
+          [disabled]="isSubmitDisabled()"
           [loading]="loading()"
           (clicked)="onSubmit()"
         >
@@ -168,13 +190,55 @@ import { CreateTicketRequest, TicketPriority } from '../../models/ticket.model';
   `,
 })
 export class CreateTicketModalComponent {
+  private readonly fb = inject(FormBuilder);
+
   readonly isOpen = model<boolean>(false);
   readonly loading = model<boolean>(false);
-  readonly isOpenChange = output<boolean>();
   readonly closed = output<void>();
-  readonly save = output<CreateTicketRequest & { attachments?: Array<any> }>();
+  readonly save = output<CreateTicketRequest>();
 
-  form: FormGroup;
+  private readonly defaultFormValues = {
+    title: '',
+    description: '',
+    category: 'QUESTION',
+    priority: 'P3',
+  };
+
+  readonly form: FormGroup = this.fb.group({
+    title: [
+      this.defaultFormValues.title,
+      [
+        Validators.required,
+        Validators.minLength(3),
+        Validators.maxLength(255),
+      ],
+    ],
+    description: [
+      this.defaultFormValues.description,
+      [
+        Validators.required,
+        Validators.minLength(10),
+        Validators.maxLength(5000),
+      ],
+    ],
+    category: [this.defaultFormValues.category],
+    priority: [this.defaultFormValues.priority],
+  });
+
+  private readonly formStatus = toSignal(
+    this.form.statusChanges.pipe(startWith(this.form.status)),
+    { initialValue: this.form.status },
+  );
+
+  readonly isReadingImage = signal(false);
+  readonly imageError = signal('');
+
+  readonly isSubmitDisabled = computed(
+    () =>
+      this.formStatus() !== 'VALID' || this.loading() || this.isReadingImage(),
+  );
+
+  readonly canCloseModal = (): boolean => !this.loading();
 
   categoryOptions = [
     { value: 'QUESTION', label: 'Duda' },
@@ -192,50 +256,51 @@ export class CreateTicketModalComponent {
     { value: 'P0', label: 'P0 - Crítica' },
   ];
 
-  selectedImages: Array<{ file: File; preview: string; base64: string }> = [];
-  isDragging = false;
-  @ViewChild('fileInput') fileInput!: ElementRef<HTMLInputElement>;
+  readonly selectedImages = signal<
+    Array<{ file: File; preview: string; base64: string }>
+  >([]);
+  readonly isDragging = signal(false);
+  readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
 
-  constructor(private fb: FormBuilder) {
-    this.form = this.fb.group({
-      title: [
-        '',
-        [
-          Validators.required,
-          Validators.minLength(3),
-          Validators.maxLength(255),
-        ],
-      ],
-      description: ['', [Validators.required, Validators.minLength(10)]],
-      category: ['QUESTION'],
-      priority: ['P3'],
+  private wasOpen = false;
+  private imageReadVersion = 0;
+
+  constructor() {
+    effect(() => {
+      const open = this.isOpen();
+      if (this.wasOpen && !open) {
+        this.resetForm();
+      }
+      this.wasOpen = open;
     });
   }
 
   onCancel() {
-    // TODO: The 'emit' function requires a mandatory void argument
-    // TODO: The 'emit' function requires a mandatory void argument
-    // TODO: The 'emit' function requires a mandatory void argument
-    // TODO: The 'emit' function requires a mandatory void argument
-    // TODO: The 'emit' function requires a mandatory void argument
+    if (this.loading()) {
+      return;
+    }
+    this.isOpen.set(false);
     this.closed.emit();
-    this.isOpenChange.emit(false);
-    this.form.reset();
-    this.selectedImages = [];
+    this.resetForm();
   }
 
   onSubmit() {
+    if (this.loading() || this.isReadingImage()) {
+      return;
+    }
+
     if (this.form.valid) {
       const value = this.form.value;
-      const request: CreateTicketRequest & { attachments?: Array<any> } = {
+      const request: CreateTicketRequest = {
         title: value.title,
         description: value.description,
-        category: value.category || undefined,
+        category: (value.category as TicketCategory) || undefined,
         priority: value.priority as TicketPriority,
       };
 
-      if (this.selectedImages.length > 0) {
-        request.attachments = this.selectedImages.map((img) => ({
+      const images = this.selectedImages();
+      if (images.length > 0) {
+        request.attachments = images.map((img) => ({
           base64_data: img.base64,
           file_name: img.file.name,
           mime_type: img.file.type,
@@ -251,72 +316,100 @@ export class CreateTicketModalComponent {
   onFileSelected(event: Event) {
     const input = event.target as HTMLInputElement;
     if (input.files && input.files.length > 0) {
-      const file = input.files[0];
-      if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const base64 = (e.target as FileReader).result as string;
-          // Replace any existing image with the new one
-          this.selectedImages = [
-            {
-              file,
-              preview: base64,
-              base64: base64.split(',')[1], // Remove data:image/...;base64, prefix
-            },
-          ];
-        };
-        reader.readAsDataURL(file);
-      }
+      this.readImageFile(input.files[0]);
     }
     // Clear input value to allow selecting the same file again
     input.value = '';
   }
 
   removeImage(index: number) {
-    this.selectedImages.splice(index, 1);
+    this.imageReadVersion++;
+    this.isReadingImage.set(false);
+    this.selectedImages.update((images) =>
+      images.filter((_, i) => i !== index),
+    );
   }
 
   triggerFileSelect() {
-    if (this.fileInput) {
-      this.fileInput.nativeElement.click();
-    }
+    this.fileInput()?.nativeElement.click();
   }
 
   onDragOver(event: DragEvent) {
     event.preventDefault();
     event.stopPropagation();
-    this.isDragging = true;
+    this.isDragging.set(true);
   }
 
   onDragLeave(event: DragEvent) {
     event.preventDefault();
     event.stopPropagation();
-    this.isDragging = false;
+    this.isDragging.set(false);
   }
 
   onDrop(event: DragEvent) {
     event.preventDefault();
     event.stopPropagation();
-    this.isDragging = false;
+    this.isDragging.set(false);
 
     const files = event.dataTransfer?.files;
     if (files && files.length > 0) {
-      const file = files[0];
-      if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const base64 = (e.target as FileReader).result as string;
-          this.selectedImages = [
-            {
-              file,
-              preview: base64,
-              base64: base64.split(',')[1],
-            },
-          ];
-        };
-        reader.readAsDataURL(file);
-      }
+      this.readImageFile(files[0]);
     }
+  }
+
+  private readImageFile(file: File) {
+    if (!file.type.startsWith('image/')) {
+      this.imageError.set(
+        'Solo puedes adjuntar imágenes. El archivo no se agregó.',
+      );
+      return;
+    }
+
+    this.imageError.set('');
+
+    const readVersion = ++this.imageReadVersion;
+    this.isReadingImage.set(true);
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      if (readVersion !== this.imageReadVersion || !this.isOpen()) {
+        return;
+      }
+      const dataUrl = (e.target as FileReader).result as string;
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      // Replace any existing image with the new one
+      this.selectedImages.set([
+        {
+          file,
+          preview: dataUrl,
+          base64,
+        },
+      ]);
+      this.isReadingImage.set(false);
+    };
+    reader.onerror = () => {
+      if (readVersion === this.imageReadVersion) {
+        this.isReadingImage.set(false);
+        this.imageError.set(
+          'No se pudo leer la imagen. Intenta de nuevo o elige otra.',
+        );
+      }
+    };
+    reader.onabort = () => {
+      if (readVersion === this.imageReadVersion) {
+        this.isReadingImage.set(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  private resetForm() {
+    this.imageReadVersion++;
+    this.isReadingImage.set(false);
+    this.imageError.set('');
+    this.form.reset(this.defaultFormValues);
+    this.selectedImages.set([]);
+    this.isDragging.set(false);
   }
 
   getFieldError(field: string): string {

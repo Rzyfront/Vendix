@@ -53,6 +53,8 @@ function build() {
     invoices: [],
     refunds: [],
     return_orders: [],
+    invoice_data_requests: [],
+    accounting_entry_failures: [],
   };
   let seq = 100000;
   const byId = (id: number) => accounts.find((a) => a.id === id);
@@ -268,6 +270,7 @@ describe('Reversos de asientos viejos en cuentas agrupadoras (release 1900, P1-1
       original_invoice_id: 12,
       original_total: 100000,
       returned_total: 100000,
+      current: { kind: 'note', id: 13 },
       source_type: 'credit_note.self_withholding_reversal',
       source_id: 13,
       description: 'Reversa autorretención',

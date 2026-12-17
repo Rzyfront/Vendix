@@ -194,6 +194,30 @@
   }
 }
 
+/* ── Voz ────────────────────────────────────────────────────────────── */
+
+.voice-volume {
+  flex: 0 1 12rem;
+  min-width: 0;
+  accent-color: var(--color-primary);
+}
+
+.voice-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.voice-notice {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
 /* ── Formulario ─────────────────────────────────────────────────────── */
 
 .station-form {

@@ -663,9 +663,13 @@ export class OrgLocationsComponent implements OnInit {
   }
 
   onRowClick(item: OrgLocationRow): void {
-    if (this.canUpdate()) {
-      this.openEditModal(item);
+    if (!this.canUpdate()) {
+      this.toast.warning(
+        `No tienes permiso para abrir la ubicación "${item.name}". Pide a un administrador el permiso para editar ubicaciones de la organización.`,
+      );
+      return;
     }
+    this.openEditModal(item);
   }
 
   // ─── Modal ───────────────────────────────────────────────────────────────

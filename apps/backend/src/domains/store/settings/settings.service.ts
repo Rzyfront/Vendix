@@ -1063,6 +1063,17 @@ export class SettingsService {
       };
     }
 
+    // `restaurant` se mezcla por clave, como `vex` (QUI-1272): la voz del KDS se
+    // enciende desde la configuración del KDS y el resto desde Configuración →
+    // Restaurante, que no conoce esa clave. Con reemplazo de sección, guardar
+    // una pantalla borraría en silencio lo de la otra.
+    if (dto.restaurant !== undefined) {
+      (updatedSettings as any).restaurant = {
+        ...((currentSettings as any).restaurant ?? {}),
+        ...dto.restaurant,
+      };
+    }
+
     // `product_options` se mezcla por clave, como `vex` (QUI-1005): el
     // interruptor «Adiciones» manda `{ enabled }` y «Permitir adiciones en la
     // tienda en línea» manda `{ allow_online }`; con reemplazo de sección, el

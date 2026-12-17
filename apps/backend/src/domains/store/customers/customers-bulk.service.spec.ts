@@ -814,4 +814,79 @@ describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen'
     expect(recordCustomerConsent).not.toHaveBeenCalled();
     expect(result.results[0].row_error?.code).toBe('duplicate_document');
   });
+
+  // QUI-1265 — el documento se busca por tienda.
+  const emailConflict = (
+    document_number: string,
+    existing_customer: Record<string, unknown> = { id: 55, in_store: false },
+  ) =>
+    new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, 'dup', {
+      kind: 'email',
+      value: 'ana@x.co',
+      existing_customer_id: 55,
+      existing_customer_document_type: 'CC',
+      existing_customer_document_number: document_number,
+      existing_customer,
+    });
+  const rowWithAddress = {
+    first_name: 'Ana',
+    email: 'ana@x.co',
+    document_number: '1023456789',
+    document_type: 'CC',
+    row_number: 2,
+    address_line_1: 'Calle 10 # 20-30',
+    city: 'Medellín',
+  };
+
+  it('looks the document up in the current store only', async () => {
+    create.mockResolvedValue({ id: 101 });
+    const result = await upload([rowWithAddress]);
+    expect(findByDocumentInOrganization).toHaveBeenCalledWith(7, '1023456789', 'CC', 1);
+    expect(result.results[0].status).toBe('success');
+  });
+
+  it('same email and document in another store: adds that customer here, no duplicate', async () => {
+    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    const result = await upload([rowWithAddress]);
+    expect(addCustomerLocation).toHaveBeenCalledWith(55, expect.anything());
+    expect(result.results[0].status).toBe('location_added');
+  });
+
+  it('customer of another store: its permissions are saved once the location links it here', async () => {
+    let linked = false;
+    findFirst.mockImplementation(async () => (linked ? { id: 900 } : null));
+    addCustomerLocation.mockImplementation(async () => {
+      linked = true;
+      return { address: { id: 1 }, created: true };
+    });
+    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    const result = await upload([{ ...rowWithAddress, contact_consent: 'No' }]);
+    expect(recordCustomerConsent).toHaveBeenCalledWith(1, 55, { contact_consent: false }, 'import');
+    expect(result.results[0].status).toBe('location_added');
+  });
+
+  it('location saved but permissions failed: warns instead of reporting the location as failed', async () => {
+    recordCustomerConsent.mockRejectedValueOnce(new Error('db down'));
+    create.mockRejectedValueOnce(emailConflict('1023456789'));
+    const result = await upload([{ ...rowWithAddress, contact_consent: 'No' }]);
+    expect(result).toMatchObject({ failed: 0, successful: 1, warnings: 1, locations_added: 1 });
+    expect(result.results[0]).toMatchObject({
+      status: 'warning',
+      message: expect.stringContaining('permisos de contacto no se pudieron guardar'),
+    });
+  });
+
+  it('same email and document of a staff user (not a customer): keeps the email error', async () => {
+    create.mockRejectedValueOnce(emailConflict('1023456789', { id: 55 }));
+    const result = await upload([rowWithAddress]);
+    expect(addCustomerLocation).not.toHaveBeenCalled();
+    expect(result.results[0].row_error?.code).toBe('duplicate_email');
+  });
+
+  it('same email but another document: keeps the email error', async () => {
+    create.mockRejectedValueOnce(emailConflict('999'));
+    const result = await upload([rowWithAddress]);
+    expect(addCustomerLocation).not.toHaveBeenCalled();
+    expect(result.results[0].row_error?.code).toBe('duplicate_email');
+  });
 });

@@ -30,6 +30,11 @@ export interface EntityColumnProfile {
   requiredGroups: string[][];
   /** Optional content-based inference hints for unmapped columns. */
   contentHints: Partial<Record<string, FieldContentHint>>;
+  /**
+   * Campos que solo aceptan un encabezado idéntico a un sinónimo: «Tipo de IVA»
+   * no es «Tipo», aunque contenga la palabra.
+   */
+  exactHeaderFields?: string[];
   /** Primary key field checked for in-file duplicates during mapping preview. */
   primaryUniqueField?: string;
 }
@@ -138,7 +143,19 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'description',
           'notes',
         ],
-        product_type: ['tipo', 'tipo producto', 'product type'],
+        product_type: [
+          'tipo',
+          'tipo producto',
+          'tipo de producto',
+          'tipo articulo',
+          'tipo de articulo',
+          'product type',
+        ],
+        kitchen_station: [
+          'estacion de cocina',
+          'estacion cocina',
+          'estacion de preparacion',
+        ],
         track_inventory: [
           'controlar inventario',
           'controla inventario',
@@ -177,6 +194,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         stock_quantity: 'integer',
         sku: 'code',
       },
+      exactHeaderFields: ['product_type'],
       primaryUniqueField: 'sku',
     },
 
@@ -934,7 +952,23 @@ export class BulkColumnMapperService {
         remainingSynonyms[field] = syns;
       }
     }
-    const synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms);
+    let synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms);
+    // Un parecido parcial no vale para estos campos: se reparte sin ellos. La
+    // columna descartada tampoco se adivina por contenido («Tipo de precio»
+    // con 1, 2, 3 no son existencias).
+    const discardedHeaders = new Set<string>();
+    for (const field of profile.exactHeaderFields ?? []) {
+      const header = [...synMap].find(([, f]) => f === field)?.[0];
+      if (
+        header === undefined ||
+        profile.synonyms[field].some((s) => headerKey(s) === headerKey(header))
+      ) {
+        continue;
+      }
+      discardedHeaders.add(header);
+      delete remainingSynonyms[field];
+      synMap = mapColumnsBySynonyms(remainingHeaders, remainingSynonyms);
+    }
     for (const [header, field] of synMap.entries()) {
       headerToField.set(header, field);
       usedFields.add(field);
@@ -955,7 +989,7 @@ export class BulkColumnMapperService {
       let bestRatio = 0;
 
       for (const header of stillUnmapped) {
-        if (headerToField.has(header)) continue;
+        if (headerToField.has(header) || discardedHeaders.has(header)) continue;
         const values = sample
           .map((r) => (r[header] ?? '').trim())
           .filter((v) => v.length > 0);

@@ -1,8 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
 
 import { AccountMappingsComponent } from './account-mappings.component';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
@@ -22,7 +25,7 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     { id: '5', mapping_key: 'saas_revenue.partner_payable', account_code: '233525', account_id: 5, source: 'default', origin: 'system', account_status: 'meaning_mismatch', reason_text: 'en tu plan, 233525 es «Otros»: no corresponde a este concepto' },
   ];
 
-  function setup(dialogAnswer = true) {
+  function setup(dialogAnswer = true, renderTemplate = false) {
     const api = {
       getAccountMappings: jasmine.createSpy('getAccountMappings').and.returnValue(of(list)),
       resetMappingOverride: jasmine.createSpy('resetMappingOverride').and.returnValue(of(undefined)),
@@ -32,12 +35,20 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: TenantFacade,
+          useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
+        },
         { provide: SuperadminFiscalService, useValue: api },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') } },
       ],
     });
-    TestBed.overrideComponent(AccountMappingsComponent, { set: { template: '', imports: [] } });
+    if (!renderTemplate) {
+      TestBed.overrideComponent(AccountMappingsComponent, { set: { template: '', imports: [] } });
+    }
     const fixture = TestBed.createComponent(AccountMappingsComponent);
     fixture.detectChanges();
     return { fixture, component: fixture.componentInstance, api, dialog };
@@ -218,6 +229,56 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
       const { component } = setup();
       const map = component.columns.find((c) => c.key === 'source')?.badgeConfig?.colorMap as Record<string, string>;
       expect(Object.values(map).every((v) => v.startsWith('var(--color-'))).toBeTrue();
+    });
+  });
+
+  /** QUI-1233 — plantilla real: «Cuenta actual» nunca nombra una cuenta que el motor no usa. */
+  describe('QUI-1233: «Cuenta actual» del modal', () => {
+    const blocked = (status: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id: 'b', mapping_key: 'k.b', account_code: '233525', account_id: 5, source: 'default',
+        origin: 'system', account_status: status, plan_account_name: 'Otros', ...extra,
+      }) as AccountMapping;
+    function open(row: AccountMapping) {
+      const { fixture, component } = setup(true, true);
+      component.openModal(row);
+      fixture.detectChanges();
+      const form = (fixture.nativeElement as HTMLElement).querySelector('form')!;
+      return {
+        text: form.textContent!.replace(/\s+/g, ' '),
+        alert: form.querySelector('p.text-error[role="alert"]')?.textContent?.trim(),
+      };
+    }
+
+    for (const status of ['meaning_mismatch', 'missing']) {
+      it(`${status}: muestra la transitoria que usa el motor, no la configurada`, () => {
+        const { text, alert } = open(
+          blocked(status, { suspense_account_code: '289580', suspense_account_name: 'Partidas por Clasificar' }),
+        );
+        expect(text).toContain('Cuenta actual: 289580 — Partidas por Clasificar');
+        expect(text).not.toContain('233525');
+        expect(alert).toBeUndefined();
+      });
+
+      it(`${status}: sin transitoria conocida avisa en rojo y no nombra ninguna cuenta`, () => {
+        const { text, alert } = open(blocked(status));
+        expect(text).not.toContain('Cuenta actual');
+        expect(text).not.toContain('233525');
+        expect(alert).toContain('van a la cuenta transitoria Partidas por Clasificar de tu plan');
+      });
+    }
+
+    it('si el plan no tiene dónde crear la transitoria, dice que los asientos quedan pendientes', () => {
+      const { alert } = open(blocked('missing', { suspense_account_code: null }));
+      expect(alert).toContain('quedan pendientes en Contabilidad');
+    });
+
+    it('ok y equivalent siguen mostrando la cuenta que usa el motor', () => {
+      expect(open(blocked('ok')).text).toContain('Cuenta actual: 233525 — Otros');
+      TestBed.resetTestingModule();
+      expect(
+        open(blocked('equivalent', { effective_account_code: '233595', effective_account_name: 'Otros costos' })).text,
+      ).toContain('Cuenta actual: 233595 — Otros costos');
     });
   });
 });
