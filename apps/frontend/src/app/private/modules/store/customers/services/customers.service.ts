@@ -266,8 +266,7 @@ export class CustomersService {
 
     /**
      * Paso 5 — `GET /store/customers/lookup?document_number=&document_type=`.
-     * Busca el titular en la organización (el backend lo vincula al store si
-     * falta el link). `null` = sin coincidencia. Los errores resuelven a
+     * Busca el titular solo en la tienda actual (QUI-1265). `null` = sin coincidencia. Los errores resuelven a
      * `null` para que el llamador caiga al `resolve` (mismo patrón que
      * `PosCustomerService.lookupByDocument`).
      */
@@ -325,6 +324,15 @@ export class CustomersService {
                 };
             }),
         );
+    }
+
+    /**
+     * QUI-1265 — «Agregar a esta tienda»: el correo es único en la organización,
+     * así que `resolve` encuentra al cliente de la otra tienda y lo enlaza a
+     * esta sin crear otro ni cambiar sus datos.
+     */
+    addToStoreByEmail(email: string): Observable<Customer> {
+        return this.resolveCustomer({ email }).pipe(map((result) => result.customer));
     }
 
     createCustomer(data: CreateCustomerRequest): Observable<Customer> {

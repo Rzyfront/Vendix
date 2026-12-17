@@ -1366,6 +1366,11 @@ export interface RestaurantSettings {
    * dishes are marked delivered by hand.
    */
   kitchen_mode?: KitchenMode;
+  /**
+   * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
+   * quota of the plan; each screen still turns its own voice on.
+   */
+  kds_voice_enabled?: boolean;
 }
 
 export interface FingerprintDeviceConfig {

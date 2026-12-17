@@ -4,6 +4,7 @@ import { Observable, of, throwError } from 'rxjs';
 
 import {
   CustomerBulkUploadModalComponent,
+  collectCustomerRowWarnings,
   detectCustomerRowIssues,
   diagnoseEmptyCustomerFile,
 } from './bulk-upload-modal.component';
@@ -569,5 +570,115 @@ describe('CustomerBulkUploadModalComponent — archivo sin clientes útiles (QUI
     expect(component.uploadError()).toBeNull();
     expect(component.currentStep()).toBe(1);
     expect(component.parsedData()?.length).toBe(1);
+  });
+});
+
+/** QUI-1273 — una sola advertencia por fila, con todos sus motivos juntos. */
+describe('collectCustomerRowWarnings (QUI-1273)', () => {
+  const full = { email: 'a@x.co', document_number: '1' };
+
+  it('sin correo ni documento: un solo aviso con los dos datos', () => {
+    expect(
+      collectCustomerRowWarnings([{ row_number: 2, first_name: 'Juan', last_name: 'Pérez' }]),
+    ).toEqual([
+      { row_number: 2, name: 'Juan Pérez', message: 'faltan: correo electrónico, número de documento' },
+    ]);
+  });
+
+  it('un solo dato faltante: el aviso nombra solo ese dato', () => {
+    const warnings = collectCustomerRowWarnings([
+      { row_number: 2, first_name: 'Ana', document_number: '1' },
+      { row_number: 3, first_name: 'Luis', email: 'luis@x.co' },
+      { row_number: 4, first_name: 'Eva', email: 'eva@x.co', document_number: '2' },
+    ]);
+    expect(warnings.map((w) => [w.row_number, w.message])).toEqual([
+      [2, 'falta: correo electrónico'],
+      [3, 'falta: número de documento'],
+    ]);
+  });
+
+  it('razón social y ciudad salen en el mismo aviso que los datos faltantes', () => {
+    const warnings = collectCustomerRowWarnings([
+      { row_number: 2, first_name: 'Ana', person_type: 'juridica', address_line_1: 'Cl 1' },
+    ]);
+    expect(warnings).toEqual([
+      {
+        row_number: 2,
+        name: 'Ana',
+        message:
+          'faltan: correo electrónico, número de documento; persona jurídica sin razón social; la dirección no tiene ciudad',
+      },
+    ]);
+  });
+
+  it('sin nombre muestra «Sin nombre», también si solo falla la dirección', () => {
+    expect(
+      collectCustomerRowWarnings([{ ...full, row_number: 5, address_line_1: 'Cl 1' }]),
+    ).toEqual([{ row_number: 5, name: 'Sin nombre', message: 'la dirección no tiene ciudad' }]);
+  });
+
+  it('una ubicación adicional del mismo documento no repite el aviso de correo', () => {
+    const warnings = collectCustomerRowWarnings([
+      { row_number: 2, first_name: 'Ana', document_number: '1', address_line_1: 'Cl 1', city: 'Cali' },
+      { row_number: 3, first_name: 'Ana', document_number: '1', address_line_1: 'Cl 2', city: 'Cali' },
+    ]);
+    expect(warnings.map((w) => w.row_number)).toEqual([2]);
+  });
+});
+
+describe('CustomerBulkUploadModalComponent — Advertencias en pantalla (QUI-1273)', () => {
+  let fixture: ComponentFixture<CustomerBulkUploadModalComponent>;
+
+  beforeEach(async () => {
+    const jobs = jasmine.createSpyObj<BulkUploadJobService>('BulkUploadJobService', ['findResumable']);
+    jobs.findResumable.and.returnValue(of(null));
+    const log = jasmine.createSpyObj<BulkUploadLogService>('BulkUploadLogService', ['fingerprint']);
+    log.fingerprint.and.resolveTo(null);
+    await TestBed.configureTestingModule({
+      imports: [CustomerBulkUploadModalComponent],
+      providers: [
+        { provide: CustomersService, useValue: {} },
+        { provide: BulkUploadLogService, useValue: log },
+        { provide: BulkUploadJobService, useValue: jobs },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: {} },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(CustomerBulkUploadModalComponent);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+  });
+
+  afterEach(() => fixture.destroy());
+
+  const items = (box: string) =>
+    Array.from(document.querySelectorAll(`${box} li`)).map((li) => li.textContent!.trim());
+
+  it('una línea por fila; el correo repetido va aparte y las filas con faltantes se pueden cargar', async () => {
+    const component = fixture.componentInstance;
+    const csv = [
+      'Nombre,Apellido,Documento,Correo',
+      'Juan,Perez,,',
+      'Juan,Perez,,',
+      'Ana,Gil,10,ana@x.co',
+      'Eva,Paz,20,ANA@x.co',
+    ].join('\n');
+    component.processFile(new File([csv], 'clientes.csv', { type: 'text/csv' }));
+    for (let i = 0; i < 200 && component.isProcessingFile(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    fixture.detectChanges();
+
+    const warnings = items('.bg-yellow-50');
+    expect(warnings).toEqual([
+      'Fila 2: Juan Perez — faltan: correo electrónico, número de documento',
+      'Fila 3: Juan Perez — faltan: correo electrónico, número de documento',
+    ]);
+    expect(warnings.join(' ')).not.toMatch(/duplicad|repetid/i);
+    expect(items('.bg-red-50')).toEqual([
+      'Fila 5: Eva Paz — correo "ANA@x.co" repetido en el archivo',
+    ]);
+    expect(component.parsedData()?.length).toBe(4);
+    expect(component.validCustomerCount()).toBe(3);
   });
 });

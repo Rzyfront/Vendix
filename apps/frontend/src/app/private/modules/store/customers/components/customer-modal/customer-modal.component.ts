@@ -495,6 +495,13 @@ function areAddressPayloadsEqual(
               </div>
             </div>
 
+            @if (person_type() === 'JURIDICA' && !legalPersonDocumentTypeWarning()) {
+              <!-- QUI-1266 — el tipo queda bloqueado en NIT: decir por qué y cómo cambiarlo. -->
+              <p class="text-xs text-[var(--color-text-secondary)]" data-testid="legal-person-nit-hint">
+                Una persona jurídica solo puede usar NIT. Para elegir otro tipo de
+                documento, cambia «Tipo de persona» a Persona natural.
+              </p>
+            }
             @if (legalPersonDocumentTypeWarning()) {
               <!--
                 P2 — el candado JURIDICA→NIT normalmente fuerza y bloquea
@@ -1721,6 +1728,11 @@ export class CustomerModalComponent {
         default:
           return `Debe tener al menos ${errors['minlength'].requiredLength} caracteres`;
       }
+    }
+
+    const documentFormat = this.selectedDocumentType()?.format;
+    if (field === 'document_number' && documentFormat && (errors['maxlength'] || errors['pattern'])) {
+      return `Número de documento inválido para ${this.selectedDocumentType()?.label}: ${documentFormat}`;
     }
 
     if (errors['maxlength']) {

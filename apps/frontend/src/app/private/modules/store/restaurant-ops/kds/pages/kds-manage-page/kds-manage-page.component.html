@@ -134,6 +134,88 @@
       </div>
     </app-card>
 
+    <!-- ── Voz del tablero (QUI-1272) ──────────────────────────────────
+         El primer interruptor es de la TIENDA (gasta la IA del plan); lo
+         demás es preferencia de esta pantalla, como «Vista del tablero». -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Voz del tablero" [responsive]="true">
+        <p class="display-hint">
+          El tablero dice en voz alta los cambios de los tickets. La voz se
+          genera con IA y se descuenta del cupo de lectura en voz de tu plan.
+        </p>
+        <ul class="display-list">
+          <li class="display-row">
+            <span class="display-name">Usar voz en el KDS de esta tienda</span>
+            <app-toggle
+              [checked]="voiceSwitch()"
+              [disabled]="!canConfigureVoice() || savingVoice()"
+              ariaLabel="Usar voz en el KDS de esta tienda"
+              (changed)="setStoreVoice($event)"
+            ></app-toggle>
+          </li>
+        </ul>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este interruptor.</p>
+        }
+
+        @if (voice.available()) {
+          <h4 class="display-subtitle">En esta pantalla</h4>
+          <ul class="display-list">
+            <li class="display-row">
+              <span class="display-name">Voz encendida</span>
+              <app-toggle
+                [checked]="voicePreferences.enabled()"
+                ariaLabel="Encender la voz en esta pantalla"
+                (changed)="voicePreferences.setEnabled($event)"
+              ></app-toggle>
+            </li>
+            <li class="display-row">
+              <label class="display-name" for="kds-voice-volume">Volumen</label>
+              <input
+                id="kds-voice-volume"
+                class="voice-volume"
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                [value]="voicePreferences.volume()"
+                (input)="setVoiceVolume($event)"
+              />
+            </li>
+          </ul>
+
+          <h4 class="display-subtitle">Qué anunciar</h4>
+          <ul class="display-list">
+            @for (kind of voiceKinds; track kind) {
+              <li class="display-row">
+                <span class="display-name">{{ voiceKindLabel(kind) }}</span>
+                <app-toggle
+                  [checked]="voicePreferences.announces(kind)"
+                  [ariaLabel]="'Anunciar ' + voiceKindLabel(kind)"
+                  (changed)="voicePreferences.toggleKind(kind)"
+                ></app-toggle>
+              </li>
+            }
+          </ul>
+
+          <div class="voice-test">
+            <app-button
+              variant="outline"
+              size="sm"
+              [loading]="voice.testing()"
+              (clicked)="voice.test()"
+            >
+              <app-icon slot="icon" name="volume-2" [size]="14" />
+              Probar voz
+            </app-button>
+            @if (voice.notice(); as notice) {
+              <span class="voice-notice" role="status">{{ notice.message }}</span>
+            }
+          </div>
+        }
+      </app-card>
+    }
+
     <!-- ── Turnos ────────────────────────────────────────────────────── -->
     <app-card title="Historial de turnos" [responsive]="true">
       @if (loadingSessions() && sessions().length === 0) {

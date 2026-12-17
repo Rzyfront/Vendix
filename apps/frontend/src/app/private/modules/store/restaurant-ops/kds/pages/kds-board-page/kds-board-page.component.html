@@ -143,6 +143,9 @@
     (startSessionClicked)="startSession()"
   />
 
+  <!-- QUI-1272 — no dibuja nada si la tienda no encendió la voz en la configuración. -->
+  <app-kds-voice-bar />
+
   @if (lastError()) {
     <div class="kds-board__error" role="alert">
       <app-icon name="alert-triangle" [size]="16" />

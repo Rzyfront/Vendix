@@ -91,6 +91,9 @@ export class StoreUserManagementService {
     if (!store_id || !organization_id) {
       throw new BadRequestException('Store and organization context required');
     }
+    // Antes de cualquier escritura: un rol rechazado no deja usuario a medias.
+    const authorizedRole = await this.authorizeInitialRole(dto);
+
     const email = normalizeEmail(dto.email);
 
     // A1 (hard check): a staff/owner account must have a globally-unique email.
@@ -144,12 +147,10 @@ export class StoreUserManagementService {
       username = await this.usernames.generateUnique(base);
     }
 
-    // El rol es parametrizable (default `employee`). Regla de negocio:
-    // `app_type` es MANUAL únicamente — asignar el rol `carrier` NO mueve al
-    // usuario a la app de reparto (evita dejarlo atrapado por error). Todo
-    // usuario nuevo nace en STORE_ADMIN; STORE_DELIVERY se fija después a mano
+    // Regla de negocio: `app_type` es MANUAL únicamente — asignar el rol
+    // `carrier` NO mueve al usuario a la app de reparto (evita dejarlo atrapado
+    // por error). Todo usuario nuevo nace en STORE_ADMIN; STORE_DELIVERY se fija después a mano
     // vía PATCH management/:id/app-type (que exige rol carrier).
-    const roleName = dto.role ?? 'employee';
     const appType: 'STORE_ADMIN' | 'STORE_DELIVERY' = 'STORE_ADMIN';
 
     // Create the user and provision its staff membership atomically. The
@@ -186,7 +187,7 @@ export class StoreUserManagementService {
         userId: user.id,
         storeId: store_id,
         organizationId: organization_id,
-        roleName,
+        authorizedRole,
         appType,
         setMainStore: true,
       });
@@ -201,6 +202,34 @@ export class StoreUserManagementService {
     return creation.catch((error: unknown) =>
       this.usernames.rethrowAsConflict(error),
     );
+  }
+
+  /**
+   * QUI-1276 — Rol con el que nace el usuario: `role_id`, o el rol de sistema
+   * llamado `role` (contrato anterior; por defecto `employee`). Ambos pasan por
+   * la misma autorización que asignar el rol al editar.
+   */
+  private async authorizeInitialRole(dto: CreateStoreUserDto) {
+    const actor = this.buildActor();
+    if (dto.role_id != null) {
+      return this.userRoleAssignment.authorizeRoleForNewUser(
+        dto.role_id,
+        actor,
+      );
+    }
+
+    const role = await this.prisma.roles.findFirst({
+      where: {
+        name: dto.role ?? 'employee',
+        organization_id: null,
+        is_system_role: true,
+      },
+      select: { id: true },
+    });
+    if (!role) {
+      throw new VendixHttpException(ErrorCodes.AUTH_ROLE_001);
+    }
+    return this.userRoleAssignment.authorizeRoleForNewUser(role.id, actor);
   }
 
   async findAll(query: QueryStoreUsersDto) {

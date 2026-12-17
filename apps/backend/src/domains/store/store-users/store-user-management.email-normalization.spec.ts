@@ -6,6 +6,7 @@ jest.mock('bcryptjs', () => ({ hash: jest.fn().mockResolvedValue('hashed') }));
 
 describe('StoreUserManagementService email normalization', () => {
   const prisma = {
+    roles: { findFirst: jest.fn() },
     users: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     store_users: { findFirst: jest.fn() },
     withoutScope: jest.fn(),
@@ -29,6 +30,7 @@ describe('StoreUserManagementService email normalization', () => {
     prisma.withoutScope.mockReturnValue(prisma);
     prisma.$transaction.mockImplementation((callback) => callback(prisma));
     prisma.users.findFirst.mockResolvedValue(null);
+    prisma.roles.findFirst.mockResolvedValue({ id: 5 });
     prisma.users.create.mockResolvedValue({ id: 7, email: 'new@example.com' });
     prisma.users.update.mockResolvedValue({
       id: 7,
@@ -49,7 +51,11 @@ describe('StoreUserManagementService email normalization', () => {
         generatePanelUI: jest.fn().mockResolvedValue({ panel_ui: {} }),
       } as never,
       staff as never,
-      {} as never,
+      {
+        authorizeRoleForNewUser: jest
+          .fn()
+          .mockResolvedValue({ id: 5, name: 'employee', store_id: 4 }),
+      } as never,
       // UsernameService stub: username always free, P2002 rethrown untouched.
       {
         assertAvailable: jest.fn(),

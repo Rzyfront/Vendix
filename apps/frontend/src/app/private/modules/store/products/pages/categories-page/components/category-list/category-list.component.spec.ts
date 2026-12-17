@@ -2,11 +2,14 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { of } from 'rxjs';
 
 import { CategoryListComponent } from './category-list.component';
 import { AccountMappingDefaultsService } from '../../../../../../../../shared/services/account-mapping-defaults.service';
 import { ProductCategory } from '../../../../interfaces';
+import { ItemListComponent, TableComponent } from '../../../../../../../../shared/components/index';
+import { accountDisplayColors, RED } from '../../../../../../../../shared/testing/account-display-colors';
 
 /**
  * L46 — Como administrador, en la lista de categorías quiero leer el código y
@@ -79,4 +82,21 @@ describe('CategoryListComponent · cuenta de ingreso (L46)', () => {
     expect(text).not.toContain('Por defecto: 413595');
     expect(text).toContain('Por defecto: no sirve, va a Partidas por clasificar');
   });
+
+  /** QUI-1246 — rojo real (color calculado), en tabla y en tarjeta, solo si la cuenta no sirve. */
+  for (const [view, type] of [['tabla', TableComponent], ['tarjeta', ItemListComponent]] as const) {
+    it(`QUI-1246: en la ${view}, rojo solo en la categoría que usa una cuenta por defecto que no sirve`, async () => {
+      const fixture = setup([{ ...revenueRow, account_status: 'missing' }], true);
+      const colors = await accountDisplayColors(fixture, By.directive(type));
+      expect(colors['Por defecto: no sirve, va a Partidas por clasificar']).toBe(RED);
+      expect(colors['413505 · Venta de bebidas']).toBeDefined();
+      expect(colors['413505 · Venta de bebidas']).not.toBe(RED);
+    });
+
+    it(`QUI-1246: en la ${view}, con cuenta por defecto válida nada cambia de color`, async () => {
+      const colors = await accountDisplayColors(setup([revenueRow], true), By.directive(type));
+      expect(colors['Por defecto: 413595 · Venta de otros']).toBeDefined();
+      expect(colors['Por defecto: 413595 · Venta de otros']).toBe(colors['413505 · Venta de bebidas']);
+    });
+  }
 });

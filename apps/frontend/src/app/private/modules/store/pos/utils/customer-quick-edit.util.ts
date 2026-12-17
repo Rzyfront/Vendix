@@ -237,7 +237,7 @@ function documentError(
   }
   const option = findDocumentType(type);
   if (option && (number.length > option.maxLength || !option.regex.test(number))) {
-    return `Número inválido para ${option.label}.`;
+    return `Número inválido para ${option.label}${option.format ? `: ${option.format}` : ''}.`;
   }
   return '';
 }

@@ -26,6 +26,8 @@ export interface ItemListDetailField {
   label: string;
   /** Optional transform function to format the value */
   transform?: (value: any, item?: any) => string;
+  /** Optional extra classes for the value, per item (same idea as `TableColumn.cellClass`). */
+  valueClass?: (value: any, item?: any) => string;
   /** Optional display value for null/undefined (and empty strings); omitted preserves legacy fallbacks. */
   defaultValue?: string;
   /** Optional icon name to show next to the label */

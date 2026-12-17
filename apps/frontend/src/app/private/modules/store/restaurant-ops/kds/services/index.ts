@@ -14,3 +14,5 @@ export {
   KDS_TICKET_SIZES,
 } from './kds-display.service';
 export type { KdsTicketSize } from './kds-display.service';
+export { KdsVoiceService } from './kds-voice.service';
+export { KdsVoicePreferencesService } from './kds-voice-preferences.service';

@@ -560,6 +560,7 @@ export function getDefaultStoreSettings(): StoreSettings {
       qr_scan_behavior: 'menu_only',
       qr_auto_fire: false,
       kitchen_mode: 'virtual',
+      kds_voice_enabled: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

@@ -276,7 +276,7 @@ export class StoreUsersEffects {
   /**
    * QUI-554 — ÚNICO punto de recarga post-mutación del módulo. Ningún
    * componente debe despachar `loadUsers`/`loadStats` tras crear, actualizar,
-   * desactivar o reactivar: lo hace este effect.
+   * cambiar roles, desactivar o reactivar: lo hace este effect.
    *
    * El requisito para que funcione es que la mutación entre por su acción. El
    * create modal llamaba `StoreUsersManagementService.createUser()` por HTTP
@@ -291,6 +291,7 @@ export class StoreUsersEffects {
       ofType(
         StoreUsersActions.createUserSuccess,
         StoreUsersActions.updateUserSuccess,
+        StoreUsersActions.updateUserRolesSuccess,
         StoreUsersActions.deactivateUserSuccess,
         StoreUsersActions.reactivateUserSuccess,
       ),

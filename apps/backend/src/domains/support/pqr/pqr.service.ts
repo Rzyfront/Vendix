@@ -146,6 +146,9 @@ export class PqrService {
         select: { organization_id: true },
       });
       if (!store) {
+        this.logger.error(
+          `SUP_PQR_001: store ${dto.store_id} not found while creating a public PQR`,
+        );
         throw new VendixHttpException(ErrorCodes.SUP_PQR_001);
       }
       owningOrgId = store.organization_id;
@@ -154,6 +157,9 @@ export class PqrService {
         where: { is_platform: true },
       });
       if (!orgVendix) {
+        this.logger.error(
+          'SUP_PQR_001: platform organization is missing (organizations.is_platform = true)',
+        );
         throw new VendixHttpException(ErrorCodes.SUP_PQR_001);
       }
       owningOrgId = orgVendix.id;
@@ -167,6 +173,9 @@ export class PqrService {
       where: { email: 'anon-pqr@vendix.online' },
     });
     if (!anonUser) {
+      this.logger.error(
+        'SUP_PQR_002: PQR anonymous user is missing; seedPqrAnonUser (prisma/seed-production.ts) creates it',
+      );
       throw new VendixHttpException(ErrorCodes.SUP_PQR_002);
     }
 
@@ -1246,6 +1255,9 @@ export class PqrService {
       select: { id: true },
     });
     if (!org) {
+      this.logger.error(
+        'SUP_PQR_001: platform organization is missing (organizations.is_platform = true)',
+      );
       throw new VendixHttpException(ErrorCodes.SUP_PQR_001);
     }
     return org;

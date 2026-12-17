@@ -142,9 +142,15 @@ function formatConflictMessage(
   const ownerName = extractConflictOwnerName(details);
 
   if (kind === 'email') {
-    return ownerName
-      ? `Ya existe otro cliente con este correo (${ownerName}).`
-      : 'Ya existe otro cliente o usuario con este correo.';
+    if (ownerName) {
+      return `Ya existe otro cliente con este correo (${ownerName}).`;
+    }
+    // QUI-1265 — el servidor dice si el correo es de un cliente de otra tienda
+    // y qué hacer; su mensaje no nombra a la persona.
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe otro cliente o usuario con este correo.';
   }
 
   if (kind === 'document') {

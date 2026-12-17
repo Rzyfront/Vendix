@@ -1,7 +1,7 @@
 import { Component, inject, signal, computed, DestroyRef, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, finalize, map, of, switchMap } from 'rxjs';
+import { Observable, catchError, finalize, map, of, switchMap } from 'rxjs';
 import { CustomerListComponent, CustomerLocationFilter, CustomerModalComponent, CustomerBulkUploadModalComponent, CustomerAiImportModalComponent } from './components';
 import {
   CUSTOMER_MODAL_FILLABLE_FIELDS,
@@ -123,6 +123,7 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
         [hasAddress]="hasPendingAddress()"
         [loading]="addingLocation()"
         (editExisting)="onDuplicateEdit()"
+        (addToStore)="onDuplicateAddToStore()"
         (addLocation)="onDuplicateAddLocation($event)"
         (cancelled)="onDuplicateCancel()"
       ></app-duplicate-customer-dialog>
@@ -669,15 +670,55 @@ export class CustomersComponent {
       });
   }
 
+  /** «Agregar a esta tienda» (QUI-1265): enlaza al cliente de la otra tienda. */
+  onDuplicateAddToStore(): void {
+    const existing = this.duplicateExisting();
+    if (!existing?.email || this.addingLocation()) return;
+    this.addingLocation.set(true);
+    this.customersService
+      .addToStoreByEmail(existing.email)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.addingLocation.set(false)),
+      )
+      .subscribe({
+        next: (customer) => {
+          this.toastService.success(
+            `${customerDisplayName(customer, 'El cliente')} ya está en esta tienda`,
+          );
+          this.duplicateExisting.set(null);
+          this.pendingAddress.set(null);
+          this.closeModal();
+          this.loadCustomers();
+          this.customersService.invalidateCache(parseInt(this.storeId()!, 10));
+          this.loadStats();
+        },
+        error: (error) =>
+          this.toastService.error(
+            translateCustomerError(error, 'No se pudo agregar el cliente a esta tienda'),
+          ),
+      });
+  }
+
   /** «Agregar como nueva ubicación»: guarda la dirección del formulario en el existente. */
   onDuplicateAddLocation(siteName: string): void {
     const existing = this.duplicateExisting();
     const address = this.pendingAddress();
     if (!existing || !address) return;
     this.addingLocation.set(true);
-    this.customersService
-      .addCustomerLocation(existing.id, addressToLocationPayload(address, siteName))
+    // QUI-1265 — el de otra tienda se enlaza primero, con sus validaciones.
+    const ready$: Observable<unknown> =
+      existing.in_store === false && existing.email
+        ? this.customersService.addToStoreByEmail(existing.email)
+        : of(null);
+    ready$
       .pipe(
+        switchMap(() =>
+          this.customersService.addCustomerLocation(
+            existing.id,
+            addressToLocationPayload(address, siteName),
+          ),
+        ),
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.addingLocation.set(false)),
       )

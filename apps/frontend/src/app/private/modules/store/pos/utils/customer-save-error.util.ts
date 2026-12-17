@@ -17,8 +17,8 @@ export interface CustomerSaveError {
   /** Id of the existing customer the 409 points to (positive integer). */
   existingCustomerId: number | null;
   /**
-   * Whether the existing customer belongs to this store (`existing_customer.in_store`,
-   * only sent by the document 409); `null` when the 409 does not say.
+   * Whether the existing customer belongs to this store
+   * (`existing_customer.in_store`); `null` when the 409 does not say.
    */
   inStore: boolean | null;
 }

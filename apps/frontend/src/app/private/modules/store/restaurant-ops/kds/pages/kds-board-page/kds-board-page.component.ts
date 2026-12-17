@@ -42,12 +42,14 @@ import type {
   KdsUnattributedConsumption,
 } from '../../interfaces';
 import { KitchenConfirmModalComponent } from '../../components/kitchen-confirm-modal/kitchen-confirm-modal.component';
+import { KdsVoiceBarComponent } from '../../components/kds-voice-bar/kds-voice-bar.component';
 import { KdsSessionStatusBarComponent } from '../../components/kds-session-status-bar/kds-session-status-bar.component';
 import {
   KdsConnectionState,
   KdsDisplayService,
   KdsSseService,
   KdsStationsService,
+  KdsVoiceService,
   KitchenMutationError,
   KitchenTicketsService,
 } from '../../services';
@@ -96,6 +98,7 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
     ButtonComponent,
     KitchenConfirmModalComponent,
     KdsSessionStatusBarComponent,
+    KdsVoiceBarComponent,
   ],
   templateUrl: './kds-board-page.component.html',
   styleUrl: './kds-board-page.component.scss',
@@ -124,6 +127,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   readonly sessionGateOpen = signal(false);
   readonly openingSession = signal(false);
   private readonly toastService = inject(ToastService);
+  private readonly voice = inject(KdsVoiceService);
   private readonly dialogService = inject(DialogService);
   private readonly recipesService = inject(RecipesService);
   private readonly destroyRef = inject(DestroyRef);
@@ -594,6 +598,22 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   constructor() {
     this.watchFullscreenChanges();
 
+    // QUI-1272 — la voz mira lo MISMO que se ve: los tickets de la estación y
+    // del día que muestra el tablero. Los cambios los deduce `KdsVoiceService`;
+    // aquí solo se le pasa el estado vigente.
+    this.voice.enter(this.kdsSse.snapshotVersion());
+    effect(() => {
+      const view = {
+        stationId: this.stationsService.selectedStationId(),
+        snapshotVersion: this.kdsSse.snapshotVersion(),
+        tickets: this.visibleTickets(),
+        businessDate: this.currentBusinessDate(),
+        now: this.now(),
+        available: this.voice.available(),
+      };
+      untracked(() => this.voice.observe(view));
+    });
+
     // Toast when the stream recovers from a failure. We track the previous
     // state in a signal and only fire on (error|reconnecting) → open, never
     // on the initial idle/connecting → open handshake.
@@ -798,6 +818,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.kdsSse.disconnect();
+    this.voice.leave();
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;

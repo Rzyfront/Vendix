@@ -1,0 +1,115 @@
+import type { KitchenTicket, KitchenTicketStatus } from '../interfaces';
+import { isPastPrepTime } from './kds-urgency.util';
+import type { KdsVoiceKind } from './kds-voice-phrases.util';
+
+export type KdsVoiceEvent =
+  | { kind: Exclude<KdsVoiceKind, 'expired'>; ticket: KitchenTicket }
+  | { kind: 'expired'; count: number };
+
+interface KnownTicket {
+  status: KitchenTicketStatus;
+  updatedAt: number;
+  businessDate: string | null;
+  delayed: boolean;
+}
+
+const STATUS_ORDER: KitchenTicketStatus[] = [
+  'pending',
+  'in_preparation',
+  'ready',
+  'delivered',
+  'cancelled',
+  'expired',
+];
+
+const STATUS_KIND: Partial<Record<KitchenTicketStatus, Exclude<KdsVoiceKind, 'expired'>>> = {
+  pending: 'new',
+  in_preparation: 'preparing',
+  ready: 'ready',
+  delivered: 'delivered',
+  cancelled: 'cancelled',
+};
+
+/**
+ * Deduce qué cambió entre dos estados del tablero.
+ *
+ * Compara estados y no eventos SSE a propósito: el tablero también se alimenta
+ * de snapshots (reconexión, modo manual cada 10 s, «Refrescar») y un mismo
+ * cambio llega por varias vías. Comparando contra lo ya visto, cada cambio sale
+ * una vez venga por donde venga.
+ */
+export class KdsVoiceTracker {
+  /** `null` = aún sin línea base: lo primero que se vea no se anuncia. */
+  private known: Map<number, KnownTicket> | null = null;
+
+  reset(): void {
+    this.known = null;
+  }
+
+  sync(tickets: KitchenTicket[], businessDate: string, now: number): KdsVoiceEvent[] {
+    if (!this.known) {
+      this.known = new Map(tickets.map((t) => [t.id, this.remember(t, isPastPrepTime(t, now))]));
+      return [];
+    }
+
+    const known = this.known;
+    const events: KdsVoiceEvent[] = [];
+
+    // Los del día que cerró salen del tablero; los que nadie entregó vencieron.
+    let expired = 0;
+    for (const [id, ticket] of known) {
+      if (ticket.businessDate == null || ticket.businessDate >= businessDate) continue;
+      if (isLive(ticket.status)) expired++;
+      known.delete(id);
+    }
+    if (expired > 0) events.push({ kind: 'expired', count: expired });
+
+    for (const ticket of tickets) {
+      const before = known.get(ticket.id);
+      const updatedAt = toTime(ticket.updated_at);
+      // Una foto que salió del servidor antes del último cambio no lo deshace.
+      if (before && updatedAt < before.updatedAt) continue;
+
+      const current = this.remember(ticket, before?.delayed ?? false);
+      known.set(ticket.id, current);
+
+      if (before?.status !== ticket.status) {
+        const wentBack =
+          before && STATUS_ORDER.indexOf(ticket.status) < STATUS_ORDER.indexOf(before.status);
+        const kind = wentBack ? 'reverted' : STATUS_KIND[ticket.status];
+        if (kind) events.push({ kind, ticket });
+      }
+
+      if (!current.delayed && isCooking(ticket.status) && isPastPrepTime(ticket, now)) {
+        current.delayed = true;
+        events.push({ kind: 'delayed', ticket });
+      }
+    }
+    return events;
+  }
+
+  private remember(ticket: KitchenTicket, delayed: boolean): KnownTicket {
+    const date = ticket.business_date;
+    return {
+      status: ticket.status,
+      updatedAt: toTime(ticket.updated_at),
+      businessDate:
+        date == null ? null : (date instanceof Date ? date.toISOString() : String(date)).slice(0, 10),
+      delayed,
+    };
+  }
+}
+
+/** Todavía en cocina: un ticket listo ya no se «demora» en prepararse. */
+export function isCooking(status: KitchenTicketStatus): boolean {
+  return status === 'pending' || status === 'in_preparation';
+}
+
+function isLive(status: KitchenTicketStatus): boolean {
+  return isCooking(status) || status === 'ready';
+}
+
+function toTime(value: string | Date | null | undefined): number {
+  const time = value == null ? NaN : new Date(value).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
