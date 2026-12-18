@@ -1725,9 +1725,13 @@
     </div>
   </footer>
 
-  <!-- Aviso de cookies (SEO-TECH-06): solo en la portada comercial y hasta que el visitante elige. -->
-  @if (commercialConsent.bannerVisible()) {
-    <app-commercial-consent-banner />
+  <!-- Aviso de cookies (SEO-TECH-06): solo en la portada comercial y hasta que el visitante elige.
+       SEO-TECH-11: solo existe en el navegador (el prerender no lo pinta), así que va diferido:
+       no entra en la hidratación ni compite con el H1 como LCP. -->
+  @defer (on idle) {
+    @if (commercialConsent.bannerVisible()) {
+      <app-commercial-consent-banner />
+    }
   }
 
   <!-- MODAL: DEMO EN VIDEO -->

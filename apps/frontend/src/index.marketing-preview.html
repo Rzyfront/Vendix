@@ -44,9 +44,9 @@
     <meta name="twitter:image" content="https://vendix.online/og-image.png" />
   </head>
   <body>
-    <!-- The normal browser entry re-renders the resolved app; this document
-         deliberately skips hydration at its root. Never replace the shared
-         index.html with this document: it is only served for vendix.online/. -->
-    <app-root ngSkipHydration></app-root>
+    <!-- SEO-TECH-11: el navegador hidrata este HTML con el arranque comercial
+         (main.ts lo elige por data-marketing-prerender). Nunca reemplaces el
+         index.html compartido con este documento: solo se sirve en vendix.online/. -->
+    <app-root data-marketing-prerender></app-root>
   </body>
 </html>
