@@ -968,19 +968,20 @@ export class AddItemsModalComponent {
       };
       // QUI-1277 — una línea por combinación de adiciones; el servidor valida
       // las reglas y calcula el precio.
-      // En la mesa siempre viaja `option_ids` (vacío si no se eligió): tiene
-      // selector, así que el servidor le exige los grupos obligatorios. La
-      // estación no ofrece adiciones y va sin el campo.
+      // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
+      // campo, así un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta. El selector ya exige los grupos obligatorios. La estación no
+      // ofrece adiciones.
       const optionLines = this.optionLinesOf(productId);
       if (optionLines.length === 0) {
-        items.push(this.isStation() ? line : { ...line, option_ids: [] });
+        items.push(line);
         continue;
       }
       for (const { quantity, selection } of optionLines) {
         items.push({
           ...line,
           quantity,
-          option_ids: selection.option_ids,
+          ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
           ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
         });
       }

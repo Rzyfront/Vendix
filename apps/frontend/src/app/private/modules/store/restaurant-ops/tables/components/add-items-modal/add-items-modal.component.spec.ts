@@ -324,14 +324,15 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
-  it('la mesa manda siempre option_ids (vacío sin adiciones) para que el servidor exija los obligatorios', () => {
+  it('la mesa no manda option_ids sin adiciones (un backend anterior lo rechaza)', () => {
     getGroupsForProduct.and.returnValue(of([]));
     const c = fixture.componentInstance;
     const sent: any[] = [];
     c.addItems.subscribe((items) => sent.push(...items));
     c.onRowBodyClick(pizza);
     c.onSubmit();
-    expect(sent.map((i) => i.option_ids)).toEqual([[]]);
+    expect(sent.length).toBe(1);
+    expect('option_ids' in sent[0]).toBeFalse();
   });
 
   it('la cuenta de una estación de servicio no pregunta adiciones', () => {

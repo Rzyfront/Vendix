@@ -534,6 +534,20 @@ export function posLineOptionIds(
 }
 
 /**
+ * QUI-1277 — `option_ids` para la cuenta de una mesa (enviar a mesa, borrador
+ * de mesa y adiciones sobre la cuenta abierta): viaja solo cuando hay
+ * adiciones. Sin adiciones el campo no se manda, así un backend que aún no lo
+ * conoce (ventana de despliegue, `forbidNonWhitelisted`) acepta la línea; para
+ * el servidor, la ausencia es «sin adiciones». El selector de la caja ya exige
+ * los grupos obligatorios antes de llegar aquí.
+ */
+export function tableLineOptionIds(
+  ids: readonly number[] | null | undefined,
+): { option_ids?: number[] } {
+  return ids?.length ? { option_ids: [...ids] } : {};
+}
+
+/**
  * Adiciones de una línea listas para pintar (carrito y recibo): nombre y nota.
  * `option_labels` es paralelo a `option_ids`; sin nombres devuelve [].
  */
