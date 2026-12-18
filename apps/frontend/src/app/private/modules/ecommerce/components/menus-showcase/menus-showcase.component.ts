@@ -40,11 +40,18 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
  * the public `/ecommerce/catalog/menus` endpoint returns no menus for
  * non-restaurant stores, so the component renders nothing in that case.
  *
- * Renders ONE block per available carta (grouped by menu, not a flat list),
- * each capped at `limit` dishes. When no carta is available right now, it
+ * Renders ONE block per available carta, COMPLETE and grouped by section
+ * (QUI-1291): every section with available dishes and all of its dishes, no
+ * cap. Rendering is progressive: the first `EAGER_SECTIONS` sections (counted
+ * across the cartas shown) render at once; the rest go in `@defer` blocks
+ * (viewport or timer) whose placeholder is a skeleton with the same grid and
+ * card count, so the page does not jump when they arrive. The data itself
+ * comes in the single `/menus` request already made today.
+ *
+ * When no carta is available right now, it
  * renders exactly one fallback block: the carta with the globally-smallest
  * `next_available` delta (same formula as backend `nextAvailableWindow`),
- * with its dishes listed and the Agregar button disabled.
+ * with its dishes listed (capped at `limit`) and the Agregar button disabled.
  *
  * Off-schedule dish filtering is FIXED (always `is_available_now`); the old
  * `availabilityDisplay` knob is gone — it only governs `/cartas` now.
@@ -53,6 +60,27 @@ interface CartaBlock {
   menu: PublicMenu;
   dishes: MenuItem[];
 }
+
+/** Sección de la carta disponible, lista para el home (QUI-1291). */
+export interface CartaSectionBlock {
+  id: number;
+  name: string;
+  dishes: MenuItem[];
+  /** false → se renderiza en diferido (`@defer`) con placeholder de altura estable. */
+  eager: boolean;
+}
+
+/** Carta disponible ahora, completa y agrupada por secciones (QUI-1291). */
+export interface AvailableCartaBlock {
+  menu: PublicMenu;
+  sections: CartaSectionBlock[];
+}
+
+/**
+ * Secciones que se pintan de inmediato. Una carta de hasta este número de
+ * secciones carga completa de una vez; en una más grande el resto se difiere.
+ */
+export const EAGER_SECTIONS = 4;
 
 @Component({
   selector: 'app-menus-showcase',
@@ -208,6 +236,20 @@ interface CartaBlock {
           </a>
         </ng-template>
 
+        <ng-template #sectionTpl let-section="section">
+          <div class="carta-section">
+            <h4 class="carta-section__name">{{ section.name }}</h4>
+            <div class="dishes-grid">
+              @for (dish of section.dishes; track dish.id) {
+                <ng-container
+                  [ngTemplateOutlet]="dishCard"
+                  [ngTemplateOutletContext]="{ dish: dish }"
+                />
+              }
+            </div>
+          </div>
+        </ng-template>
+
         @if (renderCartas().length) {
           @for (carta of renderCartas(); track carta.menu.id) {
             <div class="carta-block">
@@ -215,21 +257,49 @@ interface CartaBlock {
                 <h3 class="carta-name">{{ carta.menu.name }}</h3>
                 <app-badge variant="success">Disponible ahora</app-badge>
               </div>
-              <div class="dishes-grid">
-                @for (dish of carta.dishes; track dish.id) {
+              @for (section of carta.sections; track section.id) {
+                @if (section.eager) {
                   <ng-container
-                    [ngTemplateOutlet]="dishCard"
-                    [ngTemplateOutletContext]="{ dish: dish }"
+                    [ngTemplateOutlet]="sectionTpl"
+                    [ngTemplateOutletContext]="{ section: section }"
                   />
+                } @else {
+                  <!-- Diferida: al acercarse con el scroll o a los 3 s. El
+                       placeholder repite nombre, grilla y número de tarjetas
+                       para que la altura no cambie al llegar el contenido. -->
+                  @defer (on viewport; on timer(3s)) {
+                    <ng-container
+                      [ngTemplateOutlet]="sectionTpl"
+                      [ngTemplateOutletContext]="{ section: section }"
+                    />
+                  } @placeholder {
+                    <div
+                      class="carta-section carta-section--placeholder"
+                      aria-hidden="true"
+                    >
+                      <h4 class="carta-section__name">{{ section.name }}</h4>
+                      <div class="dishes-grid">
+                        @for (dish of section.dishes; track dish.id) {
+                          <div class="dish-skeleton">
+                            <div class="dish-skeleton__image"></div>
+                            <div class="dish-skeleton__body">
+                              <div class="dish-skeleton__line"></div>
+                              <div class="dish-skeleton__line dish-skeleton__line--short"></div>
+                            </div>
+                          </div>
+                        }
+                      </div>
+                    </div>
+                  }
                 }
-              </div>
-              <div class="carta-cta">
-                <app-button variant="outline" [routerLink]="['/cartas']">
-                  Ver carta completa
-                </app-button>
-              </div>
+              }
             </div>
           }
+          <div class="carta-cta">
+            <app-button variant="outline" [routerLink]="['/cartas']">
+              Ver nuestras cartas
+            </app-button>
+          </div>
         } @else if (fallbackMenu(); as fb) {
           <div class="carta-block carta-block--fallback">
             <div class="carta-header">
@@ -306,6 +376,48 @@ interface CartaBlock {
       .carta-cta {
         text-align: center;
         margin-top: 1rem;
+      }
+      .carta-section {
+        margin-bottom: 1.5rem;
+      }
+      .carta-section:last-child {
+        margin-bottom: 0;
+      }
+      .carta-section__name {
+        font-size: var(--fs-md);
+        font-weight: 700;
+        color: var(--color-text-primary);
+        margin: 0 0 0.75rem;
+      }
+      /* Esqueleto de sección diferida: misma grilla y proporciones que
+         .dish-card (imagen 1:1 + cuerpo) para que el cambio a contenido real
+         no mueva la página. */
+      .dish-skeleton {
+        display: flex;
+        flex-direction: column;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        overflow: hidden;
+        background: var(--color-surface);
+      }
+      .dish-skeleton__image {
+        aspect-ratio: 1;
+        background: var(--color-background);
+      }
+      .dish-skeleton__body {
+        min-height: 4.75rem;
+        padding: 0.82rem 0.85rem 0.9rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+      .dish-skeleton__line {
+        height: 0.75rem;
+        border-radius: 999px;
+        background: var(--color-background);
+      }
+      .dish-skeleton__line--short {
+        width: 45%;
       }
       /* Espejo del grid canónico del ecommerce (.products-grid del home):
          mobile-first con 2 columnas fijas en móvil, escalando en desktop, para
@@ -591,7 +703,8 @@ interface CartaBlock {
 export class MenusShowcaseComponent implements OnInit {
   readonly title = input<string>('');
   readonly subtitle = input<string>('');
-  /** Tope de platos por carta en el teaser del home. */
+  /** Tope de platos del aviso «sin carta disponible ahora» (fallback). La
+   *  carta disponible se muestra completa (QUI-1291). */
   readonly limit = input<number>(8);
   /** Muestra el badge "Envío disponible" en cada plato (espejo del input
    *  homónimo de <app-product-card>). Lo provee el home desde el store setting. */
@@ -633,24 +746,34 @@ export class MenusShowcaseComponent implements OnInit {
   private readonly wishlist_ids = signal<Set<number>>(new Set());
 
   /**
-   * Cartas disponibles ahora, cada una con sus platos disponibles capados a
-   * `limit()`. Solo se incluyen cartas con ≥1 plato disponible.
+   * Cartas disponibles ahora, completas y agrupadas por sección (QUI-1291):
+   * cada sección con sus platos disponibles, sin tope. Las primeras
+   * `EAGER_SECTIONS` secciones (contadas a lo largo de las cartas mostradas)
+   * quedan `eager`; el resto se difiere. Solo se incluyen secciones y cartas
+   * con ≥1 plato disponible (los platos fuera de horario siguen ocultos en el
+   * home, como antes).
    */
-  readonly renderCartas = computed<CartaBlock[]>(() => {
-    const cap = this.limit();
-    const out: CartaBlock[] = [];
+  readonly renderCartas = computed<AvailableCartaBlock[]>(() => {
+    const out: AvailableCartaBlock[] = [];
+    let shown = 0;
     for (const menu of this.menus()) {
       if (!menu.is_available_now) continue;
-      const dishes: MenuItem[] = [];
+      const sections: CartaSectionBlock[] = [];
       for (const section of menu.sections ?? []) {
-        for (const item of section.items ?? []) {
-          if (!item.product) continue;
-          if (!item.is_available_now) continue;
-          dishes.push(item);
-        }
+        const dishes = (section.items ?? []).filter(
+          (item) => !!item.product && item.is_available_now,
+        );
+        if (dishes.length === 0) continue;
+        sections.push({
+          id: section.id,
+          name: section.name,
+          dishes,
+          eager: shown < EAGER_SECTIONS,
+        });
+        shown++;
       }
-      if (dishes.length === 0) continue;
-      out.push({ menu, dishes: dishes.slice(0, cap) });
+      if (sections.length === 0) continue;
+      out.push({ menu, sections });
     }
     return out;
   });

@@ -1,17 +1,72 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Pipe, PipeTransform, signal } from '@angular/core';
+import {
+  ComponentFixture,
+  DeferBlockBehavior,
+  DeferBlockState,
+  TestBed,
+} from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { provideRouter, RouterLink } from '@angular/router';
 import { of } from 'rxjs';
 
-import { MenusShowcaseComponent } from './menus-showcase.component';
+import {
+  EAGER_SECTIONS,
+  MenusShowcaseComponent,
+} from './menus-showcase.component';
 import {
   CatalogService,
   MenuItem,
+  MenuSection,
   PublicMenu,
   PublicMenusResponse,
 } from '../../services/catalog.service';
 import { CartService } from '../../services/cart.service';
 import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
+import { WishlistService } from '../../services/wishlist.service';
+import { TableContextService } from '../../services/table-context.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+
+/** Sustituto del CurrencyPipe real (que depende del store de tenant). */
+@Pipe({ name: 'currency', standalone: true })
+class StubCurrencyPipe implements PipeTransform {
+  transform(value: unknown): string {
+    return String(value ?? '');
+  }
+}
+
+/** Carta disponible con `sectionCount` secciones de `perSection` platos. */
+function makeBigMenu(
+  id: number,
+  sectionCount: number,
+  perSection: number,
+): PublicMenu {
+  const sections: MenuSection[] = [];
+  for (let s = 1; s <= sectionCount; s++) {
+    const items: MenuItem[] = [];
+    for (let i = 1; i <= perSection; i++) {
+      items.push(makeItem(id * 1000 + s * 100 + i, { is_available_now: true }));
+    }
+    sections.push({
+      id: id * 100 + s,
+      name: `Sección ${s}`,
+      sort_order: s,
+      is_available_now: true,
+      next_available: null,
+      availability_windows: [],
+      items,
+    });
+  }
+  return {
+    id,
+    name: `Carta ${id}`,
+    is_active: true,
+    is_available_now: true,
+    next_available: null,
+    availability_windows: [],
+    sections,
+  };
+}
 
 /** Minimal product shape attached to each item (only fields the showcase reads). */
 function makeItem(
@@ -99,6 +154,8 @@ describe('MenusShowcaseComponent', () => {
         { provide: CartService, useValue: {} },
         { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
         { provide: ToastService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: TableContextService, useValue: {} },
       ],
     });
     fixture = TestBed.createComponent(MenusShowcaseComponent);
@@ -129,7 +186,7 @@ describe('MenusShowcaseComponent', () => {
 
     expect(component.renderCartas().length).toBe(2);
     expect(component.renderCartas()[0].menu.id).toBe(1);
-    expect(component.renderCartas()[0].dishes.length).toBe(2);
+    expect(component.renderCartas()[0].sections[0].dishes.length).toBe(2);
     expect(component.renderCartas()[1].menu.id).toBe(2);
     expect(component.showFallback()).toBeFalse();
   });
@@ -170,5 +227,159 @@ describe('MenusShowcaseComponent', () => {
     expect(component.renderCartas().length).toBe(0);
     expect(component.fallbackMenu()).toBeNull();
     expect(component.showFallback()).toBeFalse();
+  });
+
+  it('(d) QUI-1291: carta de 3 secciones y 21 platos se muestra completa, sin tope de 8', () => {
+    configureWith([makeBigMenu(1, 3, 7)], { day_of_week: 2, minutes: 600 });
+
+    const [carta] = component.renderCartas();
+    expect(carta.sections.map((s) => s.name)).toEqual([
+      'Sección 1',
+      'Sección 2',
+      'Sección 3',
+    ]);
+    const total = carta.sections.reduce((n, s) => n + s.dishes.length, 0);
+    expect(total).toBe(21);
+    // Carta pequeña (≤ 4 secciones): todo se pinta de una vez.
+    expect(carta.sections.every((s) => s.eager)).toBeTrue();
+  });
+
+  it('(e) QUI-1291: carta de 9 secciones → 4 inmediatas y 5 diferidas', () => {
+    configureWith([makeBigMenu(1, 9, 3)], { day_of_week: 2, minutes: 600 });
+
+    const sections = component.renderCartas()[0].sections;
+    expect(sections.length).toBe(9);
+    expect(sections.filter((s) => s.eager).length).toBe(EAGER_SECTIONS);
+    expect(sections.slice(0, 4).every((s) => s.eager)).toBeTrue();
+    expect(sections.slice(4).some((s) => s.eager)).toBeFalse();
+  });
+
+  it('(f) QUI-1291: el tope de 4 secciones inmediatas cuenta a lo largo de las cartas', () => {
+    configureWith(
+      [makeBigMenu(1, 3, 2), makeBigMenu(2, 3, 2)],
+      { day_of_week: 2, minutes: 600 },
+    );
+
+    const eager = component
+      .renderCartas()
+      .flatMap((c) => c.sections)
+      .map((s) => s.eager);
+    expect(eager).toEqual([true, true, true, true, false, false]);
+  });
+
+  it('(g) QUI-1291: el fallback (sin carta disponible) conserva el tope `limit`', () => {
+    const items = Array.from({ length: 12 }, (_, i) =>
+      makeItem(500 + i, { is_available_now: false }),
+    );
+    const closed = makeMenu(5, {
+      is_available_now: false,
+      next_available: { day_of_week: 3, start_time: '08:00' },
+      items,
+    });
+    configureWith([closed], { day_of_week: 2, minutes: 600 });
+
+    expect(component.renderCartas().length).toBe(0);
+    expect(component.fallbackMenu()?.dishes.length).toBe(8);
+  });
+});
+
+describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () => {
+  let fixture: ComponentFixture<MenusShowcaseComponent>;
+
+  async function render(menus: PublicMenu[]): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [MenusShowcaseComponent],
+      providers: [
+        provideRouter([]),
+        {
+          provide: CatalogService,
+          useValue: {
+            getMenus: () =>
+              of(makeResponse({ day_of_week: 2, minutes: 600 }, menus)),
+          },
+        },
+        { provide: CartService, useValue: {} },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
+        { provide: ToastService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        {
+          provide: TableContextService,
+          useValue: {
+            hideDineInPurchase: signal(false),
+            isOpenTab: signal(false),
+          },
+        },
+      ],
+      deferBlockBehavior: DeferBlockBehavior.Manual,
+    });
+    TestBed.overrideComponent(MenusShowcaseComponent, {
+      remove: { imports: [CurrencyPipe] },
+      add: { imports: [StubCurrencyPipe] },
+    });
+    fixture = TestBed.createComponent(MenusShowcaseComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  const realSections = () =>
+    fixture.nativeElement.querySelectorAll(
+      '.carta-section:not(.carta-section--placeholder)',
+    ).length;
+  const placeholders = () =>
+    fixture.nativeElement.querySelectorAll('.carta-section--placeholder').length;
+  const dishCards = () =>
+    fixture.nativeElement.querySelectorAll('.dish-card').length;
+
+  it('carta de 9 secciones: 4 secciones reales + 5 placeholders; al cargar, las 9', async () => {
+    await render([makeBigMenu(1, 9, 5)]);
+
+    expect(realSections()).toBe(4);
+    expect(placeholders()).toBe(5);
+    expect(dishCards()).toBe(20);
+    // El placeholder conserva el nombre y una tarjeta-esqueleto por plato
+    // (misma grilla) para reservar la altura.
+    expect(
+      fixture.nativeElement.querySelectorAll('.dish-skeleton').length,
+    ).toBe(25);
+
+    const blocks = await fixture.getDeferBlocks();
+    expect(blocks.length).toBe(5);
+    for (const block of blocks) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+
+    expect(realSections()).toBe(9);
+    expect(placeholders()).toBe(0);
+    expect(dishCards()).toBe(45);
+  });
+
+  it('carta de 3 secciones y 20 platos: todo de una vez, sin bloques diferidos', async () => {
+    const menu = makeBigMenu(1, 3, 7);
+    menu.sections[2].items = menu.sections[2].items.slice(0, 6);
+    await render([menu]);
+
+    expect(realSections()).toBe(3);
+    expect(placeholders()).toBe(0);
+    expect(dishCards()).toBe(20);
+    expect((await fixture.getDeferBlocks()).length).toBe(0);
+    const names = Array.from(
+      fixture.nativeElement.querySelectorAll('.carta-section__name'),
+    ).map((el) => (el as HTMLElement).textContent?.trim());
+    expect(names).toEqual(['Sección 1', 'Sección 2', 'Sección 3']);
+  });
+
+  it('«Ver nuestras cartas» lleva a /cartas', async () => {
+    await render([makeBigMenu(1, 2, 2)]);
+
+    const cta = fixture.debugElement
+      .queryAll(By.directive(RouterLink))
+      .find((de) =>
+        (de.nativeElement as HTMLElement).textContent?.includes(
+          'Ver nuestras cartas',
+        ),
+      );
+    expect(cta).withContext('botón Ver nuestras cartas').toBeTruthy();
+    expect(cta!.injector.get(RouterLink).urlTree?.toString()).toBe('/cartas');
   });
 });

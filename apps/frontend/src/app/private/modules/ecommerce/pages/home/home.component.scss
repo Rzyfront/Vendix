@@ -255,3 +255,11 @@
     margin: 0 0 1.5rem;
   }
 }
+
+// QUI-1291: reserva de altura de un bloque del inicio en diferido. Está debajo
+// del primer pantallazo, así que cambiar a contenido real no mueve lo visible.
+.home-section-placeholder {
+  min-height: 24rem;
+  max-width: 1280px;
+  margin: 0 auto;
+}
