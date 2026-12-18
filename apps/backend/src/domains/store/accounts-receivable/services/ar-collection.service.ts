@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { AR_CUSTOMER_SELECT, projectArCustomer } from '../utils/ar-customer.projection';
+import { arCustomerSelect, projectArCustomer } from '../utils/ar-customer.projection';
 
 @Injectable()
 export class ArCollectionService {
@@ -17,7 +17,7 @@ export class ArCollectionService {
         due_date: { gte: now, lte: future_date },
       },
       include: {
-        customer: { select: AR_CUSTOMER_SELECT },
+        customer: { select: arCustomerSelect() },
       },
       orderBy: { due_date: 'asc' },
     });
@@ -39,7 +39,7 @@ export class ArCollectionService {
         days_overdue: true,
         document_number: true,
         customer_id: true,
-        customer: { select: AR_CUSTOMER_SELECT },
+        customer: { select: arCustomerSelect() },
       },
       orderBy: { days_overdue: 'desc' },
     });

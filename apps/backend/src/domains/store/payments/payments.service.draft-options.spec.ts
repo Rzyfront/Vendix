@@ -20,46 +20,24 @@ describe('PaymentsService — adiciones en borradores POS', () => {
     return { service, tx, optionPricingService };
   }
 
-  it('un borrador manda draft=true a la resolución de adiciones', async () => {
-    const { service, tx, optionPricingService } = build(0);
-    await service.resolvePosLineOptions(tx, { product_id: 5, option_ids: [11], quantity: 3 }, 1, {
-      scheduled: false,
-      draft: true,
-    });
-    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 3, {
-      scheduled: false,
-      draft: true,
-      restaurant: false,
-      client: tx,
-    });
-  });
-
-  it('B1: a restaurant sells add-ons without a schedule (restaurant=true reaches the resolver)', async () => {
+  it('QUI-1277: la caja usa la validación común, sin reglas propias por tipo de venta', async () => {
     const { service, tx, optionPricingService } = build(0, ['restaurant']);
-    await service.resolvePosLineOptions(tx, { product_id: 5, option_ids: [11], quantity: 3 }, 1, {
-      scheduled: false,
-      draft: false,
-    });
-    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 3, {
-      scheduled: false,
-      draft: false,
-      restaurant: true,
-      client: tx,
-    });
+    await service.resolvePosLineOptions(tx, { product_id: 5, option_ids: [11], quantity: 3 }, 1);
+    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 3, { client: tx, scheduled: false });
   });
 
-  it('B1 control: a non-restaurant plain sale with add-ons still resolves with restaurant=false (T4 gating)', async () => {
-    const { service, tx, optionPricingService } = build(0, ['retail']);
-    await service.resolvePosLineOptions(tx, { product_id: 5, option_ids: [11], quantity: 1 }, 1, {
-      scheduled: false,
-      draft: false,
-    });
-    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, [11], 1, {
-      scheduled: false,
-      draft: false,
-      restaurant: false,
-      client: tx,
-    });
+  it('QUI-1277: un pedido programado conserva su regla (obligatorios aunque no llegue el campo)', async () => {
+    const { service, tx, optionPricingService } = build(0, ['restaurant']);
+    await service.resolvePosLineOptions(tx, { product_id: 5, quantity: 1 }, 1, true);
+    expect(optionPricingService.resolve).toHaveBeenCalledWith(1, 5, undefined, 1, { client: tx, scheduled: true });
+  });
+
+  it('QUI-1277: una línea sin adiciones también pasa por la validación (grupo obligatorio)', async () => {
+    const { service, tx, optionPricingService } = build(0, ['restaurant']);
+    optionPricingService.resolve.mockRejectedValue(new Error('Elige 1 opción en Cubierta'));
+    await expect(service.resolvePosLineOptions(tx, { product_id: 5, quantity: 1 }, 1)).rejects.toThrow(
+      'Elige 1 opción en Cubierta',
+    );
   });
 
   it('B1: charging an unscheduled draft with add-ons is valid for a restaurant', async () => {

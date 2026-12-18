@@ -39,6 +39,12 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
+  // listar órdenes, pagos y usuarios dan 500.
+  'orders.seller_user_id',
+  'payments.collected_by_user_id',
+  'store_users.seller_code',
   // --- Cuentas contables de raíz (PR #1836: 20270310090100, 20270310090200,
   // 20270312090000, 20270312100000 y 20270312110000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, Mapeos,

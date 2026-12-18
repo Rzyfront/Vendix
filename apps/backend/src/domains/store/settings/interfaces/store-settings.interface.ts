@@ -892,6 +892,10 @@ export interface PosSettings {
   /** QUI-727 (B.4) — ventas por alias (nombre/mesa) sin cliente formal. */
   allow_alias_sales?: boolean;
   alias_sales_as_default?: boolean;
+  /** QUI-1284 — «Registrar ventas con código de vendedor». Ausente = apagado. */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — «Exigir el código para registrar ventas». Solo con la anterior. */
+  seller_code_required?: boolean;
   /** @deprecated ADR-10: clave legacy aceptada en JSON, sin efecto en el cobro. */
   tax_line_gate?: 'block' | 'warn' | 'off';
   business_hours: Record<string, BusinessHours>;

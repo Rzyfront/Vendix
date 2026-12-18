@@ -57,6 +57,16 @@ const code = async (promise: Promise<unknown>) => {
   return null;
 };
 
+describe('CrmSegmentQueryService.cities', () => {
+  it('reads the addresses of the store or without a store', async () => {
+    const { query, raw } = setup();
+    await as(() => query.cities());
+    const sql = raw.mock.calls[0][0];
+    const [, param] = /\(a\."store_id" = \$(\d+)(?:::int)? OR a\."store_id" IS NULL\)/.exec(sql.text) ?? [];
+    expect(sql.values[Number(param) - 1]).toBe(STORE);
+  });
+});
+
 describe('CrmSegmentQueryService.ruleMembersOf', () => {
   it('loads tags, stages, fields and timezone once for many segments; a broken one maps to its error', async () => {
     const { query, prisma, raw } = setup();

@@ -138,6 +138,7 @@ export class PaymentsController {
     const result = await this.paymentsService.processPaymentWithOrder(
       createOrderPaymentDto,
       req.user,
+      { isPosSale: true },
     );
     return this.responseService.created(
       result,

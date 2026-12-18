@@ -6,6 +6,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
 import { MenusModule } from '../menus/menus.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { EmailModule } from '../../../email/email.module';
+import { CustomersModule } from '../customers/customers.module';
 
 /**
  * Store-scoped Membership Access module (generalized membership core).
@@ -31,6 +32,8 @@ import { EmailModule } from '../../../email/email.module';
     MenusModule,
     NotificationsModule,
     EmailModule,
+    // assertStoreCustomer: credentials only for customers of the store.
+    CustomersModule,
   ],
   controllers: [MembershipAccessController],
   providers: [MembershipAccessService],

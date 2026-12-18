@@ -231,6 +231,13 @@ export interface TableSessionOrderItem {
    * C3 — nota de preparación por línea
    */
   notes?: string | null;
+  /** QUI-1277 — adiciones de la línea (el precio ya va incluido en ella). */
+  order_item_options?: Array<{
+    option_id: number | null;
+    group_name: string;
+    option_name: string;
+    note: string | null;
+  }>;
   /**
    * QUI-653 — el item se empaca y el cliente se lo lleva, aunque siga
    * perteneciendo a la cuenta de esta mesa. La cabecera marca "pedido mixto"
@@ -355,6 +362,8 @@ export interface OpenTableSessionDto {
   table_id: number;
   guest_count?: number;
   customer_id?: number;
+  /** QUI-1284 — código de vendedor; el servidor resuelve a quién pertenece. */
+  seller_code?: string;
 }
 
 export interface AddItemsToTableSessionDto {
@@ -381,6 +390,9 @@ export interface TableSessionAddItem {
    * default del backend es null.
    */
   notes?: string;
+  /** QUI-1277 — adiciones elegidas; el servidor valida reglas y precio. */
+  option_ids?: number[];
+  option_notes?: Array<{ option_id: number; note: string }>;
 }
 
 export type SplitMode = 'equal' | 'custom';
@@ -581,6 +593,8 @@ export interface TablePaymentLeg {
 
 export interface PayTableSessionDto {
   table_session_id: number;
+  /** QUI-1284 — código de vendedor digitado al cobrar. */
+  seller_code?: string;
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;

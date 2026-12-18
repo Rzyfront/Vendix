@@ -594,6 +594,12 @@
                             <span class="sr-only">Variante: </span>{{ item.variant_label }}
                           </p>
                         }
+                        <!-- QUI-1277: adiciones debajo de su producto. -->
+                        @for (option of item.order_item_options ?? []; track $index) {
+                          <p class="item-addon">
+                            + {{ option.option_name }}@if (option.note) {<span> · {{ option.note }}</span>}
+                          </p>
+                        }
                         @if (item.notes) {
                           <div
                             class="item-comanda-note"
@@ -918,6 +924,7 @@
       [total]="orderTotal()"
       [tipBase]="tipBase()"
       [tableName]="session()?.table?.name ?? ''"
+      [orderId]="session()?.order_id ?? null"
       [isProcessing]="isPaying()"
       (isOpenChange)="isPayOpen.set($event)"
       (pay)="onPay($event)"

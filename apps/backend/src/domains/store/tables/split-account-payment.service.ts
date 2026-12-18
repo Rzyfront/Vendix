@@ -404,6 +404,7 @@ export class SplitAccountPaymentService {
             currency: order.currency,
             state: 'pending',
             store_payment_method_id: method.id,
+            collected_by_user_id: user_id ?? null,
             bank_account_id: dto.bank_account_id ?? null,
             transaction_id: `FIN-${randomUUID()}`,
             gateway_response: {
@@ -533,6 +534,7 @@ export class SplitAccountPaymentService {
           paid_at: new Date(),
           updated_at: new Date(),
           gateway_reference: dto.payment_reference ?? null,
+          ...(user_id ? { collected_by_user_id: user_id } : {}),
         },
       });
       // Lost the compare-and-set: another confirmation already owns the

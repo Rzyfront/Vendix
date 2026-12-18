@@ -575,6 +575,8 @@ export class ScheduledOrderRetentionService {
           paid_at: now,
           store_payment_method_id: leg.store_payment_method_id,
           bank_account_id: leg.bank_account_id,
+          // Quien retiene: es en su caja donde vuelve a entrar el dinero.
+          collected_by_user_id: input.user_id ?? null,
           transaction_id: `GR-${source.id}-${portion.payment_id}${suffix}`,
           gateway_response: {
             scheduled_order_retention: {

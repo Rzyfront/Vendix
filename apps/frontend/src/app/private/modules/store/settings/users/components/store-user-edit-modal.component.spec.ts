@@ -98,6 +98,18 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
     expect(dispatch).toHaveBeenCalledWith(StoreUsersActions.clearUserDetail());
   });
 
+  it('QUI-1284: vaciar el código de vendedor envía null', () => {
+    const dispatch = spyOn(store, 'dispatch');
+    component.infoForm.patchValue({ seller_code: '' });
+    component.saveInfo();
+    const sent = dispatch.calls.mostRecent().args[0] as any;
+    expect(sent.user.seller_code).toBeNull();
+
+    component.infoForm.patchValue({ seller_code: 'ana-9' });
+    component.saveInfo();
+    expect((dispatch.calls.mostRecent().args[0] as any).user.seller_code).toBe('ANA-9');
+  });
+
   it('cierra al guardar Roles con éxito', () => {
     component.saveRoles();
     actions$.next(

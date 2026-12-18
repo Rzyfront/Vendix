@@ -118,13 +118,14 @@ export interface ReportAdaptedData {
  * el caso. `key: 'order'` usa el preset alfabético compartido
  * (`buildAlphabeticalOrderFilter`); cualquier otra key con
  * `optionsSource: 'categories'` se pinta como select de categorías y
- * `optionsSource: 'plants'` como select de plantas de manufactura.
+ * `optionsSource: 'plants'` como select de plantas de manufactura y
+ * `optionsSource: 'staff'` como select de personal de la tienda (vendedor, cobrador).
  */
 export interface ReportDataFilter {
   key: string;
   label: string;
   placeholder?: string;
-  optionsSource?: 'categories' | 'plants';
+  optionsSource?: 'categories' | 'plants' | 'staff';
 }
 
 export interface ReportRowAction {

@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { LoginLockoutService } from './services/login-lockout.service';
+import { GeoIpService } from '@common/geoip/geoip.service';
+import { TestLoginLockoutService } from '../../testing/fake-lockout-redis';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
 import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
@@ -63,6 +66,7 @@ describe('AuthService Login Flow', () => {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     user_settings: {
       findUnique: jest.fn(),
@@ -177,7 +181,10 @@ describe('AuthService Login Flow', () => {
     };
   }
 
+  let lockout: TestLoginLockoutService;
+
   beforeEach(async () => {
+    lockout = new TestLoginLockoutService();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
@@ -196,6 +203,11 @@ describe('AuthService Login Flow', () => {
         { provide: EventEmitter2, useValue: mockEventEmitter },
         // DEPENDENCIA MUERTA: inyectada en AuthService y nunca usada.
         { provide: CustomersService, useValue: {} },
+        {
+          provide: LoginLockoutService,
+          useValue: lockout,
+        },
+        { provide: GeoIpService, useValue: new GeoIpService() },
         {
           provide: ConcurrentSessionsService,
           useValue: mockConcurrentSessions,
@@ -503,9 +515,7 @@ describe('AuthService Login Flow', () => {
         organization_id: 1,
         is_active: false,
       });
-      const failed = jest
-        .spyOn(service as any, 'handleFailedLogin')
-        .mockResolvedValue(undefined);
+      mockPrismaService.users.update.mockClear();
 
       await expect(
         service.login({
@@ -514,8 +524,12 @@ describe('AuthService Login Flow', () => {
           store_slug: 'vendix-centro',
         }),
       ).rejects.toMatchObject({ errorCode: 'AUTH_CREDENTIALS_001' });
-      expect(failed).toHaveBeenCalledWith(user.id, undefined);
-      failed.mockRestore();
+      // QUI-1264: el efecto sobre la cuenta corre fuera de la respuesta.
+      await new Promise((done) => setImmediate(done));
+      expect(mockPrismaService.users.update).toHaveBeenCalledWith({
+        where: { id: user.id },
+        data: { failed_login_attempts: 1 },
+      });
     });
 
     it('slug de tienda inactiva sin membresía (rol de tienda): credenciales antes que inactiva', async () => {
@@ -1639,7 +1653,8 @@ describe('AuthService Login Flow', () => {
       );
     });
 
-    it('login still rejects an account whose lock has not expired', async () => {
+    it('login without Redis still rejects an account whose lock has not expired', async () => {
+      lockout.fakeRedis.down = true;
       mockPrismaService.users.findMany.mockResolvedValue([
         accountRow({
           email: 'owner@test.com',
@@ -1663,7 +1678,7 @@ describe('AuthService Login Flow', () => {
           password: '123',
           store_slug: 'store-a',
         }),
-      ).rejects.toMatchObject({ errorCode: 'AUTH_VALIDATE_001' });
+      ).rejects.toMatchObject({ errorCode: 'AUTH_CREDENTIALS_001' });
       expect(mockPrismaService.refresh_tokens.create).not.toHaveBeenCalled();
     });
 
@@ -1849,6 +1864,7 @@ describe('AuthService Login Flow', () => {
           id: 41,
           organization_id: 12,
           state,
+          email: 'cajero@tienda.com',
           email_verified: true,
           password: oldHash,
           ...user,
@@ -1881,6 +1897,9 @@ describe('AuthService Login Flow', () => {
       mockPrismaService.users.findFirst.mockReset();
       mockPrismaService.users.findMany.mockReset().mockResolvedValue([]);
       mockPrismaService.users.update.mockReset().mockResolvedValue({});
+      mockPrismaService.users.updateMany
+        .mockReset()
+        .mockResolvedValue({ count: 1 });
       mockPrismaService.stores.findMany.mockReset().mockResolvedValue([]);
       mockPrismaService.stores.findUnique.mockReset();
       mockPrismaService.store_users.findFirst.mockReset();
@@ -2015,18 +2034,24 @@ describe('AuthService Login Flow', () => {
       ).resolves.toEqual({ message: GENERIC });
     });
 
-    it('resetPassword: pending_verification fija la clave sin cambiar su estado', async () => {
+    it('resetPassword: pending_verification fija la clave, verifica el correo y queda activa (QUI-1264)', async () => {
       arrangeResetToken('pending_verification');
 
       await expect(service.resetPassword('tok', NEW_PASSWORD)).resolves.toEqual(
         { message: 'Contraseña restablecida exitosamente' },
       );
-      expect(mockPrismaService.users.update).toHaveBeenCalledWith({
-        where: { id: 41 },
+      expect(mockPrismaService.users.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 41,
+          email: 'cajero@tienda.com',
+          state: { in: ['active', 'pending_verification'] },
+        },
         data: {
           password: expect.any(String),
           failed_login_attempts: 0,
           locked_until: null,
+          state: 'active',
+          email_verified: true,
         },
       });
     });
@@ -2037,7 +2062,7 @@ describe('AuthService Login Flow', () => {
       await expect(service.resetPassword('tok', NEW_PASSWORD)).resolves.toEqual(
         { message: 'Contraseña restablecida exitosamente' },
       );
-      expect(mockPrismaService.users.update).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.users.updateMany).toHaveBeenCalledTimes(1);
     });
 
     it.each(BLOCKED)(
@@ -2048,7 +2073,7 @@ describe('AuthService Login Flow', () => {
         await expect(
           service.resetPassword('tok', NEW_PASSWORD),
         ).rejects.toMatchObject({ errorCode: 'AUTH_FIND_001' });
-        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.users.updateMany).not.toHaveBeenCalled();
       },
     );
 
@@ -2109,7 +2134,7 @@ describe('AuthService Login Flow', () => {
         await expect(
           service.resetCustomerPassword('tok', NEW_PASSWORD, 22),
         ).rejects.toMatchObject({ errorCode: 'AUTH_RESET_TOKEN_001' });
-        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.users.updateMany).not.toHaveBeenCalled();
         expect(
           mockPrismaService.password_reset_tokens.updateMany,
         ).toHaveBeenCalledWith({
@@ -2126,7 +2151,7 @@ describe('AuthService Login Flow', () => {
       await expect(
         service.resetCustomerPassword('tok', NEW_PASSWORD, 22),
       ).rejects.toMatchObject({ errorCode: 'AUTH_CUSTOMER_ARCHIVED_001' });
-      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      expect(mockPrismaService.users.updateMany).not.toHaveBeenCalled();
     });
 
     /**
@@ -2187,7 +2212,7 @@ describe('AuthService Login Flow', () => {
           expect(error.getResponse()).toMatchObject({
             message: RESET_LINK_INVALID,
           });
-          expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+          expect(mockPrismaService.users.updateMany).not.toHaveBeenCalled();
         },
       );
 
@@ -2205,7 +2230,7 @@ describe('AuthService Login Flow', () => {
           expect(error.getResponse()).toMatchObject({
             message: RESET_LINK_INVALID,
           });
-          expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+          expect(mockPrismaService.users.updateMany).not.toHaveBeenCalled();
         },
       );
     });
@@ -2224,8 +2249,8 @@ describe('AuthService Login Flow', () => {
         message: 'Cuenta activada y contraseña restablecida exitosamente',
         activated: true,
       });
-      expect(mockPrismaService.users.update).toHaveBeenCalledWith({
-        where: { id: 41 },
+      expect(mockPrismaService.users.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 41 }),
         data: expect.objectContaining({
           state: 'active',
           email_verified: true,

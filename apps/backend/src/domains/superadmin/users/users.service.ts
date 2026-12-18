@@ -22,6 +22,12 @@ import { UsernameService } from '../../../common/services/username.service';
 import { normalizeUsername } from '@common/utils/username.util';
 import { PRIVILEGED_ROLE_NAMES } from '../../../common/utils/privileged-roles.util';
 import { omitUserCredentials } from '@common/utils/safe-user-select.util';
+import { AuditAction, AuditService } from '@common/audit/audit.service';
+import { LoginLockoutService } from '../../auth/services/login-lockout.service';
+import {
+  ADMIN_UNLOCK_RESET_DATA,
+  AdminPasswordUnlockService,
+} from '../../auth/services/admin-password-unlock.service';
 import { SuperadminRoleAssignmentService } from '../roles/superadmin-role-assignment.service';
 import {
   CUSTOMER_ROLE_NAME,
@@ -41,6 +47,9 @@ export class UsersService {
     private readonly staffProvisioning: StaffProvisioningService,
     private readonly roleAssignments: SuperadminRoleAssignmentService,
     private readonly usernames: UsernameService,
+    private readonly loginLockout: LoginLockoutService,
+    private readonly audit: AuditService,
+    private readonly adminPasswordUnlock: AdminPasswordUnlockService,
   ) {}
 
   async create(createUserDto: CreateUserDto) {
@@ -315,6 +324,10 @@ export class UsersService {
         sanitizedData[field] = updateData[field];
       }
     }
+    // QUI-1264: una contraseña fijada por un administrador desbloquea.
+    if (sanitizedData.password) {
+      Object.assign(sanitizedData, ADMIN_UNLOCK_RESET_DATA);
+    }
 
     const update = this.prisma.users.update({
       where: { id },
@@ -331,6 +344,13 @@ export class UsersService {
     const updatedUser = await update.catch((error: unknown) =>
       this.usernames.rethrowAsConflict(error),
     );
+    if (sanitizedData.password) {
+      await this.adminPasswordUnlock.afterPasswordSet(
+        user,
+        'superadmin_users',
+        updatedUser,
+      );
+    }
 
     // Credentials never leave; the lockout stays for the unlock screen
     return omitUserCredentials(updatedUser);
@@ -649,7 +669,7 @@ export class UsersService {
     return omitUserCredentials(updatedUser);
   }
 
-  async unlock(id: number) {
+  async unlock(id: number, adminId?: number) {
     const user = await this.prisma.users.findUnique({
       where: { id },
     });
@@ -673,6 +693,20 @@ export class UsersService {
         },
       },
     });
+
+    // QUI-1264: el bloqueo del ingreso se decide por correo, en Redis.
+    const loginWasLocked = await this.loginLockout.clearAccount(updatedUser);
+    if (
+      loginWasLocked ||
+      (user.locked_until && user.locked_until > new Date())
+    ) {
+      await this.audit.logAuth(id, AuditAction.ACCOUNT_UNLOCKED, {
+        method: 'superadmin',
+        unlocked_by: adminId,
+        organization_id: updatedUser.organization_id,
+        store_id: updatedUser.main_store_id ?? undefined,
+      });
+    }
 
     return omitUserCredentials(updatedUser);
   }

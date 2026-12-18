@@ -15,6 +15,7 @@ import {
   PaymentStatus,
   ResolvedBankAccount,
 } from '../interfaces';
+import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { PaymentValidatorService } from './payment-validator.service';
 import { PaymentError, PaymentErrorCodes } from '../utils';
 import { BasePaymentProcessor } from '../interfaces/base-processor.interface';
@@ -820,6 +821,7 @@ export class PaymentGatewayService {
             // QUI-728 — cuenta bancaria de destino (bank_transfer). Nullable para
             // no romper los métodos sin cuenta (cash, card, wompi, wallet).
             bank_account_id: paymentData.bankAccountId ?? null,
+            collected_by_user_id: paymentData.collectedByUserId ?? null,
             amount: paymentData.amount,
             currency: paymentData.currency,
             state: 'pending',
@@ -961,6 +963,8 @@ export class PaymentGatewayService {
         grand_total: paymentData.amount,
         currency: paymentData.currency,
         billing_address_id: paymentData.billingAddressId,
+        seller_user_id: paymentData.sellerUserId ?? null,
+        created_by_user_id: currentCollectorUserId(),
         shipping_address_id: paymentData.shippingAddressId,
         order_items: {
           create: paymentData.items.map((item: any) => ({

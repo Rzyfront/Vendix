@@ -697,6 +697,14 @@
     color: var(--color-text-secondary, #4b5563);
   }
 
+  .item-addon {
+    margin: 0.1rem 0 0 0;
+    padding-left: 0.5rem;
+    font-size: 0.75rem;
+    color: var(--color-text-secondary, #6b7280);
+    overflow-wrap: anywhere;
+  }
+
   .item-comanda-note {
     display: inline-flex;
     align-items: center;

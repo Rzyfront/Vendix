@@ -5,6 +5,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs/operators';
 import { WishlistService, Wishlist, WishlistItem } from '../../services/wishlist.service';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
@@ -24,6 +25,7 @@ export class WishlistComponent implements OnInit {
 
   private destroy_ref = inject(DestroyRef);
   private toast_service = inject(ToastService);
+  private readonly product_options = inject(EcommerceProductOptionsService);
 
   constructor(
     private wishlist_service: WishlistService,
@@ -63,6 +65,11 @@ export class WishlistComponent implements OnInit {
   }
 
   addToCart(item: WishlistItem): void {
+    // Las adiciones se eligen en la ficha del producto.
+    if (item.product && this.product_options.hasOptions(item.product_id)) {
+      this.goToProduct(item.product.slug);
+      return;
+    }
     // Chokepoint (D3): mesa-vs-cart routing lives in `cartService.addProduct`.
     const result = this.cart_service.addProduct(
       item.product_id,

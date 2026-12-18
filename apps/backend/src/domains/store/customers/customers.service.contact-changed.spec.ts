@@ -82,6 +82,7 @@ describe('CustomersService — aviso customer.contact_changed (QUI-1256)', () =>
   });
 
   it('un cliente de la organización que entra a la tienda avisa solo la primera vez', async () => {
+    prisma.users.findFirst.mockResolvedValue({ id: 5 });
     prisma.store_users.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 1 });
     await service.linkCustomerToStore(5, STORE_ID);
     await service.linkCustomerToStore(5, STORE_ID);

@@ -131,6 +131,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AUTH_VALIDATE_001: 'La validación de autenticación falló.',
   AUTH_DUP_001: 'Ya existe un usuario con este email.',
   USER_USERNAME_TAKEN: 'Ese nombre de usuario ya está en uso.',
+  // Código de vendedor (QUI-1284). TAKEN: el servidor manda el nombre del dueño
+  // («Ese código de vendedor ya pertenece a <nombre>») y gana a este texto.
+  SELLER_CODE_REQUIRED_001: 'Escribe el código del vendedor para registrar la venta.',
+  SELLER_CODE_NOT_FOUND_001: 'No encontramos a nadie con ese código de vendedor. Revisa el código.',
+  SELLER_CODE_INACTIVE_001: 'La persona con ese código de vendedor está inactiva y no puede registrar ventas.',
+  SELLER_CODE_TAKEN_001: 'Ese código de vendedor ya pertenece a otra persona. Elige otro.',
+  SELLER_FEATURE_OFF_001: 'El código de vendedor está apagado en los ajustes del POS.',
+  SELLER_INVALID_001: 'Esa persona no puede ser vendedor de esta tienda. Elige a otra.',
   STORE_SLUG_TAKEN:
     'Ese slug ya está en uso en otra tienda de la organización. Elige otro.',
   STORE_SLUG_INVALID:
@@ -147,6 +155,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYMENT_NOT_OWNED: 'No puedes operar este pago: pertenece a otra persona.',
   PRODUCT_VARIANT_MISMATCH: 'La variante seleccionada no corresponde al producto.',
   AUTH_TOKEN_001: 'Token inválido o expirado.',
+  AUTH_ACCOUNT_LOCKED_001:
+    'Ingreso bloqueado por exceso de intentos fallidos. Si existe una cuenta con estos datos, enviamos un correo con los pasos para desbloquearla. Revisa también tu carpeta de spam.',
   AUTH_RESET_TOKEN_001: 'El enlace no es válido o caducó. Pide uno nuevo.',
   AUTH_STORE_INACTIVE_001:
     'La tienda esta inactiva. Elige otra tienda o pide que la reactiven.',

@@ -1012,6 +1012,17 @@ export class PrintLayoutComposerService {
     return f ? f.enabled !== false : true;
   }
 
+  /**
+   * QUI-1284 — campo que SOLO se imprime si la plantilla lo trae y está
+   * encendido (a diferencia de `isFieldActive`, que da `true` al id ausente).
+   * Así una plantilla guardada antes del campo no gana líneas.
+   */
+  private isFieldExplicitlyActive(section: any, keyOrId: string): boolean {
+    if (!Array.isArray(section?.fields)) return false;
+    const f = section.fields.find((field: any) => field.id === keyOrId || field.key === keyOrId);
+    return !!f && f.enabled !== false;
+  }
+
   /** Raw text: escape it wherever it is interpolated into HTML (r9 H13). */
   private getFieldCustomLabel(section: any, keyOrId: string, defaultLabel: string): string {
     if (!section?.fields || !Array.isArray(section.fields)) return defaultLabel;
@@ -1065,6 +1076,7 @@ export class PrintLayoutComposerService {
         order_number: 'document.number',
         created_at: 'document.date_formatted',
         cashier_name: 'document.cashier_name',
+        seller_name: 'document.seller_name',
         pos_terminal: 'document.pos_terminal',
         subtotal_amount: 'totals.subtotal',
         discount_amount: 'totals.discount_total',
@@ -1155,9 +1167,11 @@ export class PrintLayoutComposerService {
     const isNumActive = this.isFieldActive(section, 'order_number') && this.isFieldActive(section, 'f_num');
     const isDateActive = this.isFieldActive(section, 'order_date') && this.isFieldActive(section, 'f_date');
     const isCashierActive = this.isFieldActive(section, 'order_cashier') && this.isFieldActive(section, 'f_cashier');
+    const isSellerActive = this.isFieldExplicitlyActive(section, 'f_seller');
     const isTerminalActive = this.isFieldActive(section, 'order_terminal') && this.isFieldActive(section, 'f_terminal');
 
     const cashierLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_cashier', this.getFieldCustomLabel(section, 'order_cashier', 'Cajero')));
+    const sellerLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_seller', 'Vendedor'));
     const terminalLabel = this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_terminal', this.getFieldCustomLabel(section, 'order_terminal', 'Caja')));
 
     const numVal = mode === 'tokenized'
@@ -1169,6 +1183,9 @@ export class PrintLayoutComposerService {
     const cashierVal = mode === 'tokenized'
       ? `${cashierLabel}: <span class="vendix-token-pill" data-token="order.cashier_name">&#123;&#123; order.cashier_name &#125;&#125;</span>`
       : (doc.cashier_name ? `${cashierLabel}: ${this.compiler.escapeHtml(doc.cashier_name)}` : '');
+    const sellerVal = mode === 'tokenized'
+      ? `${sellerLabel}: <span class="vendix-token-pill" data-token="document.seller_name">&#123;&#123; document.seller_name &#125;&#125;</span>`
+      : (doc.seller_name ? `${sellerLabel}: ${this.compiler.escapeHtml(doc.seller_name)}` : '');
     const termVal = mode === 'tokenized'
       ? `${terminalLabel}: <span class="vendix-token-pill" data-token="order.pos_terminal">&#123;&#123; order.pos_terminal &#125;&#125;</span>`
       : (doc.pos_terminal ? `${terminalLabel}: ${this.compiler.escapeHtml(doc.pos_terminal)}` : '');
@@ -1180,7 +1197,7 @@ export class PrintLayoutComposerService {
 
     const extraDoc = this.renderExtraSectionFields(section, data, mode, [
       'f_num', 'order_number', 'f_date', 'order_date', 'f_cashier', 'order_cashier',
-      'f_terminal', 'order_terminal', 'f_customer_alias',
+      'f_seller', 'f_terminal', 'order_terminal', 'f_customer_alias',
     ]);
 
     return `
@@ -1189,7 +1206,7 @@ export class PrintLayoutComposerService {
           ${isNumActive ? `<div class="doc-number" data-element-id="f_num" data-section-id="sec_doc_info" data-token="order.order_number">${numVal}</div>` : ''}
           ${isDateActive ? `<div class="doc-date" data-element-id="f_date" data-section-id="sec_doc_info" data-token="order.created_at">${dateVal}</div>` : ''}
         </div>
-        ${isCashierActive && cashierVal ? `<div class="doc-cashier" data-element-id="f_cashier" data-section-id="sec_doc_info" data-token="order.cashier_name">${cashierVal}</div>` : ''}
+        ${isCashierActive && cashierVal ? `<div class="doc-cashier" data-element-id="f_cashier" data-section-id="sec_doc_info" data-token="order.cashier_name">${cashierVal}</div>` : ''}${isSellerActive && sellerVal ? `<div class="doc-cashier doc-seller" data-element-id="f_seller" data-section-id="sec_doc_info" data-token="document.seller_name">${sellerVal}</div>` : ''}
         ${isTerminalActive && termVal ? `<div class="doc-terminal" data-element-id="f_terminal" data-section-id="sec_doc_info" data-token="order.pos_terminal">${termVal}</div>` : ''}
         ${mode === 'tokenized' || doc.customer_alias ? `<div class="doc-customer-alias" data-element-id="f_customer_alias" data-section-id="sec_doc_info" data-token="document.customer_alias">${aliasVal}</div>` : ''}
         ${extraDoc}

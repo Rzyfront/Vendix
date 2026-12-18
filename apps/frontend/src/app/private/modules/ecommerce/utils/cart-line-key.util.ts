@@ -14,6 +14,10 @@
  * naturaleza. Ojo: el POS aún NO incluye `applied_price_tier_id` en su clave
  * — este util es el criterio ya extendido a la tarifa, no una copia literal.
  *
+ * Las adiciones también entran (QUI-1277): una pizza con tocineta y otra con
+ * maíz son dos líneas. Se comparan ordenadas, y sin adiciones la clave es la
+ * de siempre.
+ *
  * Se usa `?? 0` en vez de dejar `undefined`/`null` sueltos porque
  * `${undefined}` y `${null}` producen claves distintas ("undefined" vs "null")
  * para lo que semánticamente es el mismo caso: "sin variante" / "sin tarifa".
@@ -23,6 +27,9 @@ export function cartLineKey(
   productId: number,
   variantId?: number | null,
   priceTierId?: number | null,
+  optionIds?: readonly number[] | null,
 ): string {
-  return `${productId}:${variantId ?? 0}:${priceTierId ?? 0}`;
+  const base = `${productId}:${variantId ?? 0}:${priceTierId ?? 0}`;
+  const options = [...(optionIds ?? [])].sort((a, b) => a - b).join(',');
+  return options ? `${base}:${options}` : base;
 }

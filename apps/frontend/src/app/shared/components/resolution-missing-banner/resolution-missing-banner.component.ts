@@ -8,7 +8,6 @@ import { DianConfigApiService } from '../../services/dian/dian-config-api.servic
 import type { ResolutionsInUseResponse } from '../dian/resolutions-in-use.util';
 import { IconComponent } from '../icon/icon.component';
 import { DismissibleBannerComponent } from '../dismissible-banner/dismissible-banner.component';
-import { DAY_MS } from '../dismissible-banner/banner-dismiss.service';
 
 export const RESOLUTION_MISSING_BANNER_ID = 'resolution-missing';
 
@@ -29,7 +28,8 @@ export const RESOLUTION_MISSING_DETAIL_STORE =
  *
  * Only for stores with electronic invoicing ACTIVE and a user that can write
  * invoicing (register resolutions); it reads the same `resolutions/in-use` selection the numbering
- * generator uses. It can be snoozed for a day, never silenced forever.
+ * generator uses. QUI-1286: the close modal offers "remind me later" and
+ * "No volver a mostrar" (definitive for this user and store).
  */
 @Component({
   selector: 'app-resolution-missing-banner',
@@ -46,8 +46,6 @@ export const RESOLUTION_MISSING_DETAIL_STORE =
         [detail]="detail()"
         tone="warning"
         role="alert"
-        [allowForever]="false"
-        [snooze]="snoozeMs"
       >
         @if (!isOrgScope()) {
           <a class="resolution-banner__cta" routerLink="/admin/invoicing/resolutions">
@@ -85,7 +83,6 @@ export class ResolutionMissingBannerComponent {
 
   readonly bannerId = RESOLUTION_MISSING_BANNER_ID;
   readonly title = RESOLUTION_MISSING_TITLE;
-  readonly snoozeMs = DAY_MS;
 
   readonly isOrgScope = computed(() => this.authFacade.fiscalScope() === 'ORGANIZATION');
 

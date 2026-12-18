@@ -2333,8 +2333,8 @@ export class PosProductSelectionComponent {
    * selector and returns true (the line is added from `onOptionsConfirmed`).
    * Returns false — and changes nothing — when there are no groups or the
    * setting is off, so the regular flow continues exactly as before.
-   * Add-ons are only sold in scheduled orders, and a table never schedules:
-   * with an open table session the product is added plain.
+   * QUI-1277: the same selector serves counter sales, open tables and scheduled
+   * orders; the server validates the same rules in every channel.
    */
   private async openOptionSelectorIfNeeded(
     product: any,
@@ -2344,7 +2344,6 @@ export class PosProductSelectionComponent {
     // QUI-1001: add-ons follow their industry rule (`products_option_groups`,
     // restaurant only); other industries add the plain product.
     if (!this.menuFilter.industryAllowsModule('products_option_groups')) return false;
-    if (this.restaurantIntegration.currentTableSession() != null) return false;
     if (product.pricing_type === 'weight' || this.requiresSerials(product)) {
       return false;
     }
@@ -2360,7 +2359,12 @@ export class PosProductSelectionComponent {
     // (PUT /items y el editor no las persisten). Con grupos opcionales el
     // producto entra solo, igual que en mesa; con un grupo obligatorio no se
     // puede vender sin adiciones y se avisa sin agregar nada.
-    if (this.cartService.cartState().linkedOrderId != null) {
+    // QUI-1277: la cuenta abierta de una mesa sí las recibe, por su propio
+    // endpoint (`onOptionsConfirmed`).
+    if (
+      this.cartService.cartState().linkedOrderId != null &&
+      this.linkedTableSession() == null
+    ) {
       const required = groups.some(
         (group) => group.is_required || Number(group.min_select ?? 0) > 0,
       );
@@ -2392,6 +2396,11 @@ export class PosProductSelectionComponent {
     const { product, variant } = pending;
 
     this.addingToCart.add(product.id);
+    const tableSession = this.linkedTableSession();
+    if (tableSession) {
+      this.addOptionsToOpenTable(tableSession, product, variant, selection);
+      return;
+    }
     this.cartService
       .addToCart({
         product,
@@ -2414,6 +2423,51 @@ export class PosProductSelectionComponent {
         error: (error) => {
           this.addingToCart.delete(product.id);
           this.handleAddToCartError(error, product, variant ?? undefined, 1);
+        },
+      });
+  }
+
+  /** Sesión de mesa cuya cuenta es el pedido que está editando el carrito. */
+  private linkedTableSession() {
+    const orderId = this.cartService.cartState().linkedOrderId;
+    const session = this.restaurantIntegration.currentTableSession();
+    return orderId != null && session?.order_id === orderId ? session : null;
+  }
+
+  /** La cuenta ya vive en el servidor: se agrega allí y se recarga el carrito. */
+  private addOptionsToOpenTable(
+    session: { id: number; order_id: number },
+    product: any,
+    variant: PosProductVariant | null,
+    selection: PosOptionSelection,
+  ): void {
+    this.restaurantIntegration
+      .addItemsToTableSession(session.id, [
+        {
+          product_id: Number(product.id),
+          quantity: 1,
+          ...(variant ? { product_variant_id: Number(variant.id) } : {}),
+          option_ids: selection.option_ids,
+          ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
+        },
+      ])
+      .pipe(
+        switchMap(() => this.cartService.adoptOrder(session.order_id)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: () => {
+          this.addingToCart.delete(product.id);
+          this.toastService.success(`${product.name} agregado a la mesa`);
+          this.productAddedToCart.emit({ product, quantity: 1 });
+        },
+        error: (error) => {
+          this.addingToCart.delete(product.id);
+          this.toastService.error(
+            typeof error === 'string'
+              ? error
+              : error?.message || 'No se pudo agregar el producto a la mesa',
+          );
         },
       });
   }

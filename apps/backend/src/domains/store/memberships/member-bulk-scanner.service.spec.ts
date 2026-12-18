@@ -404,6 +404,32 @@ describe('MemberBulkScannerService (scan)', () => {
         expect(customersMock.linkCustomerToStore).toHaveBeenCalledWith(10, 5);
         expect(result.succeeded).toBe(1);
       });
+
+      it('commit: si el enlace rechaza al cliente falla su fila y siguen las demás', async () => {
+        const message = 'Ese cliente no existe en esta organización.';
+        customersMock.linkCustomerToStore.mockImplementation(async (id: number) => {
+          if (id === 10) throw new VendixHttpException(ErrorCodes.CUST_FIND_001, message);
+        });
+        const result = await runInStore(() =>
+          service.commitRoster({
+            plans: [{ ref_index: 0, status: 'existing', plan_id: 12 }],
+            members: [10, 11].map((existing_customer_id, i) => ({
+              row_number: i + 1, plan_ref_index: 0, existing_customer_id, status: 'active',
+            })),
+          } as any),
+        );
+        expect(result.results).toEqual([
+          { row_number: 1, status: 'error', error: message },
+          expect.objectContaining({ row_number: 2, status: 'success', customer_id: 11 }),
+        ]);
+        expect(membershipsMock.createFromImport).toHaveBeenCalledTimes(1);
+      });
+
+      it('commit: un fallo técnico del enlace se anota y el alta continúa', async () => {
+        customersMock.linkCustomerToStore.mockRejectedValue(new Error('db'));
+        jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+        expect((await commit()).succeeded).toBe(1);
+      });
     });
   });
 });

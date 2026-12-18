@@ -186,6 +186,10 @@ export interface StationLineCharge {
   /** `none`: the quote was read and the station asks nothing (tells it apart from a quote never read). */
   mode: 'rental' | 'consumable' | 'none';
   min_amount: number;
+  /** QUI-1283: only to explain the deposit (`rental`: value it is part of; `consumable`: the station rules). */
+  total_amount?: number;
+  leftover_policy?: 'refund_or_credit' | 'minimum_spend';
+  accumulates_consumption?: boolean;
 }
 
 export interface CartDiscount {
@@ -511,6 +515,22 @@ export interface CartValidationError {
   field: string;
   message: string;
   itemId?: string;
+}
+
+/**
+ * QUI-1277 — `option_ids` que la caja manda al servidor por línea. Viaja
+ * siempre (vacío si no se eligió nada) cuando la caja ofrece el selector, así
+ * el servidor exige los grupos obligatorios. Las líneas por peso o con
+ * seriales nunca abren el selector: van sin el campo, como la app móvil.
+ */
+export function posLineOptionIds(
+  item: Pick<CartItem, 'option_ids' | 'product'>,
+): number[] | undefined {
+  if (item.option_ids?.length) return item.option_ids;
+  if (item.product?.pricing_type === 'weight' || item.product?.requires_serial_numbers === true) {
+    return undefined;
+  }
+  return [];
 }
 
 /**

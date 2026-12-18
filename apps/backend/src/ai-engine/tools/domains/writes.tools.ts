@@ -1626,6 +1626,35 @@ interface CustomerUpsert {
   changes: ToolPreview['changes'];
 }
 
+/** Quién tiene ya un correo; solo se nombra a los clientes de esta tienda. */
+function describeEmailOwner(
+  email: string,
+  user: any,
+  storeId: number,
+): {
+  owner: 'store_customer' | 'other_store_customer' | 'other';
+  message: string;
+} {
+  if (!(user.user_roles ?? []).length) {
+    return {
+      owner: 'other',
+      message: `El correo ${email} ya está en uso en la organización.`,
+    };
+  }
+  const inStore = (user.store_users ?? []).some(
+    (link: { store_id: number }) => link.store_id === storeId,
+  );
+  return inStore
+    ? {
+        owner: 'store_customer',
+        message: `El correo ${email} ya lo tiene ${fullName(user) || `el usuario ${user.id}`}.`,
+      }
+    : {
+        owner: 'other_store_customer',
+        message: `El correo ${email} ya lo tiene un cliente de otra tienda.`,
+      };
+}
+
 export function createCustomerWriteTools(
   deps: CustomerWriteToolDeps,
 ): RegisteredTool[] {
@@ -1767,17 +1796,21 @@ export function createCustomerWriteTools(
           );
         if (emailConflict) {
           // QUI-1265: find_customer solo ve los clientes de esta tienda.
-          const otherStoreCustomer =
-            (emailConflict.user_roles ?? []).length > 0 &&
-            !(emailConflict.store_users ?? []).some(
-              (link: { store_id: number }) => link.store_id === storeId,
-            );
+          const { owner, message } = describeEmailOwner(
+            email,
+            emailConflict,
+            storeId,
+          );
           return failure(
             newLabel,
-            `El correo ${email} ya lo tiene ${fullName(emailConflict) || `el usuario ${emailConflict.id}`}.`,
-            otherStoreCustomer
-              ? 'Es cliente de otra tienda de la organización: indica al usuario que lo agregue desde Clientes o el POS, creándolo con ese correo y eligiendo «Agregar a esta tienda».'
-              : 'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
+            message,
+            {
+              store_customer:
+                'Usa find_customer para localizarlo y edítalo pasando su customer_id.',
+              other_store_customer:
+                'Es cliente de otra tienda de la organización: indica al usuario que lo agregue desde Clientes o el POS, creándolo con ese correo y eligiendo «Agregar a esta tienda».',
+              other: 'Pide otro correo para el cliente.',
+            }[owner],
           );
         }
       }
@@ -1939,7 +1972,8 @@ export function createCustomerWriteTools(
       if (emailConflict) {
         return failure(
           currentLabel,
-          `El correo ${payload.email} ya lo tiene ${fullName(emailConflict) || `el usuario ${emailConflict.id}`}.`,
+          describeEmailOwner(String(payload.email), emailConflict, storeId)
+            .message,
         );
       }
     }

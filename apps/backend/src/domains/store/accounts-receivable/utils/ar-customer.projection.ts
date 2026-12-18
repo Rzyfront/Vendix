@@ -1,13 +1,16 @@
 import { Prisma } from '@prisma/client';
 import { customerDisplayName } from '../../../../common/helpers/customer-display-name.helper';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { storeAddressWhere } from '../../customers/store-address-where';
 
 /**
  * QUI-1113 (FQ8) — Datos del deudor que la cartera necesita para cobrar:
  * nombre (razón social para personas jurídicas), documento, contacto y la
  * dirección principal. Antes solo se leía `first_name + last_name`, así que un
  * cliente jurídico (solo `legal_name`) salía «—» en la lista y el detalle.
+ * La dirección es la de la tienda de la sesión o una sin tienda.
  */
-export const AR_CUSTOMER_SELECT = {
+export const arCustomerSelect = () => ({
   id: true,
   first_name: true,
   last_name: true,
@@ -18,6 +21,7 @@ export const AR_CUSTOMER_SELECT = {
   document_number: true,
   verification_digit: true,
   addresses: {
+    where: storeAddressWhere(RequestContextService.getStoreId()),
     orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
     take: 1,
     select: {
@@ -28,9 +32,9 @@ export const AR_CUSTOMER_SELECT = {
       phone_number: true,
     },
   },
-} satisfies Prisma.usersSelect;
+}) satisfies Prisma.usersSelect;
 
-export type ArCustomerRow = Prisma.usersGetPayload<{ select: typeof AR_CUSTOMER_SELECT }>;
+export type ArCustomerRow = Prisma.usersGetPayload<{ select: ReturnType<typeof arCustomerSelect> }>;
 
 export interface ArCustomerView {
   id: number;

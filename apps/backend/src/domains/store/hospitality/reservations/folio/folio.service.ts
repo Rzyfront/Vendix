@@ -1141,6 +1141,7 @@ export class LodgingFolioService {
             state: 'succeeded',
             paid_at: now,
             store_payment_method_id: method.id,
+            collected_by_user_id: user_id ?? null,
             transaction_id,
             // Booked as a customer advance (2805): the folio invoice crosses it.
             gateway_response: {
@@ -1212,7 +1213,15 @@ export class LodgingFolioService {
         }
         const rows = await tx.lodging_deposits.findMany({
           where: { store_id, reservation_id },
-          select: { kind: true, status: true, amount: true },
+          select: {
+            kind: true,
+            status: true,
+            amount: true,
+            method: true,
+            payment_link_id: true,
+            created_by_user_id: true,
+          },
+          orderBy: { id: 'asc' },
         });
         const heldCents = toCents(depositTotals(rows).balance.toString());
         if (heldCents <= 0) {
@@ -1237,6 +1246,15 @@ export class LodgingFolioService {
         const amount = amountCents / 100;
         const now = new Date();
         const applied = rows.filter((row) => row.kind === 'applied').length;
+        // QUI-1284: aplicar el anticipo no es cobrarlo; cobró quien lo recibió. Un
+        // link pendiente o cancelado no recibió nada, y uno pagado entró en línea:
+        // su fila guarda a quien generó el link, que no cobró.
+        const received = rows
+          .filter((row) => row.kind === 'received' && row.status === 'completed')
+          .at(-1);
+        const collectedOnline =
+          received != null &&
+          (received.payment_link_id != null || received.method === 'wompi_link');
         const payment = await tx.payments.create({
           data: {
             order_id: order.id,
@@ -1245,6 +1263,9 @@ export class LodgingFolioService {
             currency: order.currency,
             state: 'succeeded',
             paid_at: now,
+            collected_by_user_id: collectedOnline
+              ? null
+              : (received?.created_by_user_id ?? null),
             transaction_id: `FOLIO-${folio.id}-DEPOSIT-${applied + 1}`,
             gateway_response: {
               lodging_folio: {
@@ -1252,6 +1273,7 @@ export class LodgingFolioService {
                 created_by_user_id: user_id,
                 accounting: 'customer_advance',
                 source: 'deposit',
+                ...(collectedOnline ? { collected_online: true } : {}),
               },
             },
             updated_at: now,

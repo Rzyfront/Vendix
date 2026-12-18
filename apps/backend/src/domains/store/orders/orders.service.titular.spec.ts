@@ -36,6 +36,9 @@ describe('OrdersService — contrato titular (BE-2)', () => {
     order_financial_accounts: { findMany: jest.fn() },
     store_settings: { findFirst: jest.fn() },
     accounts_receivable: { findFirst: jest.fn() },
+    // QUI-1284 — findOne: abonos de Cartera sin `payment_id`.
+    ar_payments: { findMany: jest.fn(async () => []) },
+    users: { findMany: jest.fn(async () => []) },
   };
   const orderFlow = { forceOrderState: jest.fn(), cancelOrder: jest.fn() };
   const invoicing = { update: jest.fn() };

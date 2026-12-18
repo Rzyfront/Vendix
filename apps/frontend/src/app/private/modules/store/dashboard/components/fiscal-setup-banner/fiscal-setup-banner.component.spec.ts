@@ -12,6 +12,23 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { FiscalOperationsService } from '../../../../fiscal-operations/services/fiscal-operations.service';
 import { FiscalConfigChecklist } from '../../../../fiscal-operations/interfaces/fiscal-operations.interface';
 import { phoneLayout } from '../../../../../../shared/testing/phone-layout';
+import {
+  bannerModal,
+  chooseInBannerModal,
+} from '../../../../../../shared/testing/banner-dismiss-modal.testing';
+
+type AreaState = 'INACTIVE' | 'WIP' | 'ACTIVE' | 'LOCKED';
+/** Fiscal status block with the given area states and completed wizard steps. */
+const status = (
+  states: Partial<Record<'invoicing' | 'accounting' | 'payroll', AreaState>> = {},
+  completed: string[] = [],
+) =>
+  Object.fromEntries(
+    (['invoicing', 'accounting', 'payroll'] as const).map((area) => [
+      area,
+      { state: states[area] ?? 'INACTIVE', wizard: { completed_steps: completed } },
+    ]),
+  );
 
 const item = (key: string, complete: boolean) => ({
   key,
@@ -25,11 +42,16 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
   const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
   const owner = signal(true);
   const permissions = signal<string[]>([]);
+  const fiscalStatus = signal<unknown>(status({ accounting: 'ACTIVE' }));
   let getConfigChecklist: jasmine.Spy;
 
-  const checklist = (items: ReturnType<typeof item>[]): FiscalConfigChecklist => ({
+  /** QUI-1286: identity loaded (the wizard was started) unless the test says otherwise. */
+  const checklist = (
+    items: ReturnType<typeof item>[],
+    identityComplete = true,
+  ): FiscalConfigChecklist => ({
     completion_pct: 0,
-    items,
+    items: [item('fiscal_identity', identityComplete), ...items],
   });
 
   function render(response: unknown) {
@@ -50,6 +72,8 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
     fiscalScope.set('STORE');
     owner.set(true);
     permissions.set([]);
+    fiscalStatus.set(status({ accounting: 'ACTIVE' }));
+    localStorage.clear();
     getConfigChecklist = jasmine.createSpy('getConfigChecklist');
     TestBed.configureTestingModule({
       imports: [FiscalSetupBannerComponent],
@@ -62,6 +86,11 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
             fiscalScope,
             isOwner: () => owner(),
             hasPermission: (p: string) => permissions().includes(p),
+            fiscalStatus,
+            userId: signal(7),
+            userStore: signal({ id: 3 }),
+            userOrganization: signal({ id: 1 }),
+            selectedAppType: signal('STORE_ADMIN'),
           },
         },
         { provide: FiscalOperationsService, useValue: { getConfigChecklist } },
@@ -69,7 +98,10 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
     });
   });
 
-  afterEach(() => TestBed.resetTestingModule());
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    localStorage.clear();
+  });
 
   it('con piezas pendientes muestra una línea corta con «Revisar» y nada del detalle', () => {
     const fixture = render(checklist([item('a', true), item('b', false), item('c', false)]));
@@ -167,5 +199,56 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
     permissions.set([FISCAL_SETUP_BANNER_PERMISSION]);
     const fixture = render(checklist([item('b', false)]));
     expect(banner(fixture.nativeElement)).not.toBeNull();
+  });
+
+  it('QUI-1286: tienda que nunca empezó el asistente fiscal no lo ve', () => {
+    fiscalStatus.set(status());
+    const fixture = render(checklist([item('b', false), item('c', false)], false));
+    expect(banner(fixture.nativeElement)).toBeNull();
+  });
+
+  it('QUI-1286: con un área configurada pero sin identidad fiscal cargada no lo ve', () => {
+    const fixture = render(checklist([item('b', false)], false));
+    expect(banner(fixture.nativeElement)).toBeNull();
+  });
+
+  it('QUI-1286: con la identidad cargada pero ninguna área configurada no lo ve', () => {
+    fiscalStatus.set(status());
+    const fixture = render(checklist([item('b', false)]));
+    expect(banner(fixture.nativeElement)).toBeNull();
+  });
+
+  it('QUI-1286: identidad cargada + un paso de área del asistente (impuestos) sí lo ve', () => {
+    fiscalStatus.set(status({}, ['area_selection', 'legal_data', 'default_taxes']));
+    const fixture = render(checklist([item('b', false)]));
+    expect(text(banner(fixture.nativeElement))).toBe('Falta 1 configuración fiscal Revisar');
+  });
+
+  it('QUI-1286: la X abre el modal; Escape lo cierra y el aviso sigue', async () => {
+    const fixture = render(checklist([item('b', false)]));
+    const el: HTMLElement = fixture.nativeElement;
+    const close = el.querySelector<HTMLButtonElement>('[data-testid="fiscal-setup-banner-close"]')!;
+    expect(close.getAttribute('aria-label')).toBe('Ocultar aviso de configuración fiscal');
+    close.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(bannerModal()).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(bannerModal()).toBeNull();
+    expect(banner(el)).not.toBeNull();
+  });
+
+  it('QUI-1286: «No volver a mostrar» lo oculta para esta persona y tienda', async () => {
+    const fixture = render(checklist([item('b', false)]));
+    const el: HTMLElement = fixture.nativeElement;
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true }, '[data-testid="fiscal-setup-banner-close"]');
+    await fixture.whenStable();
+    expect(banner(el)).toBeNull();
+    const raw = JSON.parse(
+      localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-setup')!,
+    );
+    expect(raw.type).toBe('forever');
   });
 });

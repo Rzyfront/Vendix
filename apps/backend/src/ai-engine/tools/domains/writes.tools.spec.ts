@@ -130,6 +130,31 @@ describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () =
     expect(preview).toContain(expected);
     expect(preview).not.toContain(absent);
   });
+
+  describe.each([
+    ['crear', { first_name: 'Luis', last_name: 'Gómez' }],
+    ['editar', { customer_id: 20 }],
+  ])('%s: correo en uso (QUI-1281)', (_name, args) => {
+    const previewWith = async (owner: object) => {
+      customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({ ...ana, ...owner });
+      const preview = await tool.preview!({ ...args, email: 'uso@x.co' }, ctx);
+      expect(preview.status).toBe('error');
+      return JSON.stringify(preview);
+    };
+
+    it.each([
+      ['cliente de otra tienda', { user_roles: [{ id: 1 }], store_users: [{ store_id: 1 }] }],
+      ['personal', { user_roles: [], store_users: [{ store_id: 2 }] }],
+    ])('%s: responde sin ficha', async (_owner, owner) => {
+      const preview = await previewWith(owner);
+      expect(preview).toContain('uso@x.co');
+      expect(preview).not.toMatch(/Ana|Pérez|usuario 10/);
+    });
+
+    it('cliente de esta tienda: lo nombra', async () => {
+      expect(await previewWith({ user_roles: [{ id: 1 }], store_users: [{ store_id: 2 }] })).toContain('Ana Pérez');
+    });
+  });
 });
 
 describe('writes.tools · adjust_stock pre-verificación guiada del conteo', () => {

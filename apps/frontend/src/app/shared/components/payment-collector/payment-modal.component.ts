@@ -41,6 +41,8 @@ import type {
       [dialog]="dialog()"
       (closed)="onModalClosed()"
     >
+      <!-- Datos propios del cobro que abre el modal, antes de los métodos. -->
+      <ng-content select="[paymentHeader]" />
       <app-payment-collector
         #collector
         [amount]="amount()"

@@ -152,6 +152,7 @@ describe('StoreUserManagementService.create — rol inicial (QUI-1276)', () => {
           throw error;
         },
       } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
     actAs('admin');
   });

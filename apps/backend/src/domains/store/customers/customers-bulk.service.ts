@@ -693,8 +693,14 @@ export class CustomersBulkService {
           details?.kind === 'email' &&
           owner?.in_store === false &&
           !!docKey &&
-          docKey ===
-            `${details.existing_customer_document_type}:${details.existing_customer_document_number}`;
+          typeof details.existing_customer_id === 'number' &&
+          (await this.customersService
+            .customerHasDocument(
+              details.existing_customer_id,
+              docKey.split(':')[0],
+              docKey.split(':')[1],
+            )
+            .catch(() => false));
         if (
           errorCode === 'SYS_CONFLICT_001' &&
           (details?.kind === 'document' || sameIdentity) &&

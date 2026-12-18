@@ -137,6 +137,8 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['direct', 'notification'], originIn: [{ member: 'responseOutboundLog' }, { member: 'requesterOutboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterStatusUpdate', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
   { file: 'domains/auth/auth.service.ts', member: 'registerCustomer', calls: 1 , origins: ['notification'] },
+  // QUI-1264: same call for both; only a store customer carries the context.
+  { file: 'domains/auth/auth.service.ts', member: 'notifyAccountLocked', calls: 1, origins: ['notification'] },
   // Shared by staff and customers: `forgotPasswordCustomer` passes the
   // context, and the panel `forgotPassword` passes it through
   // `panelResetOutboundLog`, whose `exclude_recipient` keeps only accounts

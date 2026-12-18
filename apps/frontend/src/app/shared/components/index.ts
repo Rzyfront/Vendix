@@ -5,6 +5,7 @@ export {
   AI_DISCARDED_ROW_CLASSES,
 } from './ai-discard-toggle/ai-discard-toggle.component';
 export { AlertBannerComponent } from './alert-banner/alert-banner.component';
+export { StationDepositLegendComponent } from './station-deposit-legend/station-deposit-legend.component';
 export { ConfirmationModalComponent } from './confirmation-modal/confirmation-modal.component';
 export { DianResolutionScannerModalComponent } from './dian-resolution-scanner/dian-resolution-scanner-modal.component';
 export { RESOLUTION_SCAN_FIELD_LABELS } from './dian-resolution-scanner/interfaces/resolution-scan-result.interface';

@@ -7,6 +7,8 @@ export const HELP_DISCOVERY_QUERIES_ES: Record<string, string[]> = {
     'explícame paso a paso cómo anular una venta',
     'quiero aprender a usar el inventario',
     'hay algún tutorial de la facturación electrónica',
+    'muéstrame los tutoriales que hay',
+    'enséñame a hacer mi primera venta',
     'cómo configuro los impuestos de mi tienda',
     'necesito ayuda para entender el módulo de compras',
   ],

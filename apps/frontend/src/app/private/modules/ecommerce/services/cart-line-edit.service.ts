@@ -59,6 +59,7 @@ export class CartLineEditService {
       product_id: item.product_id,
       product_variant_id: item.product_variant_id || undefined,
       price_tier_id: item.price_tier?.id,
+      option_ids: item.options?.option_ids,
     };
   }
 }
