@@ -830,6 +830,8 @@ export interface CashRegisterSettings {
   track_non_cash_payments: boolean;
   /** QUI-1171 — «Cierre de caja ciego». Ausente = false (cierre normal). */
   blind_close?: boolean;
+  /** QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = false. */
+  include_products_in_close?: boolean;
 }
 
 export type VariableBarcodePreset =

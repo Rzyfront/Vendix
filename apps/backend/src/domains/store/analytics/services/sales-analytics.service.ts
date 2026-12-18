@@ -40,6 +40,11 @@ import {
 } from '../analytics-metrics.contract';
 import { collectedByWhere, staffCreatorWhere } from '../../sellers/order-people.util';
 import {
+  computeSessionProductSales,
+  filterSortSessionProductRows,
+  type SessionProductSalesDb,
+} from './session-product-sales.calculator';
+import {
   ORDER_PAYMENT_MEANS_INCLUDE,
   resolveOrderPaymentLabel,
   type OrderPaymentForMeans,
@@ -402,6 +407,12 @@ export class SalesAnalyticsService {
     const tz = await this.getStoreTimezone();
     const { startDate, endDate } = parseDateRange(query, tz);
 
+    // QUI-1288 — con Caja o Sesión el reporte usa el cálculo de «Productos
+    // vendidos» de la sesión: mismas cifras que el detalle y el cierre.
+    if (query.cash_session_id != null || query.cash_register_id != null) {
+      return this.getSalesByProductForCashSessions(query, startDate, endDate);
+    }
+
     const groupWhere: any = {
       // [resid-fiscal] — Excluir cancelados en el top de productos vendidos
       // y en el conteo de grupos. Sin filtro, los total_price inflados por
@@ -593,6 +604,139 @@ export class SalesAnalyticsService {
         profit_margin: profitMargin,
       };
     });
+  }
+
+  /**
+   * QUI-1288 — «Por Producto» filtrado por Caja y/o Sesión de caja.
+   *
+   * - Sesión: esa sesión de la tienda (y de la caja, si también llega); el
+   *   período no la recorta, para que la cifra sea la del detalle.
+   * - Solo Caja: sus sesiones abiertas dentro del período.
+   * - Vendedor: se combina con ambos.
+   * Las filas son por producto y variante (`row_key`), con lo devuelto en la
+   * sesión aparte; `revenue` es el monto bruto neto de devoluciones.
+   */
+  private async getSalesByProductForCashSessions(
+    query: SalesAnalyticsQueryDto,
+    startDate: Date,
+    endDate: Date,
+  ) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    const sessions = await this.prisma.cash_register_sessions.findMany({
+      where: {
+        store_id: storeId,
+        ...(query.cash_session_id != null
+          ? { id: query.cash_session_id }
+          : { opened_at: { gte: startDate, lte: endDate } }),
+        ...(query.cash_register_id != null && {
+          cash_register_id: query.cash_register_id,
+        }),
+      },
+      select: { id: true },
+    });
+
+    const result = await computeSessionProductSales(
+      this.prisma.withoutScope() as unknown as SessionProductSalesDb,
+      {
+        store_id: storeId,
+        session_ids: sessions.map((s) => s.id),
+        seller_user_ids: query.seller_user_id,
+      },
+    );
+    const rows = filterSortSessionProductRows(result.rows, {
+      sort: 'amount_desc',
+    }).map((r) => ({
+      row_key: r.row_key,
+      product_id: r.product_id,
+      product_variant_id: r.product_variant_id,
+      product_name: r.variant_name
+        ? `${r.product_name} - ${r.variant_name}`
+        : r.product_name,
+      sku: r.sku ?? '',
+      unit: r.unit,
+      units_sold: r.sold_quantity,
+      units_returned: r.returned_quantity,
+      units_net: r.net_quantity,
+      revenue: r.gross_amount,
+      discount_amount: r.discount_amount,
+      tax_amount: r.tax_amount,
+      net_amount: r.net_amount,
+      average_price:
+        r.sold_quantity > 0 ? round2(r.sold_amount / r.sold_quantity) : 0,
+      profit_margin: null,
+    }));
+
+    if (query.page !== undefined && query.limit !== undefined) {
+      const page = query.page;
+      const limit = query.limit;
+      return {
+        data: rows.slice((page - 1) * limit, page * limit),
+        meta: {
+          pagination: {
+            total: rows.length,
+            page,
+            limit,
+            total_pages: Math.ceil(rows.length / limit),
+          },
+        },
+      };
+    }
+    return rows;
+  }
+
+  /**
+   * QUI-1288 — opciones de los filtros Caja y Sesión de «Por Producto»: cajas
+   * de la tienda y sus sesiones abiertas en el período (las 200 más recientes).
+   * Sin montos.
+   */
+  async getCashSessionFilterOptions(query: SalesAnalyticsQueryDto) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const tz = await this.getStoreTimezone();
+    const { startDate, endDate } = parseDateRange(query, tz);
+    const [registers, sessions] = await Promise.all([
+      this.prisma.cash_registers.findMany({
+        where: { store_id: storeId },
+        select: { id: true, name: true, is_active: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.cash_register_sessions.findMany({
+        where: {
+          store_id: storeId,
+          opened_at: { gte: startDate, lte: endDate },
+          ...(query.cash_register_id != null && {
+            cash_register_id: query.cash_register_id,
+          }),
+        },
+        select: {
+          id: true,
+          cash_register_id: true,
+          status: true,
+          opened_at: true,
+          closed_at: true,
+          register: { select: { name: true } },
+          opened_by_user: { select: { first_name: true, last_name: true } },
+        },
+        orderBy: { opened_at: 'desc' },
+        take: 200,
+      }),
+    ]);
+    return {
+      registers,
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        cash_register_id: s.cash_register_id,
+        register_name: s.register?.name ?? null,
+        status: s.status,
+        opened_at: s.opened_at,
+        closed_at: s.closed_at,
+        opened_by_name: s.opened_by_user
+          ? `${s.opened_by_user.first_name ?? ''} ${s.opened_by_user.last_name ?? ''}`.trim()
+          : null,
+      })),
+    };
   }
 
   /**

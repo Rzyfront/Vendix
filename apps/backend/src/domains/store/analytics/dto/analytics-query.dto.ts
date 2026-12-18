@@ -89,6 +89,18 @@ export class SalesAnalyticsQueryDto extends AnalyticsQueryDto {
   @Transform(normalizeIntMultiValue)
   @IsInt({ each: true })
   collected_by_user_id?: number[];
+
+  /** QUI-1288 · «Por Producto»: sesiones de esta caja abiertas en el período. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  cash_register_id?: number;
+
+  /** QUI-1288 · «Por Producto»: una sesión de caja (el período no la recorta). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  cash_session_id?: number;
 }
 
 export class ProductsAnalyticsQueryDto extends AnalyticsQueryDto {

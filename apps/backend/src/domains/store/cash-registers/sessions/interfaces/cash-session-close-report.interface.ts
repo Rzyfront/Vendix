@@ -87,6 +87,22 @@ export interface CashSalesSummary {
 }
 
 /**
+ * QUI-1288 — resumen de productos del cierre impreso (solo con la opción
+ * «Incluir productos vendidos en el cierre»). Mismo cálculo que «Productos
+ * vendidos» del detalle de la sesión.
+ */
+export interface CashCloseProductsSold {
+  rows: {
+    name: string;
+    /** Unidad de los productos por peso; null = unidades. */
+    unit: string | null;
+    net_quantity: number;
+    net_amount: number;
+  }[];
+  totals: { net_quantity: number; net_amount: number };
+}
+
+/**
  * Reporte consolidado de una sesión de caja
  * (`GET store/cash-registers/sessions/:id/close-report`).
  *
@@ -170,5 +186,7 @@ export interface CashSessionCloseReport {
     coupons: { code: string; count: number; total: number }[];
     other: { count: number; total: number };
   };
+  /** QUI-1288 — solo presente con la opción de la tienda activa. */
+  products_sold?: CashCloseProductsSold;
   generated_at: string;
 }

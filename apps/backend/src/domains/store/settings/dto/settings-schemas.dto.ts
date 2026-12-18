@@ -440,6 +440,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   blind_close?: boolean;
+
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre»: el cierre impreso
+   * agrega producto, cantidad neta y monto neto. Apagado por defecto.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  include_products_in_close?: boolean;
 }
 
 /**

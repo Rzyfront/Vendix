@@ -17,6 +17,7 @@ import {
   CashSessionCloseReport,
 } from '../services/pos-cash-register.service';
 import { CashSessionReportComponent } from './cash-session-report.component';
+import { CashSessionProductsComponent } from './cash-session-products.component';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -31,7 +32,7 @@ export const BLIND_CLOSE_OPEN_NOTICE =
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent],
+  imports: [DatePipe, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -104,6 +105,31 @@ export const BLIND_CLOSE_OPEN_NOTICE =
             <app-icon name="info" [size]="16"></app-icon>
             <span>Cierre de caja ciego activo: el detalle de la caja lo ve el administrador en Cajas registradoras.</span>
           </div>
+        } @else {
+        <!-- QUI-1288: pestañas Resumen / Productos vendidos -->
+        @if (!blindOpenNotice()) {
+          <div class="sd-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="sd-tab"
+              [class.sd-tab-active]="activeTab() === 'summary'"
+              [attr.aria-selected]="activeTab() === 'summary'"
+              (click)="activeTab.set('summary')"
+            >Resumen</button>
+            <button
+              type="button"
+              role="tab"
+              class="sd-tab"
+              data-testid="session-products-tab"
+              [class.sd-tab-active]="activeTab() === 'products'"
+              [attr.aria-selected]="activeTab() === 'products'"
+              (click)="activeTab.set('products')"
+            >Productos vendidos</button>
+          </div>
+        }
+        @if (activeTab() === 'products' && !blindOpenNotice()) {
+          <app-cash-session-products [sessionId]="session()!.id"></app-cash-session-products>
         } @else {
         <!-- Summary Cards -->
         <div class="sd-cards">
@@ -238,6 +264,7 @@ export const BLIND_CLOSE_OPEN_NOTICE =
           </div>
         }
         }
+        }
       </div>
 
       <!-- Footer -->
@@ -295,6 +322,32 @@ export const BLIND_CLOSE_OPEN_NOTICE =
       font-size: 14px;
       color: var(--color-neutral-600);
       margin: 0;
+    }
+
+    .sd-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--color-surface-secondary);
+    }
+
+    .sd-tab {
+      flex: 1;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 14px;
+      font-weight: 500;
+      background: transparent;
+      color: var(--color-neutral-600);
+      cursor: pointer;
+    }
+
+    .sd-tab-active {
+      background: var(--color-surface);
+      color: var(--color-text-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
     }
 
     .sd-body {
@@ -633,6 +686,8 @@ export class PosSessionDetailModalComponent {
   readonly renderedAiSummary = signal('');
 
   readonly report = signal<CashSessionCloseReport | null>(null);
+  /** QUI-1288 — pestaña visible del detalle. */
+  readonly activeTab = signal<'summary' | 'products'>('summary');
   readonly reportLoading = signal(false);
   readonly printing = signal(false);
   /**
@@ -683,6 +738,7 @@ export class PosSessionDetailModalComponent {
         untracked(() => {
           this.movements.set([]);
           this.report.set(null);
+          this.activeTab.set('summary');
           this.blindOpenNotice.set(false);
           this.totalSales.set(0);
           this.totalRefunds.set(0);

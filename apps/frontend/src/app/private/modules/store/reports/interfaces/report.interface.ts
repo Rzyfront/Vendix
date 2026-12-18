@@ -120,12 +120,13 @@ export interface ReportAdaptedData {
  * `optionsSource: 'categories'` se pinta como select de categorías y
  * `optionsSource: 'plants'` como select de plantas de manufactura y
  * `optionsSource: 'staff'` como select de personal de la tienda (vendedor, cobrador).
+ * `optionsSource: 'cash_registers' | 'cash_sessions'` (QUI-1288): cajas y sesiones de caja.
  */
 export interface ReportDataFilter {
   key: string;
   label: string;
   placeholder?: string;
-  optionsSource?: 'categories' | 'plants' | 'staff';
+  optionsSource?: 'categories' | 'plants' | 'staff' | 'cash_registers' | 'cash_sessions';
 }
 
 export interface ReportRowAction {

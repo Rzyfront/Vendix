@@ -2532,10 +2532,35 @@ export class PrintLayoutComposerService {
       (promotions.length === 0 ? empty('Sin promociones') : '') +
       (coupons.length === 0 ? empty('Sin cupones') : '');
 
+    // QUI-1288 — «Productos vendidos» solo llega con la opción de la tienda
+    // activa (`products_sold`); sin ella el cierre no cambia. Cantidad y
+    // nombre a la izquierda (se parten en 58 mm), monto neto a la derecha.
+    const ps = r.products_sold;
+    const qty = (n: unknown, unit: unknown): string => {
+      const v = Number(n ?? 0) || 0;
+      const t = v.toLocaleString('es-CO', { maximumFractionDigits: 3 });
+      return unit ? `${t} ${String(unit)}` : t;
+    };
+    const productsHtml =
+      ps && Array.isArray(ps.rows)
+        ? block(
+            'Productos vendidos',
+            ps.rows.length > 0
+              ? table(
+                  ps.rows
+                    .map((p: any) => row(`${qty(p.net_quantity, p.unit)} ${p.name ?? ''}`, fmt(p.net_amount)))
+                    .join('') +
+                    row('Total productos', fmt(ps.totals?.net_amount), 'csr-strong'),
+                )
+              : empty('Sin productos vendidos'),
+          )
+        : '';
+
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">
         ${header}
         ${top}
+        ${productsHtml}
         ${block('Descuentos', discounts)}
         <div class="csr-meta csr-printed">Impreso: ${esc(r.printed_at_formatted || '')}</div>
         <div class="csr-sign"><div>Firma cajero</div><div>Firma supervisor</div></div>

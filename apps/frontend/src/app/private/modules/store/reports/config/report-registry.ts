@@ -456,13 +456,23 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     type: 'list' as ReportType,
-    trackKey: 'product_id',
+    // QUI-1288: con Caja/Sesión hay una fila por producto y variante.
+    trackKey: 'row_key',
     columns: [
       { key: 'product_name', header: 'Producto', type: 'text' },
       { key: 'units_sold', header: 'Cantidad Vendida', type: 'number', footer: 'sum' },
+      // QUI-1288: Devuelto/Neto/Monto neto se llenan al filtrar por Caja o Sesión.
+      { key: 'units_returned', header: 'Devuelto', type: 'number', footer: 'sum' },
+      { key: 'units_net', header: 'Neto', type: 'number', footer: 'sum' },
       { key: 'revenue', header: 'Ingreso Total', type: 'currency', footer: 'sum' },
+      { key: 'net_amount', header: 'Monto Neto', type: 'currency', footer: 'sum' },
       { key: 'average_price', header: 'Precio Promedio', type: 'currency', footer: 'average' },
       { key: 'profit_margin', header: 'Margen', type: 'percentage', footer: 'average' },
+    ],
+    // QUI-1288: misma cifra que «Productos vendidos» del detalle de la sesión.
+    dataFilters: [
+      { key: 'cash_register_id', label: 'Caja', placeholder: 'Todas', optionsSource: 'cash_registers' },
+      { key: 'cash_session_id', label: 'Sesión de caja', placeholder: 'Todas', optionsSource: 'cash_sessions' },
     ],
     exportFilename: 'sales_by_product',
     stats: [

@@ -152,6 +152,9 @@ export class PosSettingsForm implements OnInit {
             cash_register: {
               ...(current.cash_register ?? {}),
               blind_close: current.cash_register?.blind_close ?? false,
+              // QUI-1288 — apagado por defecto: el cierre impreso no cambia.
+              include_products_in_close:
+                current.cash_register?.include_products_in_close ?? false,
             },
             tips: {
               enabled: current.tips?.enabled ?? this.authFacade.isRestaurant(),
@@ -207,6 +210,7 @@ export class PosSettingsForm implements OnInit {
       require_closing_count: new FormControl<boolean | null>(null),
       track_non_cash_payments: new FormControl<boolean | null>(null),
       blind_close: new FormControl<boolean | null>(null),
+      include_products_in_close: new FormControl<boolean | null>(null),
     }),
     barcode_scanner: new FormGroup({
       enabled: new FormControl<boolean | null>(null),
@@ -366,6 +370,12 @@ export class PosSettingsForm implements OnInit {
     return this.form.get('cash_register.blind_close') as FormControl<boolean>;
   }
 
+  get includeProductsInCloseControl(): FormControl<boolean> {
+    return this.form.get(
+      'cash_register.include_products_in_close',
+    ) as FormControl<boolean>;
+  }
+
   // Customer Queue getters
   get customerQueueEnabledControl(): FormControl<boolean> {
     return this.form.get('customer_queue.enabled') as FormControl<boolean>;
@@ -458,6 +468,7 @@ export class PosSettingsForm implements OnInit {
         this.requireClosingCountControl,
         this.trackNonCashPaymentsControl,
         this.blindCloseControl,
+        this.includeProductsInCloseControl,
         this.allowMultipleSessionsControl,
         this.autoCreateDefaultRegisterControl,
       ],

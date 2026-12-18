@@ -11,7 +11,9 @@ import {
   UseGuards,
   Sse,
   MessageEvent,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { Observable } from 'rxjs';
 import { SessionsService } from './sessions.service';
 import { MovementsService } from '../movements/movements.service';
@@ -22,6 +24,29 @@ import { OpenSessionDto } from '../dto/open-session.dto';
 import { CloseSessionDto } from '../dto/close-session.dto';
 import { CreateMovementDto } from '../dto/create-movement.dto';
 import { QuerySessionDto } from '../dto/query-session.dto';
+import { SessionProductsQueryDto } from '../dto/session-products-query.dto';
+import { buildReportBuffer } from '@common/reports/report-builder';
+import {
+  buildReportFilename,
+  sendXlsxReport,
+} from '@common/reports/report-response.util';
+import type { ReportColumn } from '@common/reports/report-column.types';
+import { toSessionProductSheetRow } from '../../analytics/services/session-product-sales.calculator';
+
+/** QUI-1288 — columnas del Excel de «Productos vendidos» (mismas que la pantalla). */
+export const SESSION_PRODUCTS_XLSX_COLUMNS: ReportColumn[] = [
+  { key: 'product', header: 'Producto', type: 'text', width: 36 },
+  { key: 'sku', header: 'SKU', type: 'text' },
+  { key: 'unit', header: 'Unidad', type: 'text' },
+  { key: 'sold_quantity', header: 'Vendido', type: 'number' },
+  { key: 'returned_quantity', header: 'Devuelto', type: 'number' },
+  { key: 'net_quantity', header: 'Neto', type: 'number' },
+  { key: 'gross_amount', header: 'Monto bruto', type: 'currency' },
+  { key: 'discount_amount', header: 'Descuentos', type: 'currency' },
+  { key: 'tax_amount', header: 'Impuestos', type: 'currency' },
+  { key: 'net_amount', header: 'Monto neto', type: 'currency' },
+  { key: 'returned_amount', header: 'Devoluciones', type: 'currency' },
+];
 
 @Controller('store/cash-registers/sessions')
 @UseGuards(PermissionsGuard)
@@ -107,6 +132,56 @@ export class SessionsController {
   async getCloseReport(@Param('id') id: string) {
     const report = await this.sessions_service.getCloseReport(+id);
     return this.response_service.success(report);
+  }
+
+  /** QUI-1288 — productos vendidos en la sesión (mismo permiso que el cierre). */
+  @Get(':id/products')
+  @Permissions('store:cash_registers:read')
+  async getSessionProducts(
+    @Param('id') id: string,
+    @Query() query: SessionProductsQueryDto,
+  ) {
+    const result = await this.sessions_service.getSessionProducts(+id, query);
+    return this.response_service.success(result);
+  }
+
+  /** QUI-1288 — Excel con las mismas filas, búsqueda y orden de la pantalla. */
+  @Get(':id/products/export')
+  @Permissions('store:cash_registers:read')
+  async exportSessionProducts(
+    @Param('id') id: string,
+    @Query() query: SessionProductsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const result = await this.sessions_service.getSessionProducts(+id, query);
+    const tz = await this.sessions_service.getStoreTimezone();
+    const t = result.visible_totals;
+    const buffer = await buildReportBuffer({
+      sheets: [
+        {
+          name: 'Productos vendidos',
+          columns: SESSION_PRODUCTS_XLSX_COLUMNS,
+          rows: result.rows.map(toSessionProductSheetRow),
+          tz,
+          totals: {
+            product: 'TOTAL',
+            sold_quantity: t.sold_quantity,
+            returned_quantity: t.returned_quantity,
+            net_quantity: t.net_quantity,
+            gross_amount: t.gross_amount,
+            discount_amount: t.discount_amount,
+            tax_amount: t.tax_amount,
+            net_amount: t.net_amount,
+            returned_amount: t.returned_amount,
+          },
+        },
+      ],
+    });
+    sendXlsxReport(
+      res,
+      buffer,
+      buildReportFilename(`productos_sesion_${result.session.id}`, { tz }),
+    );
   }
 
   @Get(':id/pending-orders')

@@ -166,6 +166,15 @@ export class AnalyticsController {
     );
   }
 
+  /** QUI-1288 — opciones de los filtros Caja y Sesión de «Por Producto». */
+  @Get('sales/cash-session-options')
+  @Permissions('store:analytics:read')
+  async getCashSessionFilterOptions(@Query() query: SalesAnalyticsQueryDto) {
+    const result =
+      await this.sales_analytics_service.getCashSessionFilterOptions(query);
+    return this.response_service.success(result);
+  }
+
   @Get('sales/by-category')
   @Permissions('store:analytics:read')
   async getSalesByCategory(@Query() query: SalesAnalyticsQueryDto) {

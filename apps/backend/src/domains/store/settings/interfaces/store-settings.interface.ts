@@ -840,6 +840,11 @@ export interface CashRegisterSettings {
    * Ausente = `false` (cierre normal).
    */
   blind_close?: boolean;
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = `false`:
+   * el cierre impreso no cambia.
+   */
+  include_products_in_close?: boolean;
 }
 
 export interface TipsSettings {
