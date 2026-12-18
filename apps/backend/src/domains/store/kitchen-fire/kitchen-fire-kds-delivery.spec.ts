@@ -164,7 +164,19 @@ describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
       const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7, { dryRun: true });
       expect(res.orderItemIds).toEqual([1]);
       expect(tx.$executeRaw).not.toHaveBeenCalled();
-      expect(tx.kds.findFirst).not.toHaveBeenCalled();
+      expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
+      expect(tx.kitchen_ticket_items.createMany).not.toHaveBeenCalled();
+    });
+
+    it('dryRun sin KDS por defecto activo no cuenta líneas (el envío real tampoco las manda)', async () => {
+      const tx = buildTx({ mode: 'all', lines: [line(1, null, null)] });
+      tx.kds.findFirst.mockResolvedValue(null);
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7, { dryRun: true });
+      expect(res.orderItemIds).toEqual([]);
+      const real = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
+      expect(real.orderItemIds).toEqual([]);
+      expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
     });
   });
 

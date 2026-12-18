@@ -3699,12 +3699,14 @@ export class KitchenFireService {
     });
     if (!pending) return empty;
     const { settings, tableId, lines } = pending;
-    if (opts.dryRun) return { ...empty, orderItemIds: lines.map((l) => l.id) };
 
     const defaultKds = await client.kds.findFirst({
       where: { store_id, is_default: true, is_active: true },
       select: { id: true },
     });
+    // The dry run answers what the real send would send: without a default
+    // station nothing goes, so the order must not wait for those lines.
+    if (opts.dryRun) return defaultKds ? { ...empty, orderItemIds: lines.map((l) => l.id) } : empty;
     if (!defaultKds) {
       // La venta no se bloquea por esto: sin estación por defecto no hay
       // tablero que mire la línea, así que se entrega como antes.
