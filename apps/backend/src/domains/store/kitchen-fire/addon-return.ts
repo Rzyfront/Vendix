@@ -108,10 +108,11 @@ export async function restockStockLineAddons(
  * stock (`inventory_action = 'restock'`): una devolución sin reposición o dada
  * de baja no devolvió adiciones, así que no adelanta la de por línea.
  *
- * Toma el mismo bloqueo que el reembolso del producto (`FOR UPDATE` sobre la
- * orden, re-entrante dentro de la misma transacción): dos reembolsos parciales
- * concurrentes se serializan y el segundo lee lo que el primero confirmó, así
- * la adición por línea no vuelve dos veces.
+ * La orden ya llega bloqueada: el reembolso toma `FOR UPDATE` sobre ella al
+ * empezar su transacción (`refund-flow.service.ts`), así que los reembolsos
+ * parciales concurrentes ya se serializan. El `FOR UPDATE` de abajo es
+ * re-entrante y no agrega espera; solo deja la consulta segura si otro
+ * llamador la usa fuera de ese flujo.
  */
 export async function restockedRefundUnitsBefore(
   tx: Prisma.TransactionClient,

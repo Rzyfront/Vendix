@@ -30,6 +30,7 @@ import { ProductState } from '../../../../products/interfaces/product.interface'
 import { TablesService } from '../../services/tables.service';
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   PosOptionSelection,
   PosProductOptionGroup,
   PosProductOptionsService,
@@ -924,10 +925,18 @@ export class AddItemsModalComponent {
       .get(PosProductOptionsService)
       .getGroupsForProduct(product.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((groups) => {
-        this.loadingOptionGroups.delete(product.id);
-        this.optionGroups.set(product.id, groups);
-        done(groups);
+      .subscribe({
+        next: (groups) => {
+          this.loadingOptionGroups.delete(product.id);
+          this.optionGroups.set(product.id, groups);
+          done(groups);
+        },
+        // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
+        // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
+        error: () => {
+          this.loadingOptionGroups.delete(product.id);
+          this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+        },
       });
   }
 

@@ -350,6 +350,8 @@ export class StoreEcommerceLayoutComponent {
   private join_toast_last_event_id = '';
 
   constructor() {
+    // QUI-1277: hasta saber si la tienda ofrece adiciones, «Agregar» abre la ficha.
+    this.product_options.markPending();
     this.catalog_service
       .getPublicConfig()
       .pipe(takeUntilDestroyed(this.destroy_ref))
@@ -365,6 +367,8 @@ export class StoreEcommerceLayoutComponent {
               .loadProductIds()
               .pipe(takeUntilDestroyed(this.destroy_ref))
               .subscribe();
+          } else {
+            this.product_options.markNotOffered();
           }
         },
         error: () => this.is_hotel.set(false),

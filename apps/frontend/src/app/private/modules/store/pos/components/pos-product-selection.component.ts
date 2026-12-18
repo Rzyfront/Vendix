@@ -79,6 +79,7 @@ import { PosVariantSelectorComponent } from './pos-variant-selector/pos-variant-
 import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { PosOptionSelectorComponent } from './pos-option-selector/pos-option-selector.component';
 import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   PosOptionSelection,
   PosProductOptionGroup,
   PosProductOptionsService,
@@ -2362,9 +2363,17 @@ export class PosProductSelectionComponent {
     const productId = Number(product.id);
     if (!Number.isFinite(productId)) return false;
 
-    const groups = await firstValueFrom(
-      this.productOptionsService.getGroupsForProduct(productId),
-    );
+    let groups: PosProductOptionGroup[];
+    try {
+      groups = await firstValueFrom(
+        this.productOptionsService.getGroupsForProduct(productId),
+      );
+    } catch {
+      // QUI-1277: sin los grupos no se sabe si hay uno obligatorio; no se
+      // agrega el producto (la mesa ya no manda `option_ids` vacío).
+      this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+      return true;
+    }
     if (groups.length === 0) return false;
 
     // N2 (PR #1003): un pedido ya guardado no puede llevar adiciones nuevas
