@@ -27,12 +27,24 @@ function selectorOf(tag: MetaTagValue): string {
 const MARKETING_HOSTS = new Set(['vendix.online', 'www.vendix.online', 'vendix.com', 'www.vendix.com']);
 
 /**
+ * SEO-TECH-02: el build comercial (marketing-preview) prerenderiza sin un host real,
+ * así que su HTML declara el origen en `<html data-marketing-origin>`. Solo cuenta en
+ * el servidor: en el navegador manda siempre el host de la URL, y el documento de las
+ * tiendas (la shell neutra) no lleva el atributo.
+ */
+function prerenderMarketingOrigin(document: Document): string | null {
+  if (typeof window !== 'undefined') return null;
+  const declared = document.documentElement?.getAttribute('data-marketing-origin');
+  return declared === 'https://vendix.online' ? declared : null;
+}
+
+/**
  * Origen comercial (https://vendix.online o https://vendix.com) si el documento está en un
  * host comercial; `null` en tiendas y dominios propios, que comparten estos componentes.
  */
 export function marketingOrigin(document: Document): string | null {
   const url = new URL(document.URL);
-  if (!MARKETING_HOSTS.has(url.hostname)) return null;
+  if (!MARKETING_HOSTS.has(url.hostname)) return prerenderMarketingOrigin(document);
   return url.hostname.endsWith('.com') ? 'https://vendix.com' : 'https://vendix.online';
 }
 
