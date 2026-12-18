@@ -1,0 +1,229 @@
+import { KitchenFireService } from './kitchen-fire.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+
+jest.mock('../orders/order-flow/order-flow.service', () => ({
+  OrderFlowService: class OrderFlowService {},
+}));
+
+/**
+ * QUI-1278 — productos que no se preparan (agua, gaseosa, cerveza) llegan al
+ * KDS de su estación como «Por entregar» y se entregan con un toque.
+ */
+describe('KitchenFireService — entrega por KDS (QUI-1278)', () => {
+  const restaurantSettings = (mode: string) => ({
+    restaurant: { kds_delivery_mode: mode, kitchen_mode: 'virtual' },
+  });
+
+  function buildTx(opts: {
+    mode?: string;
+    lines?: unknown[];
+    joinable?: Array<{ id: number; kds_id: number }>;
+  }) {
+    let nextTicketId = 500;
+    return {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: opts.mode ? restaurantSettings(opts.mode) : {},
+        }),
+      },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 7,
+          state: 'processing',
+          fulfillment_schedule: null,
+          table_sessions: [{ table_id: 4 }],
+        }),
+      },
+      order_items: { findMany: jest.fn().mockResolvedValue(opts.lines ?? []) },
+      kds: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      kitchen_tickets: {
+        findMany: jest.fn().mockResolvedValue(opts.joinable ?? []),
+        count: jest.fn().mockResolvedValue(2),
+        create: jest.fn().mockImplementation(() => Promise.resolve({ id: nextTicketId++ })),
+      },
+      kitchen_ticket_items: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+  }
+
+  const line = (id: number, kds_delivery: boolean | null, kds_id: number | null) => ({
+    id,
+    product_id: 100 + id,
+    product_variant_id: null,
+    quantity: 2,
+    notes: null,
+    fulfillment_destination: 'stock',
+    skip_kds: true,
+    variant_attributes: null,
+    variant_sku: null,
+    product_variants: null,
+    products: { product_type: 'physical', kds_delivery, kds_id },
+  });
+
+  function build(extra: { prisma?: Record<string, unknown>; orderSync?: unknown } = {}) {
+    const kdsSessions = { assertCanMutateStationTicket: jest.fn().mockResolvedValue(undefined) };
+    const sse = { push: jest.fn() };
+    const moduleRef = { get: jest.fn().mockReturnValue(extra.orderSync ?? null) };
+    const service = new KitchenFireService(
+      (extra.prisma ?? {}) as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      sse as any,
+      kdsSessions as any,
+      undefined,
+      undefined,
+      moduleRef as any,
+    );
+    return { service, kdsSessions, sse };
+  }
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 1, user_id: 9 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('sendDeliveryLinesInTx', () => {
+    it('con la tienda en «No» no escribe nada ni toma locks', async () => {
+      const tx = buildTx({ lines: [line(1, true, null)] });
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
+      expect(res).toEqual({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] });
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+      expect(tx.order_items.findMany).not.toHaveBeenCalled();
+      expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
+    });
+
+    it('«Solo los que yo elija»: el agua marcada nace «Por entregar» en su estación; la gaseosa no marcada no va', async () => {
+      const tx = buildTx({ mode: 'selected', lines: [line(1, true, 3), line(2, null, 3)] });
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
+
+      expect(res.orderItemIds).toEqual([1]);
+      expect(res.createdTicketIds).toEqual([500]);
+      const data = tx.kitchen_tickets.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        store_id: 1,
+        order_id: 7,
+        table_id: 4,
+        kds_id: 3,
+        status: 'ready',
+        daily_number: 3,
+      });
+      expect(data.items.create).toEqual([
+        expect.objectContaining({
+          order_item_id: 1,
+          status: 'ready',
+          is_delivery_only: true,
+          quantity: 2,
+        }),
+      ]);
+    });
+
+    it('cada estación recibe solo lo suyo y se une al ticket del fire de su misma estación', async () => {
+      // Hamburguesa (fire) ya creó el ticket 40 en Cocina (kds 1); la cerveza va a Barra (kds 2).
+      const tx = buildTx({
+        mode: 'all',
+        lines: [line(1, null, null), line(2, null, 2)],
+        joinable: [{ id: 40, kds_id: 1 }],
+      });
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7, { joinTicketIds: [40] });
+
+      expect(res.joinedTicketIds).toEqual([40]);
+      expect(tx.kitchen_ticket_items.createMany.mock.calls[0][0].data).toEqual([
+        expect.objectContaining({ kitchen_ticket_id: 40, order_item_id: 1, is_delivery_only: true }),
+      ]);
+      expect(res.createdTicketIds).toEqual([500]);
+      expect(tx.kitchen_tickets.create.mock.calls[0][0].data.kds_id).toBe(2);
+    });
+
+    it('«Todos»: el producto marcado «No» no va', async () => {
+      const tx = buildTx({ mode: 'all', lines: [line(1, false, null)] });
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7);
+      expect(res.orderItemIds).toEqual([]);
+      expect(tx.kitchen_tickets.create).not.toHaveBeenCalled();
+    });
+
+    it('nunca toca inventario', async () => {
+      const tx = buildTx({ mode: 'all', lines: [line(1, null, null)] }) as any;
+      tx.stock_levels = new Proxy({}, { get: () => { throw new Error('no stock'); } });
+      tx.inventory_movements = tx.stock_levels;
+      const { service } = build();
+      await expect(service.sendDeliveryLinesInTx(tx, 1, 7)).resolves.toBeDefined();
+    });
+
+    it('dryRun solo cuenta, sin lock ni escritura', async () => {
+      const tx = buildTx({ mode: 'all', lines: [line(1, null, null)] });
+      const { service } = build();
+      const res = await service.sendDeliveryLinesInTx(tx as any, 1, 7, { dryRun: true });
+      expect(res.orderItemIds).toEqual([1]);
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+      expect(tx.kds.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deliverTicketItem', () => {
+    const row = (status: string, is_delivery_only = true) => ({
+      id: 70,
+      status,
+      is_delivery_only,
+      order_item_id: 11,
+      kitchen_ticket_id: 40,
+      kitchen_ticket: { id: 40, kds_id: 2, order_id: 7 },
+    });
+
+    function prismaWith(r: unknown) {
+      return {
+        kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(r) },
+        kitchen_tickets: {
+          findFirst: jest.fn().mockResolvedValue({ id: 40, status: 'delivered', items: [] }),
+        },
+      };
+    }
+
+    it('un toque entrega por la entrega de ítem de la orden (quién, cuándo e inventario una sola vez)', async () => {
+      const prisma = prismaWith(row('ready'));
+      const orderSync = { deliverOrderItem: jest.fn().mockResolvedValue({}) };
+      const { service, kdsSessions } = build({ prisma, orderSync });
+
+      const ticket = await service.deliverTicketItem(70);
+
+      expect(prisma.kitchen_ticket_items.findFirst.mock.calls[0][0].where).toEqual({
+        id: 70,
+        kitchen_ticket: { store_id: 1 },
+      });
+      expect(kdsSessions.assertCanMutateStationTicket).toHaveBeenCalledWith(2);
+      expect(orderSync.deliverOrderItem).toHaveBeenCalledWith(7, 11);
+      expect((ticket as any).id).toBe(40);
+    });
+
+    it('ya entregado → idempotente, sin segunda entrega', async () => {
+      const orderSync = { deliverOrderItem: jest.fn() };
+      const { service } = build({ prisma: prismaWith(row('delivered')), orderSync });
+      await service.deliverTicketItem(70);
+      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('un plato de cocina no se entrega por línea', async () => {
+      const orderSync = { deliverOrderItem: jest.fn() };
+      const { service } = build({ prisma: prismaWith(row('ready', false)), orderSync });
+      await expect(service.deliverTicketItem(70)).rejects.toBeDefined();
+      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('cancelado o de otra tienda → error', async () => {
+      const orderSync = { deliverOrderItem: jest.fn() };
+      const cancelled = build({ prisma: prismaWith(row('cancelled')), orderSync });
+      await expect(cancelled.service.deliverTicketItem(70)).rejects.toBeDefined();
+      const foreign = build({ prisma: prismaWith(null), orderSync });
+      await expect(foreign.service.deliverTicketItem(70)).rejects.toBeDefined();
+      expect(orderSync.deliverOrderItem).not.toHaveBeenCalled();
+    });
+  });
+});

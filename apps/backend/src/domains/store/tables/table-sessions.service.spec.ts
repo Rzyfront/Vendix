@@ -130,6 +130,11 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       cancelTicketInTx: jest.fn(),
       emitTicketCancelledEvent: jest.fn(),
       emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
+      // QUI-1278: con la entrega por KDS en «No» no se envía nada.
+      sendDeliveryLinesInTx: jest
+        .fn()
+        .mockResolvedValue({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] }),
+      emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
     };
     const stockLevelManager = {
       getDefaultLocationForProduct: jest.fn().mockResolvedValue(1),
