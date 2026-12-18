@@ -2619,6 +2619,7 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
       );
       expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
         discountOverride: 40,
+        keepTip: true,
       });
     });
 
@@ -2639,7 +2640,10 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
         [{ orderItemId: 11, refundAmount: 600 }],
         'cliente no lo quiso',
       );
-      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, undefined);
+      // QUI-1293 — la propina cobrada se conserva (también la porcentual).
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
+        keepTip: true,
+      });
     });
   });
 

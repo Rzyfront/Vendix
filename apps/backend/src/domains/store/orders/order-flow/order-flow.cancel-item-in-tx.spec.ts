@@ -102,6 +102,36 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
     expect(Number(d2.grand_total)).toBe(100 + 19 + 10 - 5);
   });
 
+  it('recalcOrderTotalsFromActiveLinesInTx con keepTip conserva la propina porcentual cobrada (QUI-1293)', async () => {
+    const { service } = build();
+    const update = jest.fn().mockResolvedValue({});
+    const tx: any = {
+      // Queda la línea B ($56.500) tras cancelar la A por reembolso.
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          { total_price: 56500, quantity: 1, order_item_taxes: [], tax_amount_item: 0 },
+        ]),
+      },
+      orders: { update },
+    };
+    jest.spyOn(service as any, 'syncPendingCodAmountInTx').mockResolvedValue(undefined);
+    const order = {
+      discount_amount: 0, shipping_cost: 0, payments: [],
+      tip_type: 'percentage', tip_value: 10, tip_amount: 11300,
+    };
+    await service.recalcOrderTotalsFromActiveLinesInTx(tx, order, ORDER_ID, { keepTip: true });
+    const kept = update.mock.calls[0][0].data;
+    expect(kept.tip_amount).toBeUndefined();
+    expect(Number(kept.grand_total)).toBe(56500 + 11300);
+
+    // Sin keepTip (cancelación normal de línea) se sigue re-derivando.
+    update.mockClear();
+    await service.recalcOrderTotalsFromActiveLinesInTx(tx, order, ORDER_ID);
+    const rederived = update.mock.calls[0][0].data;
+    expect(Number(rederived.tip_amount)).toBe(5650);
+    expect(Number(rederived.grand_total)).toBe(56500 + 5650);
+  });
+
   it('recalcOrderTotalsFromActiveLinesInTx: una línea custom sin order_item_taxes aporta tax_amount_item × unidades', async () => {
     const { service } = build();
     const update = jest.fn().mockResolvedValue({});

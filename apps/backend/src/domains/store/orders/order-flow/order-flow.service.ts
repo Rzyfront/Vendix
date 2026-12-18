@@ -7040,12 +7040,14 @@ export class OrderFlowService {
       );
     }
     if (done.some((effects) => !effects.alreadyCancelled)) {
-      await this.recalcOrderTotalsFromActiveLinesInTx(
-        tx,
-        order,
-        orderId,
-        discountOverride != null ? { discountOverride } : undefined,
-      );
+      // QUI-1293 — la propina cobrada no se re-deriva: el reembolso decide
+      // aparte cuánta propina devuelve («Devolver propina») y lo deja como
+      // residuo en su fila. Re-derivar la porcentual la descontaría dos veces
+      // (techo del reembolso siguiente y reporte por mesero).
+      await this.recalcOrderTotalsFromActiveLinesInTx(tx, order, orderId, {
+        ...(discountOverride != null ? { discountOverride } : {}),
+        keepTip: true,
+      });
     }
     return async () => {
       const cancelled = done.filter((effects) => !effects.alreadyCancelled);
@@ -7186,13 +7188,15 @@ export class OrderFlowService {
    * activas (`cancelled_at IS NULL`), conservando envío y propina fija y
    * re-derivando la propina porcentual. Con `opts.discountOverride` usa ese
    * descuento en lugar de `order.discount_amount` y lo persiste en
-   * `orders.discount_amount`. Debe ejecutarse dentro de la tx del caller.
+   * `orders.discount_amount`. Con `opts.keepTip` conserva también la propina
+   * porcentual tal como se cobró (cancelación de líneas por reembolso,
+   * QUI-1293). Debe ejecutarse dentro de la tx del caller.
    */
   public async recalcOrderTotalsFromActiveLinesInTx(
     tx: Prisma.TransactionClient,
     order: any,
     orderId: number,
-    opts?: { discountOverride?: number },
+    opts?: { discountOverride?: number; keepTip?: boolean },
   ): Promise<void> {
     const activeItems = await tx.order_items.findMany({
       where: { order_id: orderId, cancelled_at: null },
@@ -7218,7 +7222,9 @@ export class OrderFlowService {
       0,
     );
     const shippingCost = Number(order?.shipping_cost ?? 0);
-    const rederivedTip = this.rederivePercentageTip(order, subtotal, tax);
+    const rederivedTip = opts?.keepTip
+      ? null
+      : this.rederivePercentageTip(order, subtotal, tax);
     const tipAmount = rederivedTip ?? Number(order?.tip_amount ?? 0);
     const discountAmount =
       opts?.discountOverride != null

@@ -156,6 +156,72 @@ describe('RefundCalculationService — propina en el reembolso (QUI-1293)', () =
     expect(result.is_full_refund).toBe(true);
   });
 
+  describe('reembolso antes de la entrega en dos pasos (la línea se cancela)', () => {
+    // Dos líneas de $56.500 y propina del 10 % ($11.300). El paso 1 devolvió
+    // la línea A con su propina ($62.150) y la canceló; la propina cobrada se
+    // conserva en la orden (keepTip) y queda la línea B.
+    const lineB = (quantity: number) =>
+      buildOrderItem({
+        id: 2,
+        quantity,
+        unit_price: d(56500 / quantity),
+        total_price: d(56500),
+        tax_rate: d(0),
+        tax_amount_item: d(0),
+        order_item_taxes: [],
+      });
+    const afterStepOne = (quantity: number, tip_type: 'percentage' | 'fixed') =>
+      buildOrder({
+        state: 'processing',
+        tip_type,
+        tip_value: d(tip_type === 'percentage' ? 10 : 11300),
+        subtotal_amount: d(56500),
+        tax_amount: d(0),
+        tip_amount: d(11300),
+        grand_total: d(67800),
+        order_items: [lineB(quantity)],
+        payments: [{ id: 1, amount: d(124300) }],
+        refunds: [
+          {
+            state: 'completed',
+            amount: d(62150),
+            subtotal_refund: d(56500),
+            tax_refund: d(0),
+            shipping_refund: d(0),
+            withholding_reversed: d(0),
+            refund_items: [
+              { order_item_id: 1, quantity: 2, refund_amount: d(56500), tax_amount: d(0), discount_amount: d(0) },
+            ],
+          },
+        ],
+      });
+    const runB = (order: unknown, quantity: number) => {
+      prisma.orders.findFirst.mockResolvedValue(order);
+      return service.calculate({
+        order_id: 9001,
+        items: [{ order_item_id: 2, quantity, inventory_action: 'restock' }],
+        include_shipping: false,
+        include_pending_states: true,
+        include_tip: true,
+      });
+    };
+
+    it('propina porcentual: el paso 2 devuelve el resto de la propina y suma $124.300', async () => {
+      const result = await runB(afterStepOne(1, 'percentage'), 1);
+      expect(result.tip_refund).toBe(5650);
+      expect(result.total_refund).toBe(62150);
+      expect(62150 + result.total_refund).toBe(124300);
+      expect(result.is_full_refund).toBe(true);
+    });
+
+    it('la proporción usa la base original: media línea B = 25 % de la propina', async () => {
+      const result = await runB(afterStepOne(2, 'fixed'), 1);
+      expect(result.tip_refund).toBe(2825);
+      expect(result.total_refund).toBe(28250 + 2825);
+      expect(result.is_full_refund).toBe(false);
+    });
+  });
+
   it('orden sin propina: mismos montos que antes', async () => {
     const order = tippedOrder({
       tip_amount: d(0),

@@ -667,9 +667,30 @@ export class RefundCalculationService {
     if (pending_tip_cents > 0) {
       if (closes_all_lines) {
         tip_refundable_cents = pending_tip_cents;
-      } else if (subtotal_amount > 0) {
+      } else {
+        // La base es la de la venta ORIGINAL: un reembolso antes de la entrega
+        // cancela su línea y baja `subtotal_amount`, así que se le vuelve a
+        // sumar la base bruta (neto − impuesto + descuento) ya devuelta de las
+        // líneas canceladas. Sin eso el segundo parcial se llevaría de más.
+        const gross_refunded_cancelled = order.refunds
+          .filter(
+            (r) =>
+              r.state == null ||
+              (REFUND_LEDGER_STATES as string[]).includes(r.state),
+          )
+          .flatMap((r) => r.refund_items)
+          .filter((ri) => !activeLineIds.has(ri.order_item_id))
+          .reduce(
+            (sum, ri) =>
+              sum +
+              Number(ri.refund_amount ?? 0) -
+              Number(ri.tax_amount ?? 0) +
+              Number(ri.discount_amount ?? 0),
+            0,
+          );
+        const tip_base = subtotal_amount + gross_refunded_cancelled;
         const gross_refund = calculatedItems.reduce((sum, i) => sum + i.gross_amount, 0);
-        const ratio = Math.min(1, gross_refund / subtotal_amount);
+        const ratio = tip_base > 0 ? Math.min(1, gross_refund / tip_base) : 0;
         tip_refundable_cents = Math.min(
           pending_tip_cents,
           Math.round(tip_total_cents * ratio),
