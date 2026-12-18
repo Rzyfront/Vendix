@@ -177,6 +177,9 @@ export interface EcommerceSettings {
     // Opt-in: muestra el tiempo de preparación del producto en el catálogo
     // público (lista y detalle). Ausente ⇒ apagado (default `false`).
     show_preparation_time?: boolean;
+    // Opt-in (QUI-1292): fila de categorías bajo el navbar de la tienda en
+    // línea. Ausente ⇒ apagado (se lee `=== true`).
+    enable_quick_filters?: boolean;
   };
   cart?: {
     allow_guest_checkout: boolean;

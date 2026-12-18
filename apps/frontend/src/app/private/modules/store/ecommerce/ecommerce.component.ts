@@ -654,6 +654,8 @@ export class EcommerceComponent {
         enable_sale_unit_selector: [false],
         // Opt-in: apagado por defecto (indicador ~X min en vitrina).
         show_preparation_time: [false],
+        // QUI-1292: filtros rápidos bajo el navbar. Apagado por defecto.
+        enable_quick_filters: [false],
       }),
 
       // Carrito
@@ -773,6 +775,9 @@ export class EcommerceComponent {
   }
   get showPreparationTimeControl() {
     return this.catalogGroup.get('show_preparation_time') as any;
+  }
+  get enableQuickFiltersControl(): FormControl<boolean> {
+    return this.catalogGroup.get('enable_quick_filters') as FormControl<boolean>;
   }
 
   // Cart
