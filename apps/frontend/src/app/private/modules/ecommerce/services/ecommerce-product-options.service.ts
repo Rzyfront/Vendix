@@ -1,6 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { Observable, of } from 'rxjs';
+import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
+import { Observable, of, throwError } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
@@ -38,6 +38,12 @@ export interface CartOptionSelection {
    * selecciones guardadas antes de este campo.
    */
   delta_parts?: OptionDeltaParts;
+}
+
+/** Red caída (status 0) o error del servidor (5xx); mismo criterio que el POS. */
+function isLoadFailure(error: unknown): boolean {
+  if (!(error instanceof HttpErrorResponse)) return true;
+  return error.status === 0 || error.status >= 500;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -105,8 +111,10 @@ export class EcommerceProductOptionsService {
   }
 
   /**
-   * Grupos de adiciones del producto. Cualquier error o ajuste apagado
-   * devuelve [] para que la UI se vea exactamente igual que sin adiciones.
+   * Grupos de adiciones del producto. Con el ajuste apagado o un 4xx devuelve
+   * [] y la UI se ve igual que sin adiciones. Una falla de red o del servidor
+   * se propaga: sin saber los grupos, el producto podría irse sin una opción
+   * obligatoria.
    */
   getForProduct(productId: number): Observable<EcommerceProductOptionGroup[]> {
     return this.http
@@ -121,7 +129,11 @@ export class EcommerceProductOptionsService {
             ? list.filter((g) => g?.options?.length)
             : [];
         }),
-        catchError(() => of([] as EcommerceProductOptionGroup[])),
+        catchError((error: unknown) =>
+          isLoadFailure(error)
+            ? throwError(() => error)
+            : of([] as EcommerceProductOptionGroup[]),
+        ),
       );
   }
 }

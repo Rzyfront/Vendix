@@ -61,3 +61,42 @@ describe('EcommerceProductOptionsService.hasOptions (QUI-1277)', () => {
     expect(service.hasOptions(70)).toBeFalse();
   });
 });
+
+describe('EcommerceProductOptionsService.getForProduct — carga fallida (QUI-1290)', () => {
+  let service: EcommerceProductOptionsService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => ({ store_id: 1 }) } },
+      ],
+    });
+    service = TestBed.inject(EcommerceProductOptionsService);
+    http = TestBed.inject(HttpTestingController);
+  });
+  afterEach(() => http.verify());
+
+  const request = () => http.expectOne((r) => r.url.endsWith('/ecommerce/product-options/70'));
+
+  it('red caída o 5xx: se propaga el error', () => {
+    const error = jasmine.createSpy('error');
+    service.getForProduct(70).subscribe({ error });
+    request().error(new ProgressEvent('error'));
+    service.getForProduct(70).subscribe({ error });
+    request().flush({}, { status: 503, statusText: 'Error' });
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it('403 y 404: sin adiciones, como siempre', () => {
+    for (const status of [403, 404]) {
+      const next = jasmine.createSpy('next');
+      service.getForProduct(70).subscribe(next);
+      request().flush({}, { status, statusText: 'Error' });
+      expect(next).toHaveBeenCalledOnceWith([]);
+    }
+  });
+});
