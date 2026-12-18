@@ -142,12 +142,14 @@
 // ==================== Tamaño de la interfaz ====================
 .scale-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.5rem;
 
   .mode-box {
     justify-content: flex-end;
     min-width: 0;
+    // «Más pequeño» parte en dos líneas en celular en vez de recortarse.
+    text-align: center;
 
     &:focus-visible {
       outline: 2px solid var(--color-primary);

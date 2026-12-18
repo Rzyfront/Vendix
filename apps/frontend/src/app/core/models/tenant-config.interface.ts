@@ -12,7 +12,7 @@ export interface ThemePreferences {
   theme?: ThemePreset | string;
   language?: string;
   /** «Tamaño de la interfaz» (ver UiScaleService). */
-  ui_scale?: 'compact' | 'normal' | 'large' | 'xlarge';
+  ui_scale?: 'small' | 'compact' | 'medium' | 'normal' | 'large';
 }
 
 export interface TenantConfig {

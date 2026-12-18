@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { of } from 'rxjs';
-import { map, mergeMap, catchError, tap, withLatestFrom, filter } from 'rxjs/operators';
+import { map, mergeMap, concatMap, catchError, tap, withLatestFrom, filter } from 'rxjs/operators';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { AuthService } from '../../services/auth.service';
@@ -628,7 +628,9 @@ export class AuthEffects {
   updateUserSettings$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.updateUserSettings),
-      mergeMap(({ user_settings, silent }) =>
+      // En orden: el PUT reemplaza `config` entero, así que el último gana
+      // (p. ej. varios guardados del tamaño desde el menú, QUI-1229).
+      concatMap(({ user_settings, silent }) =>
         this.authService.updateSettings(user_settings).pipe(
           map((response) => {
             if (response.success && response.data) {
