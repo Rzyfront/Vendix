@@ -24,6 +24,12 @@ export interface KitchenRow {
   station?: unknown;
   /** `undefined` = celda vacía o sin la columna. */
   trackInventory?: boolean;
+  /**
+   * QUI-1278 — «Entrega por KDS»: `undefined` = celda vacía o sin la columna;
+   * null = «Según la tienda»; true = Sí; false = No. `'invalid'` = texto que
+   * no es ninguna de las opciones.
+   */
+  kdsDelivery?: boolean | null | 'invalid';
 }
 
 /** Datos de la tienda para resolver platos preparados y su estación. */
@@ -39,6 +45,8 @@ export interface KitchenResolution {
   kdsId?: number | null;
   /** Valor por defecto que fija la regla; `undefined` = el de siempre. */
   trackInventory?: boolean;
+  /** QUI-1278 — «Entrega por KDS» a guardar; `undefined` = no tocar. */
+  kdsDelivery?: boolean | null;
   /** La fila cambia el tipo del producto existente. */
   typeChange?: { from?: BulkProductType; warning: BulkValidationMessage };
   errors: BulkValidationMessage[];
@@ -58,7 +66,10 @@ export async function loadKitchenContext(
   storeId: number,
 ): Promise<KitchenContext> {
   const needed = rows.some(
-    (row) => row.type === 'prepared' || row.station !== undefined,
+    (row) =>
+      row.type === 'prepared' ||
+      row.station !== undefined ||
+      row.kdsDelivery !== undefined,
   );
   if (!needed) return { isRestaurant: false, stations: [] };
   const [store, stations] = await Promise.all([
@@ -78,7 +89,11 @@ export async function loadKitchenContext(
 /** `existing` es el producto que la fila actualizaría; null = producto nuevo. */
 export function resolveKitchenFields(
   row: KitchenRow,
-  existing: { product_type?: string | null; kds_id?: number | null } | null,
+  existing: {
+    product_type?: string | null;
+    kds_id?: number | null;
+    kds_delivery?: boolean | null;
+  } | null,
   context: KitchenContext,
 ): KitchenResolution {
   const result: KitchenResolution = { type: null, errors: [], warnings: [] };
@@ -132,13 +147,44 @@ export function resolveKitchenFields(
     }
   }
 
+  // QUI-1278 — «Entrega por KDS»: solo productos que no son servicio en
+  // tiendas de restaurante (los preparados vendidos de su inventario también).
+  if (row.kdsDelivery === 'invalid') {
+    result.warnings.push({
+      code: 'KDS_DELIVERY_UNKNOWN',
+      message:
+        '«Entrega por KDS» no se reconoce: escribe «Según la tienda», «Sí» o «No». Se conserva el valor actual.',
+      field: 'kds_delivery',
+    });
+  } else if (row.kdsDelivery !== undefined) {
+    if (type === 'service' || !context.isRestaurant) {
+      result.warnings.push({
+        code: 'KDS_DELIVERY_NOT_APPLICABLE',
+        message:
+          '«Entrega por KDS» solo aplica a productos de tiendas de restaurante que no son servicios: se ignora en esta fila.',
+        field: 'kds_delivery',
+      });
+    } else {
+      result.kdsDelivery = row.kdsDelivery;
+    }
+  }
+  const effectiveKdsDelivery =
+    result.kdsDelivery !== undefined
+      ? result.kdsDelivery
+      : (existing?.kds_delivery ?? null);
+
   const { station } = row;
   if (station === undefined || station === '') return result;
-  if (type !== 'prepared') {
+  // La estación aplica a platos y, desde QUI-1278, a productos con entrega
+  // por KDS (no marcados «No»).
+  if (
+    type !== 'prepared' &&
+    (type === 'service' || effectiveKdsDelivery === false)
+  ) {
     result.warnings.push({
       code: 'KITCHEN_STATION_ONLY_PREPARED',
       message:
-        'La estación de cocina solo aplica a platos preparados: se ignora en esta fila.',
+        'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS: se ignora en esta fila.',
       field: 'kitchen_station',
     });
     return result;
@@ -183,4 +229,34 @@ export function resolveKitchenFields(
     });
   }
   return result;
+}
+
+/**
+ * QUI-1278 — celda «Entrega por KDS» de la plantilla. Vacía → `undefined`
+ * (no tocar); «Según la tienda» → null; «Sí» → true; «No» → false; otro texto
+ * → 'invalid'. `nullMarker` es el marcador de «borrar» de la carga (vale como
+ * «Según la tienda»).
+ */
+export function parseKdsDeliveryCell(
+  raw: unknown,
+  nullMarker?: unknown,
+): boolean | null | 'invalid' | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (nullMarker !== undefined && raw === nullMarker) return null;
+  if (typeof raw === 'boolean') return raw;
+  const text = normalizeCellText(raw);
+  if (text === '') return undefined;
+  if (['segun la tienda', 'segun tienda', 'tienda', 'por defecto'].includes(text)) {
+    return null;
+  }
+  if (['si', 'yes', 'true', 'verdadero', 'x', '1'].includes(text)) return true;
+  if (['no', 'false', 'falso', '0'].includes(text)) return false;
+  return 'invalid';
+}
+
+/** QUI-1278 — valor exportado de «Entrega por KDS» (vacío = según la tienda, se conserva al recargar). */
+export function kdsDeliveryCellOf(value: boolean | null | undefined): string {
+  if (value === true) return 'Sí';
+  if (value === false) return 'No';
+  return '';
 }

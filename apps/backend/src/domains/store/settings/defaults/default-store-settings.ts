@@ -561,6 +561,7 @@ export function getDefaultStoreSettings(): StoreSettings {
       qr_auto_fire: false,
       kitchen_mode: 'virtual',
       kds_voice_enabled: false,
+      kds_delivery_mode: 'off',
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

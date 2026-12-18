@@ -915,6 +915,8 @@ export class TableSessionsService {
     // a real shortfall. Declared outside the tx so it survives into the
     // final return below.
     const stockWarnings: InsufficientStockItem[] = [];
+    // QUI-1278 — tickets «Por entregar» creados al agregar a la cuenta.
+    let kdsDeliveryTicketIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
       // allocations. Take that lock BEFORE inserting any line, then re-check
@@ -1338,7 +1340,24 @@ export class TableSessionsService {
           updated_at: new Date(),
         },
       });
+
+      // QUI-1278 — un producto que no se prepara con entrega por KDS (agua,
+      // gaseosa) no espera a que se envíe la ronda: llega a su estación como
+      // «Por entregar» al agregarse (mesero y QR). Sin inventario: la cuenta
+      // lo reserva arriba y lo descuenta como siempre. Con «No», nada.
+      kdsDeliveryTicketIds = (
+        await this.kitchenFireService.sendDeliveryLinesInTx(
+          tx,
+          storeId,
+          session.order_id,
+        )
+      ).createdTicketIds;
     }, { timeout: 20_000, maxWait: 5_000 });
+
+    await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+      storeId,
+      kdsDeliveryTicketIds,
+    );
 
     // QUI-995: appended production lines need their production order.
     await requestProductionSaleSync(
@@ -2619,6 +2638,8 @@ export class TableSessionsService {
                     id: true,
                     status: true,
                     kitchen_ticket_id: true,
+                    // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                    is_delivery_only: true,
                     kitchen_ticket: {
                       select: {
                         id: true,

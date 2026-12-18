@@ -156,6 +156,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
           'estacion cocina',
           'estacion de preparacion',
         ],
+        // QUI-1278 — «Entrega por KDS» de productos que no se preparan.
+        kds_delivery: ['entrega por kds', 'entrega kds'],
         track_inventory: [
           'controlar inventario',
           'controla inventario',

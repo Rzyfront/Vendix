@@ -2114,7 +2114,23 @@ export class PaymentsService {
                   },
                 },
               );
-              if (pendingScheduledKitchenLines > 0) {
+              // QUI-1278 — un pedido programado con productos de entrega por
+              // KDS también espera la agenda: no se cierra al cobrar.
+              const pendingScheduledDeliveryLines =
+                pendingScheduledKitchenLines > 0
+                  ? 0
+                  : (
+                      await this.kitchenFireService.sendDeliveryLinesInTx(
+                        tx,
+                        order.store_id,
+                        order.id,
+                        { allowScheduled: true, onlyScheduled: true, dryRun: true },
+                      )
+                    ).orderItemIds.length;
+              if (
+                pendingScheduledKitchenLines > 0 ||
+                pendingScheduledDeliveryLines > 0
+              ) {
                 hasKitchenItems = true;
               }
             }
@@ -2128,6 +2144,28 @@ export class PaymentsService {
         // branch.
         if (kitchenFireResult !== null) {
           hasKitchenItems = true;
+        }
+
+        // QUI-1278 — productos que no se preparan con entrega por KDS (agua,
+        // gaseosa): llegan a su estación como «Por entregar» y la orden pagada
+        // queda abierta hasta entregarlos, igual que un plato. Con platos, el
+        // fire de arriba ya los envió en su mismo ticket; sin platos se envían
+        // aquí. No toca inventario. Un pedido programado espera la agenda.
+        let kdsDeliveryTicketIds: number[] = [];
+        if (
+          !createPosPaymentDto.is_draft &&
+          kitchenFireResult === null &&
+          (await this.isRestaurantStore(tx, order.store_id))
+        ) {
+          const delivery = await this.kitchenFireService.sendDeliveryLinesInTx(
+            tx,
+            order.store_id,
+            order.id,
+          );
+          kdsDeliveryTicketIds = delivery.createdTicketIds;
+          if (delivery.orderItemIds.length > 0) {
+            hasKitchenItems = true;
+          }
         }
 
         let inventoryCost = 0;
@@ -3045,6 +3083,12 @@ export class PaymentsService {
             ? {
                 fired_count: kitchenFireResult.firedItemSnapshots.length,
                 kitchen_ticket_id: kitchenFireResult.ticketId,
+                // QUI-1278 — todas las estaciones del envío (incluida la de
+                // los productos «Por entregar»), para que el SSE llegue a cada una.
+                kitchen_ticket_ids:
+                  (kitchenFireResult as { ticketIds?: number[] }).ticketIds ?? [
+                    kitchenFireResult.ticketId,
+                  ],
                 cogs_total: Number(
                   kitchenFireResult.cogsTotal.toFixed(4),
                 ),
@@ -3054,6 +3098,8 @@ export class PaymentsService {
           // close-out (null when a digital payment deferred the close). Used
           // AFTER commit to emit `session_closed` to staff + comensal streams.
           closed_session_id: orderCreation.closedSessionId ?? null,
+          // QUI-1278 — tickets «Por entregar» creados sin fire; SSE tras el commit.
+          kds_delivery_ticket_ids: kdsDeliveryTicketIds,
           // La proyección canónica devuelve la sesión pagada; la emisión
           // correspondiente ocurre exclusivamente después del commit.
           paid_session_id: paidSessionId,
@@ -3211,6 +3257,14 @@ export class PaymentsService {
             (err as Error).stack,
           );
         }
+      }
+
+      // QUI-1278 — tickets «Por entregar» de una venta sin platos.
+      if (result.kds_delivery_ticket_ids?.length) {
+        await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+          ctxStoreId,
+          result.kds_delivery_ticket_ids,
+        );
       }
 
       // Restaurant Suite (Obj 4): if the POS payment closed out a table

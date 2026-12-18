@@ -1,4 +1,5 @@
 import { requestProductionSaleSync } from '../production/production-sale-sync';
+import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
 import {
@@ -2001,6 +2002,8 @@ export class OrdersService {
                 id: true,
                 status: true,
                 kitchen_ticket_id: true,
+                // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                is_delivery_only: true,
                 kitchen_ticket: {
                   select: {
                     id: true,
@@ -2580,10 +2583,26 @@ export class OrdersService {
       order.internal_notes,
     );
 
+    // QUI-1278 — líneas con entrega por KDS aún sin enviar (pedido en línea o
+    // programado sin platos): habilitan «Enviar a cocina». Con «No», vacío.
+    // Lectura informativa: si falla, el detalle se muestra igual.
+    const kds_delivery_pending_item_ids = await loadPendingKdsDeliveryLines(
+      this.prisma,
+      (order as any).store_id,
+      order.id,
+      { allowScheduled: true },
+    )
+      .then((pending) => pending?.lines.map((line) => line.id) ?? [])
+      .catch((err: Error): number[] => {
+        this.logger.warn(`QUI-1278: pending KDS delivery lines of order #${order.id}: ${err.message}`);
+        return [];
+      });
+
     return {
       ...order,
       service_session,
       forced_transition,
+      kds_delivery_pending_item_ids,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -7153,6 +7172,8 @@ export class OrdersService {
                   id: true,
                   status: true,
                   kitchen_ticket_id: true,
+                  // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                  is_delivery_only: true,
                 },
               },
             },

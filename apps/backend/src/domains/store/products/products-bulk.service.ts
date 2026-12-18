@@ -44,7 +44,9 @@ import { Workbook } from 'exceljs';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import {
   INITIAL_QUANTITY_NOT_FOR_PREPARED,
+  kdsDeliveryCellOf,
   loadKitchenContext,
+  parseKdsDeliveryCell,
   resolveKitchenFields,
   type KitchenRow,
 } from './services/product-kitchen-fields.util';
@@ -229,6 +231,7 @@ export class ProductsBulkService {
     Peso: 'weight',
     Tipo: 'product_type',
     'Estación de cocina': 'kitchen_station',
+    'Entrega por KDS': 'kds_delivery',
     'Duración Servicio': 'service_duration_minutes',
     'Unidad Duración': 'service_duration_unit',
     'Duración Servicio (min)': 'service_duration_minutes',
@@ -356,6 +359,7 @@ export class ProductsBulkService {
     'estacion de cocina': 'kitchen_station',
     'estacion cocina': 'kitchen_station',
     'estacion de preparacion': 'kitchen_station',
+    'entrega por kds': 'kds_delivery',
     'duracion servicio': 'service_duration_minutes',
     'duracion servicio (min)': 'service_duration_minutes',
     'unidad duracion': 'service_duration_unit',
@@ -786,6 +790,7 @@ export class ProductsBulkService {
     return {
       type: typeIsUnknown ? null : product.product_type,
       station: station === this.NULL_MARKER ? null : (station ?? undefined),
+      kdsDelivery: parseKdsDeliveryCell(product.kds_delivery, this.NULL_MARKER),
       trackInventory:
         tracked === undefined ||
         tracked === null ||
@@ -952,6 +957,7 @@ export class ProductsBulkService {
         // Una variante no tiene tipo ni estación propios.
         delete orphan.product_type;
         delete orphan.kitchen_station;
+        delete orphan.kds_delivery;
         orphan[this.ORPHAN_VARIANT_KEY] = true;
         orphan[this.CELL_ERRORS_KEY] = [
           ...(Array.isArray(row[this.CELL_ERRORS_KEY])
@@ -1514,6 +1520,7 @@ export class ProductsBulkService {
         cost_price: true,
         product_type: true,
         kds_id: true,
+        kds_delivery: true,
       },
     });
     const skuMap = new Map<
@@ -1526,6 +1533,7 @@ export class ProductsBulkService {
         cost: number;
         product_type: BulkProductType;
         kds_id: number | null;
+        kds_delivery: boolean | null;
       }
     >();
     // Solo dueños NO archivados: un archivado no ocupa el slug.
@@ -1554,6 +1562,7 @@ export class ProductsBulkService {
             cost: Number(p.cost_price ?? 0),
             product_type: p.product_type ?? 'physical',
             kds_id: p.kds_id ?? null,
+            kds_delivery: p.kds_delivery ?? null,
           });
         }
       }
@@ -1656,6 +1665,7 @@ export class ProductsBulkService {
       {
         product_type: string | null;
         kds_id: number | null;
+        kds_delivery: boolean | null;
         track_inventory?: boolean;
       }
     >();
@@ -2169,6 +2179,7 @@ export class ProductsBulkService {
         'state',
         'product_type',
         'kitchen_station',
+        'kds_delivery',
         'track_inventory',
         'available_for_ecommerce',
         'is_featured',
@@ -2281,6 +2292,10 @@ export class ProductsBulkService {
             kitchen.kdsId !== undefined
               ? kitchen.kdsId
               : (existingForType?.kds_id ?? null),
+          kds_delivery:
+            kitchen.kdsDelivery !== undefined
+              ? kitchen.kdsDelivery
+              : (existingForType?.kds_delivery ?? null),
           track_inventory: item.track_inventory,
         });
       }
@@ -2968,6 +2983,7 @@ export class ProductsBulkService {
       'Código de barras',
       'Tipo',
       'Estación de cocina',
+      'Entrega por KDS',
       'Estado',
       'Controla Inventario',
       'Precio Venta',
@@ -3298,6 +3314,7 @@ export class ProductsBulkService {
         'Código de barras': '',
         Tipo: PRODUCT_TYPE_CELL_LABELS.prepared,
         'Estación de cocina': station?.name ?? '',
+        'Entrega por KDS': '',
         Estado: 'activo',
         'Controla Inventario': 'no',
         'Precio Venta': 28000,
@@ -3498,7 +3515,12 @@ export class ProductsBulkService {
             // Un tipo sin etiqueta sale vacío: al recargar se conserva.
             PRODUCT_TYPE_CELL_LABELS[p.product_type as BulkProductType] ?? '',
           'Estación de cocina':
-            p.product_type === 'prepared' ? (p.kds?.name ?? '') : '',
+            p.product_type === 'prepared' ||
+            (p.product_type !== 'service' && p.kds_delivery !== false)
+              ? (p.kds?.name ?? '')
+              : '',
+          // QUI-1278 — vacío = según la tienda; al recargar se conserva.
+          'Entrega por KDS': kdsDeliveryCellOf(p.kds_delivery),
           Estado:
             p.state === 'active'
               ? 'activo'
@@ -4183,6 +4205,8 @@ export class ProductsBulkService {
         rowWarnings.push(...kitchen.warnings.map((w) => w.message));
         // Solo el id resuelto aquí llega a persistencia.
         (productData as any).kds_id = kitchen.kdsId;
+        // QUI-1278 — igual con «Entrega por KDS»: nunca el texto de la celda.
+        (productData as any).kds_delivery = kitchen.kdsDelivery;
         if (kitchen.trackInventory !== undefined) {
           (productData as any).track_inventory = kitchen.trackInventory;
         }
@@ -4998,6 +5022,9 @@ export class ProductsBulkService {
     );
     if (variantDtos.length > 0) dto.variants = variantDtos;
     if ((product as any).kds_id) dto.kds_id = (product as any).kds_id;
+    if (typeof (product as any).kds_delivery === 'boolean') {
+      dto.kds_delivery = (product as any).kds_delivery;
+    }
 
     return dto;
   }
@@ -5164,6 +5191,10 @@ export class ProductsBulkService {
 
     if ((product as any).kds_id !== undefined) {
       dto.kds_id = (product as any).kds_id;
+    }
+
+    if ((product as any).kds_delivery !== undefined) {
+      dto.kds_delivery = (product as any).kds_delivery;
     }
 
     if (product.track_inventory !== undefined) {

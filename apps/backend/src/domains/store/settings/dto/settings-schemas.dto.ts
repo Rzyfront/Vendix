@@ -1724,6 +1724,17 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsBoolean()
   kds_voice_enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  kds_delivery_mode?: 'off' | 'selected' | 'all';
 }
 
 export class FingerprintDeviceConfigDto {

@@ -504,6 +504,10 @@ const REQUIRED_COLUMNS = [
   'products.plan_includes',
   'products.plan_excludes',
   'products.plan_recommendations',
+  // QUI-1278 — entrega por KDS (20270418090000): toda lectura de products y de
+  // tickets de cocina nombra estas columnas; sin ellas catálogo y KDS dan 500.
+  'products.kds_delivery',
+  'kitchen_ticket_items.is_delivery_only',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',
