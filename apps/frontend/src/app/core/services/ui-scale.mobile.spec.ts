@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Component, Type, provideZonelessChangeDetection } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideMockActions } from '@ngrx/effects/testing';
@@ -24,6 +25,10 @@ import { InputsearchComponent } from '../../shared/components/inputsearch/inputs
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
 import { QuantityControlComponent } from '../../shared/components/quantity-control/quantity-control.component';
 import { StatsComponent } from '../../shared/components/stats/stats.component';
+import {
+  InputButtonOption,
+  InputButtonsComponent,
+} from '../../shared/components/input-buttons/input-buttons.component';
 import { StickyHeaderComponent } from '../../shared/components/sticky-header/sticky-header.component';
 import { ToggleComponent } from '../../shared/components/toggle/toggle.component';
 
@@ -88,6 +93,42 @@ class FixedSampleComponent {
   readonly cardActions = [
     { label: 'Editar', icon: 'edit', action: () => undefined },
     { label: 'Borrar', icon: 'trash-2', action: () => undefined },
+  ];
+}
+
+/** Controles segmentados y el atajo de crear junto al buscador. */
+@Component({
+  imports: [ButtonComponent, FormsModule, IconComponent, InputButtonsComponent],
+  template: `
+    <app-input-buttons
+      data-t="channels"
+      [options]="channelOptions"
+      [ngModel]="'channels'"
+      [hideLabelsOnMobile]="true"
+      [equalWidth]="false"
+      customWrapperClass="!w-auto !mt-0 shrink-0"
+      customContainerClass="!h-9 !rounded-lg"
+    />
+    <app-input-buttons data-t="segmented" [options]="textOptions" [ngModel]="'a'" />
+    <app-button
+      data-t="create"
+      variant="outline"
+      size="md"
+      customClasses="w-10 sm:w-11 !px-0 bg-surface !rounded-[10px] shrink-0"
+    >
+      <app-icon slot="icon" name="plus" [size]="18"></app-icon>
+    </app-button>
+  `,
+})
+class SegmentedSampleComponent {
+  readonly channelOptions: InputButtonOption[] = [
+    { value: 'channels', label: 'Rosa', icon: 'pie-chart' },
+    { value: 'log', label: 'Bitácora', icon: 'notebook-pen' },
+  ];
+  readonly textOptions: InputButtonOption[] = [
+    { value: 'a', label: 'Día' },
+    { value: 'b', label: 'Semana' },
+    { value: 'c', label: 'Mes' },
   ];
 }
 
@@ -224,6 +265,32 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     });
   }
 
+  for (const level of ['compact', 'normal', 'large', 'xlarge']) {
+    it(`celular, ${level}: la píldora del control segmentado queda dentro de su carril`, async () => {
+      frame = await renderAt(390, level, SegmentedSampleComponent);
+      for (const control of ['[data-t=channels]', '[data-t=segmented]']) {
+        const rail = box(`${control} [role=group]`);
+        const buttons = Array.from(
+          frame.contentDocument!.querySelectorAll(`${control} [role=group] > button`),
+        ) as HTMLElement[];
+        expect(buttons.length).withContext(control).toBeGreaterThan(1);
+        buttons.forEach((button, i) => {
+          const pill = button.getBoundingClientRect();
+          const where = `${control} botón ${i}`;
+          expect(pill.top).withContext(`${where} arriba`).toBeGreaterThanOrEqual(rail.top - 0.5);
+          expect(pill.bottom).withContext(`${where} abajo`).toBeLessThanOrEqual(rail.bottom + 0.5);
+          expect(pill.left).withContext(`${where} izquierda`).toBeGreaterThanOrEqual(rail.left - 0.5);
+          expect(pill.right).withContext(`${where} derecha`).toBeLessThanOrEqual(rail.right + 0.5);
+          // Se sigue tocando en 44 px: ancho real, alto por la zona invisible.
+          expect(pill.width).withContext(`${where} ancho`).toBeGreaterThanOrEqual(43.9);
+          const after = frame.contentWindow!.getComputedStyle(button, '::after');
+          expect(Math.max(pill.height, parseFloat(after.height) || 0))
+            .withContext(`${where} alto táctil`).toBeGreaterThanOrEqual(43.9);
+        });
+      }
+    });
+  }
+
   it('escritorio: compacto mide el 80 % y la letra no baja de 11 px', async () => {
     const sizes = () => ({
       button: box('[data-t=button] button').height,
@@ -307,6 +374,25 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         }
         frame.remove();
       }
+    });
+
+    it('celular: el ícono de acciones, filtros y el atajo de crear vuelve a su tamaño original', async () => {
+      for (const level of levels) {
+        frame = await renderAt(390, level, FixedSampleComponent);
+        for (const trigger of ['.actions-trigger', '.filters-trigger']) {
+          expect(size(`${trigger} svg`)).withContext(`${level} ${trigger}`).toEqual({ width: 16, height: 16 });
+        }
+        frame.remove();
+        frame = await renderAt(390, level, SegmentedSampleComponent);
+        expect(size('[data-t=create] svg')).withContext(`${level} crear`).toEqual({ width: 18, height: 18 });
+        expect(touchHeight('[data-t=create] button')).withContext(`${level} crear`).toBeGreaterThanOrEqual(43.9);
+        frame.remove();
+      }
+    });
+
+    it('escritorio: los disparadores con texto siguen la escala', async () => {
+      frame = await renderAt(1280, 'compact', FixedSampleComponent);
+      expect(size('.actions-trigger svg').width).toBeCloseTo(12.8, 1);
     });
 
     for (const width of [390, 1280]) {

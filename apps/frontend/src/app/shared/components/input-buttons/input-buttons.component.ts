@@ -57,6 +57,7 @@ export interface InputButtonOption {
       <!-- Buttons container -->
       <div
         role="group"
+        data-ui-segmented
         [attr.aria-label]="label() || null"
         [class]="containerClasses + ' ' + customContainerClass()"
       >

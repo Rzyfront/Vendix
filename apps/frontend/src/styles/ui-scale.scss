@@ -99,6 +99,7 @@
       .h-2,
       .rounded-full.h-5,
       .rounded-full.h-6,
+      [data-ui-segmented] > button,
       [data-ui-dense] *
     ),
     .menu-item,
@@ -139,6 +140,30 @@
     content: "";
     position: absolute;
     inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));
+  }
+
+  /* Control segmentado (`app-input-buttons`): la píldora activa vive dentro de
+     su carril y no crece en alto, que la sacaría por arriba y por abajo. Gana
+     los 44 px de ancho de verdad y en alto amplía solo la zona que se toca. */
+  html[data-ui-scale] :where([data-ui-segmented] > button) {
+    position: relative;
+    min-width: var(--ui-touch-min);
+  }
+
+  html[data-ui-scale] :where([data-ui-segmented] > button)::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2)) 0;
+  }
+
+  /* Botones cuadrados junto al buscador (atajo de crear, «Acciones» y
+     «Filtros» en solo ícono, por debajo de 1024 px): crecen al piso táctil, así
+     que su ícono vuelve a su tamaño original en vez de seguir la escala y
+     perderse en el botón. */
+  @media (max-width: 1023px) {
+    html[data-ui-scale] :is(button.w-10.sm\:w-11.\!px-0, .options-dropdown-trigger) app-icon {
+      --ui-scale: 1;
+    }
   }
 
   /* Riel de un conmutador: no es una medida táctil, va con el recorrido de la perilla. */
