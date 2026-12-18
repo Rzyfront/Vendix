@@ -1,3 +1,14 @@
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+  orderSeller,
+  paymentCollector,
+  personName,
+  receivableCollector,
+} from '../sellers/order-people.util';
+import { readSellerCodePolicy } from '../sellers/pos-seller.util';
+import { findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
@@ -2081,6 +2092,7 @@ export class OrdersService {
                 account_number: true,
               },
             },
+            ...PAYMENT_COLLECTOR_INCLUDE,
           },
           orderBy: { created_at: 'asc' },
         },
@@ -2148,6 +2160,9 @@ export class OrdersService {
             person_type: true,
           },
         },
+        // QUI-1284 — vendedor y quién registró la orden en el sistema.
+        users_orders_seller: { select: ORDER_PERSON_SELECT },
+        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         // QUI-1063 — si la orden nació de una reserva de hotel, el detalle
         // muestra a qué reserva pertenece y los anticipos ya recibidos. Sin
         // esto el recepcionista veía la orden en Borrador con Pagado $0 y el
@@ -2338,6 +2353,9 @@ export class OrdersService {
 
     // Sign S3 image URLs for order items products
     await this.signOrderItemImages(order);
+
+    this.attachOrderPeople(order);
+    await this.attachReceivableCollections(order);
 
     this.attachProductionInfo(order);
     await this.attachProductionRecipeStates(order);
@@ -8003,6 +8021,121 @@ export class OrdersService {
       refunded_orders: refundedOrders,
       average_order_value: averageOrderValue,
     };
+  }
+
+  /**
+   * QUI-1284 — responsables de la orden: `seller`, `registered_by` y el
+   * `collector` de cada pago. El movimiento de caja solo se lee para deducirlo.
+   */
+  private attachOrderPeople(order: any): void {
+    const creator = order.users_orders_created_by ?? null;
+    order.seller = orderSeller(order);
+    order.registered_by = creator
+      ? { user_id: creator.id, name: personName(creator) }
+      : null;
+    for (const payment of order.payments ?? []) {
+      payment.collector = paymentCollector(payment, order.channel);
+      delete payment.cash_register_movements;
+      delete payment.collected_by;
+    }
+    delete order.users_orders_seller;
+    delete order.users_orders_created_by;
+  }
+
+  /**
+   * QUI-1284 — abonos recibidos desde Cartera. `registerPayment` los guarda en
+   * `ar_payments` (con `created_by`) sin fila en `payments`, así que
+   * {@link attachOrderPeople} no los ve. Solo los que no tienen `payment_id`: los
+   * que sí lo tienen ya salen en `order.payments` con su cobrador.
+   */
+  private async attachReceivableCollections(order: any): Promise<void> {
+    const rows = await this.prisma.ar_payments.findMany({
+      where: {
+        payment_id: null,
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+      },
+      select: {
+        id: true,
+        amount: true,
+        payment_date: true,
+        payment_method: true,
+        created_by: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    const userIds = [
+      ...new Set<number>(
+        rows.flatMap((row) => (row.created_by ? [row.created_by] : [])),
+      ),
+    ];
+    const people = userIds.length
+      ? await this.prisma.users.findMany({
+          where: { id: { in: userIds } },
+          select: ORDER_PERSON_SELECT,
+        })
+      : [];
+    const byId = new Map(people.map((person) => [person.id, person]));
+    order.receivable_collections = rows.map((row) => ({
+      id: row.id,
+      amount: row.amount,
+      payment_date: row.payment_date,
+      payment_method: row.payment_method,
+      collector: receivableCollector(
+        row.created_by ? byId.get(row.created_by) : null,
+      ),
+    }));
+  }
+
+  /**
+   * QUI-1284 — corrige el vendedor de una orden. Exige permiso propio, valida que
+   * el nuevo vendedor sea un usuario activo de la tienda y deja en el historial
+   * quién lo cambió, el anterior y el nuevo. No toca quién cobró ni los pagos.
+   */
+  async updateSeller(orderId: number, sellerUserId: number) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const policy = readSellerCodePolicy(await this.settingsService.getSettings());
+    if (!policy.enabled) {
+      throw new VendixHttpException(ErrorCodes.SELLER_FEATURE_OFF_001);
+    }
+    const next = await findActiveSellerById(this.prisma, storeId, sellerUserId);
+
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: number }>>`
+        SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${storeId} FOR UPDATE
+      `;
+      if (!locked.length) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          users_orders_seller: { select: ORDER_PERSON_SELECT },
+          users_orders_created_by: { select: ORDER_CREATOR_SELECT },
+        },
+      });
+      const previous = order ? orderSeller({ ...order, store_id: storeId }) : null;
+      if (previous?.user_id === next.id) return;
+      await tx.orders.updateMany({
+        where: { id: orderId, store_id: storeId },
+        data: { seller_user_id: next.id, updated_at: new Date() },
+      });
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        type: 'seller_changed',
+        payload: {
+          from_user_id: previous?.user_id ?? null,
+          from_label: previous?.name ?? null,
+          to_user_id: next.id,
+          to_label: personName(next),
+        },
+      });
+    });
+    return this.findOne(orderId);
   }
 
   /**

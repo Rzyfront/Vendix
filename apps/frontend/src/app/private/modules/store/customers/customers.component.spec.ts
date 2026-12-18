@@ -13,7 +13,7 @@ import {
   CustomersService,
   type PendingCustomerAddressEdit,
 } from './services/customers.service';
-import type { CreateCustomerRequest, Customer } from './models/customer.model';
+import type { AddCustomerLocationResult, CreateCustomerRequest, Customer } from './models/customer.model';
 
 describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
   let fixture: ComponentFixture<CustomersComponent>;
@@ -58,6 +58,8 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
       'createCustomer',
       'updateCustomerAddress',
       'createCustomerAddress',
+      'addToStoreByEmail',
+      'addCustomerLocation',
       'invalidateCache',
     ]);
     customersService.getCustomers.and.returnValue(
@@ -217,5 +219,25 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
       'Se actualizaron los datos del cliente, pero no se pudo guardar la dirección.',
     );
     expect(component.isModalOpen()).toBeFalse();
+  });
+
+  it('«Agregar como nueva ubicación»: enlaza primero y el aviso usa el nombre de la respuesta', () => {
+    const order: string[] = [];
+    customersService.addToStoreByEmail.and.callFake(() => {
+      order.push('link');
+      return of({ ...existingCustomer, first_name: 'Ana', last_name: 'Gil' });
+    });
+    customersService.addCustomerLocation.and.callFake(() => {
+      order.push('location');
+      return of({ created: true } as AddCustomerLocationResult);
+    });
+    component.duplicateExisting.set({ id: 12, in_store: false, email: 'ana@test.co' } as never);
+    component.onAddressData({ address_line1: 'Calle 1', city: 'Cali' } as never);
+
+    component.onDuplicateAddLocation('Sede Norte');
+
+    expect(order).toEqual(['link', 'location']);
+    expect(customersService.addToStoreByEmail).toHaveBeenCalledOnceWith('ana@test.co');
+    expect(toastService.success).toHaveBeenCalledOnceWith('Ubicación agregada a Ana Gil');
   });
 });

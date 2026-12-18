@@ -44,6 +44,7 @@ const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   lodging_deposit_retained: 'payments',
   order_updated: 'edits',
   customer_changed: 'edits',
+  seller_changed: 'edits',
   shipping_assigned: 'edits',
   shipping_price_overridden: 'edits',
 };
@@ -233,6 +234,10 @@ export function orderEventReason(
   return typeof reason === 'string' && reason.trim() ? reason.trim() : null;
 }
 
+function sellerLabel(raw: unknown): string | null {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
 /**
  * Título de los eventos del historial de auditoría. Devuelve null para los
  * tipos que ya titula `orderEventLabel`.
@@ -251,6 +256,13 @@ export function auditEventLabel(
       const channel = typeof payload['channel'] === 'string' ? payload['channel'] : '';
       const channelLabel = CHANNEL_LABELS[channel] ?? channel;
       return channelLabel ? `Orden creada — ${channelLabel}` : 'Orden creada';
+    }
+    case 'seller_changed': {
+      const from = sellerLabel(payload['from_label']);
+      const to = sellerLabel(payload['to_label']);
+      if (from && to) return `Vendedor cambiado de ${from} a ${to}`;
+      if (to) return `Vendedor asignado: ${to}`;
+      return 'Vendedor cambiado';
     }
     case 'order_scheduled': {
       const start = payload['scheduled_start'];

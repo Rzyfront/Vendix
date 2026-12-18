@@ -144,7 +144,13 @@ describe('OrdersService', () => {
     shipping_methods: { findFirst: jest.fn() },
     shipping_rates: { findFirst: jest.fn() },
     addresses: { findFirst: jest.fn() },
-    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    users: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    // QUI-1284 — findOne: abonos de Cartera sin `payment_id`.
+    ar_payments: { findMany: jest.fn().mockResolvedValue([]) },
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },

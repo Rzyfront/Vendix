@@ -61,9 +61,6 @@ import {
   ImageSourceModalComponent,
 } from '../../../../shared/components';
 import { dataUrlToFile } from '../../../../shared/utils';
-import { TourModalComponent } from '../../../../shared/components/tour/tour-modal/tour-modal.component';
-import { TourService } from '../../../../shared/components/tour/services/tour.service';
-import { ECOMMERCE_TOUR_CONFIG } from '../../../../shared/components/tour/configs/ecommerce-tour.config';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { Product, ProductState } from '../products/interfaces';
@@ -190,7 +187,6 @@ export function crossSellMaxItemsValidator(
     TextareaComponent,
     FooterSettingsFormComponent,
     StoreShareModalComponent,
-    TourModalComponent,
     ImageSourceModalComponent,
   ],
   templateUrl: './ecommerce.component.html',
@@ -283,11 +279,7 @@ export class EcommerceComponent {
   private store = inject(Store);
   private router = inject(Router);
   private shippingMethodsService = inject(ShippingMethodsService);
-  private tourService = inject(TourService);
   private destroyRef = inject(DestroyRef);
-  // Tour
-  readonly showTourModal = signal(false);
-  readonly ecommerceTourConfig = ECOMMERCE_TOUR_CONFIG;
 
   // Currencies for selector
   // Mode detection
@@ -550,7 +542,6 @@ export class EcommerceComponent {
   });
 
   constructor() {
-    this.checkAndStartEcommerceTour();
     this.setupWhatsappPrefixEnforcement();
     this.loadSettings();
     this.loadSliderTargetOptions();
@@ -2027,18 +2018,6 @@ export class EcommerceComponent {
       this.toastService.success(
         'Colores sincronizados desde el branding de la tienda',
       );
-    }
-  }
-
-  /**
-   * Check and start ecommerce tour for first-time users
-   */
-  private checkAndStartEcommerceTour(): void {
-    const tourId = 'ecommerce-config-first-visit';
-    if (this.tourService.canShowTour(tourId)) {
-      setTimeout(() => {
-        this.showTourModal.set(true);
-      }, 1500);
     }
   }
 }

@@ -747,6 +747,21 @@ export class PosSettingsDto {
   })
   alias_sales_as_default?: boolean;
 
+  /** QUI-1284 — «Registrar ventas con código de vendedor». */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_enabled?: boolean;
+
+  /**
+   * QUI-1284 — «Exigir el código para registrar ventas». Con la principal
+   * apagada no tiene efecto (`readSellerCodePolicy`).
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_required?: boolean;
+
   @ApiProperty({
     example: {
       monday: { open: '09:00', close: '19:00' },

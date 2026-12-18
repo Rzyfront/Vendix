@@ -139,6 +139,8 @@ describe('CustomersService.resolveInlineCustomer', () => {
         id: 12,
         document_number: '900123456',
         document_type: 'NIT',
+        user_roles: [{ id: 1 }],
+        store_users: [{ store_id: 7 }],
       });
 
     const promise = service.resolveInlineCustomer(7, {
@@ -182,7 +184,7 @@ describe('CustomersService.resolveInlineCustomer', () => {
     });
   });
 
-  it('correo de cliente sin documento de otra tienda: snapshot público seleccionable sin vincular ni filtrar secretos', async () => {
+  it('correo de cliente de la tienda sin documento: snapshot público seleccionable sin columnas privadas', async () => {
     prisma.users.findFirst.mockResolvedValueOnce({
       id: 12,
       first_name: 'Ana',
@@ -192,7 +194,8 @@ describe('CustomersService.resolveInlineCustomer', () => {
       document_number: null,
       person_type: 'NATURAL',
       phone: '3001234567',
-      store_users: [{ store_id: 99 }],
+      user_roles: [{ id: 1 }],
+      store_users: [{ store_id: 7 }],
       password: 'NEVER_RETURN_HASH',
       two_factor_secret: 'NEVER_RETURN_TOTP',
       addresses: [
@@ -244,7 +247,10 @@ describe('CustomersService.resolveInlineCustomer', () => {
     expect(query.where.organization_id).toBe(3);
     expect(query.select).not.toHaveProperty('password');
     expect(query.select).not.toHaveProperty('two_factor_secret');
-    expect(query.select.addresses.where).toEqual({ type: 'billing' });
+    expect(query.select.addresses.where).toEqual({
+      type: 'billing',
+      OR: [{ store_id: 7 }, { store_id: null }],
+    });
   });
 
   describe('dirección fiscal de la factura (6b)', () => {

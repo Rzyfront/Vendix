@@ -364,6 +364,8 @@ export interface OpenTableSessionDto {
   table_id: number;
   guest_count?: number;
   customer_id?: number;
+  /** QUI-1284 — código de vendedor; el servidor resuelve a quién pertenece. */
+  seller_code?: string;
 }
 
 export interface AddItemsToTableSessionDto {
@@ -593,6 +595,8 @@ export interface TablePaymentLeg {
 
 export interface PayTableSessionDto {
   table_session_id: number;
+  /** QUI-1284 — código de vendedor digitado al cobrar. */
+  seller_code?: string;
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;

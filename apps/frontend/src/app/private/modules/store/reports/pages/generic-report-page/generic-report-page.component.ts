@@ -10,6 +10,7 @@ import { ReportsDataService } from '../../services/reports-data.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
 import { getDefaultDateRange } from '../../state/reports.state';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import { environment } from '../../../../../../../environments/environment';
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
@@ -54,6 +55,8 @@ import {
       (refreshClick)="onRefresh()"
       [categoryOptions]="categoryOptions()"
       [plantOptions]="plantOptions()"
+      [staffOptions]="staffOptions()"
+      [staffOptionsFailed]="staffOptionsFailed()"
       [activeDataFilters]="activeDataFilters()"
       (dataFiltersChange)="onDataFiltersChange($event)"
     />
@@ -80,11 +83,16 @@ export class GenericReportPageComponent {
   private readonly vexiHosts = inject(VexiUiHostRegistry);
   private readonly destroyRef = inject(DestroyRef);
   private readonly http = inject(HttpClient);
+  private readonly userLookup = inject(StoreUserLookupService);
 
   /** Opciones del filtro de categoría (solo se cargan si el reporte lo declara). */
   readonly categoryOptions = signal<SelectorOption[]>([]);
   /** Opciones del filtro de planta (solo se cargan si el reporte lo declara). */
   readonly plantOptions = signal<SelectorOption[]>([]);
+  /** Opciones de personal (vendedor, cobrador); solo se cargan si el reporte las declara. */
+  readonly staffOptions = signal<SelectorOption[]>([]);
+  /** La lista de personal no cargó: el filtro lo dice en vez de verse vacío. */
+  readonly staffOptionsFailed = signal(false);
   /** Filtros vigentes en el store: el viewer los adopta al nacer o volver. */
   readonly activeDataFilters = toSignal(this.store.select(selectDataFilters), {
     initialValue: {} as Record<string, string | null>,
@@ -119,7 +127,33 @@ export class GenericReportPageComponent {
       } else if (this.plantOptions().length > 0) {
         this.plantOptions.set([]);
       }
+
+      const needsStaff = (this.report()?.dataFilters ?? []).some(
+        (f) => f.optionsSource === 'staff',
+      );
+      if (needsStaff) {
+        this.loadStaffOptions();
+      } else if (this.staffOptions().length > 0) {
+        this.staffOptions.set([]);
+      }
     });
+  }
+
+  /**
+   * Todo el personal de la tienda (sin clientes), con las personas inactivas
+   * porque conservan su historial.
+   */
+  private loadStaffOptions(): void {
+    this.userLookup
+      .reportPeople()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (users) => {
+          this.staffOptionsFailed.set(false);
+          this.staffOptions.set(users.map((u) => ({ value: String(u.id), label: u.name })));
+        },
+        error: () => this.staffOptionsFailed.set(true),
+      });
   }
 
   private loadPlantOptions(): void {
@@ -292,6 +326,7 @@ export class GenericReportPageComponent {
   }
 
   onRefresh(): void {
+    if (this.staffOptionsFailed()) this.loadStaffOptions();
     const reportId = this.route.snapshot.data['reportId'];
     if (reportId) {
       this.reportsDataService.clearCache(reportId);

@@ -35,6 +35,7 @@ import {
   assertStoreWhatsappUsernameFree,
   saveStoreWhatsappUsername,
 } from '../customers/store-whatsapp-username';
+import { assertSellerCodeFree, saveSellerCode } from '../sellers/seller-code.util';
 import { UsernameService } from '@common/services/username.service';
 import {
   STORE_USERNAME_PATTERN,
@@ -194,6 +195,9 @@ export class StoreUserManagementService {
       if (dto.whatsapp_username) {
         await saveStoreWhatsappUsername(tx, store_id, user.id, dto.whatsapp_username);
       }
+      if (dto.seller_code) {
+        await saveSellerCode(tx, store_id, user.id, dto.seller_code);
+      }
 
       return user;
     });
@@ -311,6 +315,7 @@ export class StoreUserManagementService {
         created_at: item.user.created_at,
         avatar_url: item.user.avatar_url,
         whatsapp_username: item.whatsapp_username ?? null,
+        seller_code: item.seller_code ?? null,
         store_user_id: item.id,
       })),
       meta: {
@@ -407,6 +412,7 @@ export class StoreUserManagementService {
       ...userData,
       store_user_id: store_user.id,
       whatsapp_username: store_user.whatsapp_username ?? null,
+      seller_code: store_user.seller_code ?? null,
       roles,
       panel_ui: mergedPanelUI,
       app_type: user_settings?.app_type ?? 'STORE_ADMIN',
@@ -418,11 +424,15 @@ export class StoreUserManagementService {
     const user = await this.findOne(userId);
 
     // QUI-1257: `whatsapp_username` belongs to the membership in this store.
-    const { whatsapp_username, ...user_dto } = dto;
+    // QUI-1284: y el código de vendedor también.
+    const { whatsapp_username, seller_code, ...user_dto } = dto;
     const update_data: any = { ...user_dto, updated_at: new Date() };
     const store_id = RequestContextService.getContext()?.store_id;
     if (whatsapp_username !== undefined && store_id) {
       await assertStoreWhatsappUsernameFree(this.prisma, store_id, userId, whatsapp_username);
+    }
+    if (seller_code !== undefined && store_id) {
+      await assertSellerCodeFree(this.prisma, store_id, userId, seller_code);
     }
     if (typeof dto.email === 'string') {
       const email = normalizeEmail(dto.email);
@@ -478,6 +488,9 @@ export class StoreUserManagementService {
     );
     if (whatsapp_username !== undefined && store_id) {
       await saveStoreWhatsappUsername(this.prisma, store_id, userId, whatsapp_username);
+    }
+    if (seller_code !== undefined && store_id) {
+      await saveSellerCode(this.prisma, store_id, userId, seller_code);
     }
 
     return updated_user;

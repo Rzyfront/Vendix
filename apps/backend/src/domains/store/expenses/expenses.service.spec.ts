@@ -1,5 +1,17 @@
 import { ExpensesService } from './expenses.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { requestApproval } from '../workflows/gates/approval-gate';
+import { expenseApprovalGateInput } from './expense-approval-gate';
+
+jest.mock('../workflows/gates/approval-gate', () => ({
+  requestApproval: jest.fn(),
+}));
+jest.mock('./expense-approval-gate', () => ({
+  expenseApprovalGateInput: jest.fn(),
+}));
+jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
+  recordTriggerEvent: jest.fn(),
+}));
 
 describe('ExpensesService date-only range (QUI-552)', () => {
   let service: ExpensesService;
@@ -205,6 +217,47 @@ describe('ExpensesService date-only range (QUI-552)', () => {
         service.createCategory({ name: 'Arriendo' } as any),
       ).rejects.toMatchObject({ errorCode: 'ORG_CONTEXT_001' });
       expect(prisma.expense_categories.create).not.toHaveBeenCalled();
+    });
+  });
+
+  /** QUI-1270 — registrar un gasto. */
+  describe('create (QUI-1270)', () => {
+    const dto = { amount: 1000, description: 'Luz', expense_date: '2026-12-15' };
+
+    beforeEach(() => {
+      prisma.organizationWhere = { organization_id: 12 };
+      prisma.expenses.create = jest.fn().mockResolvedValue({ id: 7, ...dto });
+      prisma.$transaction = jest.fn((fn: any) => fn(prisma));
+      prisma.expense_categories.findFirst = jest.fn().mockResolvedValue(null);
+      (expenseApprovalGateInput as jest.Mock).mockReset().mockResolvedValue(null);
+      (requestApproval as jest.Mock).mockReset();
+    });
+
+    it('saves without category, in the store and organization of the session', async () => {
+      await expect(service.create(dto)).resolves.toMatchObject({ id: 7 });
+      expect(prisma.expenses.create.mock.calls[0][0].data).toMatchObject({
+        store_id: 1,
+        organization_id: 12,
+        category_id: undefined,
+      });
+    });
+
+    it('a saved expense is not reported as failed when its approval request fails', async () => {
+      (expenseApprovalGateInput as jest.Mock).mockResolvedValue({ entity_id: 7 });
+      (requestApproval as jest.Mock).mockRejectedValue(new Error('busy'));
+      const log = jest
+        .spyOn((service as any).logger, 'error')
+        .mockImplementation(() => undefined);
+      await expect(service.create(dto)).resolves.toMatchObject({ id: 7 });
+      expect(requestApproval).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+    });
+
+    it('a category that no longer exists is named in the error and nothing is saved', async () => {
+      const err: any = await service.create({ ...dto, category_id: 99 }).catch((e) => e);
+      expect(err.errorCode).toBe('INV_FIND_001');
+      expect(err.getResponse().message).toContain('La categoría elegida ya no existe');
+      expect(prisma.expenses.create).not.toHaveBeenCalled();
     });
   });
 });

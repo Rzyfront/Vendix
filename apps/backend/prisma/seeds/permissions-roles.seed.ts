@@ -1168,6 +1168,14 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/orders/:id',
       method: 'PATCH',
     },
+    // QUI-1284: corregir el vendedor cambia a quién se le atribuye la venta.
+    // Solo los roles que ya administran usuarios (owner/admin).
+    {
+      name: 'store:orders:seller:update',
+      description: 'Corregir el vendedor de una orden',
+      path: '/api/store/orders/:id/seller',
+      method: 'PATCH',
+    },
     {
       name: 'store:orders:delete',
       description: 'Eliminar orden',
@@ -5832,6 +5840,8 @@ export async function seedPermissionsAndRoles(
       // Gestión de usuarios de tienda (incl. su panel_ui) es exclusiva de
       // owner/admin por decisión de negocio: manager NO administra usuarios.
       !p.name.startsWith('store:users:') &&
+      // QUI-1284: corregir el vendedor sigue a la gestión de usuarios.
+      p.name !== 'store:orders:seller:update' &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
@@ -5941,7 +5951,9 @@ export async function seedPermissionsAndRoles(
       // Hotfix pos-direccion-cliente (Rafael, 12-dic-2026 23:43): el
       // supervisor también puede poner a mano el precio del envío.
       p.name === 'store:pos:shipping_price_override' ||
-      p.name.includes('store:orders:') ||
+      // QUI-1284: corregir el vendedor es de quien administra usuarios.
+      (p.name.includes('store:orders:') &&
+        p.name !== 'store:orders:seller:update') ||
       p.name.includes('store:payments:read') ||
       (p.name.startsWith('store:inventory:') && p.name.includes(':read')) ||
       p.name.includes('store:coupons:read') ||

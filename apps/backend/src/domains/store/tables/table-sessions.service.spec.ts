@@ -441,6 +441,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         state: 'succeeded', payment_id: paymentId,
       });
 
+      // QUI-1284 — cobra quien confirma el pago del comensal.
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ collected_by_user_id: context.user_id }),
+      }));
       expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
       }));
@@ -825,6 +829,31 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           data: expect.objectContaining({ status: 'occupied' }),
         }),
       );
+    });
+
+    it('QUI-1284: con código de vendedor la cuenta nace a nombre de su dueño y quien la abre sigue como creador', async () => {
+      (tablesService.getById as jest.Mock).mockResolvedValue({ id: 5, status: 'available' });
+      prismaMock.orders.create.mockResolvedValue({ id: 9001 });
+      prismaMock.table_sessions.create.mockResolvedValue({ id: 77, order_id: 9001, table_id: 5 });
+      (prismaMock as any).store_users = {
+        findFirst: jest.fn().mockResolvedValue({
+          user: { id: 2, first_name: 'Ana', last_name: 'Ruiz', state: 'active' },
+        }),
+      };
+      jest.spyOn((service as any).settingsService, 'getSettings').mockResolvedValue({
+        pos: { allow_anonymous_sales: true, seller_code_enabled: true, seller_code_required: true },
+      });
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77 } as any);
+
+      await service.openSession({ table_id: 5, seller_code: 'A1' } as any);
+      expect(prismaMock.orders.create.mock.calls[0][0].data).toMatchObject({
+        created_by_user_id: USER_ID,
+        seller_user_id: 2,
+      });
+
+      // Abrir una mesa no cobra: sin código no se bloquea.
+      await service.openSession({ table_id: 5 } as any);
+      expect(prismaMock.orders.create.mock.calls[1][0].data).not.toHaveProperty('seller_user_id');
     });
 
     it('opens a cleaning table and returns its prior status without blocking', async () => {

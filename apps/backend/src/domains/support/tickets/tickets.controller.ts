@@ -6,6 +6,7 @@ import {
   Patch,
   Param,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { TicketsService } from './tickets.service';
@@ -14,10 +15,12 @@ import { UpdateTicketDto } from './dto/update-ticket.dto';
 import { TicketQueryDto } from './dto/ticket-query.dto';
 import { AssignTicketDto } from './dto/ticket-assignment.dto';
 import { UpdateTicketStatusDto, CloseTicketDto } from './dto/ticket-status.dto';
+import { SupportSessionGuard } from '../support-session.guard';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
 @ApiTags('Support Tickets')
 @Controller('support/tickets')
+@UseGuards(SupportSessionGuard)
 export class TicketsController {
   constructor(private readonly ticketsService: TicketsService) {}
 

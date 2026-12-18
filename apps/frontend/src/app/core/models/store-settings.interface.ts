@@ -885,6 +885,10 @@ export interface PosSettings {
    */
   allow_alias_sales?: boolean;
   anonymous_sales_as_default: boolean;
+  /** QUI-1284 — registrar el código de vendedor en la venta (default false). */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — exigir el código; sin efecto si `seller_code_enabled` es false. */
+  seller_code_required?: boolean;
   business_hours: Record<string, BusinessHours>;
   schedule_mode?: 'continuous' | 'custom';
   enable_schedule_validation: boolean;

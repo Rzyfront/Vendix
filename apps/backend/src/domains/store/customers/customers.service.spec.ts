@@ -430,7 +430,8 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     it('informa por qué datos coincide y los otros clientes que coinciden', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([
         { id: 77, legal_name: 'Andes SAS', document_type: 'NIT', document_number: '900123456', email: null, store_users: [{ id: 1 }] },
-        { id: 88, first_name: 'Ana', last_name: 'Pérez', document_type: 'CC', document_number: '1', email: 'compras@andes.co', store_users: [] },
+        { id: 88, first_name: 'Ana', last_name: 'Pérez', document_type: 'CC', document_number: '1', email: 'compras@andes.co', store_users: [{ id: 2 }] },
+        { id: 99, first_name: 'Eva', last_name: 'Ríos', document_type: 'CC', document_number: '2', email: 'compras@andes.co', store_users: [] },
       ]);
       mockPrismaService.users.findFirst
         .mockResolvedValueOnce(null) // correo: no hay en este alcance (otro mock de findMany sí)
@@ -1436,6 +1437,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const include = mockPrismaService.users.findMany.mock.calls[0][0].include;
       expect(include.addresses.where).toEqual({
         type: { in: ['shipping', 'billing'] },
+        OR: [{ store_id: 7 }, { store_id: null }],
       });
       expect(include.addresses.orderBy).toEqual({ is_primary: 'desc' });
 
@@ -1484,6 +1486,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const where = mockPrismaService.users.findMany.mock.calls[0][0].where;
       expect(where.addresses).toEqual({
         some: {
+          OR: [{ store_id: 7 }, { store_id: null }],
           state_province: { equals: 'Antioquia', mode: 'insensitive' },
           city: { equals: 'Medellín', mode: 'insensitive' },
         },
@@ -1504,6 +1507,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const [withDept, none] = mockPrismaService.users.findMany.mock.calls;
       expect(withDept[0].where.addresses).toEqual({
         some: {
+          OR: [{ store_id: 7 }, { store_id: null }],
           state_province: { equals: 'Antioquia', mode: 'insensitive' },
         },
       });
@@ -1522,12 +1526,35 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         addresses: {
           some: {
             type: 'shipping',
+            OR: [{ store_id: 7 }, { store_id: null }],
             label: { contains: 'Sede Norte', mode: 'insensitive' },
           },
         },
       });
       // count usa el mismo where: la paginación sigue cuadrando.
       expect(mockPrismaService.users.count.mock.calls[0][0].where).toBe(where);
+    });
+
+    it('todas las lecturas de clientes piden las direcciones de la tienda o sin tienda', async () => {
+      const own = { OR: [{ store_id: 7 }, { store_id: null }] };
+      mockPrismaService.users.findMany.mockResolvedValue([]);
+      mockPrismaService.users.findFirst.mockResolvedValue({ id: 5, store_users: [], addresses: [] });
+      mockPrismaService.orders.groupBy.mockResolvedValue([]);
+
+      await service.findOne(7, 5);
+      await service.findByDocumentInOrganization(100, '1020304050', 'CC', 7);
+      for (const [args] of mockPrismaService.users.findFirst.mock.calls) {
+        expect(args.include.addresses.where).toMatchObject(own);
+      }
+
+      mockPrismaService.orders.groupBy.mockResolvedValue([
+        { customer_id: 5, _count: { _all: 2 } },
+      ]);
+      await service.getTopCustomers(7);
+      await service.findCustomerCitiesForAgent(7, [5]);
+      const [[top], [cities]] = mockPrismaService.users.findMany.mock.calls;
+      expect(top.include.addresses.where).toMatchObject(own);
+      expect(cities.select.addresses.where).toMatchObject(own);
     });
 
     it('sin billing primaria toma la más reciente', async () => {

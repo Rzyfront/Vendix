@@ -177,6 +177,9 @@ model users {
   orders_tip_waiter             orders[]                         @relation("orders_tip_waiter_idTousers")
   // QUI-551: Órdenes creadas por el usuario interno/vendedor
   orders_created                orders[]                         @relation("orders_created_by")
+  // QUI-1284: ventas hechas como vendedor y pagos cobrados por el usuario
+  orders_sold                   orders[]                         @relation("orders_seller")
+  payments_collected            payments[]                       @relation("payments_collected_by")
 
   // Promotions
   order_promotions_customer order_promotions[]       @relation("order_promotions_customer")
@@ -421,6 +424,11 @@ model store_users {
   /// 20270406120100 (`store_users_store_id_whatsapp_username_key`).
   whatsapp_username    String?                    @db.VarChar(35)
   crm_ad               crm_ads?                   @relation("store_users_crm_ad", fields: [crm_ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  /// QUI-1284: código de vendedor, en mayúsculas. Identifica, no da acceso.
+  /// Único por tienda en un índice parcial que vive solo en la migración
+  /// 20270410120200 (`store_users_store_id_seller_code_key`).
+  seller_code String? @db.VarChar(20)
+
 
   @@unique([store_id, user_id])
   @@index([price_tier_id])
@@ -678,7 +686,7 @@ model order_events {
   order_id        Int
   /// Unión cerrada en TypeScript (`OrderEventType`): state_changed |
   /// payment_registered | payment_cancelled | refund_created | refund_resolved
-  /// | customer_changed | item_delivered | item_cancelled |
+  /// | customer_changed | seller_changed | item_delivered | item_cancelled |
   /// item_delivery_reverted | shipping_assigned | invoice_issued |
   /// kitchen_fired | order_created | state_forced | order_updated |
   /// item_added | item_removed | item_updated | order_scheduled.
@@ -2203,6 +2211,11 @@ model orders {
   created_by_user_id                              Int?
   users_orders_created_by                         users?                    @relation("orders_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   @@index([created_by_user_id])
+  // QUI-1284: vendedor de la venta cuando es distinto de quien la registró
+  // (código de vendedor o corrección). NULL = el vendedor es `created_by_user_id`.
+  seller_user_id                                  Int?
+  users_orders_seller                             users?                    @relation("orders_seller", fields: [seller_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  @@index([store_id, seller_user_id])
   order_items                                     order_items[]
   order_installments                              order_installments[]
   order_events                                     order_events[]
@@ -2386,6 +2399,12 @@ model payments {
   lodging_deposit         lodging_deposits?
   service_deposit         service_deposits?
 
+  /// QUI-1284: persona de la tienda que recibió este pago. NULL en los pagos sin
+  /// persona (en línea, webhooks, automáticos) y en los anteriores a la columna.
+  collected_by_user_id Int?
+  collected_by users? @relation("payments_collected_by", fields: [collected_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([collected_by_user_id])
   @@index([gateway_reference])
   @@index([order_id])
 }

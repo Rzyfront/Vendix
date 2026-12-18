@@ -68,6 +68,12 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import {
+  canCorrectOrderSeller,
+  orderCollectorNames,
+  paymentCollectorLabel,
+} from './order-seller.util';
+import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -1396,6 +1402,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     ReactiveFormsModule,
     AlertBannerComponent,
     ButtonComponent,
+    StoreUserSelectComponent,
     CardComponent,
     IconComponent,
     StickyHeaderComponent,
@@ -7389,6 +7396,70 @@ export class OrderDetailsPageComponent {
   readonly noteEditorItem = signal<OrderItem | null>(null);
   readonly noteEditorText = signal('');
   readonly noteSaving = signal(false);
+
+  // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
+  readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly registeredByName = computed(
+    () => this.order()?.registered_by?.name?.trim() || null,
+  );
+  readonly collectorNames = computed(() => orderCollectorNames(this.order()));
+  /** «Corregir vendedor»: permiso `store:orders:seller:update` + función encendida. */
+  readonly canCorrectSeller = computed(() =>
+    canCorrectOrderSeller(
+      this.authFacade.hasPermission('store:orders:seller:update'),
+      this.settingsFacade.pos()?.seller_code_enabled,
+    ),
+  );
+  readonly sellerModalOpen = signal(false);
+  readonly sellerPickedId = signal<number | null>(null);
+  readonly sellerSaving = signal(false);
+  readonly paymentCollectorLabel = paymentCollectorLabel;
+
+  openSellerModal(): void {
+    this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);
+    this.sellerModalOpen.set(true);
+  }
+
+  closeSellerModal(): void {
+    if (this.sellerSaving()) return;
+    this.sellerModalOpen.set(false);
+  }
+
+  saveSeller(): void {
+    const orderId = this.order()?.id;
+    const sellerId = this.sellerPickedId();
+    if (!orderId || sellerId == null || this.sellerSaving()) return;
+    this.sellerSaving.set(true);
+    this.ordersService
+      .updateSeller(String(orderId), sellerId)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.sellerSaving.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          this.sellerModalOpen.set(false);
+          this.toastService.success('Vendedor actualizado');
+          this.refreshOrder();
+          this.reloadTimeline();
+        },
+        // El mensaje del servidor es el más claro (SELLER_INVALID_001, etc.).
+        error: (error: unknown) =>
+          this.toastService.error(extractApiErrorMessage(error)),
+      });
+  }
+
+  /** Vuelve a pedir el historial (p. ej. tras corregir el vendedor). */
+  private reloadTimeline(): void {
+    if (!this.orderId) return;
+    this.ordersService
+      .getOrderTimeline(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((timeline) => {
+        this.timelineLegacy.set(timeline?.legacy !== false);
+        this.rawTimeline.set(Array.isArray(timeline?.events) ? timeline.events : []);
+      });
+  }
 
   /** La nota se edita salvo ítem cancelado u orden cancelada/reembolsada. */
   canEditItemNotes(item: OrderItem): boolean {

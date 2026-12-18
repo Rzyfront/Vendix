@@ -14,6 +14,7 @@ import {
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { PaymentError, PaymentErrorCodes } from './utils';
 import { VendixHttpException } from 'src/common/errors';
+import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma, payments_state_enum } from '@prisma/client';
 import { createPrismaMock, PrismaMock } from '../../../testing/prisma-mock';
 import { buildOrder, buildPayment } from '../../../testing/money-fixtures';
@@ -271,6 +272,23 @@ describe('PaymentGatewayService', () => {
       expect(error.errorCode).toBe('ORD_PAY_ALREADY_PAID_001');
       expect(error.getStatus()).toBe(409);
       expect(prisma.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1284: la orden creada al cobrar guarda a quien la registró; sin persona, a nadie', async () => {
+      const create = jest.fn().mockResolvedValue({ id: 1 });
+      (prisma.orders as any).create = create;
+      jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('ORD-1');
+      const createOrder = () =>
+        (service as any).createOrderFromPaymentData({ ...mockPaymentData, items: [] });
+
+      await RequestContextService.runIsolated(
+        { user_id: 3, roles: ['cashier'] } as any,
+        createOrder,
+      );
+      await createOrder();
+
+      const creators = create.mock.calls.map(([{ data }]) => data.created_by_user_id);
+      expect(creators).toEqual([3, null]);
     });
 
     it('preserves the typed order error through processPaymentWithNewOrder', async () => {

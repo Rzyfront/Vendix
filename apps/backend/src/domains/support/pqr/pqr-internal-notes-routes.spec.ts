@@ -69,16 +69,17 @@ describe('Notas internas de PQRS fuera de las rutas propias', () => {
 
   it('los comentarios por ticket excluyen las PQRS en ambos lados', async () => {
     const findMany = jest.fn().mockResolvedValue([]);
-    const prisma = { support_comments: { findMany } };
-    await make(CommentsService, prisma).findByTicket(1);
+    const findFirst = jest.fn().mockResolvedValue({ id: 1, tags: ['pqr'] });
+    const prisma = { support_comments: { findMany }, support_tickets: { findFirst } };
+    await expect(make(CommentsService, prisma).findByTicket(1)).rejects.toMatchObject({
+      errorCode: ErrorCodes.SUP_TICKET_001.code,
+    });
+    expect(findMany).not.toHaveBeenCalled();
     await make(SuperadminSupportService, prisma).getComments(1);
-    expect(findMany).toHaveBeenCalledTimes(2);
-    for (const [args] of findMany.mock.calls) {
-      expect(args.where).toEqual({
-        ticket_id: 1,
-        ticket: { NOT: { tags: { has: 'pqr' } } },
-      });
-    }
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      ticket_id: 1,
+      ticket: { NOT: { tags: { has: 'pqr' } } },
+    });
   });
 
   it('el administrador de la organización no recibe las notas de Vendix', async () => {

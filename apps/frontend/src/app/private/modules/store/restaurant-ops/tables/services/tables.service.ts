@@ -680,6 +680,7 @@ export class TablesService {
       Array.isArray(payload.payments) && payload.payments.length >= 2;
     const body = {
       table_session_id: payload.table_session_id,
+      ...(payload.seller_code ? { seller_code: payload.seller_code } : {}),
       subtotal: payload.subtotal,
       total_amount: payload.total_amount,
       ...(hasMultiPayments
