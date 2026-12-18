@@ -43,6 +43,7 @@ import {
   SliderImage,
   SliderPhoto,
 } from './interfaces';
+import { catalogPayload } from './utils/quick-filters-payload.util';
 import type { SliderActionType } from './interfaces';
 import { FooterSettingsFormComponent } from './components/footer-settings-form';
 import { StoreShareModalComponent } from './components/store-share-modal';
@@ -290,6 +291,8 @@ export class EcommerceComponent {
   settingsForm: FormGroup = this.createForm();
   readonly isLoading = signal(false);
   isSaving = signal(false);
+  /** Valor guardado de `catalog.enable_quick_filters`; ver `catalogPayload`. */
+  private savedQuickFilters = false;
   hasShippingMethods = signal<boolean | null>(null);
 
   private readonly formValueSignal = toSignal(
@@ -924,6 +927,8 @@ export class EcommerceComponent {
             this.isEditMode.set(true);
             this.isSetupMode.set(false);
             this.settingsForm.patchValue(response.config);
+            this.savedQuickFilters =
+              response.config.catalog?.enable_quick_filters === true;
             this.hydrateWelcomeSection(response.config);
 
             // Pre-fill confirm_whatsapp_number from saved number
@@ -1736,6 +1741,10 @@ export class EcommerceComponent {
     const settings: EcommerceSettings = {
       ...this.settingsForm.value,
       ...(footerSaved ? {} : { footer: this.footerSettings() }),
+      catalog: catalogPayload(
+        this.settingsForm.value.catalog,
+        this.savedQuickFilters,
+      ),
       checkout: checkoutPayload,
       inicio: {
         ...this.settingsForm.value.inicio,
@@ -1772,6 +1781,8 @@ export class EcommerceComponent {
 
           this.toastService.success(message);
           this.settingsForm.markAsPristine();
+          this.savedQuickFilters =
+            settings.catalog?.enable_quick_filters === true;
 
           // If we were in setup mode, transition to edit mode
           if (this.isSetupMode()) {
