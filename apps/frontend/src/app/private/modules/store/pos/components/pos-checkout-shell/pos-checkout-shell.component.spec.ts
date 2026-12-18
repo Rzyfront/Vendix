@@ -4198,6 +4198,73 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(lines[1].notes).toBeUndefined();
   });
 
+  describe('QUI-1277 — «Guardar en mesa y enviar a cocina»', () => {
+    const cartLine = (id: number, quantity: number, extra: object = {}) => ({
+      itemType: 'product',
+      product: { id, name: `P${id}`, product_type: 'prepared' },
+      quantity, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0,
+      ...extra,
+    });
+    /** Forma real de la cuenta de mesa: `item_type`, sin `product_type`. */
+    const orderLine = (id: number, product_id: number, quantity: number, extra: object = {}) => ({
+      id, product_id, product_variant_id: null, variant_label: null,
+      product_name: `P${product_id}`, quantity, unit_price: '1000', total_price: '1000',
+      inventory_consumed_at_fire: false, item_type: 'prepared', notes: null,
+      order_item_options: [], is_takeaway: false, cancelled_at: null, kitchen_ticket_items: [],
+      ...extra,
+    });
+
+    function save(items: object[], order_items: object[]): jasmine.Spy {
+      restaurantMode.set(true);
+      component.entregaChoice.set('mesa');
+      fixture.componentRef.setInput('cartState', { items } as any);
+      fixture.detectChanges();
+      const fire = jasmine.createSpy('maybeFireKitchen').and.returnValue(of(null));
+      (integrationMock as any).addItemsToTableSession = () => of({ order: { id: 21, order_items } });
+      (integrationMock as any).maybeFireKitchen = fire;
+      (component as any).toastService = { success: () => {}, warning: () => {}, error: () => {} };
+      (component as any).cartService = { clearCart: () => of({}) };
+      (component as any).appendToTableAndFire(component.cartState(), { id: 6, order_id: 21 });
+      return fire;
+    }
+
+    it('envía los preparados recién guardados y no el producto que no se prepara', () => {
+      const fire = save(
+        [cartLine(1, 1, { option_ids: [5, 6] }), cartLine(2, 1)],
+        [orderLine(101, 1, 1), orderLine(102, 2, 1, { item_type: 'physical' })],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [101]);
+    });
+
+    it('no reenvía la misma línea de una ronda anterior, enviada o sin enviar', () => {
+      const fire = save(
+        [cartLine(1, 1)],
+        [
+          orderLine(90, 1, 1, { inventory_consumed_at_fire: true }),
+          orderLine(91, 1, 1),
+          orderLine(101, 1, 1),
+        ],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [101]);
+    });
+
+    it('dos líneas iguales del carrito (adiciones distintas) salen las dos', () => {
+      const fire = save(
+        [cartLine(1, 1, { option_ids: [5] }), cartLine(1, 1, { option_ids: [6] })],
+        [orderLine(101, 1, 1), orderLine(102, 1, 1)],
+      );
+      expect([...fire.calls.mostRecent().args[1]].sort()).toEqual([101, 102]);
+    });
+
+    it('«usar stock» (skipKds) no va a cocina', () => {
+      const fire = save(
+        [cartLine(1, 1, { skipKds: true }), cartLine(3, 2)],
+        [orderLine(101, 1, 1), orderLine(102, 3, 2)],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [102]);
+    });
+  });
+
   it(`Al abrir con mesa vinculada, auto-selecciona entrega 'mesa' y no 'llevar'`, () => {
     restaurantMode.set(true);
     fixture.componentRef.setInput('isOpen', false);
