@@ -19,6 +19,8 @@ jest.mock('../../../email/email.service', () => ({
 const STORE = 1;
 const OWN = 10;
 const FOREIGN = 20;
+/** A user of store 1 (e.g. staff) without the `customer` role. */
+const STAFF = 30;
 const MEMBERSHIP = 7;
 
 type UsersWhere = {
@@ -27,7 +29,8 @@ type UsersWhere = {
   user_roles?: unknown;
 };
 
-const CUSTOMER_STORE: Record<number, number> = { [OWN]: STORE, [FOREIGN]: 2 };
+const CUSTOMER_STORE: Record<number, number> = { [OWN]: STORE, [FOREIGN]: 2, [STAFF]: STORE };
+const HAS_CUSTOMER_ROLE = new Set([OWN, FOREIGN]);
 
 function setup(membershipCustomer = OWN) {
   const users = {
@@ -36,6 +39,7 @@ function setup(membershipCustomer = OWN) {
       if (where.store_users && CUSTOMER_STORE[where.id] !== where.store_users.some.store_id) {
         return null;
       }
+      if (where.user_roles && !HAS_CUSTOMER_ROLE.has(where.id)) return null;
       return { id: where.id, first_name: 'Ana', last_name: 'Socia', email: 'ana@correo.co' };
     }),
     findUnique: jest.fn(async ({ where }: { where: { id: number } }) => ({
@@ -134,6 +138,14 @@ describe('Memberships · only customers of the session store (QUI-1285)', () => 
       ).rejects.toMatchObject(notFound);
       expect(t.memberships.create).not.toHaveBeenCalled();
       expect(t.plans.findOne).not.toHaveBeenCalled();
+    });
+
+    it('rejects a user of the store who is not a customer', async () => {
+      const t = setup();
+      await expect(
+        t.membershipsService.create({ customer_id: STAFF, plan_id: 3 } as never),
+      ).rejects.toMatchObject(notFound);
+      expect(t.memberships.create).not.toHaveBeenCalled();
     });
 
     it('still creates a pending_payment membership for a customer of the store', async () => {
