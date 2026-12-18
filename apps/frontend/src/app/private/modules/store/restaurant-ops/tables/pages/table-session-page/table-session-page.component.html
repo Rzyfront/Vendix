@@ -817,7 +817,7 @@
         [variant]="checkoutEnabled() ? 'outline' : 'primary'"
         size="md"
         customClasses="!h-11"
-        [fullWidth]="!checkoutEnabled()"
+        [fullWidth]="true"
         [disabled]="isClosed() || hasFinancialSplit()"
         [attr.title]="hasFinancialSplit() ? splitLockedAddReason : null"
         (clicked)="openAddItems()"

@@ -1308,7 +1308,11 @@
     }
 
     .session-cta__primary {
-      flex: 1 1 auto;
+      // `fullWidth` pone `width: 100%` en el host: con base `auto`, "Cobrar"
+      // tomaba toda la barra y "Agregar" quedaba en 0px. Base 0 ignora ese
+      // ancho y reparte el espacio con `__secondary`.
+      flex: 1 1 0;
+      min-width: 0;
     }
   }
 
