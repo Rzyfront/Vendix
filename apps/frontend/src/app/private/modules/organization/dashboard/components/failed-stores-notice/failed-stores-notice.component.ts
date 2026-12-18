@@ -9,9 +9,9 @@ export const FAILED_STORES_BANNER_ID = 'org-dashboard-failed-stores';
  * month's profit. Built on `app-dismissible-banner` so it keeps the 60px
  * resting cap on phones (store names behind "Ver más"), with `role="status"`.
  *
- * The data is important: the X hides it only for this browser session and
- * there is no "don't show again". The version is the notice text, so another
- * set of failed stores shows it again.
+ * QUI-1286: the X opens the shared close modal (remind later or "No volver
+ * a mostrar"). The version is the notice text, so another set of failed
+ * stores shows it again.
  */
 @Component({
   selector: 'app-failed-stores-notice',
@@ -26,8 +26,6 @@ export const FAILED_STORES_BANNER_ID = 'org-dashboard-failed-stores';
       icon="alert-triangle"
       tone="warning"
       role="status"
-      snooze="session"
-      [allowForever]="false"
       closeLabel="Ocultar aviso de tiendas sin incluir"
     />
   `,

@@ -1,4 +1,10 @@
 import {
+  BANNER_DISMISSALS_CONFIG_KEY,
+  BannerDismissalInput,
+  BannerDismissalRecord,
+  mergeBannerDismissals,
+} from './utils/banner-dismissals.util';
+import {
   Injectable,
   Logger,
   ConflictException,
@@ -634,22 +640,79 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // Upsert logic: create if not exists, update if exists
-    // But since user_settings usually created at registration, update should suffice or upsert is safer.
+    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`.
+    // El cliente manda aquí su `config` completo, que puede venir viejo de otra
+    // sesión: se ignora esa llave y se conserva la del servidor.
+    let nextConfig = config;
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      const existing = await this.prismaService.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const stored =
+        existing?.config && typeof existing.config === 'object'
+          ? (existing.config as Record<string, any>)[BANNER_DISMISSALS_CONFIG_KEY]
+          : undefined;
+      const { [BANNER_DISMISSALS_CONFIG_KEY]: _ignored, ...rest } = config as Record<
+        string,
+        any
+      >;
+      nextConfig =
+        stored === undefined ? rest : { ...rest, [BANNER_DISMISSALS_CONFIG_KEY]: stored };
+    }
 
     return this.prismaService.user_settings.upsert({
       where: { user_id: userId },
       update: {
-        config: config ? config : undefined,
+        config: nextConfig ? nextConfig : undefined,
         updated_at: new Date(),
       },
       create: {
         user_id: userId,
-        config: config || {},
+        config: nextConfig || {},
         created_at: new Date(),
         updated_at: new Date(),
       },
     });
+  }
+
+  /**
+   * QUI-1286 · Guarda decisiones sobre banners informativos ("recordar más
+   * tarde" / "no volver a mostrar") en la configuración del usuario, sin
+   * pisar el resto de sus preferencias. Devuelve el mapa resultante.
+   */
+  async saveBannerDismissals(
+    userId: number,
+    items: BannerDismissalInput[],
+  ): Promise<Record<string, BannerDismissalRecord>> {
+    const existing = await this.prismaService.user_settings.findUnique({
+      where: { user_id: userId },
+    });
+    const currentConfig: Record<string, any> =
+      existing?.config && typeof existing.config === 'object'
+        ? (existing.config as Record<string, any>)
+        : {};
+
+    const dismissals = mergeBannerDismissals(
+      currentConfig[BANNER_DISMISSALS_CONFIG_KEY],
+      items,
+    );
+    const updatedConfig: Record<string, any> = {
+      ...currentConfig,
+      [BANNER_DISMISSALS_CONFIG_KEY]: dismissals,
+    };
+
+    await this.prismaService.user_settings.upsert({
+      where: { user_id: userId },
+      update: { config: updatedConfig as any, updated_at: new Date() },
+      create: {
+        user_id: userId,
+        config: updatedConfig as any,
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+    });
+    return dismissals;
   }
 
   /**

@@ -9,6 +9,11 @@ import {
 } from './dismissible-banner.component';
 import { BannerDismissService, DAY_MS } from './banner-dismiss.service';
 import { phoneLayout } from '../../testing/phone-layout';
+import {
+  bannerModalButton as modalButton,
+  bannerModalRadio as modalRadio,
+  chooseInBannerModal as chooseInModal,
+} from '../../testing/banner-dismiss-modal.testing';
 
 @Component({
   standalone: true,
@@ -20,7 +25,7 @@ import { phoneLayout } from '../../testing/phone-layout';
       [detail]="detail()"
       [tone]="tone()"
       [allowForever]="allowForever()"
-      [snooze]="snooze()"
+      [maxSnoozeMs]="maxSnoozeMs()"
     >
       <a class="test-cta" href="/x">Configurar</a>
       <a class="test-primary" bannerPrimary href="/pay">Pagar</a>
@@ -33,7 +38,7 @@ class HostComponent {
   readonly detail = signal('Texto largo que en reposo solo se ve truncado en una línea.');
   readonly tone = signal<DismissibleBannerTone>('primary');
   readonly allowForever = signal(true);
-  readonly snooze = signal<number | 'session'>(7 * DAY_MS);
+  readonly maxSnoozeMs = signal<number | null>(null);
 }
 
 const LONG_TITLE =
@@ -130,7 +135,7 @@ describe('DismissibleBannerComponent', () => {
     expect(rect.width).toBeGreaterThanOrEqual(40);
   });
 
-  it('expands only when the user asks and offers "No volver a mostrar"', async () => {
+  it('expands only when the user asks (detail and actions)', async () => {
     const { fixture, el } = await render();
     (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -142,20 +147,40 @@ describe('DismissibleBannerComponent', () => {
       'Texto largo',
     );
     expect(el.querySelector('.test-cta')).not.toBeNull();
-
-    (el.querySelector('.dismissible-banner__forever') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    await fixture.whenStable();
-    expect(el.querySelector('.dismissible-banner')).toBeNull();
-    const service = TestBed.inject(BannerDismissService);
-    const raw = JSON.parse(localStorage.getItem(service.storageKey('test-banner')!)!);
-    expect(raw.type).toBe('forever');
   });
 
-  it('X snoozes for 7 days by default', async () => {
+  it('QUI-1286: the X opens "¿Cuándo quieres que te lo recordemos?" and the banner stays', async () => {
+    const { fixture, el } = await render();
+    const close = el.querySelector('.dismissible-banner__close') as HTMLButtonElement;
+    expect(close.getAttribute('aria-haspopup')).toBe('dialog');
+    close.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.body.textContent).toContain('¿Cuándo quieres que te lo recordemos?');
+    expect(modalRadio('Mañana')).not.toBeNull();
+    expect(modalRadio('En una semana')!.checked).toBeTrue();
+    expect(modalRadio('En un mes')).not.toBeNull();
+    expect(document.querySelector('[data-testid="banner-dismiss-forever"]')).not.toBeNull();
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('Escape closes the modal without hiding the banner', async () => {
     const { fixture, el } = await render();
     (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
     fixture.detectChanges();
+    await fixture.whenStable();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.querySelector('[data-testid="banner-dismiss-modal"]')).toBeNull();
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('"En una semana" snoozes 7 days', async () => {
+    const { fixture, el } = await render();
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const service = TestBed.inject(BannerDismissService);
@@ -165,16 +190,50 @@ describe('DismissibleBannerComponent', () => {
     expect(days).toBe(7);
   });
 
-  it('critical banners (allowForever=false) never offer "No volver a mostrar"', async () => {
+  it('"No volver a mostrar" hides it for good', async () => {
+    const { fixture, el } = await render();
+    chooseInModal(() => fixture.detectChanges(), el, { forever: true });
+    await fixture.whenStable();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    const service = TestBed.inject(BannerDismissService);
+    const raw = JSON.parse(localStorage.getItem(service.storageKey('test-banner')!)!);
+    expect(raw.type).toBe('forever');
+  });
+
+  it('legal obligations (allowForever=false + 15-day cap): no checkbox, at most 15 days', async () => {
     const { fixture, el } = await render((host) => {
       host.allowForever.set(false);
-      host.snooze.set(DAY_MS);
+      host.maxSnoozeMs.set(15 * DAY_MS);
     });
-    (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
+    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
-    expect(el.querySelector('.dismissible-banner__note')?.textContent).toContain('24 horas');
+    expect(document.querySelector('[data-testid="banner-dismiss-forever"]')).toBeNull();
+    expect(modalRadio('En un mes')).toBeNull();
+    expect(modalRadio('En 15 días')).not.toBeNull();
+    expect(
+      document.querySelector('[data-testid="banner-dismiss-required-note"]')?.textContent,
+    ).toContain('15 días');
+    modalRadio('En 15 días')!.click();
+    fixture.detectChanges();
+    modalButton('Ocultar aviso')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const service = TestBed.inject(BannerDismissService);
+    const raw = JSON.parse(localStorage.getItem(service.storageKey('test-banner')!)!);
+    expect(raw.type).toBe('snoozed');
+    expect((new Date(raw.until).getTime() - new Date(raw.at).getTime()) / DAY_MS).toBe(15);
+  });
+
+  it('legal obligations: a "forever" stored outside the modal does not hide it', async () => {
+    const service = TestBed.inject(BannerDismissService);
+    const key = service.storageKey('test-banner')!;
+    localStorage.setItem(key, JSON.stringify({ type: 'forever', at: new Date().toISOString() }));
+    const { el } = await render((host) => {
+      host.allowForever.set(false);
+      host.maxSnoozeMs.set(15 * DAY_MS);
+    });
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
   });
 
   it('at rest on a 360px phone the banner is <= 60px tall with long title and detail', async () => {
@@ -255,9 +314,9 @@ describe('DismissibleBannerComponent', () => {
     const { fixture, el } = await render();
     const close = el.querySelector('.dismissible-banner__close') as HTMLButtonElement;
     close.focus();
-    close.click();
-    fixture.detectChanges();
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve, 10));
     const main = el.querySelector('main.test-main') as HTMLElement;
     expect(document.activeElement).toBe(main);
     expect(main.getAttribute('tabindex')).toBe('-1');
@@ -360,8 +419,7 @@ describe('DismissibleBannerComponent without a user id', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     expect(localStorage.length).toBe(0);
@@ -404,13 +462,25 @@ describe('DismissibleBannerComponent snooze expiry (fake clock)', () => {
     localStorage.clear();
   });
 
-  it('the banner reappears when the snooze expires, without reloading', () => {
+  it('"En una semana": hidden for 7 days, back when the week ends', () => {
     const fixture = TestBed.createComponent(HostComponent);
-    fixture.componentInstance.snooze.set(DAY_MS);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    advance(7 * DAY_MS - 60_000);
     fixture.detectChanges();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    advance(2 * 60_000);
+    fixture.detectChanges();
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
+  });
+
+  it('the banner reappears when the snooze expires, without reloading', () => {
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     advance(DAY_MS - 60_000);
     fixture.detectChanges();
