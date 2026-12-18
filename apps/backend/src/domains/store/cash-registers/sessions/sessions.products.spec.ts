@@ -99,6 +99,7 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_promotions: { findMany: jest.fn().mockResolvedValue([]) },
       coupon_uses: { findMany: jest.fn().mockResolvedValue([]) },
+      store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
       withoutScope: jest.fn(() => raw),
     };
     settings = {
@@ -162,12 +163,18 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
     const report = await service.getCloseReport(SESSION_ID);
     expect(report).not.toHaveProperty('products_sold');
     expect(computeSessionProductSales).not.toHaveBeenCalled();
+    // Lectura liviana de la opción, sin el getSettings completo.
+    expect(prismaMock.store_settings.findUnique).toHaveBeenCalledWith({
+      where: { store_id: STORE_ID },
+      select: { settings: true },
+    });
+    expect(settings.getSettings).not.toHaveBeenCalled();
   });
 
   it('con «Incluir productos vendidos en el cierre» el reporte trae el resumen', async () => {
     prismaMock.cash_register_sessions.findFirst.mockResolvedValue(closedSession);
-    settings.getSettings.mockResolvedValue({
-      pos: { cash_register: { include_products_in_close: true } },
+    prismaMock.store_settings.findUnique.mockResolvedValue({
+      settings: { pos: { cash_register: { include_products_in_close: true } } },
     });
     const report = await service.getCloseReport(SESSION_ID);
     expect(report.products_sold).toEqual({

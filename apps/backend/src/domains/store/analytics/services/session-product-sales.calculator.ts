@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
 
 /**
  * QUI-1288 · Productos vendidos por sesión de caja.
@@ -28,7 +29,9 @@ import { Prisma } from '@prisma/client';
  * orden, no en las líneas, así que no cuentan como producto.
  *
  * Toda consulta lleva `store_id` explícito (cliente sin scope): el aislamiento
- * por tienda no depende del contexto implícito.
+ * por tienda no depende del contexto implícito. Las listas de ids viajan como
+ * UN solo parámetro (`= ANY($n::int[])`): un período largo con miles de
+ * órdenes no topa el límite de parámetros del protocolo de Postgres.
  */
 
 export interface SessionProductSalesDb {
@@ -71,6 +74,11 @@ export interface SessionProductSalesRow {
 }
 
 export interface SessionProductSalesTotals {
+  /**
+   * true si las filas mezclan unidades (und con kg, g…): las cantidades
+   * totales no se pueden sumar con sentido y no se muestran.
+   */
+  mixed_units: boolean;
   sold_quantity: number;
   returned_quantity: number;
   net_quantity: number;
@@ -89,6 +97,11 @@ export type SessionProductReconciliationKind =
   | 'collected_here_registered_elsewhere'
   /** Ventas reembolsadas por completo: el cierre las saca de ventas, aquí se ven vendidas y devueltas. */
   | 'fully_refunded_orders'
+  /**
+   * Ventas con anticipo de servicio cobrado en otra sesión: el cierre de caja
+   * no las cuenta en ninguna sesión; aquí cuentan en la del cobro final.
+   */
+  | 'service_deposit_orders'
   /** Redondeos o líneas devueltas antes de entregar. */
   | 'other';
 
@@ -133,6 +146,12 @@ interface AttributionRow {
   payment_form: string | null;
   origin_cash_session_id: number | null;
   first_sale_session_id: number | null;
+  /**
+   * Sesión cuyo cierre cuenta la orden, con la regla de `getCloseReport`: la
+   * del primer movimiento `sale` (anticipos incluidos) si en ella hay un
+   * cobro que no es anticipo. Null si ningún cierre la cuenta.
+   */
+  close_session_id: number | null;
   seller_id: number | null;
   subtotal_amount: Prisma.Decimal | null;
   discount_amount: Prisma.Decimal | null;
@@ -156,6 +175,7 @@ interface LineRow {
   total_price: Prisma.Decimal;
   discount_amount: Prisma.Decimal | null;
   tax_amount_item: Prisma.Decimal | null;
+  price_unit_quantity: number | null;
   taxes: Prisma.Decimal | null;
   cancelled: boolean;
   refunded_valid_qty: number | null;
@@ -216,10 +236,17 @@ function lineMeasure(l: Pick<LineRow, 'quantity' | 'weight' | 'weight_unit'>): {
   return { measure: Number(l.quantity ?? 0), unit: null };
 }
 
+/** Impuesto de la línea con el helper canónico (filas de impuesto o escalar × unidades). */
 function lineTaxCents(l: LineRow): number {
-  if (l.taxes != null) return cents(l.taxes);
-  const perUnit = cents(l.tax_amount_item);
-  return Number(l.weight ?? 0) > 0 ? perUnit : perUnit * Number(l.quantity ?? 0);
+  return cents(
+    resolveOrderLineTaxTotal({
+      quantity: l.quantity,
+      weight: l.weight,
+      price_unit_quantity: l.price_unit_quantity,
+      tax_amount_item: l.tax_amount_item,
+      order_item_taxes: l.taxes != null ? [{ tax_amount: l.taxes }] : null,
+    }),
+  );
 }
 
 interface Bucket {
@@ -295,6 +322,7 @@ function toRow(b: Bucket): SessionProductSalesRow {
 export function sumSessionProductRows(
   rows: SessionProductSalesRow[],
 ): SessionProductSalesTotals {
+  const units = new Set(rows.map((r) => r.unit ?? ''));
   const t = {
     sold_quantity: 0,
     returned_quantity: 0,
@@ -318,6 +346,7 @@ export function sumSessionProductRows(
     t.returned_amount += cents(r.returned_amount);
   }
   return {
+    mixed_units: units.size > 1,
     sold_quantity: fromMilli(t.sold_quantity),
     returned_quantity: fromMilli(t.returned_quantity),
     net_quantity: fromMilli(t.net_quantity),
@@ -387,18 +416,19 @@ export async function computeSessionProductSales(
     return EMPTY_RESULT();
   }
   const sessionSet = new Set(session_ids);
-  const sessionsSql = Prisma.join(session_ids);
+  // Un solo parámetro `int[]`, sin importar cuántas sesiones u órdenes haya.
+  const sessionsArr = Prisma.sql`ANY(${session_ids}::int[])`;
 
   // --- 1. Órdenes candidatas y su atribución ---
   const attribution = await db.$queryRaw<AttributionRow[]>`
     WITH cand AS (
       SELECT o.id FROM orders o
       WHERE o.store_id = ${store_id}
-        AND o.origin_cash_session_id IN (${sessionsSql})
+        AND o.origin_cash_session_id = ${sessionsArr}
       UNION
       SELECT m.order_id FROM cash_register_movements m
       WHERE m.store_id = ${store_id}
-        AND m.session_id IN (${sessionsSql})
+        AND m.session_id = ${sessionsArr}
         AND m.type = 'sale'
         AND m.order_id IS NOT NULL
         AND m.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
@@ -411,12 +441,31 @@ export async function computeSessionProductSales(
         AND m.type = 'sale'
         AND m.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
       ORDER BY m.order_id, m.created_at ASC, m.id ASC
+    ),
+    fa AS (
+      -- Regla del cierre (getCloseReport): primer movimiento sale con
+      -- anticipos incluidos; la orden entra en ese cierre solo si allí hay un
+      -- cobro que no es anticipo.
+      SELECT DISTINCT ON (m.order_id) m.order_id, m.session_id
+      FROM cash_register_movements m
+      JOIN cand c ON c.id = m.order_id
+      WHERE m.store_id = ${store_id}
+        AND m.type = 'sale'
+      ORDER BY m.order_id, m.created_at ASC, m.id ASC
     )
     SELECT o.id AS order_id,
            o.state::text AS state,
            o.payment_form,
            o.origin_cash_session_id,
            fs.session_id AS first_sale_session_id,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM cash_register_movements m2
+             WHERE m2.store_id = ${store_id}
+               AND m2.order_id = o.id
+               AND m2.session_id = fa.session_id
+               AND m2.type = 'sale'
+               AND m2.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
+           ) THEN fa.session_id END AS close_session_id,
            COALESCE(o.seller_user_id, o.created_by_user_id) AS seller_id,
            o.subtotal_amount,
            o.discount_amount,
@@ -424,6 +473,7 @@ export async function computeSessionProductSales(
     FROM orders o
     JOIN cand c ON c.id = o.id
     LEFT JOIN fs ON fs.order_id = o.id
+    LEFT JOIN fa ON fa.order_id = o.id
     WHERE o.store_id = ${store_id}
   `;
 
@@ -458,12 +508,16 @@ export async function computeSessionProductSales(
     oi.total_price,
     oi.discount_amount,
     oi.tax_amount_item,
+    oi.price_unit_quantity,
     (SELECT SUM(t.tax_amount) FROM order_item_taxes t WHERE t.order_item_id = oi.id) AS taxes,
     (oi.cancelled_at IS NOT NULL) AS cancelled,
-    (SELECT SUM(ri.quantity)::int FROM refund_items ri
-       JOIN refunds r ON r.id = ri.refund_id
-      WHERE ri.order_item_id = oi.id
-        AND r.state::text IN (${Prisma.join(REFUND_STATES)})) AS refunded_valid_qty
+    -- Solo las líneas canceladas lo usan: CASE evita la subconsulta en las demás.
+    CASE WHEN oi.cancelled_at IS NOT NULL THEN
+      (SELECT SUM(ri.quantity)::int FROM refund_items ri
+         JOIN refunds r ON r.id = ri.refund_id
+        WHERE ri.order_item_id = oi.id
+          AND r.state::text IN (${Prisma.join(REFUND_STATES)}))
+    END AS refunded_valid_qty
   `;
   const lines = countedIds.size
     ? await db.$queryRaw<LineRow[]>`
@@ -473,7 +527,7 @@ export async function computeSessionProductSales(
         LEFT JOIN products p ON p.id = oi.product_id
         LEFT JOIN product_variants pv ON pv.id = oi.product_variant_id
         WHERE o.store_id = ${store_id}
-          AND oi.order_id IN (${Prisma.join([...countedIds])})
+          AND oi.order_id = ANY(${[...countedIds]}::int[])
       `
     : [];
 
@@ -498,13 +552,13 @@ export async function computeSessionProductSales(
   const sessions = await db.$queryRaw<SessionRow[]>`
     SELECT id, opened_at, closed_at, opened_by, closed_by
     FROM cash_register_sessions
-    WHERE store_id = ${store_id} AND id IN (${sessionsSql})
+    WHERE store_id = ${store_id} AND id = ${sessionsArr}
     ORDER BY opened_at ASC, id ASC
   `;
   const linkedMovs = await db.$queryRaw<{ session_id: number; reference: string }[]>`
     SELECT session_id, reference FROM cash_register_movements
     WHERE store_id = ${store_id}
-      AND session_id IN (${sessionsSql})
+      AND session_id = ${sessionsArr}
       AND type = 'refund'
       AND reference LIKE 'refund:%'
   `;
@@ -537,13 +591,13 @@ export async function computeSessionProductSales(
           AND o.state::text <> 'cancelled'
           AND r.state::text IN (${Prisma.join(REFUND_STATES)})
           AND (
-            r.cash_session_id IN (${sessionsSql})
-            ${linkedIds.length ? Prisma.sql`OR r.id IN (${Prisma.join(linkedIds)})` : Prisma.empty}
+            r.cash_session_id = ${sessionsArr}
+            ${linkedIds.length ? Prisma.sql`OR r.id = ANY(${linkedIds}::int[])` : Prisma.empty}
             ${cashierIds.length
               ? Prisma.sql`OR (r.cash_session_id IS NULL
                    AND r.processed_at >= ${minOpen}
                    AND r.processed_at <= ${maxClose}
-                   AND r.processed_by_user_id IN (${Prisma.join(cashierIds)}))`
+                   AND r.processed_by_user_id = ANY(${cashierIds}::int[]))`
               : Prisma.empty}
           )
       `
@@ -579,7 +633,7 @@ export async function computeSessionProductSales(
       LEFT JOIN products p ON p.id = oi.product_id
       LEFT JOIN product_variants pv ON pv.id = oi.product_variant_id
       WHERE o.store_id = ${store_id}
-        AND ri.refund_id IN (${Prisma.join(refundIds)})
+        AND ri.refund_id = ANY(${refundIds}::int[])
     `;
     for (const raw of refundLines) {
       if (sellers && (raw.seller_id == null || !sellers.has(raw.seller_id))) continue;
@@ -608,8 +662,8 @@ export async function computeSessionProductSales(
   const goods = (o: AttributionRow) =>
     cents(o.subtotal_amount) - cents(o.discount_amount) + cents(o.tax_amount);
   const inClose = (o: AttributionRow) =>
-    o.first_sale_session_id != null &&
-    sessionSet.has(o.first_sale_session_id) &&
+    o.close_session_id != null &&
+    sessionSet.has(o.close_session_id) &&
     o.state !== 'cancelled' &&
     o.state !== 'refunded' &&
     sellerOk(o);
@@ -627,7 +681,11 @@ export async function computeSessionProductSales(
     if (closeHas) close_c += goods(o);
     if (here && !closeHas) {
       addCause(
-        o.state === 'refunded' ? 'fully_refunded_orders' : 'registered_here_not_collected',
+        o.state === 'refunded'
+          ? 'fully_refunded_orders'
+          : o.close_session_id == null && o.first_sale_session_id != null
+            ? 'service_deposit_orders'
+            : 'registered_here_not_collected',
         goods(o),
       );
     } else if (!here && closeHas) {

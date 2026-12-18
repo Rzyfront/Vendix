@@ -93,6 +93,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       accounting_entry_failures: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: SESSION_ID }]),
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
     };

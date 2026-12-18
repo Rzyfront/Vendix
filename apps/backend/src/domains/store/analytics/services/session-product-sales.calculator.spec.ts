@@ -36,7 +36,8 @@ function fakeDb(f: Fixture) {
       if (sql.includes('WITH cand')) rows = f.orders;
       else if (sql.includes('FROM refund_items ri')) rows = f.refundLines ?? [];
       else if (sql.includes('FROM order_items oi')) {
-        const ids = new Set(((values[2] as Prisma.Sql).values as number[]) ?? []);
+        // La lista de órdenes viaja como UN parámetro int[] (= ANY).
+        const ids = new Set((values[2] as number[]) ?? []);
         rows = f.lines.filter((l) => ids.has(l.order_id as number));
       } else if (sql.includes('FROM cash_register_sessions')) rows = f.sessions ?? [];
       else if (sql.includes("LIKE 'refund:%'")) rows = f.linked ?? [];
@@ -47,18 +48,22 @@ function fakeDb(f: Fixture) {
   return { db, calls };
 }
 
-const order = (id: number, o: Partial<Record<string, unknown>> = {}) => ({
-  order_id: id,
-  state: 'finished',
-  payment_form: '1',
-  origin_cash_session_id: 10,
-  first_sale_session_id: 10,
-  seller_id: 7,
-  subtotal_amount: D(0),
-  discount_amount: D(0),
-  tax_amount: D(0),
-  ...o,
-});
+const order = (id: number, o: Partial<Record<string, unknown>> = {}) => {
+  const r: Record<string, unknown> = {
+    order_id: id,
+    state: 'finished',
+    payment_form: '1',
+    origin_cash_session_id: 10,
+    first_sale_session_id: 10,
+    seller_id: 7,
+    subtotal_amount: D(0),
+    discount_amount: D(0),
+    tax_amount: D(0),
+    ...o,
+  };
+  // Sin anticipos, el cierre cuenta la orden en la sesión de su primer cobro.
+  return { close_session_id: r.first_sale_session_id, ...r };
+};
 
 const line = (
   id: number,
@@ -85,6 +90,7 @@ const line = (
   total_price: D(total),
   discount_amount: D(0),
   tax_amount_item: D(0),
+  price_unit_quantity: null,
   taxes: null,
   cancelled: false,
   refunded_valid_qty: null,
@@ -251,6 +257,79 @@ describe('computeSessionProductSales (QUI-1288)', () => {
     const res = await computeSessionProductSales(db, { store_id: 1, session_ids: [] });
     expect(res.rows).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it('miles de órdenes: cada lista de ids va como UN solo parámetro (sin topar el límite de Postgres)', async () => {
+    const N = 70_000;
+    const orders = Array.from({ length: N }, (_, i) => order(i + 1, { subtotal_amount: D(1000) }));
+    const seen: Array<{ sql: string; values: unknown[] }> = [];
+    const base = fakeDb({ orders, lines: [line(1, 1, 100, 'Café', 1, 1000)], sessions: [SESSION_10] }).db;
+    const db: SessionProductSalesDb = {
+      $queryRaw: ((s: TemplateStringsArray, ...v: unknown[]) => {
+        seen.push({ sql: s.join('?'), values: v });
+        return (base.$queryRaw as any)(s, ...v);
+      }) as unknown as SessionProductSalesDb['$queryRaw'],
+    };
+    const res = await computeSessionProductSales(db, { store_id: 1, session_ids: [10] });
+    expect(res.orders_count).toBe(N);
+    const linesCall = seen.find((c) => c.sql.includes('FROM order_items oi'))!;
+    expect(linesCall.sql).toContain('oi.order_id = ANY(');
+    expect(linesCall.values[2]).toHaveLength(N);
+    // Ninguna consulta arma la lista de ids como un parámetro por id.
+    for (const c of seen) {
+      const flat = Prisma.sql(c.sql.split('?') as unknown as TemplateStringsArray, ...c.values);
+      expect(flat.values.length).toBeLessThan(50);
+    }
+  });
+
+  it('la cantidad devuelta solo se busca para líneas canceladas (CASE perezoso)', async () => {
+    let linesSql = '';
+    const base = fakeDb(threeSales()).db;
+    const db: SessionProductSalesDb = {
+      $queryRaw: ((st: TemplateStringsArray, ...v: unknown[]) => {
+        const joined = st.join('?');
+        if (joined.includes('FROM order_items oi')) linesSql = Prisma.sql(st, ...v).sql;
+        return (base.$queryRaw as any)(st, ...v);
+      }) as unknown as SessionProductSalesDb['$queryRaw'],
+    };
+    await computeSessionProductSales(db, { store_id: 1, session_ids: [10] });
+    expect(linesSql.replace(/\s+/g, ' ')).toContain('CASE WHEN oi.cancelled_at IS NOT NULL THEN');
+  });
+
+  it('venta con anticipo cobrado en otra sesión: cuenta en la del cobro final y el cuadre lo explica', async () => {
+    const f = threeSales();
+    // Anticipo en la 5 (primer movimiento) y cobro final en la 10: el cierre
+    // real no la cuenta en ninguna sesión.
+    f.orders.push(order(9, { first_sale_session_id: 10, close_session_id: null, subtotal_amount: D(5000) }));
+    f.lines.push(line(91, 9, 600, 'Masaje', 1, 5000));
+    const { db } = fakeDb(f);
+    const res = await computeSessionProductSales(db, { store_id: 1, session_ids: [10] });
+    expect(byName(res.rows, 'Masaje').sold_quantity).toBe(1);
+    expect(res.reconciliation.close_sales_amount).toBe(17000);
+    expect(res.reconciliation.matches).toBe(false);
+    expect(res.reconciliation.causes).toEqual([
+      { kind: 'service_deposit_orders', count: 1, amount: 5000 },
+    ]);
+  });
+
+  it('el impuesto de respaldo usa las unidades de precio (price_unit_quantity), como el helper canónico', async () => {
+    const { db } = fakeDb({
+      orders: [order(1, { subtotal_amount: D(2000), tax_amount: D(200) })],
+      // 4 unidades con precio por paquete de 2: 2 unidades de precio × 100.
+      lines: [line(11, 1, 700, 'Huevos', 4, 2000, { tax_amount_item: D(100), price_unit_quantity: 2 })],
+      sessions: [SESSION_10],
+    });
+    const res = await computeSessionProductSales(db, { store_id: 1, session_ids: [10] });
+    expect(res.rows[0]).toMatchObject({ tax_amount: 200, net_amount: 2200 });
+    expect(res.reconciliation.matches).toBe(true);
+  });
+
+  it('totales con unidades mezcladas se marcan para no sumar und con kg', async () => {
+    const f = threeSales();
+    expect((await computeSessionProductSales(fakeDb(f).db, { store_id: 1, session_ids: [10] })).totals.mixed_units).toBe(false);
+    f.lines.push(line(15, 1, 400, 'Queso', 1, 1000, { weight: D(0.75), weight_unit: 'kg' }));
+    const res = await computeSessionProductSales(fakeDb(f).db, { store_id: 1, session_ids: [10] });
+    expect(res.totals.mixed_units).toBe(true);
   });
 
   it('toda consulta lleva el store_id como parámetro', async () => {

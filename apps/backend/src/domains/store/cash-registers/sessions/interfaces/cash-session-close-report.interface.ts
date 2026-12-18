@@ -99,7 +99,8 @@ export interface CashCloseProductsSold {
     net_quantity: number;
     net_amount: number;
   }[];
-  totals: { net_quantity: number; net_amount: number };
+  /** `net_quantity` es null cuando las filas mezclan unidades (und y kg). */
+  totals: { net_quantity: number | null; net_amount: number };
 }
 
 /**

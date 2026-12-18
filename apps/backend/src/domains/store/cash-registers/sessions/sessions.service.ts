@@ -1675,7 +1675,7 @@ export class SessionsService {
     const integrity: CashIntegrity = { sales_match, notes: integrity_notes };
 
     // QUI-1288 — resumen de productos solo con la opción de la tienda activa.
-    const products_sold = (await this.includeProductsInClose())
+    const products_sold = (await this.includeProductsInClose(session.store_id))
       ? await this.buildCloseProductsSummary(session.store_id, session.id)
       : null;
 
@@ -1791,15 +1791,18 @@ export class SessionsService {
    * QUI-1288 — «Incluir productos vendidos en el cierre» (Caja). Apagada por
    * defecto: sin la opción el reporte del cierre no cambia.
    */
-  async includeProductsInClose(): Promise<boolean> {
-    const settings = await this.settingsService.getSettings();
-    return (
-      (
-        settings as {
-          pos?: { cash_register?: { include_products_in_close?: unknown } };
-        }
-      )?.pos?.cash_register?.include_products_in_close === true
-    );
+  async includeProductsInClose(store_id: number): Promise<boolean> {
+    // Lectura directa y liviana: el cierre se pide en pantalla, impresión,
+    // correo del cierre ciego y Vexi; `getSettings` agrega ensureDefaults y
+    // varias consultas que aquí no hacen falta. Sin fila o sin la clave → apagada.
+    const row = await this.prisma.store_settings.findUnique({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const settings = row?.settings as {
+      pos?: { cash_register?: { include_products_in_close?: unknown } };
+    } | null;
+    return settings?.pos?.cash_register?.include_products_in_close === true;
   }
 
   /** Resumen compacto del cierre impreso: producto, cantidad neta y monto neto. */
@@ -1821,7 +1824,8 @@ export class SessionsService {
         net_amount: r.net_amount,
       })),
       totals: {
-        net_quantity: result.totals.net_quantity,
+        // null con unidades mezcladas: no se suman und con kg.
+        net_quantity: result.totals.mixed_units ? null : result.totals.net_quantity,
         net_amount: result.totals.net_amount,
       },
     };

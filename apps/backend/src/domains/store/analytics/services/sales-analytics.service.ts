@@ -70,6 +70,8 @@ const CATEGORY_ATTRIBUTION_POLICY = 'primary' as const;
 // non-attributable row, so the rows add up to the operating revenue.
 const SHIPPING_CATEGORY_ID = -1;
 const SHIPPING_CATEGORY_NAME = 'Envío';
+/** QUI-1288 — tope de sesiones de «Por Producto» con solo el filtro Caja. */
+export const MAX_CASH_SESSIONS_PER_PRODUCT_REPORT = 400;
 
 const SALES_BY_USER_PERSON_SELECT = {
   id: true,
@@ -635,7 +637,18 @@ export class SalesAnalyticsService {
         }),
       },
       select: { id: true },
+      orderBy: { opened_at: 'desc' },
+      take: MAX_CASH_SESSIONS_PER_PRODUCT_REPORT + 1,
     });
+    // Tope del modo «solo Caja»: un período muy largo cargaría todas las
+    // líneas de miles de sesiones en memoria. Se pide acotar el período en vez
+    // de truncar en silencio (las cifras quedarían incompletas).
+    if (sessions.length > MAX_CASH_SESSIONS_PER_PRODUCT_REPORT) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        `La caja tiene más de ${MAX_CASH_SESSIONS_PER_PRODUCT_REPORT} sesiones en el período. Elige un período más corto o una sesión.`,
+      );
+    }
 
     const result = await computeSessionProductSales(
       this.prisma.withoutScope() as unknown as SessionProductSalesDb,

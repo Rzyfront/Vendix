@@ -165,9 +165,11 @@ export class SessionsController {
           tz,
           totals: {
             product: 'TOTAL',
-            sold_quantity: t.sold_quantity,
-            returned_quantity: t.returned_quantity,
-            net_quantity: t.net_quantity,
+            // Con unidades mezcladas (und y kg) las cantidades no se suman:
+            // celda vacía, igual que el pie de la pantalla.
+            sold_quantity: t.mixed_units ? null : t.sold_quantity,
+            returned_quantity: t.mixed_units ? null : t.returned_quantity,
+            net_quantity: t.mixed_units ? null : t.net_quantity,
             gross_amount: t.gross_amount,
             discount_amount: t.discount_amount,
             tax_amount: t.tax_amount,
