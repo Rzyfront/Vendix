@@ -360,6 +360,17 @@ export class KitchenFireController {
     }
   }
 
+  /**
+   * QUI-1278 — «Entregar» de una línea «Por entregar» (producto que no se
+   * prepara). Un toque, sin receta; registra quién, cuándo y la estación.
+   */
+  @Post('ticket-items/:id/deliver')
+  @Permissions('store:kitchen_fire:update')
+  async deliverTicketItem(@Param('id', ParseIntPipe) id: number) {
+    const ticket = await this.kitchenFireService.deliverTicketItem(id);
+    return this.responseService.success(ticket, 'Producto entregado');
+  }
+
   @Post('tickets/:id/cancel')
   @Permissions('store:kitchen_fire:cancel')
   async cancelTicket(

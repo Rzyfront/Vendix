@@ -39,7 +39,10 @@ import type {
 import { KDS_VOICE_KINDS, type KdsVoiceKind } from '../../utils/kds-voice-phrases.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import type { RestaurantSettings } from '../../../../../../../core/models/store-settings.interface';
+import type {
+  KdsDeliveryMode,
+  RestaurantSettings,
+} from '../../../../../../../core/models/store-settings.interface';
 import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
 
@@ -227,6 +230,37 @@ export class KdsManagePageComponent implements OnInit {
         error: (e) => {
           this.pendingVoice.set(null);
           this.fail(e, 'No se pudo guardar la voz del KDS');
+        },
+      });
+  }
+
+  // ------------------------------------------- entrega por KDS (QUI-1278)
+  readonly deliveryModes: ReadonlyArray<{ id: KdsDeliveryMode; label: string }> = [
+    { id: 'off', label: 'No' },
+    { id: 'selected', label: 'Solo los que yo elija' },
+    { id: 'all', label: 'Todos los productos físicos' },
+  ];
+  private readonly pendingDelivery = signal<KdsDeliveryMode | null>(null);
+  readonly savingDelivery = computed(() => this.pendingDelivery() !== null);
+  readonly deliveryModeValue = computed<KdsDeliveryMode>(
+    () =>
+      this.pendingDelivery() ??
+      this.storeSettings.settings()?.restaurant?.kds_delivery_mode ??
+      'off',
+  );
+
+  setDeliveryMode(mode: KdsDeliveryMode): void {
+    if (this.savingDelivery() || mode === this.deliveryModeValue()) return;
+    this.pendingDelivery.set(mode);
+    const restaurant: Partial<RestaurantSettings> = { kds_delivery_mode: mode };
+    this.storeSettingsService
+      .saveSettingsNow({ restaurant: restaurant as RestaurantSettings })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => this.pendingDelivery.set(null),
+        error: (e) => {
+          this.pendingDelivery.set(null);
+          this.fail(e, 'No se pudo guardar la entrega por KDS');
         },
       });
   }

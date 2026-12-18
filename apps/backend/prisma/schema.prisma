@@ -2759,13 +2759,20 @@ model products {
   menu_section_items        menu_section_items[]
   kitchen_ticket_items      kitchen_ticket_items[]
 
-  /// QUI-651 — estación de preparación del plato. Solo significativo para
-  /// `product_type = 'prepared'`. NULL significa "cae en el KDS por defecto de
+  /// QUI-651 — estación de preparación del plato. Significativo para
+  /// `product_type = 'prepared'` y, desde QUI-1278, para un producto con entrega
+  /// por KDS (`kds_delivery`). NULL significa "cae en el KDS por defecto de
   /// la tienda", que es lo que hace funcionar el caso de una sola estación sin
   /// configurar nada. Las variantes NO sobrescriben esta estación: el ruteo es
   /// una propiedad de cómo se cocina el plato, no de qué opción se vendió.
   kds_id Int?
   kds    kds? @relation(fields: [kds_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  /// QUI-1278 — «Entrega por KDS» de un producto que no se prepara (agua,
+  /// gaseosa, cerveza). NULL = según la tienda
+  /// (`store_settings.settings.restaurant.kds_delivery_mode`), true = Sí,
+  /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
+  kds_delivery Boolean?
 
   /// QUI-655 — back-relations de exclusion: este producto figura como el
   /// COMPONENTE excluido de la receta de otro plato.
@@ -15525,6 +15532,10 @@ model kitchen_ticket_items {
   variant_label      String?                    @db.VarChar(120)
   quantity          Int
   status            kitchen_ticket_item_state_enum @default(pending)
+  /// QUI-1278 — línea de un producto que no se prepara: nace en `ready`
+  /// («Por entregar»), no pide receta, no consume inventario en el KDS y se
+  /// cierra con «Entregar». false = plato de cocina, como siempre.
+  is_delivery_only  Boolean                        @default(false)
   notes             String?                        @db.Text
   created_at        DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at        DateTime?                      @default(now()) @db.Timestamp(6)

@@ -1,6 +1,6 @@
 import type { KitchenTicket, KitchenTicketStatus } from '../interfaces';
 import { isPastPrepTime } from './kds-urgency.util';
-import type { KdsVoiceKind } from './kds-voice-phrases.util';
+import { hasDeliveryLines, isDeliveryOnly, type KdsVoiceKind } from './kds-voice-phrases.util';
 
 export type KdsVoiceEvent =
   | { kind: Exclude<KdsVoiceKind, 'expired'>; ticket: KitchenTicket }
@@ -76,11 +76,27 @@ export class KdsVoiceTracker {
       if (before?.status !== ticket.status) {
         const wentBack =
           before && STATUS_ORDER.indexOf(ticket.status) < STATUS_ORDER.indexOf(before.status);
-        const kind = wentBack ? 'reverted' : STATUS_KIND[ticket.status];
-        if (kind) events.push({ kind, ticket });
+        // QUI-1278 — un ticket nuevo con líneas «Por entregar» nace listo, pero
+        // se anuncia como nuevo; y uno de puras entregas no «prepara» ni «se lista».
+        const kind =
+          !before && hasDeliveryLines(ticket) && isLive(ticket.status)
+            ? 'new'
+            : wentBack
+              ? 'reverted'
+              : STATUS_KIND[ticket.status];
+        const silent =
+          before != null &&
+          isDeliveryOnly(ticket) &&
+          (kind === 'preparing' || kind === 'ready');
+        if (kind && !silent) events.push({ kind, ticket });
       }
 
-      if (!current.delayed && isCooking(ticket.status) && isPastPrepTime(ticket, now)) {
+      if (
+        !current.delayed &&
+        isCooking(ticket.status) &&
+        !isDeliveryOnly(ticket) &&
+        isPastPrepTime(ticket, now)
+      ) {
         current.delayed = true;
         events.push({ kind: 'delayed', ticket });
       }

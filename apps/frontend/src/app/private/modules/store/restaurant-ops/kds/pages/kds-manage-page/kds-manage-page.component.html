@@ -216,6 +216,39 @@
       </app-card>
     }
 
+    <!-- ── Entrega por KDS (QUI-1278) ──────────────────────────────────
+         Productos que no se preparan (agua, gaseosa) llegan al tablero como
+         «Por entregar». Solo aplica con cocina virtual. -->
+    @if (isVirtualKitchen()) {
+      <app-card title="Productos que no se preparan" [responsive]="true">
+        <p class="display-hint">
+          Enviar al KDS productos que no se preparan, como agua o gaseosa, para
+          que alguien los marque «Entregar» y quede registro de quién y cuándo.
+        </p>
+        <div
+          class="display-sizes"
+          role="group"
+          aria-label="Enviar al KDS productos que no se preparan"
+        >
+          @for (m of deliveryModes; track m.id) {
+            <button
+              type="button"
+              class="display-size"
+              [class.is-on]="deliveryModeValue() === m.id"
+              [attr.aria-pressed]="deliveryModeValue() === m.id"
+              [disabled]="!canConfigureVoice() || savingDelivery()"
+              (click)="setDeliveryMode(m.id)"
+            >
+              {{ m.label }}
+            </button>
+          }
+        </div>
+        @if (!canConfigureVoice()) {
+          <p class="display-hint">Solo un encargado puede cambiar este ajuste.</p>
+        }
+      </app-card>
+    }
+
     <!-- ── Turnos ────────────────────────────────────────────────────── -->
     <app-card title="Historial de turnos" [responsive]="true">
       @if (loadingSessions() && sessions().length === 0) {

@@ -2855,6 +2855,100 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     expect(txMock.order_items.update).toHaveBeenCalled();
   });
 
+  describe('QUI-1278 — línea «Por entregar» en el KDS (producto que no se prepara)', () => {
+    const deliveryRow = {
+      id: 900,
+      status: 'ready',
+      is_delivery_only: true,
+      kitchen_ticket_id: TICKET_ID,
+      kitchen_ticket: { id: TICKET_ID, status: 'ready' },
+    };
+    const build = () => {
+      const h = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+        item: unfiredItem({
+          product_name: 'Agua',
+          product_id: 55,
+          product_variant_id: null,
+          quantity: 2,
+          products: { product_type: 'physical' },
+          kitchen_ticket_items: [deliveryRow],
+        }),
+      });
+      (h.stockLevelManager as any).releaseReservationQuantity = jest.fn().mockResolvedValue(2);
+      (h.kitchenFireService as any).emitTicketUpdatedEvent = jest.fn().mockResolvedValue(undefined);
+      h.txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+        delivered_at: null,
+        inventory_consumed_at_fire: false,
+        kitchen_ticket_items: [{ status: 'ready', is_delivery_only: true }],
+      });
+      h.txMock.kitchen_ticket_items.findFirst.mockResolvedValue({
+        id: 900,
+        status: 'ready',
+        kitchen_ticket_id: TICKET_ID,
+      });
+      h.txMock.kitchen_ticket_items.update = jest.fn().mockResolvedValue({});
+      h.txMock.kitchen_ticket_items.findMany.mockResolvedValue([{ status: 'cancelled' }]);
+      h.txMock.kitchen_tickets.update = jest.fn().mockResolvedValue({});
+      return h;
+    };
+
+    it.each([
+      ['desde la orden', {}],
+      ['desde la mesa (verificación bajo el lock)', { rejectSentOrDeliveredMessage: 'x' }],
+    ])('cancelarla %s quita la fila del KDS y libera la reserva', async (_label, opts) => {
+      const { service, txMock, stockLevelManager, kitchenFireService } = build();
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, opts);
+
+      expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect(txMock.kitchen_tickets.update).toHaveBeenCalledWith({
+        where: { id: TICKET_ID },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect((stockLevelManager as any).releaseReservationQuantity).toHaveBeenCalledWith(
+        'order', ORDER_ID, 55, undefined, 2, 'cancelled', txMock,
+      );
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(kitchenFireService.emitTicketCancelledEvent).toHaveBeenCalledWith(TICKET_ID);
+      expect(txMock.order_items.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: ITEM_ID },
+          data: expect.objectContaining({ cancelled_at: expect.any(Date) }),
+        }),
+      );
+    });
+
+    it('si el ticket tiene otras líneas vivas, la cancelación emite ticket.updated', async () => {
+      const { service, txMock, kitchenFireService } = build();
+      txMock.kitchen_ticket_items.findMany.mockResolvedValue([{ status: 'cancelled' }, { status: 'pending' }]);
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, {
+        rejectSentOrDeliveredMessage: 'x',
+      });
+
+      expect(txMock.kitchen_tickets.update).not.toHaveBeenCalled();
+      expect((kitchenFireService as any).emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
+    });
+
+    it('la mesa sigue rechazando una fila de entrega ya entregada', async () => {
+      const { service, txMock } = build();
+      txMock.order_items.findFirst.mockResolvedValue({
+        delivered_at: new Date(),
+        inventory_consumed_at_fire: false,
+        kitchen_ticket_items: [{ status: 'delivered', is_delivery_only: true }],
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, { rejectSentOrDeliveredMessage: 'bloqueada' }),
+      ).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' });
+      expect(txMock.order_items.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('si el pago entra después de la prelectura, el lock impide cancelar la línea', async () => {
     const { service, txMock } = buildService({
       order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },

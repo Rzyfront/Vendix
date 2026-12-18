@@ -202,6 +202,8 @@ export interface TableSessionView {
         id: number;
         status: string;
         kitchen_ticket_id: number;
+        /** QUI-1278 — fila «Por entregar» (producto que no se prepara). */
+        is_delivery_only: boolean;
         kitchen_ticket: {
           id: number;
           status: string;
@@ -932,6 +934,8 @@ export class TableSessionsService {
     // a real shortfall. Declared outside the tx so it survives into the
     // final return below.
     const stockWarnings: InsufficientStockItem[] = [];
+    // QUI-1278 — tickets «Por entregar» creados al agregar a la cuenta.
+    let kdsDeliveryTicketIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
       // allocations. Take that lock BEFORE inserting any line, then re-check
@@ -1355,7 +1359,24 @@ export class TableSessionsService {
           updated_at: new Date(),
         },
       });
+
+      // QUI-1278 — un producto que no se prepara con entrega por KDS (agua,
+      // gaseosa) no espera a que se envíe la ronda: llega a su estación como
+      // «Por entregar» al agregarse (mesero y QR). Sin inventario: la cuenta
+      // lo reserva arriba y lo descuenta como siempre. Con «No», nada.
+      kdsDeliveryTicketIds = (
+        await this.kitchenFireService.sendDeliveryLinesInTx(
+          tx,
+          storeId,
+          session.order_id,
+        )
+      ).createdTicketIds;
     }, { timeout: 20_000, maxWait: 5_000 });
+
+    await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+      storeId,
+      kdsDeliveryTicketIds,
+    );
 
     // QUI-995: appended production lines need their production order.
     await requestProductionSaleSync(
@@ -1464,7 +1485,7 @@ export class TableSessionsService {
         select: {
           delivered_at: true,
           inventory_consumed_at_fire: true,
-          kitchen_ticket_items: { select: { status: true } },
+          kitchen_ticket_items: { select: { status: true, is_delivery_only: true } },
         },
       }),
       this.prisma.payments.findMany({
@@ -2636,6 +2657,8 @@ export class TableSessionsService {
                     id: true,
                     status: true,
                     kitchen_ticket_id: true,
+                    // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                    is_delivery_only: true,
                     kitchen_ticket: {
                       select: {
                         id: true,
@@ -2839,6 +2862,7 @@ export class TableSessionsService {
                 id: kti.id,
                 status: kti.status,
                 kitchen_ticket_id: kti.kitchen_ticket_id,
+                is_delivery_only: kti.is_delivery_only,
                 kitchen_ticket: {
                   id: kti.kitchen_ticket.id,
                   status: kti.kitchen_ticket.status,

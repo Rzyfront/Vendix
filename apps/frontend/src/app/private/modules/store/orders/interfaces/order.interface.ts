@@ -198,6 +198,11 @@ export interface Order {
    * (respuesta vieja) = no pintar botones, nunca un fallback local.
    */
   available_actions?: OrderAvailableAction[];
+  /**
+   * QUI-1278 — líneas con entrega por KDS (productos que no se preparan) que
+   * aún no llegan a su estación. «Enviar a cocina» también las envía.
+   */
+  kds_delivery_pending_item_ids?: number[];
   /** Financial accounts share this physical order; they are not child orders. */
   active_financial_split_id?: number | null;
   channel?: OrderChannel;
@@ -668,6 +673,8 @@ export interface OrderItem {
    */
   kitchen_ticket_items?: Array<{
     id: number;
+    /** QUI-1278 — producto que no se prepara: «Por entregar» / «Entregado». */
+    is_delivery_only?: boolean;
     status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
     kitchen_ticket?: {

@@ -12,6 +12,7 @@ import {
 import {
   INITIAL_QUANTITY_NOT_FOR_PREPARED,
   loadKitchenContext,
+  parseKdsDeliveryCell,
   resolveKitchenFields,
   type KitchenRow,
 } from '../../products/services/product-kitchen-fields.util';
@@ -56,6 +57,8 @@ interface ParsedProductNode {
   description?: string;
   product_type?: string;
   kitchen_station?: string;
+  /** QUI-1278 — texto de la celda «Entrega por KDS». */
+  kds_delivery?: string;
   track_inventory?: boolean;
   is_on_sale?: boolean;
   sale_price?: number;
@@ -1070,6 +1073,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     // «-» y «NULL» como en la plantilla: sin tipo, y quitar la estación.
     const typeText = m['product_type']?.trim() ?? '';
     const stationText = m['kitchen_station']?.trim() ?? '';
+    const kdsDeliveryText = m['kds_delivery']?.trim() ?? '';
 
     return {
       row_number: rowNumber,
@@ -1086,6 +1090,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       kitchen_station: isNullCellText(stationText)
         ? CELL_NULL_MARKER
         : stationText || undefined,
+      kds_delivery: isNullCellText(kdsDeliveryText)
+        ? CELL_NULL_MARKER
+        : kdsDeliveryText || undefined,
       track_inventory: trackInventory,
       is_on_sale: isOnSale,
       sale_price: salePrice,
@@ -1236,6 +1243,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
       station:
         node.kitchen_station === CELL_NULL_MARKER ? null : node.kitchen_station,
       trackInventory: node.track_inventory,
+      kdsDelivery: parseKdsDeliveryCell(node.kds_delivery, CELL_NULL_MARKER),
     };
   }
 
@@ -1267,6 +1275,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     if (node.description) payload.description = node.description;
     if (node.product_type) payload.product_type = node.product_type;
     if (node.kitchen_station) payload.kitchen_station = node.kitchen_station;
+    if (node.kds_delivery) payload.kds_delivery = node.kds_delivery;
     if (node.track_inventory !== undefined) {
       payload.track_inventory = node.track_inventory;
     }

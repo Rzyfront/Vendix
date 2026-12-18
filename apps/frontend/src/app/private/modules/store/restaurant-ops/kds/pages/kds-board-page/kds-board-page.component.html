@@ -165,6 +165,24 @@
     </div>
   }
 
+  <!-- QUI-1278 — filtro Todo / Por preparar / Por entregar. Solo aparece si hay
+       líneas «Por entregar» en el tablero: con el modo «No» no se ve. -->
+  @if (hasDeliveryItems() || viewFilter() !== 'all') {
+    <div class="kds-board__filters" role="group" aria-label="Filtrar tickets">
+      @for (f of viewFilters; track f.id) {
+        <button
+          type="button"
+          class="kds-board__filter"
+          [class.is-on]="viewFilter() === f.id"
+          [attr.aria-pressed]="viewFilter() === f.id"
+          (click)="setViewFilter(f.id)"
+        >
+          {{ f.label }}
+        </button>
+      }
+    </div>
+  }
+
   <!-- Initial connection loader: avoid flashing an empty board before the
        first SSE snapshot arrives. -->
   @if (showInitialLoading()) {
@@ -207,6 +225,7 @@
                   (startClicked)="startTicket($event)"
                   (readyClicked)="markTicketReady($event)"
                   (deliverClicked)="markTicketDelivered($event)"
+                  (deliverItemClicked)="deliverTicketItem($event)"
                   (cancelClicked)="cancelTicket($event)"
                   (createRecipeClicked)="onCreateRecipe($event)"
                   (viewRecipeClicked)="onViewRecipe($event)"
@@ -227,6 +246,7 @@
     (startClicked)="startTicket($event)"
     (readyClicked)="markTicketReady($event)"
     (deliverClicked)="markTicketDelivered($event)"
+    (deliverItemClicked)="deliverTicketItem($event)"
     (cancelClicked)="cancelTicket($event)"
     (revertClicked)="revertTicket($event)"
     (createRecipeClicked)="onCreateRecipe($event)"
