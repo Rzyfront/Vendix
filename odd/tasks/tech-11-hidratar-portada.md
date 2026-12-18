@@ -76,10 +76,10 @@
 **Alternativa descartada:** solo «no reemplazar el DOM hasta tener la landing lista». El nodo repintado sigue contando como un nuevo LCP, así que no baja la métrica.
 
 ## Tasks
-1. [ ] Rafael aprueba el diseño o pide cambios (decisión de arquitectura).
-2. [ ] `baseAppProviders` en `app.config.ts` sin cambio de comportamiento.
-3. [ ] Raíz comercial compartida + configuración del cliente + elección en `main.ts`.
-4. [ ] HTML comercial con marcador y sin `ngSkipHydration`; checks invertidos.
+1. [x] Rafael aprueba el diseño (merge de #1823 el 14-dic y de las correcciones #1918 el 15-dic).
+2. [x] `baseAppProviders` en `app.config.ts` sin cambio de comportamiento.
+3. [x] Raíz comercial compartida + configuración del cliente + elección en `main.ts`.
+4. [x] HTML comercial con marcador y sin `ngSkipHydration`; checks invertidos.
 5. [ ] Verificación: build de producción, consola sin NG05xx, navegación desde la portada, sesión iniciada, Lighthouse móvil ×3.
 6. [ ] Release y Lighthouse en producción; cierre de SEO-TECH-11 con la evidencia.
 
@@ -88,3 +88,4 @@
 - 2026-11-30: causa raíz identificada (`ngSkipHydration` en `<app-root>`, #1227).
 - 2026-12-08: diseño para decisión (este documento).
 - 2026-12-14: revisión de código del #1823 (88/100). Se corrigen en el diseño sus tres puntos: fuente del alta en el arranque comercial (P2), planes por `TransferState` (P2) y prueba de consola sin el filtro de NG0505 (P3). Sigue pendiente la aprobación del diseño por Rafael.
+- 2026-12-16: implementación (rama `claude/tech11-hidratar-portada`). PageSpeed móvil del 16-dic antes del cambio: rendimiento 69, LCP 7,4 s; el desglose marca el H1 (`_ngcontent`) con 1.780 ms de retraso de renderizado y el filmstrip muestra el cuadro en blanco del repintado. Cambios: `baseAppProviders`; `MarketingRootComponent` compartido por prerender y navegador; `marketing-client.config.ts` (hidratación con event replay, router con puente de carga completa, planes desde `TransferState`, fuente del alta); `main.ts` elige por host + `/` + `data-marketing-prerender` y solo silencia NG0505 en el arranque normal; el aviso de cookies va en `@defer (on idle)`; el prerender usa los mismos proveedores base que el cliente. Checks: `marketing-preview.test.cjs` 7/7 local; `check-marketing-preview.cjs` (en CI) exige marcador, anotaciones `ngh` y los planes en `ng-state`. Pendiente: tarea 5 (build de producción y prueba de consola en staging) y 6.

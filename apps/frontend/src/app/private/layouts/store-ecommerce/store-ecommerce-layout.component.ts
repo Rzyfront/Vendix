@@ -39,6 +39,8 @@ import {
   PaymentTablePendingView,
 } from '../../modules/ecommerce/services/table-context.service';
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
+import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
+import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -126,6 +128,8 @@ interface FooterSettings {
     // Appointment redesign phase 2 — in-app notifications bell for the
     // customer (reagenda aprobada/rechazada, etc.). Auth-gated in template.
     NotificationsDropdownComponent,
+    // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
+    QuickFiltersBarComponent,
   ],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
@@ -143,6 +147,8 @@ export class StoreEcommerceLayoutComponent {
 
   /** H6.6 — hotel stores show the "Reservar habitación" entry. */
   readonly is_hotel = signal(false);
+  /** QUI-1292 — «Activar filtros rápidos». Apagado: la barra no se monta. */
+  readonly quick_filters_enabled = signal(false);
 
   // Footer settings
   readonly footer_settings = signal<FooterSettings | null>(null);
@@ -350,12 +356,15 @@ export class StoreEcommerceLayoutComponent {
   private join_toast_last_event_id = '';
 
   constructor() {
+    // QUI-1277: hasta saber si la tienda ofrece adiciones, «Agregar» abre la ficha.
+    this.product_options.markPending();
     this.catalog_service
       .getPublicConfig()
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (response) => {
           this.is_hotel.set((response.data?.industries ?? []).includes('hospitality'));
+          this.quick_filters_enabled.set(quickFiltersEnabled(response.data));
           // QUI-1005: sin adiciones en la tienda en línea, el carrito las olvida.
           if (!allowsOnlineProductOptions(response.data)) {
             this.cart_service.discardOptions();
@@ -365,9 +374,14 @@ export class StoreEcommerceLayoutComponent {
               .loadProductIds()
               .pipe(takeUntilDestroyed(this.destroy_ref))
               .subscribe();
+          } else {
+            this.product_options.markNotOffered();
           }
         },
-        error: () => this.is_hotel.set(false),
+        error: () => {
+          this.is_hotel.set(false);
+          this.quick_filters_enabled.set(false);
+        },
       });
 
     // Restore body scroll if the actions sheet is torn down mid-open.
@@ -1056,9 +1070,12 @@ export class StoreEcommerceLayoutComponent {
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
-      // QUI-1277 — siempre viaja (vacío si no se eligió): el servidor exige
-      // los grupos obligatorios a quien tiene selector.
-      option_ids: item.options?.option_ids ?? [],
+      // QUI-1277 — solo viaja con adiciones: sin ellas la línea va sin el
+      // campo y un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta.
+      ...(item.options?.option_ids?.length
+        ? { option_ids: item.options.option_ids }
+        : {}),
     }));
     try {
       await firstValueFrom(

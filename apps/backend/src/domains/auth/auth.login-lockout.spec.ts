@@ -76,7 +76,7 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
 
   afterAll(() => rmSync(geoIpDir, { recursive: true, force: true }));
 
-  beforeEach(() => {
+  beforeEach(async () => {
     account = {
       id: 41,
       email: 'ana@x.com',
@@ -207,7 +207,8 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
     lockout = new TestLoginLockoutService();
     geoIp = new GeoIpService();
     jest.spyOn((geoIp as any).logger, 'log').mockImplementation(() => undefined);
-    geoIp.load(geoIpPath);
+    // La base se lee de forma asíncrona: queda cargada antes de cada caso.
+    await geoIp.load(geoIpPath);
     service = new AuthService(
       prisma,
       { sign: jest.fn(() => 'jwt') } as never,
@@ -692,8 +693,8 @@ describe('AuthService — bloqueo del ingreso (QUI-1264)', () => {
   });
   it('sin la base de ubicación, el correo dice «No disponible» y no atribuye', async () => {
     use('panel');
-    geoIp.load(join(geoIpDir, 'no-existe.mmdb'));
     jest.spyOn((geoIp as any).logger, 'warn').mockImplementation(() => undefined);
+    await geoIp.load(join(geoIpDir, 'no-existe.mmdb'));
     await attempts('panel', 'ana@x.com', 5);
     const text: string = email.sendEmail.mock.calls[0][3];
     expect(text.match(/Ubicación: No disponible/g)).toHaveLength(5);

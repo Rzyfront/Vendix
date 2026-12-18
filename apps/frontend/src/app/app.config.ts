@@ -1,5 +1,7 @@
 import {
   ApplicationConfig,
+  EnvironmentProviders,
+  Provider,
   provideZonelessChangeDetection,
   APP_INITIALIZER,
   isDevMode,
@@ -111,11 +113,15 @@ export function initializeApp(
   };
 }
 
-export const appConfig: ApplicationConfig = {
-  providers: [
+/**
+ * SEO-TECH-11: proveedores comunes a las dos entradas del navegador. El arranque
+ * normal (`appConfig`) les suma su router, la hidratación y el APP_INITIALIZER que
+ * espera la resolución de dominio; el arranque comercial de la portada
+ * (`marketing-client.config.ts`) les suma un router mínimo y la hidratación, sin
+ * esperar al dominio.
+ */
+export const baseAppProviders: Array<Provider | EnvironmentProviders> = [
     provideZonelessChangeDetection(),
-    provideRouter(routes),
-    provideClientHydration(),
     provideHttpClient(
       withFetch(),
       // Order matters: auth runs first (handles 401 + token refresh) and
@@ -168,13 +174,20 @@ export const appConfig: ApplicationConfig = {
       traceLimit: 75,
     }),
 
+    ThemeService,
+    ToastService,
+];
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideRouter(routes),
+    provideClientHydration(),
+    ...baseAppProviders,
     {
       provide: APP_INITIALIZER,
       useFactory: initializeApp,
       deps: [Store, RouteManagerService],
       multi: true,
     },
-    ThemeService,
-    ToastService,
   ],
 };

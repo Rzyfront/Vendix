@@ -35,6 +35,8 @@ jobs:
       # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
       - run: node infra/cloudfront/store-routes-drift.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
+      # Guías comerciales: contenido completo, plantillas que compilan y guardias del registro de claims.
+      - run: node --test apps/frontend/src/app/public/landing/guides/sector-guides.test.cjs
       # SEO-TECH-15: puerta editorial. Un claim nuevo en la web comercial (cifra, porcentaje, «ilimitado»,
       # promesa sobre la DIAN, «gratis», tiempos…) necesita revisión registrada en scripts/seo/claims-revisados.json.
       - run: node scripts/seo/claims-gate.test.cjs

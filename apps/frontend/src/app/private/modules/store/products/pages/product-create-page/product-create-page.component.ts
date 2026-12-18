@@ -119,6 +119,7 @@ import {
   withoutTaxFromMap,
 } from '../../utils/product-tax-inclusive.util';
 import { ProductUtils } from '../../utils/product.utils';
+import { kdsDeliveryPayload } from '../../utils/product-kds-delivery.util';
 import { getVariantStockRequirements } from '../../utils/variant-stock-requirements.util';
 import {
   describePriceTierRule,
@@ -6171,15 +6172,12 @@ export class ProductCreatePageComponent {
         : { kds_id: formValue.kds_id ? Number(formValue.kds_id) : null }),
       // QUI-1278 — null = según la tienda. Solo aplica a productos físicos de
       // tiendas restaurante con cocina virtual; en cocina física se omite.
+      // Solo viaja si la persona lo cambió (ver `kdsDeliveryPayload`).
       ...(this.showKdsDeliveryField()
-        ? {
-            kds_delivery:
-              formValue.kds_delivery === 'yes'
-                ? true
-                : formValue.kds_delivery === 'no'
-                  ? false
-                  : null,
-          }
+        ? kdsDeliveryPayload(formValue.kds_delivery, {
+            dirty: !!this.productForm.get('kds_delivery')?.dirty,
+            editing: this.isEditMode(),
+          })
         : {}),
       preparation_time_minutes: formValue.preparation_time_minutes
         ? Number(formValue.preparation_time_minutes)

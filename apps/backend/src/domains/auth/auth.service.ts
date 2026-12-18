@@ -4583,6 +4583,15 @@ export class AuthService {
         const frontend = process.env.FRONTEND_URL || 'http://localhost:4200';
         // La tienda solo se nombra si el intento fue en ella.
         const storeName = (store ?? panelStore)?.name;
+        // En memoria y en este servidor: la IP no sale a ningún servicio. La
+        // base se lee de forma asíncrona, una sola vez.
+        const attemptsWithLocation = await Promise.all(
+          failure.attempts.map(async (attempt) => ({
+            ...attempt,
+            location: await this.geoIp.describe(attempt.ip),
+          })),
+        );
+        const locationAvailable = await this.geoIp.isAvailable();
         const email = accountLockedEmail({
           firstName: account.first_name,
           placeLabel: storeName
@@ -4598,12 +4607,8 @@ export class AuthService {
           lockedUntil: failure.lockedUntil!,
           timezone: resolveTimezoneCascade(place?.timezone),
           attemptCount: failure.count,
-          // En memoria y en este servidor: la IP no sale a ningún servicio.
-          attempts: failure.attempts.map((attempt) => ({
-            ...attempt,
-            location: this.geoIp.describe(attempt.ip),
-          })),
-          locationSource: this.geoIp.available ? GEOIP_ATTRIBUTION : null,
+          attempts: attemptsWithLocation,
+          locationSource: locationAvailable ? GEOIP_ATTRIBUTION : null,
         });
         const result = await this.emailService.sendEmail(
           account.email,

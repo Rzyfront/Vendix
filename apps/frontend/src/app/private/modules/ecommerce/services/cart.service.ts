@@ -1548,9 +1548,12 @@ export class CartService {
             ...(options.priceTierId
               ? { price_tier_id: options.priceTierId }
               : {}),
-            // QUI-1277 — siempre viaja (vacío si no se eligió): el QR tiene
-            // selector, así que el servidor le exige los obligatorios.
-            option_ids: options.optionSelection?.option_ids ?? [],
+            // QUI-1277 — solo viaja con adiciones: sin ellas la línea va sin
+            // el campo y un backend que aún no lo conoce (ventana de
+            // despliegue) la acepta. El selector del QR exige los obligatorios.
+            ...(options.optionSelection?.option_ids?.length
+              ? { option_ids: options.optionSelection.option_ids }
+              : {}),
           },
         ])
         .pipe(
