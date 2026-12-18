@@ -2140,6 +2140,41 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     expect(remapped).toEqual({ order_item_id: 20, component_product_ids: [99] });
   });
 
+  it('QUI-1277: la parte sin ingrediente conserva sus adiciones por unidad, sin repetir las de la línea', async () => {
+    const option = (over: object) => ({
+      id: 1, order_item_id: 10, option_id: 11, group_name: 'Ingredientes', option_name: 'Tocineta',
+      scope: 'per_unit', price_delta: 5000, component_type: 'ingredient', component_product_id: 500,
+      component_variant_id: null, quantity: 30, uom: 'g', note: null, ...over,
+    });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      {
+        ...makeVariantOrderItem(10, 50, { variantId: null, variantName: null, quantity: 3, variantCount: 0 }),
+        unit_price: 55000,
+        total_price: 165000,
+        order_item_options: [
+          option({}),
+          option({ id: 2, option_id: 12, option_name: 'Salsa para la mesa', scope: 'per_line' }),
+        ],
+      },
+    ]);
+    const splitCreate = jest.fn().mockResolvedValue({ id: 20 });
+    prismaMock.$transaction.mockImplementation(async (cb: any) =>
+      cb({ order_items: { update: jest.fn(), create: splitCreate } }),
+    );
+
+    await (service as any).splitLinesForExclusions({
+      order_id: 100,
+      order_item_ids: [10],
+      exclusions: [{ order_item_id: 10, component_product_ids: [99], applies_to_units: 1 }],
+    });
+
+    const created = splitCreate.mock.calls[0][0].data.order_item_options.create;
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ option_name: 'Tocineta', scope: 'per_unit', component_product_id: 500, quantity: 30 });
+    expect(created[0]).not.toHaveProperty('id');
+    expect(created[0]).not.toHaveProperty('order_item_id');
+  });
+
   // --------------------------------------------------------------------------
   // CP-POLLO-ARABE-727 C.5 — regresión cruzada QUI-655 (exclusiones/split) ×
   // QUI-736 (variantes). Matriz conceptual 2×2×2: {con variante, sin variante}

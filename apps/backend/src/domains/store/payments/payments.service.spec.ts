@@ -4352,6 +4352,41 @@ describe('PaymentsService', () => {
       );
     });
 
+    describe('buildPosOrderItem — adiciones en venta inmediata (QUI-1277)', () => {
+      const tx = { products: { findFirst: jest.fn().mockResolvedValue(product) } };
+      const snapshot = (option_id: number) => ({
+        option_id, group_name: 'Ingredientes', option_name: `Ingrediente ${option_id}`, scope: 'per_unit',
+        price_delta: new Prisma.Decimal(5000), component_type: 'ingredient', component_product_id: 100 + option_id,
+        component_variant_id: null, quantity: new Prisma.Decimal(30), uom: 'g',
+      });
+      afterEach(() => {
+        (service as any).optionPricingService = undefined;
+      });
+
+      it('pizza de 45.000 con dos ingredientes de 5.000 se cobra a 55.000 y guarda sus dos adiciones', async () => {
+        calculateProductTaxesMock.mockResolvedValue({
+          total_rate: 0, total_tax_amount: 0, base: 45000, total: 45000, taxes: [],
+          unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog', has_tax_assignment: false,
+        });
+        (service as any).optionPricingService = {
+          resolve: jest.fn().mockResolvedValue({
+            unit_price_delta: new Prisma.Decimal(10000),
+            snapshots: [snapshot(11), snapshot(12)],
+          }),
+        };
+        // El cliente declara otro precio en `unit_price`: manda el del servidor.
+        const result = await (service as any).buildPosOrderItem(
+          tx, { product_id: product.id, quantity: 1, unit_price: 1, option_ids: [11, 12] }, dtoStoreId, posUser, undefined, 123,
+        );
+        expect(result.final_unit_price).toBe(55000);
+        expect(Number(result.total_price)).toBe(55000);
+        expect(result.order_item_options.create).toEqual([
+          expect.objectContaining({ store_id: dtoStoreId, option_id: 11 }),
+          expect.objectContaining({ store_id: dtoStoreId, option_id: 12 }),
+        ]);
+      });
+    });
+
     /**
      * F-013 — el espejo de la compuerta G-1 en la rama custom usaba
      * `taxInfo.base`, un campo que `calculateTaxCategoryTaxes` nunca
@@ -8327,14 +8362,12 @@ describe('PaymentsService — notas por adición (QUI-994)', () => {
     service.optionPricingService = optionPricingService;
     return service;
   }
-  const mode = { scheduled: true, draft: false };
 
   it('la nota de una adición elegida llega a su snapshot', async () => {
     const out = await build().resolvePosLineOptions(
       {},
       { product_id: 5, option_ids: [11, 12], option_notes: [{ option_id: 12, note: '  solo encima, en corona ' }], quantity: 1 },
       1,
-      mode,
     );
     expect(out.snapshots.find((s: any) => s.option_id === 12).note).toBe('solo encima, en corona');
     expect(out.snapshots.find((s: any) => s.option_id === 11).note).toBeNull();
@@ -8345,13 +8378,12 @@ describe('PaymentsService — notas por adición (QUI-994)', () => {
       {},
       { product_id: 5, option_ids: [11, 12], option_notes: [{ option_id: 99, note: 'x' }], quantity: 1 },
       1,
-      mode,
     );
     expect(out.snapshots.every((s: any) => s.note === null)).toBe(true);
   });
 
   it('un cobro viejo con solo option_ids guarda los snapshots exactamente como hoy', async () => {
-    const out = await build().resolvePosLineOptions({}, { product_id: 5, option_ids: [11, 12], quantity: 1 }, 1, mode);
+    const out = await build().resolvePosLineOptions({}, { product_id: 5, option_ids: [11, 12], quantity: 1 }, 1);
     expect(out.snapshots).toEqual([snap(11, 'Ganache'), snap(12, 'Fresas')]);
     expect(out.snapshots.every((s: any) => !('note' in s))).toBe(true);
   });

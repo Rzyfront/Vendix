@@ -3700,6 +3700,8 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       order_items: {
+        // Línea sin adiciones descontadas, salvo que la prueba diga otra cosa.
+        findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue(
           opts.activeItems ?? [{ total_price: 30000, order_item_taxes: [] }],
@@ -3995,6 +3997,56 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       }),
     );
     expect((result as any).id).toBe(ORDER_ID);
+  });
+
+  describe('QUI-1277 — adiciones de una línea de mostrador', () => {
+    // Línea de mostrador cuyas adiciones ya salieron con la venta: es la
+    // única que la reversa devuelve al inventario con sus adiciones.
+    const withAddon = (item: Record<string, unknown> = {}) => {
+      const ctx = buildService({
+        item: deliveredItem({
+          fulfillment_destination: 'stock',
+          addons_consumed_at: new Date('2026-09-10T11:00:00.000Z'),
+          ...item,
+        }),
+      });
+      ctx.txMock.order_items.findFirst.mockResolvedValue({
+        id: ITEM_ID, product_id: 11, product_variant_id: null, quantity: 2,
+        order_item_options: [
+          {
+            option_id: 5, option_name: 'Salsa', scope: 'per_unit', component_type: 'ingredient',
+            component_product_id: 500, component_variant_id: null, quantity: 3, uom: null,
+          },
+        ],
+      });
+      return ctx;
+    };
+    const moves = (stock: { updateStock: jest.Mock }) =>
+      stock.updateStock.mock.calls.map(([m]) => [m.product_id, m.quantity_change]);
+
+    it('vuelven al inventario con el producto', async () => {
+      const { service, stockLevelManager } = withAddon();
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2], [500, 6]]);
+    });
+
+    it('como merma no vuelve nada', async () => {
+      const { service, stockLevelManager } = withAddon();
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'se dañó', 'waste');
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('si las adiciones aún no se descontaron, solo vuelve el producto', async () => {
+      const { service, stockLevelManager } = withAddon({ addons_consumed_at: null });
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2]]);
+    });
+
+    it('una línea de cocina (KDS) no devuelve adiciones por esta vía', async () => {
+      const { service, stockLevelManager } = withAddon({ fulfillment_destination: 'kds' });
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2]]);
+    });
   });
 
   it('entrega no comprometida libera reserva sin inventar stock', async () => {

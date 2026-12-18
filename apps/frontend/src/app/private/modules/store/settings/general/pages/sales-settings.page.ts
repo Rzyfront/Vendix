@@ -83,8 +83,8 @@ import { templatesUrl } from '../../../../../../shared/constants/templates-modul
           anchorId="section-scheduled-orders"
           icon="calendar-clock"
           iconTone="pink"
-          title="Pedidos programados"
-          hint="Define cuándo puedes cumplir encargos: días, franjas, cupos y recordatorios.">
+          title="Pedidos programados y adiciones"
+          hint="Define cuándo puedes cumplir encargos y si tus productos ofrecen adiciones. Son ajustes independientes.">
           <app-scheduled-orders-settings-form
             [settings]="store.settings().scheduled_orders"
             [productOptions]="store.settings().product_options"

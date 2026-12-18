@@ -28,7 +28,7 @@ import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reserv
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
-  OptionPricingService,
+  OptionPricingService, applyOptionNotes,
   ResolvedOptions,
 } from '../product-options/option-pricing.service';
 import { Prisma, payment_processing_mode_enum, table_status_enum, order_state_enum } from '@prisma/client';
@@ -222,8 +222,6 @@ import {
  * el alias local porque el resto del servicio lo referencia por este nombre.
  */
 type PosTierSnapshot = TierSnapshot;
-/** Venta con pedido programado o borrador: los únicos que aceptan adiciones. */
-type PosLineOptionsMode = { scheduled: boolean; draft: boolean };
 
 /**
  * ADR-03 (P1, CP-pos-exclusive-tax-double-charge) — discriminante de
@@ -4929,60 +4927,32 @@ export class PaymentsService {
   }
 
   /**
-   * Adiciones de una línea POS. Sin `OptionPricingService` (sólo en specs) o
-   * sin `option_ids` y sin grupos obligatorios → sin efecto. Solo se cobran
-   * en una venta con pedido programado (`scheduled`), que es quien las
-   * descuenta del inventario al pasar a producción. Un borrador (`draft`) las
-   * guarda sin agendamiento: no cobra, no aparta cupo ni descuenta; fuera de
-   * restaurante el agendamiento se exige al cobrarlo
-   * (`assertAdoptedOptionsScheduled`).
+   * Adiciones de una línea POS (venta directa, borrador, pedido programado o
+   * línea agregada al cobrar la mesa). Las reglas y el precio viven en
+   * `OptionPricingService`, iguales para todos los canales (QUI-1277). Sin el
+   * servicio (sólo en specs) y sin `option_ids` → sin efecto. `scheduled`
+   * mantiene la regla de siempre del pedido programado (obligatorios exigidos
+   * aunque no llegue el campo).
    */
   private async resolvePosLineOptions(
     tx: any,
     item: any,
     storeId: number,
-    mode: PosLineOptionsMode,
+    scheduled = false,
   ): Promise<ResolvedOptions> {
     const optionIds: number[] | undefined = item.option_ids;
     if (!this.optionPricingService) {
       if (optionIds?.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
       return { unit_price_delta: new Prisma.Decimal(0), snapshots: [] };
     }
-    // QUI-999: a restaurant sells add-ons without a schedule. Only looked up
-    // when it matters (add-ons on a plain, non-draft sale).
-    const restaurant =
-      !mode.scheduled && !mode.draft && !!optionIds?.length
-        ? await this.isRestaurantStore(tx, storeId)
-        : false;
     const resolved = await this.optionPricingService.resolve(
       storeId,
       item.product_id,
       optionIds,
       Number(item.quantity) || 1,
-      { scheduled: mode.scheduled, draft: mode.draft, restaurant, client: tx },
+      { client: tx, scheduled },
     );
-    return this.applyOptionNotes(resolved, item.option_notes);
-  }
-
-  /**
-   * QUI-994: copia la nota de cada adición elegida a su snapshot. Sin
-   * `option_notes` el resultado no cambia (los cobros viejos guardan lo mismo
-   * de siempre); una nota de una opción no elegida se ignora.
-   */
-  private applyOptionNotes(
-    resolved: ResolvedOptions,
-    notes: Array<{ option_id: number; note?: string | null }> | undefined,
-  ): ResolvedOptions {
-    if (!notes?.length || !resolved.snapshots.length) return resolved;
-    const byOption = new Map<number, string>();
-    for (const n of notes) {
-      const text = n.note?.trim();
-      if (text) byOption.set(Number(n.option_id), text);
-    }
-    return {
-      ...resolved,
-      snapshots: resolved.snapshots.map((s) => ({ ...s, note: byOption.get(s.option_id) ?? null })),
-    };
+    return applyOptionNotes(resolved, item.option_notes);
   }
 
   /**
@@ -5064,13 +5034,13 @@ export class PaymentsService {
     // `session.order_id` (cierre de mesa, orden ya existe) u `orderNumber`
     // (venta nueva, recién generado antes de mapear los ítems).
     orderRef?: string | number | null,
-    // Venta con pedido programado o borrador: únicos que aceptan adiciones
-    // (ver `resolvePosLineOptions`). El cierre de mesa nunca agenda.
-    optionsMode: PosLineOptionsMode = { scheduled: false, draft: false },
     // QUI-999: destination resolved in batch by the caller (see
     // `resolveLineDestinations`). `null` = no matrix decision (non
     // restaurant store, custom line): the client `skip_kds` stays as today.
     lineDestination: ResolvedLineDestination | null = null,
+    // Venta con pedido programado (ver `resolvePosLineOptions`). El cierre de
+    // mesa nunca agenda.
+    scheduled = false,
   ): Promise<any> {
     const isCustomItem = item.item_type === 'custom' || !item.product_id;
     const lineUnits = this.getPosLineUnits(item);
@@ -5410,7 +5380,7 @@ export class PaymentsService {
     // Adiciones (S3): el servidor valida las reglas y calcula el delta FINAL
     // por unidad; el cliente solo manda `option_ids`. Sin adiciones el delta
     // es 0 y nada de este bloque cambia el cálculo de hoy.
-    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId, optionsMode);
+    const lineOptions = await this.resolvePosLineOptions(tx, item, dtoStoreId, scheduled);
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
@@ -6344,7 +6314,6 @@ export class PaymentsService {
                 user,
                 tierSnapshots[index],
                 session.order_id,
-                undefined,
                 tableLineDestinations[index] ?? null,
               ),
             ),
@@ -7655,8 +7624,8 @@ export class PaymentsService {
               user,
               tierSnapshots[index],
               orderNumber,
-              { scheduled: !!dto.schedule, draft: dto.is_draft === true },
               saleLineDestinations[index] ?? null,
+              !!dto.schedule,
             ),
           ),
         );

@@ -5124,7 +5124,10 @@ export class KitchenFireService {
       },
       // F-048 — el desglose (`order_item_taxes`, ADR-08) tiene que viajar a
       // la línea nueva; sin incluirlo acá no hay nada que proporcionar.
-      include: { order_item_taxes: true },
+      include: {
+        order_item_taxes: true,
+        order_item_options: { orderBy: { id: 'asc' } },
+      },
     });
     // Tipo explicito: el Map inferido desde tuplas ensancha el valor a `{}` y todo
     // acceso a propiedades falla. Cuarta vez que aparece este patron en el repo.
@@ -5166,6 +5169,9 @@ export class KitchenFireService {
         // `quantity` — se copian tal cual; `order_item_taxes` es por-LÍNEA
         // (DB-08) y se reparte proporcional a las unidades de cada mitad.
         const originalTaxRows = original.order_item_taxes ?? [];
+        const perUnitOptions = (original.order_item_options ?? []).filter(
+          (o) => o.scope === 'per_unit',
+        );
         const proportion = qty > 0 ? remaining / qty : 0;
         // El reparto se cierra por diferencia, no redondeando las dos mitades
         // por separado: `roundMoney2(x*p) + roundMoney2(x*(1-p))` puede
@@ -5223,6 +5229,28 @@ export class KitchenFireService {
             split_from_order_item_id:
               original.split_from_order_item_id ?? original.id,
             updated_at: new Date(),
+            // Las adiciones POR UNIDAD van en las dos partes: cada plato lleva
+            // las suyas. Las de POR LÍNEA son una sola para todo el renglón y se
+            // quedan en el original; copiarlas descontaría el insumo dos veces.
+            ...(perUnitOptions.length > 0
+              ? {
+                  order_item_options: {
+                    create: perUnitOptions.map((o) => ({
+                      option_id: o.option_id,
+                      group_name: o.group_name,
+                      option_name: o.option_name,
+                      scope: o.scope,
+                      price_delta: o.price_delta,
+                      component_type: o.component_type,
+                      component_product_id: o.component_product_id,
+                      component_variant_id: o.component_variant_id,
+                      quantity: o.quantity,
+                      uom: o.uom,
+                      note: o.note,
+                    })),
+                  },
+                }
+              : {}),
             ...(originalTaxRows.length > 0
               ? {
                   order_item_taxes: {

@@ -53,7 +53,11 @@ import { TableSessionSseService } from '../../modules/ecommerce/services/table-s
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { CurrencyPipe, CurrencyFormatService } from '../../../shared/pipes/currency';
 import { WompiCheckoutService } from '../../../core/services/wompi-checkout.service';
-import { allowsOnlineProductOptions } from '../../modules/ecommerce/utils/online-product-options.util';
+import {
+  allowsOnlineProductOptions,
+  sellsOnlineProductOptions,
+} from '../../modules/ecommerce/utils/online-product-options.util';
+import { EcommerceProductOptionsService } from '../../modules/ecommerce/services/ecommerce-product-options.service';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -202,6 +206,7 @@ export class StoreEcommerceLayoutComponent {
     map((user) => (user ? `${user.first_name} ${user.last_name}`.trim() : '')),
   );
   readonly user_name = toSignal(this.user_name$, { initialValue: '' });
+  private readonly product_options = inject(EcommerceProductOptionsService);
   cart_badge$ = this.cart_service.cart$.pipe(
     map((cart) => {
       const count = cart?.item_count || 0;
@@ -354,6 +359,12 @@ export class StoreEcommerceLayoutComponent {
           // QUI-1005: sin adiciones en la tienda en línea, el carrito las olvida.
           if (!allowsOnlineProductOptions(response.data)) {
             this.cart_service.discardOptions();
+          }
+          if (sellsOnlineProductOptions(response.data)) {
+            this.product_options
+              .loadProductIds()
+              .pipe(takeUntilDestroyed(this.destroy_ref))
+              .subscribe();
           }
         },
         error: () => this.is_hotel.set(false),
@@ -824,6 +835,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
@@ -848,6 +860,7 @@ export class StoreEcommerceLayoutComponent {
         newQuantity,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -863,6 +876,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -1038,10 +1052,13 @@ export class StoreEcommerceLayoutComponent {
       return;
     }
     // Build a single addOrder call — backend accepts an array of items.
-    const tableOrderItems = items.map((item: any) => ({
+    const tableOrderItems = (items as CartItem[]).map((item) => ({
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
+      // QUI-1277 — siempre viaja (vacío si no se eligió): el servidor exige
+      // los grupos obligatorios a quien tiene selector.
+      option_ids: item.options?.option_ids ?? [],
     }));
     try {
       await firstValueFrom(

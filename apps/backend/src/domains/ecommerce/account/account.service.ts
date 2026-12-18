@@ -27,6 +27,7 @@ import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/services/print-vat-breakdown.resolver';
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
+import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
 import {
@@ -374,6 +375,10 @@ export class AccountService {
                 },
               },
             },
+            order_item_options: {
+              orderBy: { id: 'asc' },
+              select: { option_name: true, note: true },
+            },
             // Cocina en vivo + ETA variant-aware (paridad guest
             // order-summary): solo estado e id del ticket-item.
             kitchen_ticket_items: {
@@ -557,6 +562,7 @@ export class AccountService {
           // QUI-1152: the schedule saved in the note (`[BOOKING:{...}]`) is
           // internal; the customer sees only the text a person wrote.
           notes: stripBookingMarker(item.notes) ?? null,
+          addons: orderItemAddonLabels(item.order_item_options),
           quantity: item.quantity,
           unit_price: item.unit_price,
           total_price: item.total_price,

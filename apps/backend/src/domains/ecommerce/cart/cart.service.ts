@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
@@ -26,6 +27,7 @@ import { resolveStockUnitsConsumed } from '../../store/products/services/packagi
 import { PromotionEngineService } from '../../store/promotions/promotion-engine/promotion-engine.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { OptionPricingService } from '../../store/product-options/option-pricing.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { resolveComboAvailability } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
@@ -65,6 +67,7 @@ export class CartService {
     private readonly promotionEngine: PromotionEngineService,
     private readonly storePrisma: StorePrismaService,
     private readonly menuAvailabilityChecker: MenuAvailabilityCheckerService,
+    @Optional() private readonly optionPricing?: OptionPricingService,
   ) {}
 
   private readonly cartInclude = {
@@ -305,6 +308,21 @@ export class CartService {
       }
     }
 
+    // Adiciones: se rechaza aquí, con el mismo mensaje del checkout, lo que
+    // después no se podría pagar (obligatorio, máximo, producto ajeno).
+    const option_ids = [...(dto.option_ids ?? [])].sort((a, b) => a - b);
+    if (this.optionPricing && store_id) {
+      await this.optionPricing.resolve(
+        store_id,
+        dto.product_id,
+        option_ids,
+        dto.quantity,
+        { channel: 'ecommerce' },
+      );
+    } else if (option_ids.length) {
+      throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
+    }
+
     // QUI-648 — presentación de venta de la línea. Si el comprador ELIGIÓ una
     // (`price_tier_id`), se autoriza contra la tienda, el `kind='sale_unit'` y
     // el flag del comercio; si no la envía, NADA cambia respecto de hoy y se
@@ -366,9 +384,9 @@ export class CartService {
       cart = await this.clearCartIfExpired(cart);
     }
 
-    // Identidad de línea = (carrito, producto, variante, presentación).
+    // Identidad de línea = (carrito, producto, variante, presentación, adiciones).
     //
-    // Un solo `findFirst` sobre las cuatro columnas, no la bifurcación anterior
+    // Un solo `findFirst` sobre todas las columnas, no la bifurcación anterior
     // entre `findUnique` (con variante) y `findFirst` (sin variante): esa rama
     // existía solo porque el accessor compuesto de Prisma no acepta `null`, y
     // dejaba dos caminos que había que mantener sincronizados a mano.
@@ -387,6 +405,7 @@ export class CartService {
         product_id: dto.product_id,
         product_variant_id: dto.product_variant_id ?? null,
         applied_price_tier_id: appliedPriceTierId,
+        option_ids: { equals: option_ids },
       },
     });
 
@@ -419,6 +438,7 @@ export class CartService {
           applied_price_tier_id: appliedPriceTierId,
           stock_units_consumed: packSize > 1 ? dto.quantity * packSize : null,
           notes: dto.notes ?? null,
+          option_ids,
         },
       });
     }
@@ -559,6 +579,7 @@ export class CartService {
           // sobrevivir al login; sin esto la sincronización la degradaría al
           // default en silencio y el cliente vería otro precio al entrar.
           price_tier_id: item.price_tier_id,
+          option_ids: item.option_ids,
           notes: item.notes,
         });
       } catch (error) {
@@ -752,6 +773,10 @@ export class CartService {
               }
             : null,
           notes: item.notes ?? null,
+          // Adiciones de la línea. `unit_price` sigue siendo el del producto
+          // solo: el cliente suma el valor de las adiciones al pintar y el
+          // checkout lo vuelve a calcular.
+          options: await this.describeLineOptions(item),
           unit_price: item.unit_price,
           total_price: Number(item.unit_price) * item.quantity,
           // QUI-1227: suma de tasas del producto (0.19 = 19 %). Solo
@@ -809,6 +834,73 @@ export class CartService {
       // dispara `clearCartIfExpired` al vencer, sin recargar la página.
       updated_at: cart.updated_at ?? null,
     };
+  }
+
+  /**
+   * Adiciones de una línea para pintar el carrito. Si la tienda las quitó o las
+   * apagó después de agregarlas, la línea conserva sus ids y lo dice: cobrarla
+   * en silencio sin ellas entregaría algo distinto de lo pedido. Una línea sin
+   * adiciones de un producto que ahora tiene un grupo obligatorio también lo
+   * dice: al pagar se rechazaría.
+   */
+  private async describeLineOptions(item: {
+    product_id: number;
+    quantity: number;
+    option_ids?: number[] | null;
+  }) {
+    const option_ids = item.option_ids ?? [];
+    const store_id = RequestContextService.getStoreId();
+    if (!this.optionPricing || !store_id) return null;
+    if (!option_ids.length) return this.describeMissingRequired(item, store_id);
+    try {
+      const { snapshots } = await this.optionPricing.resolve(
+        store_id,
+        item.product_id,
+        option_ids,
+        item.quantity,
+        { channel: 'ecommerce' },
+      );
+      const delta_parts = { per_unit: 0, per_line: 0 };
+      for (const s of snapshots) delta_parts[s.scope] += Number(s.price_delta);
+      return {
+        option_ids,
+        labels: snapshots.map((s) => `${s.group_name}: ${s.option_name}`),
+        delta_unit:
+          delta_parts.per_unit +
+          Math.ceil(Math.round(delta_parts.per_line * 100) / item.quantity) / 100,
+        delta_parts,
+      };
+    } catch (error) {
+      // Solo se degrada el rechazo de reglas; un fallo de lectura sube.
+      if (!(error instanceof VendixHttpException)) throw error;
+      return {
+        option_ids,
+        labels: ['Estas adiciones ya no están disponibles: quita el producto y agrégalo de nuevo.'],
+        delta_unit: 0,
+        delta_parts: { per_unit: 0, per_line: 0 },
+      };
+    }
+  }
+
+  /** Línea sin adiciones: aviso solo si el producto exige elegir alguna. */
+  private async describeMissingRequired(
+    item: { product_id: number; quantity: number },
+    store_id: number,
+  ) {
+    try {
+      await this.optionPricing!.resolve(store_id, item.product_id, [], item.quantity, {
+        channel: 'ecommerce',
+      });
+      return null;
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      return {
+        option_ids: [],
+        labels: ['Este producto pide elegir adiciones: quítalo y agrégalo de nuevo.'],
+        delta_unit: 0,
+        delta_parts: { per_unit: 0, per_line: 0 },
+      };
+    }
   }
 
   /**

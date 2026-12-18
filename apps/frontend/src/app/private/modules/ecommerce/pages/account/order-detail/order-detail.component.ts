@@ -117,6 +117,7 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
           product_name: i.product_name,
           variant_sku: i.variant_sku ?? null,
           variant_attributes: this.variantAttributesText(i.variant_attributes),
+          addons: i.addons ?? [],
           notes: (i as { notes?: string | null }).notes ?? null,
           quantity: i.quantity,
           unit_price: Number(i.unit_price_gross ?? i.final_unit_price ?? i.unit_price ?? 0),

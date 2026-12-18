@@ -30,6 +30,7 @@ import { assertNoRefundedOrderLines } from '../utils/order-refunded-lines.util';
 import { normalizeAcquirerDocumentType } from '../utils/acquirer-identity.resolver';
 import { normalizeNit } from '@common/utils/nit.util';
 import { normalizeEmail } from '@common/utils/email.util';
+import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
@@ -330,6 +331,10 @@ export class InvoiceDataRequestsService {
                 product_name: true,
                 variant_sku: true,
                 variant_attributes: true,
+                order_item_options: {
+                  orderBy: { id: 'asc' },
+                  select: { option_name: true, note: true },
+                },
                 variant_image_url: true,
                 // Nota que el propio comprador escribio para la linea.
                 notes: true,
@@ -497,6 +502,7 @@ export class InvoiceDataRequestsService {
         product_name: item.product_name,
         variant_sku: item.variant_sku,
         variant_attributes: item.variant_attributes,
+        addons: orderItemAddonLabels(item.order_item_options),
         // QUI-1152: the schedule the POS saves in the note (`[BOOKING:{...}]`)
         // is internal; the customer sees only the text a person wrote.
         notes: stripBookingMarker(item.notes) ?? null,

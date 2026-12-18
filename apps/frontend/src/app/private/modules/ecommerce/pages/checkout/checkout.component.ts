@@ -41,6 +41,7 @@ import {
 } from '@angular/forms';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { CartService, Cart, CartItem } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import {
   OrderLineItemComponent,
   cartItemToLineView,
@@ -524,6 +525,7 @@ export class CheckoutComponent implements OnInit {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
@@ -777,22 +779,6 @@ export class CheckoutComponent implements OnInit {
     return this.cart_service.hasOnlyServices();
   }
 
-  /**
-   * Adiciones en el carrito: solo se venden en pedido programado, así que la
-   * franja de entrega pasa a ser obligatoria antes de pagar.
-   */
-  get cartHasOptions(): boolean {
-    return (this.cart()?.items ?? []).some(
-      (item: CartItem) => (item.options?.option_ids?.length ?? 0) > 0,
-    );
-  }
-
-  /** Mensaje cuando hay adiciones sin franja; null si se puede pagar. */
-  private missingScheduleForOptions(): string | null {
-    if (!this.cartHasOptions || this.scheduled_slot()) return null;
-    return 'Tu pedido tiene adiciones: elige el día y la hora de entrega para continuar.';
-  }
-
   /** True when the cart has at least one physical product */
   get cartHasPhysicalItems(): boolean {
     return this.cart_service.hasPhysicalItems();
@@ -855,6 +841,7 @@ export class CheckoutComponent implements OnInit {
   /** Host element, used by `focusFirstInvalid` to scroll/focus the first invalid field. */
   private readonly host = inject(ElementRef<HTMLElement>);
   private catalogService = inject(CatalogService);
+  private readonly product_options = inject(EcommerceProductOptionsService);
   private countryService = inject(CountryService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
@@ -4262,7 +4249,10 @@ export class CheckoutComponent implements OnInit {
     ) {
       return;
     }
-    if (crossSellNeedsSelector(product)) {
+    if (
+      crossSellNeedsSelector(product) ||
+      this.product_options.hasOptions(product.id)
+    ) {
       this.onQuickView(product);
       return;
     }
@@ -4463,13 +4453,6 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    const missingSchedule = this.missingScheduleForOptions();
-    if (missingSchedule) {
-      this.error_message.set(missingSchedule);
-      this.toast.warning(missingSchedule, 'Pedido programado');
-      return;
-    }
-
     // Soporte obligatorio: sin comprobante no se finaliza la compra (defensa
     // en profundidad junto al gate de nextStep y al bloqueo del modal).
     if (this.requiresPaymentReceipt() && !this.payment_receipt_file()) {
@@ -4539,10 +4522,9 @@ export class CheckoutComponent implements OnInit {
         // y el comprador paga otra cosa de la que eligió.
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       // Pedido programado: solo si el cliente eligió una franja.
       ...(this.scheduled_slot()
@@ -4814,11 +4796,6 @@ export class CheckoutComponent implements OnInit {
    * uses, so the two flows never drift apart.
    */
   private submitWhatsappFallbackOrder(): void {
-    const missingSchedule = this.missingScheduleForOptions();
-    if (missingSchedule) {
-      this.toast.warning(missingSchedule, 'Pedido programado');
-      return;
-    }
     const shippingAddress = this.resolveShippingAddressForRequest();
     if (shippingAddress.unresolvedCityError) {
       this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
@@ -4837,10 +4814,9 @@ export class CheckoutComponent implements OnInit {
         quantity: item.quantity,
         price_tier_id: item.price_tier?.id ?? undefined,
         notes: item.notes?.trim() || undefined,
-        // Adiciones: solo los ids; el servidor recalcula el precio.
-        ...(item.options?.option_ids?.length
-          ? { option_ids: item.options.option_ids }
-          : {}),
+        // Adiciones: solo los ids; el servidor recalcula el precio. Siempre
+        // viajan (vacías si no se eligió) para que exija los obligatorios.
+        option_ids: item.options?.option_ids ?? [],
       })),
       ...(this.scheduled_slot()
         ? { schedule: { ...this.scheduled_slot()! } }

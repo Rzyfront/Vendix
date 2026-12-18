@@ -15,6 +15,7 @@ import { formatNextAvailableDetailed } from '../../services/next-available.util'
 import { NextAvailableNoticeComponent } from '../next-available-notice';
 import { TableContextService } from '../../services/table-context.service';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
@@ -690,6 +691,7 @@ export class ProductCardComponent {
   // Chokepoint (D3): the mesa-vs-cart routing lives here so we can absorb the
   // D5 ad-hoc mesa branch from `onAddToCart`.
   private readonly cartService = inject(CartService);
+  private readonly productOptions = inject(EcommerceProductOptionsService);
   private tenantFacade = inject(TenantFacade);
 
   /**
@@ -994,7 +996,12 @@ export class ProductCardComponent {
     // Mismo precedente que las variantes: con varias presentaciones el botón
     // rápido NO agrega — el comprador aún no ha elegido QUÉ presentación
     // compra, y agregar la por defecto le cobraría una escala que no pidió.
-    if (this.hasVariants() || this.hasSaleUnitChoice()) {
+    // Con adiciones es lo mismo: se eligen en la ficha.
+    if (
+      this.hasVariants() ||
+      this.hasSaleUnitChoice() ||
+      this.productOptions.hasOptions(this.product().id)
+    ) {
       this.router.navigate(['/products', this.product().slug]);
       return;
     }

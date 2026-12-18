@@ -1,0 +1,101 @@
+import { Prisma } from '@prisma/client';
+import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
+import { createAddonStockConverter, expandProduction } from './addon-consumption';
+
+/**
+ * QUI-1277 — devuelve al inventario las adiciones de una línea que se
+ * descontaron junto con la venta (destino `stock`, `consumeStockLineAddons`).
+ * Es el espejo exacto de ese descuento: usa la misma expansión
+ * (`expandProduction`), así que lo devuelto en varias partes suma lo que salió
+ * y una adición POR LÍNEA vuelve solo con la última unidad.
+ *
+ * No hace nada si las adiciones nunca se descontaron. Los platos de cocina no
+ * pasan por aquí: su consumo queda escrito por línea y lo revierte la
+ * disposición del plato. Una línea de producción tampoco: el producto ya se
+ * fabricó con sus adiciones dentro.
+ */
+export async function restockStockLineAddons(
+  tx: Prisma.TransactionClient,
+  stockLevelManager: Pick<StockLevelManager, 'updateStock' | 'getDefaultLocationForProduct'>,
+  args: {
+    order_item_id: number;
+    /** Unidades vendidas que vuelven ahora. */
+    units: number;
+    /** Unidades de la línea ya devueltas antes. */
+    units_before?: number;
+    reason: string;
+    source_module: string;
+    user_id?: number | null;
+  },
+): Promise<void> {
+  const line = await tx.order_items.findFirst({
+    where: {
+      id: args.order_item_id,
+      fulfillment_destination: 'stock',
+      addons_consumed_at: { not: null },
+    },
+    select: {
+      id: true,
+      product_id: true,
+      product_variant_id: true,
+      quantity: true,
+      order_item_options: true,
+    },
+  });
+  if (!line?.order_item_options?.length) return;
+
+  const addonToStock = createAddonStockConverter(tx);
+  const consumedBy = async (quantity: number) => {
+    const { consumption } = await expandProduction(
+      [
+        {
+          id: line.id,
+          product_id: line.product_id,
+          product_variant_id: line.product_variant_id,
+          quantity,
+          product_type: null,
+          inventory_consumed: true,
+          options: line.order_item_options.map((o) => ({ ...o, quantity: Number(o.quantity) })),
+        },
+      ],
+      async () => null,
+      async () => [],
+      addonToStock,
+    );
+    return consumption;
+  };
+
+  const before = Math.max(0, Number(line.quantity) - (args.units_before ?? 0));
+  const after = Math.max(0, before - args.units);
+  const kept = await consumedBy(after);
+  for (const component of await consumedBy(before)) {
+    const stays =
+      kept.find(
+        (k) => k.product_id === component.product_id && k.variant_id === component.variant_id,
+      )?.quantity ?? 0;
+    const quantity = component.quantity - stays;
+    if (quantity <= 0) continue;
+    const location_id = await stockLevelManager.getDefaultLocationForProduct(
+      component.product_id,
+      component.variant_id ?? undefined,
+      tx,
+    );
+    await stockLevelManager.updateStock(
+      {
+        product_id: component.product_id,
+        ...(component.variant_id ? { variant_id: component.variant_id } : {}),
+        location_id,
+        quantity_change: quantity,
+        movement_type: 'return',
+        reason: `Adiciones de la línea ${line.id} (${args.reason})`,
+        source_module: args.source_module,
+        user_id: args.user_id ?? undefined,
+        create_movement: true,
+        validate_availability: false,
+        // Vendido en negativo: se repone sobre el saldo real, sin inventar stock.
+        allow_negative: true,
+      },
+      tx,
+    );
+  }
+}

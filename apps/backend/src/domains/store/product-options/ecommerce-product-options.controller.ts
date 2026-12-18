@@ -16,6 +16,18 @@ export class EcommerceProductOptionsController {
     private readonly globalPrisma: GlobalPrismaService,
   ) {}
 
+  /** Ids de los productos con adiciones en la tienda en línea. */
+  @Public()
+  @Get()
+  async productIds() {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return this.responseService.success(
+      await this.productOptions.onlineProductIds(store_id),
+      'Productos con adiciones obtenidos',
+    );
+  }
+
   @Public()
   @Get(':productId')
   async forProduct(@Param('productId', ParseIntPipe) productId: number) {

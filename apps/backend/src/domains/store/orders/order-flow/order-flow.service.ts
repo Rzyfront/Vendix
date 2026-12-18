@@ -131,6 +131,7 @@ import { SellableStockAllocator } from '../../inventory/shared/services/sellable
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
+import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
@@ -7506,6 +7507,8 @@ export class OrderFlowService {
         delivered_at: true,
         cancelled_at: true,
         inventory_consumed_at_fire: true,
+        fulfillment_destination: true,
+        addons_consumed_at: true,
         products: { select: { product_type: true, is_combo: true } },
         // H2/H4 — needed to scope the ingredient-refund lookup and stamp
         // ticket_id on the disposition audit (see `disposeConsumedPreparedLeaves`
@@ -7677,6 +7680,23 @@ export class OrderFlowService {
             tx,
           );
         }
+      }
+
+      // Las adiciones de una línea de mostrador salieron con la venta: si el
+      // producto vuelve al inventario, ellas también. Solo si salieron con la
+      // venta (línea de mostrador con adiciones ya descontadas).
+      if (
+        destination === 'restock' &&
+        orderItem.fulfillment_destination === 'stock' &&
+        orderItem.addons_consumed_at != null
+      ) {
+        await restockStockLineAddons(tx, this.stockLevelManager, {
+          order_item_id: orderItemId,
+          units: Number(orderItem.quantity),
+          reason: `reversa de entrega: ${trimmedReason}`,
+          source_module: 'order_item_cancel_delivered',
+          user_id: userId,
+        });
       }
 
       // Sincronía cancelado orden↔cocina: la fila KDS (incluso `delivered`)
