@@ -20,6 +20,7 @@ import {
   localPeriodSql,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { refundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
 import {
   formatQuantityInSaleUnit,
   resolveSaleUnitCodes,
@@ -2144,6 +2145,16 @@ export class SalesAnalyticsService {
         created_at: true,
         tip_amount: true,
         tip_waiter_id: true,
+        // QUI-1293 — reembolsos completados: su residuo es la propina devuelta.
+        refunds: {
+          where: { state: 'completed' },
+          select: {
+            amount: true,
+            subtotal_refund: true,
+            tax_refund: true,
+            shipping_refund: true,
+          },
+        },
         users_orders_tip_waiter_idTousers: {
           select: {
             id: true,
@@ -2171,6 +2182,14 @@ export class SalesAnalyticsService {
     >();
 
     for (const order of orders) {
+      // QUI-1293 — la propina devuelta al cliente ya no es del mesero.
+      const tipCents = Math.round(Number(order.tip_amount) * 100);
+      const refundedTipCents = Math.min(
+        tipCents,
+        (order.refunds ?? []).reduce((sum, r) => sum + refundTipCents(r), 0),
+      );
+      const netTip = (tipCents - refundedTipCents) / 100;
+      if (netTip <= 0) continue;
       const waiter = order.users_orders_tip_waiter_idTousers;
       const waiterId = order.tip_waiter_id;
       const waiterKey = waiterId ? String(waiterId) : 'unassigned';
@@ -2195,7 +2214,7 @@ export class SalesAnalyticsService {
       }
 
       entry.tipped_orders_count += 1;
-      entry.total_tips += Number(order.tip_amount);
+      entry.total_tips += netTip;
 
       if (order.created_at) {
         if (!entry.last_tip_date || order.created_at > entry.last_tip_date) {

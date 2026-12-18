@@ -17,6 +17,7 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
+import { refundTipCents } from '../utils/refund-tip.util';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -189,6 +190,19 @@ export interface RefundCalculationResult {
   shipping_tax_refund: number;
   /** Tipo fiscal de la copia del envío (null sin copia). */
   shipping_tax_type: string | null;
+  /**
+   * QUI-1293 — propina que devuelve ESTE reembolso (0 si no se pidió
+   * `include_tip` o la orden no tiene propina). Va dentro de `total_refund`
+   * pero NO en `subtotal_refund`: en la fila del reembolso queda como el
+   * residuo `amount − subtotal − impuesto − envío`, igual que la cancelación.
+   */
+  tip_refund: number;
+  /**
+   * QUI-1293 — propina que devolvería este reembolso con la casilla marcada
+   * (independiente de `include_tip`): la pantalla la muestra en «Devolver
+   * propina ($X)». 0 sin propina pendiente.
+   */
+  tip_refundable: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;
@@ -257,6 +271,13 @@ export interface CalculateRefundParams {
    * que desactiva el tope por pagos (los pagos pueden estar ya anulados).
    */
   skip_paid_cap?: boolean;
+  /**
+   * QUI-1293 — devolver también la propina: la parte proporcional a lo
+   * devuelto (la pendiente completa si esta devolución cierra todas las
+   * líneas), nunca más de lo que queda por devolver. Ausente = sin propina
+   * (comportamiento anterior, compatible con clientes viejos).
+   */
+  include_tip?: boolean;
 }
 
 @Injectable()
@@ -326,7 +347,7 @@ export class RefundCalculationService {
     params: CalculateRefundParams,
     client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<RefundCalculationResult> {
-    const { order_id, items, include_shipping, include_pending_states, skip_paid_cap } = params;
+    const { order_id, items, include_shipping, include_pending_states, skip_paid_cap, include_tip } = params;
 
     // Load order with items, taxes, and previous refunds
     const order = await client.orders.findFirst({
@@ -621,7 +642,47 @@ export class RefundCalculationService {
         shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
     }
 
-    const total_refund = subtotal_refund + tax_refund + shipping_refund;
+    const products_refund = subtotal_refund + tax_refund + shipping_refund;
+
+    // QUI-1293 — propina. Lo ya devuelto se lee del residuo de cada reembolso
+    // del techo (mismas filas que `already_refunded`); lo pendiente nunca se
+    // pasa. La devolución que deja TODAS las líneas cubiertas devuelve la
+    // pendiente completa (cierra al centavo); las demás, la parte de la base
+    // bruta devuelta sobre `subtotal_amount` (mismo criterio que el envío).
+    const tip_total_cents = toCents(new Prisma.Decimal(order.tip_amount ?? 0));
+    const prior_tip_cents = Math.min(
+      tip_total_cents,
+      order.refunds.reduce((sum, r) => sum + refundTipCents(r), 0),
+    );
+    const pending_tip_cents = Math.max(0, tip_total_cents - prior_tip_cents);
+    const closes_all_lines =
+      order.order_items.length > 0 &&
+      order.order_items.every(
+        (item) =>
+          (refundedQtyMap.get(item.id) || 0) +
+            (requestedQtyMap.get(item.id) || 0) >=
+          item.quantity,
+      );
+    let tip_refundable_cents = 0;
+    if (pending_tip_cents > 0) {
+      if (closes_all_lines) {
+        tip_refundable_cents = pending_tip_cents;
+      } else if (subtotal_amount > 0) {
+        const gross_refund = calculatedItems.reduce((sum, i) => sum + i.gross_amount, 0);
+        const ratio = Math.min(1, gross_refund / subtotal_amount);
+        tip_refundable_cents = Math.min(
+          pending_tip_cents,
+          Math.round(tip_total_cents * ratio),
+        );
+      }
+      // Crédito/abono parcial: la propina se recorta al techo de lo cobrado en
+      // vez de hacer fallar un reembolso de productos que sí cabe.
+      const room_cents =
+        Math.round(max_refundable * 100) - Math.round(products_refund * 100);
+      tip_refundable_cents = Math.max(0, Math.min(tip_refundable_cents, room_cents));
+    }
+    const tip_refund_cents = include_tip ? tip_refundable_cents : 0;
+    const total_refund = products_refund + tip_refund_cents / 100;
 
     // Impuesto del envío: proporcional a lo devuelto del envío BRUTO, sobre
     // la copia congelada de la orden (nunca la tarifa actual), en centavos.
@@ -730,6 +791,14 @@ export class RefundCalculationService {
         order.refunds.filter((r) => r.state == null || r.state === 'completed'),
       )].map(([id, cov]) => [id, cov.refunded_qty]),
     );
+    // QUI-1293 — con propina, la orden sólo queda reembolsada por completo
+    // si la propina también se devolvió (completada + la de este request).
+    const completed_tip_cents = Math.min(
+      tip_total_cents,
+      order.refunds
+        .filter((r) => r.state == null || r.state === 'completed')
+        .reduce((sum, r) => sum + refundTipCents(r), 0),
+    );
     const is_full_refund =
       order.order_items.length > 0 &&
       order.order_items.every(
@@ -737,7 +806,8 @@ export class RefundCalculationService {
           (completedQtyMap.get(item.id) || 0) +
             (requestedQtyMap.get(item.id) || 0) >=
           item.quantity,
-      );
+      ) &&
+      completed_tip_cents + tip_refund_cents >= tip_total_cents;
 
     return {
       items: calculatedItems,
@@ -749,6 +819,8 @@ export class RefundCalculationService {
         shipping_tax_refund_cents > 0
           ? (order.shipping_tax_type ?? null)
           : null,
+      tip_refund: tip_refund_cents / 100,
+      tip_refundable: tip_refundable_cents / 100,
       total_refund: Math.round(total_refund * 100) / 100,
       is_full_refund,
       already_refunded,
