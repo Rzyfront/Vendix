@@ -15,10 +15,12 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
  * la confirmación de la tarjeta) cuando el servidor aceptó el ítem.
  */
 describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1290)', () => {
+  const isOpenTab = signal(false);
   let addProduct: jasmine.Spy;
   let toastError: jasmine.Spy;
 
   beforeEach(() => {
+    isOpenTab.set(false);
     addProduct = jasmine.createSpy('addProduct');
     toastError = jasmine.createSpy('error');
     TestBed.configureTestingModule({
@@ -33,7 +35,7 @@ describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1
         },
         {
           provide: TableContextService,
-          useValue: { isOpenTab: signal(false), hideDineInPurchase: signal(false) },
+          useValue: { isOpenTab, hideDineInPurchase: signal(false) },
         },
         { provide: ToastService, useValue: { error: toastError, success: jasmine.createSpy('success') } },
       ],
@@ -53,6 +55,22 @@ describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1
   it('el texto por defecto es «Agregar a la orden»', () => {
     const { cmp } = make();
     expect(cmp.addLabel()).toBe('Agregar a la orden');
+  });
+
+  it('el botón se adapta solo: «Agendar» con reserva y «Agregar a mi cuenta» en la mesa', () => {
+    const { cmp } = make();
+    expect(cmp.actionLabel()).toBe('Agregar a la orden');
+
+    isOpenTab.set(true);
+    expect(cmp.actionLabel()).toBe('Agregar a mi cuenta');
+
+    cmp.product.set({
+      id: 8,
+      name: 'Corte',
+      product_type: 'service',
+      requires_booking: true,
+    } as unknown as ProductDetail);
+    expect(cmp.actionLabel()).toBe('Agendar');
   });
 
   it('si el servidor rechaza, NO emite addedToCart, muestra el error y deja el modal abierto', () => {
@@ -80,6 +98,30 @@ describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1
     expect(added.length).toBe(1);
     expect(closed.length).toBe(1);
     expect(cmp.adding()).toBeFalse();
+  });
+
+  it('mientras agrega no se puede cerrar (X / Escape): la petición llega y confirma', () => {
+    const response = new Subject<{ success: boolean }>();
+    addProduct.and.returnValue(response.asObservable());
+    const { cmp, added, closed } = make();
+    expect(cmp.canClose()).toBeTrue();
+
+    cmp.onAddToCart();
+    // El app-modal consulta canClose antes de cerrar por X o Escape.
+    expect(cmp.canClose()).toBeFalse();
+    expect(response.observed).toBeTrue();
+
+    response.next({ success: true });
+    expect(added.length).toBe(1);
+    expect(closed.length).toBe(1);
+    expect(cmp.canClose()).toBeTrue();
+  });
+
+  it('si el servidor rechaza, se puede volver a cerrar', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400 })));
+    const { cmp } = make();
+    cmp.onAddToCart();
+    expect(cmp.canClose()).toBeTrue();
   });
 
   it('cuenta de mesa con error (addProduct devuelve null y ya avisó): no emite', () => {

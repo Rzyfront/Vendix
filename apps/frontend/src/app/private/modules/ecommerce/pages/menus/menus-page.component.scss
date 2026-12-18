@@ -523,3 +523,49 @@
     opacity: 1;
   }
 }
+
+/* QUI-1290: la píldora expandida ocupa la fila inferior; la etiqueta
+   «N variantes» se desvanece mientras tanto para no quedar tapada. */
+.dish-variant-badge {
+  transition: opacity 0.18s ease;
+}
+
+.dish-card:hover .dish-variant-badge,
+.dish-card:focus-within .dish-variant-badge {
+  opacity: 0;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .dish-card.is-view-focus .dish-variant-badge {
+    opacity: 0;
+  }
+
+  /* Tarjetas angostas (2 columnas en celular): píldora más compacta para que
+     el texto completo quepa sin cortarse. */
+  .dish-quick-btn {
+    max-width: calc(100% - 0.9rem);
+    padding: 0 8px;
+    font-size: 0.6875rem;
+  }
+
+  .dish-card.is-view-focus .dish-quick-label {
+    margin-left: 0.3rem;
+  }
+}
+
+/* Sin animación en celular la píldora está siempre abierta: la etiqueta sube
+   sobre la fila de la píldora y queda visible. */
+@media (prefers-reduced-motion: reduce) and (hover: none),
+  (prefers-reduced-motion: reduce) and (pointer: coarse) {
+  .dish-variant-badge,
+  .dish-card:hover .dish-variant-badge,
+  .dish-card:focus-within .dish-variant-badge,
+  .dish-card.is-view-focus .dish-variant-badge {
+    bottom: calc(0.6rem + 36px + 0.35rem);
+    opacity: 1;
+  }
+
+  .dish-quick-label {
+    margin-left: 0.3rem;
+  }
+}

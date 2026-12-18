@@ -62,6 +62,7 @@ import {
     <app-modal
       [isOpen]="isOpen()"
       (closed)="onClose()"
+      [canClose]="canClose"
       size="md"
       [title]="product()?.name || 'Vista Rápida'"
       [overlayCloseButton]="true"
@@ -304,7 +305,7 @@ import {
                   (clicked)="onAddToCart()"
                 >
                   <app-icon slot="icon" [name]="tableContext.isOpenTab() ? 'concierge-bell' : 'shopping-cart'" [size]="18" />
-                  {{ addLabel() }}
+                  {{ actionLabel() }}
                 </app-button>
                 <app-button
                   variant="outline"
@@ -726,6 +727,23 @@ export class ProductQuickViewModalComponent {
   readonly addLabel = input<string>(ADD_TO_ORDER_LABEL);
   /** Agregado en curso: evita doble envío mientras el servidor responde. */
   readonly adding = signal(false);
+  /**
+   * QUI-1290: mientras agrega, la X y Escape no cierran el modal. Cerrarlo lo
+   * destruiría y cancelaría la petición: el ítem podría entrar sin confirmación
+   * ni contador actualizado (y en la mesa, repetirse).
+   */
+  readonly canClose = (): boolean => !this.adding();
+  /**
+   * QUI-1290: texto del botón según el caso, sin depender de que cada
+   * superficie lo pase: servicio con reserva → «Agendar»; cuenta de mesa por
+   * QR → «Agregar a mi cuenta»; si no, `addLabel` («Agregar a la orden»).
+   */
+  readonly actionLabel = computed<string>(() => {
+    const product = this.product();
+    if (product?.requires_booking && product.product_type === 'service') return 'Agendar';
+    if (this.tableContext.isOpenTab()) return 'Agregar a mi cuenta';
+    return this.addLabel();
+  });
 
   readonly product = signal<ProductDetail | null>(null);
   readonly selectedVariant = signal<ProductVariantDetail | null>(null);

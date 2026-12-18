@@ -264,6 +264,48 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     expect(parseFloat(getComputedStyle(full).maxWidth)).toBeGreaterThan(0);
   });
 
+  it('la píldora expandida no tapa «N variantes»: la etiqueta se desvanece mientras tanto', async () => {
+    const el = await render(makeProduct({ variant_count: 3, has_variants: true } as Partial<EcommerceProduct>));
+    const badge = el.querySelector('.variant-badge') as HTMLElement;
+    expect(badge.textContent).toContain('3 variantes');
+    expect(Number(getComputedStyle(badge).opacity)).toBe(1);
+
+    quickBtn(el)!.focus();
+    await new Promise((r) => setTimeout(r, 350));
+    expect(Number(getComputedStyle(badge).opacity)).toBe(0);
+
+    quickBtn(el)!.blur();
+    await new Promise((r) => setTimeout(r, 350));
+    expect(Number(getComputedStyle(badge).opacity)).toBe(1);
+
+    // Celular: igual cuando la tarjeta está en el foco de la pantalla.
+    const css = Array.from(document.querySelectorAll('style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    expect(css).toMatch(/is-view-focus[^{]*variant-badge[^{]*\{\s*opacity:\s*0/);
+  });
+
+  it('celular: la píldora usa letra y relleno compactos para caber en tarjetas angostas', () => {
+    TestBed.createComponent(ProductCardComponent);
+    // Reglas de la píldora dentro de la media query táctil (CSSOM).
+    const touchPill: CSSStyleRule[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (!(rule instanceof CSSMediaRule) || !rule.conditionText.includes('hover: none')) continue;
+        for (const inner of Array.from(rule.cssRules)) {
+          if (inner instanceof CSSStyleRule && /^\.quick-cart-btn\[/.test(inner.selectorText)) {
+            touchPill.push(inner);
+          }
+        }
+      }
+    }
+    const compact = touchPill.find((r) => r.style.fontSize !== '');
+    expect(compact).withContext('regla táctil con letra compacta').toBeDefined();
+    // La escala de interfaz (QUI-1229) puede envolver el rem en calc(...).
+    expect(compact!.style.fontSize).toContain('0.6875rem');
+    expect(compact!.style.padding || compact!.cssText).toContain('8px');
+  });
+
   it('celular: la píldora se expande cuando la tarjeta está en el foco (clase is-view-focus)', async () => {
     const el = await render(makeProduct());
     const css = Array.from(document.querySelectorAll('style'))

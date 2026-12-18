@@ -502,6 +502,50 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       color: var(--color-text-primary);
       border: 1px solid rgba(148, 163, 184, 0.24);
       z-index: 1;
+      transition: opacity 0.18s ease;
+    }
+
+    /* QUI-1290: la píldora expandida ocupa la fila inferior; la etiqueta
+       «N variantes» se desvanece mientras tanto para no quedar tapada. */
+    .product-card:hover .variant-badge,
+    .product-card:focus-within .variant-badge {
+      opacity: 0;
+    }
+
+    @media (hover: none), (pointer: coarse) {
+      .product-card.is-view-focus .variant-badge {
+        opacity: 0;
+      }
+
+      /* Tarjetas angostas (2 columnas en celular): píldora más compacta para
+         que el texto completo quepa sin cortarse. */
+      .quick-cart-btn {
+        max-width: calc(100% - 0.8rem);
+        right: 0.4rem;
+        padding: 0 8px;
+        font-size: 0.6875rem;
+      }
+
+      .product-card.is-view-focus .quick-cart-label--full {
+        margin-left: 0.3rem;
+      }
+    }
+
+    /* Sin animación en celular la píldora está siempre abierta: la etiqueta
+       sube sobre la fila de la píldora y queda visible. */
+    @media (prefers-reduced-motion: reduce) and (hover: none),
+      (prefers-reduced-motion: reduce) and (pointer: coarse) {
+      .variant-badge,
+      .product-card:hover .variant-badge,
+      .product-card:focus-within .variant-badge,
+      .product-card.is-view-focus .variant-badge {
+        bottom: calc(0.6rem + 36px + 0.35rem);
+        opacity: 1;
+      }
+
+      .quick-cart-label--full {
+        margin-left: 0.3rem;
+      }
     }
 
     .card-actions {
