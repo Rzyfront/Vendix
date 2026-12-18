@@ -1,5 +1,6 @@
 import { getReportById } from './report-registry';
 import { formatCollectorMethods } from './report-formatters';
+import { aggregateStat } from '../components/report-viewer/aggregate-stat';
 
 describe('report-registry QUI-1284', () => {
   it('Por vendedor agrega Devuelto y Neto y los filtros de persona', () => {
@@ -10,6 +11,22 @@ describe('report-registry QUI-1284', () => {
     expect(report.columns.find((c) => c.key === 'net_total')?.footer).toBe('sum');
     expect(report.dataFilters?.map((f) => f.key)).toEqual(['seller_user_id', 'collected_by_user_id']);
     expect(report.dataFilters?.every((f) => f.optionsSource === 'staff')).toBeTrue();
+  });
+
+  it('Ticket y propina promedio se ponderan, no suman los promedios por persona', () => {
+    const stat = (id: string, key: string) => getReportById(id)!.stats!.find((s) => s.key === key)!;
+    expect(
+      aggregateStat(
+        [{ avg_order: 100, orders_count: 3 }, { avg_order: 500, orders_count: 1 }],
+        stat('sales-by-user', 'avg_order'),
+      ),
+    ).toBeCloseTo(200);
+    expect(
+      aggregateStat(
+        [{ avg_tip: 10, tipped_orders_count: 1 }, { avg_tip: 20, tipped_orders_count: 3 }],
+        stat('sales-tips-by-waiter', 'avg_tip'),
+      ),
+    ).toBeCloseTo(17.5);
   });
 
   it('registra Cobros por usuario con los endpoints del catálogo', () => {

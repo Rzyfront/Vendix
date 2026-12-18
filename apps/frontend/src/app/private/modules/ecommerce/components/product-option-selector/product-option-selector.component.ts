@@ -55,11 +55,20 @@ const LOAD_FAILED_STATE: ProductOptionSelectorState = {
   selection: null,
 };
 
+/** En la mesa no hay pago que frene la línea: se espera a conocer los grupos. */
+const LOADING_STATE: ProductOptionSelectorState = {
+  hasGroups: true,
+  valid: false,
+  hint: null,
+  selection: null,
+};
+
 /**
  * Selector de adiciones (grupos de opciones) de un producto en la tienda en
  * línea. Si el endpoint no devuelve grupos no pinta nada, así el detalle y la
- * vista rápida quedan exactamente como antes. Las adiciones solo se venden en
- * pedidos programados: en mesa (QR) no se cargan y el checkout exige la franja.
+ * vista rápida quedan exactamente como antes. En la mesa (QR) funciona igual
+ * cuando el comensal pide a la cuenta abierta; en los demás modos de mesa no se
+ * puede pedir y no se cargan.
  */
 @Component({
   selector: 'app-product-option-selector',
@@ -80,10 +89,6 @@ const LOAD_FAILED_STATE: ProductOptionSelectorState = {
       </div>
     } @else if (groups().length > 0) {
       <section class="pos-options" aria-label="Adiciones">
-        <p class="pos-options__note">
-          Las adiciones son para pedidos programados: al pagar eliges el día y
-          la hora de entrega.
-        </p>
         @for (group of groups(); track group.id) {
           <fieldset class="pos-group">
             <legend class="pos-group__title">
@@ -214,11 +219,6 @@ const LOAD_FAILED_STATE: ProductOptionSelectorState = {
         opacity: 0.6;
         cursor: not-allowed;
       }
-      .pos-options__note {
-        margin: 0;
-        font-size: var(--fs-xs);
-        color: var(--color-text-secondary);
-      }
       .pos-options__total {
         margin: 0;
         font-size: var(--fs-sm);
@@ -253,6 +253,10 @@ export class ProductOptionSelectorComponent {
   readonly loadFailed = computed(
     () => this.loadError() && this.optionsService.mayHaveOptions(this.productId()),
   );
+  /** Mesa (QR) donde no se pide a la cuenta: el producto se ve sin adiciones. */
+  private readonly skipsOptions = computed(
+    () => this.tableContext.isActive() && !this.tableContext.isOpenTab(),
+  );
   readonly loadFailedMessage = OPTION_GROUPS_LOAD_FAILED_MESSAGE;
   private loadSubscription?: Subscription;
 
@@ -285,6 +289,13 @@ export class ProductOptionSelectorComponent {
 
   readonly state = computed<ProductOptionSelectorState>(() => {
     if (this.loadFailed()) return LOAD_FAILED_STATE;
+    if (
+      this.loading() &&
+      this.tableContext.isOpenTab() &&
+      this.optionsService.mayHaveOptions(this.productId())
+    ) {
+      return LOADING_STATE;
+    }
     const groups = this.groups();
     if (groups.length === 0) return EMPTY_OPTION_STATE;
     let hint: string | null = null;
@@ -322,9 +333,11 @@ export class ProductOptionSelectorComponent {
   });
 
   constructor() {
-    // Carga los grupos al cambiar de producto y reinicia la selección.
+    // Carga los grupos al cambiar de producto, o cuando el QR termina de
+    // resolver el modo de la mesa, y reinicia la selección.
     effect(() => {
       this.productId();
+      this.skipsOptions();
       untracked(() => this.load());
     });
     // Notifica al padre cada cambio de estado.
@@ -339,8 +352,7 @@ export class ProductOptionSelectorComponent {
     this.loadSubscription?.unsubscribe();
     this.groups.set([]);
     this.selectedIds.set([]);
-    // En mesa no hay pedido programado: el producto se pide sin adiciones.
-    if (this.tableContext.isActive()) {
+    if (this.skipsOptions()) {
       this.loadError.set(false);
       this.loading.set(false);
       return;
