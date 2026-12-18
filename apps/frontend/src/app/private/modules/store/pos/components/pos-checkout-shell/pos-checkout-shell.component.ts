@@ -65,7 +65,7 @@ import {
   CartItem,
   hasShipmentContext,
   isServiceReservationSale,
-  posLineOptionIds,
+  tableLineOptionIds,
 } from '../../models/cart.model';
 import { PosCustomer } from '../../models/customer.model';
 import { PosShippingSaleData, type PosShippingMethod } from '../../models/shipping.model';
@@ -4101,9 +4101,9 @@ export class PosCheckoutShellComponent {
         }),
         // Nota del mesero por línea capturada en el carrito
         ...(it.notes?.trim() && { notes: it.notes.trim() }),
-        // QUI-1277 — adiciones: el servidor valida reglas y precio. Siempre
-        // viaja (vacío si no se eligió) porque la caja tiene selector.
-        option_ids: posLineOptionIds(it),
+        // QUI-1277 — adiciones: el servidor valida reglas y precio. Solo
+        // viaja con adiciones (ver `tableLineOptionIds`).
+        ...tableLineOptionIds(it.option_ids),
         ...(it.option_notes?.length && { option_notes: it.option_notes }),
       }));
     if (items.length === 0) {

@@ -190,6 +190,22 @@ describe('OptionPricingService.resolve', () => {
     expect(result.snapshots).toEqual([]);
   });
 
+  it('QUI-1277 (despliegue): sin el campo la línea queda igual que con la lista vacía, sin adiciones ni recargo', async () => {
+    // La caja y el QR ya no mandan `option_ids` vacío (un backend anterior lo
+    // rechazaba): la ausencia tiene que valer lo mismo que «sin adiciones».
+    for (const groups of [[], [frutas, velas]]) {
+      for (const channel of [undefined, 'ecommerce' as const]) {
+        const service = build(true, groups);
+        const absent = await service.resolve(1, 5, undefined, 2, { channel });
+        const empty = await service.resolve(1, 5, [], 2, { channel });
+        expect(absent.unit_price_delta.toNumber()).toBe(0);
+        expect(absent.snapshots).toEqual([]);
+        expect(absent.unit_price_delta.toNumber()).toBe(empty.unit_price_delta.toNumber());
+        expect(absent.snapshots).toEqual(empty.snapshots);
+      }
+    }
+  });
+
   it('un pedido programado sin el campo sigue exigiendo el grupo obligatorio, como antes', async () => {
     await expect(build(true, [cubierta]).resolve(1, 5, undefined, 1, { scheduled: true })).rejects.toThrow(
       'Elige 1 opción en Cubierta',

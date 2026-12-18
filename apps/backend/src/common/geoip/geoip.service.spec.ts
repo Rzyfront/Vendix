@@ -52,23 +52,49 @@ describe('GeoIpService (QUI-1264)', () => {
     delete process.env.GEOIP_CITY_DB_PATH;
   });
 
-  it('carga la base de la variable de entorno en el primer uso, una sola vez', () => {
+  it('carga la base de la variable de entorno en el primer uso, una sola vez', async () => {
     process.env.GEOIP_CITY_DB_PATH = path;
     const load = jest.spyOn(service, 'load');
     expect(load).not.toHaveBeenCalled();
-    expect(service.available).toBe(true);
-    expect(service.describe('203.0.113.7')).toBe(
+    expect(await service.isAvailable()).toBe(true);
+    expect(await service.describe('203.0.113.7')).toBe(
       'Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
     );
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it('reconoce la IPv4 que llega como IPv6 y las IPv6', () => {
-    service.load(path);
-    expect(service.describe('::ffff:203.0.113.7')).toBe(
+  it('lee la base sin bloquear (asíncrona) y una sola vez aunque lleguen consultas a la vez', async () => {
+    process.env.GEOIP_CITY_DB_PATH = path;
+    const read = jest.spyOn(service as any, 'read');
+    const pending = [
+      service.describe('203.0.113.7'),
+      service.describe('2001:db8::1'),
+      service.isAvailable(),
+    ];
+    // Devuelve promesas: la lectura no ocurre dentro de la llamada.
+    expect(pending.every((p) => p instanceof Promise)).toBe(true);
+    expect(await Promise.all(pending)).toEqual([
+      'Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
+      'Example Country (aproximada)',
+      true,
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('no usa lecturas síncronas del disco', () => {
+    const source = require('fs').readFileSync(
+      join(__dirname, 'geoip.service.ts'),
+      'utf8',
+    ) as string;
+    expect(source).not.toMatch(/readFileSync/);
+  });
+
+  it('reconoce la IPv4 que llega como IPv6 y las IPv6', async () => {
+    await service.load(path);
+    expect(await service.describe('::ffff:203.0.113.7')).toBe(
       'Ciudad Ejemplo, Región Ejemplo, País Ejemplo (aproximada)',
     );
-    expect(service.describe('2001:db8::1')).toBe('Example Country (aproximada)');
+    expect(await service.describe('2001:db8::1')).toBe('Example Country (aproximada)');
   });
 
   it.each([
@@ -81,22 +107,24 @@ describe('GeoIpService (QUI-1264)', () => {
     ['inválida', 'no-es-una-ip'],
     ['vacía', ''],
     ['desconocida', null],
-  ])('una IP %s no tiene ubicación (%s)', (_kind, ip) => {
-    service.load(path);
-    expect(service.describe(ip)).toBeNull();
+  ])('una IP %s no tiene ubicación (%s)', async (_kind, ip) => {
+    await service.load(path);
+    expect(await service.describe(ip)).toBeNull();
   });
 
-  it('sin la base, nada falla y la ubicación queda «No disponible»', () => {
+  it('sin la base, nada falla, no se reintenta y la ubicación queda «No disponible»', async () => {
     process.env.GEOIP_CITY_DB_PATH = join(dir, 'no-existe.mmdb');
-    expect(() => service.available).not.toThrow();
-    expect(service.available).toBe(false);
-    expect(service.describe('203.0.113.7')).toBeNull();
+    const read = jest.spyOn(service as any, 'read');
+    await expect(service.isAvailable()).resolves.toBe(false);
+    expect(await service.describe('203.0.113.7')).toBeNull();
+    expect(await service.describe('203.0.113.8')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it('una base dañada se descarta', () => {
+  it('una base dañada se descarta', async () => {
     const broken = join(dir, 'broken.mmdb');
     writeFileSync(broken, Buffer.from('no es una base'));
-    expect(service.load(broken)).toBe(false);
-    expect(service.describe('203.0.113.7')).toBeNull();
+    expect(await service.load(broken)).toBe(false);
+    expect(await service.describe('203.0.113.7')).toBeNull();
   });
 });

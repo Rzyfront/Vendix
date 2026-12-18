@@ -77,7 +77,7 @@ import {
   CartSummary,
   deliveryTypeToEntregaChoice,
   fulfillmentModeForLine,
-  posLineOptionIds,
+  tableLineOptionIds,
 } from './models/cart.model';
 import { PosSplitBillModalComponent } from './components/pos-split-bill-modal.component';
 import {
@@ -2635,8 +2635,8 @@ export class PosComponent {
         line.notes = trimmedNote;
       }
       // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
-      // Siempre viaja (vacío si no se eligió) porque la caja tiene selector.
-      line.option_ids = posLineOptionIds(it);
+      // Solo viaja con adiciones (ver `tableLineOptionIds`).
+      Object.assign(line, tableLineOptionIds(it.option_ids));
       if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }

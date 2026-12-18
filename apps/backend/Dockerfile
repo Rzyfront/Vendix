@@ -35,8 +35,9 @@ RUN node scripts/assert-build-assets.js
 # QUI-1264: base de ubicación por IP para el correo de bloqueo (DB-IP «IP to
 # City Lite», CC BY 4.0, atribución en el correo). No va en git: se descarga
 # aquí, la edición del mes o la anterior. Si falla, la imagen se construye
-# igual y el correo dice «No disponible».
-RUN mkdir -p geoip && (node scripts/download-geoip.js geoip/dbip-city-lite.mmdb || true)
+# igual y el correo dice «No disponible». Tope de 30 s en el script y, por si
+# acaso, `timeout` de 45 s sobre el proceso: la descarga nunca frena el build.
+RUN mkdir -p geoip && (GEOIP_DOWNLOAD_TIMEOUT_MS=30000 timeout 45 node scripts/download-geoip.js geoip/dbip-city-lite.mmdb || true) && rm -f geoip/*.tmp
 RUN npm prune --production
 
 # ---- Production Stage ----

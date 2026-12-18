@@ -1,7 +1,11 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
-import { PosProductOptionsService } from '../../../../pos/services/pos-product-options.service';
+import { of, throwError } from 'rxjs';
+import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
+  OptionGroupsLoadError,
+  PosProductOptionsService,
+} from '../../../../pos/services/pos-product-options.service';
 import {
   AddItemsModalComponent,
   estimatePromotionDiscounts,
@@ -324,14 +328,15 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
-  it('la mesa manda siempre option_ids (vacío sin adiciones) para que el servidor exija los obligatorios', () => {
+  it('la mesa no manda option_ids sin adiciones (un backend anterior lo rechaza)', () => {
     getGroupsForProduct.and.returnValue(of([]));
     const c = fixture.componentInstance;
     const sent: any[] = [];
     c.addItems.subscribe((items) => sent.push(...items));
     c.onRowBodyClick(pizza);
     c.onSubmit();
-    expect(sent.map((i) => i.option_ids)).toEqual([[]]);
+    expect(sent.length).toBe(1);
+    expect('option_ids' in sent[0]).toBeFalse();
   });
 
   it('la cuenta de una estación de servicio no pregunta adiciones', () => {
@@ -344,6 +349,20 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
     c.onSubmit();
     expect('option_ids' in sent[0]).toBeFalse();
+  });
+
+  it('si las adiciones no cargan, no agrega el producto, avisa y el siguiente toque reintenta', () => {
+    const error = spyOn(TestBed.inject(ToastService) as any, 'error');
+    getGroupsForProduct.and.returnValue(throwError(() => new OptionGroupsLoadError()));
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(pizza);
+    expect(c.quantityOf(70)).toBe(0);
+    expect(c.optionSelector()).toBeNull();
+    expect(error).toHaveBeenCalledWith(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+    getGroupsForProduct.and.returnValue(of([]));
+    c.onRowBodyClick(pizza);
+    expect(getGroupsForProduct).toHaveBeenCalledTimes(2);
+    expect(c.quantityOf(70)).toBe(1);
   });
 
   it('escribir una cantidad mayor en un producto con adiciones avisa que se eligen por unidad', () => {

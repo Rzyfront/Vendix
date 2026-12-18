@@ -8,6 +8,9 @@
  * su lugar. Si nada funciona, sale con 0: la imagen se construye igual y el
  * correo de bloqueo muestra la ubicación como «No disponible».
  *
+ * Todo el intento tiene un tope de tiempo (30 s por defecto,
+ * GEOIP_DOWNLOAD_TIMEOUT_MS): si db-ip.com no responde, el build sigue.
+ *
  * Uso: node scripts/download-geoip.js [destino]
  *   destino por defecto: geoip/dbip-city-lite.mmdb (GEOIP_CITY_DB_PATH en runtime)
  */
@@ -16,7 +19,19 @@ const path = require('path');
 const zlib = require('zlib');
 
 const target = path.resolve(process.argv[2] || 'geoip/dbip-city-lite.mmdb');
-const TIMEOUT_MS = 120_000;
+const TIMEOUT_MS = Number(process.env.GEOIP_DOWNLOAD_TIMEOUT_MS) > 0
+  ? Number(process.env.GEOIP_DOWNLOAD_TIMEOUT_MS)
+  : 30_000;
+const deadline = Date.now() + TIMEOUT_MS;
+
+// Tope duro: pase lo que pase (red colgada, descompresión lenta), el proceso
+// termina con 0 al vencer el plazo y la imagen se construye sin la base.
+setTimeout(() => {
+  console.warn(
+    `[geoip] skipped: download took longer than ${TIMEOUT_MS} ms; emails will show the location as unavailable`,
+  );
+  process.exit(0);
+}, TIMEOUT_MS).unref();
 
 function editions(now = new Date()) {
   const month = (date) =>
@@ -29,7 +44,9 @@ function editions(now = new Date()) {
 
 async function download(edition) {
   const url = `https://download.db-ip.com/free/dbip-city-lite-${edition}.mmdb.gz`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('time budget exhausted');
+  const response = await fetch(url, { signal: AbortSignal.timeout(remaining) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const database = zlib.gunzipSync(Buffer.from(await response.arrayBuffer()));
   // Lanza si el archivo no es una base MMDB válida.
