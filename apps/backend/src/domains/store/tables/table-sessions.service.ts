@@ -202,6 +202,8 @@ export interface TableSessionView {
         id: number;
         status: string;
         kitchen_ticket_id: number;
+        /** QUI-1278 — fila «Por entregar» (producto que no se prepara). */
+        is_delivery_only: boolean;
         kitchen_ticket: {
           id: number;
           status: string;
@@ -1483,7 +1485,7 @@ export class TableSessionsService {
         select: {
           delivered_at: true,
           inventory_consumed_at_fire: true,
-          kitchen_ticket_items: { select: { status: true } },
+          kitchen_ticket_items: { select: { status: true, is_delivery_only: true } },
         },
       }),
       this.prisma.payments.findMany({
@@ -2860,6 +2862,7 @@ export class TableSessionsService {
                 id: kti.id,
                 status: kti.status,
                 kitchen_ticket_id: kti.kitchen_ticket_id,
+                is_delivery_only: kti.is_delivery_only,
                 kitchen_ticket: {
                   id: kti.kitchen_ticket.id,
                   status: kti.kitchen_ticket.status,

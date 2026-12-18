@@ -954,6 +954,36 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
     });
 
+    it('QUI-1278: al agregar la línea la envía como «Por entregar» dentro de la misma transacción y emite el ticket después del commit', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 709 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const kds = (service as any).kitchenFireService;
+      let committed = false;
+      const realTx = prismaMock.$transaction.getMockImplementation();
+      prismaMock.$transaction.mockImplementation(async (...args: any[]) => {
+        const out = await realTx(...args);
+        committed = true;
+        return out;
+      });
+      kds.sendDeliveryLinesInTx.mockImplementationOnce(async () => {
+        expect(committed).toBe(false);
+        // La línea ya quedó reservada antes de enviarse: el envío no toca inventario.
+        expect((service as any).stockLevelManager.reserveStock).toHaveBeenCalled();
+        return { createdTicketIds: [900], joinedTicketIds: [], orderItemIds: [709] };
+      });
+      kds.emitDeliveryTicketsAfterCommit.mockImplementationOnce(async () => {
+        expect(committed).toBe(true);
+      });
+
+      await service.addItems(1, { items: [{ product_id: 51, quantity: 1 }] } as any);
+
+      expect(kds.sendDeliveryLinesInTx).toHaveBeenCalledWith(prismaMock, STORE_ID, 100);
+      expect(kds.emitDeliveryTicketsAfterCommit).toHaveBeenCalledWith(STORE_ID, [900]);
+      expect((service as any).stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
     it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
       prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
       prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);

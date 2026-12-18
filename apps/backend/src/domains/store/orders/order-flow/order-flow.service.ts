@@ -17,6 +17,7 @@ import {
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
+import { tableLineSentOrDelivered } from '../../tables/utils/table-line-remove-block.util';
 import { serviceBudgetBlocks } from '../utils/service-budget-cap.util';
 import { lineConsumesOwnStock } from '../utils/resolve-line-destination.util';
 import {
@@ -5985,7 +5986,7 @@ export class OrderFlowService {
         }
         const live = await tx.order_items.findFirst({
           where: { id: orderItemId, order_id: orderId },
-          select: { cancelled_at: true },
+          select: { cancelled_at: true, delivered_at: true },
         });
         if (!live || live.cancelled_at) {
           throw new VendixHttpException(
@@ -5993,6 +5994,10 @@ export class OrderFlowService {
             `"${item.product_name}" se canceló; ya no se puede entregar.`,
           );
         }
+        // QUI-1278: a concurrent tap (KDS and table, or two KDS screens) already
+        // delivered it while this one waited on the lock: the first stamp and
+        // its history entry stand; nothing else is written.
+        if (live.delivered_at) return;
         const policy = await this.stockValidator?.resolveInventoryPolicy(
           (order as any).store_id,
           tx,
@@ -6659,15 +6664,11 @@ export class OrderFlowService {
           select: {
             delivered_at: true,
             inventory_consumed_at_fire: true,
-            kitchen_ticket_items: { select: { status: true } },
+            kitchen_ticket_items: { select: { status: true, is_delivery_only: true } },
           },
         });
-        const sentOrDelivered =
-          !!line &&
-          (line.delivered_at != null ||
-            line.inventory_consumed_at_fire === true ||
-            line.kitchen_ticket_items.some((kti) => kti.status !== 'cancelled'));
-        if (sentOrDelivered) {
+        // QUI-1278: a «Por entregar» row still `ready` is not a preparation; the table may remove it.
+        if (line && tableLineSentOrDelivered(line)) {
           throw new VendixHttpException(
             ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
             opts.rejectSentOrDeliveredMessage,

@@ -967,7 +967,22 @@ export class TableSessionPageComponent implements OnInit {
     if (this.isClosed() || this.hasFinancialSplit()) return false;
     if (this.isAccountCharged()) return false;
     if (this.isDelivered(item)) return false;
-    return !this.isItemFired(item);
+    return !this.isItemFired(item) || this.isRemovableKdsDelivery(item);
+  }
+
+  /**
+   * QUI-1278: a product that is not prepared, still «Por entregar» in the KDS (every live row is a
+   * delivery-only `ready` and nothing was consumed at fire), can still be removed from the table; the
+   * backend cancels its KDS row and releases its reservation.
+   */
+  private isRemovableKdsDelivery(item: TableSessionOrderItem): boolean {
+    if (item.inventory_consumed_at_fire) return false;
+    const live = (item.kitchen_ticket_items ?? []).filter((row) => row.status !== 'cancelled');
+    return (
+      live.length > 0 &&
+      live.every((row) => row.is_delivery_only === true && row.status === 'ready') &&
+      this.kitchenStatusFor(item) === 'ready'
+    );
   }
 
   /**
@@ -979,7 +994,8 @@ export class TableSessionPageComponent implements OnInit {
     if (item.cancelled_at) return null;
     if (this.hasFinancialSplit()) return this.splitLockedCancelReason;
     if (this.isAccountCharged()) return null;
-    if (this.isDelivered(item) || this.isItemFired(item)) return this.firedOrDeliveredLineText;
+    if (this.isDelivered(item)) return this.firedOrDeliveredLineText;
+    if (this.isItemFired(item) && !this.isRemovableKdsDelivery(item)) return this.firedOrDeliveredLineText;
     return null;
   }
 
