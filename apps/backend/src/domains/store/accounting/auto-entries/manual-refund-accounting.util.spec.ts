@@ -64,4 +64,35 @@ describe('manual refund fiscal reconstruction', () => {
     const result = buildManualRefundFiscalPayload(order(), adr12, []);
     expect(result).toEqual(expect.objectContaining({ subtotal: 100, tip_amount: 10 }));
   });
+
+  describe('QUI-1293 — reembolso por ítems que devolvió propina', () => {
+    const itemRow = (overrides: Record<string, unknown> = {}) =>
+      refund({
+        notes: null,
+        refund_items: [{ tax_amount: D(11), order_items: { order_item_taxes: [
+          { tax_type: 'inc', tax_amount: D(8) },
+          { tax_type: 'iva', tax_amount: D(3) },
+        ] } }],
+        ...overrides,
+      });
+
+    it('lee el residuo como propina y la separa del ingreso', () => {
+      const result = buildManualRefundFiscalPayload(order(), itemRow(), []);
+      expect(result).toEqual(expect.objectContaining({
+        amount: 133, subtotal: 100, tip_amount: 10, is_full_refund: true,
+      }));
+    });
+
+    it('dos parciales con propina no pasan la propina cobrada', () => {
+      const first = itemRow({ id: 2, amount: D(66.5), subtotal_refund: D(50), tax_refund: D(5.5), shipping_refund: D(6) });
+      // first leaves 5 of tip; the second claims 10 → refused.
+      expect(() => buildManualRefundFiscalPayload(order(), itemRow(), [first])).toThrow(/available tip/);
+    });
+
+    it('sin propina en la orden, un residuo en un reembolso por ítems sigue sin explicación', () => {
+      expect(() => buildManualRefundFiscalPayload(
+        { ...order(), tip_amount: D(0) }, itemRow(), [],
+      )).toThrow(/unexplained amount/);
+    });
+  });
 });

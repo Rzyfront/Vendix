@@ -396,6 +396,8 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
         items: [],
         include_shipping: false,
         include_pending_states: true,
+        // QUI-1293 — sin el campo en el DTO, el servidor no devuelve propina.
+        include_tip: false,
       });
     });
   });
