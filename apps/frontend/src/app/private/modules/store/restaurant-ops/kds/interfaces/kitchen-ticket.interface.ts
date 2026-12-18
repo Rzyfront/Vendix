@@ -237,6 +237,8 @@ export interface KitchenTicket {
      */
     table_note?: string | null;
     users?: { first_name: string; last_name: string } | null;
+    /** HOTFIX 18-dic: mesero que abrió la orden (usuario creador). */
+    users_orders_created_by?: { first_name: string | null; last_name: string | null } | null;
     /**
      * QUI-1192 — station attention that owns the order (its account fires
      * like a table). The KDS labels the ticket "Estación <nombre>".

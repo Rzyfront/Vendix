@@ -172,6 +172,8 @@ const KITCHEN_TICKET_INCLUDE = {
         select: { id: true, station: { select: { id: true, name: true } } },
       },
       users: { select: { first_name: true, last_name: true } },
+      // HOTFIX 18-dic: mesero que abrió la orden (se muestra en el ticket KDS).
+      users_orders_created_by: { select: { first_name: true, last_name: true } },
     },
   },
   // QUI-756 — anidar `table.name` (rótulo humano, ej. "Mesa 2") para que el KDS

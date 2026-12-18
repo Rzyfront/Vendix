@@ -30,6 +30,9 @@
       }
       <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
       <app-table-note-pill [note]="ticket().order?.table_note" />
+      @if (waiterName()) {
+        <span class="kds-card__client kds-card__waiter" title="Mesero" data-testid="kds-waiter"><app-icon name="user" [size]="12" />Mesero: {{ waiterName() }}</span>
+      }
       @if (customerName()) {
         <span class="kds-card__client" [attr.title]="customerName()"><app-icon name="user" [size]="12" />{{ customerName() }}</span>
       }
