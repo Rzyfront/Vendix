@@ -2100,8 +2100,14 @@ export class OrdersService {
         // the SAME `canPay`/`canRefund` predicates `OrderFlowService
         // .getAvailableActions` calls, which need a refund-aware settlement
         // snapshot (`toSettlementSnapshot` in `order-action-policy.util.ts`).
+        // `refund_items` le permite al tiquete imprimir el envío y la propina
+        // devueltos, que solo están en `amount`.
         refunds: {
-          select: { state: true, amount: true },
+          select: {
+            state: true,
+            amount: true,
+            refund_items: { select: { refund_amount: true } },
+          },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
         // practicó sobre el cobro: el detalle las muestra como línea propia e

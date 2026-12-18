@@ -32,7 +32,10 @@ import {
   resolveFiscalIssuerForPrint,
   resolveFiscalQualitiesLine,
 } from '../services/fiscal-issuer-identity';
-import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  refundedBeyondItems,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Descargo no fiscal del tiquete POS: texto único real + muestra (ADR-2). */
 const NON_FISCAL_DISCLAIMER = 'Este documento no es factura electrónica de venta.';
@@ -619,9 +622,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         orderId,
         bridgeLines,
       );
+      // Líneas + envío y propina devueltos: lo que de verdad salió.
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
-        0,
+        refundedBeyondItems(refunds).toNumber(),
       );
       const ncCoveredAmount = sectionLines.reduce(
         (sum, line) => sum + line.nc_covered_amount,

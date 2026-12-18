@@ -278,6 +278,12 @@ export interface Order {
   addresses_orders_shipping_address_idToaddresses?: Address;
   /** Dirección capturada al vender (JSON); la remisión la acepta. */
   shipping_address_snapshot?: Record<string, unknown> | null;
+  /** Reembolsos de la orden (detalle e impresión masiva), para el tiquete. */
+  refunds?: {
+    state: string;
+    amount: number | string;
+    refund_items?: { refund_amount: number | string | null }[];
+  }[];
   payments?: Payment[];
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
