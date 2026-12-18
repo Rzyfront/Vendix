@@ -244,7 +244,11 @@ export class KdsVoiceService {
       const ticket = visible.get(item.ticketId);
       const repeated = this.queue.some((i, at) => at > index && i.ticketId === item.ticketId);
       if (!ticket || repeated) return [];
-      return [item.kind === 'new' ? { ...item, phrase: ticketPhrase('new', ticket) } : item];
+      return [
+        item.kind === 'expired'
+          ? item
+          : { ...item, phrase: ticketPhrase(item.kind, ticket) },
+      ];
     });
   }
 

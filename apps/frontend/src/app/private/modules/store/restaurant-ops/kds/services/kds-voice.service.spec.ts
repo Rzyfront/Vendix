@@ -144,7 +144,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       expect(player.play).toHaveBeenCalledTimes(i); // la siguiente espera a que esta termine
       await finish();
     }
-    expect(said).toEqual([1, 2, 3, 4, 5].map((id) => `Nuevo, mesa ${id}`));
+    expect(said).toEqual([1, 2, 3, 4, 5].map((id) => `Nuevo pedido para la mesa ${id}`));
     expect(sounds.holdForVoice.calls.allArgs()).toEqual(
       said.flatMap(() => [[true], [false]]),
     );
@@ -162,23 +162,23 @@ describe('KdsVoiceService (QUI-1272)', () => {
 
   it('los nuevos pasan delante de los demás', async () => {
     observe([ticket(1), ticket(2)]);
-    expect(await answer()).toBe('Nuevo, mesa 1');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 1');
     observe([ticket(1, 'ready', 1), ticket(2), ticket(3)]);
     await finish();
-    expect(await answer()).toBe('Nuevo, mesa 2');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 2');
     await finish();
-    expect(await answer()).toBe('Nuevo, mesa 3');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 3');
     await finish();
-    expect(await answer()).toBe('Listo, mesa 1');
+    expect(await answer()).toBe('Pedido listo para la mesa 1');
     await finish();
   });
 
   it('si cambia antes de su turno solo se dice el último estado', async () => {
     observe([ticket(1), ticket(2)]);
-    expect(await answer()).toBe('Nuevo, mesa 1');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 1');
     observe([ticket(1), ticket(2, 'ready', 1)]);
     await finish();
-    expect(await answer()).toBe('Listo, mesa 2');
+    expect(await answer()).toBe('Pedido listo para la mesa 2');
     await finish();
   });
 
@@ -186,9 +186,9 @@ describe('KdsVoiceService (QUI-1272)', () => {
     observe([ticket(1)]);
     await settle();
     observe([ticket(1, 'ready', 1)]);
-    expect(await answer()).toBe('Nuevo, mesa 1');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 1');
     expect(player.play).not.toHaveBeenCalled();
-    expect(await answer()).toBe('Listo, mesa 1');
+    expect(await answer()).toBe('Pedido listo para la mesa 1');
     await finish();
     expect(player.play).toHaveBeenCalledTimes(1);
   });
@@ -244,7 +244,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
 
       observe([]);
       observe([ticket(1)]);
-      expect(await answer()).toBe('Nuevo, mesa 1');
+      expect(await answer()).toBe('Nuevo pedido para la mesa 1');
       await finish();
     });
 
@@ -302,9 +302,9 @@ describe('KdsVoiceService (QUI-1272)', () => {
       await settle();
       await touch();
 
-      expect(await answer()).toBe('Nuevo, mesa 3');
+      expect(await answer()).toBe('Nuevo pedido para la mesa 3');
       await finish();
-      expect(await answer()).toBe('Listo, mesa 1');
+      expect(await answer()).toBe('Pedido listo para la mesa 1');
       await finish();
       expect(player.play).toHaveBeenCalledTimes(2);
     });
@@ -315,7 +315,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       await touch();
 
       for (const id of [3, 4, 5]) {
-        expect(await answer()).toBe(`Nuevo, mesa ${id}`);
+        expect(await answer()).toBe(`Nuevo pedido para la mesa ${id}`);
         await finish();
       }
       expect(player.play).toHaveBeenCalledTimes(3);
@@ -342,7 +342,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     document.body.click();
     await settle();
     expect(voice.notice()).toBeNull();
-    expect(await answer()).toBe('Nuevo, mesa 1');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 1');
     await finish();
   });
 
@@ -356,7 +356,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     expect(voice.notice()?.message).toContain('cupo');
 
     observe([ticket(1), ticket(2), ticket(3)]);
-    expect(await answer()).toBe('Nuevo, mesa 3');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 3');
     expect(voice.notice()).toBeNull();
     await finish();
   });
@@ -367,7 +367,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     http
       .expectOne((r) => r.url.endsWith('/store/kds/voice'))
       .flush(null, { status: 500, statusText: 'x' });
-    expect(await answer()).toBe('Nuevo, mesa 2');
+    expect(await answer()).toBe('Nuevo pedido para la mesa 2');
     expect(player.play).toHaveBeenCalledTimes(1);
     await finish();
   });
