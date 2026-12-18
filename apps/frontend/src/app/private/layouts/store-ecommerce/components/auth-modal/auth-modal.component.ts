@@ -31,6 +31,10 @@ import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketin
 import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { RateLimitLockModalComponent } from '../../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
+import {
+  LoginLockedModalComponent,
+  isLoginLockedError,
+} from '../../../../../shared/components/login-locked-modal/login-locked-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -53,6 +57,7 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
     LegalPreviewModalComponent,
     PasswordRequirementsComponent,
     RateLimitLockModalComponent,
+    LoginLockedModalComponent,
   ],
   template: `
     <app-modal
@@ -389,6 +394,13 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
       context="ecommerce"
       (closed)="rateLimitOpen.set(false)"
     ></app-rate-limit-lock-modal>
+
+    <!-- QUI-1264: ingreso bloqueado por intentos fallidos -->
+    <app-login-locked-modal
+      [(isOpen)]="loginLockedOpen"
+      (closed)="onLoginLockedClosed()"
+      (forgotPassword)="goToForgot()"
+    ></app-login-locked-modal>
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -417,6 +429,9 @@ export class AuthModalComponent {
    */
   readonly rateLimitOpen = signal(false);
   readonly rateLimitSeconds = signal(0);
+
+  /** QUI-1264: aviso anónimo de ingreso bloqueado por intentos fallidos. */
+  readonly loginLockedOpen = signal(false);
 
   /**
    * Set when the backend returns AUTH_CUSTOMER_CLAIMABLE_001 — the email
@@ -498,6 +513,12 @@ export class AuthModalComponent {
       const open = this.isOpen();
       if (error && open) {
         untracked(() => {
+          // QUI-1264: el aviso reemplaza el toast y el mensaje en línea.
+          if (isLoginLockedError(error)) {
+            this.loginLockedOpen.set(true);
+            return;
+          }
+
           // Rate limit (HTTP 429): intercept the raw normalized payload BEFORE
           // the generic message. loginCustomerFailure dispatches
           // normalizeApiPayload(error), which carries statusCode + retryAfter,
@@ -792,6 +813,10 @@ export class AuthModalComponent {
     if (this.mode() === 'register') {
       this.loadPendingDocuments();
     }
+  }
+
+  onLoginLockedClosed(): void {
+    this.authFacade.setAuthError(null);
   }
 
   /** Cambia a la vista "olvidé mi contraseña" (solo accesible desde login). */

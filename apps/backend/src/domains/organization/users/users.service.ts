@@ -34,6 +34,11 @@ import { toTitleCase } from '@common/utils/format.util';
 import { normalizeEmail } from '@common/utils/email.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import { UsernameService } from '@common/services/username.service';
+import {
+  ADMIN_UNLOCK_RESET_DATA,
+  ADMIN_UNLOCK_SELECT,
+  AdminPasswordUnlockService,
+} from '../../auth/services/admin-password-unlock.service';
 import { normalizeUsername } from '@common/utils/username.util';
 
 @Injectable()
@@ -47,6 +52,7 @@ export class UsersService {
     private staffProvisioning: StaffProvisioningService,
     private userRoleAssignment: UserRoleAssignmentService,
     private usernames: UsernameService,
+    private adminPasswordUnlock: AdminPasswordUnlockService,
   ) {}
 
   /**
@@ -487,17 +493,35 @@ export class UsersService {
         });
       }
     }
+    // QUI-1264: una contraseña fijada por un administrador desbloquea.
+    const lockBefore = updateUserDto.password
+      ? await this.prisma.users.findUnique({
+          where: { id },
+          select: ADMIN_UNLOCK_SELECT,
+        })
+      : null;
     if (updateUserDto.password) {
       updateData.password = await bcrypt.hash(updateUserDto.password, 10);
     }
-    const update = this.prisma.users.update({
-      where: { id },
-      data: { ...updateData, updated_at: new Date() },
-      select: SAFE_USER_SELECT,
-    });
-    return update.catch((error: unknown) =>
-      this.usernames.rethrowAsConflict(error),
-    );
+    const updated = await this.prisma.users
+      .update({
+        where: { id },
+        data: {
+          ...updateData,
+          ...(lockBefore && ADMIN_UNLOCK_RESET_DATA),
+          updated_at: new Date(),
+        },
+        select: SAFE_USER_SELECT,
+      })
+      .catch((error: unknown) => this.usernames.rethrowAsConflict(error));
+    if (lockBefore) {
+      await this.adminPasswordUnlock.afterPasswordSet(
+        lockBefore,
+        'organization_users',
+        updated,
+      );
+    }
+    return updated;
   }
 
   /**
@@ -703,6 +727,7 @@ export class UsersService {
 
     const user = await this.prisma.users.findUnique({
       where: { id },
+      select: ADMIN_UNLOCK_SELECT,
     });
 
     if (!user) {
@@ -725,10 +750,13 @@ export class UsersService {
       where: { id },
       data: {
         password: hashed_password,
+        // QUI-1264: la contraseña fijada por un administrador desbloquea.
+        ...ADMIN_UNLOCK_RESET_DATA,
         updated_at: new Date(),
       },
       select: SAFE_USER_SELECT,
     });
+    await this.adminPasswordUnlock.afterPasswordSet(user, 'organization_users');
 
     // Log the action
     await this.auditService.logUpdate(

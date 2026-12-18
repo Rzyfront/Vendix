@@ -82,3 +82,7 @@ ssl/certs/*.key
 !ssl/README-INSTALLATION.md
 !ssl/generate-certificates.sh
 !ssl/docker-setup.sh
+
+# QUI-1264: base de ubicación por IP (se descarga al construir la imagen)
+/geoip/
+*.mmdb

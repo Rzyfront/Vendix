@@ -233,7 +233,8 @@ import { User, UpdateUserDto, UserState } from '../interfaces/user.interface';
                     @if (user()?.locked_until) {
                       Bloqueado hasta {{ lockedUntilDisplay }}
                     } @else {
-                      No bloqueado
+                      Sin bloqueo en el panel. Si no puede ingresar a la tienda
+                      en línea, desbloquéalo aquí.
                     }
                   </p>
                 </div>
@@ -241,7 +242,7 @@ import { User, UpdateUserDto, UserState } from '../interfaces/user.interface';
                   variant="outline"
                   size="sm"
                   (clicked)="unlockUser()"
-                  [disabled]="isUpdating || !user()?.locked_until"
+                  [disabled]="isUpdating"
                 >
                   <app-icon
                     name="unlock"
