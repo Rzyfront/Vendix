@@ -475,9 +475,11 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
   let toastSuccess: jasmine.Spy;
   let toastError: jasmine.Spy;
   const isActive = signal(false);
+  const isOpenTab = signal(false);
 
   beforeEach(() => {
     isActive.set(false);
+    isOpenTab.set(false);
     toastError = jasmine.createSpy('error');
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
     hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
@@ -492,7 +494,7 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
         { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
         { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
         { provide: WishlistService, useValue: { wishlist$: of(null) } },
-        { provide: TableContextService, useValue: { isOpenTab: signal(false), isActive, hideDineInPurchase: signal(false) } },
+        { provide: TableContextService, useValue: { isOpenTab, isActive, hideDineInPurchase: signal(false) } },
       ],
     });
     router = TestBed.inject(Router);
@@ -517,6 +519,23 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
     component.onQuickAdd(new Event('click'), makeItem(1));
     expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('mesa con cuenta abierta: envía el pedido una vez y deja el aviso a addProduct', () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    let sent = 0;
+    addProduct.and.returnValue(
+      new Observable((observer) => {
+        sent++;
+        observer.next({ success: true });
+        observer.complete();
+      }),
+    );
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(sent).toBe(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('si el servidor rechaza, avisa el error y no confirma', () => {

@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { MenusPageComponent } from './menus-page.component';
 import { CatalogService, MenuItem } from '../../services/catalog.service';
@@ -105,6 +105,23 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
     component.onQuickAdd(new Event('click'), makeItem(1));
     expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('mesa con cuenta abierta: envía el pedido una vez y deja el aviso a addProduct', () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    let sent = 0;
+    addProduct.and.returnValue(
+      new Observable((observer) => {
+        sent++;
+        observer.next({ success: true });
+        observer.complete();
+      }),
+    );
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(sent).toBe(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('si el servidor rechaza, avisa el error y no confirma', () => {

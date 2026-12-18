@@ -1196,7 +1196,11 @@ export class MenusShowcaseComponent implements OnInit {
     const qty = 1;
     const isMesa = this.tableContext.isOpenTab();
     const result = this.cartService.addProduct(product.id, qty);
-    if (isMesa) return; // mesa path toasts internally inside addProduct
+    if (isMesa) {
+      // Sin suscripción el POST no sale. `addProduct` ya avisa éxito y error.
+      if (result) result.subscribe();
+      return;
+    }
     const done = () => this.confirmAdded();
     if (result) {
       result.subscribe({
