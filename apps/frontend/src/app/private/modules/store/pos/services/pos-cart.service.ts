@@ -479,10 +479,12 @@ export class PosCartService {
   ): Observable<CartState> {
     const tierId = Number(request.scannedPriceTierId);
     const productId = Number(request.product.id);
+    // QUI-1277 — con adiciones, la línea es la de esa misma combinación.
     const target = state.items.find(
       (item) =>
         String(item.product.id) === String(request.product.id) &&
-        item.applied_price_tier_id == null,
+        item.applied_price_tier_id == null &&
+        this.optionKey(item.option_ids) === this.optionKey(request.option_ids),
     );
     if (!Number.isFinite(tierId) || !Number.isFinite(productId) || !target) {
       return of(state);

@@ -92,6 +92,7 @@ import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { PosApiService } from '../services/pos-api.service';
 import { StockSourcingSuggestionResponse } from '../models/sourcing.model';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
+import { tableLineOptionIds } from '../models/cart.model';
 import { environment } from '../../../../../../environments/environment';
 import {
   selectAccessToken,
@@ -178,6 +179,17 @@ function isStopwordsOnlyQuery(query: string): boolean {
 /** True cuando la query trae 2+ tokens (copy de vacío multi-token, F-064). */
 function isMultiTokenQuery(query: string): boolean {
   return query.trim().split(/\s+/).filter(Boolean).length >= 2;
+}
+
+/**
+ * QUI-648 / QUI-1277 — presentación que resolvió el código escaneado, o null
+ * si el producto se agregó por toque o búsqueda.
+ */
+export function scannedPriceTierIdOf(product: {
+  scanned_price_tier_id?: number | null;
+}): number | null {
+  const id = Number(product?.scanned_price_tier_id ?? 0);
+  return Number.isFinite(id) && id > 0 ? id : null;
 }
 
 @Component({
@@ -2401,11 +2413,15 @@ export class PosProductSelectionComponent {
       this.addOptionsToOpenTable(tableSession, product, variant, selection);
       return;
     }
+    // QUI-1277 — el código escaneado era el de una presentación: la línea con
+    // adiciones conserva esa presentación, igual que sin selector (QUI-648).
+    const scannedTierId = scannedPriceTierIdOf(product);
     this.cartService
       .addToCart({
         product,
         quantity: 1,
         ...(variant ? { variant } : {}),
+        ...(scannedTierId != null ? { scannedPriceTierId: scannedTierId } : {}),
         option_ids: selection.option_ids,
         option_labels: selection.labels,
         ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
@@ -2447,7 +2463,10 @@ export class PosProductSelectionComponent {
           product_id: Number(product.id),
           quantity: 1,
           ...(variant ? { product_variant_id: Number(variant.id) } : {}),
-          option_ids: selection.option_ids,
+          ...(scannedPriceTierIdOf(product) != null
+            ? { price_tier_id: scannedPriceTierIdOf(product)! }
+            : {}),
+          ...tableLineOptionIds(selection.option_ids),
           ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
         },
       ])
@@ -2821,8 +2840,8 @@ export class PosProductSelectionComponent {
     // con esa presentación ya aplicada y no se le pregunta nada al cajero: si
     // tuviera que elegir la unidad después de pistolear, el código de barras no
     // habría resuelto nada. `PosCartService` resuelve la tarifa y la aplica.
-    const scannedTierId = Number(product.scanned_price_tier_id ?? 0);
-    if (Number.isFinite(scannedTierId) && scannedTierId > 0) {
+    const scannedTierId = scannedPriceTierIdOf(product);
+    if (scannedTierId != null) {
       this.addingToCart.add(product.id);
       this.cartService
         .addToCart({

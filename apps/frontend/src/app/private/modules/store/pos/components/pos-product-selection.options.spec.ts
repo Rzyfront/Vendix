@@ -39,4 +39,51 @@ describe('PosProductSelectionComponent — adiciones en mesa (QUI-1277)', () => 
     expect(c.optionSelector()).toBeNull();
     expect(c.toastService.error).toHaveBeenCalled();
   });
+
+  describe('código de una presentación escaneado (QUI-1277 / QUI-648)', () => {
+    const scanned = { ...pizza, price: 45000, scanned_price_tier_id: 5 };
+    const selection = { option_ids: [11], labels: ['Base: 11'], delta: 0, delta_parts: { per_unit: 0, per_line: 0 } };
+
+    function scanBuild(session: unknown = null): any {
+      const c = build({ linkedOrderId: session ? 100 : null, session });
+      const addToCart = jasmine.createSpy('addToCart').and.returnValue(of({}));
+      const addItemsToTableSession = jasmine.createSpy('addItemsToTableSession').and.returnValue(of({}));
+      Object.assign(c, {
+        blockedWithoutRegister: () => false,
+        emitSearchSelection: () => {},
+        addingToCart: new Set(),
+        destroyRef: { onDestroy: () => () => {} },
+        warnIfOversold: () => {},
+        productAddedToCart: { emit: () => {} },
+        toastService: { error: jasmine.createSpy('error'), success: () => {} },
+      });
+      c.cartService = { ...c.cartService, addToCart, adoptOrder: () => of({}) };
+      c.restaurantIntegration = { ...c.restaurantIntegration, addItemsToTableSession };
+      return c;
+    }
+
+    it('con un grupo obligatorio abre el selector en vez de agregar la línea sin adiciones', async () => {
+      const c = scanBuild();
+      await c.onAddToCart(scanned);
+      expect(c.optionSelector()?.product).toBe(scanned);
+      expect(c.cartService.addToCart).not.toHaveBeenCalled();
+    });
+
+    it('al confirmar, la línea lleva las adiciones y conserva la presentación escaneada', async () => {
+      const c = scanBuild();
+      await c.onAddToCart(scanned);
+      c.onOptionsConfirmed(selection);
+      const request = c.cartService.addToCart.calls.mostRecent().args[0];
+      expect(request.option_ids).toEqual([11]);
+      expect(request.scannedPriceTierId).toBe(5);
+    });
+
+    it('en la cuenta abierta de una mesa manda la presentación y las adiciones', async () => {
+      const c = scanBuild({ id: 1, order_id: 100 });
+      await c.onAddToCart(scanned);
+      c.onOptionsConfirmed(selection);
+      const [line] = c.restaurantIntegration.addItemsToTableSession.calls.mostRecent().args[1];
+      expect(line).toEqual(jasmine.objectContaining({ product_id: 70, price_tier_id: 5, option_ids: [11] }));
+    });
+  });
 });
