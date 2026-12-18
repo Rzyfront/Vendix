@@ -1,6 +1,7 @@
 import {
   canDeliverLine,
   deliverHintFor,
+  kitchenLineLabel,
   latestKitchenStatus,
   lineRequiresKitchen,
   lineServicePhase,
@@ -74,5 +75,12 @@ describe('order-item-service-state.util', () => {
   it('deliverHintFor keeps the table wording', () => {
     expect(deliverHintFor(null)).toBe('Aún no se ha enviado a cocina.');
     expect(deliverHintFor('ready')).toBe('Listo para entregar al cliente.');
+  });
+
+  it('kitchenLineLabel: un producto de entrega es «Por entregar» / «Entregado», nunca «Listo» (QUI-1278)', () => {
+    expect(kitchenLineLabel('ready', true, 'Listo')).toBe('Por entregar');
+    expect(kitchenLineLabel('delivered', true, 'Entregado')).toBe('Entregado');
+    expect(kitchenLineLabel('ready', false, 'Listo')).toBe('Listo');
+    expect(kitchenLineLabel('ready', undefined, 'Listo')).toBe('Listo');
   });
 });

@@ -25,6 +25,7 @@ import {
 } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../../components/next-available-notice';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { WishlistService } from '../../services/wishlist.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { TableContextService } from '../../services/table-context.service';
@@ -88,6 +89,7 @@ export class MenusPageComponent implements OnInit {
 
   private readonly catalogService = inject(CatalogService);
   private readonly cartService = inject(CartService);
+  private readonly productOptions = inject(EcommerceProductOptionsService);
   private readonly wishlistService = inject(WishlistService);
   private readonly storeUiService = inject(StoreUiService);
   /** QR-mode-aware visibility (Step 7) — consumed by the dish-quick-btn
@@ -280,7 +282,11 @@ export class MenusPageComponent implements OnInit {
   onQuickAdd(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
     if (!item.is_available_now || item.is_sold_out) return;
-    if (item.product?.has_variants) {
+    if (
+      item.product &&
+      (item.product.has_variants ||
+        this.productOptions.hasOptions(item.product.id))
+    ) {
       const slug = item.product?.slug;
       if (slug) this.router.navigate(['/products', slug]);
       return;

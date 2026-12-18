@@ -64,6 +64,7 @@ describe('StoreUserManagementService email normalization', () => {
           throw error;
         }),
       } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 

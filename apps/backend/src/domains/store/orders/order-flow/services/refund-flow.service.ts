@@ -44,6 +44,7 @@ import {
 } from '../../../cash-registers/movements/movements.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
+import { restockStockLineAddons } from '../../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../../kitchen-fire/kitchen-fire.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '@common/audit/audit.service';
@@ -1535,6 +1536,25 @@ export class RefundFlowService {
               },
               tx,
             );
+
+            // Con el producto vuelven las adiciones que salieron con él. Las
+            // unidades devueltas antes se leen de los reembolsos vigentes.
+            const returnedBefore = await tx.refund_items.findMany({
+              where: {
+                order_item_id: orderItem.id,
+                refund_id: { not: refund.id },
+                refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+              },
+              select: { quantity: true },
+            });
+            await restockStockLineAddons(tx, this.stockLevelManager, {
+              order_item_id: orderItem.id,
+              units: Number(item.quantity),
+              units_before: returnedBefore.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0),
+              reason: `reembolso #${refund.id}`,
+              source_module: 'refund_addons',
+              user_id: userId,
+            });
 
             // QUI-431 — serialized product returning to sellable stock: move
             // the serials that were sold on the original order_item back to

@@ -33,6 +33,26 @@ describe('frases de la voz del KDS (QUI-1272)', () => {
     expect(ticketPhrase('new', t)).toBe('Nuevo, mesa 4: dos hamburguesas y una limonada');
   });
 
+  it('QUI-1278: un ticket de puras entregas se anuncia como «Por entregar»', () => {
+    const t = ticket({
+      status: 'ready',
+      items: [dish('Agua', 2, { is_delivery_only: true, status: 'ready' })],
+    });
+    expect(ticketPhrase('new', t)).toBe('Por entregar, mesa 4: dos aguas');
+  });
+
+  it('QUI-1278: un ticket mixto separa lo que se prepara de lo que se entrega', () => {
+    const t = ticket({
+      items: [
+        dish('Hamburguesa'),
+        dish('Gaseosa', 1, { is_delivery_only: true, status: 'ready' }),
+      ],
+    });
+    expect(ticketPhrase('new', t)).toBe(
+      'Nuevo, mesa 4: una hamburguesa. Por entregar: una gaseosa',
+    );
+  });
+
   it('los demás estados no repiten los platos', () => {
     const t = ticket({ items: [dish('Hamburguesa', 2)] });
     expect(ticketPhrase('preparing', t)).toBe('Preparando, mesa 4');
@@ -138,6 +158,16 @@ describe('KdsVoiceTracker (QUI-1272)', () => {
     expect(sync([ticket({ status: 'cancelled', updated_at: at(4) })])).toEqual(['cancelled']);
     expect(sync([ticket({ status: 'ready', updated_at: at(5) })])).toEqual(['reverted']);
     expect(sync([ticket({ status: 'delivered', updated_at: at(6) })])).toEqual(['delivered']);
+  });
+
+  it('QUI-1278: un ticket de entregas nace «ready» pero se anuncia como nuevo, sin «demorado»', () => {
+    sync([]);
+    const t = ticket({
+      status: 'ready',
+      items: [dish('Agua', 1, { is_delivery_only: true, status: 'ready' })],
+    });
+    expect(sync([t])).toEqual(['new']);
+    expect(sync([t], 30)).toEqual([]);
   });
 
   it('al reconectar no repite, y una foto vieja no deshace el último cambio', () => {

@@ -10,6 +10,8 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { PaymentsService } from '../payments/payments.service';
 import { MembershipPlansService } from '../membership-plans/membership-plans.service';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
+import { CustomersService } from '../customers/customers.service';
+import { NOT_STORE_CUSTOMER_MESSAGE } from './store-member.message';
 import {
   CreateMembershipDto,
   CreateMembershipFromImportDto,
@@ -52,6 +54,7 @@ export class MembershipsService {
     private readonly membershipPlansService: MembershipPlansService,
     private readonly paymentsService: PaymentsService,
     private readonly orderFlow: OrderFlowService,
+    private readonly customersService: CustomersService,
   ) {}
 
   // ------------------------------------------------------------------ Helpers
@@ -102,17 +105,12 @@ export class MembershipsService {
   async create(dto: CreateMembershipDto) {
     const storeId = this.requireStoreId();
 
-    // 1. Customer must exist.
-    const customer = await this.prisma.users.findFirst({
-      where: { id: dto.customer_id },
-      select: { id: true },
-    });
-    if (!customer) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_NOT_FOUND_001,
-        'El cliente (socio) no existe',
-      );
-    }
+    // 1. Customer must be a customer of this store (404 otherwise).
+    await this.customersService.assertStoreCustomer(
+      storeId,
+      dto.customer_id,
+      NOT_STORE_CUSTOMER_MESSAGE,
+    );
 
     // 2. Plan must exist in this store (findOne enforces store scope + throws).
     await this.membershipPlansService.findOne(dto.plan_id);
@@ -538,6 +536,13 @@ export class MembershipsService {
         'Membresía no encontrada',
       );
     }
+
+    // The charge is billed to the member: it must be a customer of this store.
+    await this.customersService.assertStoreCustomer(
+      storeId,
+      membership.customer_id,
+      NOT_STORE_CUSTOMER_MESSAGE,
+    );
 
     const plan = await this.membershipPlansService.findOne(membership.plan_id);
 

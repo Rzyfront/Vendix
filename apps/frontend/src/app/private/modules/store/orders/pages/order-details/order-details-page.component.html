@@ -1234,6 +1234,15 @@
                           {{ item.product_name }}
                         </p>
                       </app-tooltip>
+                      @if (item.order_item_options?.length) {
+                        <ul class="mt-0.5 text-xs text-text-secondary" data-testid="order-item-addons">
+                          @for (addon of item.order_item_options; track $index) {
+                            <li class="break-words">
+                              + {{ addon.option_name }}@if (addon.note) { — {{ addon.note }}}
+                            </li>
+                          }
+                        </ul>
+                      }
                       <!-- Cancelado con motivo: «Motivo» se pinta aquí y con los
                            estados; el CSS deja ver uno solo según el ancho. -->
                       @let noticesInSkuLine = !!row.cancelReason && row.delivery === 'none' && !row.bookingPills.length;
@@ -4592,7 +4601,7 @@
                       {{ entry.product_name }} × {{ entry.quantity }}
                     </span>
                     <span class="shrink-0 font-medium text-amber-700">
-                      Cocina: {{ kitchenStateLabel(ks) }}
+                      {{ ks.is_delivery_only ? '' : 'Cocina: ' }}{{ kitchenStateLabel(ks) }}
                     </span>
                   </li>
                 }

@@ -76,6 +76,7 @@ import {
   CartSummary,
   deliveryTypeToEntregaChoice,
   fulfillmentModeForLine,
+  posLineOptionIds,
 } from './models/cart.model';
 import { PosSplitBillModalComponent } from './components/pos-split-bill-modal.component';
 import {
@@ -2569,6 +2570,8 @@ export class PosComponent {
       is_takeaway?: boolean;
       notes?: string;
       fulfillment_destination?: 'stock' | 'production';
+      option_ids?: number[];
+      option_notes?: Array<{ option_id: number; note: string }>;
     }> = [];
     for (const it of cart?.items ?? []) {
       if (it.itemType === 'custom') continue;
@@ -2586,6 +2589,8 @@ export class PosComponent {
         is_takeaway?: boolean;
         notes?: string;
         fulfillment_destination?: 'stock' | 'production';
+        option_ids?: number[];
+        option_notes?: Array<{ option_id: number; note: string }>;
       } = {
         product_id: productId,
         quantity: it.quantity,
@@ -2612,6 +2617,10 @@ export class PosComponent {
       if (trimmedNote) {
         line.notes = trimmedNote;
       }
+      // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
+      // Siempre viaja (vacío si no se eligió) porque la caja tiene selector.
+      line.option_ids = posLineOptionIds(it);
+      if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
 

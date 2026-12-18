@@ -221,13 +221,26 @@ describe('ProductsBulkService — platos preparados (QUI-1274)', () => {
     expect((await load(buffer)).failed).toBe(1);
   });
 
-  it('la estación en un producto que no es plato se avisa y se ignora', async () => {
-    const buffer = csv(H, 'A,A-1,1000,físico,Parrilla,');
+  it('la estación en un servicio se avisa y se ignora', async () => {
+    const buffer = csv(H, 'A,A-1,1000,servicio,Parrilla,');
     expect(codes((await analyze(buffer)).products[0].warnings)).toContain(
       'KITCHEN_STATION_ONLY_PREPARED',
     );
     await load(buffer);
     expect(productsService.create.mock.calls[0][0].kds_id).toBeUndefined();
+  });
+
+  it('QUI-1278: «Entrega por KDS» Sí con estación en un físico se carga; «No» descarta la estación', async () => {
+    const HD = 'Nombre,SKU,Precio Venta,Tipo,Estación de cocina,Entrega por KDS';
+    const buffer = csv(HD, 'Agua,AG-1,3000,físico,Parrilla,Sí', 'Gaseosa,GA-1,4000,físico,Parrilla,No');
+    const preview = await analyze(buffer);
+    expect(codes(preview.products[0].warnings)).not.toContain('KITCHEN_STATION_ONLY_PREPARED');
+    expect(codes(preview.products[1].warnings)).toContain('KITCHEN_STATION_ONLY_PREPARED');
+    await load(buffer);
+    const [water, soda] = productsService.create.mock.calls.map((c: any[]) => c[0]);
+    expect(water).toMatchObject({ kds_delivery: true, kds_id: 10 });
+    expect(soda.kds_delivery).toBe(false);
+    expect(soda.kds_id).toBeUndefined();
   });
 
   it('«Tipo» vacío o plantilla antigua sin columnas: conserva tipo y estación; nuevo = físico', async () => {

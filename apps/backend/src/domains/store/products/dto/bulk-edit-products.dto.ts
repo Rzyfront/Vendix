@@ -541,6 +541,11 @@ export class BulkEditableChangesDto {
   @Min(1)
   kds_id?: number | null;
 
+  /** QUI-1278 — «Entrega por KDS». Null = según la tienda; true = Sí; false = No. */
+  @IsOptional()
+  @IsBoolean()
+  kds_delivery?: boolean | null;
+
   // ===== Precios =====
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

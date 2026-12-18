@@ -204,6 +204,9 @@ export interface TableOrderItem {
   quantity: number;
   product_variant_id?: number;
   price_tier_id?: number;
+  /** Adiciones elegidas: solo ids; el servidor las valida y pone el precio. */
+  option_ids?: number[];
+  notes?: string;
 }
 
 /**
@@ -230,6 +233,8 @@ export interface TableBillItem {
   /** Precio con impuesto incluido (lo que ve el comensal). */
   unit_price_gross?: number;
   line_total_gross?: number;
+  /** Adiciones elegidas, ya listas para mostrar debajo del producto. */
+  addons?: string[];
   /** Línea cancelada (soft cancel): se excluye del Subtotal mostrado. */
   cancelled_at?: string | null;
   /**

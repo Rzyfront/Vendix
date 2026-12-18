@@ -676,6 +676,8 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
         await opts?.withinTx?.(fireTx, []);
         return { ticketId: 1 };
       }),
+      // QUI-1278: con la entrega por KDS en «No» no hay nada que enviar.
+      sendPendingDeliveryLines: jest.fn().mockResolvedValue(null),
     };
     const service = new ScheduledOrderProductionService(
       prisma as any,
@@ -765,6 +767,24 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
       errorCode: 'SCHED_NOTHING_TO_SEND',
     });
     expect(kitchenFire.fireOrderItems).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1278: sin platos pero con bebidas de entrega por KDS, las envía y pasa a producción', async () => {
+    const { service, kitchenFire, scheduledOrders, fireTx } = build({ items: [] });
+    kitchenFire.sendPendingDeliveryLines.mockImplementation(
+      async (_orderId: number, opts?: { withinTx?: (tx: unknown, after: Array<() => void>) => Promise<void> }) => {
+        await opts?.withinTx?.(fireTx, []);
+        return { kitchen_ticket_id: 9, kitchen_ticket_ids: [9] };
+      },
+    );
+    const res = await service.sendToKitchen(7);
+    expect(kitchenFire.fireOrderItems).not.toHaveBeenCalled();
+    expect(kitchenFire.sendPendingDeliveryLines).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ allowScheduled: true }),
+    );
+    expect(scheduledOrders.transitionInTx).toHaveBeenCalled();
+    expect((res as any).fired).toMatchObject({ kitchen_ticket_ids: [9] });
   });
 
   it.each(['cancelled', 'delivered'])('rechaza un pedido %s con SCHED_KITCHEN_NOT_ALLOWED', async (status) => {

@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
@@ -49,6 +49,26 @@ export class EcommerceProductOptionsService {
   private headers(): HttpHeaders {
     const storeId = this.tenant.getCurrentDomainConfig()?.store_id;
     return new HttpHeaders({ 'x-store-id': storeId?.toString() || '' });
+  }
+
+  private readonly product_ids = signal<ReadonlySet<number>>(new Set<number>());
+
+  /**
+   * El producto ofrece adiciones: «agregar rápido» debe abrir su ficha, igual
+   * que con variantes, para que el cliente elija.
+   */
+  hasOptions(productId: number): boolean {
+    return this.product_ids().has(productId);
+  }
+
+  /** Carga qué productos tienen adiciones. Si falla, el servidor valida igual. */
+  loadProductIds(): Observable<void> {
+    return this.http
+      .get<{ data?: number[] }>(this.api_url, { headers: this.headers() })
+      .pipe(
+        map((res) => this.product_ids.set(new Set(res?.data ?? []))),
+        catchError(() => of(undefined)),
+      );
   }
 
   /**

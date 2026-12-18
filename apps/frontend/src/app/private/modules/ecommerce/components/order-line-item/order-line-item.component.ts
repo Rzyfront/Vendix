@@ -29,6 +29,8 @@ export interface OrderLineItemView {
   lineTotal: number;
   note?: string | null;
   badges?: string[];
+  /** Adiciones elegidas, una por renglón debajo del producto. */
+  addOns?: string[];
   /** A booked service is one reservation: the stepper is replaced by the fixed quantity. */
   fixedQuantity?: boolean;
   /**
@@ -123,6 +125,7 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
     lineTotal: Number(item.total_price) || 0,
     note: item.notes ?? null,
     badges,
+    addOns: item.options?.labels ?? [],
     fixedQuantity:
       item.product.requires_booking === true ||
       (item.product as { is_plan?: boolean }).is_plan === true,
@@ -213,6 +216,14 @@ export function cartItemToLineView(item: CartItem): OrderLineItemView {
           <p class="mt-0.5 truncate text-xs text-slate-500">
             {{ item().variantLabel }}
           </p>
+        }
+
+        @if (item().addOns?.length) {
+          <ul class="mt-0.5 text-xs text-slate-600" data-testid="line-addons">
+            @for (addOn of item().addOns; track $index) {
+              <li class="break-words">+ {{ addOn }}</li>
+            }
+          </ul>
         }
 
         @if (badges().length > 0) {

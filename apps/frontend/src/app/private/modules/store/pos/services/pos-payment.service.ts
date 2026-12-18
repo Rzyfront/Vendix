@@ -15,6 +15,7 @@ import {
   CartState,
   fulfillmentModeForLine,
   isServiceReservationSale,
+  posLineOptionIds,
 } from '../models/cart.model';
 import {
   findUnscheduledStationLine,
@@ -384,9 +385,11 @@ export class PosPaymentService {
       // Adiciones: el delta del cajero es solo visual; el servidor recalcula
       // el precio desde `option_ids`, así que `unit_price` viaja SIN delta.
       unit_price: Number((item.unitPrice - (item.option_delta ?? 0)).toFixed(2)),
-      ...(!isCustomItem && item.option_ids?.length
+      // QUI-1277 — siempre viaja (vacío si no se eligió): la caja tiene
+      // selector, así que el servidor le exige los grupos obligatorios.
+      ...(!isCustomItem
         ? {
-            option_ids: item.option_ids,
+            option_ids: posLineOptionIds(item),
             // Solo si hay notas: el cobro sin notas viaja idéntico a hoy.
             ...(item.option_notes?.length ? { option_notes: item.option_notes } : {}),
           }

@@ -6,6 +6,7 @@ import { IDocumentDataProvider } from '../interfaces/document-data-provider.inte
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 
 /** Estados de ítem que ya no van en la hoja de comanda (QUI-761: `expired` incluido). */
@@ -14,7 +15,16 @@ const DEAD_ITEM_STATES = ['delivered', 'cancelled', 'expired'] as const;
 const ITEM_INCLUDE = {
   product: { select: { id: true, name: true, sku: true } },
   // Marca por plato "para llevar" (misma fuente que la tarjeta virtual).
-  order_item: { select: { is_takeaway: true } },
+  // Adiciones de la línea: van impresas debajo del plato, como en la pantalla.
+  order_item: {
+    select: {
+      is_takeaway: true,
+      order_item_options: {
+        orderBy: { id: 'asc' },
+        select: { option_name: true, note: true },
+      },
+    },
+  },
   // Exclusiones por línea → el cocinero las ve impresas.
   exclusions: {
     include: {
@@ -240,6 +250,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           total_price: 0,
           notes: it.notes || undefined,
           modifiers: exclusionNames.length > 0 ? exclusionNames : undefined,
+          addons: formatTicketLineAddOns(it.order_item?.order_item_options),
           packaging_label: packagingLabel(it) || undefined,
         };
       }),

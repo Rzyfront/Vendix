@@ -482,6 +482,26 @@ export class AuthService {
   }
 
   /**
+   * QUI-1286 · Guarda en la cuenta decisiones sobre banners informativos
+   * (merge en el servidor; no pisa otras preferencias).
+   */
+  saveBannerDismissals(
+    items: Array<{
+      scope: string;
+      banner_id: string;
+      type: 'snoozed' | 'forever';
+      at: string;
+      until?: string;
+      version?: string;
+    }>,
+  ): Observable<{ success: boolean; data?: { banner_dismissals: Record<string, unknown> } }> {
+    return this.http.put<{
+      success: boolean;
+      data?: { banner_dismissals: Record<string, unknown> };
+    }>(`${this.API_URL}/banner-dismissals`, { items });
+  }
+
+  /**
    * Marca una key de panel_ui como "vista" para remover el badge "Nuevo"
    * del sidebar. Idempotente — el backend acepta el mismo key múltiples veces.
    *

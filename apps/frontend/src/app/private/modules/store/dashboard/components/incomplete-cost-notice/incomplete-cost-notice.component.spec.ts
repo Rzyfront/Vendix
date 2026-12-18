@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { chooseInBannerModal } from '../../../../../../shared/testing/banner-dismiss-modal.testing';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { BANNER_DISMISS_KEY_PREFIX } from '../../../../../../shared/components/dismissible-banner/banner-dismiss.service';
@@ -54,7 +55,7 @@ describe('IncompleteCostNoticeComponent (aviso del dashboard de tienda)', () => 
     return { fixture, el: fixture.nativeElement as HTMLElement };
   }
 
-  it('título corto en reposo y el texto completo tras «Ver más», sin «No volver a mostrar»', async () => {
+  it('título corto en reposo y el texto completo tras «Ver más»', async () => {
     expect(TEXT.length).toBeGreaterThan(120);
     const { fixture, el } = await render();
     const banner = el.querySelector('.dismissible-banner') as HTMLElement;
@@ -67,18 +68,32 @@ describe('IncompleteCostNoticeComponent (aviso del dashboard de tienda)', () => 
     fixture.detectChanges();
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner__detail')?.textContent?.trim()).toBe(TEXT);
-    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
   });
 
-  it('la X lo oculta solo por la sesión del navegador', async () => {
+  it('QUI-1286: «No volver a mostrar» lo oculta para siempre, aunque cambien los números', async () => {
     const { fixture, el } = await render();
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${INCOMPLETE_COST_BANNER_ID}`;
-    expect(JSON.parse(sessionStorage.getItem(key)!).type).toBe('snoozed');
-    expect(localStorage.getItem(key)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(
+      jasmine.objectContaining({ type: 'forever', version: '' }),
+    );
+    fixture.componentRef.setInput('text', 'Otro texto con 3 unidades sin costo.');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+  });
+
+  it('«En una semana» lo pospone 7 días', async () => {
+    const { fixture, el } = await render();
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
+    await fixture.whenStable();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${INCOMPLETE_COST_BANNER_ID}`;
+    const raw = JSON.parse(localStorage.getItem(key)!);
+    expect(raw.type).toBe('snoozed');
+    expect((new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 86_400_000).toBe(7);
   });
 
   for (const width of [320, 360]) {

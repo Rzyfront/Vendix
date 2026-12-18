@@ -12,13 +12,21 @@ import { DismissibleBannerComponent } from '../dismissible-banner/dismissible-ba
 import {
   BannerDismissService,
   DAY_MS,
-  DEFAULT_BANNER_SNOOZE_MS,
 } from '../dismissible-banner/banner-dismiss.service';
 
 export const FISCAL_BANNER_ID = 'fiscal-obligation';
 
-/** Snooze for critical notices: they come back the next day, never silenced. */
-export const FISCAL_CRITICAL_SNOOZE_MS = DAY_MS;
+/**
+ * QUI-1286 (Rafael, 17-dic-2026): the legal obligation (invoicing required
+ * by revenue) can be postponed at most 15 days and never hidden for good.
+ */
+export const FISCAL_CRITICAL_MAX_SNOOZE_MS = 15 * DAY_MS;
+
+/**
+ * "Don't show again" of the informative suggestions is definitive: it does
+ * not depend on which areas are pending (only the critical notice re-shows).
+ */
+export const FISCAL_SUGGESTION_FOREVER_VERSION = 'suggestion';
 
 /** Critical copy: an obligation, not a suggestion. */
 export const FISCAL_CRITICAL_TITLE = 'Debes activar la facturación electrónica';
@@ -29,12 +37,13 @@ export const FISCAL_CRITICAL_DETAIL =
  * Fiscal activation notice for the admin layouts.
  *
  * Informative suggestions (e.g. "Nómina puede ayudarte a vender mejor") can
- * be snoozed 7 days or dismissed forever. When electronic invoicing is
- * pending AND the detector reports revenue over the UVT threshold, invoicing
- * stops being a suggestion and becomes a legal obligation: the banner is
- * critical (warning tone, `role="alert"`, its own "Debes activar…" copy),
- * only allows a 24h snooze and never "don't show again". The dismissal version is the set of pending areas (+ critical
- * flag), so a new obligation re-shows a previously dismissed banner.
+ * be postponed or hidden for good from the close modal. When electronic
+ * invoicing is pending AND the detector reports revenue over the UVT
+ * threshold, invoicing stops being a suggestion and becomes a legal
+ * obligation: the banner is critical (warning tone, `role="alert"`, its own
+ * "Debes activar…" copy), can be postponed at most 15 days and never hidden
+ * for good. The snooze version is the set of pending areas (+ critical flag);
+ * "No volver a mostrar" uses a stable version, so it is definitive.
  */
 @Component({
   selector: 'app-fiscal-obligation-banner',
@@ -53,7 +62,8 @@ export const FISCAL_CRITICAL_DETAIL =
         [tone]="critical() ? 'warning' : 'primary'"
         [role]="critical() ? 'alert' : 'status'"
         [allowForever]="!critical()"
-        [snooze]="snoozeMs()"
+        [maxSnoozeMs]="critical() ? criticalMaxSnoozeMs : null"
+        [foreverVersion]="critical() ? null : suggestionForeverVersion"
       >
         @if (hasInvoicing()) {
           <a class="fiscal-banner__cta" [routerLink]="invoicingRoute()">
@@ -122,6 +132,8 @@ export class FiscalObligationBannerComponent {
   private readonly dismissals = inject(BannerDismissService);
 
   readonly bannerId = FISCAL_BANNER_ID;
+  readonly criticalMaxSnoozeMs = FISCAL_CRITICAL_MAX_SNOOZE_MS;
+  readonly suggestionForeverVersion = FISCAL_SUGGESTION_FOREVER_VERSION;
 
   readonly pendingAreas = this.authFacade.pendingFiscalObligations;
 
@@ -167,10 +179,6 @@ export class FiscalObligationBannerComponent {
       this.hasInvoicing() &&
       this.authFacade.fiscalStatus()?.invoicing?.detector_signals
         ?.revenue_over_uvt === true,
-  );
-
-  readonly snoozeMs = computed(() =>
-    this.critical() ? FISCAL_CRITICAL_SNOOZE_MS : DEFAULT_BANNER_SNOOZE_MS,
   );
 
   /** Per-obligation version: other areas or criticality re-show the banner. */

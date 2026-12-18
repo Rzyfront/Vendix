@@ -70,6 +70,7 @@ import { KitchenConfirmModalComponent } from '../../../kds/components/kitchen-co
 import {
   canDeliverLine,
   deliverHintFor,
+  kitchenLineLabel,
   latestKitchenStatus,
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
@@ -471,6 +472,11 @@ export class TableSessionPageComponent implements OnInit {
    */
   isPrepared(item: TableSessionOrderItem): boolean {
     return item.item_type === 'prepared';
+  }
+
+  /** QUI-1278 — producto que no se prepara con fila «Por entregar» en el KDS. */
+  isKdsDelivery(item: TableSessionOrderItem): boolean {
+    return item.kitchen_ticket_items?.[0]?.is_delivery_only === true;
   }
 
   /** Pending items that are also `prepared` (visible kitchen targets). */
@@ -961,7 +967,22 @@ export class TableSessionPageComponent implements OnInit {
     if (this.isClosed() || this.hasFinancialSplit()) return false;
     if (this.isAccountCharged()) return false;
     if (this.isDelivered(item)) return false;
-    return !this.isItemFired(item);
+    return !this.isItemFired(item) || this.isRemovableKdsDelivery(item);
+  }
+
+  /**
+   * QUI-1278: a product that is not prepared, still «Por entregar» in the KDS (every live row is a
+   * delivery-only `ready` and nothing was consumed at fire), can still be removed from the table; the
+   * backend cancels its KDS row and releases its reservation.
+   */
+  private isRemovableKdsDelivery(item: TableSessionOrderItem): boolean {
+    if (item.inventory_consumed_at_fire) return false;
+    const live = (item.kitchen_ticket_items ?? []).filter((row) => row.status !== 'cancelled');
+    return (
+      live.length > 0 &&
+      live.every((row) => row.is_delivery_only === true && row.status === 'ready') &&
+      this.kitchenStatusFor(item) === 'ready'
+    );
   }
 
   /**
@@ -973,7 +994,8 @@ export class TableSessionPageComponent implements OnInit {
     if (item.cancelled_at) return null;
     if (this.hasFinancialSplit()) return this.splitLockedCancelReason;
     if (this.isAccountCharged()) return null;
-    if (this.isDelivered(item) || this.isItemFired(item)) return this.firedOrDeliveredLineText;
+    if (this.isDelivered(item)) return this.firedOrDeliveredLineText;
+    if (this.isItemFired(item) && !this.isRemovableKdsDelivery(item)) return this.firedOrDeliveredLineText;
     return null;
   }
 
@@ -982,8 +1004,16 @@ export class TableSessionPageComponent implements OnInit {
     return kitchenStatusVariant(status);
   }
 
-  kitchenStatusLabel(status: KitchenTicketItemRefStatus): string {
-    return KitchenTicketsService.statusLabel(status);
+  kitchenStatusLabel(
+    status: KitchenTicketItemRefStatus,
+    item?: TableSessionOrderItem,
+  ): string {
+    // QUI-1278 — un producto que no se prepara: «Por entregar», no «Listo».
+    return kitchenLineLabel(
+      status,
+      item?.kitchen_ticket_items?.[0]?.is_delivery_only,
+      KitchenTicketsService.statusLabel(status),
+    );
   }
 
   /** `kitchen_ticket.daily_number` of the item's most recent ticket row. */
@@ -1058,6 +1088,9 @@ export class TableSessionPageComponent implements OnInit {
             ? `${item.product_name} - ${item.variant_label}`
             : item.product_name,
           total: num(item.final_total_price ?? item.total_price),
+          addons: (item.order_item_options ?? []).map((o) =>
+            o.note ? `${o.option_name} · ${o.note}` : o.option_name,
+          ),
         })),
       subtotal: num(order.subtotal_amount),
       discount: num(order.discount_amount),
