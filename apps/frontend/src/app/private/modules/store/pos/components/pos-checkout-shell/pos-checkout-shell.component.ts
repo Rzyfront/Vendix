@@ -4119,16 +4119,9 @@ export class PosCheckoutShellComponent {
           const orderId = updated?.order?.id ?? session.order_id;
           // Solo los ítems recién agregados: la orden draft de la mesa puede
           // arrastrar líneas ya disparadas de una ronda anterior.
-          const justAdded = new Set<number>(
-            (updated?.order?.order_items ?? [])
-              .filter((it: any) =>
-                items.some(
-                  (i) =>
-                    i.product_id === it.product_id &&
-                    i.quantity === it.quantity,
-                ),
-              )
-              .map((it: any) => Number(it.id)),
+          const justAdded = this.justAddedItemIds(
+            updated?.order?.order_items ?? [],
+            items,
           );
           // …y de esos, solo los `prepared` que el cajero no marcó "usar
           // stock". Mandar un retail al KDS le pondría
@@ -4334,6 +4327,34 @@ export class PosCheckoutShellComponent {
   }
 
   // ─── Draft helpers (copied from the legacy modal) ────────────────────────
+  /**
+   * Ids de las líneas que creó este envío. El servidor crea una línea nueva
+   * por cada una enviada (nunca suma a una existente), así que cada línea
+   * enviada reclama la más reciente que coincide: una ronda anterior con el
+   * mismo plato y cantidad no vuelve a salir a cocina.
+   */
+  private justAddedItemIds(
+    orderItems: any[],
+    sent: { product_id: number; product_variant_id?: number; quantity: number }[],
+  ): Set<number> {
+    const pending = [...sent];
+    const ids = new Set<number>();
+    const newestFirst = [...orderItems].sort((a, b) => Number(b.id) - Number(a.id));
+    for (const line of newestFirst) {
+      if (line.inventory_consumed_at_fire === true || line.cancelled_at) continue;
+      const index = pending.findIndex(
+        (item) =>
+          item.product_id === Number(line.product_id) &&
+          Number(item.product_variant_id ?? 0) === Number(line.product_variant_id ?? 0) &&
+          Number(item.quantity) === Number(line.quantity),
+      );
+      if (index < 0) continue;
+      pending.splice(index, 1);
+      ids.add(Number(line.id));
+    }
+    return ids;
+  }
+
   private preparedItemIdsFromOrder(order: any): number[] {
     const items: any[] = order?.order_items ?? [];
     const cart = this.cartState()?.items ?? [];
@@ -4349,7 +4370,9 @@ export class PosCheckoutShellComponent {
       .filter(
         (it) =>
           it?.product?.product_type === 'prepared' ||
-          it?.product_type === 'prepared',
+          it?.product_type === 'prepared' ||
+          // La cuenta de mesa solo trae `item_type` (tipo al crear la línea).
+          it?.item_type === 'prepared',
       )
       .map((it) => {
         const pid = Number(it?.product_id);
