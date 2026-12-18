@@ -592,6 +592,16 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         await withLogo();
         expect(size('.mobile-logo-container img')).withContext(`${level} imagen`).toEqual(size('.logo-container img'));
         expect(size('.mobile-logo-container img')).withContext(`${level} imagen`).toEqual(sidebar);
+        // «Justo como este»: imagen completa, sin borde fino y mismo radio.
+        const css = (selector: string) => frame.contentWindow!.getComputedStyle(el(selector));
+        for (const prop of ['objectFit', 'borderRadius', 'borderTopWidth', 'outlineStyle'] as const) {
+          const [header, side] = prop === 'objectFit'
+            ? [css('.mobile-logo-container img'), css('.logo-container img')]
+            : [css('.mobile-logo-container'), css('.logo-container')];
+          expect(header[prop]).withContext(`${level} ${prop}`).toBe(side[prop]);
+        }
+        expect(css('.mobile-logo-container img').objectFit).withContext(`${level} sin recorte`).toBe('contain');
+        expect(css('.mobile-logo-container').outlineStyle).withContext(`${level} sin borde`).toBe('none');
         frame.remove();
       }
     });

@@ -87,11 +87,26 @@ export class UiScaleService {
     });
   }
 
+  /**
+   * Nivel elegido que aún no está confirmado en la cuenta (atajo − / + del
+   * menú). Mientras exista, una confirmación de otro nivel (un guardado
+   * anterior que llega tarde) no borra la vista previa.
+   */
+  private pending: UiScaleLevel | null = null;
+
   /** Preferencia que llega de la cuenta (inicio de sesión, guardado). */
   setSaved(value: unknown): void {
-    this.saved.set(normalizeUiScale(value));
-    this.preview.set(null);
+    const saved = normalizeUiScale(value);
+    this.saved.set(saved);
+    if (this.pending === saved) this.pending = null;
+    if (this.pending === null) this.preview.set(null);
     this.paint();
+  }
+
+  /** Muestra un nivel que se va a guardar y lo mantiene hasta que se confirme. */
+  setPending(level: UiScaleLevel): void {
+    this.pending = level;
+    this.setPreview(level);
   }
 
   /** Muestra un nivel sin guardarlo. */
@@ -102,6 +117,7 @@ export class UiScaleService {
 
   /** Vuelve al nivel guardado si había una vista previa. */
   cancelPreview(): void {
+    this.pending = null;
     if (this.preview() === null) return;
     this.preview.set(null);
     this.paint();

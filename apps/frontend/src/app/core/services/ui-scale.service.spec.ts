@@ -111,6 +111,26 @@ describe('UiScaleService', () => {
     expect(attribute()).toBe('normal');
   });
 
+  it('un nivel pendiente sigue en pantalla hasta que la cuenta lo confirma', () => {
+    const service = create('compact');
+    service.applyWhile(fakeLayout().ref);
+    service.setPending('normal');
+    // Llega tarde un guardado anterior: no borra lo elegido.
+    service.setSaved('medium');
+    expect(attribute()).toBe('normal');
+    service.setSaved('normal');
+    expect(attribute()).toBe('normal');
+    // Confirmado: el siguiente guardado ya manda.
+    service.setSaved('large');
+    expect(attribute()).toBe('large');
+    // Un fallo descarta lo pendiente y vuelve a lo guardado.
+    service.setPending('small');
+    service.cancelPreview();
+    expect(attribute()).toBe('large');
+    service.setSaved('medium');
+    expect(attribute()).toBe('medium');
+  });
+
   it('la preferencia de la cuenta manda al iniciar sesión', () => {
     const service = create();
     service.applyWhile(fakeLayout().ref);

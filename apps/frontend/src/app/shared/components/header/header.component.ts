@@ -340,26 +340,23 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
         min-width: 0;
       }
 
-      /* Mismo tamaño que el logo del menú lateral (.logo-container, 38.4px,
-         QUI-1229). El borde va como contorno interior para que no le quite
-         espacio a la imagen: la imagen también mide 38.4px. */
+      /* Igual que el logo del menú lateral (.logo-container, QUI-1229): mismo
+         tamaño (38.4px) y radio, sin borde ni fondo, y la imagen completa
+         (object-fit: contain), sin recorte. */
       .mobile-logo-container {
         width: 38.4px;
         height: 38.4px;
-        border-radius: 8px;
+        border-radius: var(--radius-sm);
         overflow: hidden;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: var(--color-surface);
-        outline: 1px solid var(--color-border);
-        outline-offset: -1px;
       }
 
       .mobile-logo {
         width: 100%;
         height: 100%;
-        object-fit: cover;
+        object-fit: contain;
       }
 
       .mobile-logo-placeholder {

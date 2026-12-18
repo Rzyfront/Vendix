@@ -28,6 +28,7 @@ import {
   normalizeUiScale,
   stepUiScale,
   uiScaleOption,
+  UiScaleLevel,
   UiScaleService,
 } from '../../../core/services/ui-scale.service';
 
@@ -157,7 +158,7 @@ export interface UserMenuOption {
               data-testid="ui-scale-decrease"
               aria-label="Reducir el tamaño de la interfaz"
               [disabled]="!canDecreaseUiScale()"
-              (click)="changeUiScale(-1, increaseUiScale)"
+              (click)="changeUiScale(-1, increaseUiScale, $event)"
             >
               <app-icon name="minus" [size]="16"></app-icon>
             </button>
@@ -174,7 +175,7 @@ export interface UserMenuOption {
               data-testid="ui-scale-increase"
               aria-label="Aumentar el tamaño de la interfaz"
               [disabled]="!canIncreaseUiScale()"
-              (click)="changeUiScale(1, decreaseUiScale)"
+              (click)="changeUiScale(1, decreaseUiScale, $event)"
             >
               <app-icon name="plus" [size]="16"></app-icon>
             </button>
@@ -233,6 +234,8 @@ export class UserDropdownComponent implements OnInit {
     () => stepUiScale(this.uiScale(), 1) !== null,
   );
   private uiScaleSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Último nivel enviado a la cuenta (puede seguir en vuelo). */
+  private lastSentUiScale: UiScaleLevel | null = null;
 
   // Signal-based properties from facades
   readonly hasNewModules = this.authFacade.hasNewModules;
@@ -394,13 +397,21 @@ export class UserDropdownComponent implements OnInit {
    * cuenta del usuario. El effect de auth lo fija al confirmarse y lo revierte
    * si el guardado falla. El menú sigue abierto para seguir ajustando.
    */
-  changeUiScale(direction: -1 | 1, opposite?: HTMLElement): void {
+  changeUiScale(
+    direction: -1 | 1,
+    opposite?: HTMLElement,
+    event?: MouseEvent,
+  ): void {
     const next = stepUiScale(this.uiScale(), direction);
     if (!next) return;
-    this.uiScaleService.setPreview(next);
+    // Se mantiene en pantalla hasta que la cuenta lo confirme, aunque antes
+    // llegue la respuesta de un guardado anterior.
+    this.uiScaleService.setPending(next);
     // En el límite el botón pulsado se deshabilita: el foco del teclado pasa
-    // al otro en vez de perderse.
-    if (!stepUiScale(next, direction)) opposite?.focus();
+    // al otro en vez de perderse. Un clic de ratón o toque (detail > 0) no
+    // mueve el foco.
+    const fromKeyboard = !event || event.detail === 0;
+    if (fromKeyboard && !stepUiScale(next, direction)) opposite?.focus();
     if (this.uiScaleSaveTimer) clearTimeout(this.uiScaleSaveTimer);
     this.uiScaleSaveTimer = setTimeout(
       () => this.flushUiScaleSave(),
@@ -417,11 +428,14 @@ export class UserDropdownComponent implements OnInit {
     const current = this.authFacade.userSettings?.();
     const config = current?.config ?? {};
     const preferences = config.preferences ?? {};
-    if (normalizeUiScale(preferences.ui_scale) === level) {
-      // Volvió al guardado: nada que enviar.
+    const stored = normalizeUiScale(preferences.ui_scale);
+    // Volvió al guardado y no hay otro nivel enviado por confirmar: nada que
+    // enviar. Si lo hay, se envía igual para que el último toque gane.
+    if (level === stored && (this.lastSentUiScale ?? stored) === stored) {
       this.uiScaleService.setSaved(level);
       return;
     }
+    this.lastSentUiScale = level;
     this.authFacade.updateUserSettings(
       { config: { ...config, preferences: { ...preferences, ui_scale: level } } },
       { silent: true },

@@ -208,23 +208,64 @@ describe('QUI-1214 · desplegable del usuario', () => {
 
     it('varios toques seguidos hacen un solo guardado; + se deshabilita en «Grande» y el foco pasa a −', async () => {
       const { scale, plus, minus, value } = await renderWith();
-      // Con el menú abierto: un botón oculto no recibe el foco.
-      fixture.componentInstance.isOpen.set(true);
-      await fixture.whenStable();
-      plus().focus();
-      expect(document.activeElement).toBe(plus());
+      // Se verifica la intención (llamar focus) sin depender de que el menú
+      // ya sea visible: en Chrome headless la transición no avanza.
+      const focusMinus = spyOn(minus(), 'focus');
       plus().click();
       plus().click();
+      expect(focusMinus).not.toHaveBeenCalled();
       plus().click();
       await fixture.whenStable();
       expect(scale.level()).toBe('large');
       expect(value()).toBe('Grande');
       expect(plus().disabled).toBeTrue();
       expect(minus().disabled).toBeFalse();
-      expect(document.activeElement).toBe(minus());
+      expect(focusMinus).toHaveBeenCalledTimes(1);
       jasmine.clock().tick(400);
       expect(updateUserSettings).toHaveBeenCalledTimes(1);
       expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('large');
+    });
+
+    it('con ratón o toque el foco no salta al otro botón', async () => {
+      const { plus, minus } = await renderWith('normal');
+      const focusMinus = spyOn(minus(), 'focus');
+      plus().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(plus().disabled).toBeFalse();
+      expect(focusMinus).not.toHaveBeenCalled();
+    });
+
+    it('un toque hecho mientras el guardado anterior está en vuelo no se pierde', async () => {
+      const { scale, plus, value } = await renderWith('compact');
+      plus().click();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('medium');
+      // Segundo toque antes de que responda el primero.
+      plus().click();
+      // Llega la respuesta del primero (Mediano): no borra el Normal elegido.
+      userSettings.set(settings('medium'));
+      scale.setSaved('medium');
+      await fixture.whenStable();
+      expect(scale.level()).toBe('normal');
+      expect(value()).toBe('Normal');
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledTimes(2);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('normal');
+      userSettings.set(settings('normal'));
+      scale.setSaved('normal');
+      expect(scale.level()).toBe('normal');
+    });
+
+    it('si vuelve al nivel de antes mientras otro guardado está en vuelo, también se envía', async () => {
+      const { scale, plus, minus } = await renderWith('compact');
+      plus().click();
+      jasmine.clock().tick(400);
+      minus().click();
+      jasmine.clock().tick(400);
+      expect(updateUserSettings).toHaveBeenCalledTimes(2);
+      expect(updateUserSettings.calls.mostRecent().args[0].config.preferences.ui_scale).toBe('compact');
+      // Llega tarde el Mediano: la pantalla sigue en lo último elegido.
+      scale.setSaved('medium');
+      expect(scale.level()).toBe('compact');
     });
 
     it('− llega a «Más pequeño» y ahí se deshabilita', async () => {

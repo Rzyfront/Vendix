@@ -22,7 +22,7 @@ import { AuthEffects } from './auth.effects';
 import { AuthFacade } from './auth.facade';
 
 describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229)', () => {
-  function setup() {
+  function setup(authService: Partial<AuthService> = {}) {
     localStorage.removeItem('vendix_auth_state');
     const actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
@@ -30,7 +30,7 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         AuthEffects,
         provideMockActions(() => actions$),
         provideMockStore(),
-        { provide: AuthService, useValue: {} },
+        { provide: AuthService, useValue: authService },
         { provide: Router, useValue: {} },
         { provide: ToastService, useValue: { error: () => undefined } },
         {
@@ -93,6 +93,52 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
       }),
     );
     expect(scale.level()).withContext('confirmado').toBe('normal');
+    subs.forEach((sub) => sub.unsubscribe());
+  });
+  it('varios guardados seguidos van en orden: el último toque es el que queda', () => {
+    const replies: Subject<unknown>[] = [];
+    const updateSettings = jasmine
+      .createSpy('updateSettings')
+      .and.callFake(() => {
+        const reply = new Subject<unknown>();
+        replies.push(reply);
+        return reply;
+      });
+    const { actions$, scale, effects } = setup({ updateSettings } as Partial<AuthService>);
+    const saved: unknown[] = [];
+    const subs = [
+      effects.applyThemeEffect$.subscribe(),
+      effects.updateUserSettings$.subscribe((action) => {
+        actions$.next(action as Action);
+        saved.push((action as { user_settings?: { config: { preferences: { ui_scale: string } } } })
+          .user_settings?.config.preferences.ui_scale);
+      }),
+    ];
+    const save = (ui_scale: string) =>
+      actions$.next(
+        AuthActions.updateUserSettings({
+          user_settings: { config: { preferences: { ui_scale } } },
+          silent: true,
+        }),
+      );
+    const reply = (index: number, ui_scale: string) => {
+      replies[index].next({ success: true, data: { config: { preferences: { ui_scale } } } });
+      replies[index].complete();
+    };
+    scale.setSaved('compact');
+
+    scale.setPending('medium');
+    save('medium');
+    scale.setPending('normal');
+    save('normal');
+    // El segundo espera al primero: no puede responder antes y quedar pisado.
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    reply(0, 'medium');
+    expect(scale.level()).withContext('el guardado viejo no borra el toque nuevo').toBe('normal');
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    reply(1, 'normal');
+    expect(saved).toEqual(['medium', 'normal']);
+    expect(scale.level()).toBe('normal');
     subs.forEach((sub) => sub.unsubscribe());
   });
 });
