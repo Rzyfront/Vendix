@@ -16,8 +16,9 @@ const cases = [
   ['/precios', 'vendix.online', { utm_source: { value: 'x' } }, '301 https://vendix.online/pricing?utm_source=x'],
   ['/pricing', 'www.vendix.online', { a: { value: '1', multiValue: [{ value: '1' }, { value: '2' }] } }, '301 https://vendix.online/pricing?a=1&a=2'],
   ['/main-ABC.js', 'www.vendix.online', {}, '301 https://vendix.online/main-ABC.js'],
-  ['/precios', 'tienda-demo.vendix.online', {}, '/index.html'],
-  ['/precios', 'midominio.com', {}, '/index.html'],
+  // SEO-TECH-03 encendido en tiendas: /precios no es ruta de la tienda → 404 real.
+  ['/precios', 'tienda-demo.vendix.online', {}, '/precios'],
+  ['/precios', 'midominio.com', {}, '/precios'],
   ['/legal/privacidad', 'vendix.online', {}, '/index.html'],
   ['/catalog/aceite-1.5l', 'tienda-demo.vendix.online', {}, '/index.html'],
   ['/main-ABC.js', 'vendix.online', {}, '/main-ABC.js'],
@@ -64,9 +65,9 @@ const cases = [
   // SEO-TECH-04 arriba: ayuda, PQR, auth y paneles reciben la shell con noindex en el HTML.
   // Los prefijos de tienda siguen reescribiéndose en cualquier host (enlaces con token).
   ['/pedido/0b6f5c1e', 'vendix.online', {}, '/index.html'],
-  // En tiendas no cambia nada: Angular decide.
-  ['/ruta-que-no-existe-seo-smoke', 'tienda-demo.vendix.online', {}, '/index.html'],
-  ['/ruta-que-no-existe-seo-smoke', 'mesura.beauty', {}, '/index.html'],
+  // En tiendas, con SEO-TECH-03 encendido, la ruta desconocida tampoco se reescribe (404 real).
+  ['/ruta-que-no-existe-seo-smoke', 'tienda-demo.vendix.online', {}, '/ruta-que-no-existe-seo-smoke'],
+  ['/ruta-que-no-existe-seo-smoke', 'mesura.beauty', {}, '/ruta-que-no-existe-seo-smoke'],
 ];
 
 for (const [uri, host, qs, expected] of cases) {
@@ -111,7 +112,7 @@ console.log('ok SEO-TECH-04 noindex en el HTML servido');
 assert.ok(Buffer.byteLength(src) <= 10240, `spa-rewrite.js pesa ${Buffer.byteLength(src)} bytes (máximo 10240)`);
 console.log(`ok tamaño ${Buffer.byteLength(src)} / 10240 bytes`);
 
-// SEO-TECH-03 en tiendas: apagado (como sale), una ruta desconocida sigue en /index.html (arriba).
+// SEO-TECH-03 en tiendas: encendido (decisión de Rafa); una ruta desconocida no se reescribe (arriba).
 // Encendido: la ruta desconocida no se reescribe (S3 → 404 con index.html de cuerpo) y las de la app sí.
 assert.ok(/var STORE_UNKNOWN_404 = (true|false);/.test(src), 'STORE_UNKNOWN_404 debe ser true o false literal');
 const handlerOn = new Function(`${src.replace(/var STORE_UNKNOWN_404 = (true|false);/, 'var STORE_UNKNOWN_404 = true;')}; return handler;`)();
