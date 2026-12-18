@@ -7644,13 +7644,16 @@ export class ProductCreatePageComponent {
 
   /**
    * QUI-1278 — «Entrega por KDS» aplica a productos físicos que no se preparan
-   * (ni servicio ni insumo puro) en tiendas restaurante con cocina virtual.
+   * (ni servicio ni insumo puro) en tiendas restaurante con cocina virtual, y
+   * también a un preparado (punto 15): solo cuenta cuando se vende de su
+   * inventario; si va a cocina a prepararse sigue su flujo de siempre.
    */
   readonly showKdsDeliveryField = computed<boolean>(() => {
     this.formUpdateTrigger();
     if (!this.isRestaurant() || this.isPhysicalKitchen()) return false;
     if (this.isPureIngredient()) return false;
-    return this.productForm?.get('product_type')?.value === 'physical';
+    const type = this.productForm?.get('product_type')?.value;
+    return type === 'physical' || type === 'prepared';
   });
 
   /**

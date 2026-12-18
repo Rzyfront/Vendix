@@ -683,14 +683,15 @@ export const BULK_EDITABLE_FIELDS = [
   },
   {
     // QUI-1278 — productos que no se preparan (agua, gaseosa) llegan al KDS
-    // como «Por entregar». Solo productos físicos.
+    // como «Por entregar». Físicos y preparados (un preparado solo cuando se
+    // vende de su inventario, punto 15), igual que el backend.
     key: 'kds_delivery',
     label: 'Entrega por KDS',
     description:
-      'Si este producto llega al KDS como «Por entregar». «Según la tienda» sigue el ajuste de Gestionar cocina.',
+      'Si este producto llega al KDS como «Por entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
     group: 'restaurant',
     control: 'selector',
-    productTypes: ['physical'],
+    productTypes: STOCKABLE_TYPES,
     requiresIndustry: 'restaurant',
     options: KDS_DELIVERY_OPTIONS,
   },

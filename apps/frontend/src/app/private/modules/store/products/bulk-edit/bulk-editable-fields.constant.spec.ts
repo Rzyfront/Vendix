@@ -62,12 +62,16 @@ describe('bulk-editable-fields registry (QUI-752)', () => {
     expect(keys).toContain('kds_id');
   });
 
-  it('physical + restaurant incluye kds_id y kds_delivery; prepared no incluye kds_delivery', () => {
+  it('physical y prepared (QUI-1278 punto 15) + restaurant incluyen kds_id y kds_delivery; service no', () => {
     const physical = keysOf({ targetType: 'physical', industries: ['restaurant'] });
     expect(physical).toContain('kds_id');
     expect(physical).toContain('kds_delivery');
     const prepared = keysOf({ targetType: 'prepared', industries: ['restaurant'] });
-    expect(prepared).not.toContain('kds_delivery');
+    expect(prepared).toContain('kds_delivery');
+    const service = keysOf({ targetType: 'service', industries: ['restaurant'] });
+    expect(service).not.toContain('kds_delivery');
+    const retail = keysOf({ targetType: 'physical', industries: ['retail'] });
+    expect(retail).not.toContain('kds_delivery');
   });
 
   it('prepared sin industria restaurant no incluye kds_id', () => {
