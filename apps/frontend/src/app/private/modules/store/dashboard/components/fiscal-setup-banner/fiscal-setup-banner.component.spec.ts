@@ -243,7 +243,7 @@ describe('FiscalSetupBannerComponent (panel principal: una línea, sin tarjeta i
   it('QUI-1286: «No volver a mostrar» lo oculta para esta persona y tienda', async () => {
     const fixture = render(checklist([item('b', false)]));
     const el: HTMLElement = fixture.nativeElement;
-    chooseInBannerModal(fixture, el, { forever: true }, '[data-testid="fiscal-setup-banner-close"]');
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true }, '[data-testid="fiscal-setup-banner-close"]');
     await fixture.whenStable();
     expect(banner(el)).toBeNull();
     const raw = JSON.parse(

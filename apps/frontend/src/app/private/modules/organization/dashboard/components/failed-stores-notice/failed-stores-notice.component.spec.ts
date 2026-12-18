@@ -73,7 +73,7 @@ describe('FailedStoresNoticeComponent (aviso del dashboard de organización)', (
 
   it('la X abre el modal; «Mañana» lo pospone con la clave de la organización', async () => {
     const { fixture, el } = await render();
-    chooseInBannerModal(fixture, el, { remind: 'Mañana' });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:org-1:${FAILED_STORES_BANNER_ID}`;

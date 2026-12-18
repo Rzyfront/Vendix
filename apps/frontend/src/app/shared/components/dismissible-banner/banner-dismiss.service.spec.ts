@@ -159,6 +159,27 @@ describe('BannerDismissService', () => {
     expect(service.isDismissed('promo', 'v1', Date.now() + 365 * DAY_MS)).toBeTrue();
   });
 
+  it('a banner that forbids "forever" and caps snoozes ignores stored records beyond its rules (QUI-1286)', () => {
+    const limits = { allowForever: false, maxSnoozeMs: 15 * DAY_MS };
+    const key = service.storageKey('fiscal-obligation')!;
+    const at = new Date().toISOString();
+    // A "forever" record of the critical notice (written outside the modal).
+    localStorage.setItem(key, JSON.stringify({ type: 'forever', at, version: 'invoicing:critical' }));
+    expect(service.isDismissed('fiscal-obligation', 'invoicing:critical')).toBeTrue();
+    expect(
+      service.isDismissed('fiscal-obligation', 'invoicing:critical', undefined, 'invoicing:critical', limits),
+    ).toBeFalse();
+    // A snooze until 2099 counts only up to `at + 15 days`.
+    localStorage.setItem(
+      key,
+      JSON.stringify({ type: 'snoozed', at, until: '2099-01-01T00:00:00.000Z', version: 'invoicing:critical' }),
+    );
+    const check = (now: number) =>
+      service.isDismissed('fiscal-obligation', 'invoicing:critical', now, 'invoicing:critical', limits);
+    expect(check(Date.now() + 14 * DAY_MS)).toBeTrue();
+    expect(check(Date.now() + 16 * DAY_MS)).toBeFalse();
+  });
+
   it('a new content version shows the banner again', () => {
     service.dismissForever('fiscal-obligation', 'payroll');
     expect(service.isDismissed('fiscal-obligation', 'invoicing,payroll')).toBeFalse();

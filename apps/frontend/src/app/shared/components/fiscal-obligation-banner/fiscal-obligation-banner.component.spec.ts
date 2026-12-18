@@ -102,7 +102,7 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     const { fixture, el } = await mount(['payroll']);
     expect(el.querySelector('.dismissible-banner--rest')).not.toBeNull();
     expect(el.querySelector('.dismissible-banner__detail')).toBeNull();
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     expect(authStub.updateUserSettings).not.toHaveBeenCalled();
@@ -237,7 +237,7 @@ describe('FiscalObligationBannerComponent CTAs', () => {
   it('en el panel de organización el descarte usa org-<id> aunque la sesión traiga tienda', async () => {
     authStub.selectedAppType.set('ORG_ADMIN');
     const { fixture, el } = await mount(['payroll']);
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await fixture.whenStable();
     expect(localStorage.getItem('vendix:banner-dismiss:7:org-1:fiscal-obligation')).not.toBeNull();
     expect(localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')).toBeNull();

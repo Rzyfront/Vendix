@@ -35,6 +35,15 @@ export interface BannerDismissRecord {
   version?: string;
 }
 
+/**
+ * Rules a banner imposes on stored dismissals (e.g. legal-obligation notices:
+ * no "don't show again", snooze capped at 15 days).
+ */
+export interface BannerDismissLimits {
+  allowForever?: boolean;
+  maxSnoozeMs?: number | null;
+}
+
 export const BANNER_DISMISS_KEY_PREFIX = 'vendix:banner-dismiss';
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_BANNER_SNOOZE_MS = 7 * DAY_MS;
@@ -351,18 +360,19 @@ export class BannerDismissService {
     version = '',
     now?: number,
     foreverVersion: string = version,
+    limits: BannerDismissLimits = {},
   ): boolean {
     this.revision();
     const at = now ?? this.now();
     const key = this.contextStorageKey(bannerId);
     if (!this.context().persist) {
-      return this.silences(this.memory.get(key) ?? null, version, foreverVersion, at);
+      return this.silences(this.memory.get(key) ?? null, version, foreverVersion, at, limits);
     }
     return [
       this.accountRecord(bannerId),
       this.read(this.storage('local'), key),
       this.read(this.storage('session'), key),
-    ].some((record) => this.silences(record, version, foreverVersion, at));
+    ].some((record) => this.silences(record, version, foreverVersion, at, limits));
   }
 
   /**
@@ -371,15 +381,21 @@ export class BannerDismissService {
    * QUI-1286, the current `version` too. Banners whose content changes often
    * (e.g. numbers in the text) pass a stable `foreverVersion` so the decision
    * is really definitive.
+   *
+   * `limits` enforces the banner's own rules on stored records too, wherever
+   * they came from: with `allowForever=false` a "don't show again" never
+   * silences it, and `maxSnoozeMs` caps a snooze at `at + maxSnoozeMs`.
    */
   private silences(
     record: BannerDismissRecord | null,
     version: string,
     foreverVersion: string,
     now: number,
+    limits: BannerDismissLimits = {},
   ): boolean {
     if (!record) return false;
     if (record.type === 'forever') {
+      if (limits.allowForever === false) return false;
       const recorded = record.version ?? '';
       return recorded === foreverVersion || recorded === version;
     }
@@ -387,7 +403,12 @@ export class BannerDismissService {
     if (record.type === 'snoozed') {
       // Session snoozes have no `until`: they live as long as sessionStorage.
       if (!record.until) return true;
-      const until = new Date(record.until).getTime();
+      let until = new Date(record.until).getTime();
+      const max = limits.maxSnoozeMs;
+      if (max !== null && max !== undefined && max > 0) {
+        const at = new Date(record.at).getTime();
+        until = Number.isFinite(at) ? Math.min(until, at + max) : Math.min(until, now);
+      }
       return Number.isFinite(until) && until > now;
     }
     return false;

@@ -35,19 +35,20 @@ export function bannerModalButton(label: string): HTMLButtonElement | null {
 
 /**
  * Clicks the banner X (`closeSelector`), picks an option or ticks
- * "No volver a mostrar", and confirms.
+ * "No volver a mostrar", and confirms. `settle` renders the fixture
+ * (each spec passes its own `() => fixture.detectChanges()`).
  */
 export function chooseInBannerModal(
-  fixture: { detectChanges: () => void },
+  settle: () => void,
   root: HTMLElement,
   choice: { remind?: string; forever?: boolean },
   closeSelector = '.dismissible-banner__close',
 ): void {
   (root.querySelector(closeSelector) as HTMLButtonElement).click();
-  fixture.detectChanges();
+  settle();
   if (choice.remind) bannerModalRadio(choice.remind)!.click();
   if (choice.forever) bannerModalForever()!.click();
-  fixture.detectChanges();
+  settle();
   bannerModalButton(choice.forever ? 'No volver a mostrar' : 'Ocultar aviso')!.click();
-  fixture.detectChanges();
+  settle();
 }

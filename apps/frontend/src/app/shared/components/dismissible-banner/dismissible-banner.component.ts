@@ -191,6 +191,7 @@ export class DismissibleBannerComponent {
       this.version(),
       undefined,
       this.effectiveForeverVersion(),
+      { allowForever: this.allowForever(), maxSnoozeMs: this.maxSnoozeMs() },
     ),
   );
 

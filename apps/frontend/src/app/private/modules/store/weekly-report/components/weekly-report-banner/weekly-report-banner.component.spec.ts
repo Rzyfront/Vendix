@@ -103,7 +103,7 @@ describe('WeeklyReportBannerComponent', () => {
 
   it('X opens the remind modal; "Mañana" snoozes it under a key with user and store', async () => {
     const { fixture, el } = await render();
-    chooseInBannerModal(fixture, el, { remind: 'Mañana' });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${WEEKLY_REPORT_BANNER_ID}`;
@@ -118,7 +118,7 @@ describe('WeeklyReportBannerComponent', () => {
     (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
     await settle(fixture);
     expect(el.querySelector('.wr-banner__cta')).not.toBeNull();
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${WEEKLY_REPORT_BANNER_ID}`;
@@ -160,7 +160,7 @@ describe('WeeklyReportBannerComponent', () => {
 
   it('another user on the same browser still sees it', async () => {
     const { fixture, el } = await render();
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await settle(fixture);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     userId.set(8);

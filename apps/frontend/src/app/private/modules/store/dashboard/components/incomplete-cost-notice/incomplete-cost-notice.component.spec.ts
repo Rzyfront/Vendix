@@ -72,7 +72,7 @@ describe('IncompleteCostNoticeComponent (aviso del dashboard de tienda)', () => 
 
   it('QUI-1286: «No volver a mostrar» lo oculta para siempre, aunque cambien los números', async () => {
     const { fixture, el } = await render();
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${INCOMPLETE_COST_BANNER_ID}`;
@@ -87,7 +87,7 @@ describe('IncompleteCostNoticeComponent (aviso del dashboard de tienda)', () => 
 
   it('«En una semana» lo pospone 7 días', async () => {
     const { fixture, el } = await render();
-    chooseInBannerModal(fixture, el, { remind: 'En una semana' });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const key = `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:${INCOMPLETE_COST_BANNER_ID}`;

@@ -180,7 +180,7 @@ describe('DismissibleBannerComponent', () => {
 
   it('"En una semana" snoozes 7 days', async () => {
     const { fixture, el } = await render();
-    chooseInModal(fixture, el, { remind: 'En una semana' });
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const service = TestBed.inject(BannerDismissService);
@@ -192,7 +192,7 @@ describe('DismissibleBannerComponent', () => {
 
   it('"No volver a mostrar" hides it for good', async () => {
     const { fixture, el } = await render();
-    chooseInModal(fixture, el, { forever: true });
+    chooseInModal(() => fixture.detectChanges(), el, { forever: true });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const service = TestBed.inject(BannerDismissService);
@@ -223,6 +223,17 @@ describe('DismissibleBannerComponent', () => {
     const raw = JSON.parse(localStorage.getItem(service.storageKey('test-banner')!)!);
     expect(raw.type).toBe('snoozed');
     expect((new Date(raw.until).getTime() - new Date(raw.at).getTime()) / DAY_MS).toBe(15);
+  });
+
+  it('legal obligations: a "forever" stored outside the modal does not hide it', async () => {
+    const service = TestBed.inject(BannerDismissService);
+    const key = service.storageKey('test-banner')!;
+    localStorage.setItem(key, JSON.stringify({ type: 'forever', at: new Date().toISOString() }));
+    const { el } = await render((host) => {
+      host.allowForever.set(false);
+      host.maxSnoozeMs.set(15 * DAY_MS);
+    });
+    expect(el.querySelector('.dismissible-banner')).not.toBeNull();
   });
 
   it('at rest on a 360px phone the banner is <= 60px tall with long title and detail', async () => {
@@ -303,7 +314,7 @@ describe('DismissibleBannerComponent', () => {
     const { fixture, el } = await render();
     const close = el.querySelector('.dismissible-banner__close') as HTMLButtonElement;
     close.focus();
-    chooseInModal(fixture, el, { remind: 'Mañana' });
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
     await new Promise((resolve) => setTimeout(resolve, 10));
     const main = el.querySelector('main.test-main') as HTMLElement;
@@ -408,7 +419,7 @@ describe('DismissibleBannerComponent without a user id', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
-    chooseInModal(fixture, el, { remind: 'Mañana' });
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     expect(localStorage.length).toBe(0);
@@ -455,7 +466,7 @@ describe('DismissibleBannerComponent snooze expiry (fake clock)', () => {
     const fixture = TestBed.createComponent(HostComponent);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
-    chooseInModal(fixture, el, { remind: 'En una semana' });
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'En una semana' });
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     advance(7 * DAY_MS - 60_000);
     fixture.detectChanges();
@@ -469,7 +480,7 @@ describe('DismissibleBannerComponent snooze expiry (fake clock)', () => {
     const fixture = TestBed.createComponent(HostComponent);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
-    chooseInModal(fixture, el, { remind: 'Mañana' });
+    chooseInModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     advance(DAY_MS - 60_000);
     fixture.detectChanges();

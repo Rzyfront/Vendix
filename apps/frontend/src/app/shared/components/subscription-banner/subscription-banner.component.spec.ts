@@ -78,7 +78,7 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
     el: HTMLElement,
     settle: () => Promise<void>,
   ) => {
-    chooseInBannerModal(fixture, el, { forever: true });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { forever: true });
     await settle();
   };
 
@@ -118,7 +118,7 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
 
   it('«Recordar mañana» lo pospone 1 día para ese estado', async () => {
     const { fixture, el, settle } = await mount();
-    chooseInBannerModal(fixture, el, { remind: 'Mañana' });
+    chooseInBannerModal(() => fixture.detectChanges(), el, { remind: 'Mañana' });
     await settle();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     const raw = JSON.parse(localStorage.getItem(KEY)!);
