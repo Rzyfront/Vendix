@@ -70,6 +70,7 @@ import { KitchenConfirmModalComponent } from '../../../kds/components/kitchen-co
 import {
   canDeliverLine,
   deliverHintFor,
+  kitchenLineLabel,
   latestKitchenStatus,
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
@@ -471,6 +472,11 @@ export class TableSessionPageComponent implements OnInit {
    */
   isPrepared(item: TableSessionOrderItem): boolean {
     return item.item_type === 'prepared';
+  }
+
+  /** QUI-1278 — producto que no se prepara con fila «Por entregar» en el KDS. */
+  isKdsDelivery(item: TableSessionOrderItem): boolean {
+    return item.kitchen_ticket_items?.[0]?.is_delivery_only === true;
   }
 
   /** Pending items that are also `prepared` (visible kitchen targets). */
@@ -982,8 +988,16 @@ export class TableSessionPageComponent implements OnInit {
     return kitchenStatusVariant(status);
   }
 
-  kitchenStatusLabel(status: KitchenTicketItemRefStatus): string {
-    return KitchenTicketsService.statusLabel(status);
+  kitchenStatusLabel(
+    status: KitchenTicketItemRefStatus,
+    item?: TableSessionOrderItem,
+  ): string {
+    // QUI-1278 — un producto que no se prepara: «Por entregar», no «Listo».
+    return kitchenLineLabel(
+      status,
+      item?.kitchen_ticket_items?.[0]?.is_delivery_only,
+      KitchenTicketsService.statusLabel(status),
+    );
   }
 
   /** `kitchen_ticket.daily_number` of the item's most recent ticket row. */

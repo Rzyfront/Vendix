@@ -191,6 +191,7 @@ import { formatStockWarningSummary } from '../../../../../../core/utils/stock-sh
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { PosShippingService } from '../../../pos/services/pos-shipping.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
+import { kitchenLineLabel } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -831,7 +832,7 @@ export function lifecycleLookupState(state: OrderState): OrderState {
  */
 export function kitchenStateForItem(
   item: Pick<OrderItem, 'kitchen_ticket_items'>,
-): { status: string; kitchen_ticket_id?: number } | null {
+): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
   const items = item.kitchen_ticket_items;
   if (!items || items.length === 0) return null;
   const inFlight = items.find(
@@ -2120,14 +2121,18 @@ export class OrderDetailsPageComponent {
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
     const order = this.order();
     if (!order?.order_items) return [];
+    // QUI-1278 — productos con entrega por KDS aún sin enviar (el backend
+    // aplica la regla de tienda/producto y los lista).
+    const deliveryPending = new Set(order.kds_delivery_pending_item_ids ?? []);
     return order.order_items.filter(
       (it) =>
-        it.product_id != null &&
-        it.skip_kds !== true &&
-        it.inventory_consumed_at_fire !== true &&
-        it.cancelled_at == null &&
-        (it.kitchen_ticket_items?.length ?? 0) === 0 &&
-        it.products?.product_type === 'prepared',
+        deliveryPending.has(it.id) ||
+        (it.product_id != null &&
+          it.skip_kds !== true &&
+          it.inventory_consumed_at_fire !== true &&
+          it.cancelled_at == null &&
+          (it.kitchen_ticket_items?.length ?? 0) === 0 &&
+          it.products?.product_type === 'prepared'),
     );
   });
   /**
@@ -6669,7 +6674,7 @@ export class OrderDetailsPageComponent {
 
   kitchenStateFor(
     item: OrderItem,
-  ): { status: string; kitchen_ticket_id?: number } | null {
+  ): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
     return kitchenStateForItem(item); // items are pre-sorted desc by the backend include
   }
 
@@ -8267,8 +8272,12 @@ export class OrderDetailsPageComponent {
   }
 
   /** Localised label for the KDS state badge. */
-  kitchenStateLabel(ks: { status: string }): string {
-    switch (ks.status) {
+  kitchenStateLabel(ks: { status: string; is_delivery_only?: boolean }): string {
+    return kitchenLineLabel(ks.status, ks.is_delivery_only, this.kitchenBaseLabel(ks.status));
+  }
+
+  private kitchenBaseLabel(status: string): string {
+    switch (status) {
       case 'pending':
         return 'Pendiente';
       case 'in_preparation':
@@ -8283,7 +8292,7 @@ export class OrderDetailsPageComponent {
       case 'expired':
         return 'Vencido';
       default:
-        return ks.status;
+        return status;
     }
   }
 

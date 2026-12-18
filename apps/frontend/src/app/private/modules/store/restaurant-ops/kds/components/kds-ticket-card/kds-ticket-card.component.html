@@ -100,9 +100,18 @@
               <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
             </app-badge>
           }
-          <!-- Per-dish status: recipe-readiness takes priority over the
-               urgency tier (a recipe-less dish can't be cooked anyway). -->
-          @if (!itemHasRecipe(item)) {
+          <!-- QUI-1278 — línea que no se prepara: «Por entregar» / «Entregado». -->
+          @if (item.is_delivery_only) {
+            @if (item.status === 'delivered') {
+              <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
+                <app-icon name="check-circle" [size]="10" /> Entregado
+              </app-badge>
+            } @else {
+              <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
+                <app-icon name="package-check" [size]="10" /> Por entregar
+              </app-badge>
+            }
+          } @else if (!itemHasRecipe(item)) {
             <app-badge variant="warning" size="xs" title="Este plato no tiene receta activa">
               <app-icon name="alert-triangle" [size]="10" /> Sin receta
             </app-badge>
@@ -128,6 +137,20 @@
           <p class="kds-card__variant">
             <span class="sr-only">Variante: </span>{{ item.variant_label }}
           </p>
+        }
+        @if (canDeliverItem(item)) {
+          <div class="kds-card__item-cta" (click)="$event.stopPropagation()">
+            <app-button
+              variant="primary"
+              size="xsm"
+              (clicked)="onDeliverItem(item)"
+              [disabled]="isMutating()"
+              data-testid="kds-item-deliver"
+            >
+              <app-icon slot="icon" name="package-check" [size]="12" />
+              Entregar
+            </app-button>
+          </div>
         }
         @if (!itemHasRecipe(item)) {
           <!-- Direct shortcut to create the recipe for THIS dish.
@@ -200,7 +223,13 @@
   <!-- Actions (stopPropagation so clicking a button here does NOT
        open the detail modal; the click is meant for the action). -->
   <footer class="kds-card__actions" (click)="$event.stopPropagation()">
-    @if (ticket().status === 'pending') {
+    @if (isDeliveryOnlyTicket() && (ticket().status === 'pending' || ticket().status === 'in_preparation' || ticket().status === 'ready')) {
+      <!-- QUI-1278 — solo entregas: se cierran línea por línea, sin Iniciar/Listo.
+           Se cancelan desde la orden o la mesa, que devuelven su inventario. -->
+      <p class="text-xs text-[var(--color-text-secondary)] text-center w-full" data-testid="kds-delivery-cancel-hint">
+        Para cancelar, hazlo desde la orden o la mesa.
+      </p>
+    } @else if (ticket().status === 'pending') {
       <app-button
         variant="primary"
         size="xsm"

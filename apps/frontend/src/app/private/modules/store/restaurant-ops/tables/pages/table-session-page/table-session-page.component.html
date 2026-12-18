@@ -655,7 +655,7 @@
                             <app-icon name="rotate-ccw" [size]="11"></app-icon>
                             Entrega reversada
                           </app-badge>
-                        } @else if (isPrepared(item)) {
+                        } @else if (isPrepared(item) || isKdsDelivery(item)) {
                           @if (kitchenStatusFor(item); as status) {
                             @if (status === 'delivered') {
                               <span
@@ -675,7 +675,7 @@
                                 [attr.aria-label]="deliverHint(item)"
                               >
                                 <app-icon name="chef-hat" [size]="11"></app-icon>
-                                {{ kitchenStatusLabel(status) }}
+                                {{ kitchenStatusLabel(status, item) }}
                                 @if (status !== 'cancelled' && status !== 'expired' && ticketNumberFor(item) != null) {
                                   <span class="status-extra">
                                     · #{{ ticketNumberFor(item) }} · {{ firedMinutesFor(item) }} min

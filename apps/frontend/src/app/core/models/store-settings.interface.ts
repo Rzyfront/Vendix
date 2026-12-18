@@ -587,6 +587,9 @@ export interface HospitalitySettings {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1278 — KDS delivery of non-prepared products. */
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
+
 export interface RestaurantSettings {
   /**
    * When `true`, the table view exposes a checkout action so the bill can be
@@ -614,6 +617,11 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
   kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
+   * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
 }
 
 /**

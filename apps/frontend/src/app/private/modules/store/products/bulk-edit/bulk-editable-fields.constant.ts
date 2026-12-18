@@ -199,6 +199,13 @@ const BOOKING_MODE_OPTIONS: readonly BulkEditFieldOption[] = [
   { value: 'free_booking', label: 'Reserva libre' },
 ];
 
+/** QUI-1278 — opciones de «Entrega por KDS»; `inherit` viaja como `null`. */
+const KDS_DELIVERY_OPTIONS: readonly BulkEditFieldOption[] = [
+  { value: 'inherit', label: 'Según la tienda' },
+  { value: 'yes', label: 'Sí' },
+  { value: 'no', label: 'No' },
+];
+
 /**
  * Etiqueta de cada `product_type`, copiada de `productTypeOptions()`
  * (`product-create-page.component.ts:843-859`). La visibilidad de cada opción
@@ -662,17 +669,30 @@ export const BULK_EDITABLE_FIELDS = [
     requiresIndustry: 'restaurant',
   },
   {
-    // product-create-page (QUI-651): estación KDS del plato preparado. El fire
-    // excluye todo lo que no sea `prepared`.
+    // product-create-page (QUI-651): estación KDS del plato. QUI-1278: también
+    // aplica a productos físicos con entrega por KDS.
     key: 'kds_id',
     label: 'Estación de preparación',
     description:
-      'Estación de cocina (KDS) donde se prepara este plato. Sin elegir una, va al KDS por defecto de la tienda.',
+      'Estación de cocina (KDS) donde se prepara o entrega este producto. Sin elegir una, va al KDS por defecto de la tienda.',
     group: 'restaurant',
     control: 'selector',
-    productTypes: PREPARED_ONLY,
+    productTypes: STOCKABLE_TYPES,
     requiresIndustry: 'restaurant',
     optionsRef: 'kds-stations',
+  },
+  {
+    // QUI-1278 — productos que no se preparan (agua, gaseosa) llegan al KDS
+    // como «Por entregar». Solo productos físicos.
+    key: 'kds_delivery',
+    label: 'Entrega por KDS',
+    description:
+      'Si este producto llega al KDS como «Por entregar». «Según la tienda» sigue el ajuste de Gestionar cocina.',
+    group: 'restaurant',
+    control: 'selector',
+    productTypes: ['physical'],
+    requiresIndustry: 'restaurant',
+    options: KDS_DELIVERY_OPTIONS,
   },
 
   // ═══ uom (requiere la capacidad de insumo) ════════════════════════════════

@@ -129,6 +129,11 @@ export interface KitchenTicketItem {
   product_variant_id?: number | null;
   variant_label?: string | null;
   quantity: number;
+  /**
+   * QUI-1278 — producto que no se prepara: nace `ready` («Por entregar») y se
+   * cierra con «Entregar» (`delivered`). Sin receta ni preparación.
+   */
+  is_delivery_only?: boolean;
   status: KitchenTicketItemStatus;
   notes?: string | null;
   product?: KitchenTicketProductRef;

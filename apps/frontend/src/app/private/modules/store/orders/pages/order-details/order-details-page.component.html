@@ -4526,7 +4526,7 @@
                       {{ entry.product_name }} × {{ entry.quantity }}
                     </span>
                     <span class="shrink-0 font-medium text-amber-700">
-                      Cocina: {{ kitchenStateLabel(ks) }}
+                      {{ ks.is_delivery_only ? '' : 'Cocina: ' }}{{ kitchenStateLabel(ks) }}
                     </span>
                   </li>
                 }

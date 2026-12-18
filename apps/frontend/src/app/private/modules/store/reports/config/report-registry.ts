@@ -708,6 +708,34 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   },
 
   {
+    // QUI-1278: productos que no se preparan (agua, gaseosa) entregados desde
+    // el KDS: quién los entregó, cuándo y desde qué estación.
+    id: 'kds-deliveries',
+    category: 'sales',
+    title: 'Entregas por KDS',
+    description: 'Productos entregados desde el KDS: quién, cuándo y desde qué estación',
+    detailedDescription:
+      'Lista cada producto que no se prepara y se entregó desde una estación del KDS en el periodo: fecha, pedido, producto, cantidad, estación y quién lo entregó. Exportable a Excel.',
+    icon: 'package-check',
+    route: '/admin/reports/sales/kds-deliveries',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'delivered_at',
+    columns: [
+      { key: 'delivered_at', header: 'Fecha', type: 'date' },
+      { key: 'order_number', header: 'Pedido', type: 'text' },
+      { key: 'product_name', header: 'Producto', type: 'text' },
+      { key: 'quantity', header: 'Cantidad', type: 'number', footer: 'sum' },
+      { key: 'kds_name', header: 'Estación', type: 'text' },
+      { key: 'delivered_by_name', header: 'Entregó', type: 'text' },
+    ],
+    exportFilename: 'entregas_por_kds',
+    dataEndpoint: 'store/analytics/kitchen/deliveries',
+    exportEndpoint: 'store/analytics/kitchen/deliveries/export',
+  },
+
+  {
     id: 'sales-trends',
     category: 'sales',
     title: 'Tendencias',

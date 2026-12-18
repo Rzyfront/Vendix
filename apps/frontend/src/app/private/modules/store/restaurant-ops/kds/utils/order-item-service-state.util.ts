@@ -153,3 +153,19 @@ export function lineServicePhase(
       return 'to_deliver';
   }
 }
+
+/**
+ * QUI-1278 — kitchen label of a line. A delivery-only line (a product that is
+ * not prepared) is «Por entregar» while it waits on the KDS and «Entregado»
+ * once handed over; it never reads «Cocina: listo».
+ */
+export function kitchenLineLabel(
+  status: string,
+  isDeliveryOnly: boolean | null | undefined,
+  fallback: string,
+): string {
+  if (isDeliveryOnly !== true) return fallback;
+  if (status === 'ready') return 'Por entregar';
+  if (status === 'delivered') return 'Entregado';
+  return fallback;
+}

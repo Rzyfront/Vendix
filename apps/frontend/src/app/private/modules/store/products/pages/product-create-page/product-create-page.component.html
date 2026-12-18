@@ -2893,7 +2893,15 @@
                 customWrapperClass="!mt-0"
               ></app-input>
 
-              @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+              @if (showKdsDeliveryField()) {
+                <app-selector
+                  label="Entrega por KDS"
+                  formControlName="kds_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina."
+                ></app-selector>
+              }
+              @if (showKdsStationField()) {
                 <app-selector
                   label="Estación de preparación"
                   formControlName="kds_id"
@@ -2914,7 +2922,15 @@
                 customWrapperClass="!mt-0"
               ></app-input>
 
-              @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+              @if (showKdsDeliveryField()) {
+                <app-selector
+                  label="Entrega por KDS"
+                  formControlName="kds_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina."
+                ></app-selector>
+              }
+              @if (showKdsStationField()) {
                 <app-selector
                   label="Estación de preparación"
                   formControlName="kds_id"
@@ -3303,7 +3319,15 @@
             es lo que hace que una tienda con una sola estación funcione sin
             configurar un solo plato.
           -->
-          @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+          @if (showKdsDeliveryField()) {
+            <app-selector
+              label="Entrega por KDS"
+              formControlName="kds_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina."
+            ></app-selector>
+          }
+          @if (showKdsStationField()) {
             <app-selector
               label="Estación de preparación"
               formControlName="kds_id"
@@ -3324,7 +3348,15 @@
             customWrapperClass="!mt-0"
           ></app-input>
 
-          @if (isPreparedProduct() && kdsStationOptions().length > 0 && !isPhysicalKitchen()) {
+          @if (showKdsDeliveryField()) {
+            <app-selector
+              label="Entrega por KDS"
+              formControlName="kds_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina."
+            ></app-selector>
+          }
+          @if (showKdsStationField()) {
             <app-selector
               label="Estación de preparación"
               formControlName="kds_id"

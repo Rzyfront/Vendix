@@ -5,7 +5,8 @@ const DEFAULT_PREP_MINUTES = 10;
 
 /** Menor `preparation_time_minutes` entre los platos del ticket. */
 export function smallestPrepMinutes(ticket: KitchenTicket | null | undefined): number {
-  const items = ticket?.items ?? [];
+  // QUI-1278 — las líneas «Por entregar» no se preparan: no marcan el reloj.
+  const items = (ticket?.items ?? []).filter((item) => !item.is_delivery_only);
   if (items.length === 0) return DEFAULT_PREP_MINUTES;
   return Math.min(
     ...items.map((item) => {

@@ -3333,6 +3333,9 @@ export class ProductCreatePageComponent {
         // una sola estacion sin configurar nada. Solo significativo para
         // product_type='prepared'.
         kds_id: [null as number | null],
+        // QUI-1278 — entrega por KDS de un producto que no se prepara:
+        // 'inherit' = según la tienda (null), 'yes' = true, 'no' = false.
+        kds_delivery: ['inherit' as 'inherit' | 'yes' | 'no'],
         // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
         has_multiple_price_tiers: [false],
         // Si la tienda en línea ofrece TAMBIÉN la unidad suelta junto a las
@@ -3759,6 +3762,12 @@ export class ProductCreatePageComponent {
         (product as any).preconsultation_template_id || null,
       preparation_time_minutes: product.preparation_time_minutes || null,
       kds_id: (product as any).kds_id ?? null,
+      kds_delivery:
+        product.kds_delivery === true
+          ? 'yes'
+          : product.kds_delivery === false
+            ? 'no'
+            : 'inherit',
       // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
       has_multiple_price_tiers: !!product.has_multiple_price_tiers,
       // `undefined` en un producto anterior a la columna ⇒ true (se ofrece).
@@ -5432,6 +5441,7 @@ export class ProductCreatePageComponent {
       service_instructions: 'Instrucciones del servicio',
       preparation_time_minutes: 'Tiempo de preparación',
       kds_id: 'Estación de preparación',
+      kds_delivery: 'Entrega por KDS',
     };
 
     // (a) Errores de FormControl ------------------------------------------
@@ -6159,6 +6169,18 @@ export class ProductCreatePageComponent {
       ...(this.isPhysicalKitchen()
         ? {}
         : { kds_id: formValue.kds_id ? Number(formValue.kds_id) : null }),
+      // QUI-1278 — null = según la tienda. Solo aplica a productos físicos de
+      // tiendas restaurante con cocina virtual; en cocina física se omite.
+      ...(this.showKdsDeliveryField()
+        ? {
+            kds_delivery:
+              formValue.kds_delivery === 'yes'
+                ? true
+                : formValue.kds_delivery === 'no'
+                  ? false
+                  : null,
+          }
+        : {}),
       preparation_time_minutes: formValue.preparation_time_minutes
         ? Number(formValue.preparation_time_minutes)
         : undefined,
@@ -7611,6 +7633,38 @@ export class ProductCreatePageComponent {
   readonly isPreparedProduct = computed<boolean>(() => {
     this.formUpdateTrigger();
     return this.productForm?.get('product_type')?.value === 'prepared';
+  });
+
+  /** QUI-1278 — opciones del campo «Entrega por KDS». */
+  readonly kdsDeliveryOptions: SelectorOption[] = [
+    { value: 'inherit', label: 'Según la tienda' },
+    { value: 'yes', label: 'Sí' },
+    { value: 'no', label: 'No' },
+  ];
+
+  /**
+   * QUI-1278 — «Entrega por KDS» aplica a productos físicos que no se preparan
+   * (ni servicio ni insumo puro) en tiendas restaurante con cocina virtual.
+   */
+  readonly showKdsDeliveryField = computed<boolean>(() => {
+    this.formUpdateTrigger();
+    if (!this.isRestaurant() || this.isPhysicalKitchen()) return false;
+    if (this.isPureIngredient()) return false;
+    return this.productForm?.get('product_type')?.value === 'physical';
+  });
+
+  /**
+   * Estación: platos preparados, o un físico cuya entrega por KDS no está
+   * apagada (`kds_delivery !== false`).
+   */
+  readonly showKdsStationField = computed<boolean>(() => {
+    this.formUpdateTrigger();
+    if (this.isPhysicalKitchen() || this.kdsStationOptions().length === 0) return false;
+    if (this.isPreparedProduct()) return true;
+    return (
+      this.showKdsDeliveryField() &&
+      this.productForm?.get('kds_delivery')?.value !== 'no'
+    );
   });
 
   private isLoadingStations = false;
