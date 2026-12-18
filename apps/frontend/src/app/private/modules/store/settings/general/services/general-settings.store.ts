@@ -806,6 +806,7 @@ export class GeneralSettingsStore {
       if (sanitizedSettings.restaurant) {
         const restaurant = { ...sanitizedSettings.restaurant };
         delete restaurant.kds_voice_enabled;
+        delete restaurant.kds_delivery_mode;
         sanitizedSettings.restaurant = restaurant;
       }
 

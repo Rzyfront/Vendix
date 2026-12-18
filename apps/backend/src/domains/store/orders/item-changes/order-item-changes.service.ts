@@ -533,6 +533,17 @@ export class OrderItemChangesService {
             );
           }
         }
+        // QUI-1278 — un producto agregado con entrega por KDS va a su estación
+        // como «Por entregar», igual que un plato agregado va a cocina. Con
+        // fire, ya viajó en él; sin fire se envía aquí. Sin inventario.
+        let kdsDeliveryTicketIds: number[] = [];
+        if (!fireResult && newItemIds.length > 0) {
+          kdsDeliveryTicketIds = (
+            await this.kitchenFireService.sendDeliveryLinesInTx(tx, storeId, orderId, {
+              orderItemIds: newItemIds,
+            })
+          ).createdTicketIds;
+        }
 
         // --- Totales: UN recálculo desde las líneas activas -----------------
         const freshOrder = await this.orderFlowService.getOrder(orderId, tx);
@@ -556,13 +567,26 @@ export class OrderItemChangesService {
           reason: reason || null,
         });
 
-        return { plan, cancelEffects, fireResult, newItemIds, reserveWarnings };
+        return {
+          plan,
+          cancelEffects,
+          fireResult,
+          newItemIds,
+          reserveWarnings,
+          kdsDeliveryTicketIds,
+        };
       },
       { timeout: 20_000, maxWait: 5_000 },
     );
 
-    const { plan, cancelEffects, fireResult, newItemIds, reserveWarnings } =
-      txResult;
+    const {
+      plan,
+      cancelEffects,
+      fireResult,
+      newItemIds,
+      reserveWarnings,
+      kdsDeliveryTicketIds,
+    } = txResult;
 
     // --- Post-commit: nada de esto revierte el cambio ya persistido ---------
     for (const effects of cancelEffects) {
@@ -579,7 +603,14 @@ export class OrderItemChangesService {
         );
       }
     }
-    let kitchenTicketIds: number[] = fireResult?.ticketIds ?? [];
+    await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+      storeId,
+      kdsDeliveryTicketIds,
+    );
+    let kitchenTicketIds: number[] = [
+      ...(fireResult?.ticketIds ?? []),
+      ...kdsDeliveryTicketIds,
+    ];
     if (fireResult) {
       try {
         const emitted = await this.kitchenFireService.emitKitchenFiredAfterCommit(

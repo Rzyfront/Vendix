@@ -32,6 +32,10 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
+import {
+  loadPendingKdsDeliveryLines,
+  normalizeKdsDeliveryMode,
+} from './kds-delivery.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
 import {
@@ -73,6 +77,8 @@ export interface KitchenOrderSyncPort {
   isOrderPaidForKitchenCancel(orderId: number, client?: any): Promise<boolean>;
   /** QUI-1210 — throws when the order is a credit sale with an abono. */
   assertNoCreditAbono(client: any, orderId: number, storeId: number): Promise<void>;
+  /** QUI-1278 — la entrega de un ítem desde la orden/mesa (inventario incluido). */
+  deliverOrderItem(orderId: number, orderItemId: number): Promise<unknown>;
   cancelItemsFromKitchenInTx(
     tx: any,
     params: {
@@ -251,6 +257,16 @@ export interface FireOrderItemsResult {
    * array) on the strict/default path.
    */
   stock_warnings?: InsufficientStockItem[];
+}
+
+/** QUI-1278 — lo que dejó un envío de líneas «Por entregar». */
+export interface KdsDeliverySendResult {
+  /** Tickets nuevos (estaciones sin ticket en este envío): avisar por SSE tras el commit. */
+  createdTicketIds: number[];
+  /** Tickets del fire a los que se unieron líneas de la misma estación. */
+  joinedTicketIds: number[];
+  /** Líneas enviadas. */
+  orderItemIds: number[];
 }
 
 /**
@@ -847,6 +863,21 @@ export class KitchenFireService {
     }
 
     if (firedItemIds.length === 0) {
+      // QUI-1278 — sin platos en la selección, pero puede haber productos con
+      // entrega por KDS (una mesa que solo pidió bebidas, un pedido en línea
+      // o programado sin platos): se envían como «Por entregar».
+      const delivery = await this.sendPendingDeliveryLines(order.id, {
+        orderItemIds: effectiveItemIds,
+        allowScheduled: true,
+        withinTx: opts?.withinTx,
+      });
+      if (delivery) {
+        const sentIds = new Set(delivery.fired_item_ids);
+        return {
+          ...delivery,
+          skipped_item_ids: skippedItemIds.filter((id) => !sentIds.has(id)),
+        };
+      }
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_FIRE_ALL_ALREADY_CONSUMED,
       );
@@ -2056,6 +2087,16 @@ export class KitchenFireService {
       kdsIds: [...snapshotsByKds.keys()].sort((a, b) => a - b),
       extras: preComputed.historyExtras,
     });
+
+    // QUI-1278 — productos que no se preparan con entrega por KDS: viajan con
+    // este fire y, si son de la misma estación que un plato, en su mismo
+    // ticket. Los tickets nuevos se suman a `ticketIds` para que todos los
+    // llamadores los avisen por SSE. Con el modo en «No» no escribe nada.
+    const delivery = await this.sendDeliveryLinesInTx(tx, store_id, order.id, {
+      joinTicketIds: ticketIds,
+      allowScheduled: true,
+    });
+    ticketIds.push(...delivery.createdTicketIds);
 
     return {
       // `ticketId` es el ticket PRIMARIO del fire (la estacion de menor id).
@@ -3602,6 +3643,328 @@ export class KitchenFireService {
     };
   }
 
+  // ------------------------------------------------- QUI-1278 entrega por KDS
+  /**
+   * QUI-1278 — EMISOR ÚNICO de las líneas «Por entregar»: productos que no se
+   * preparan (agua, gaseosa, cerveza) que la regla de
+   * `kds-delivery.util.ts` manda al KDS de su estación.
+   *
+   * Lo usan todos los canales: el fire (`fireOrderItemsInTx`, que lo llama al
+   * final y une las líneas al ticket de la MISMA estación), el cobro del POS y
+   * el cierre de mesa cuando no hubo platos, el alta de ítems en mesa/QR, los
+   * cambios de ítems y el envío manual o desde la agenda.
+   *
+   * NO toca inventario ni `inventory_consumed_at_fire`: la línea se descuenta
+   * una sola vez y en el mismo momento que hoy en cada canal. Solo crea la
+   * fila de KDS (`is_delivery_only`, nacida en `ready`). Idempotente: una línea
+   * que ya tiene fila de cocina no se vuelve a enviar (lock por orden).
+   *
+   * Con el modo de la tienda en «No» (por defecto) sale tras leer la
+   * configuración, sin escribir nada.
+   */
+  async sendDeliveryLinesInTx(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    orderId: number,
+    opts: {
+      /** Tickets recién creados por el fire: una estación igual se une a su ticket. */
+      joinTicketIds?: number[];
+      /** Limita a estas líneas (envío manual de una selección). */
+      orderItemIds?: number[];
+      /** Un pedido programado solo se envía desde la agenda o el fire (QUI-989). */
+      allowScheduled?: boolean;
+      /** Solo calcula qué líneas se enviarían (`orderItemIds`), sin escribir. */
+      dryRun?: boolean;
+      /** Solo pedidos programados (lo que espera la agenda). */
+      onlyScheduled?: boolean;
+    } = {},
+  ): Promise<KdsDeliverySendResult> {
+    const empty: KdsDeliverySendResult = {
+      createdTicketIds: [],
+      joinedTicketIds: [],
+      orderItemIds: [],
+    };
+    const client = tx as any;
+    const pending = await loadPendingKdsDeliveryLines(client, store_id, orderId, {
+      orderItemIds: opts.orderItemIds,
+      allowScheduled: opts.allowScheduled,
+      onlyScheduled: opts.onlyScheduled,
+      // Dos envíos concurrentes de la misma orden se serializan aquí, y el
+      // segundo ve las filas del primero (`kitchen_ticket_items: none`).
+      beforeLinesRead: opts.dryRun
+        ? undefined
+        : async () => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${store_id}::int, hashtext(${`kds-delivery:${orderId}`})::int)`;
+          },
+    });
+    if (!pending) return empty;
+    const { settings, tableId, lines } = pending;
+
+    const defaultKds = await client.kds.findFirst({
+      where: { store_id, is_default: true, is_active: true },
+      select: { id: true },
+    });
+    // The dry run answers what the real send would send: without a default
+    // station nothing goes, so the order must not wait for those lines.
+    if (opts.dryRun) return defaultKds ? { ...empty, orderItemIds: lines.map((l) => l.id) } : empty;
+    if (!defaultKds) {
+      // La venta no se bloquea por esto: sin estación por defecto no hay
+      // tablero que mire la línea, así que se entrega como antes.
+      this.logger.warn(
+        `QUI-1278: la tienda ${store_id} no tiene KDS por defecto activo; la orden #${orderId} no envía líneas de entrega`,
+      );
+      return empty;
+    }
+
+    const joinable: Array<{ id: number; kds_id: number }> =
+      opts.joinTicketIds && opts.joinTicketIds.length > 0
+        ? await client.kitchen_tickets.findMany({
+            where: { id: { in: opts.joinTicketIds }, store_id, order_id: orderId },
+            select: { id: true, kds_id: true },
+          })
+        : [];
+    const joinByKds = new Map<number, number>(
+      joinable.map((t) => [t.kds_id, t.id]),
+    );
+
+    const linesByKds = new Map<number, typeof lines>();
+    for (const line of lines) {
+      const kdsId = line.products?.kds_id ?? defaultKds.id;
+      const bucket = linesByKds.get(kdsId);
+      if (bucket) bucket.push(line);
+      else linesByKds.set(kdsId, [line]);
+    }
+
+    const now = new Date();
+    const businessDate = resolveKitchenBusinessDate(settings, now);
+    const businessDateAsDate = new Date(`${businessDate}T00:00:00.000Z`);
+    const result: KdsDeliverySendResult = {
+      createdTicketIds: [],
+      joinedTicketIds: [],
+      orderItemIds: lines.map((l) => l.id),
+    };
+    const createdKdsIds: number[] = [];
+    const createdItemIds: number[] = [];
+
+    for (const kdsId of [...linesByKds.keys()].sort((a, b) => a - b)) {
+      const bucket = linesByKds.get(kdsId)!;
+      const itemsData = bucket.map((line) => ({
+        order_item_id: line.id,
+        product_id: line.product_id,
+        product_variant_id: line.product_variant_id ?? null,
+        variant_label: this.variantLabelFor(line),
+        quantity: line.quantity,
+        status: 'ready' as const,
+        is_delivery_only: true,
+        notes: stripBookingMarker(line.notes) || null,
+      }));
+      const joinTicketId = joinByKds.get(kdsId);
+      if (joinTicketId != null) {
+        await client.kitchen_ticket_items.createMany({
+          data: itemsData.map((d) => ({ ...d, kitchen_ticket_id: joinTicketId })),
+        });
+        result.joinedTicketIds.push(joinTicketId);
+        continue;
+      }
+      // Mismo consecutivo diario por estación que el fire (QUI-651).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${store_id}::int, hashtext(${businessDate} || ':' || ${kdsId}::text)::int)`;
+      const sameDayCount = await client.kitchen_tickets.count({
+        where: { store_id, kds_id: kdsId, business_date: businessDateAsDate },
+      });
+      const ticket = await client.kitchen_tickets.create({
+        data: {
+          store_id,
+          order_id: orderId,
+          table_id: tableId,
+          kds_id: kdsId,
+          // Nada que preparar: el ticket nace «Por entregar».
+          status: 'ready',
+          ready_at: now,
+          daily_number: sameDayCount + 1,
+          business_date: businessDateAsDate,
+          fired_at: now,
+          items: { create: itemsData },
+        },
+        select: { id: true },
+      });
+      result.createdTicketIds.push(ticket.id);
+      createdKdsIds.push(kdsId);
+      createdItemIds.push(...bucket.map((l) => l.id));
+    }
+
+    // Historial de la orden: un `kitchen_fired` por los tickets nuevos (los
+    // unidos al ticket de un fire ya quedan en el evento de ese fire).
+    if (result.createdTicketIds.length > 0) {
+      await this.recordKitchenFiredEvent(tx, {
+        orderId,
+        storeId: store_id,
+        ticketIds: result.createdTicketIds,
+        orderItemIds: createdItemIds,
+        kdsIds: createdKdsIds,
+        extras: { kds_delivery: true },
+      });
+    }
+    return result;
+  }
+
+  /** QUI-1278 — SSE `ticket.created` de los tickets «Por entregar», tras el commit. */
+  async emitDeliveryTicketsAfterCommit(
+    store_id: number,
+    ticketIds: number[],
+  ): Promise<void> {
+    if (!ticketIds || ticketIds.length === 0) return;
+    try {
+      const tickets = await this.prisma.kitchen_tickets.findMany({
+        where: { id: { in: ticketIds }, store_id },
+        include: KITCHEN_TICKET_INCLUDE,
+      });
+      await this.signTicketPayload(tickets);
+      for (const ticket of tickets) {
+        this.pushKitchenEvent(store_id, {
+          type: 'ticket.created',
+          ticket,
+          ts: Date.now(),
+        });
+      }
+    } catch (err) {
+      this.logger.warn(
+        `QUI-1278: no se pudo avisar al KDS de los tickets ${ticketIds.join(', ')}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * QUI-1278 — envío fuera de un fire: la orden no tiene platos que disparar
+   * pero sí líneas de entrega (envío manual de una selección, pedido programado
+   * solo con bebidas). Abre su transacción y avisa al KDS tras el commit.
+   * `withinTx` corre en la misma transacción solo si algo se envió. Devuelve
+   * `null` si no había nada que enviar.
+   */
+  async sendPendingDeliveryLines(
+    orderId: number,
+    opts: {
+      orderItemIds?: number[];
+      allowScheduled?: boolean;
+      withinTx?: (tx: Prisma.TransactionClient, afterCommit: Array<() => void>) => Promise<void>;
+    } = {},
+  ): Promise<FireOrderItemsResult | null> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    // Con la tienda en «No» ni siquiera se abre la transacción.
+    const settingsRow = await this.prisma.store_settings.findFirst({
+      where: { store_id },
+      select: { settings: true },
+    });
+    const rawMode = (settingsRow?.settings as { restaurant?: { kds_delivery_mode?: unknown } } | null)
+      ?.restaurant?.kds_delivery_mode;
+    if (normalizeKdsDeliveryMode(rawMode) === 'off') return null;
+    const afterCommit: Array<() => void> = [];
+    const sent = await this.prisma.$transaction(
+      async (tx) => {
+        const r = await this.sendDeliveryLinesInTx(tx, store_id, orderId, {
+          orderItemIds: opts.orderItemIds,
+          allowScheduled: opts.allowScheduled,
+        });
+        if (r.createdTicketIds.length > 0 && opts.withinTx) {
+          await opts.withinTx(tx, afterCommit);
+        }
+        return r;
+      },
+      { timeout: 20_000, maxWait: 5_000 },
+    );
+    if (sent.createdTicketIds.length === 0) return null;
+    for (const run of afterCommit) {
+      try {
+        run();
+      } catch (err) {
+        this.logger.error(`Post-commit callback after KDS delivery failed: ${(err as Error).message}`);
+      }
+    }
+    await this.emitDeliveryTicketsAfterCommit(store_id, sent.createdTicketIds);
+    return {
+      kitchen_ticket_id: sent.createdTicketIds[0],
+      kitchen_ticket_ids: sent.createdTicketIds,
+      order_id: orderId,
+      fired_item_ids: sent.orderItemIds,
+      skipped_item_ids: [],
+      cogs_total: 0,
+      consumed_line_count: 0,
+    };
+  }
+
+  /**
+   * QUI-1278 — «Entregar» de UNA línea de entrega desde el KDS (un toque, sin
+   * receta). Valida la fila (tienda, estación, estado) y delega en la entrega
+   * de ítem de la orden: quién y cuándo quedan en la línea de la orden
+   * (`delivered_at` / `delivered_by_user_id`) y la estación es la del ticket.
+   * Los platos se siguen entregando con el ticket completo.
+   */
+  async deliverTicketItem(ticketItemId: number) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const row = await this.prisma.kitchen_ticket_items.findFirst({
+      where: { id: ticketItemId, kitchen_ticket: { store_id } },
+      select: {
+        id: true,
+        status: true,
+        is_delivery_only: true,
+        order_item_id: true,
+        kitchen_ticket_id: true,
+        kitchen_ticket: { select: { id: true, kds_id: true, order_id: true } },
+      },
+    });
+    if (!row) throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_NOT_FOUND);
+
+    await this.kdsSessionsService.assertCanMutateStationTicket(row.kitchen_ticket.kds_id);
+    this.assertTicketNotExpired(row.status, 'delivered');
+    if (!row.is_delivery_only) {
+      throw new VendixHttpException(
+        ErrorCodes.KITCHEN_TICKET_INVALID_STATE,
+        'Los platos de cocina se entregan con el ticket completo.',
+      );
+    }
+    const ticketId = row.kitchen_ticket_id;
+    if (row.status === 'delivered') {
+      // Idempotente: la primera entrega es la que ocurrió.
+      return (await this.getTicketForStore(ticketId)).ticket;
+    }
+    if (row.status === 'cancelled') {
+      throw new VendixHttpException(ErrorCodes.KITCHEN_TICKET_ALREADY_CANCELLED, undefined, {
+        from: row.status,
+        to: 'delivered',
+        hint: 'Este producto se canceló y ya no se entrega.',
+      });
+    }
+
+    await this.deliverDeliveryLineThroughOrder(
+      row.kitchen_ticket.order_id,
+      row.order_item_id,
+    );
+    return (await this.getTicketForStore(ticketId)).ticket;
+  }
+
+  /**
+   * QUI-1278 — la entrega de una línea «Por entregar» es la MISMA entrega de
+   * ítem que hace la mesa o la orden (`OrderFlowService.deliverOrderItem`):
+   * descuenta su inventario donde hoy se descuenta al entregar (y no lo
+   * repite si ya se descontó al cobrar), estampa quién y cuándo, mueve la
+   * fila del KDS a `delivered`, cierra el ticket si era la última y avanza
+   * la orden. Así el KDS no tiene una segunda verdad de entrega.
+   */
+  private async deliverDeliveryLineThroughOrder(
+    orderId: number,
+    orderItemId: number,
+  ): Promise<void> {
+    const orderSync = this.resolveOrderSync();
+    if (!orderSync) {
+      throw new VendixHttpException(
+        ErrorCodes.KITCHEN_TICKET_INVALID_STATE,
+        'No se pudo registrar la entrega. Intenta de nuevo.',
+      );
+    }
+    await orderSync.deliverOrderItem(orderId, orderItemId);
+  }
+
   // ---------------------------------------------------------------- helpers
   /**
    * Push a KDS event to the per-store SSE subject.
@@ -3842,7 +4205,10 @@ export class KitchenFireService {
     // (or missing) is released by retrying `start` as soon as the recipe is
     // reactivated/created — no re-fire needed and no refresh endpoint: the
     // board just retries `POST /tickets/:id/start`, which re-reads here.
-    const recipeLessItemIds = await this.findRecipeLessTicketItemIds(ticket);
+    // QUI-1278 — una línea «Por entregar» no se prepara ni pide receta.
+    const recipeLessItemIds = await this.findRecipeLessTicketItemIds({
+      items: (ticket.items ?? []).filter((it) => it.is_delivery_only !== true),
+    });
     if (recipeLessItemIds.length > 0) {
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_TICKET_NO_RECIPE,
@@ -4112,8 +4478,13 @@ export class KitchenFireService {
           select: { id: true },
         });
     if (openTableSession || openStationSession) {
+      // QUI-1278 — una línea «Por entregar» la entrega la estación aunque
+      // la orden sea de mesa: ese es justamente su control.
       const nonTakeaway = (ticket.items ?? []).filter(
-        (it) => it.status !== 'cancelled' && it.order_item?.is_takeaway !== true,
+        (it) =>
+          it.status !== 'cancelled' &&
+          it.is_delivery_only !== true &&
+          it.order_item?.is_takeaway !== true,
       );
       if (nonTakeaway.length > 0) {
         throw new VendixHttpException(
@@ -4125,6 +4496,27 @@ export class KitchenFireService {
             hint: 'Solo los platos para llevar se entregan en cocina',
           },
         );
+      }
+    }
+    // QUI-1278 — las líneas «Por entregar» del ticket se entregan por la
+    // entrega de ítem de la orden (inventario incluido, una sola vez). Si con
+    // eso el ticket ya quedó cerrado (solo tenía líneas de entrega), no hay
+    // nada más que hacer aquí.
+    const liveDeliveryRows = (ticket.items ?? []).filter(
+      (it) => it.is_delivery_only === true && it.status === 'ready',
+    );
+    if (liveDeliveryRows.length > 0 && ticket.order_id != null) {
+      for (const it of liveDeliveryRows) {
+        await this.deliverDeliveryLineThroughOrder(ticket.order_id, it.order_item_id);
+      }
+      const after = await this.getTicketForStore(ticketId);
+      if (after.ticket.status === 'delivered') {
+        this.pushKitchenEvent(store_id, {
+          type: 'ticket.delivered',
+          ticket: after.ticket,
+          ts: Date.now(),
+        });
+        return after.ticket;
       }
     }
     // ticket.status is `ready` or `in_preparation` — both valid.
@@ -4412,6 +4804,20 @@ export class KitchenFireService {
       }
     }
 
+    // QUI-1278 — una línea «Por entregar» viva se cancela desde la orden o la
+    // mesa: esa cancelación devuelve su inventario (o libera su reserva), que
+    // el KDS no conoce. Cancelarla aquí la dejaría cancelada sin devolverlo.
+    if (
+      (ticket.items ?? []).some(
+        (it) => it.is_delivery_only === true && it.status === 'ready',
+      )
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.KITCHEN_TICKET_INVALID_STATE,
+        'Este ticket tiene productos por entregar: cancélalos desde la orden o la mesa para devolver su inventario.',
+      );
+    }
+
     if (ticket.status !== 'pending' && requestedDisposition !== 'reuse' && requestedDisposition !== 'waste') {
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_TICKET_INVALID_STATE,
@@ -4450,7 +4856,12 @@ export class KitchenFireService {
         );
       }
       for (const orderItemId of new Set<number>(
-        ticket.items.map((item) => Number(item.order_item_id)).filter((id) => Number.isInteger(id) && id > 0),
+        ticket.items
+          // QUI-1278 — una línea «Por entregar» no consumió nada en cocina: su
+          // inventario lo devuelve la cancelación de la línea en la orden.
+          .filter((item) => item.is_delivery_only !== true)
+          .map((item) => Number(item.order_item_id))
+          .filter((id) => Number.isInteger(id) && id > 0),
       )) {
         if (ticket.order_id == null) continue;
         // A prior disposition is the idempotency marker across KDS and order
@@ -4861,8 +5272,13 @@ export class KitchenFireService {
       cancelled: 'ready',
     };
     const target = REVERT_MAP[ticket.status];
+    // QUI-1278 — un ticket solo de líneas «Por entregar» no tiene preparación
+    // a la que volver: desde `ready` no hay paso previo.
+    const deliveryOnlyTicket =
+      (ticket.items ?? []).length > 0 &&
+      (ticket.items ?? []).every((it) => it.is_delivery_only === true);
 
-    if (target == null) {
+    if (target == null || (deliveryOnlyTicket && ticket.status === 'ready')) {
       throw new VendixHttpException(
         ErrorCodes.KITCHEN_TICKET_CANNOT_REVERT,
         undefined,
@@ -4972,6 +5388,9 @@ export class KitchenFireService {
         where: {
           kitchen_ticket_id: ticketId,
           ...(ticket.status === 'cancelled' ? {} : { status: { not: 'cancelled' } }),
+          // QUI-1278 — una línea «Por entregar» nunca pasa por pendiente ni
+          // preparación: solo vuelve a `ready` (desde entregado o cancelado).
+          ...(target === 'ready' ? {} : { is_delivery_only: false }),
         },
         data: { status: target as any, updated_at: new Date() },
       });

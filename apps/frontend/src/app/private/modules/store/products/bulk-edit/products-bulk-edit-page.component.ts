@@ -1467,6 +1467,12 @@ export function coerceBulkEditValue(
       if (field.key === 'kds_id' && Number(raw) === KDS_DEFAULT_OPTION_VALUE) {
         return null;
       }
+      // QUI-1278 — «Entrega por KDS»: Según la tienda → null, Sí/No → boolean.
+      if (field.key === 'kds_delivery') {
+        if (raw === 'yes') return true;
+        if (raw === 'no') return false;
+        return raw === 'inherit' ? null : undefined;
+      }
       // Los selectores del contrato que apuntan a una FK son numéricos
       // (`stock_uom_id`, `purchase_uom_id`, `*_template_id`); el resto son enums
       // de string.

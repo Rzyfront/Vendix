@@ -58,6 +58,16 @@ export function ticketPhrase(
   kind: Exclude<KdsVoiceKind, 'expired'>,
   ticket: KitchenTicket,
 ): string {
+  // QUI-1278 — un ticket nuevo con líneas «Por entregar» no es un plato a preparar.
+  if (kind === 'new' && hasDeliveryLines(ticket)) {
+    const owner = ticketOwner(ticket);
+    const toDeliver = dishList(ticket, true);
+    const toPrepare = dishList(ticket, false);
+    const text = toPrepare
+      ? `Nuevo, ${owner}: ${toPrepare}. Por entregar: ${toDeliver}`
+      : `Por entregar, ${owner}: ${toDeliver}`;
+    return text.slice(0, KDS_PHRASE_MAX_LENGTH);
+  }
   const what =
     kind === 'reverted'
       ? `De vuelta a ${REVERTED_TO[ticket.status] ?? 'un paso anterior'}`
@@ -65,6 +75,17 @@ export function ticketPhrase(
   const head = `${what}, ${ticketOwner(ticket)}`;
   const dishes = kind === 'new' ? dishList(ticket) : '';
   return (dishes ? `${head}: ${dishes}` : head).slice(0, KDS_PHRASE_MAX_LENGTH);
+}
+
+/** ¿El ticket trae alguna línea que no se prepara (QUI-1278)? */
+export function hasDeliveryLines(ticket: KitchenTicket): boolean {
+  return (ticket.items ?? []).some((i) => i.is_delivery_only === true && i.status !== 'cancelled');
+}
+
+/** ¿Todas sus líneas son «Por entregar»? */
+export function isDeliveryOnly(ticket: KitchenTicket): boolean {
+  const items = ticket.items ?? [];
+  return items.length > 0 && items.every((i) => i.is_delivery_only === true);
 }
 
 /** «Tres tickets vencidos»: todos los del cierre en una sola frase. */
@@ -95,11 +116,12 @@ export function ticketOwner(ticket: KitchenTicket): string {
 }
 
 /** Hasta tres platos con su cantidad; si hay más, termina con «y dos más». */
-function dishList(ticket: KitchenTicket): string {
+function dishList(ticket: KitchenTicket, deliveryOnly?: boolean): string {
   // El mismo plato en dos líneas (una con nota, otra sin) se dice una vez.
   const quantities = new Map<string, number>();
   for (const item of ticket.items ?? []) {
     if (item.status === 'cancelled') continue;
+    if (deliveryOnly !== undefined && (item.is_delivery_only === true) !== deliveryOnly) continue;
     const name = cleanName(item.product?.name);
     if (!name) continue;
     quantities.set(name, (quantities.get(name) ?? 0) + (Number(item.quantity) || 1));

@@ -293,6 +293,8 @@ export interface TableSessionOrderItem {
  */
 export interface KitchenTicketItemRef {
   id: number;
+  /** QUI-1278 — línea de un producto que no se prepara («Por entregar»). */
+  is_delivery_only?: boolean;
   status: KitchenTicketItemRefStatus;
   kitchen_ticket_id: number;
   kitchen_ticket?: {

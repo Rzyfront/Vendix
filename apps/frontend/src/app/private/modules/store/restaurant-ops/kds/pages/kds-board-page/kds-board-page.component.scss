@@ -74,6 +74,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* QUI-1278 — filtro Todo / Por preparar / Por entregar (mismo look que los botones de tamaño). */
+.kds-board__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0 0.5rem;
+}
+.kds-board__filter {
+  padding: 0.375rem 0.875rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 2rem;
+}
+.kds-board__filter.is-on {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-text-on-primary, #fff);
+}
+
 /* Modo manual: pill compacto, no un banner intrusivo. El detalle/acciones
    viven en el header ("Reconectar"). */
 .kds-board__manual-pill {

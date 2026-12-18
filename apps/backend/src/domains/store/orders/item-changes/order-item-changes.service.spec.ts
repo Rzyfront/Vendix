@@ -138,6 +138,9 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
     fireOrderItemsInTx: jest.fn().mockResolvedValue({ ticketId: 1, ticketIds: [1], firedItemSnapshots: [], cogsTotal: 0, consumedLineCount: 0 }),
     emitKitchenFiredAfterCommit: jest.fn().mockResolvedValue({ kitchen_ticket_id: 1, kitchen_ticket_ids: [1] }),
     previewIngredientShortfall: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, shortages: [] }),
+    // QUI-1278: con la entrega por KDS en «No» no se envía nada.
+    sendDeliveryLinesInTx: jest.fn().mockResolvedValue({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] }),
+    emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
   };
   const promotionEngine = { quoteDiscounts: jest.fn().mockResolvedValue({ total_discount: 0, order_promotions_snapshot: [] }) };
   const coupons = { validate: jest.fn().mockResolvedValue({ coupon_id: 1, discount_amount: 10 }) };

@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import {
@@ -357,6 +358,8 @@ export class ScheduledOrdersService {
     private readonly availability: FulfillmentAvailabilityService,
     private readonly eventEmitter: EventEmitter2,
     @Optional() private readonly orderHistory?: OrderHistoryService,
+    // QUI-1278 — bebidas con entrega por KDS que también envía la agenda.
+    @Optional() private readonly kitchenFire?: KitchenFireService,
   ) {}
 
   registerProductionStartHook(hook: ProductionStartHook) {
@@ -908,11 +911,28 @@ export class ScheduledOrdersService {
         where: kitchenPendingItemsWhere(schedule.order_id, store_id),
       }),
     ]);
+    // QUI-1278 — un pedido programado solo con productos de entrega por KDS
+    // también ofrece «Enviar a cocina». Con el modo en «No» no cuenta nada.
+    const pending_delivery_count =
+      row && pending_kitchen_item_count === 0 && this.kitchenFire
+        ? (
+            await this.kitchenFire.sendDeliveryLinesInTx(
+              this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+              store_id,
+              schedule.order_id,
+              { allowScheduled: true, dryRun: true },
+            )
+          ).orderItemIds.length
+        : 0;
     return row
       ? {
           ...shapeScheduledOrderLines(row),
-          pending_kitchen_item_count,
-          display_status: this.displayStatusOf(row, pending_kitchen_item_count, new Date()),
+          pending_kitchen_item_count: pending_kitchen_item_count + pending_delivery_count,
+          display_status: this.displayStatusOf(
+            row,
+            pending_kitchen_item_count + pending_delivery_count,
+            new Date(),
+          ),
         }
       : row;
   }

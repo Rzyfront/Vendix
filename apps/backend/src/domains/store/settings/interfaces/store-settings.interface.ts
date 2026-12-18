@@ -1375,7 +1375,16 @@ export interface RestaurantSettings {
    * quota of the plan; each screen still turns its own voice on.
    */
   kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
+   * 'off'). `selected`: only products marked «Sí»; `all`: every physical
+   * product unless it is marked «No». Read only via
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
 }
+
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
 
 export interface FingerprintDeviceConfig {
   /**
