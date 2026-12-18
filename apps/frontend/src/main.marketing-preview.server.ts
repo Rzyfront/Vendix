@@ -48,8 +48,9 @@ export default async (context?: { platformRef?: unknown }) => {
       provideClientHydration(withEventReplay()),
       provideRouter([
         { path: '', pathMatch: 'full', children: [] },
+        // Sin comodín: solo se prerenderizan las rutas de prerender-routes.marketing.txt, y el
+        // router del servidor debe tener par en withRoutes para cada ruta (revisión r1 de #1924).
         ...marketingPrerenderedRoutes,
-        { path: '**', children: [] },
       ]),
       provideServerRendering(
         withRoutes([

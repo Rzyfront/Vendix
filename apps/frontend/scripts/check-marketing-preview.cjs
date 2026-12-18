@@ -31,7 +31,23 @@ const links = html.match(/<a\b[^>]*href=/gi) || [];
 assert.ok(links.length >= 3, 'Initial HTML needs navigable links');
 // SEO-TECH-02: /pricing y las 4 páginas comerciales también salen prerenderizadas, cada una
 // con su H1, su canonical, index y OG. CloudFront las sirve desde marketing/<ruta>/index.html.
-const PAGES = ['pricing', 'soluciones/software-pos', 'sectores/restaurantes', 'implementacion', 'migracion'];
+// Una sola lista: la del prerender (las demás copias las compara marketing-preview.test.cjs).
+const PAGES = fs.readFileSync(path.join(root, 'prerender-routes.marketing.txt'), 'utf8')
+  .split('\n').map((l) => l.trim()).filter((l) => l && l !== '/').map((l) => l.replace(/^\//, ''));
+assert.ok(PAGES.length >= 1, 'prerender-routes.marketing.txt lists the commercial pages');
+// Planes con los que se prerenderizó (ng-state de la portada): /pricing debe ofrecer uno por plan con ciclo y precio.
+const unescapeNgState = (t) => t.replace(/&a;/g, '&').replace(/&l;/g, '<').replace(/&g;/g, '>').replace(/&s;/g, "'").replace(/&q;/g, '"');
+const statePlans = (() => {
+  const st = html.match(/<script[^>]*id="ng-state"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!st) return [];
+  let state;
+  try { state = JSON.parse(st[1]); } catch { state = JSON.parse(unescapeNgState(st[1])); }
+  const data = state['vendix.marketing.plans'];
+  return data && Array.isArray(data.data) ? data.data : [];
+})();
+const CYCLES = ['monthly', 'quarterly', 'semiannual', 'lifetime', 'annual', 'yearly'];
+const expectedOffers = statePlans.filter((p) => CYCLES.includes(p.billing_cycle) && Number.isFinite(Number(p.base_price)) && !!p.currency).length;
+assert.ok(expectedOffers >= 1, 'The prerendered plans include at least one priced plan');
 const homeTitle = (html.match(/<title>([^<]*)<\/title>/i) || [])[1];
 for (const page of PAGES) {
   const file = path.join(root, 'dist/marketing-preview/browser', page, 'index.html');
@@ -49,7 +65,9 @@ for (const page of PAGES) {
   if (page === 'pricing') {
     const offers = doc.match(/<script[^>]*id="vendix-pricing-offers"[^>]*>([\s\S]*?)<\/script>/i);
     assert.ok(offers, '/pricing carries the offers JSON-LD in the served HTML');
-    assert.match(offers[1], /"@type":\s*"Offer"/, '/pricing JSON-LD lists offers');
+    const ld = JSON.parse(offers[1]);
+    assert.equal(ld.offers.length, expectedOffers, `/pricing JSON-LD lists one Offer per priced plan (${expectedOffers})`);
+    assert.ok(ld.offers.every((o) => o['@type'] === 'Offer' && o.price && o.priceCurrency), '/pricing offers carry price and currency');
   }
 }
 const neutral = fs.readFileSync(path.join(root, 'dist/vendix/browser/index.html'), 'utf8');

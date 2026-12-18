@@ -24,6 +24,23 @@ test('SEO-TECH-02: /pricing and the 4 commercial pages select their prerendered 
   // Y el build comercial prerenderiza exactamente esas rutas más la portada.
   const routes = fs.readFileSync(path.join(root, 'prerender-routes.marketing.txt'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
   assert.deepEqual(routes.sort(), ['/', ...Object.keys(PRERENDERED)].sort());
+  // Y el router del prerender (MARKETING_PRERENDERED_PATHS) usa las mismas rutas. El deploy y el check
+  // leen prerender-routes.marketing.txt directamente.
+  const routesSrc = fs.readFileSync(path.join(root, 'src/app/routes/public/vendix_landing.public.routes.ts'), 'utf8');
+  const block = (routesSrc.match(/MARKETING_PRERENDERED_PATHS: readonly string\[\] = \[([^\]]*)\]/) || [, ''])[1];
+  const paths = [...block.matchAll(/'([^']+)'/g)].map((m) => '/' + m[1]);
+  assert.deepEqual(paths.sort(), Object.keys(PRERENDERED).sort());
+});
+
+test('SEO-TECH-02: the prerendered pages exist in production (switches on)', () => {
+  // Las páginas de sector, /soluciones, /migracion e /implementacion solo existen con su interruptor.
+  // Si alguien lo apaga, el prerender y CloudFront no pueden seguir sirviéndolas: hay que quitarlas antes
+  // de prerender-routes.marketing.txt, spa-rewrite.js (MARKETING_PRERENDERED), marketing-host-selector.cjs
+  // y MARKETING_PRERENDERED_PATHS. Esta prueba falla para que no se olvide.
+  const env = fs.readFileSync(path.join(root, 'src/environments/environment.ts'), 'utf8');
+  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled']) {
+    assert.match(env, new RegExp(`${flag}:\\s*true`), `${flag} is on while its pages are prerendered`);
+  }
 });
 test('tenants, custom domains, ports and misleading suffixes fail closed', () => {
   for (const host of ['', null, 'tienda.vendix.online', 'vendix.online.evil.test', 'evilvendix.online', 'roma.example', 'vendix.online:443', 'vendix.online.', ' vendix.online'])

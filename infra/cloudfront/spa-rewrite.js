@@ -122,8 +122,7 @@ function isMarketingAppRoute(uri) {
 // apps/frontend/scripts/marketing-host-selector.cjs.
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
-// SEO-TECH-02 (16-dic): estas páginas también van prerenderizadas, en
-// /marketing<ruta>/index.html. Misma regla; ver marketing-host-selector.cjs.
+// SEO-TECH-02: prerenderizadas en /marketing<ruta>/index.html (lista: prerender-routes.marketing.txt).
 var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1 };
 
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
