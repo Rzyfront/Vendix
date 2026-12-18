@@ -712,6 +712,11 @@ export class AuthFacade {
    * Marca una key del panel_ui como vista — remueve el badge "Nuevo" del
    * sidebar de forma persistente. Idempotente (puede llamarse múltiples veces).
    */
+  /** QUI-1286: mapa de decisiones de banners guardado en la cuenta. */
+  bannerDismissalsSynced(banner_dismissals: Record<string, unknown>): void {
+    this.store.dispatch(AuthActions.bannerDismissalsSynced({ banner_dismissals }));
+  }
+
   markPanelUiSeen(key: string, app_type: string): void {
     this.store.dispatch(AuthActions.markPanelUiSeen({ key, app_type }));
   }

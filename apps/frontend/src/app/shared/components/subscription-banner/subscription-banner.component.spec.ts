@@ -9,6 +9,7 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { StoreSubscriptionService } from '../../../private/modules/store/subscription/services/store-subscription.service';
 import { phoneLayout } from '../../testing/phone-layout';
 import { DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX } from '../dismissible-banner/dismissible-banner.component';
+import { chooseInBannerModal } from '../../testing/banner-dismiss-modal.testing';
 
 const KEY = 'vendix:banner-dismiss:7:store-3:subscription-status';
 
@@ -19,7 +20,7 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
     scheduledCancelAt: signal<string | null>(null),
     status: signal<string>('grace_soft'),
     autoRenewWarning: signal<any>(null),
-    current: signal<any>({ plan_id: 9 }),
+    current: signal<any>({ plan_id: 9, current_period_end: '2026-12-01T00:00:00.000Z' }),
     bannerLevel: signal<string>('warning'),
     contextChanged: jasmine.createSpy('contextChanged'),
   };
@@ -38,6 +39,7 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
     localStorage.clear();
     sessionStorage.clear();
     uiState.set({ kind: 'grace_soft', daysRemaining: 3, daysOverdue: 2 });
+    facadeStub.current.set({ plan_id: 9, current_period_end: '2026-12-01T00:00:00.000Z' });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -71,34 +73,57 @@ describe('SubscriptionBannerComponent (banner compacto descartable)', () => {
     return { fixture, el, settle };
   }
 
-  it('la X pospone solo por la sesión del navegador (sessionStorage), con versión por estado', async () => {
-    const { el, settle } = await mount();
+  const hideForever = async (
+    fixture: { detectChanges(): void },
+    el: HTMLElement,
+    settle: () => Promise<void>,
+  ) => {
+    chooseInBannerModal(fixture, el, { forever: true });
+    await settle();
+  };
+
+  it('QUI-1286: «No volver a mostrar» en gracia suave guarda estado + periodo', async () => {
+    const { fixture, el, settle } = await mount();
     expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
-    await settle();
+    await hideForever(fixture, el, settle);
     expect(el.querySelector('.dismissible-banner')).toBeNull();
-    expect(localStorage.getItem(KEY)).toBeNull();
-    const raw = JSON.parse(sessionStorage.getItem(KEY)!);
-    expect(raw).toEqual(jasmine.objectContaining({ type: 'snoozed', version: 'grace_soft:' }));
-    expect(raw.until).toBeUndefined();
+    const raw = JSON.parse(localStorage.getItem(KEY)!);
+    expect(raw).toEqual(
+      jasmine.objectContaining({
+        type: 'forever',
+        version: 'grace_soft:2026-12-01T00:00:00.000Z:',
+      }),
+    );
   });
 
-  it('nunca ofrece «No volver a mostrar»', async () => {
-    const { el, settle } = await mount();
-    (el.querySelector('.dismissible-banner__toggle') as HTMLButtonElement).click();
-    await settle();
-    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
-    expect(el.querySelector('.dismissible-banner__note')?.textContent).toContain('sesión');
-  });
-
-  it('un estado nuevo (gracia crítica) vuelve a mostrar el aviso pospuesto', async () => {
-    const { el, settle } = await mount();
-    (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
+  it('oculto en gracia suave: sigue oculto en gracia suave y vuelve al pasar a gracia dura', async () => {
+    const { fixture, el, settle } = await mount();
+    await hideForever(fixture, el, settle);
+    uiState.set({ kind: 'grace_soft', daysRemaining: 2, daysOverdue: 3 });
     await settle();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     uiState.set({ kind: 'grace_hard', daysRemaining: 1, daysOverdue: 6 });
     await settle();
     expect(el.querySelector('.dismissible-banner--danger')).not.toBeNull();
+  });
+
+  it('plan reactivado que en un ciclo nuevo vuelve a gracia: el aviso vuelve a salir', async () => {
+    const { fixture, el, settle } = await mount();
+    await hideForever(fixture, el, settle);
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    facadeStub.current.set({ plan_id: 9, current_period_end: '2027-01-01T00:00:00.000Z' });
+    await settle();
+    expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
+  });
+
+  it('«Recordar mañana» lo pospone 1 día para ese estado', async () => {
+    const { fixture, el, settle } = await mount();
+    chooseInBannerModal(fixture, el, { remind: 'Mañana' });
+    await settle();
+    expect(el.querySelector('.dismissible-banner')).toBeNull();
+    const raw = JSON.parse(localStorage.getItem(KEY)!);
+    expect(raw.type).toBe('snoozed');
+    expect((new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 86_400_000).toBe(1);
   });
 
   it('en reposo muestra el CTA corto «Pagar» hacia el pago', async () => {

@@ -1,7 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { computed, provideZonelessChangeDetection, signal } from '@angular/core';
 
+import { of } from 'rxjs';
+
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { AuthService } from '../../../core/services/auth.service';
 import {
   BANNER_DISMISS_KEY_PREFIX,
   BannerDismissService,
@@ -249,5 +252,138 @@ describe('BannerDismissService snooze expiry (fake clock)', () => {
     expect(dismissed()).toBeTrue();
     advance(2 * 60_000);
     expect(dismissed()).toBeFalse();
+  });
+});
+
+describe('BannerDismissService · decisión guardada en la cuenta (QUI-1286)', () => {
+  const userId = signal<number | null>(7);
+  const userStore = signal<{ id: number } | null>({ id: 3 });
+  const userOrganization = signal<{ id: number } | null>({ id: 1 });
+  const selectedAppType = signal<string | null>('STORE_ADMIN');
+  const userSettings = signal<{ config: Record<string, unknown> } | null>(null);
+  let saveBannerDismissals: jasmine.Spy;
+  let bannerDismissalsSynced: jasmine.Spy;
+
+  function setup(initialConfig: Record<string, unknown> = {}) {
+    localStorage.clear();
+    sessionStorage.clear();
+    userId.set(7);
+    userStore.set({ id: 3 });
+    userOrganization.set({ id: 1 });
+    selectedAppType.set('STORE_ADMIN');
+    userSettings.set({ config: initialConfig });
+    // The fake server merges like the backend and echoes the account map.
+    saveBannerDismissals = jasmine.createSpy('saveBannerDismissals').and.callFake(
+      (items: Array<{ scope: string; banner_id: string; [k: string]: unknown }>) => {
+        const current = (userSettings()?.config['banner_dismissals'] ?? {}) as Record<string, unknown>;
+        const next = { ...current };
+        for (const { scope, banner_id, ...record } of items) next[`${scope}:${banner_id}`] = record;
+        return of({ success: true, data: { banner_dismissals: next } });
+      },
+    );
+    bannerDismissalsSynced = jasmine
+      .createSpy('bannerDismissalsSynced')
+      .and.callFake((map: Record<string, unknown>) =>
+        userSettings.update((s) => ({ config: { ...(s?.config ?? {}), banner_dismissals: map } })),
+      );
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: AuthFacade,
+          useValue: {
+            userId,
+            userStore,
+            userOrganization,
+            selectedAppType,
+            userSettings,
+            bannerDismissalsSynced,
+          },
+        },
+        { provide: AuthService, useValue: { saveBannerDismissals } },
+      ],
+    });
+    return TestBed.inject(BannerDismissService);
+  }
+
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    TestBed.resetTestingModule();
+  });
+
+  it('"No volver a mostrar" se guarda en la cuenta con la tienda como alcance', () => {
+    const service = setup();
+    service.dismissForever('resolution-missing', 'store:3');
+    expect(saveBannerDismissals).toHaveBeenCalledTimes(1);
+    const [items] = saveBannerDismissals.calls.mostRecent().args;
+    expect(items[0]).toEqual(
+      jasmine.objectContaining({
+        scope: 'store-3',
+        banner_id: 'resolution-missing',
+        type: 'forever',
+        version: 'store:3',
+      }),
+    );
+    expect(bannerDismissalsSynced).toHaveBeenCalled();
+  });
+
+  it('en otro equipo (navegador vacío) la decisión de la cuenta lo mantiene oculto', () => {
+    const service = setup({
+      banner_dismissals: {
+        'store-3:dashboard-incomplete-cost': { type: 'forever', at: '2026-12-01T00:00:00.000Z', version: '' },
+      },
+    });
+    expect(localStorage.length).toBe(0);
+    expect(service.isDismissed('dashboard-incomplete-cost', 'texto nuevo', undefined, '')).toBeTrue();
+  });
+
+  it('ocultarlo en una tienda no lo oculta en otra', () => {
+    const service = setup({
+      banner_dismissals: {
+        'store-3:fiscal-obligation': { type: 'forever', at: '2026-12-01T00:00:00.000Z', version: 'suggestion' },
+      },
+    });
+    expect(service.isDismissed('fiscal-obligation', 'accounting', undefined, 'suggestion')).toBeTrue();
+    userStore.set({ id: 4 });
+    expect(service.isDismissed('fiscal-obligation', 'accounting', undefined, 'suggestion')).toBeFalse();
+  });
+
+  it('una posposición de la cuenta vence y el aviso vuelve', () => {
+    const now = Date.parse('2026-12-17T12:00:00.000Z');
+    const service = setup({
+      banner_dismissals: {
+        'store-3:subscription-status': {
+          type: 'snoozed',
+          at: '2026-12-10T12:00:00.000Z',
+          until: '2026-12-17T12:00:00.000Z',
+          version: 'grace_soft:2026-12-01:',
+        },
+      },
+    });
+    expect(service.isDismissed('subscription-status', 'grace_soft:2026-12-01:', now - 1)).toBeTrue();
+    expect(service.isDismissed('subscription-status', 'grace_soft:2026-12-01:', now + 1)).toBeFalse();
+    // Otro estado (gracia dura) no queda silenciado por la decisión anterior.
+    expect(service.isDismissed('subscription-status', 'grace_hard:2026-12-01:', now - 1)).toBeFalse();
+  });
+
+  it('migra una vez a la cuenta lo que este navegador ya había ocultado', () => {
+    const service = setup();
+    // Written before the first effect run (before decisions lived in the account).
+    localStorage.setItem(
+      `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:weekly-report`,
+      JSON.stringify({ type: 'forever', at: '2026-12-01T00:00:00.000Z', version: '2026-11-24' }),
+    );
+    localStorage.setItem(
+      `${BANNER_DISMISS_KEY_PREFIX}:7:store-3:old-snooze`,
+      JSON.stringify({ type: 'snoozed', at: '2020-01-01T00:00:00.000Z', until: '2020-01-02T00:00:00.000Z' }),
+    );
+    TestBed.tick();
+    expect(saveBannerDismissals).toHaveBeenCalledTimes(1);
+    const [items] = saveBannerDismissals.calls.mostRecent().args;
+    expect(items.map((i: { banner_id: string }) => i.banner_id)).toEqual(['weekly-report']);
+    TestBed.tick();
+    expect(saveBannerDismissals).toHaveBeenCalledTimes(1);
+    expect(service.isDismissed('weekly-report', '2026-11-24')).toBeTrue();
   });
 });

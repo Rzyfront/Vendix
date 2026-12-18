@@ -38,8 +38,8 @@ export const LEGACY_WEEKLY_DISMISS_PREFIX = 'vendix:weekly-report:dismissed:';
  *
  * - Tapping the title area emits `openTakeover` (the layout opens the modal);
  *   the expanded state also offers a "Ver resumen" button.
- * - X snoozes it for this browser session.
- * - "No volver a mostrar" hides this week's report for good. The dismissal
+ * - X opens the shared close modal (QUI-1286): remind later, or
+ *   "No volver a mostrar" to hide this week's report for good. The dismissal
  *   version is `week_start_date`, so next week's report is new content and
  *   shows again (same rule as the fiscal and subscription notices).
  * - Persistence lives in `BannerDismissService`: per user AND per store.
@@ -61,7 +61,6 @@ export const LEGACY_WEEKLY_DISMISS_PREFIX = 'vendix:weekly-report:dismissed:';
         [detail]="bannerCopy().label"
         [icon]="bannerCopy().icon"
         tone="primary"
-        snooze="session"
         closeLabel="Cerrar resumen semanal"
         [actionLabel]="'Abrir resumen semanal: ' + bannerCopy().label"
         (activate)="onOpen()"

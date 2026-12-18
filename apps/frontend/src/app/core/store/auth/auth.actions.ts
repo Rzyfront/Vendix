@@ -342,6 +342,15 @@ export const markPanelUiSeenSuccess = createAction(
   props<{ config: any }>(),
 );
 
+/**
+ * QUI-1286 · Decisiones sobre banners informativos ya guardadas en la cuenta
+ * (`user_settings.config.banner_dismissals`, llave `<scope>:<bannerId>`).
+ */
+export const bannerDismissalsSynced = createAction(
+  '[Auth] Banner Dismissals Synced',
+  props<{ banner_dismissals: Record<string, unknown> }>(),
+);
+
 export const markPanelUiSeenFailure = createAction(
   '[Auth] Mark Panel UI Seen Failure',
   props<{ error: NormalizedApiPayload | string }>(),

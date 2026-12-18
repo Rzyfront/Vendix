@@ -11,6 +11,11 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalArea } from '../../../core/models/fiscal-status.model';
 import { phoneLayout } from '../../testing/phone-layout';
 import { DISMISSIBLE_BANNER_REST_MAX_HEIGHT_PX } from '../dismissible-banner/dismissible-banner.component';
+import {
+  bannerModalForever,
+  bannerModalRadio,
+  chooseInBannerModal,
+} from '../../testing/banner-dismiss-modal.testing';
 
 describe('FiscalObligationBannerComponent CTAs', () => {
   const pending = signal<FiscalArea[]>([]);
@@ -93,33 +98,41 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     return { fixture, el, expand };
   }
 
-  it('aviso informativo (nómina): compacto en reposo y se puede descartar para siempre', async () => {
-    const { fixture, el, expand } = await mount(['payroll']);
+  it('aviso informativo (nómina): compacto en reposo y «No volver a mostrar» es definitivo', async () => {
+    const { fixture, el } = await mount(['payroll']);
     expect(el.querySelector('.dismissible-banner--rest')).not.toBeNull();
     expect(el.querySelector('.dismissible-banner__detail')).toBeNull();
-    await expand();
-    const forever = el.querySelector('.dismissible-banner__forever') as HTMLButtonElement;
-    expect(forever).not.toBeNull();
-    forever.click();
-    fixture.detectChanges();
+    chooseInBannerModal(fixture, el, { forever: true });
     await fixture.whenStable();
     expect(el.querySelector('.dismissible-banner')).toBeNull();
     expect(authStub.updateUserSettings).not.toHaveBeenCalled();
     const raw = JSON.parse(
       localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')!,
     );
-    expect(raw).toEqual(jasmine.objectContaining({ type: 'forever', version: 'payroll' }));
+    expect(raw).toEqual(jasmine.objectContaining({ type: 'forever', version: 'suggestion' }));
+    fixture.destroy();
+    // Otra sugerencia (contabilidad) tampoco vuelve: la decisión es definitiva.
+    const other = await mount(['accounting', 'payroll']);
+    expect(other.el.querySelector('.dismissible-banner')).toBeNull();
   });
 
-  it('obligación crítica (facturación con ingresos sobre UVT): sin «no volver a mostrar», X pospone 24 h', async () => {
+  it('obligación crítica (facturación por ingresos sobre UVT): sin casilla y se pospone como máximo 15 días', async () => {
     authStub.fiscalStatus.set({
       invoicing: { detector_signals: { revenue_over_uvt: true } },
     });
-    const { fixture, el, expand } = await mount(['invoicing']);
+    const { fixture, el } = await mount(['invoicing']);
     expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
-    await expand();
-    expect(el.querySelector('.dismissible-banner__forever')).toBeNull();
     (el.querySelector('.dismissible-banner__close') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(bannerModalForever()).toBeNull();
+    expect(bannerModalRadio('En un mes')).toBeNull();
+    expect(bannerModalRadio('En 15 días')).not.toBeNull();
+    bannerModalRadio('En 15 días')!.click();
+    fixture.detectChanges();
+    (Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Ocultar aviso',
+    ) as HTMLButtonElement).click();
     fixture.detectChanges();
     await fixture.whenStable();
     const raw = JSON.parse(
@@ -127,8 +140,20 @@ describe('FiscalObligationBannerComponent CTAs', () => {
     );
     expect(raw.type).toBe('snoozed');
     expect(raw.version).toBe('invoicing:critical');
-    const hours = (new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 3600000;
-    expect(hours).toBe(24);
+    const days = (new Date(raw.until).getTime() - new Date(raw.at).getTime()) / 86_400_000;
+    expect(days).toBe(15);
+  });
+
+  it('un «No volver a mostrar» de la sugerencia no silencia la obligación crítica', async () => {
+    localStorage.setItem(
+      'vendix:banner-dismiss:7:store-3:fiscal-obligation',
+      JSON.stringify({ type: 'forever', at: new Date().toISOString(), version: 'suggestion' }),
+    );
+    authStub.fiscalStatus.set({
+      invoicing: { detector_signals: { revenue_over_uvt: true } },
+    });
+    const { el } = await mount(['invoicing']);
+    expect(el.querySelector('.dismissible-banner--warning')).not.toBeNull();
   });
 
   it('crítico: título y detalle de obligación y role="alert"; sugerencia: role="status"', async () => {
@@ -211,10 +236,8 @@ describe('FiscalObligationBannerComponent CTAs', () => {
 
   it('en el panel de organización el descarte usa org-<id> aunque la sesión traiga tienda', async () => {
     authStub.selectedAppType.set('ORG_ADMIN');
-    const { fixture, el, expand } = await mount(['payroll']);
-    await expand();
-    (el.querySelector('.dismissible-banner__forever') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    const { fixture, el } = await mount(['payroll']);
+    chooseInBannerModal(fixture, el, { forever: true });
     await fixture.whenStable();
     expect(localStorage.getItem('vendix:banner-dismiss:7:org-1:fiscal-obligation')).not.toBeNull();
     expect(localStorage.getItem('vendix:banner-dismiss:7:store-3:fiscal-obligation')).toBeNull();

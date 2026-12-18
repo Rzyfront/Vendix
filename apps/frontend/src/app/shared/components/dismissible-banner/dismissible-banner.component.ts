@@ -2,13 +2,11 @@ import { Component, ElementRef, computed, inject, input, output, signal } from '
 import { DOCUMENT } from '@angular/common';
 
 import { IconComponent } from '../icon/icon.component';
+import { BannerDismissService, BannerDismissType } from './banner-dismiss.service';
 import {
-  BannerDismissService,
-  BannerDismissType,
-  BannerSnooze,
-  DAY_MS,
-  DEFAULT_BANNER_SNOOZE_MS,
-} from './banner-dismiss.service';
+  BannerDismissChoice,
+  BannerDismissModalComponent,
+} from './banner-dismiss-modal.component';
 
 export type DismissibleBannerTone = 'primary' | 'info' | 'warning' | 'danger';
 
@@ -36,11 +34,13 @@ let nextPanelId = 0;
  *   `activate` (the weekly report opens its summary this way).
  * - Phone sizes that make up the 60px row (padding, 40px controls, line
  *   heights) are in px so a larger root font cannot clip the X.
- * - Expanded state (only on user request): full detail, projected actions
- *   and the "No volver a mostrar" option when `allowForever` is true.
- * - X snoozes the banner (7 days by default; critical notices pass a shorter
- *   `snooze` and `allowForever=false`). Persistence lives in
- *   `BannerDismissService`, per user and per store/organization.
+ * - Expanded state (only on user request): full detail and projected actions.
+ * - QUI-1286: the X opens `app-banner-dismiss-modal` ("¿Cuándo quieres que te
+ *   lo recordemos?": mañana / en una semana / en un mes + "No volver a
+ *   mostrar" when `allowForever`). Legal-obligation notices pass
+ *   `allowForever=false` and a `maxSnoozeMs` cap. Escape or a tap outside
+ *   closes the modal and keeps the banner. Persistence lives in
+ *   `BannerDismissService`: in the user's account, per store/organization.
  *
  * Callers keep their own visibility rules and wrap this component in an
  * `@if`; this component only owns layout and the dismissal state.
@@ -48,7 +48,7 @@ let nextPanelId = 0;
 @Component({
   selector: 'app-dismissible-banner',
   standalone: true,
-  imports: [IconComponent],
+  imports: [IconComponent, BannerDismissModalComponent],
   template: `
     @if (!dismissed()) {
       <section
@@ -112,8 +112,9 @@ let nextPanelId = 0;
         <button
           type="button"
           class="dismissible-banner__close"
+          aria-haspopup="dialog"
           [attr.aria-label]="closeLabel()"
-          [attr.title]="closeHint()"
+          [attr.title]="closeHint"
           (click)="close()"
         >
           <app-icon name="close" [size]="16" />
@@ -124,25 +125,18 @@ let nextPanelId = 0;
             @if (detail()) {
               <p class="dismissible-banner__detail">{{ detail() }}</p>
             }
-            <div class="dismissible-banner__options">
-              @if (allowForever()) {
-                <button
-                  type="button"
-                  class="dismissible-banner__forever"
-                  (click)="dismissForever()"
-                >
-                  No volver a mostrar
-                </button>
-              } @else {
-                <span class="dismissible-banner__note">
-                  Aviso importante: con la X lo ocultas {{ snoozeText() }}; volverá a aparecer.
-                </span>
-              }
-            </div>
           </div>
         }
       </section>
     }
+    <app-banner-dismiss-modal
+      [isOpen]="modalOpen()"
+      (isOpenChange)="modalOpen.set($event)"
+      [bannerTitle]="title()"
+      [allowForever]="allowForever()"
+      [maxSnoozeMs]="maxSnoozeMs()"
+      (choose)="apply($event)"
+    />
   `,
   styleUrl: './dismissible-banner.component.css',
 })
@@ -160,10 +154,15 @@ export class DismissibleBannerComponent {
   readonly icon = input<string>('info');
   readonly tone = input<DismissibleBannerTone>('primary');
   readonly role = input<'status' | 'alert'>('status');
-  /** False for critical notices: only snooze, never "don't show again". */
+  /** False for legal obligations: only snooze, never "don't show again". */
   readonly allowForever = input<boolean>(true);
-  /** What the X does: `'session'` or a duration in ms (7 days by default). */
-  readonly snooze = input<BannerSnooze>(DEFAULT_BANNER_SNOOZE_MS);
+  /** Longest "remind me later" offered (ms); null = the standard options. */
+  readonly maxSnoozeMs = input<number | null>(null);
+  /**
+   * Version a "don't show again" applies to (defaults to `version`). Banners
+   * whose text changes often pass a stable value so it stays definitive.
+   */
+  readonly foreverVersion = input<string | null>(null);
   readonly closeLabel = input<string>('Cerrar aviso');
   /**
    * When set, the title/summary area becomes a button with this aria-label
@@ -178,10 +177,21 @@ export class DismissibleBannerComponent {
   readonly dismissedBy = output<BannerDismissType>();
 
   readonly expanded = signal(false);
+  /** The "¿Cuándo quieres que te lo recordemos?" modal. */
+  readonly modalOpen = signal(false);
   readonly panelId = `dismissible-banner-panel-${++nextPanelId}`;
 
+  private readonly effectiveForeverVersion = computed(
+    () => this.foreverVersion() ?? this.version(),
+  );
+
   readonly dismissed = computed(() =>
-    this.dismissals.isDismissed(this.bannerId(), this.version()),
+    this.dismissals.isDismissed(
+      this.bannerId(),
+      this.version(),
+      undefined,
+      this.effectiveForeverVersion(),
+    ),
   );
 
   /** Critical tones may surface a short CTA at rest on phones. */
@@ -193,45 +203,51 @@ export class DismissibleBannerComponent {
     () => `dismissible-banner dismissible-banner--${this.tone()}`,
   );
 
-  readonly snoozeText = computed(() => {
-    const snooze = this.snooze();
-    if (snooze === 'session') return 'hasta que cierres esta sesión del navegador';
-    const hours = Math.round(snooze / (60 * 60 * 1000));
-    if (snooze % DAY_MS === 0) {
-      const days = snooze / DAY_MS;
-      return days === 1 ? 'por 24 horas' : `por ${days} días`;
-    }
-    return `por ${hours} horas`;
-  });
-
-  readonly closeHint = computed(() => `Ocultar ${this.snoozeText()}`);
+  readonly closeHint = 'Ocultar: elige cuándo recordártelo';
 
   toggle(): void {
     this.expanded.update((open) => !open);
   }
 
+  /** X: asks when to remind (the banner stays until the user chooses). */
   close(): void {
-    this.moveFocusOut();
-    this.dismissals.snooze(this.bannerId(), this.version(), this.snooze());
-    this.expanded.set(false);
+    this.modalOpen.set(true);
+  }
+
+  /** Applies the modal choice: snooze N ms, or don't show again. */
+  apply(choice: BannerDismissChoice): void {
+    if (choice.kind === 'forever') {
+      if (!this.allowForever()) return;
+      this.hide(() =>
+        this.dismissals.dismissForever(this.bannerId(), this.effectiveForeverVersion()),
+      );
+      this.dismissedBy.emit('forever');
+      return;
+    }
+    const max = this.maxSnoozeMs();
+    const ms = max === null ? choice.ms : Math.min(choice.ms, max);
+    this.hide(() => this.dismissals.snooze(this.bannerId(), this.version(), ms));
     this.dismissedBy.emit('snoozed');
   }
 
-  dismissForever(): void {
-    if (!this.allowForever()) return;
+  private hide(write: () => void): void {
+    this.modalOpen.set(false);
     this.moveFocusOut();
-    this.dismissals.dismissForever(this.bannerId(), this.version());
+    write();
     this.expanded.set(false);
-    this.dismissedBy.emit('forever');
+    // The modal restores focus to the X while the banner is being removed:
+    // once rendering settles, make sure focus did not fall to <body>.
+    setTimeout(() => this.moveFocusOut(), 0);
   }
 
   /**
-   * The focused button is about to disappear: hand focus to the page's
+   * The focused control is about to disappear: hand focus to the page's
    * `<main>` so keyboard and screen-reader users do not land on `<body>`.
    */
   private moveFocusOut(): void {
     const active = this.document.activeElement;
-    if (!active || !this.host.nativeElement.contains(active)) return;
+    const lost = !active || active === this.document.body;
+    if (!lost && !this.host.nativeElement.contains(active)) return;
     const main = this.document.querySelector<HTMLElement>('main');
     if (!main) return;
     if (!main.hasAttribute('tabindex')) {
