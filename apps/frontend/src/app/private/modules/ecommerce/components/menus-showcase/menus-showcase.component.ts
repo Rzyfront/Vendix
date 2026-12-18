@@ -230,6 +230,7 @@ export const LOADING_SKELETON_CARDS = 8;
                   class="dish-quick-btn"
                   [attr.aria-label]="quickLabel()"
                   [attr.aria-haspopup]="needsSelector(dish) ? 'dialog' : null"
+                  [attr.aria-disabled]="quickAddBusy() ? 'true' : null"
                   [title]="quickLabel()"
                   (click)="onQuickAdd($event, dish)"
                 >
@@ -637,6 +638,11 @@ export const LOADING_SKELETON_CARDS = 8;
         outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
         outline-offset: 2px;
       }
+      .dish-quick-btn[aria-disabled='true'] {
+        color: var(--color-text-secondary);
+        cursor: not-allowed;
+        filter: opacity(0.55);
+      }
 
       .dish-body {
         padding: 0.82rem 0.85rem 0.9rem;
@@ -913,6 +919,11 @@ export class MenusShowcaseComponent implements OnInit {
     return ADD_TO_ORDER_LABEL;
   }
 
+  /** En mesa, un plato se está enviando: los demás botones rápidos esperan. */
+  quickAddBusy(): boolean {
+    return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
+  }
+
   /** El plato tiene algo que elegir antes de agregarse. */
   needsSelector(item: MenuItem): boolean {
     return (
@@ -1170,6 +1181,7 @@ export class MenusShowcaseComponent implements OnInit {
    * qty fija de 1 — al carrito ecommerce, o a la mesa en sesión dine-in open_tab. */
   onQuickAdd(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
+    if (this.quickAddBusy()) return;
     if (!item.is_available_now || item.is_sold_out) return;
     if (
       item.product &&

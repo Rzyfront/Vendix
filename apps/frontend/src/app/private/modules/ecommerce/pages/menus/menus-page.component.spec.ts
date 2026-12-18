@@ -51,10 +51,12 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
   let toastError: jasmine.Spy;
   const isOpenTab = signal(false);
   const isActive = signal(false);
+  const isAddingOrder = signal(false);
 
   beforeEach(() => {
     isOpenTab.set(false);
     isActive.set(false);
+    isAddingOrder.set(false);
     toastError = jasmine.createSpy('error');
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
@@ -71,7 +73,7 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
         { provide: StoreUiService, useValue: {} },
         {
           provide: TableContextService,
-          useValue: { isOpenTab, isActive, hideDineInPurchase: signal(false) },
+          useValue: { isOpenTab, isActive, isAddingOrder, hideDineInPurchase: signal(false) },
         },
         {
           provide: StoreSeoService,
@@ -122,6 +124,25 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
     expect(sent).toBe(1);
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('mesa: mientras se envía un plato, los demás botones esperan; fuera de la mesa no', () => {
+    isAddingOrder.set(true);
+    expect(component.quickAddBusy()).toBeFalse();
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+
+    isOpenTab.set(true);
+    isActive.set(true);
+    expect(component.quickAddBusy()).toBeTrue();
+    const click = new Event('click', { cancelable: true });
+    component.onQuickAdd(click, makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(click.defaultPrevented).toBeTrue(); // tampoco abre el detalle
+
+    isAddingOrder.set(false);
+    component.onQuickAdd(new Event('click'), makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(2);
   });
 
   it('si el servidor rechaza, avisa el error y no confirma', () => {

@@ -352,6 +352,12 @@
   transform: translateY(0);
 }
 
+.dish-quick-btn[aria-disabled='true'] {
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+  filter: opacity(0.55);
+}
+
 .dish-body {
   padding: 0.82rem 0.85rem 0.9rem;
   flex: 1;
