@@ -27,7 +27,7 @@ import { NextAvailableNoticeComponent } from '../../components/next-available-no
 import { CartService } from '../../services/cart.service';
 import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { WishlistService } from '../../services/wishlist.service';
-import { StoreUiService } from '../../services/store-ui.service';
+import { ADD_TO_ORDER_LABEL, StoreUiService } from '../../services/store-ui.service';
 import { TableContextService } from '../../services/table-context.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
@@ -38,6 +38,8 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ShareModalComponent } from '../../components/share-modal/share-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSeoService } from '../../services/store-seo';
+import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
+import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
 type AvailabilityDisplay = 'hide' | 'badge';
 
@@ -70,6 +72,8 @@ interface RenderMenu extends PublicMenu {
     IconComponent,
     ShareModalComponent,
     NextAvailableNoticeComponent,
+    ProductQuickViewModalComponent,
+    ViewFocusDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './menus-page.component.html',
@@ -100,6 +104,34 @@ export class MenusPageComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly tenantFacade = inject(TenantFacade);
   private readonly destroyRef = inject(DestroyRef);
+
+  /** QUI-1290: slug del plato cuyo selector de variantes/adiciones está abierto. */
+  readonly selectorSlug = signal<string | null>(null);
+
+  /** «Agregar a mi cuenta» en mesa QR; si no, «Agregar a la orden». */
+  quickLabel(): string {
+    if (this.tableContext.isOpenTab()) return 'Agregar a mi cuenta';
+    return ADD_TO_ORDER_LABEL;
+  }
+
+  /** El plato tiene algo que elegir antes de agregarse. */
+  needsSelector(item: MenuItem): boolean {
+    return (
+      !!item.product &&
+      (!!item.product.has_variants ||
+        this.productOptions.hasOptions(item.product.id))
+    );
+  }
+
+  /** El selector ya agregó (mesa o carrito); solo se confirma. */
+  onSelectorAdded(): void {
+    this.selectorSlug.set(null);
+    if (!this.tableContext.isOpenTab()) this.confirmAdded();
+  }
+
+  private confirmAdded(): void {
+    this.toastService.success('Plato agregado a la orden');
+  }
 
   readonly isLoading = signal(true);
   readonly availabilityDisplay = signal<AvailabilityDisplay>('hide');
@@ -287,8 +319,9 @@ export class MenusPageComponent implements OnInit {
       (item.product.has_variants ||
         this.productOptions.hasOptions(item.product.id))
     ) {
+      // QUI-1290: el selector se abre aquí, sin ir al detalle.
       const slug = item.product?.slug;
-      if (slug) this.router.navigate(['/products', slug]);
+      if (slug) this.selectorSlug.set(slug);
       return;
     }
     this.addToCartOrTab(item);
@@ -307,7 +340,7 @@ export class MenusPageComponent implements OnInit {
     const isMesa = this.tableContext.isOpenTab();
     const result = this.cartService.addProduct(product.id, qty);
     if (isMesa) return; // mesa path toasts internally inside addProduct
-    const done = () => this.toastService.success('Plato agregado al carrito');
+    const done = () => this.confirmAdded();
     if (result) {
       result.subscribe({ next: done });
     } else {

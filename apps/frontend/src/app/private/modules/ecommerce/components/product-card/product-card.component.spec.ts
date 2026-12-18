@@ -1,0 +1,258 @@
+import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+
+import { ProductCardComponent } from './product-card.component';
+import { EcommerceProduct } from '../../services/catalog.service';
+import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
+import { TableContextService } from '../../services/table-context.service';
+import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
+import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+
+/** Doble del selector: el real carga el producto por HTTP. */
+@Component({
+  selector: 'app-product-quick-view-modal',
+  standalone: true,
+  template: '<div class="stub-selector">{{ addLabel() }}</div>',
+})
+class QuickViewStubComponent {
+  readonly isOpen = input<boolean>(false);
+  readonly productSlug = input<string | null>(null);
+  readonly addLabel = input<string>('');
+  readonly closed = output<void>();
+  readonly addedToCart = output<unknown>();
+}
+
+function makeProduct(overrides: Partial<EcommerceProduct> = {}): EcommerceProduct {
+  return {
+    id: 7,
+    name: 'Hamburguesa',
+    slug: 'hamburguesa',
+    description: null,
+    base_price: 20000,
+    sku: null,
+    stock_quantity: 10,
+    track_inventory: true,
+    available_stock: 10,
+    is_available: true,
+    final_price: 20000,
+    image_url: null,
+    brand: null,
+    categories: [],
+    ...overrides,
+  } as EcommerceProduct;
+}
+
+describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', () => {
+  let fixture: ComponentFixture<ProductCardComponent>;
+  let router: Router;
+  const isOpenTab = signal(false);
+  const hideDineInPurchase = signal(false);
+  let addProduct: jasmine.Spy;
+  let hasOptions: jasmine.Spy;
+  let toastSuccess: jasmine.Spy;
+
+  beforeEach(() => {
+    isOpenTab.set(false);
+    hideDineInPurchase.set(false);
+    addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
+    hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
+    toastSuccess = jasmine.createSpy('success');
+
+    TestBed.configureTestingModule({
+      imports: [ProductCardComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: CartService, useValue: { addProduct } },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
+        { provide: ToastService, useValue: { success: toastSuccess } },
+        {
+          provide: TableContextService,
+          useValue: { isOpenTab, hideDineInPurchase },
+        },
+        {
+          provide: TenantFacade,
+          useValue: { domainConfig: signal(null), getCurrentDomainConfig: () => null },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            currencyCode: signal('COP'),
+            format: (v: number) => `$ ${v}`,
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(ProductCardComponent, {
+      remove: { imports: [ProductQuickViewModalComponent] },
+      add: { imports: [QuickViewStubComponent] },
+    });
+    router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+  });
+
+  async function render(product: EcommerceProduct): Promise<HTMLElement> {
+    fixture = TestBed.createComponent(ProductCardComponent);
+    fixture.componentRef.setInput('product', product);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function quickBtn(el: HTMLElement): HTMLButtonElement | null {
+    return el.querySelector<HTMLButtonElement>('[data-testid="quick-cart-btn"]');
+  }
+
+  it('la píldora dice «Agregar a la orden» (texto y nombre accesible)', async () => {
+    const el = await render(makeProduct());
+    const btn = quickBtn(el)!;
+    expect(btn.getAttribute('aria-label')).toBe('Agregar a la orden');
+    expect(btn.querySelector('.quick-cart-label--full')!.textContent!.trim()).toBe(
+      'Agregar a la orden',
+    );
+    expect(btn.querySelector('.quick-cart-label--short')!.textContent!.trim()).toBe('Agregar');
+  });
+
+  it('nunca dice «Agregar al carrito» (mismo texto en restaurante y comercio)', async () => {
+    const el = await render(makeProduct());
+    expect(el.textContent).not.toContain('Agregar al carrito');
+  });
+
+  it('producto simple: tocar la píldora agrega, confirma y NO abre el detalle', async () => {
+    const el = await render(makeProduct());
+    const emitted: EcommerceProduct[] = [];
+    fixture.componentInstance.add_to_cart.subscribe((p) => emitted.push(p));
+
+    quickBtn(el)!.click();
+    await fixture.whenStable();
+
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1);
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('Hamburguesa agregado a la orden');
+    expect(emitted.length).toBe(1);
+  });
+
+  it('con variantes: abre el selector en la tarjeta, no agrega ni navega', async () => {
+    const el = await render(makeProduct({ variant_count: 3 }));
+    expect(quickBtn(el)!.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(el.querySelector('.stub-selector')).toBeNull();
+
+    quickBtn(el)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+    const selector = el.querySelector('.stub-selector');
+    expect(selector).not.toBeNull();
+    expect(selector!.textContent!.trim()).toBe('Agregar a la orden');
+  });
+
+  it('con adiciones (QUI-1277): abre el selector para elegirlas antes de agregar', async () => {
+    hasOptions.and.returnValue(true);
+    const el = await render(makeProduct());
+    quickBtn(el)!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(el.querySelector('.stub-selector')).not.toBeNull();
+  });
+
+  it('con varias presentaciones: abre el selector', async () => {
+    const el = await render(makeProduct({ sale_unit_count: 2 } as Partial<EcommerceProduct>));
+    quickBtn(el)!.click();
+    fixture.detectChanges();
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(el.querySelector('.stub-selector')).not.toBeNull();
+  });
+
+  it('tras agregar desde el selector: lo cierra y confirma', async () => {
+    const el = await render(makeProduct({ variant_count: 2 }));
+    quickBtn(el)!.click();
+    fixture.detectChanges();
+
+    fixture.componentInstance.onSelectorAdded();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(el.querySelector('.stub-selector')).toBeNull();
+    expect(toastSuccess).toHaveBeenCalledWith('Hamburguesa agregado a la orden');
+  });
+
+  it('tocar el resto de la tarjeta sigue abriendo el detalle', async () => {
+    const el = await render(makeProduct());
+    (el.querySelector('.product-name') as HTMLElement).click();
+    expect(router.navigate).toHaveBeenCalledWith(['/products', 'hamburguesa']);
+    expect(addProduct).not.toHaveBeenCalled();
+  });
+
+  it('producto agotado: no hay botón para agregar', async () => {
+    const el = await render(makeProduct({ is_available: false, available_stock: 0 }));
+    expect(quickBtn(el)).toBeNull();
+  });
+
+  it('plato fuera de horario: no hay botón para agregar', async () => {
+    const el = await render(makeProduct({ is_available_now: false } as Partial<EcommerceProduct>));
+    expect(quickBtn(el)).toBeNull();
+  });
+
+  it('servicio con reserva: se mantiene «Agendar» y va a la reserva', async () => {
+    const el = await render(
+      makeProduct({ product_type: 'service', requires_booking: true } as Partial<EcommerceProduct>),
+    );
+    const btn = quickBtn(el)!;
+    expect(btn.getAttribute('aria-label')).toBe('Agendar');
+    btn.click();
+    expect(router.navigate).toHaveBeenCalledWith(['/book', 7]);
+    expect(addProduct).not.toHaveBeenCalled();
+  });
+
+  it('cuenta de mesa por QR: «Agregar a mi cuenta», píldora compacta y sin doble aviso', async () => {
+    isOpenTab.set(true);
+    const el = await render(makeProduct());
+    const btn = quickBtn(el)!;
+    expect(btn.getAttribute('aria-label')).toBe('Agregar a mi cuenta');
+    expect(btn.classList).toContain('quick-cart-btn--compact');
+
+    btn.click();
+    await fixture.whenStable();
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1);
+    // El aviso de la mesa lo da `cartService.addProduct`.
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('computador: con foco en la tarjeta la píldora muestra el texto', async () => {
+    const el = await render(makeProduct());
+    // TestBed monta la tarjeta en el documento: el foco dispara :focus-within.
+    const btn = quickBtn(el)!;
+    const full = btn.querySelector('.quick-cart-label--full') as HTMLElement;
+    expect(getComputedStyle(full).opacity).toBe('0');
+
+    btn.focus();
+    await new Promise((r) => setTimeout(r, 350));
+    expect(Number(getComputedStyle(full).opacity)).toBe(1);
+    expect(parseFloat(getComputedStyle(full).maxWidth)).toBeGreaterThan(0);
+  });
+
+  it('celular: la píldora se expande cuando la tarjeta está en el foco (clase is-view-focus)', async () => {
+    const el = await render(makeProduct());
+    const css = Array.from(document.querySelectorAll('style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n');
+    // Táctil se detecta por capacidad, no por ancho de pantalla.
+    expect(css).toMatch(/@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)/);
+    expect(css).toMatch(/is-view-focus[^{]*quick-cart-label--full/);
+    // Sin animación: la píldora visible directo en celular.
+    expect(css).toMatch(/prefers-reduced-motion:\s*reduce\)\s*and\s*\(hover:\s*none\)/);
+    // La tarjeta lleva la directiva del foco de pantalla.
+    expect(el.querySelector('article.product-card')!.hasAttribute('appviewfocus')).toBeTrue();
+  });
+});

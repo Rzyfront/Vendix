@@ -299,8 +299,8 @@ import {
                   [disabled]="purchaseDisabled()"
                   (clicked)="onAddToCart()"
                 >
-                  <app-icon slot="icon" name="shopping-cart" [size]="18" />
-                  Agregar al carrito
+                  <app-icon slot="icon" [name]="tableContext.isOpenTab() ? 'concierge-bell' : 'shopping-cart'" [size]="18" />
+                  {{ addLabel() }}
                 </app-button>
                 <app-button
                   variant="outline"
@@ -312,17 +312,20 @@ import {
                 </app-button>
               </div>
 
-              <!-- Buy Now -->
-              <app-button
-                variant="primary"
-                size="md"
-                [fullWidth]="true"
-                [disabled]="purchaseDisabled()"
-                (clicked)="onBuyNow()"
-              >
-                <app-icon slot="icon" [name]="prod.requires_booking && prod.product_type === 'service' ? 'calendar-check' : 'shopping-bag'" [size]="18" />
-                {{ prod.requires_booking && prod.product_type === 'service' ? 'Agendar ahora' : 'Comprar ahora' }}
-              </app-button>
+              <!-- Buy Now — no aplica en la cuenta de mesa (QR): lleva a /cart,
+                   que la mesa no usa. -->
+              @if (!tableContext.isOpenTab()) {
+                <app-button
+                  variant="primary"
+                  size="md"
+                  [fullWidth]="true"
+                  [disabled]="purchaseDisabled()"
+                  (clicked)="onBuyNow()"
+                >
+                  <app-icon slot="icon" [name]="prod.requires_booking && prod.product_type === 'service' ? 'calendar-check' : 'shopping-bag'" [size]="18" />
+                  {{ prod.requires_booking && prod.product_type === 'service' ? 'Agendar ahora' : 'Comprar ahora' }}
+                </app-button>
+              }
             }
 
             <!-- View Full Details Link -->
@@ -711,6 +714,12 @@ export class ProductQuickViewModalComponent {
   readonly productSlug = input<string | null>(null);
   readonly closed = output<void>();
   readonly addedToCart = output<ProductDetail>();
+  /**
+   * Texto del botón de agregar (QUI-1290). Por defecto el de siempre; la
+   * tarjeta pasa «Agregar a la orden» en restaurantes o «Agregar a mi cuenta»
+   * en la cuenta de mesa por QR.
+   */
+  readonly addLabel = input<string>('Agregar al carrito');
 
   readonly product = signal<ProductDetail | null>(null);
   readonly selectedVariant = signal<ProductVariantDetail | null>(null);
