@@ -9,6 +9,7 @@ import {
   viewChild,
   viewChildren,
   afterNextRender,
+  untracked,
 } from '@angular/core';
 import {
   applyCustomerParam,
@@ -144,7 +145,10 @@ import { PosQueueService } from './services/pos-queue.service';
 import { PosSessionOpenModalComponent } from './components/pos-session-open-modal.component';
 import { PosSessionCloseModalComponent } from './components/pos-session-close-modal.component';
 import { PosCashMovementModalComponent } from './components/pos-cash-movement-modal.component';
-import { PosSessionDetailModalComponent } from './components/pos-session-detail-modal.component';
+import {
+  PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
+} from './components/pos-session-detail-modal.component';
 import { PosScheduleModalComponent } from './components/pos-schedule-modal.component';
 import { PosHeaderDropdownComponent } from './components/pos-header-dropdown.component';
 import { BookingSchedulerModalComponent } from '../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
@@ -1390,6 +1394,19 @@ export class PosComponent {
 
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
+
+    // QUI-1288 — de vuelta de una orden abierta desde el detalle de la sesión
+    // de caja: se reabre el detalle cuando la sesión activa es esa.
+    const returnSessionId = signal(takeCashSessionReturnParam());
+    effect(() => {
+      const id = returnSessionId();
+      if (id != null && this.activeSession()?.id === id) {
+        untracked(() => {
+          returnSessionId.set(null);
+          this.showSessionDetailModal.set(true);
+        });
+      }
+    });
 
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL

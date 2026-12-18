@@ -40,10 +40,12 @@ const RESULT: SessionProductsResult = {
     },
   ],
   visible_totals: {
+    mixed_units: true,
     sold_quantity: 3.75, returned_quantity: 1, net_quantity: 2.75, gross_amount: 16000,
     discount_amount: 1000, tax_amount: 1710, net_amount: 16710, sold_amount: 19710, returned_amount: 3000,
   },
   totals: {
+    mixed_units: true,
     sold_quantity: 3.75, returned_quantity: 1, net_quantity: 2.75, gross_amount: 16000,
     discount_amount: 1000, tax_amount: 1710, net_amount: 16710, sold_amount: 19710, returned_amount: 3000,
   },
@@ -106,6 +108,23 @@ describe('QUI-1288 · productos vendidos por sesión', () => {
       jasmine.clock().tick(350);
       return fixture.componentInstance;
     }
+
+    it('con unidades mezcladas (und y kg) el pie no suma cantidades', () => {
+      const c = render();
+      expect(c.totalQty(RESULT.visible_totals, 'net_quantity')).toBe('—');
+      expect(c.totalQty({ ...RESULT.visible_totals, mixed_units: false }, 'net_quantity')).toBe('2,75');
+    });
+
+    it('cuadre: la venta con anticipo cobrado en otra sesión se explica', () => {
+      const note = reconciliationNote(
+        {
+          close_sales_amount: 17000, products_sold_amount: 22000, difference: 5000, matches: false,
+          causes: [{ kind: 'service_deposit_orders', count: 1, amount: 5000 }],
+        },
+        fmt,
+      );
+      expect(note).toContain('1 venta con anticipo cobrado en otra sesión, que el cierre no cuenta (+$5000)');
+    });
 
     it('pide los productos de la sesión y expone filas, totales y cuadre', () => {
       const c = render();

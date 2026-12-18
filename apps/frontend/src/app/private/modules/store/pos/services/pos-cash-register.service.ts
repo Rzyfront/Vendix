@@ -251,7 +251,8 @@ export interface CashSessionCloseReport {
   /** QUI-1288 — solo con «Incluir productos vendidos en el cierre» activa. */
   products_sold?: {
     rows: { name: string; unit: string | null; net_quantity: number; net_amount: number }[];
-    totals: { net_quantity: number; net_amount: number };
+    /** `net_quantity` null cuando las filas mezclan unidades (und y kg). */
+    totals: { net_quantity: number | null; net_amount: number };
   };
   generated_at: string;
 }
@@ -280,12 +281,16 @@ export interface SessionProductRow {
 export type SessionProductTotals = Omit<
   SessionProductRow,
   'row_key' | 'product_id' | 'product_variant_id' | 'product_name' | 'variant_name' | 'sku' | 'unit'
->;
+> & {
+  /** true si las filas mezclan unidades: las cantidades totales no se muestran. */
+  mixed_units: boolean;
+};
 
 export type SessionProductReconciliationKind =
   | 'registered_here_not_collected'
   | 'collected_here_registered_elsewhere'
   | 'fully_refunded_orders'
+  | 'service_deposit_orders'
   | 'other';
 
 export interface SessionProductsResult {

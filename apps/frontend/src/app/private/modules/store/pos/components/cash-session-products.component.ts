@@ -9,6 +9,7 @@ import {
   PosCashRegisterService,
   SessionProductRow,
   SessionProductSort,
+  SessionProductTotals,
   SessionProductsResult,
 } from '../services/pos-cash-register.service';
 
@@ -39,6 +40,8 @@ export function reconciliationNote(
         return `${plural(c.count, 'cobro de una venta de otra sesión', 'cobros de ventas de otras sesiones')} (${amount})`;
       case 'fully_refunded_orders':
         return `${plural(c.count, 'venta reembolsada por completo', 'ventas reembolsadas por completo')} que el cierre saca de ventas (${amount})`;
+      case 'service_deposit_orders':
+        return `${plural(c.count, 'venta con anticipo cobrado en otra sesión', 'ventas con anticipo cobrado en otra sesión')}, que el cierre no cuenta (${amount})`;
       default:
         return `redondeos o líneas devueltas antes de entregar (${amount})`;
     }
@@ -147,9 +150,9 @@ const SORT_OPTIONS: { value: SessionProductSort; label: string }[] = [
               <tfoot>
                 <tr>
                   <td class="csp-left">Total</td>
-                  <td>{{ num(res.visible_totals.sold_quantity) }}</td>
-                  <td>{{ num(res.visible_totals.returned_quantity) }}</td>
-                  <td>{{ num(res.visible_totals.net_quantity) }}</td>
+                  <td>{{ totalQty(res.visible_totals, 'sold_quantity') }}</td>
+                  <td>{{ totalQty(res.visible_totals, 'returned_quantity') }}</td>
+                  <td>{{ totalQty(res.visible_totals, 'net_quantity') }}</td>
                   <td>{{ res.visible_totals.gross_amount | currency }}</td>
                   <td>{{ res.visible_totals.discount_amount | currency }}</td>
                   <td>{{ res.visible_totals.tax_amount | currency }}</td>
@@ -180,7 +183,13 @@ const SORT_OPTIONS: { value: SessionProductSort; label: string }[] = [
             }
             <li class="csp-card csp-card-total">
               <div class="csp-card-top">
-                <span>Total ({{ num(res.visible_totals.net_quantity) }} netos)</span>
+                <span>
+                  @if (res.visible_totals.mixed_units) {
+                    Total
+                  } @else {
+                    Total ({{ num(res.visible_totals.net_quantity) }} netos)
+                  }
+                </span>
                 <span>{{ res.visible_totals.net_amount | currency }}</span>
               </div>
             </li>
@@ -307,6 +316,14 @@ export class CashSessionProductsComponent {
 
   qty(value: number, unit: string | null): string {
     return formatProductQuantity(value, unit);
+  }
+
+  /** Total de cantidad del pie; «—» si mezcla unidades (und con kg no se suman). */
+  totalQty(
+    t: SessionProductTotals,
+    key: 'sold_quantity' | 'returned_quantity' | 'net_quantity',
+  ): string {
+    return t.mixed_units ? '—' : this.num(t[key]);
   }
 
   num(value: number): string {

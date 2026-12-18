@@ -1390,6 +1390,17 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
+/** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
+export function isInternalReturnUrl(url: string | null | undefined): url is string {
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !url.includes('\\') &&
+    !/^\/[^?#]*:/.test(url)
+  );
+}
+
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
@@ -1522,6 +1533,11 @@ export class OrderDetailsPageComponent {
   readonly listReturnQuery = signal<Record<string, string> | undefined>(
     undefined,
   );
+  /**
+   * QUI-1288 — ruta del «Volver». Por defecto el listado; si se llegó desde el
+   * detalle de una sesión de caja (`return_to`), esa pantalla con la sesión.
+   */
+  readonly backRoute = signal('/admin/orders');
   /**
    * C.9 CP-pos-exclusive-tax-double-charge — entrada del diccionario de alerta
    * fiscal para el `fiscal_alert_code` de la orden; `null` = sin banner. El
@@ -3783,14 +3799,26 @@ export class OrderDetailsPageComponent {
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
-        const back: Record<string, string> = {};
-        for (const key of qp.keys) {
-          const value = qp.get(key);
-          if (value != null) back[key] = value;
+        const returnTo = qp.get('return_to');
+        if (isInternalReturnUrl(returnTo)) {
+          const tree = this.router.parseUrl(returnTo);
+          this.backRoute.set(returnTo.split(/[?#]/)[0]);
+          const rq: Record<string, string> = {};
+          for (const [k, v] of Object.entries(tree.queryParams)) {
+            if (typeof v === 'string') rq[k] = v;
+          }
+          this.listReturnQuery.set(Object.keys(rq).length > 0 ? rq : undefined);
+        } else {
+          this.backRoute.set('/admin/orders');
+          const back: Record<string, string> = {};
+          for (const key of qp.keys) {
+            const value = qp.get(key);
+            if (value != null) back[key] = value;
+          }
+          this.listReturnQuery.set(
+            Object.keys(back).length > 0 ? back : undefined,
+          );
         }
-        this.listReturnQuery.set(
-          Object.keys(back).length > 0 ? back : undefined,
-        );
         if (this.orderId) {
           // Carril B - B3: abre el SSE del detalle filtrado por esta orden.
           // Idempotente: si navegamos a otra orden, connect() cierra la
