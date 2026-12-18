@@ -1,5 +1,6 @@
 import {
   Component,
+  computed,
   DestroyRef,
   HostListener,
   inject,
@@ -23,6 +24,15 @@ import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
 import { FullscreenService } from '../../services/fullscreen.service';
+import {
+  normalizeUiScale,
+  stepUiScale,
+  uiScaleOption,
+  UiScaleService,
+} from '../../../core/services/ui-scale.service';
+
+/** Espera tras el último − / + antes de guardar: varios toques, un guardado. */
+const UI_SCALE_SAVE_DELAY_MS = 400;
 
 export interface UserMenuOption {
   label: string;
@@ -130,6 +140,49 @@ export interface UserMenuOption {
           </div>
         }
 
+        <!-- QUI-1229: tamaño de la interfaz, rápido (se guarda en la cuenta) -->
+        <div
+          class="ui-scale-row"
+          role="group"
+          aria-labelledby="user-dropdown-ui-scale-label"
+          data-testid="user-dropdown-ui-scale"
+        >
+          <app-icon name="type" [size]="18" class="item-icon"></app-icon>
+          <span id="user-dropdown-ui-scale-label" class="item-label">Tamaño</span>
+          <div class="ui-scale-stepper">
+            <button
+              #decreaseUiScale
+              type="button"
+              class="ui-scale-step"
+              data-testid="ui-scale-decrease"
+              aria-label="Reducir el tamaño de la interfaz"
+              [disabled]="!canDecreaseUiScale()"
+              (click)="changeUiScale(-1, increaseUiScale)"
+            >
+              <app-icon name="minus" [size]="16"></app-icon>
+            </button>
+            <span
+              class="ui-scale-value"
+              data-testid="ui-scale-value"
+              aria-live="polite"
+              >{{ uiScaleLabel() }}</span
+            >
+            <button
+              #increaseUiScale
+              type="button"
+              class="ui-scale-step"
+              data-testid="ui-scale-increase"
+              aria-label="Aumentar el tamaño de la interfaz"
+              [disabled]="!canIncreaseUiScale()"
+              (click)="changeUiScale(1, decreaseUiScale)"
+            >
+              <app-icon name="plus" [size]="16"></app-icon>
+            </button>
+          </div>
+        </div>
+
+        <div class="dropdown-divider"></div>
+
         <div class="dropdown-content">
           @for (option of visibleMenuOptions; track option) {
             <button
@@ -168,12 +221,27 @@ export class UserDropdownComponent implements OnInit {
 
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
+  private uiScaleService = inject(UiScaleService);
+
+  /** Nivel visible (el guardado o el que está por guardarse). */
+  private readonly uiScale = this.uiScaleService.level;
+  readonly uiScaleLabel = computed(() => uiScaleOption(this.uiScale()).label);
+  readonly canDecreaseUiScale = computed(
+    () => stepUiScale(this.uiScale(), -1) !== null,
+  );
+  readonly canIncreaseUiScale = computed(
+    () => stepUiScale(this.uiScale(), 1) !== null,
+  );
+  private uiScaleSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Signal-based properties from facades
   readonly hasNewModules = this.authFacade.hasNewModules;
   readonly newModuleCount = this.authFacade.newModuleCount;
 
-  constructor() {}
+  constructor() {
+    // Un cambio aún sin enviar no se pierde si el menú desaparece.
+    this.destroyRef.onDestroy(() => this.flushUiScaleSave());
+  }
 
   ngOnInit() {
     this.fullscreenService.isFullscreen
@@ -243,7 +311,9 @@ export class UserDropdownComponent implements OnInit {
   menuOptions: UserMenuOption[] = [
     // «Mi perfil» is the only user-settings entry: profile, notifications and
     // preferences are tabs inside it (see my-profile-sections.ts). New user
-    // settings become a section there, never a new option here.
+    // settings become a section there, never a new option here. (The
+    // «Tamaño» − / + row above is a shortcut to an existing preference,
+    // requested for QUI-1229.)
     {
       label: 'Mi perfil',
       icon: 'user',
@@ -317,6 +387,45 @@ export class UserDropdownComponent implements OnInit {
   private elementContains(target: HTMLElement): boolean {
     const element = document.querySelector('.user-dropdown-container');
     return element?.contains(target) || false;
+  }
+
+  /**
+   * − / +: cambia el tamaño al instante (vista previa) y lo guarda en la
+   * cuenta del usuario. El effect de auth lo fija al confirmarse y lo revierte
+   * si el guardado falla. El menú sigue abierto para seguir ajustando.
+   */
+  changeUiScale(direction: -1 | 1, opposite?: HTMLElement): void {
+    const next = stepUiScale(this.uiScale(), direction);
+    if (!next) return;
+    this.uiScaleService.setPreview(next);
+    // En el límite el botón pulsado se deshabilita: el foco del teclado pasa
+    // al otro en vez de perderse.
+    if (!stepUiScale(next, direction)) opposite?.focus();
+    if (this.uiScaleSaveTimer) clearTimeout(this.uiScaleSaveTimer);
+    this.uiScaleSaveTimer = setTimeout(
+      () => this.flushUiScaleSave(),
+      UI_SCALE_SAVE_DELAY_MS,
+    );
+  }
+
+  private flushUiScaleSave(): void {
+    if (!this.uiScaleSaveTimer) return;
+    clearTimeout(this.uiScaleSaveTimer);
+    this.uiScaleSaveTimer = null;
+    const level = this.uiScale();
+    // `PUT /auth/settings` reemplaza `config`: se guarda sobre el vigente.
+    const current = this.authFacade.userSettings?.();
+    const config = current?.config ?? {};
+    const preferences = config.preferences ?? {};
+    if (normalizeUiScale(preferences.ui_scale) === level) {
+      // Volvió al guardado: nada que enviar.
+      this.uiScaleService.setSaved(level);
+      return;
+    }
+    this.authFacade.updateUserSettings(
+      { config: { ...config, preferences: { ...preferences, ui_scale: level } } },
+      { silent: true },
+    );
   }
 
   handleOptionClick(option: UserMenuOption) {

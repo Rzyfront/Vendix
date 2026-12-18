@@ -25,7 +25,8 @@
 const path = require('node:path');
 
 const ROOT_PX = 16;
-const COMPACT = 0.8;
+/** Factor del nivel más pequeño («Más pequeño», UI_SCALE_OPTIONS): decide qué medidas necesitan piso. */
+const SMALLEST = 0.75;
 /** Mayor piso de letra posible (celular): por encima no hace falta `max()`. */
 const FONT_FLOOR_MAX = 12;
 const TOUCH_MIN = 44;
@@ -99,16 +100,16 @@ function scaleValue(prop, value) {
     // `clamp()`, `min()`, `calc()`…: el piso usa la menor medida escrita, así
     // nunca sube la letra por encima de lo que el autor permitió.
     const smallest = FONT_PROP.test(prop) ? smallestLength(value) : null;
-    return smallest !== null && smallest * COMPACT < FONT_FLOOR_MAX
+    return smallest !== null && smallest * SMALLEST < FONT_FLOOR_MAX
       ? `max(min(${num(smallest)}px,var(--ui-font-min,0px)),${scaled})`
       : scaled;
   }
 
   const px = Number(single[1]) * (single[2] === 'rem' ? ROOT_PX : 1);
-  if (FONT_PROP.test(prop) && px > 0 && px * COMPACT < FONT_FLOOR_MAX) {
+  if (FONT_PROP.test(prop) && px > 0 && px * SMALLEST < FONT_FLOOR_MAX) {
     return `max(min(${num(px)}px,var(--ui-font-min,0px)),${scaled})`;
   }
-  if (BOX_PROP.test(prop) && px >= TOUCH_MIN && px * COMPACT < TOUCH_MIN) {
+  if (BOX_PROP.test(prop) && px >= TOUCH_MIN && px * SMALLEST < TOUCH_MIN) {
     return `max(var(--ui-touch-min,0px),${scaled})`;
   }
   return scaled;

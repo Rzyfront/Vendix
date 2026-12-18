@@ -64,8 +64,11 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
         user_settings: { config: { preferences } },
       } as Action);
 
+    login({ theme_mode: 'dark', ui_scale: 'small' });
+    expect(scale.level()).toBe('small');
+    // «Muy grande», retirado, entra como «Grande».
     login({ theme_mode: 'dark', ui_scale: 'xlarge' });
-    expect(scale.level()).toBe('xlarge');
+    expect(scale.level()).toBe('large');
     login({ theme_mode: 'dark' });
     expect(scale.level()).toBe('compact');
     sub.unsubscribe();
@@ -77,11 +80,11 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
       effects.applyThemeEffect$.subscribe(),
       effects.updateUserSettingsFailure$.subscribe(),
     ];
-    scale.setSaved('large');
+    scale.setSaved('medium');
 
     scale.setPreview('normal');
     actions$.next(AuthActions.updateUserSettingsFailure({ error: 'sin conexión' }));
-    expect(scale.level()).withContext('falló: vuelve al guardado').toBe('large');
+    expect(scale.level()).withContext('falló: vuelve al guardado').toBe('medium');
 
     scale.setPreview('normal');
     actions$.next(

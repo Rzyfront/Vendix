@@ -14,10 +14,11 @@
     font-size: calc(100% * var(--ui-scale));
   }
 
+  html[data-ui-scale="small"] { --ui-scale: 0.75; }
   html[data-ui-scale="compact"] { --ui-scale: 0.8; }
+  html[data-ui-scale="medium"] { --ui-scale: 0.9; }
   html[data-ui-scale="normal"] { --ui-scale: 1; }
-  html[data-ui-scale="large"] { --ui-scale: 1.15; }
-  html[data-ui-scale="xlarge"] { --ui-scale: 1.3; }
+  html[data-ui-scale="large"] { --ui-scale: 1.1; }
 
   /* Tamaño fijo, por pedido expreso: los logos del menú lateral y del
      encabezado y los botones de acción de las tarjetas de listados conservan

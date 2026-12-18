@@ -286,7 +286,7 @@ describe('Tamaño de la interfaz · medidas reales', () => {
   );
   afterEach(() => frame?.remove());
 
-  for (const level of ['compact', 'normal', 'large', 'xlarge']) {
+  for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
     it(`celular, ${level}: las tarjetas de métricas no dejan hueco abajo`, async () => {
       frame = await renderAt(390, level, StatsRowSampleComponent);
       const cards = Array.from(frame.contentDocument!.querySelectorAll('.stat-card')) as HTMLElement[];
@@ -315,7 +315,7 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     });
   }
 
-  for (const level of ['compact', 'normal', 'xlarge']) {
+  for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
     for (const state of ['chart', 'empty', 'loading'] as const) {
       it(`celular 390×844, ${level}, ${state}: cada gráfico del panel mide a lo sumo el 35 % del alto`, async () => {
         frame = await renderAt(390, level, DashboardChartsSampleComponent, 844, (c) => {
@@ -335,8 +335,8 @@ describe('Tamaño de la interfaz · medidas reales', () => {
             expect(chart.height).withContext(`${card} gráfico`).toBeGreaterThanOrEqual(120);
             expect(chart.bottom).withContext(`${card} gráfico`).toBeLessThanOrEqual(b.bottom + 0.5);
           } else {
-            if (level !== 'xlarge') {
-              // Nada se recorta ni hace falta desplazar.
+            if (level !== 'large') {
+              // Nada se recorta ni hace falta desplazar (en «Grande» se desplaza, abajo).
               expect(body.scrollHeight).withContext(`${card} ${state} recorte`).toBeLessThanOrEqual(body.clientHeight + 1);
             }
             // Si no cupiera, nada queda por encima del inicio del desplazamiento.
@@ -355,7 +355,7 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     expect(el('[data-t=trend] .chart-container').getBoundingClientRect().height).toBeGreaterThanOrEqual(120);
   });
 
-  for (const level of ['normal', 'xlarge']) {
+  for (const level of ['medium', 'normal', 'large']) {
     it(`celular pequeño 390×667, ${level}, sin datos: el estado vacío no se recorta arriba y se desplaza`, async () => {
       frame = await renderAt(390, level, DashboardChartsSampleComponent, 667, (c) => {
         (c as DashboardChartsSampleComponent).state = 'empty';
@@ -387,7 +387,7 @@ describe('Tamaño de la interfaz · medidas reales', () => {
         chart: Math.round(el(`${card} .chart-container`).getBoundingClientRect().height * 10) / 10,
       }));
     for (const width of [768, 1280]) {
-      for (const level of ['compact', 'normal', 'xlarge']) {
+      for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
         frame = await renderAt(width, level, DashboardChartsSampleComponent);
         const now = measure();
         // Lo mismo sin las clases nuevas = como estaba antes de este ajuste.
@@ -395,13 +395,14 @@ describe('Tamaño de la interfaz · medidas reales', () => {
           node.classList.remove('dashboard-chart-card', 'dashboard-chart-body'),
         );
         expect(now).withContext(`${width} ${level}`).toEqual(measure());
-        expect(now[0].chart).withContext(`${width} ${level} tendencia`).toBeGreaterThanOrEqual(319);
+        // «Más pequeño» lo reduce en proporción (400 px × 0,75 = 300 px).
+        expect(now[0].chart).withContext(`${width} ${level} tendencia`).toBeGreaterThanOrEqual(level === 'small' ? 299 : 319);
         frame.remove();
       }
     }
   });
 
-  for (const level of ['compact', 'normal', 'xlarge']) {
+  for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
     it(`celular, ${level}: se toca en 44 px y se escribe en 16 px`, async () => {
       frame = await renderAt(390, level);
       for (const target of [
@@ -446,7 +447,7 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     });
   }
 
-  for (const level of ['compact', 'normal', 'large', 'xlarge']) {
+  for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
     it(`celular, ${level}: la píldora del control segmentado queda dentro de su carril`, async () => {
       frame = await renderAt(390, level, SegmentedSampleComponent);
       for (const control of ['[data-t=channels]', '[data-t=segmented]']) {
@@ -493,9 +494,51 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     expect(compact.card / before.card).toBeLessThan(0.87);
     expect(compact.body).toBeCloseTo(11.2, 1);
     expect(compact.text).toBe(10);
+    frame.remove();
+    frame = await renderAt(1280, 'medium');
+    const medium = sizes();
+    expect(medium.button / before.button).toBeCloseTo(0.9, 2);
+    expect(medium.icon / before.icon).toBeCloseTo(0.9, 2);
   });
+
+  it('escritorio: «Más pequeño» mide el 75 % y la letra se queda en su piso de 11 px', async () => {
+    const sizes = () => ({
+      button: box('[data-t=button] button').height,
+      icon: box('[data-t=icon] svg').width,
+      body: font('[data-t=body]'),
+      text: font('[data-t=text]'),
+    });
+    frame = await renderAt(1280, null);
+    const before = sizes();
+    frame.remove();
+    frame = await renderAt(1280, 'small');
+    const small = sizes();
+    expect(small.button / before.button).toBeCloseTo(0.75, 2);
+    expect(small.icon / before.icon).toBeCloseTo(0.75, 2);
+    // text-sm (14 px) bajaría a 10,5 px: el piso lo deja en 11.
+    expect(small.body).toBe(11);
+    // Lo que ya era menor que el piso conserva su tamaño, no se achica más.
+    expect(small.text).toBe(10);
+  });
+
+  for (const level of ['small', 'compact', 'medium', 'normal', 'large']) {
+    it(`celular, ${level}: los botones − / + del menú del usuario se tocan en 44 px y la fila cabe`, async () => {
+      frame = await renderAt(390, level, FixedSampleComponent);
+      for (const step of ['[data-testid=ui-scale-decrease]', '[data-testid=ui-scale-increase]']) {
+        expect(box(step).height).withContext(`${level} ${step} alto`).toBeGreaterThanOrEqual(43.9);
+        expect(box(step).width).withContext(`${level} ${step} ancho`).toBeGreaterThanOrEqual(43.9);
+      }
+      const row = box('[data-testid=user-dropdown-ui-scale]');
+      const menu = box('.dropdown-menu');
+      expect(row.right).withContext(`${level} fila dentro del menú`).toBeLessThanOrEqual(menu.right + 0.5);
+      expect(menu.width).withContext(`${level} menú cabe en 390`).toBeLessThanOrEqual(390);
+      const value = el('[data-testid=ui-scale-value]');
+      expect(value.scrollWidth).withContext(`${level} nombre del nivel sin recorte`).toBeLessThanOrEqual(value.clientWidth + 1);
+      expect(font('[data-testid=ui-scale-value]')).withContext(`${level} letra`).toBeGreaterThanOrEqual(12);
+    });
+  }
   describe('tamaño fijo (visto bueno de Rafael)', () => {
-    const levels = ['compact', 'normal', 'large', 'xlarge'];
+    const levels = ['small', 'compact', 'medium', 'normal', 'large'];
     const size = (selector: string) => {
       const { width, height } = box(selector);
       return { width: Math.round(width * 10) / 10, height: Math.round(height * 10) / 10 };
@@ -524,14 +567,31 @@ describe('Tamaño de la interfaz · medidas reales', () => {
       expect(consts.match(/"data-ui-fixed"/g)?.length).toBe(2);
     });
 
-    it('celular: el logo del encabezado mide lo mismo que sin escala', async () => {
-      frame = await renderAt(390, null, FixedSampleComponent);
-      const before = size('.mobile-logo-container');
-      expect(before).toEqual({ width: 32, height: 32 });
-      frame.remove();
-      for (const level of levels) {
+    it('celular: el logo del encabezado mide exactamente lo mismo que el del menú lateral, en todos los niveles', async () => {
+      // Con logo: se mide la imagen, como la ve el usuario.
+      const withLogo = async () => {
+        const doc = frame.contentDocument!;
+        for (const container of ['.mobile-logo-container', '.logo-container']) {
+          const host = doc.querySelector(container)!;
+          const img = doc.createElement('img');
+          // Mismo atributo de encapsulación que el componente, para que le apliquen sus estilos.
+          for (const attr of Array.from(host.attributes)) {
+            if (attr.name.startsWith('_ngcontent')) img.setAttribute(attr.name, '');
+          }
+          img.className = container === '.logo-container' ? 'w-full h-full object-contain' : 'mobile-logo';
+          img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+          host.replaceChildren(img);
+          await img.decode();
+        }
+      };
+      for (const level of [null, ...levels]) {
         frame = await renderAt(390, level, FixedSampleComponent);
-        expect(size('.mobile-logo-container')).withContext(level).toEqual(before);
+        const sidebar = size('.logo-container');
+        expect(sidebar).withContext(`${level} menú lateral`).toEqual({ width: 38.4, height: 38.4 });
+        expect(size('.mobile-logo-container')).withContext(`${level} encabezado`).toEqual(sidebar);
+        await withLogo();
+        expect(size('.mobile-logo-container img')).withContext(`${level} imagen`).toEqual(size('.logo-container img'));
+        expect(size('.mobile-logo-container img')).withContext(`${level} imagen`).toEqual(sidebar);
         frame.remove();
       }
     });

@@ -21,7 +21,7 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
         language: 'es',
         theme_mode: 'dark',
         theme: 'aura',
-        ui_scale: 'large',
+        ui_scale: 'medium',
         agenda_show_cancelled: { calendario: true },
       },
     },
@@ -60,7 +60,7 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
       ],
     });
     const scale = TestBed.inject(UiScaleService);
-    scale.setSaved('large');
+    scale.setSaved('medium');
     const fixture = TestBed.createComponent(SettingsModalComponent);
     await fixture.whenStable();
     const button = (id: string) =>
@@ -68,23 +68,25 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
     return { fixture, scale, button };
   }
 
-  it('muestra los cuatro niveles y marca el guardado', async () => {
-    const { button } = await setup();
-    const labels = ['compact', 'normal', 'large', 'xlarge'].map((l) => button(l).textContent);
-    expect(labels.join('|')).toContain('Compacto');
-    expect(labels.join('|')).toContain('Muy grande');
-    expect(button('large').getAttribute('aria-pressed')).toBe('true');
+  it('muestra los cinco niveles de menor a mayor y marca el guardado', async () => {
+    const { fixture, button } = await setup();
+    const shown = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid^="ui-scale-"]:not([data-testid="ui-scale-reset"])'),
+    ).map((b) => b.textContent?.replace('Aa', '').trim());
+    expect(shown).toEqual(['Más pequeño', 'Compacto', 'Mediano', 'Normal', 'Grande']);
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Muy grande');
+    expect(button('medium').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('elegir previsualiza sin guardar; cerrar sin guardar lo revierte', async () => {
     const { fixture, scale, button } = await setup();
-    button('xlarge').click();
+    button('small').click();
     await fixture.whenStable();
-    expect(scale.level()).toBe('xlarge');
-    expect(button('xlarge').getAttribute('aria-pressed')).toBe('true');
+    expect(scale.level()).toBe('small');
+    expect(button('small').getAttribute('aria-pressed')).toBe('true');
     expect(updateUserSettings).not.toHaveBeenCalled();
     fixture.destroy();
-    expect(scale.level()).toBe('large');
+    expect(scale.level()).toBe('medium');
   });
 
   it('«Restablecer» vuelve a compacto', async () => {
@@ -110,6 +112,6 @@ describe('SettingsModalComponent · tamaño de la interfaz', () => {
     // revierte el effect de auth).
     expect(scale.level()).toBe('normal');
     scale.cancelPreview();
-    expect(scale.level()).withContext('el guardado no se adelantó').toBe('large');
+    expect(scale.level()).withContext('el guardado no se adelantó').toBe('medium');
   });
 });

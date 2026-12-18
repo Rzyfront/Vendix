@@ -1,6 +1,11 @@
 import { DestroyRef, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { UI_SCALE_OPTIONS, UiScaleService } from './ui-scale.service';
+import {
+  UI_SCALE_OPTIONS,
+  UiScaleService,
+  normalizeUiScale,
+  stepUiScale,
+} from './ui-scale.service';
 
 /** Layout de mentira: guarda lo que se ejecuta al destruirlo. */
 function fakeLayout() {
@@ -55,19 +60,53 @@ describe('UiScaleService', () => {
   });
 
   it('al recargar pinta el nivel guardado desde el primer momento', () => {
-    create('large').applyWhile(fakeLayout().ref);
-    expect(attribute()).toBe('large');
+    create('medium').applyWhile(fakeLayout().ref);
+    expect(attribute()).toBe('medium');
   });
 
   it('un valor desconocido cae en compacto', () => {
     expect(create('gigante').level()).toBe('compact');
   });
 
+  it('cinco niveles suaves, de menor a mayor: 75, 80, 90, 100 y 110 %', () => {
+    expect(UI_SCALE_OPTIONS.map(({ level, label, factor }) => [level, label, factor])).toEqual([
+      ['small', 'Más pequeño', 0.75],
+      ['compact', 'Compacto', 0.8],
+      ['medium', 'Mediano', 0.9],
+      ['normal', 'Normal', 1],
+      ['large', 'Grande', 1.1],
+    ]);
+  });
+
+  it('«Muy grande» guardado antes pasa a «Grande»; «Grande» se conserva', () => {
+    expect(normalizeUiScale('xlarge')).toBe('large');
+    expect(normalizeUiScale('large')).toBe('large');
+    for (const { level } of UI_SCALE_OPTIONS) expect(normalizeUiScale(level)).toBe(level);
+    expect(normalizeUiScale(undefined)).toBe('compact');
+    expect(normalizeUiScale(1.15)).toBe('compact');
+    // Al recargar con la sesión guardada también se convierte.
+    const service = create('xlarge');
+    service.applyWhile(fakeLayout().ref);
+    expect(attribute()).toBe('large');
+    expect(service.factor()).toBe(1.1);
+  });
+
+  it('− / + recorren los niveles y se detienen en «Más pequeño» y en «Grande»', () => {
+    expect(stepUiScale('compact', -1)).toBe('small');
+    expect(stepUiScale('small', -1)).toBeNull();
+    expect(stepUiScale('small', 1)).toBe('compact');
+    expect(stepUiScale('compact', 1)).toBe('medium');
+    expect(stepUiScale('medium', 1)).toBe('normal');
+    expect(stepUiScale('normal', 1)).toBe('large');
+    expect(stepUiScale('large', 1)).toBeNull();
+    expect(stepUiScale('large', -1)).toBe('normal');
+  });
+
   it('la vista previa se ve al instante y se puede cancelar', () => {
     const service = create('normal');
     service.applyWhile(fakeLayout().ref);
-    service.setPreview('xlarge');
-    expect(attribute()).toBe('xlarge');
+    service.setPreview('small');
+    expect(attribute()).toBe('small');
     service.cancelPreview();
     expect(attribute()).toBe('normal');
   });
