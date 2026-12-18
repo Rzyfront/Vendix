@@ -134,6 +134,16 @@ import {
   GuardrailDecision,
   GuardrailSurface,
 } from '../../../ai-engine/guardrail/agent-guardrail.service';
+import {
+  DECIDED_BATCH_STATUSES,
+  DecidedBatchRecord,
+  PENDING_BATCH_CONTINUATION_WINDOW_MS,
+  PendingBatchContinuation,
+  buildBatchContextNote,
+  buildBatchContinuationGoal,
+  findUnnarratedDecidedBatch,
+  isDecidedBatchStatus,
+} from './batch-continuation.util';
 
 /**
  * Conversation state key for the tie-breaker reading of the person's reply
@@ -557,7 +567,16 @@ export class AIChatService {
       throw new VendixHttpException(ErrorCodes.AI_CHAT_001);
     }
 
-    return conversation as ConversationWithMessages;
+    const result = conversation as ConversationWithMessages;
+    const pendingBatch = await this.findPendingBatchContinuation(
+      result,
+      context?.user_id,
+    );
+    if (pendingBatch) {
+      result.pending_batch_continuation = pendingBatch;
+    }
+
+    return result;
   }
 
   async listConversations(
@@ -921,6 +940,7 @@ export class AIChatService {
       // Un turno de continuación no lleva texto de la persona.
       content: dto.continuation ? '' : (dto.content ?? ''),
       continuation: dto.continuation,
+      ...(dto.continuation && dto.batch_id ? { batch_id: dto.batch_id } : {}),
       ui_context: dto.ui_context,
       attachment_ids: dto.attachment_ids,
       speak: dto.speak,
@@ -1133,13 +1153,47 @@ export class AIChatService {
     // muda: sin narración y sin continuar con lo que sigue (p. ej. enviar la
     // cotización recién creada). Esos turnos sí corren el loop.
     let continuationPlan: AgentPlan | null = null;
+    let continuationBatch: DecidedBatchRecord | null = null;
+    let claimedBatchId: string | null = null;
     if (intent.continuation) {
+      if (intent.batch_id) {
+        const batch = await this.loadOwnedWriteBatch(
+          conversationId,
+          intent.batch_id,
+          userId,
+        );
+        // Expired, still-proposed, executing or unknown batches never reactivate.
+        if (!batch || !isDecidedBatchStatus(batch.status)) {
+          yield { type: 'done' };
+          return;
+        }
+        // Durable idempotency: already narrated/continued in this conversation.
+        if (this.hasBatchContinuationMessage(conversation.messages, batch.id)) {
+          yield { type: 'done' };
+          return;
+        }
+        // Cross-tab / double-click idempotency: atomic Redis claim.
+        if (typeof this.streamIntents.claimBatchContinuation === 'function') {
+          const won = await this.streamIntents.claimBatchContinuation(
+            conversationId,
+            batch.id,
+            streamId,
+          );
+          if (!won) {
+            yield { type: 'done' };
+            return;
+          }
+          claimedBatchId = batch.id;
+        }
+        continuationBatch = batch;
+      }
       if (intent.continuation === 'rejected')
         await this.planState.rejectPendingObjective(conversationId);
       continuationPlan = await this.planState.getActive(conversationId);
       const durableContinuation =
         await this.durableSessions?.canContinue(conversationId);
       if (
+        !continuationBatch &&
         !continuationPlan &&
         !durableContinuation &&
         this.turnAgentKey(conversation) !== VEX_AGENT_KEY
@@ -1152,6 +1206,56 @@ export class AIChatService {
         await this.planState.markCurrentChangeStep(conversationId, 'rejected');
       }
     }
+
+    let persistedAssistantId: number | null = null;
+    try {
+      yield* this.runValidatedMessageStream(
+        conversationId,
+        streamId,
+        streamStartedAt,
+        turnStartedAt,
+        userId,
+        intent,
+        conversation,
+        continuationPlan,
+        continuationBatch,
+        signal,
+        checkpoint,
+        (id) => {
+          persistedAssistantId = id;
+        },
+      );
+    } finally {
+      if (
+        claimedBatchId &&
+        persistedAssistantId === null &&
+        typeof this.streamIntents.releaseBatchContinuation === 'function'
+      ) {
+        await this.streamIntents.releaseBatchContinuation(
+          conversationId,
+          claimedBatchId,
+          streamId,
+        );
+      }
+    }
+  }
+
+  private async *runValidatedMessageStream(
+    conversationId: number,
+    streamId: string,
+    streamStartedAt: number,
+    turnStartedAt: Date,
+    userId: number | undefined,
+    intent: NonNullable<Awaited<ReturnType<VexiStreamIntentService['consume']>>>,
+    conversation: ConversationWithMessages,
+    continuationPlan: AgentPlan | null,
+    continuationBatch: DecidedBatchRecord | null,
+    signal?: AbortSignal,
+    checkpoint?: (
+      read: () => { objective_id: string; checkpoint: number },
+    ) => void,
+    onAssistantPersisted?: (id: number) => void,
+  ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
     // `assistant` NUEVA (nunca se concatena a la que propuso el plan) enlazada a
@@ -1336,6 +1440,7 @@ export class AIChatService {
     // reason this hold-back exists (the confirmation token) — speaking adds a
     // second set of frames with the same constraint.
     let doneChunk: AIStreamChunk | null = null;
+    let handledBatchId: string | null = continuationBatch?.id ?? null;
 
     if (guardCut) {
       // Same frames as a plain answer: text, spoken when the turn speaks, and
@@ -1351,12 +1456,26 @@ export class AIChatService {
       // off — the same question answered with data over POST and with a shrug
       // over SSE. It now runs the identical loop, narrating each tool call.
       const baseGoal = await this.withBlockSelection(
-        intent.continuation
-          ? CONTINUATION_GOALS[intent.continuation]
-          : intent.content,
+        continuationBatch
+          ? buildBatchContinuationGoal(continuationBatch)
+          : intent.continuation
+            ? CONTINUATION_GOALS[intent.continuation]
+            : intent.content,
         agentKey,
         conversationId,
       );
+      // If the user sent a new message while a recently decided batch had no
+      // reply yet (e.g. wrote while Vex was resuming), fold that real batch
+      // outcome into the turn's system context so Vex sees what was applied
+      // and stamps `continuation_batch_id` once answered.
+      const preemptedBatch =
+        !intent.continuation && agentKey === VEX_AGENT_KEY
+          ? await this.findUnnarratedDecidedBatchForTurn(conversation, userId)
+          : null;
+      if (preemptedBatch) handledBatchId = preemptedBatch.id;
+      const turnSystemNotes = preemptedBatch
+        ? [buildBatchContextNote(preemptedBatch)]
+        : undefined;
       const goal = intent.design_context?.prompt_context
         ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
         : baseGoal;
@@ -1403,6 +1522,7 @@ export class AIChatService {
           continuation: !!intent.continuation,
           storeMemory,
           humanMessage: intent.content ?? undefined,
+          systemNotes: turnSystemNotes,
         },
       );
       if (durableArgs.durable) {
@@ -1688,6 +1808,7 @@ export class AIChatService {
                 : {}),
             }
           : {}),
+        ...(handledBatchId ? { continuation_batch_id: handledBatchId } : {}),
       };
       const created = await this.prisma.ai_messages.create({
         data: {
@@ -1720,6 +1841,7 @@ export class AIChatService {
         },
       });
       assistantMessage = created;
+      onAssistantPersisted?.(created.id);
       await this.attachVexTurnBlocks(vexBlockRefs, created.id);
 
       await this.prisma.ai_conversations.update({
@@ -2446,6 +2568,8 @@ export class AIChatService {
        * is appended to `goal`. Only this text is read as «hazlo»/«sí».
        */
       humanMessage?: string;
+      /** Server-owned internal system notes for this turn only (never client-supplied). */
+      systemNotes?: string[];
     } = {},
   ) {
     if (!this.durableSessions)
@@ -2516,6 +2640,9 @@ export class AIChatService {
       // Durable structured facts take precedence; transcript is a bounded secondary window.
       if (session.context)
         messages.unshift({ role: 'system', content: session.context });
+      for (const note of options.systemNotes ?? []) {
+        if (note?.trim()) messages.push({ role: 'system', content: note });
+      }
       const approval = base.plan_approval;
       return {
         durable: session,
@@ -3306,9 +3433,123 @@ export class AIChatService {
       lastAssistant ??= message.id;
       const meta = message.metadata as Record<string, any> | null;
       if (meta?.continuation) continue;
-      if (meta?.plan || meta?.pending_confirmation) return message.id;
+      const hasWriteBatchBlock =
+        Array.isArray(meta?.blocks) &&
+        meta.blocks.some((b: any) => b?.kind === 'write_batch');
+      if (meta?.plan || meta?.pending_confirmation || hasWriteBatchBlock) {
+        return message.id;
+      }
     }
     return lastAssistant;
+  }
+
+  private hasBatchContinuationMessage(
+    messages: ConversationWithMessages['messages'],
+    batchId: string,
+  ): boolean {
+    return messages.some((m) => {
+      if (m.role !== 'assistant') return false;
+      const meta = m.metadata as Record<string, unknown> | null | undefined;
+      return meta?.continuation_batch_id === batchId;
+    });
+  }
+
+  private async loadOwnedWriteBatch(
+    conversationId: number,
+    batchId: string,
+    userId: number | undefined,
+  ): Promise<DecidedBatchRecord | null> {
+    if (!userId) return null;
+    const delegate = (this.prisma as any).ai_agent_write_batches;
+    if (!delegate || typeof delegate.findFirst !== 'function') return null;
+    try {
+      const row = await delegate.findFirst({
+        where: {
+          id: batchId,
+          conversation_id: conversationId,
+          user_id: userId,
+        },
+        select: {
+          id: true,
+          goal: true,
+          status: true,
+          steps: true,
+          summary: true,
+          finished_at: true,
+        },
+      });
+      return row ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `loadOwnedWriteBatch failed (${batchId}): ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
+  private async findUnnarratedDecidedBatchForTurn(
+    conversation: ConversationWithMessages,
+    userId: number | undefined,
+  ): Promise<DecidedBatchRecord | null> {
+    if (!userId) return null;
+    const delegate = (this.prisma as any).ai_agent_write_batches;
+    if (!delegate || typeof delegate.findMany !== 'function') return null;
+    const since = new Date(Date.now() - PENDING_BATCH_CONTINUATION_WINDOW_MS);
+    try {
+      const batches = (await delegate.findMany({
+        where: {
+          conversation_id: conversation.id,
+          user_id: userId,
+          status: { in: [...DECIDED_BATCH_STATUSES] },
+          finished_at: { gte: since },
+        },
+        orderBy: { finished_at: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          goal: true,
+          status: true,
+          steps: true,
+          summary: true,
+          finished_at: true,
+        },
+      })) as DecidedBatchRecord[];
+      if (!Array.isArray(batches) || batches.length === 0) return null;
+      return findUnnarratedDecidedBatch(batches, conversation.messages ?? []);
+    } catch (error) {
+      this.logger.warn(
+        `findUnnarratedDecidedBatchForTurn failed (${conversation.id}): ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * QUI-1295: on conversation load (`GET /store/ai-chat/conversations/:id`),
+   * detects a recently decided Vex write batch with no subsequent reply yet
+   * and no active continuation lock from another tab.
+   */
+  private async findPendingBatchContinuation(
+    conversation: ConversationWithMessages,
+    userId: number | undefined,
+  ): Promise<PendingBatchContinuation | null> {
+    if (this.conversationAgentKey(conversation) !== VEX_AGENT_KEY) return null;
+    const pending = await this.findUnnarratedDecidedBatchForTurn(
+      conversation,
+      userId,
+    );
+    if (!pending) return null;
+    if (typeof this.streamIntents.isBatchContinuationClaimed === 'function') {
+      const inFlight = await this.streamIntents.isBatchContinuationClaimed(
+        conversation.id,
+        pending.id,
+      );
+      if (inFlight) return null;
+    }
+    return {
+      batch_id: pending.id,
+      continuation: pending.status === 'rejected' ? 'rejected' : 'approved',
+    };
   }
 
   private findPendingProposal(

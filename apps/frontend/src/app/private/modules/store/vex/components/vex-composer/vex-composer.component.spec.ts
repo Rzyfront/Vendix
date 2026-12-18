@@ -24,8 +24,10 @@ describe('VexComposerComponent status line', () => {
     active_context_budget: signal(null),
     voice_mode: signal(false),
     is_agent_typing: signal(false),
+    is_resuming: signal(false),
     stream_progress: signal(''),
     stopStream: jasmine.createSpy('stopStream'),
+    sendMessage: jasmine.createSpy('sendMessage'),
   };
   const presence = {
     state: signal<VexPresenceState>('silent'),
@@ -66,6 +68,8 @@ describe('VexComposerComponent status line', () => {
     store.context_percent.set(19);
     store.context_warning.set(false);
     store.is_agent_typing.set(false);
+    store.is_resuming.set(false);
+    store.sendMessage.calls.reset();
     TestBed.configureTestingModule({
       imports: [VexComposerComponent],
       providers: [
@@ -142,5 +146,18 @@ describe('VexComposerComponent status line', () => {
     expect(status.textContent).toContain('Hablando');
     expect(status.textContent).not.toContain('Detener');
     expect(el.querySelector('[data-testid="vex-presence-stop-reading"]')).toBeNull();
+  });
+
+  it('QUI-1295: allows sending a message while Vex is resuming a card decision', async () => {
+    store.is_agent_typing.set(true);
+    store.is_resuming.set(true);
+    fixture.componentInstance.text.set('Agrégale doble queso');
+    const el = await show(vexAnswer);
+    const sendBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="vex-composer-send-while-resuming"]',
+    );
+    expect(sendBtn).not.toBeNull();
+    sendBtn!.click();
+    expect(store.sendMessage).toHaveBeenCalledWith('Agrégale doble queso', []);
   });
 });

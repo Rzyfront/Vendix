@@ -20,7 +20,12 @@ const SEARCH_DEBOUNCE_MS = 300;
 interface IntentCall {
   conversation_id: number;
   content: string;
-  options?: { skipUserMessage?: boolean; continuation?: string };
+  options?: {
+    skipUserMessage?: boolean;
+    continuation?: string;
+    batchId?: string;
+    speak?: boolean;
+  };
 }
 
 /**
@@ -613,6 +618,88 @@ describe('VexChatStore', () => {
       await open('2');
       expect(store.context_percent()).toBeNull();
       expect(store.context_warning()).toBeFalse();
+    });
+  });
+
+  describe('QUI-1295 · batch continuation, reload resume and writing while resuming', () => {
+    it('continueBatchDecision opens continuation stream with batchId, voice flag and no duplicate local trigger', async () => {
+      await open('1');
+      store.toggleVoiceMode();
+      store.continueBatchDecision('b-445', 'approved', 1);
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0]).toEqual({
+        conversation_id: 1,
+        content: '',
+        options: {
+          continuation: 'approved',
+          batchId: 'b-445',
+          skipUserMessage: true,
+          speak: true,
+        },
+      });
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.is_resuming()).toBeTrue();
+
+      // Second trigger for the same batch id is ignored locally.
+      store.continueBatchDecision('b-445', 'approved', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Listo, ahora propongo la receta.' });
+      api.streams[0].next({ type: 'done', message_id: 201 });
+      api.streams[0].complete();
+
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs[msgs.length - 1].content).toBe('Listo, ahora propongo la receta.');
+      // No fabricated user message.
+      expect(msgs.filter((m) => m.role === 'user').length).toBe(1);
+    });
+
+    it('removes empty placeholder bubble if server returns silent no-op (another tab already resumed)', async () => {
+      await open('1');
+      const beforeCount = store.active_conversation()!.messages.length;
+      store.continueBatchDecision('b-dup', 'approved', 1);
+      await settle();
+      expect(store.active_conversation()!.messages.length).toBe(beforeCount + 1);
+
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+
+      expect(store.active_conversation()!.messages.length).toBe(beforeCount);
+      expect(store.is_resuming()).toBeFalse();
+    });
+
+    it('reload right after approve automatically resumes when server reports pending_batch_continuation', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-reload',
+        continuation: 'approved',
+      };
+      await open('1');
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.batchId).toBe('b-reload');
+      expect(api.intents[0].options?.continuation).toBe('approved');
+    });
+
+    it('writing a message while Vex is resuming preempts continuation and sends user message without losing it', async () => {
+      await open('1');
+      store.continueBatchDecision('b-preempt', 'approved', 1);
+      await settle();
+      expect(store.is_resuming()).toBeTrue();
+
+      store.sendMessage('Ponle doble queso por favor');
+      await settle();
+
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].content).toBe('Ponle doble queso por favor');
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.some((m) => m.role === 'user' && m.content === 'Ponle doble queso por favor')).toBeTrue();
     });
   });
 });
