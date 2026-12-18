@@ -70,6 +70,8 @@ const DAY_VIEW_STACK_METRICS: StackMetrics = { rowPx: 24, togglePx: 20, gapPx: 2
   templateUrl: './calendar-day-view.component.html',
   styleUrls: ['./calendar-day-view.component.scss'],
   host: {
+    'data-ui-dense': '',
+    style: '--ui-scale: 1',
     '[style.--cal-row-px]': 'cssVars.rowPx',
     '[style.--cal-stack-row-px]': 'cssVars.stackRowPx',
     '[style.--cal-stack-toggle-px]': 'cssVars.stackTogglePx',

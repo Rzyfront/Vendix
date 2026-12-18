@@ -212,7 +212,7 @@ export interface MenuItem {
 
       <!-- Logo Section -->
       <div class="sidebar-header">
-        <div class="logo-container" [class.logo-placeholder]="!logoUrl()">
+        <div class="logo-container" data-ui-fixed [class.logo-placeholder]="!logoUrl()">
           @if (logoUrl()) {
             <img
               [src]="logoUrl()"

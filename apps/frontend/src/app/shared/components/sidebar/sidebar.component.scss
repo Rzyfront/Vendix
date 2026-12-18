@@ -125,8 +125,9 @@
 
 .logo-container {
   flex-shrink: 0;
-  width: 2.4rem;
-  height: 2.4rem;
+  /* 2.4rem en px: el logo no sigue el tamaño de la interfaz (`data-ui-fixed`). */
+  width: 38.4px;
+  height: 38.4px;
   border-radius: var(--radius-sm);
   display: flex;
   align-items: center;

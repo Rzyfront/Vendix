@@ -1196,6 +1196,56 @@ input[type='range'].roi-range::-moz-range-thumb {
 }
 
 /* ============================================
+ * GRÁFICOS DEL PANEL PRINCIPAL EN CELULAR (QUI-1229)
+ * Cada tarjeta de gráfico (encabezado + gráfico + leyenda, estado vacío o
+ * cargando) mide como máximo el 35 % del alto visible y nunca más de 390 px,
+ * con 240 px de piso para que el gráfico se lea. Las medidas van en variables
+ * `--ui-*` para que el paso de escala no las multiplique: el techo es de la
+ * pantalla, no del tamaño de la interfaz. En computador y tableta no aplica.
+ * ============================================ */
+@media (max-width: 767px) {
+  div.dashboard-chart-card {
+    --ui-dashboard-chart-h: max(240px, min(35vh, 390px));
+    height: var(--ui-dashboard-chart-h);
+  }
+
+  @supports (height: 1dvh) {
+    div.dashboard-chart-card {
+      --ui-dashboard-chart-h: max(240px, min(35dvh, 390px));
+    }
+  }
+
+  /* El cuerpo toma lo que deja el encabezado; el gráfico y el cargando lo
+     llenan, el estado vacío se centra y, si no cupiera, se desplaza en vez
+     de recortarse: toma el alto de su contenido (no el 100 % del cuerpo, que
+     centraba el desborde por encima) y se centra con márgenes automáticos, que
+     no reparten el desborde hacia arriba, fuera del desplazamiento. */
+  div.dashboard-chart-card > .dashboard-chart-body:not(.hidden) {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  div.dashboard-chart-card > .dashboard-chart-body > app-empty-state {
+    height: auto;
+    margin-block: auto;
+  }
+
+  div.dashboard-chart-card > .dashboard-chart-body > :not(app-empty-state) {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+  }
+
+  /* La hoja del gráfico fija 400 px (`.large`) con su atributo de vista. */
+  div.dashboard-chart-card .chart-container {
+    min-height: 0 !important;
+  }
+}
+
+/* ============================================
  * AURA THEME - Flama viva DENTRO de las superficies
  * Activated via data-theme-preset="aura"
  *
@@ -2215,3 +2265,7 @@ html:has(body > .waybox-modal:not([hidden])) body {
    resetea el fondo de <button>) y de las utilidades. Ver
    src/styles/vendix-ai-style.scss y skills/vendix-ai-style/SKILL.md. */
 @include meta.load-css('styles/vendix-ai-style');
+
+/* ── Tamaño de la interfaz por usuario (QUI-1229) ──
+   Al final: sus mínimos táctiles deben ganar a las utilidades de una clase. */
+@include meta.load-css('styles/ui-scale');

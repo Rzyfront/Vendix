@@ -19,6 +19,7 @@ import { ConfigFacade } from '../config';
 import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
 import { ThemeService } from '../../services/theme.service';
+import { UiScaleService } from '../../services/ui-scale.service';
 import { ManifestService } from '../../services/manifest.service';
 import {
   BrandingConfig,
@@ -60,6 +61,7 @@ export class AuthEffects {
   private authFacade = inject(AuthFacade);
   private appConfigService = inject(AppConfigService);
   private themeService = inject(ThemeService);
+  private uiScaleService = inject(UiScaleService);
   private manifestService = inject(ManifestService);
   private onboardingWizardService = inject(OnboardingWizardService);
   private tokenRefreshTimer = inject(TokenRefreshTimerService);
@@ -669,6 +671,8 @@ export class AuthEffects {
       this.actions$.pipe(
         ofType(AuthActions.updateUserSettingsFailure),
         tap(({ error }) => {
+          // QUI-1229: el tamaño en vista previa no se guardó; vuelve al anterior.
+          this.uiScaleService.cancelPreview();
           const errorMessage =
             typeof error === 'string' ? error : extractApiErrorMessage(error);
           this.toast.error(errorMessage, 'Error al actualizar configuración');
@@ -731,6 +735,7 @@ export class AuthEffects {
           // estilo 'default' (sin tinte de superficies).
           let mode: 'light' | 'dark' | 'system' = 'light';
           let preset: 'default' | 'aura' | 'monocromo' | 'glass' = 'default';
+          let uiScale: unknown;
 
           if (action.user_settings) {
             const prefs =
@@ -744,9 +749,11 @@ export class AuthEffects {
             if (prefs?.theme) {
               preset = prefs.theme as any;
             }
+            uiScale = prefs?.ui_scale;
           }
 
           this.themeService.applyThemePreferences(mode, preset);
+          this.uiScaleService.setSaved(uiScale);
         }),
       ),
     { dispatch: false },

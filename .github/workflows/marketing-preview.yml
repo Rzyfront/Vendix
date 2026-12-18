@@ -29,6 +29,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --test apps/frontend/scripts/marketing-preview.test.cjs
+      # QUI-1229: el paso de compilación que hace seguir a los px el tamaño de la interfaz.
+      - run: node --test apps/frontend/scripts/postcss-ui-scale.test.cjs
       - run: node infra/cloudfront/spa-rewrite.test.cjs
       # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
       - run: node infra/cloudfront/store-routes-drift.test.cjs
