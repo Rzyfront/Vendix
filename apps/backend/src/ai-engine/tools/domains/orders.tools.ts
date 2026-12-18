@@ -2179,6 +2179,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'boolean',
             description: 'Devolver también el costo de envío. Por defecto false.',
           },
+          include_tip: {
+            type: 'boolean',
+            description:
+              'Devolver también la propina (la parte proporcional; toda la pendiente si se devuelven todos los renglones). Por defecto true, como la casilla «Devolver propina» de la pantalla.',
+          },
         },
         required: ['order_id', 'items'],
       },
@@ -2234,6 +2239,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          // QUI-1293 — premarcada, como en la pantalla.
+          include_tip: args.include_tip !== false,
           refund_method: 'original_payment',
           reason: 'Vista previa de reembolso',
         });
@@ -2262,6 +2269,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               total_reembolso: num(calcAny.total_refund),
               techo_maximo: num(calcAny.max_refundable),
               ya_reembolsado: num(calcAny.already_refunded),
+              propina_reembolso: num(calcAny.tip_refund),
               es_total: !!calcAny.is_full_refund,
               por_renglon: (calcAny.items ?? []).map((item: any) => ({
                 order_item_id: item.order_item_id,
@@ -2328,6 +2336,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           include_shipping: {
             type: 'boolean',
             description: 'Devolver también el costo de envío. Por defecto false.',
+          },
+          include_tip: {
+            type: 'boolean',
+            description:
+              'Devolver también la propina (la parte proporcional; toda la pendiente si se devuelven todos los renglones). Por defecto true, como la casilla «Devolver propina» de la pantalla.',
           },
           refund_method: {
             type: 'string',
@@ -2443,6 +2456,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          // QUI-1293 — premarcada, como en la pantalla.
+          include_tip: args.include_tip !== false,
           ...(args.refund_method
             ? { refund_method: String(args.refund_method) }
             : {}),
@@ -2508,6 +2523,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               from: null,
               to: total,
             },
+            ...(num(calc.tip_refund) > 0
+              ? [
+                  {
+                    field: 'propina',
+                    label: 'Propina devuelta (incluida en el monto)',
+                    from: null,
+                    to: num(calc.tip_refund),
+                  },
+                ]
+              : []),
             {
               field: 'cobertura',
               label: 'Cobertura (techo / ya reembolsado)',
@@ -2609,6 +2634,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          // QUI-1293 — premarcada, como en la pantalla.
+          include_tip: args.include_tip !== false,
           ...(args.refund_method
             ? { refund_method: String(args.refund_method) }
             : {}),
