@@ -2502,6 +2502,33 @@ export class CatalogService {
     return Array.from(directProductIds);
   }
 
+  /**
+   * Plato de la carta sin existencia: mismas sumas que el listado y el detalle.
+   * Solo lo afirma cuando ningún canal lo vendería. Servicios, preparados,
+   * combos y productos que se producen no dependen de su propia existencia.
+   */
+  private isMenuItemOutOfStock(product: any): boolean {
+    if (
+      product.is_combo === true ||
+      product.is_batch_produced === true ||
+      product.product_type === 'service' ||
+      product.product_type === 'prepared'
+    ) {
+      return false;
+    }
+    const variants: any[] = product.product_variants ?? [];
+    if (variants.length > 0) {
+      return variants.every(
+        (variant) =>
+          this.resolveEffectiveTracking(product, variant) &&
+          this.sumStockLevelsAvailable(variant.stock_levels) <= 0,
+      );
+    }
+    return (
+      this.resolveEffectiveTracking(product) && this.sumBaseProductStock(product) <= 0
+    );
+  }
+
   // --------------------------------------------------- Fase G menu windows
 
   /**
@@ -2615,6 +2642,19 @@ export class CatalogService {
                     // (no variants) vs "Ver opciones" (has variants) without a
                     // second round-trip. Same source the regular catalog uses.
                     _count: { select: { product_variants: true } },
+                    // Existencia para «Agotado» (misma fuente que el listado).
+                    product_type: true,
+                    track_inventory: true,
+                    is_batch_produced: true,
+                    stock_levels: {
+                      select: { product_variant_id: true, quantity_available: true },
+                    },
+                    product_variants: {
+                      select: {
+                        track_inventory_override: true,
+                        stock_levels: { select: { quantity_available: true } },
+                      },
+                    },
                   },
                 },
               },
@@ -2623,6 +2663,8 @@ export class CatalogService {
         },
       },
     });
+    const allowsOversell =
+      (store?.store_settings?.settings as any)?.inventory?.allow_negative_stock === true;
 
     const mapWindow = (w: {
       id: number;
@@ -2680,7 +2722,10 @@ export class CatalogService {
                   // "Agotado" (off-card + sin quick-add). cart.addItem y checkout
                   // lo rechazan backend-side. Va a nivel item, no del product,
                   // porque es un estado de display del plato en la carta.
-                  is_sold_out: p ? !p.is_sellable : false,
+                  // QUI-1290: también sin existencia, para no descubrirlo al pagar.
+                  is_sold_out: p
+                    ? !p.is_sellable || (!allowsOversell && this.isMenuItemOutOfStock(p))
+                    : false,
                   next_available: isAvail
                     ? null
                     : this.nextAvailableWindow(
