@@ -38,6 +38,11 @@ import {
 import { assertSellerCodeFree, saveSellerCode } from '../sellers/seller-code.util';
 import { UsernameService } from '@common/services/username.service';
 import {
+  ADMIN_UNLOCK_RESET_DATA,
+  ADMIN_UNLOCK_SELECT,
+  AdminPasswordUnlockService,
+} from '../../auth/services/admin-password-unlock.service';
+import {
   STORE_USERNAME_PATTERN,
   normalizeUsername,
 } from '@common/utils/username.util';
@@ -50,6 +55,7 @@ export class StoreUserManagementService {
     private staffProvisioning: StaffProvisioningService,
     private userRoleAssignment: UserRoleAssignmentService,
     private usernames: UsernameService,
+    private adminPasswordUnlock: AdminPasswordUnlockService,
   ) {}
 
   /**
@@ -547,17 +553,28 @@ export class StoreUserManagementService {
 
     // Verify user belongs to this store
     await this.findOne(userId);
+    const lockBefore = await this.prisma.users.findUnique({
+      where: { id: userId },
+      select: ADMIN_UNLOCK_SELECT,
+    });
+    if (!lockBefore) {
+      throw new NotFoundException('User not found in this store');
+    }
 
     const hashed_password = await bcrypt.hash(dto.new_password, 10);
 
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { id: userId },
       data: {
         password: hashed_password,
+        // QUI-1264: la contraseña fijada por un administrador desbloquea.
+        ...ADMIN_UNLOCK_RESET_DATA,
         updated_at: new Date(),
       },
       select: SAFE_USER_SELECT,
     });
+    await this.adminPasswordUnlock.afterPasswordSet(lockBefore, 'store_users');
+    return updated;
   }
 
   /**

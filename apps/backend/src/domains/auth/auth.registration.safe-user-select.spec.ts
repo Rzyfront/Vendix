@@ -108,6 +108,8 @@ describe('AuthService — registration answers with minimal user columns', () =>
         ),
       } as never,
       { send: jest.fn().mockResolvedValue(null) } as never,
+      {} as never,
+      {} as never,
     );
     jest.spyOn(service as any, 'generateTokens').mockResolvedValue({
       access_token: 'access.jwt',

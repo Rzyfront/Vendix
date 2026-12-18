@@ -100,6 +100,7 @@
     "exceljs": "^4.4.0",
     "ioredis": "^5.10.1",
     "mailparser": "3.9.38",
+    "mmdb-lib": "^3.0.5",
     "node-forge": "^1.4.0",
     "nodemailer": "^10.0.14",
     "openai": "^6.27.0",

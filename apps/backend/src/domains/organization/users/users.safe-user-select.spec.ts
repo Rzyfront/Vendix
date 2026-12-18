@@ -45,6 +45,7 @@ describe('Organization UsersService — minimal user columns in responses', () =
           throw error;
         }),
       } as never,
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 
