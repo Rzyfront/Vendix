@@ -350,6 +350,8 @@ export class StoreEcommerceLayoutComponent {
   private join_toast_last_event_id = '';
 
   constructor() {
+    // QUI-1277: hasta saber si la tienda ofrece adiciones, «Agregar» abre la ficha.
+    this.product_options.markPending();
     this.catalog_service
       .getPublicConfig()
       .pipe(takeUntilDestroyed(this.destroy_ref))
@@ -365,6 +367,8 @@ export class StoreEcommerceLayoutComponent {
               .loadProductIds()
               .pipe(takeUntilDestroyed(this.destroy_ref))
               .subscribe();
+          } else {
+            this.product_options.markNotOffered();
           }
         },
         error: () => this.is_hotel.set(false),
@@ -1056,9 +1060,12 @@ export class StoreEcommerceLayoutComponent {
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
-      // QUI-1277 — siempre viaja (vacío si no se eligió): el servidor exige
-      // los grupos obligatorios a quien tiene selector.
-      option_ids: item.options?.option_ids ?? [],
+      // QUI-1277 — solo viaja con adiciones: sin ellas la línea va sin el
+      // campo y un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta.
+      ...(item.options?.option_ids?.length
+        ? { option_ids: item.options.option_ids }
+        : {}),
     }));
     try {
       await firstValueFrom(

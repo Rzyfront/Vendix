@@ -10,7 +10,27 @@ import { AppComponent } from './app/app.component';
 // don't throw NG0701 "Missing locale data".
 registerLocaleData(localeEsCO, 'es-CO', localeEsCOExtra);
 
-if (typeof window !== 'undefined') {
+const MARKETING_HOSTS = ['vendix.online', 'www.vendix.online'];
+
+/**
+ * SEO-TECH-11: arranque comercial solo cuando el documento es el prerender de la
+ * portada (CloudFront sirve /marketing/index.html en vendix.online/). El shell
+ * neutro no lleva el marcador, así que un `/` servido por él nunca entra aquí.
+ */
+function isMarketingPrerender(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  return (
+    MARKETING_HOSTS.includes(window.location.hostname) &&
+    window.location.pathname === '/' &&
+    document.querySelector('app-root[data-marketing-prerender]') !== null
+  );
+}
+
+const marketingEntry = isMarketingPrerender();
+
+// El arranque normal monta un árbol distinto del HTML y silencia NG0505. El
+// comercial hidrata, y ahí un error de hidratación tiene que verse en consola.
+if (typeof window !== 'undefined' && !marketingEntry) {
   const originalConsoleError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
     const first = args[0];
@@ -63,6 +83,18 @@ if (typeof window !== 'undefined') {
   });
 }
 
-bootstrapApplication(AppComponent, appConfig).catch((err) =>
-  console.error(err),
-);
+if (marketingEntry) {
+  // Import dinámico: el resto de rutas y hosts no descargan este arranque.
+  Promise.all([
+    import('./app/public/landing/marketing-root.component'),
+    import('./app/public/landing/marketing-client.config'),
+  ])
+    .then(([{ MarketingRootComponent }, { marketingClientConfig }]) =>
+      bootstrapApplication(MarketingRootComponent, marketingClientConfig),
+    )
+    .catch((err) => console.error(err));
+} else {
+  bootstrapApplication(AppComponent, appConfig).catch((err) =>
+    console.error(err),
+  );
+}

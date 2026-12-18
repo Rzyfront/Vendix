@@ -11,7 +11,12 @@ assert.doesNotMatch(html, /noindex/, 'Marketing HTML must not carry noindex');
 assert.match(html, /<link rel="canonical" href="https:\/\/vendix\.online\/"/, 'Marketing HTML declares its canonical');
 assert.match(html, /property="og:title"/, 'Marketing HTML carries Open Graph');
 assert.equal((html.match(/<h1[\s>]/gi) || []).length, 1, 'Exactly one H1 in initial HTML');
-assert.match(html, /ngSkipHydration/i, 'Normal CSR entry must not hydrate a different server tree');
+// SEO-TECH-11: el navegador hidrata este HTML con el arranque comercial (mismo árbol que el prerender).
+assert.doesNotMatch(html, /ngSkipHydration/i, 'Marketing HTML hydrates: no ngSkipHydration');
+assert.match(html, /<app-root[^>]*\bdata-marketing-prerender\b/i, 'Marketing HTML carries the commercial-entry marker');
+assert.match(html, /\bngh="/, 'Marketing HTML carries hydration annotations');
+const ngState = html.match(/<script[^>]*id="ng-state"[^>]*>([\s\S]*?)<\/script>/i);
+assert.ok(ngState && ngState[1].includes('vendix.marketing.plans'), 'Plans travel in ng-state (TransferState) for the first client render');
 assert.doesNotMatch(html, /<app-sector-guides[\s>]/i, 'Guides stay unpublished');
 // Consulta de marca «vendix»: Organization + sameAs en el HTML servido, sin esperar al JS.
 const jsonLd = [...html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)];
@@ -27,4 +32,5 @@ assert.ok(links.length >= 3, 'Initial HTML needs navigable links');
 const neutral = fs.readFileSync(path.join(root, 'dist/vendix/browser/index.html'), 'utf8');
 assert.doesNotMatch(neutral, /<app-vendix-landing[\s>]/i, 'Shared production root must remain neutral');
 assert.doesNotMatch(neutral, /application\/ld\+json/i, 'Shared shell (also served to tenants) carries no Vendix JSON-LD');
-console.log('Marketing HTML is indexable with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');
+assert.doesNotMatch(neutral, /data-marketing-prerender/i, 'Shared shell never selects the commercial entry');
+console.log('Marketing HTML is indexable and hydratable (marker, ngh, plans in ng-state) with one H1, canonical, OG, Vendix JSON-LD and links; shared shell remains neutral.');

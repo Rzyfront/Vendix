@@ -123,11 +123,13 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(cart.cart()!.items).toEqual([]);
   });
 
-  it('en la mesa por QR sin adiciones manda la lista vacía para que el servidor exija los obligatorios', () => {
+  it('en la mesa por QR sin adiciones no manda option_ids (un backend anterior lo rechaza)', () => {
     const addOrder = jasmine.createSpy('addOrder').and.returnValue(of(null));
     const cart = setup(false, { isOpenTab: () => true, isActive: () => true, addOrder });
     cart.addProduct(100, 1, {});
-    expect(addOrder.calls.mostRecent().args[0][0].option_ids).toEqual([]);
+    expect('option_ids' in addOrder.calls.mostRecent().args[0][0]).toBeFalse();
+    cart.addProduct(100, 1, { optionSelection: pick([]) });
+    expect('option_ids' in addOrder.calls.mostRecent().args[0][0]).toBeFalse();
   });
 
   it('conserva las adiciones que la versión anterior guardaba aparte', () => {

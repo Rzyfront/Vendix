@@ -54,20 +54,53 @@ export class EcommerceProductOptionsService {
   private readonly product_ids = signal<ReadonlySet<number>>(new Set<number>());
 
   /**
+   * QUI-1277 — estado de la lista de productos con adiciones. Mientras está
+   * `pending` (aún no llega) o `failed` (no se pudo cargar), «Agregar» manda a
+   * la ficha del producto, que siempre consulta los grupos: la mesa y el QR ya
+   * no envían `option_ids` vacío, así que el servidor no frenaría un grupo
+   * obligatorio sin elegir. `idle`: la tienda no ofrece adiciones en línea.
+   */
+  private readonly ids_state = signal<'idle' | 'pending' | 'ready' | 'failed'>('idle');
+
+  /**
    * El producto ofrece adiciones: «agregar rápido» debe abrir su ficha, igual
-   * que con variantes, para que el cliente elija.
+   * que con variantes, para que el cliente elija. Sin la lista cargada no se
+   * sabe, y se trata como si las tuviera.
    */
   hasOptions(productId: number): boolean {
+    const state = this.ids_state();
+    if (state === 'pending' || state === 'failed') return true;
     return this.product_ids().has(productId);
   }
 
-  /** Carga qué productos tienen adiciones. Si falla, el servidor valida igual. */
+  /** La tienda aún no confirma si ofrece adiciones en línea. */
+  markPending(): void {
+    if (this.ids_state() !== 'ready') this.ids_state.set('pending');
+  }
+
+  /** La tienda no ofrece adiciones en línea: «Agregar» agrega directo. */
+  markNotOffered(): void {
+    this.product_ids.set(new Set<number>());
+    this.ids_state.set('idle');
+  }
+
+  /**
+   * Carga qué productos tienen adiciones. Si falla, «Agregar» sigue mandando a
+   * la ficha (ver `ids_state`).
+   */
   loadProductIds(): Observable<void> {
+    this.markPending();
     return this.http
       .get<{ data?: number[] }>(this.api_url, { headers: this.headers() })
       .pipe(
-        map((res) => this.product_ids.set(new Set(res?.data ?? []))),
-        catchError(() => of(undefined)),
+        map((res) => {
+          this.product_ids.set(new Set(res?.data ?? []));
+          this.ids_state.set('ready');
+        }),
+        catchError(() => {
+          this.ids_state.set('failed');
+          return of(undefined);
+        }),
       );
   }
 

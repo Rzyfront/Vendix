@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { readFileSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { BlockList, isIP } from 'net';
 import { resolve } from 'path';
 import { CityResponse, Reader } from 'mmdb-lib';
@@ -47,6 +47,10 @@ for (const [network, prefix] of [
  * la carga en memoria), y se consulta en memoria: la IP nunca sale del
  * servidor.
  *
+ * La lectura es asíncrona (`fs/promises`): leer la base, de decenas de MB,
+ * nunca bloquea el event loop en medio de una petición. Las consultas que
+ * llegan mientras se lee esperan la misma lectura; si falla, no se reintenta.
+ *
  * Sin base, o con una IP privada, local o desconocida, responde `null` y el
  * correo muestra «No disponible».
  */
@@ -54,44 +58,57 @@ for (const [network, prefix] of [
 export class GeoIpService {
   private readonly logger = new Logger(GeoIpService.name);
   private reader: Reader<CityResponse> | null = null;
-  private loaded = false;
+  /** Lectura en curso o terminada; `null` = aún no se ha pedido. */
+  private loading: Promise<boolean> | null = null;
 
   /** Carga la base de la variable de entorno la primera vez que se necesita. */
-  private ensureLoaded(): void {
-    if (this.loaded) return;
-    this.load(
-      process.env.GEOIP_CITY_DB_PATH?.trim() || DEFAULT_GEOIP_CITY_DB_PATH,
+  private ensureLoaded(): Promise<boolean> {
+    return (
+      this.loading ??
+      this.load(
+        process.env.GEOIP_CITY_DB_PATH?.trim() || DEFAULT_GEOIP_CITY_DB_PATH,
+      )
     );
   }
 
   /** Carga la base; si falta o está dañada, la ubicación queda desactivada. */
-  load(path: string): boolean {
-    this.loaded = true;
+  load(path: string): Promise<boolean> {
+    const loading: Promise<boolean> = this.read(path).then((reader) => {
+      // Solo la última carga pedida queda vigente.
+      if (this.loading === loading) this.reader = reader;
+      return reader !== null;
+    });
+    this.loading = loading;
+    return loading;
+  }
+
+  private async read(path: string): Promise<Reader<CityResponse> | null> {
     try {
-      this.reader = new Reader<CityResponse>(readFileSync(resolve(path)));
+      const database = await readFile(resolve(path));
+      const reader = new Reader<CityResponse>(database);
       this.logger.log(
-        `IP location database loaded (${this.reader.metadata.databaseType}, ${this.reader.metadata.buildEpoch.toISOString().slice(0, 10)})`,
+        `IP location database loaded (${reader.metadata.databaseType}, ${reader.metadata.buildEpoch.toISOString().slice(0, 10)})`,
       );
-      return true;
+      return reader;
     } catch (error) {
-      this.reader = null;
       this.logger.warn(
         `IP location database not available: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return false;
+      return null;
     }
   }
 
-  get available(): boolean {
-    this.ensureLoaded();
+  /** Si hay base de ubicación (la carga en el primer uso). */
+  async isAvailable(): Promise<boolean> {
+    await this.ensureLoaded();
     return this.reader !== null;
   }
 
   /** «Ciudad, Región, País (aproximada)», o `null` si no se conoce. */
-  describe(ip: string | null | undefined): string | null {
+  async describe(ip: string | null | undefined): Promise<string | null> {
     const address = this.publicAddress(ip);
     if (!address) return null;
-    this.ensureLoaded();
+    await this.ensureLoaded();
     if (!this.reader) return null;
     let found: CityResponse | null;
     try {

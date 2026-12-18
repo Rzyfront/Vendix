@@ -597,9 +597,14 @@ export class CartService {
       where: { cart_id },
     });
 
-    const subtotal = items.reduce((sum, item) => {
-      return sum + Number(item.unit_price) * item.quantity;
-    }, 0);
+    // QUI-1277 — `unit_price` es el del producto solo: el valor de las
+    // adiciones se suma aparte, calculado por el servidor como en el checkout.
+    let subtotal = 0;
+    for (const item of items) {
+      subtotal +=
+        (Number(item.unit_price) + (await this.lineAddonUnitDelta(item))) *
+        item.quantity;
+    }
 
     // QUI-628: every cart mutation that touches items (add / update qty /
     // sync from localStorage / clear) flows through this helper, so refreshing
@@ -879,6 +884,34 @@ export class CartService {
         delta_unit: 0,
         delta_parts: { per_unit: 0, per_line: 0 },
       };
+    }
+  }
+
+  /**
+   * Valor por unidad de las adiciones de una línea (el mismo que cobra el
+   * checkout). 0 sin adiciones, sin el servicio, o si la tienda las quitó o
+   * apagó: el subtotal del carrito es informativo y no debe romper la mutación.
+   */
+  private async lineAddonUnitDelta(item: {
+    product_id: number;
+    quantity: number;
+    option_ids?: number[] | null;
+  }): Promise<number> {
+    const option_ids = item.option_ids ?? [];
+    const store_id = RequestContextService.getStoreId();
+    if (!option_ids.length || !this.optionPricing || !store_id) return 0;
+    try {
+      const { unit_price_delta } = await this.optionPricing.resolve(
+        store_id,
+        item.product_id,
+        option_ids,
+        item.quantity,
+        { channel: 'ecommerce' },
+      );
+      return Number(unit_price_delta);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      return 0;
     }
   }
 
