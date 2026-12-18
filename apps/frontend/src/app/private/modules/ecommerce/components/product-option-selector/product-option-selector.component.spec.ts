@@ -21,6 +21,7 @@ describe('ProductOptionSelectorComponent — carga de adiciones fallida (QUI-129
   let getForProduct: jasmine.Spy<(id: number) => Observable<EcommerceProductOptionGroup[]>>;
   let states: ProductOptionSelectorState[];
   const isActive = signal(false);
+  const isOpenTab = signal(false);
   const GROUP: EcommerceProductOptionGroup = {
     id: 1,
     name: 'Cubierta',
@@ -33,13 +34,14 @@ describe('ProductOptionSelectorComponent — carga de adiciones fallida (QUI-129
 
   beforeEach(() => {
     isActive.set(false);
+    isOpenTab.set(false);
     states = [];
     getForProduct = jasmine.createSpy('getForProduct');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: EcommerceProductOptionsService, useValue: { getForProduct, mayHaveOptions: () => true } },
-        { provide: TableContextService, useValue: { isActive } },
+        { provide: TableContextService, useValue: { isActive, isOpenTab } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => String(v) } },
       ],
     });
@@ -111,7 +113,47 @@ describe('ProductOptionSelectorComponent — carga de adiciones fallida (QUI-129
     expect(button().textContent?.trim()).toBe('Reintentar');
   });
 
-  it('en mesa no consulta adiciones ni bloquea', async () => {
+  it('QR con cuenta abierta (QUI-1277): pinta los grupos, exige el obligatorio y manda la elección', async () => {
+    isActive.set(true);
+    isOpenTab.set(true);
+    const paid = { ...GROUP, options: [{ id: 11, name: 'Chocolate', price_delta: '5000' }] };
+    getForProduct.and.returnValue(of([paid]));
+    await mount();
+    expect(el().textContent).toContain('Cubierta');
+    expect(el().textContent).not.toContain('pedidos programados');
+    expect(blocked()).toBeTrue();
+
+    fixture.componentInstance.toggle(paid, 11);
+    await fixture.whenStable();
+    expect(blocked()).toBeFalse();
+    expect(last().selection).toEqual(jasmine.objectContaining({ option_ids: [11], delta_unit: 5000 }));
+    expect(el().textContent).toContain('Adiciones: +5000');
+  });
+
+  it('QR con cuenta abierta: no deja agregar mientras llegan los grupos', async () => {
+    isActive.set(true);
+    isOpenTab.set(true);
+    const pending = new Subject<EcommerceProductOptionGroup[]>();
+    getForProduct.and.returnValue(pending);
+    await mount();
+    expect(blocked()).toBeTrue();
+    pending.next([]);
+    await fixture.whenStable();
+    expect(blocked()).toBeFalse();
+  });
+
+  it('enlace directo con QR: carga los grupos cuando se resuelve el modo de la mesa', async () => {
+    isActive.set(true);
+    getForProduct.and.returnValue(of([GROUP]));
+    await mount();
+    expect(getForProduct).not.toHaveBeenCalled();
+    isOpenTab.set(true);
+    await fixture.whenStable();
+    expect(getForProduct).toHaveBeenCalledTimes(1);
+    expect(blocked()).toBeTrue();
+  });
+
+  it('mesa sin cuenta abierta: no consulta adiciones ni bloquea', async () => {
     isActive.set(true);
     await mount();
     expect(getForProduct).not.toHaveBeenCalled();
@@ -133,7 +175,7 @@ describe('ProductOptionSelectorComponent — a quién bloquea una falla (QUI-129
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => ({ store_id: 1 }) } },
-        { provide: TableContextService, useValue: { isActive: signal(false) } },
+        { provide: TableContextService, useValue: { isActive: signal(false), isOpenTab: signal(false) } },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => String(v) } },
       ],
     });
