@@ -132,4 +132,20 @@ describe('CartService — adiciones (QUI-1277)', () => {
       service.describeLineOptions({ product_id: 100, quantity: 1, option_ids: [] }),
     ).resolves.toBeNull();
   });
+
+  it('el subtotal guardado del carrito incluye las adiciones (una sola vez)', async () => {
+    const { service } = build();
+    await service.addItem({ product_id: 100, quantity: 2, option_ids: [11, 12] });
+    await service.addItem({ product_id: 100, quantity: 1 });
+    const update = service.prisma.carts.update as jest.Mock;
+    // 2 × (45.000 + 10.000) + 1 × 45.000
+    expect(update.mock.calls.at(-1)[0].data.subtotal).toBe(155000);
+  });
+
+  it('si la tienda quitó las adiciones, el subtotal no falla y las cuenta en 0', async () => {
+    const { service, rows } = build({ groups: [] });
+    rows.push({ id: 1, product_id: 100, quantity: 1, unit_price: 45000, option_ids: [11] });
+    await service.updateCartSubtotal(9);
+    expect((service.prisma.carts.update as jest.Mock).mock.calls.at(-1)[0].data.subtotal).toBe(45000);
+  });
 });
