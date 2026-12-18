@@ -2304,6 +2304,124 @@ describe('PosCartService — tarifa de cliente con impuesto incluido (C.8, terce
 });
 
 /**
+ * QUI-1277 — código de una presentación escaneado con adiciones: la línea
+ * cobra la presentación MÁS la adición, igual que el servidor (tarifa +
+ * adición). Antes el precio de la tarifa pisaba la adición.
+ */
+describe('PosCartService — presentación escaneada con adiciones (QUI-1277)', () => {
+  let service: PosCartService;
+
+  const sixPackTier = {
+    id: 5,
+    name: 'Six-pack',
+    discount_percentage: 0,
+    is_package_unit: true,
+    units_per_package: 6,
+  } as any;
+  const product = {
+    id: 8001,
+    name: 'Cerveza',
+    sku: 'CER-01',
+    price: 6000,
+    final_price: 6000,
+    stock: 0,
+    track_inventory: false,
+    isActive: true,
+    has_variants: false,
+    has_multiple_price_tiers: true,
+    enabled_price_tier_ids: [5],
+    product_variants: [],
+    tax_assignments: [],
+  } as any;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceTierCacheService,
+          useValue: {
+            getActiveTiers: () => of([sixPackTier]),
+            getProductOverrides: () =>
+              of([{ variant_id: null, price_tier_id: 5, override_price: 30000, override_units_per_package: null }]),
+          },
+        },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('el total de la línea suma la adición por unidad al precio de la presentación', (done) => {
+    service
+      .addToCart({
+        product,
+        quantity: 1,
+        option_ids: [11],
+        option_delta: 2000,
+        option_delta_parts: { per_unit: 2000, per_line: 0 },
+        scannedPriceTierId: 5,
+      } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.applied_price_tier_id).toBe(5);
+        expect(item.finalPrice).toBe(32000);
+        expect(item.totalPrice).toBe(32000);
+        expect(item.option_delta).toBe(2000);
+        // El cobro manda `unit_price` sin la adición: queda el de la tarifa.
+        expect(item.unitPrice - (item.option_delta ?? 0)).toBe(30000);
+        expect(state.summary.total).toBe(32000);
+        done();
+      });
+  });
+
+  it('la adición por línea se reparte entre los paquetes de la línea', (done) => {
+    service
+      .addToCart({
+        product,
+        quantity: 2,
+        option_ids: [12],
+        option_delta: 1500,
+        option_delta_parts: { per_unit: 0, per_line: 3000 },
+        scannedPriceTierId: 5,
+      } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.finalPrice).toBe(31500);
+        expect(item.totalPrice).toBe(63000);
+        done();
+      });
+  });
+
+  it('sin adiciones la presentación cobra solo su precio (regresión)', (done) => {
+    service
+      .addToCart({ product, quantity: 1, scannedPriceTierId: 5 } as any)
+      .subscribe((state) => {
+        const item = state.items[0];
+        expect(item.totalPrice).toBe(30000);
+        expect(item.option_delta).toBeUndefined();
+        done();
+      });
+  });
+});
+
+/**
  * Tarifa preferencial del cliente aplicada a varias líneas a la vez desde el
  * aviso del POS. Spec: odd/tasks/price-tier-adjustments-customers.md S6.
  */

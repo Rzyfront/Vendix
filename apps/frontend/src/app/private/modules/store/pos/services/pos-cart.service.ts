@@ -3142,21 +3142,32 @@ export class PosCartService {
     const taxAmount = this.roundMoney(
       (finalUnitPrice - unitPrice) * multiplier,
     );
+    // Adiciones: igual que `processAddToCart`, el delta por unidad se suma al
+    // precio resuelto por la tarifa (el servidor cobra tarifa + adición), con
+    // la cantidad nueva de la línea para el reparto de las adiciones por línea.
+    const optionDelta = item.option_delta_parts
+      ? optionUnitDelta(item.option_delta_parts, quantity)
+      : (item.option_delta ?? 0);
+    const lineUnitPrice = this.roundMoney(unitPrice + optionDelta);
+    const lineFinalUnitPrice = this.roundMoney(finalUnitPrice + optionDelta);
 
     const updatedItems = [...currentState.items];
     updatedItems[itemIndex] = {
       ...item,
       quantity,
+      ...(item.option_delta_parts || item.option_delta
+        ? { option_delta: optionDelta > 0 ? optionDelta : undefined }
+        : {}),
       sale_unit_code: nextSaleUnitCode,
       stock_units_per_sale_unit: nextStockUnitsPerSaleUnit,
       sale_unit_dimension: restoresSaleUnit
         ? (saleUnit.stockUnit?.dimension ?? null)
         : null,
       price_unit_quantity: nextPriceUnitQuantity,
-      unitPrice,
-      finalPrice: finalUnitPrice,
-      originalFinalPrice: finalUnitPrice,
-      totalPrice: this.roundMoney(finalUnitPrice * multiplier),
+      unitPrice: lineUnitPrice,
+      finalPrice: lineFinalUnitPrice,
+      originalFinalPrice: lineFinalUnitPrice,
+      totalPrice: this.roundMoney(lineFinalUnitPrice * multiplier),
       taxAmount,
       taxRate,
       applied_price_tier_id: resolution.appliedPriceTierId ?? null,
