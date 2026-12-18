@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, refunds_state_enum } from '@prisma/client';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
 
@@ -98,4 +98,41 @@ export async function restockStockLineAddons(
       tx,
     );
   }
+}
+
+/**
+ * QUI-1277 — unidades de la línea que reembolsos ANTERIORES ya devolvieron al
+ * inventario: base `units_before` de `restockStockLineAddons` en un reembolso.
+ *
+ * Solo cuentan los reembolsos vigentes (`ledger_states`) cuya línea repuso
+ * stock (`inventory_action = 'restock'`): una devolución sin reposición o dada
+ * de baja no devolvió adiciones, así que no adelanta la de por línea.
+ *
+ * Toma el mismo bloqueo que el reembolso del producto (`FOR UPDATE` sobre la
+ * orden, re-entrante dentro de la misma transacción): dos reembolsos parciales
+ * concurrentes se serializan y el segundo lee lo que el primero confirmó, así
+ * la adición por línea no vuelve dos veces.
+ */
+export async function restockedRefundUnitsBefore(
+  tx: Prisma.TransactionClient,
+  args: {
+    order_id: number;
+    store_id: number;
+    order_item_id: number;
+    /** Reembolso en curso: sus filas no cuentan como «antes». */
+    refund_id: number;
+    ledger_states: readonly refunds_state_enum[];
+  },
+): Promise<number> {
+  await tx.$queryRaw`SELECT id FROM orders WHERE id = ${args.order_id} AND store_id = ${args.store_id} FOR UPDATE`;
+  const rows = await tx.refund_items.findMany({
+    where: {
+      order_item_id: args.order_item_id,
+      refund_id: { not: args.refund_id },
+      inventory_action: 'restock',
+      refunds: { state: { in: [...args.ledger_states] } },
+    },
+    select: { quantity: true },
+  });
+  return rows.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
 }
