@@ -38,6 +38,11 @@ import {
   getMarginText as getMarginTextFn,
   hasIncompleteCost as hasIncompleteCostFn,
 } from './utils/profit-loss-cards.util';
+import {
+  CHANNEL_ROSE_CENTER,
+  CHANNEL_ROSE_RADIUS,
+  CHANNEL_ROSE_SHORT_MEDIA,
+} from './utils/channel-rose-layout.util';
 import { StoreDashboardService } from './services/store-dashboard.service';
 import {
   PERIOD_PRESET_OPTIONS,
@@ -171,7 +176,7 @@ interface FixedPeriodState {
       <!-- Charts: Trend (2/3) + Channels (1/3) -->
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <!-- Sales Trend Chart -->
-        <div class="lg:col-span-2 bg-surface rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:border md:border-border overflow-hidden flex flex-col">
+        <div class="dashboard-chart-card lg:col-span-2 bg-surface rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:border md:border-border overflow-hidden flex flex-col">
           <div class="p-4 border-b border-border flex items-center justify-between gap-2">
             <div>
               <h3 class="font-semibold text-text-primary text-sm">Tendencia de Ventas</h3>
@@ -188,7 +193,7 @@ interface FixedPeriodState {
               (clearAllFilters)="onClearDateFilters()"
             />
           </div>
-          <div class="p-4 flex-1">
+          <div class="dashboard-chart-body p-4 flex-1">
             @if (loadingTrends()) {
               <div class="h-56 flex items-center justify-center">
                 <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
@@ -880,12 +885,13 @@ export class DashboardComponent {
         itemGap: 10,
       },
       calculable: true,
+      media: CHANNEL_ROSE_SHORT_MEDIA,
       series: [
         {
           name: 'Ventas por Canal',
           type: 'pie',
-          radius: [30, 110],
-          center: ['50%', '45%'],
+          radius: CHANNEL_ROSE_RADIUS,
+          center: CHANNEL_ROSE_CENTER,
           roseType: 'area',
           itemStyle: { borderRadius: 4, borderColor: surfaceColor, borderWidth: 2 },
           label: {

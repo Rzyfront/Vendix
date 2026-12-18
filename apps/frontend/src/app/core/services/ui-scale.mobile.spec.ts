@@ -25,6 +25,9 @@ import { InputsearchComponent } from '../../shared/components/inputsearch/inputs
 import { PaginationComponent } from '../../shared/components/pagination/pagination.component';
 import { QuantityControlComponent } from '../../shared/components/quantity-control/quantity-control.component';
 import { StatsComponent } from '../../shared/components/stats/stats.component';
+import { ChartComponent } from '../../shared/components/chart/chart.component';
+import { EmptyStateComponent } from '../../shared/components/empty-state/empty-state.component';
+import { ChannelsLogCardComponent } from '../../private/modules/store/dashboard/components/channels-log-card/channels-log-card.component';
 import {
   InputButtonOption,
   InputButtonsComponent,
@@ -132,6 +135,65 @@ class SegmentedSampleComponent {
   ];
 }
 
+/** Fila de métricas del panel principal, con sus textos de abajo reales. */
+@Component({
+  imports: [StatsComponent],
+  template: `
+    <div class="stats-container">
+      <app-stats title="Ingresos" value="$0" smallText="Sin IVA: $0" iconName="dollar-sign" />
+      <app-stats title="Ganancias" value="$0" smallText="Tras gastos: $0" iconName="trending-up" />
+      <app-stats title="Balance" value="$0" smallText="Caja acumulada: $0" iconName="wallet" />
+      <app-stats title="Gastos" value="$0" smallText="0.0% vs período anterior" iconName="trending-down" />
+    </div>
+  `,
+})
+class StatsRowSampleComponent {}
+
+/**
+ * Tarjetas de gráfico del panel principal: el marco de «Tendencia de Ventas»
+ * (copiado de dashboard.component.ts) y la tarjeta real de «Ventas por Canal».
+ */
+@Component({
+  imports: [ChannelsLogCardComponent, ChartComponent, EmptyStateComponent, OptionsDropdownComponent],
+  template: `
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div data-t="trend" class="dashboard-chart-card lg:col-span-2 bg-surface rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:border md:border-border overflow-hidden flex flex-col">
+        <div class="p-4 border-b border-border flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-semibold text-text-primary text-sm">Tendencia de Ventas</h3>
+            <p class="text-xs text-text-secondary">Últimos 30 días</p>
+          </div>
+          <app-options-dropdown [filters]="filters" title="Período" triggerLabel="Período" />
+        </div>
+        <div class="dashboard-chart-body p-4 flex-1">
+          @if (state === 'loading') {
+            <div class="h-56 flex items-center justify-center">
+              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+            </div>
+          } @else if (state === 'empty') {
+            <app-empty-state
+              icon="bar-chart-2"
+              title="No hay datos de ventas"
+              description="Realiza ventas para ver las tendencias"
+              [showActionButton]="false"
+              size="sm"
+            />
+          } @else {
+            <app-chart size="large"></app-chart>
+          }
+        </div>
+      </div>
+      <app-channels-log-card data-t="channels" [loading]="state === 'loading'" [empty]="state === 'empty'" />
+    </div>
+  `,
+})
+class DashboardChartsSampleComponent {
+  state: 'chart' | 'empty' | 'loading' = 'chart';
+  readonly filters = [
+    { key: 'preset', label: 'Período', type: 'select' as const, options: [{ value: 'month', label: 'Mes' }] },
+  ];
+}
+
 /**
  * El paquete de pruebas carga todas las hojas. La de la lista de órdenes de la
  * organización no está en estas pantallas y reescribe `.flex` de toda la página.
@@ -149,11 +211,15 @@ async function renderAt(
   width: number,
   level: string | null,
   sample: Type<unknown> = SampleComponent,
+  frameHeight = 844,
+  setup?: (instance: unknown) => void,
 ): Promise<HTMLIFrameElement> {
   const fixture = TestBed.createComponent(sample);
+  setup?.(fixture.componentInstance);
+  fixture.changeDetectorRef.markForCheck();
   await fixture.whenStable();
   const frame = document.createElement('iframe');
-  frame.style.cssText = `width:${width}px!important;max-width:none!important;height:844px;border:0`;
+  frame.style.cssText = `width:${width}px!important;max-width:none!important;height:${frameHeight}px;border:0`;
   document.body.appendChild(frame);
   const doc = frame.contentDocument!;
   const loads: Promise<unknown>[] = [];
@@ -219,6 +285,91 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     }),
   );
   afterEach(() => frame?.remove());
+
+  for (const level of ['compact', 'normal', 'large', 'xlarge']) {
+    it(`celular, ${level}: las tarjetas de métricas no dejan hueco abajo`, async () => {
+      frame = await renderAt(390, level, StatsRowSampleComponent);
+      const cards = Array.from(frame.contentDocument!.querySelectorAll('.stat-card')) as HTMLElement[];
+      expect(cards.length).toBe(4);
+      const heights = cards.map((card) => card.getBoundingClientRect().height);
+      const tallest = Math.max(...heights);
+      const tops: number[] = [];
+      cards.forEach((card, i) => {
+        const r = card.getBoundingClientRect();
+        const title = card.querySelector('.stat-title')!.getBoundingClientRect();
+        const small = card.querySelector('.stat-small')!.getBoundingClientRect();
+        const icon = card.querySelector('.stat-icon')!.getBoundingClientRect();
+        const top = title.top - r.top;
+        const bottom = r.bottom - small.bottom;
+        tops.push(top);
+        // Fila pareja, al alto de la más alta; el sobrante se reparte igual.
+        expect(r.height).withContext(`tarjeta ${i} alto`).toBeCloseTo(tallest, 1);
+        expect(Math.abs(top - bottom)).withContext(`tarjeta ${i}: arriba ${top}, abajo ${bottom}`).toBeLessThanOrEqual(0.5);
+        // El ícono sigue en la esquina, a la altura del título.
+        expect(Math.abs(icon.top - title.top)).withContext(`tarjeta ${i} ícono`).toBeLessThanOrEqual(1);
+        expect(r.right - icon.right).withContext(`tarjeta ${i} ícono derecha`).toBeLessThanOrEqual(r.width * 0.12);
+      });
+      // La más alta queda justa: su relleno es el de la tarjeta, sin aire extra.
+      const padding = parseFloat(frame.contentWindow!.getComputedStyle(cards[0]).paddingTop);
+      expect(Math.min(...tops)).withContext('relleno de la más alta').toBeLessThanOrEqual(padding + 1.5);
+    });
+  }
+
+  for (const level of ['compact', 'normal', 'xlarge']) {
+    for (const state of ['chart', 'empty', 'loading'] as const) {
+      it(`celular 390×844, ${level}, ${state}: cada gráfico del panel mide a lo sumo el 35 % del alto`, async () => {
+        frame = await renderAt(390, level, DashboardChartsSampleComponent, 844, (c) => {
+          (c as DashboardChartsSampleComponent).state = state;
+        });
+        for (const card of ['[data-t=trend]', '[data-t=channels] [data-testid=channels-card]']) {
+          const r = box(card);
+          expect(r.height).withContext(`${card} alto`).toBeLessThanOrEqual(844 * 0.35 + 0.5);
+          expect(r.height).withContext(`${card} alto`).toBeGreaterThanOrEqual(239.5);
+          const body = el(`${card} > .dashboard-chart-body:not(.hidden)`);
+          const b = body.getBoundingClientRect();
+          // El cuerpo cabe completo dentro de la tarjeta, bajo el encabezado.
+          expect(b.bottom).withContext(`${card} cuerpo`).toBeLessThanOrEqual(r.bottom + 0.5);
+          expect(b.top).withContext(`${card} cuerpo`).toBeGreaterThan(r.top + 30);
+          if (state === 'chart') {
+            const chart = el(`${card} .chart-container`).getBoundingClientRect();
+            expect(chart.height).withContext(`${card} gráfico`).toBeGreaterThanOrEqual(120);
+            expect(chart.bottom).withContext(`${card} gráfico`).toBeLessThanOrEqual(b.bottom + 0.5);
+          } else if (level !== 'xlarge') {
+            // Nada se recorta ni hace falta desplazar.
+            expect(body.scrollHeight).withContext(`${card} ${state} recorte`).toBeLessThanOrEqual(body.clientHeight + 1);
+          }
+        }
+      });
+    }
+  }
+
+  it('celular pequeño 390×667: el gráfico conserva un mínimo legible de 240 px', async () => {
+    frame = await renderAt(390, 'compact', DashboardChartsSampleComponent, 667);
+    expect(box('[data-t=trend]').height).toBeCloseTo(240, 0);
+    expect(el('[data-t=trend] .chart-container').getBoundingClientRect().height).toBeGreaterThanOrEqual(120);
+  });
+
+  it('escritorio 1280 y tableta 768: los gráficos del panel siguen como antes', async () => {
+    const cards = ['[data-t=trend]', '[data-t=channels] [data-testid=channels-card]'];
+    const measure = () =>
+      cards.map((card) => ({
+        card: Math.round(box(card).height * 10) / 10,
+        chart: Math.round(el(`${card} .chart-container`).getBoundingClientRect().height * 10) / 10,
+      }));
+    for (const width of [768, 1280]) {
+      for (const level of ['compact', 'normal', 'xlarge']) {
+        frame = await renderAt(width, level, DashboardChartsSampleComponent);
+        const now = measure();
+        // Lo mismo sin las clases nuevas = como estaba antes de este ajuste.
+        frame.contentDocument!.querySelectorAll('.dashboard-chart-card, .dashboard-chart-body').forEach((node) =>
+          node.classList.remove('dashboard-chart-card', 'dashboard-chart-body'),
+        );
+        expect(now).withContext(`${width} ${level}`).toEqual(measure());
+        expect(now[0].chart).withContext(`${width} ${level} tendencia`).toBeGreaterThanOrEqual(319);
+        frame.remove();
+      }
+    }
+  });
 
   for (const level of ['compact', 'normal', 'xlarge']) {
     it(`celular, ${level}: se toca en 44 px y se escribe en 16 px`, async () => {
