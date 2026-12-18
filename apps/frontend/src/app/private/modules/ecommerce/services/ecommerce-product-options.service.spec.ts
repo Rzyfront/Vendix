@@ -34,6 +34,15 @@ describe('EcommerceProductOptionsService.hasOptions (QUI-1277)', () => {
     expect(service.hasOptions(70)).toBeFalse();
   });
 
+  it('mayHaveOptions: sin averiguar no se descartan; con la lista, solo las que tiene (QUI-1290)', () => {
+    expect(service.mayHaveOptions(70)).toBeTrue();
+    service.loadProductIds().subscribe();
+    expect(service.mayHaveOptions(70)).toBeTrue();
+    listRequest().flush({ data: [5] });
+    expect(service.mayHaveOptions(5)).toBeTrue();
+    expect(service.mayHaveOptions(70)).toBeFalse();
+  });
+
   it('mientras la tienda no confirma o la lista no llega, manda a la ficha', () => {
     service.markPending();
     expect(service.hasOptions(70)).toBeTrue();
@@ -59,5 +68,45 @@ describe('EcommerceProductOptionsService.hasOptions (QUI-1277)', () => {
     service.markPending();
     service.markNotOffered();
     expect(service.hasOptions(70)).toBeFalse();
+    expect(service.mayHaveOptions(70)).toBeFalse();
+  });
+});
+
+describe('EcommerceProductOptionsService.getForProduct — carga fallida (QUI-1290)', () => {
+  let service: EcommerceProductOptionsService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => ({ store_id: 1 }) } },
+      ],
+    });
+    service = TestBed.inject(EcommerceProductOptionsService);
+    http = TestBed.inject(HttpTestingController);
+  });
+  afterEach(() => http.verify());
+
+  const request = () => http.expectOne((r) => r.url.endsWith('/ecommerce/product-options/70'));
+
+  it('red caída o 5xx: se propaga el error', () => {
+    const error = jasmine.createSpy('error');
+    service.getForProduct(70).subscribe({ error });
+    request().error(new ProgressEvent('error'));
+    service.getForProduct(70).subscribe({ error });
+    request().flush({}, { status: 503, statusText: 'Error' });
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it('403 y 404: sin adiciones, como siempre', () => {
+    for (const status of [403, 404]) {
+      const next = jasmine.createSpy('next');
+      service.getForProduct(70).subscribe(next);
+      request().flush({}, { status, statusText: 'Error' });
+      expect(next).toHaveBeenCalledOnceWith([]);
+    }
   });
 });

@@ -132,6 +132,7 @@
                         class="dish-quick-btn"
                         [attr.aria-label]="quickLabel()"
                         [attr.aria-haspopup]="needsSelector(item) ? 'dialog' : null"
+                        [attr.aria-disabled]="quickAddBusy() ? 'true' : null"
                         [title]="quickLabel()"
                         (click)="onQuickAdd($event, item)"
                       >

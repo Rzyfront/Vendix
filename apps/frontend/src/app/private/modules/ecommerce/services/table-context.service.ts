@@ -8,7 +8,9 @@ import {
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { isPlatformBrowser } from '@angular/common';
 import {
+  EMPTY,
   Observable,
+  defer,
   finalize,
   firstValueFrom,
   map,
@@ -708,14 +710,11 @@ export class TableContextService {
    * double the items on the bill. The returned Observable for a guarded
    * call completes immediately with no emission so qty-stepper resets don't
    * false-trigger for ignored clicks.
+   *
+   * The guard is taken on SUBSCRIBE, not on call: an Observable nobody
+   * subscribes to never sends its POST, so it must not block later adds.
    */
   addOrder(items: TableOrderItem[]): Observable<AddTableOrderResponse> {
-    if (this.addingOrderInFlight()) {
-      // Drop the click — another POST is already in flight.
-      return new Observable<AddTableOrderResponse>((observer) => {
-        observer.complete();
-      });
-    }
     // HIGH-6 — vínculo muerto tras un cambio de mesa: nunca escribir ni
     // leer contra la cuenta que ahora ocupa esta mesa.
     const moved = this.movedGuard<AddTableOrderResponse>();
@@ -724,22 +723,26 @@ export class TableContextService {
     if (!token) {
       throw new Error('TableContextService.addOrder: no active table token');
     }
-    this.addingOrderInFlight.set(true);
-    return this.http
-      .post<AddTableOrderResponse>(
-        `${this.api_url}/${token}/order`,
-        { items },
-        { headers: this.getHeaders() },
-      )
-      .pipe(
-        tap((response) => {
-          if (response.success && response.data) {
-            this.sessionId.set(response.data.session_id);
-            this.persist();
-          }
-        }),
-        finalize(() => this.addingOrderInFlight.set(false)),
-      );
+    return defer(() => {
+      // Drop the click — another POST is already in flight.
+      if (this.addingOrderInFlight()) return EMPTY;
+      this.addingOrderInFlight.set(true);
+      return this.http
+        .post<AddTableOrderResponse>(
+          `${this.api_url}/${token}/order`,
+          { items },
+          { headers: this.getHeaders() },
+        )
+        .pipe(
+          tap((response) => {
+            if (response.success && response.data) {
+              this.sessionId.set(response.data.session_id);
+              this.persist();
+            }
+          }),
+          finalize(() => this.addingOrderInFlight.set(false)),
+        );
+    });
   }
 
   /**

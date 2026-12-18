@@ -115,6 +115,11 @@ export class MenusPageComponent implements OnInit {
     return ADD_TO_ORDER_LABEL;
   }
 
+  /** En mesa, un plato se está enviando: los demás botones rápidos esperan. */
+  quickAddBusy(): boolean {
+    return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
+  }
+
   /** El plato tiene algo que elegir antes de agregarse. */
   needsSelector(item: MenuItem): boolean {
     return (
@@ -314,6 +319,7 @@ export class MenusPageComponent implements OnInit {
    * variantes → ruta detalle; simples → carrito (o mesa en open_tab) qty=1. */
   onQuickAdd(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
+    if (this.quickAddBusy()) return;
     if (!item.is_available_now || item.is_sold_out) return;
     if (
       item.product &&
@@ -340,7 +346,11 @@ export class MenusPageComponent implements OnInit {
     const qty = 1;
     const isMesa = this.tableContext.isOpenTab();
     const result = this.cartService.addProduct(product.id, qty);
-    if (isMesa) return; // mesa path toasts internally inside addProduct
+    if (isMesa) {
+      // Sin suscripción el POST no sale. `addProduct` ya avisa éxito y error.
+      if (result) result.subscribe();
+      return;
+    }
     const done = () => this.confirmAdded();
     if (result) {
       result.subscribe({

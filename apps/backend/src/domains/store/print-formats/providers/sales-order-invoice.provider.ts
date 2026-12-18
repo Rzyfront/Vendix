@@ -17,7 +17,10 @@ import {
   formatStoreDate,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
-import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  refundedBeyondItems,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 
 @Injectable()
 export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
@@ -335,9 +338,10 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         orderId,
         bridgeLines,
       );
+      // Líneas + envío y propina devueltos: lo que de verdad salió.
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
-        0,
+        refundedBeyondItems(refunds).toNumber(),
       );
       const ncCoveredAmount = sectionLines.reduce(
         (sum, line) => sum + line.nc_covered_amount,

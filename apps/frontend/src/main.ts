@@ -4,29 +4,20 @@ import localeEsCO from '@angular/common/locales/es-CO';
 import localeEsCOExtra from '@angular/common/locales/extra/es-CO';
 import { appConfig } from './app/app.config';
 import { AppComponent } from './app/app.component';
+import {
+  discardMarketingPrerender,
+  shouldUseMarketingEntry,
+} from './app/public/landing/marketing-entry.util';
 
 // Register es-CO locale globally so DatePipe / CurrencyPipe with 'es-CO'
 // (used across the admin panels — checkout, invoices, accounting reports)
 // don't throw NG0701 "Missing locale data".
 registerLocaleData(localeEsCO, 'es-CO', localeEsCOExtra);
 
-const MARKETING_HOSTS = ['vendix.online', 'www.vendix.online'];
-
-/**
- * SEO-TECH-11: arranque comercial solo cuando el documento es el prerender de la
- * portada (CloudFront sirve /marketing/index.html en vendix.online/). El shell
- * neutro no lleva el marcador, así que un `/` servido por él nunca entra aquí.
- */
-function isMarketingPrerender(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-  return (
-    MARKETING_HOSTS.includes(window.location.hostname) &&
-    window.location.pathname === '/' &&
-    document.querySelector('app-root[data-marketing-prerender]') !== null
-  );
-}
-
-const marketingEntry = isMarketingPrerender();
+const marketingEntry =
+  typeof window !== 'undefined' &&
+  typeof document !== 'undefined' &&
+  shouldUseMarketingEntry(window.location, document);
 
 // El arranque normal monta un árbol distinto del HTML y silencia NG0505. El
 // comercial hidrata, y ahí un error de hidratación tiene que verse en consola.
@@ -94,6 +85,7 @@ if (marketingEntry) {
     )
     .catch((err) => console.error(err));
 } else {
+  if (typeof document !== 'undefined') discardMarketingPrerender(document);
   bootstrapApplication(AppComponent, appConfig).catch((err) =>
     console.error(err),
   );
