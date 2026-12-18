@@ -46,7 +46,7 @@ import { applicableCents, centsToAmount, toCents } from '../service-deposits/uti
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
-import { STATION_CHARGE_SELECT, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
+import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
@@ -3797,6 +3797,8 @@ export class ServiceSessionsService {
       where: { id: query.station_id, store_id: storeId },
       select: {
         ...STATION_CHARGE_SELECT,
+        leftover_policy: true,
+        rental_at_start_same_account: true,
         pricing_mode: true,
         rental_billing_mode: true,
         rental_charge_timing: true,
@@ -3843,7 +3845,21 @@ export class ServiceSessionsService {
       productCents = toCents(catalogUnitPrice(product as CatalogPriceProduct, variant as CatalogPriceVariant | null));
     }
     const rentalCents = product?.rental_pricing_mode ? 0 : plannedRentalCents(snapshot, station.pricing_mode, now, plannedMinutes, null);
-    return { policy, minimum_amount: centsToAmount(stationDepositMinimumCents(station, centsToAmount(productCents + rentalCents))) };
+    return {
+      policy,
+      minimum_amount: centsToAmount(stationDepositMinimumCents(station, centsToAmount(productCents + rentalCents))),
+      // QUI-1283: only to explain the deposit (display): the expected account and the part of it the deposit pays.
+      total_amount: centsToAmount(productCents + rentalCents),
+      covered_amount: centsToAmount(
+        depositCoveredValueCents({
+          leftover_policy: station.leftover_policy,
+          product_cents: productCents,
+          product_is_rental: !!product?.rental_pricing_mode,
+          rental_cents: rentalCents,
+          rental_on_own_order: station.rental_charge_timing === 'at_start' && !station.rental_at_start_same_account,
+        }),
+      ),
+    };
   }
 
   private async requireSettleableSession(storeId: number, sessionId: number) {

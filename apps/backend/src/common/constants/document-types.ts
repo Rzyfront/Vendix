@@ -24,6 +24,8 @@ export interface DocumentTypeRule {
   regex: RegExp;
   maxLength: number;
   label: string; // Spanish label, also used in error messages
+  /** Expected format in Spanish, appended to the error message when present. */
+  format?: string;
 }
 
 export const DOCUMENT_TYPE_RULES: Record<DocumentTypeCode, DocumentTypeRule> = {
@@ -38,10 +40,14 @@ export const DOCUMENT_TYPE_RULES: Record<DocumentTypeCode, DocumentTypeRule> = {
     maxLength: 15,
     label: 'Permiso Especial de Permanencia',
   },
+  // Resolución 572 de 2022 (MinSalud), art. 2: numérico, "De 1 hasta 8".
+  // Tres copias que deben coincidir: esta, la del frontend
+  // (`shared/constants/document-types.ts`) y `customer-fiscal-identity.validator.ts`.
   PPT: {
-    regex: /^\d{9,15}$/,
-    maxLength: 15,
+    regex: /^\d{1,8}$/,
+    maxLength: 8,
     label: 'Permiso por Protección Temporal',
+    format: 'solo números, de 1 a 8 dígitos',
   },
   DIE: {
     regex: /^[A-Z0-9]{5,20}$/,

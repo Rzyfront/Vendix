@@ -550,17 +550,34 @@ export class CustomersBulkService {
         customerId: number,
       ): Promise<void> => {
         try {
-          // QUI-1217: the row's permissions also apply to the existing customer.
-          await this.applyExistingCustomerConsent(storeId, customerId, customerData);
           const created = await addLocation(customerId);
-          if (created) {
+          // QUI-1217: the row's permissions also apply to the existing customer.
+          // After the location: that is what links a customer of another store
+          // to this one, and permissions are only saved for linked customers.
+          const consentError = await this.applyExistingCustomerConsent(
+            storeId,
+            customerId,
+            customerData,
+          ).then(
+            () => null,
+            (error: unknown) => this.errorMessage(error),
+          );
+          if (created) locationsAdded++;
+          if (consentError !== null) {
+            results.push({
+              customer: { id: customerId },
+              status: 'warning',
+              message: `${created ? 'Ubicación agregada' : 'Ubicación ya registrada'}, pero los permisos de contacto no se pudieron guardar: ${consentError}`,
+              row_number: rowNum,
+            });
+            warnings++;
+          } else if (created) {
             results.push({
               customer: { id: customerId },
               status: 'location_added',
               message: 'Ubicación agregada al cliente existente',
               row_number: rowNum,
             });
-            locationsAdded++;
           } else {
             results.push({
               customer: { id: customerId },
@@ -597,7 +614,7 @@ export class CustomersBulkService {
         }
 
         // Mismo documento ya visto en este archivo/envío o ya existente en la
-        // organización, y la fila trae dirección: es otra ubicación.
+        // tienda, y la fila trae dirección: es otra ubicación.
         if (withAddress && docKey) {
           let existingId = customerIdByDoc.get(docKey);
           if (existingId === undefined && organizationId) {
@@ -606,6 +623,7 @@ export class CustomersBulkService {
                 organizationId,
                 docKey.split(':')[1],
                 docKey.split(':')[0],
+                storeId,
               );
             if (existing?.id) existingId = existing.id;
           }
@@ -665,9 +683,27 @@ export class CustomersBulkService {
 
         // Carrera / otra página: el documento ya existe y la fila trae
         // dirección → es una ubicación nueva, no un duplicado.
+        // QUI-1265: también si es la misma persona (mismo correo Y documento)
+        // que ya es cliente de otra tienda: se agrega a esta sin duplicarla.
+        // `in_store` solo viene si es cliente: el personal no se agrega.
+        const owner = details?.existing_customer as
+          | { in_store?: boolean }
+          | undefined;
+        const sameIdentity =
+          details?.kind === 'email' &&
+          owner?.in_store === false &&
+          !!docKey &&
+          typeof details.existing_customer_id === 'number' &&
+          (await this.customersService
+            .customerHasDocument(
+              details.existing_customer_id,
+              docKey.split(':')[0],
+              docKey.split(':')[1],
+            )
+            .catch(() => false));
         if (
           errorCode === 'SYS_CONFLICT_001' &&
-          details?.kind === 'document' &&
+          (details?.kind === 'document' || sameIdentity) &&
           withAddress &&
           typeof details.existing_customer_id === 'number'
         ) {

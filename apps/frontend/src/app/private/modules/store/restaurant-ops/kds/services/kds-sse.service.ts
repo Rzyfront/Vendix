@@ -105,6 +105,12 @@ export class KdsSseService {
   readonly consecutiveFailures = signal<number>(0);
   /** True cuando tenemos tickets en cache local (snapshot ya cargado). */
   readonly hasSnapshot = signal<boolean>(false);
+  /**
+   * Sube con cada snapshot aplicado. Deja distinguir la foto recién traída del
+   * servidor de los tickets que este servicio (root) conserva de una visita
+   * anterior al tablero: la voz (QUI-1272) parte de la primera foto nueva.
+   */
+  readonly snapshotVersion = signal(0);
 
   constructor() {
     // Reaccionar al cambio de modo arrancando/detiendo el polling.
@@ -179,6 +185,7 @@ export class KdsSseService {
   applySnapshot(tickets: KitchenTicket[]): void {
     this.tickets.set(tickets ?? []);
     this.hasSnapshot.set(true);
+    this.snapshotVersion.update((v) => v + 1);
   }
 
   /** A successful mutation response is a full server-confirmed ticket too. */

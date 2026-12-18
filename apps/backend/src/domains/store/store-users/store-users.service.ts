@@ -9,6 +9,7 @@ import {
   CARRIER_ROLE_NAME,
   carrierRoleWhere,
 } from '@common/utils/role-scope.util';
+import { findActiveSellerByCode } from '../sellers/seller-code.util';
 
 @Injectable()
 export class StoreUsersService {
@@ -226,6 +227,41 @@ export class StoreUsersService {
       first_name: row.user.first_name,
       last_name: row.user.last_name,
     }));
+  }
+
+  /**
+   * QUI-1284 — personal de la tienda para los filtros «Vendedor» y «Cobrado
+   * por» de los reportes. Incluye personas inactivas (conservan su historial) y
+   * no tiene tope: nadie puede faltar en el filtro. Solo id y nombre.
+   */
+  async reportPeople() {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new ForbiddenException('Store context required');
+
+    const rows = await this.prisma.store_users.findMany({
+      where: {
+        store_id,
+        // Mismo criterio que `staffLookup`: fuera quien solo es cliente.
+        user: { user_roles: { some: { roles: { name: { not: 'customer' } } } } },
+      },
+      select: {
+        user: { select: { id: true, first_name: true, last_name: true } },
+      },
+      orderBy: [{ user: { first_name: 'asc' } }, { user: { last_name: 'asc' } }],
+    });
+
+    return rows.map(({ user }) => ({
+      id: user.id,
+      first_name: user.first_name,
+      last_name: user.last_name,
+    }));
+  }
+
+  /** QUI-1284 — dueño activo de un código en la tienda del contexto. */
+  async sellerByCode(code: string) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new ForbiddenException('Store context required');
+    return findActiveSellerByCode(this.prisma, store_id, code);
   }
 
   async findOne(id: number) {

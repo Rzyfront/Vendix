@@ -53,6 +53,7 @@ describe('Organización plataforma: el alcance no cambia desde las rutas de la o
     };
     const tx = {
       $queryRawUnsafe: jest.fn(async () => [{ ...row }]),
+      $executeRawUnsafe: jest.fn(async () => 0),
       organizations: { update: writes.update },
       fiscal_scope_audit_log: { create: writes.fiscalAudit },
       operating_scope_audit_log: { create: writes.operatingAudit },

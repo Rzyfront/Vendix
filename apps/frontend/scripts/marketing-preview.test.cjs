@@ -34,7 +34,11 @@ test('production keeps its neutral server entry and preview is opt-in', () => {
   assert.match(html, /<meta name="robots" content="index, follow"/);
   assert.doesNotMatch(html, /noindex/);
   assert.match(html, /<link rel="canonical" href="https:\/\/vendix\.online\/"/);
-  assert.match(html, /<app-root ngSkipHydration>/);
+  // SEO-TECH-11: el HTML comercial se hidrata; main.ts elige el arranque comercial por este marcador.
+  assert.match(html, /<app-root data-marketing-prerender>/);
+  assert.doesNotMatch(html, /ngSkipHydration/);
+  const neutralSrc = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
+  assert.doesNotMatch(neutralSrc, /data-marketing-prerender/, 'el index.html compartido nunca elige el arranque comercial');
   assert.doesNotMatch(html, /vendix-prerender-hidden/);
   // SEO-TECH-11: la fuente de la landing se pide desde el head con la misma URL del @import del componente.
   const scss = fs.readFileSync(path.join(root, 'src/app/public/landing/vendix-landing/vendix-landing.component.scss'), 'utf8');

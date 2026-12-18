@@ -43,6 +43,7 @@ import {
   SliderImage,
   SliderPhoto,
 } from './interfaces';
+import { catalogPayload } from './utils/quick-filters-payload.util';
 import type { SliderActionType } from './interfaces';
 import { FooterSettingsFormComponent } from './components/footer-settings-form';
 import { StoreShareModalComponent } from './components/store-share-modal';
@@ -61,9 +62,6 @@ import {
   ImageSourceModalComponent,
 } from '../../../../shared/components';
 import { dataUrlToFile } from '../../../../shared/utils';
-import { TourModalComponent } from '../../../../shared/components/tour/tour-modal/tour-modal.component';
-import { TourService } from '../../../../shared/components/tour/services/tour.service';
-import { ECOMMERCE_TOUR_CONFIG } from '../../../../shared/components/tour/configs/ecommerce-tour.config';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { Product, ProductState } from '../products/interfaces';
@@ -190,7 +188,6 @@ export function crossSellMaxItemsValidator(
     TextareaComponent,
     FooterSettingsFormComponent,
     StoreShareModalComponent,
-    TourModalComponent,
     ImageSourceModalComponent,
   ],
   templateUrl: './ecommerce.component.html',
@@ -283,11 +280,7 @@ export class EcommerceComponent {
   private store = inject(Store);
   private router = inject(Router);
   private shippingMethodsService = inject(ShippingMethodsService);
-  private tourService = inject(TourService);
   private destroyRef = inject(DestroyRef);
-  // Tour
-  readonly showTourModal = signal(false);
-  readonly ecommerceTourConfig = ECOMMERCE_TOUR_CONFIG;
 
   // Currencies for selector
   // Mode detection
@@ -298,6 +291,8 @@ export class EcommerceComponent {
   settingsForm: FormGroup = this.createForm();
   readonly isLoading = signal(false);
   isSaving = signal(false);
+  /** Valor guardado de `catalog.enable_quick_filters`; ver `catalogPayload`. */
+  private savedQuickFilters = false;
   hasShippingMethods = signal<boolean | null>(null);
 
   private readonly formValueSignal = toSignal(
@@ -550,7 +545,6 @@ export class EcommerceComponent {
   });
 
   constructor() {
-    this.checkAndStartEcommerceTour();
     this.setupWhatsappPrefixEnforcement();
     this.loadSettings();
     this.loadSliderTargetOptions();
@@ -663,6 +657,8 @@ export class EcommerceComponent {
         enable_sale_unit_selector: [false],
         // Opt-in: apagado por defecto (indicador ~X min en vitrina).
         show_preparation_time: [false],
+        // QUI-1292: filtros rápidos bajo el navbar. Apagado por defecto.
+        enable_quick_filters: [false],
       }),
 
       // Carrito
@@ -782,6 +778,9 @@ export class EcommerceComponent {
   }
   get showPreparationTimeControl() {
     return this.catalogGroup.get('show_preparation_time') as any;
+  }
+  get enableQuickFiltersControl(): FormControl<boolean> {
+    return this.catalogGroup.get('enable_quick_filters') as FormControl<boolean>;
   }
 
   // Cart
@@ -928,6 +927,8 @@ export class EcommerceComponent {
             this.isEditMode.set(true);
             this.isSetupMode.set(false);
             this.settingsForm.patchValue(response.config);
+            this.savedQuickFilters =
+              response.config.catalog?.enable_quick_filters === true;
             this.hydrateWelcomeSection(response.config);
 
             // Pre-fill confirm_whatsapp_number from saved number
@@ -1740,6 +1741,10 @@ export class EcommerceComponent {
     const settings: EcommerceSettings = {
       ...this.settingsForm.value,
       ...(footerSaved ? {} : { footer: this.footerSettings() }),
+      catalog: catalogPayload(
+        this.settingsForm.value.catalog,
+        this.savedQuickFilters,
+      ),
       checkout: checkoutPayload,
       inicio: {
         ...this.settingsForm.value.inicio,
@@ -1776,6 +1781,8 @@ export class EcommerceComponent {
 
           this.toastService.success(message);
           this.settingsForm.markAsPristine();
+          this.savedQuickFilters =
+            settings.catalog?.enable_quick_filters === true;
 
           // If we were in setup mode, transition to edit mode
           if (this.isSetupMode()) {
@@ -2027,18 +2034,6 @@ export class EcommerceComponent {
       this.toastService.success(
         'Colores sincronizados desde el branding de la tienda',
       );
-    }
-  }
-
-  /**
-   * Check and start ecommerce tour for first-time users
-   */
-  private checkAndStartEcommerceTour(): void {
-    const tourId = 'ecommerce-config-first-visit';
-    if (this.tourService.canShowTour(tourId)) {
-      setTimeout(() => {
-        this.showTourModal.set(true);
-      }, 1500);
     }
   }
 }

@@ -30,6 +30,7 @@ import { assertNoRefundedOrderLines } from '../utils/order-refunded-lines.util';
 import { normalizeAcquirerDocumentType } from '../utils/acquirer-identity.resolver';
 import { normalizeNit } from '@common/utils/nit.util';
 import { normalizeEmail } from '@common/utils/email.util';
+import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
@@ -330,6 +331,10 @@ export class InvoiceDataRequestsService {
                 product_name: true,
                 variant_sku: true,
                 variant_attributes: true,
+                order_item_options: {
+                  orderBy: { id: 'asc' },
+                  select: { option_name: true, note: true },
+                },
                 variant_image_url: true,
                 // Nota que el propio comprador escribio para la linea.
                 notes: true,
@@ -497,6 +502,7 @@ export class InvoiceDataRequestsService {
         product_name: item.product_name,
         variant_sku: item.variant_sku,
         variant_attributes: item.variant_attributes,
+        addons: orderItemAddonLabels(item.order_item_options),
         // QUI-1152: the schedule the POS saves in the note (`[BOOKING:{...}]`)
         // is internal; the customer sees only the text a person wrote.
         notes: stripBookingMarker(item.notes) ?? null,
@@ -1185,17 +1191,31 @@ export class InvoiceDataRequestsService {
         throw new Error('Organization not found for store');
       }
 
-      // 1. Find or create customer in the organization
-      let customer = await this.prisma.users.findFirst({
-        where: {
-          document_number: {
-            equals: request.document_number,
-            mode: 'insensitive',
-          },
-          organization_id: organizationId,
-          user_roles: { some: { roles: { name: 'customer' } } },
+      // 1. Find or create the customer of this store (QUI-1265: the document is
+      // per store). A customer of another store with the same document AND
+      // email is the same person: it is added to this store, not duplicated.
+      const documentWhere = {
+        document_number: {
+          equals: request.document_number,
+          mode: 'insensitive' as const,
         },
+        organization_id: organizationId,
+        user_roles: { some: { roles: { name: 'customer' } } },
+      };
+      let customer = await this.prisma.users.findFirst({
+        where: { ...documentWhere, store_users: { some: { store_id: storeId } } },
       });
+      let fromOtherStore = false;
+      const requestEmail = normalizeEmail(request.email ?? '');
+      if (!customer && requestEmail) {
+        customer = await this.prisma.users.findFirst({
+          where: {
+            ...documentWhere,
+            email: { equals: requestEmail, mode: 'insensitive' },
+          },
+        });
+        fromOtherStore = customer !== null;
+      }
 
       // P1-B — la ficha existente puede venir de ANTES de que el formulario
       // pidiera `document_type` (67 fichas prod en esa forma). Si el token
@@ -1265,6 +1285,17 @@ export class InvoiceDataRequestsService {
           this.logger.warn(
             `Invoice data request #${requestId}: document_type='${request.document_type}' del formulario no normaliza a un código DIAN válido para customer #${customer.id}; se deja sin backfill.`,
           );
+        }
+
+        // After the type check: a rejected request must not link the customer.
+        if (fromOtherStore) {
+          await this.prisma.store_users.upsert({
+            where: {
+              store_id_user_id: { store_id: storeId, user_id: customer.id },
+            },
+            create: { store_id: storeId, user_id: customer.id },
+            update: {},
+          });
         }
       }
 

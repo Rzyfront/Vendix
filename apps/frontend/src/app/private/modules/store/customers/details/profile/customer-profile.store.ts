@@ -3,7 +3,10 @@ import { firstValueFrom } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import { CustomersService } from '../../services/customers.service';
+import {
+  CustomersService,
+  type PendingCustomerAddressEdit,
+} from '../../services/customers.service';
 import { translateCustomerError } from '../../utils/customer-error.translator';
 import type { Customer, UpdateCustomerRequest } from '../../models/customer.model';
 import { CrmService } from '../../crm/shared/crm.service';
@@ -293,22 +296,55 @@ export class CustomerProfileStore {
     }
   }
 
-  /** Inline edit of the customer record; true when saved. */
-  async updateCustomer(data: UpdateCustomerRequest): Promise<boolean> {
+  /** Inline edit of the customer record (and optional changed address); true when customer saved. */
+  async updateCustomer(
+    data: UpdateCustomerRequest,
+    addressEdit?: PendingCustomerAddressEdit | null,
+  ): Promise<boolean> {
     const id = this.customerId();
     if (!id || this.customerSaving()) return false;
     this.customerSaving.set(true);
     try {
       await firstValueFrom(this.customersApi.updateCustomer(id, data));
-      this.toast.success('Cliente actualizado');
-      // `findOne` carries the purchase summary and addresses the PATCH omits.
-      if (id === this.customerId()) await this.loadCustomer();
-      return true;
     } catch (error) {
       if (id === this.customerId()) {
-        this.toast.error(translateCustomerError(error, 'No se pudo actualizar el cliente'));
+        this.toast.error(
+          translateCustomerError(error, 'No se pudo actualizar el cliente'),
+        );
+        this.customerSaving.set(false);
       }
       return false;
+    }
+
+    let addressFailed = false;
+    if (addressEdit) {
+      try {
+        const addressReq$ =
+          addressEdit.existingAddressId != null
+            ? this.customersApi.updateCustomerAddress(
+                addressEdit.existingAddressId,
+                addressEdit.dto,
+              )
+            : this.customersApi.createCustomerAddress(addressEdit.dto);
+        await firstValueFrom(addressReq$);
+      } catch {
+        // Completar el código DANE no lo pidió la persona: no se avisa.
+        addressFailed = !addressEdit.municipalityCodeOnly;
+      }
+    }
+
+    try {
+      if (id !== this.customerId()) return false;
+      if (addressFailed) {
+        this.toast.warning(
+          'Se actualizaron los datos del cliente, pero no se pudo guardar la dirección.',
+        );
+      } else {
+        this.toast.success('Cliente actualizado');
+      }
+      // `findOne` carries the purchase summary and addresses the PATCH omits.
+      await this.loadCustomer();
+      return true;
     } finally {
       if (id === this.customerId()) this.customerSaving.set(false);
     }

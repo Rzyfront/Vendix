@@ -143,6 +143,9 @@
     (startSessionClicked)="startSession()"
   />
 
+  <!-- QUI-1272 — no dibuja nada si la tienda no encendió la voz en la configuración. -->
+  <app-kds-voice-bar />
+
   @if (lastError()) {
     <div class="kds-board__error" role="alert">
       <app-icon name="alert-triangle" [size]="16" />
@@ -159,6 +162,24 @@
     <div class="kds-board__manual-pill" role="status">
       <app-icon name="wifi-off" [size]="14" aria-hidden="true" />
       <span>Modo manual · sincronizando cada 10s</span>
+    </div>
+  }
+
+  <!-- QUI-1278 — filtro Todo / Por preparar / Por entregar. Solo aparece si hay
+       líneas «Por entregar» en el tablero: con el modo «No» no se ve. -->
+  @if (hasDeliveryItems() || viewFilter() !== 'all') {
+    <div class="kds-board__filters" role="group" aria-label="Filtrar tickets">
+      @for (f of viewFilters; track f.id) {
+        <button
+          type="button"
+          class="kds-board__filter"
+          [class.is-on]="viewFilter() === f.id"
+          [attr.aria-pressed]="viewFilter() === f.id"
+          (click)="setViewFilter(f.id)"
+        >
+          {{ f.label }}
+        </button>
+      }
     </div>
   }
 
@@ -204,6 +225,7 @@
                   (startClicked)="startTicket($event)"
                   (readyClicked)="markTicketReady($event)"
                   (deliverClicked)="markTicketDelivered($event)"
+                  (deliverItemClicked)="deliverTicketItem($event)"
                   (cancelClicked)="cancelTicket($event)"
                   (createRecipeClicked)="onCreateRecipe($event)"
                   (viewRecipeClicked)="onViewRecipe($event)"
@@ -224,6 +246,7 @@
     (startClicked)="startTicket($event)"
     (readyClicked)="markTicketReady($event)"
     (deliverClicked)="markTicketDelivered($event)"
+    (deliverItemClicked)="deliverTicketItem($event)"
     (cancelClicked)="cancelTicket($event)"
     (revertClicked)="revertTicket($event)"
     (createRecipeClicked)="onCreateRecipe($event)"

@@ -440,6 +440,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   blind_close?: boolean;
+
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre»: el cierre impreso
+   * agrega producto, cantidad neta y monto neto. Apagado por defecto.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  include_products_in_close?: boolean;
 }
 
 /**
@@ -746,6 +755,21 @@ export class PosSettingsDto {
       'alias_sales_as_default solo puede ser true cuando allow_alias_sales es true',
   })
   alias_sales_as_default?: boolean;
+
+  /** QUI-1284 — «Registrar ventas con código de vendedor». */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_enabled?: boolean;
+
+  /**
+   * QUI-1284 — «Exigir el código para registrar ventas». Con la principal
+   * apagada no tiene efecto (`readSellerCodePolicy`).
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_required?: boolean;
 
   @ApiProperty({
     example: {
@@ -1714,6 +1738,27 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsIn(['virtual', 'physical'])
   kitchen_mode?: 'virtual' | 'physical';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1272 — spoken KDS announcements. Default false. The voice is generated with the system AI model and spends the AI quota of the store plan.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_voice_enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  kds_delivery_mode?: 'off' | 'selected' | 'all';
 }
 
 export class FingerprintDeviceConfigDto {

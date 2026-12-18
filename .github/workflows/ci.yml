@@ -311,6 +311,7 @@ jobs:
           --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
+          src/common/constants/document-types.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
@@ -880,6 +881,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+      # QUI-1269: los límites del cambio de modo operativo los aplica la base;
+      # solo con esperas reales se ve que cortan y que no queda nada a medias.
+      - name: Jest — límites del cambio de modo operativo contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/common/services/operating-scope-migration.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
@@ -945,6 +953,12 @@ jobs:
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
           --include='**/core/services/environment-switch.service.spec.ts'
+          --include='**/core/services/ui-scale.service.spec.ts'
+          --include='**/core/services/ui-scale.mobile.spec.ts'
+          --include='**/core/store/auth/auth.effects.ui-scale.spec.ts'
+          --include='**/settings-modal/settings-modal.ui-scale.spec.ts'
+          --include='**/routes/private/ui-scale-shells.spec.ts'
+          --include='**/selector/selector.ui-scale.spec.ts'
           --include='**/store/my-notifications/my-notifications.component.spec.ts'
           --include='**/core/utils/store-scoped-cache.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
@@ -952,6 +966,7 @@ jobs:
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
           --include='**/legal/document-viewer/legal-document-metadata.spec.ts'
           --include='**/pos/utils/document-format-hint.util.spec.ts'
+          --include='**/customers/components/customer-modal/customer-document-error.spec.ts'
           --include='**/pos/utils/customer-document-requirement.util.spec.ts'
           --include='**/pos/utils/cod-free-credit.util.spec.ts'
           --include='**/pos/utils/register-stock-gate.util.spec.ts'

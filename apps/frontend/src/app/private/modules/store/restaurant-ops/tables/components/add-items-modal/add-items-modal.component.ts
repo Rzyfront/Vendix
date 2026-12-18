@@ -5,6 +5,7 @@ import {
   ElementRef,
   effect,
   inject,
+  Injector,
   input,
   output,
   signal,
@@ -27,6 +28,14 @@ import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { ProductsService } from '../../../../products/services/products.service';
 import { ProductState } from '../../../../products/interfaces/product.interface';
 import { TablesService } from '../../services/tables.service';
+import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
+import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
+  PosOptionSelection,
+  PosProductOptionGroup,
+  PosProductOptionsService,
+} from '../../../../pos/services/pos-product-options.service';
+import { optionUnitDelta } from '../../../../../../../shared/utils/option-pricing.util';
 import {
   TableSessionAddItem,
   SellableProductOption,
@@ -87,6 +96,16 @@ export interface AddItemsActivePromotion {
 interface AddItemsProductOption extends SellableProductOption {
   product_variants?: AddItemsVariant[];
   active_promotion?: AddItemsActivePromotion | null;
+}
+
+/**
+ * QUI-1277 — una combinación de adiciones de un producto: viaja como su propia
+ * línea, así dos pizzas con ingredientes distintos no se mezclan.
+ */
+export interface AddItemsOptionLine {
+  key: string;
+  quantity: number;
+  selection: PosOptionSelection;
 }
 
 /** Línea de la selección para estimar: `gross` = precio final × cantidad. */
@@ -277,6 +296,7 @@ export function estimatePromotionDiscounts(
     SpinnerComponent,
     EmptyStateComponent,
     CurrencyPipe,
+    PosOptionSelectorComponent,
   ],
   templateUrl: './add-items-modal.component.html',
   styleUrl: './add-items-modal.component.scss',
@@ -286,6 +306,7 @@ export class AddItemsModalComponent {
   private readonly tablesService = inject(TablesService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   readonly isOpen = input(false);
   readonly loadingInput = input(false, { alias: 'loading' });
@@ -353,6 +374,21 @@ export class AddItemsModalComponent {
    */
   readonly selectedVariantByProduct = signal<Map<number, number>>(new Map());
   readonly searchTerm = signal('');
+
+  // --- QUI-1277 — adiciones -----------------------------------------------
+  /**
+   * Combinaciones elegidas por producto. La suma de sus cantidades es la
+   * cantidad del producto en `selectedQty`. Sin adiciones no hay entrada.
+   */
+  readonly optionLinesByProduct = signal<Map<number, AddItemsOptionLine[]>>(new Map());
+  /** Producto cuyo selector de adiciones está abierto. */
+  readonly optionSelector = signal<{
+    product: AddItemsProductOption;
+    groups: PosProductOptionGroup[];
+  } | null>(null);
+  /** Grupos ya consultados en esta apertura; evita repetir la consulta. */
+  private readonly optionGroups = new Map<number, PosProductOptionGroup[]>();
+  private readonly loadingOptionGroups = new Set<number>();
 
   // --- C3 — nota libre del mesero por línea ("sin cebolla", "término medio").
   // Persiste aunque el toggle se cierre para no perder lo escrito. Se envia en
@@ -673,6 +709,19 @@ export class AddItemsModalComponent {
     return this.rowPromoPrice(row) ?? this.rowDisplayPrice(row);
   }
 
+  optionLinesOf(productId: number): AddItemsOptionLine[] {
+    return this.optionLinesByProduct().get(productId) ?? [];
+  }
+
+  /** Precio de las adiciones de todas las unidades elegidas del producto. */
+  private optionsTotal(productId: number): number {
+    return this.optionLinesOf(productId).reduce(
+      (sum, line) =>
+        sum + optionUnitDelta(line.selection.delta_parts, line.quantity) * line.quantity,
+      0,
+    );
+  }
+
   /** Selección actual como líneas a estimar (precio final × cantidad). */
   private selectionLines(): PromoEstimateLine[] {
     const byId = this.productById();
@@ -682,7 +731,7 @@ export class AddItemsModalComponent {
       if (!product || !(qty > 0)) continue;
       lines.push({
         key: id,
-        gross: this.rowDisplayPrice(product) * qty,
+        gross: this.rowDisplayPrice(product) * qty + this.optionsTotal(id),
         promo: product.active_promotion,
       });
     }
@@ -752,10 +801,13 @@ export class AddItemsModalComponent {
       this.toastService.warning(`"${product.name}": elige una variante primero`);
       return;
     }
-    this.increment(product);
-    this.justAddedId.set(product.id);
-    if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
-    this.justAddedTimer = window.setTimeout(() => this.justAddedId.set(null), 400);
+    // Con adiciones el plato entra al confirmar el selector, no con el toque:
+    // el destello solo se ve cuando la unidad se sumó.
+    this.setQty(product, this.quantityOf(product.id) + 1, () => {
+      this.justAddedId.set(product.id);
+      if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
+      this.justAddedTimer = window.setTimeout(() => this.justAddedId.set(null), 400);
+    });
   }
 
   decrement(product: SellableProductOption): void {
@@ -768,8 +820,124 @@ export class AddItemsModalComponent {
    * directa del input). Comparte la limpieza de takeaway/variante/nota/
    * exclusiones con `bumpQty` a través de `applyQty`.
    */
-  setQty(product: SellableProductOption, next: number): void {
-    this.applyQty(product, Math.max(0, next));
+  setQty(product: SellableProductOption, next: number, onAdded?: () => void): void {
+    const target = Math.max(0, next);
+    const current = this.quantityOf(product.id);
+    if (target < current) {
+      this.trimOptionLines(product.id, current - target);
+      this.applyQty(product, target);
+      return;
+    }
+    if (target === current) return;
+    this.withOptionGroups(product, (groups) => {
+      if (groups.length > 0) {
+        // Cada unidad lleva sus propias adiciones: una cantidad escrita a mano
+        // agrega solo la unidad que se elige ahora.
+        if (target - current > 1) {
+          this.toastService.info(
+            `"${product.name}": las adiciones se eligen por unidad, se agrega una a la vez.`,
+            undefined,
+            4000,
+          );
+        }
+        this.optionSelector.set({ product: product as AddItemsProductOption, groups });
+        return;
+      }
+      this.applyQty(product, target);
+      onAdded?.();
+    });
+  }
+
+  onOptionSelectorClosed(): void {
+    this.optionSelector.set(null);
+  }
+
+  /** Agrega una unidad con las adiciones elegidas; la misma combinación suma. */
+  onOptionsConfirmed(selection: PosOptionSelection): void {
+    const pending = this.optionSelector();
+    this.optionSelector.set(null);
+    if (!pending) return;
+    const productId = pending.product.id;
+    const key = JSON.stringify([
+      [...selection.option_ids].sort((a, b) => a - b),
+      [...(selection.option_notes ?? [])].sort((a, b) => a.option_id - b.option_id),
+    ]);
+    const lines = this.optionLinesOf(productId);
+    const next = lines.some((line) => line.key === key)
+      ? lines.map((line) =>
+          line.key === key ? { ...line, quantity: line.quantity + 1 } : line,
+        )
+      : [...lines, { key, quantity: 1, selection }];
+    this.setOptionLines(productId, next);
+    this.applyQty(pending.product, this.quantityOf(productId) + 1);
+  }
+
+  /** Quita una unidad de una combinación concreta. */
+  removeOptionLine(product: SellableProductOption, key: string): void {
+    const lines = this.optionLinesOf(product.id);
+    if (!lines.some((line) => line.key === key)) return;
+    this.setOptionLines(
+      product.id,
+      lines
+        .map((line) => (line.key === key ? { ...line, quantity: line.quantity - 1 } : line))
+        .filter((line) => line.quantity > 0),
+    );
+    this.applyQty(product, Math.max(0, this.quantityOf(product.id) - 1));
+  }
+
+  /** Al bajar la cantidad salen primero las últimas combinaciones agregadas. */
+  private trimOptionLines(productId: number, units: number): void {
+    const lines = [...this.optionLinesOf(productId)];
+    let left = units;
+    while (left > 0 && lines.length > 0) {
+      const last = lines[lines.length - 1];
+      const taken = Math.min(left, last.quantity);
+      left -= taken;
+      if (taken === last.quantity) lines.pop();
+      else lines[lines.length - 1] = { ...last, quantity: last.quantity - taken };
+    }
+    this.setOptionLines(productId, lines);
+  }
+
+  private setOptionLines(productId: number, lines: AddItemsOptionLine[]): void {
+    this.optionLinesByProduct.update((prev) => {
+      const next = new Map(prev);
+      if (lines.length > 0) next.set(productId, lines);
+      else next.delete(productId);
+      return next;
+    });
+  }
+
+  /**
+   * Grupos de adiciones del producto (una consulta por apertura). La cuenta de
+   * una estación de servicio no ofrece adiciones.
+   */
+  private withOptionGroups(
+    product: SellableProductOption,
+    done: (groups: PosProductOptionGroup[]) => void,
+  ): void {
+    if (this.isStation()) return done([]);
+    const cached = this.optionGroups.get(product.id);
+    if (cached) return done(cached);
+    if (this.loadingOptionGroups.has(product.id)) return;
+    this.loadingOptionGroups.add(product.id);
+    this.injector
+      .get(PosProductOptionsService)
+      .getGroupsForProduct(product.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (groups) => {
+          this.loadingOptionGroups.delete(product.id);
+          this.optionGroups.set(product.id, groups);
+          done(groups);
+        },
+        // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
+        // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
+        error: () => {
+          this.loadingOptionGroups.delete(product.id);
+          this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+        },
+      });
   }
 
   onSubmit(): void {
@@ -787,7 +955,7 @@ export class AddItemsModalComponent {
         );
         return;
       }
-      items.push({
+      const line: TableSessionAddItem = {
         product_id: productId,
         quantity: qty,
         // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante elegida viaja a la línea.
@@ -806,7 +974,26 @@ export class AddItemsModalComponent {
         ...(this.notesFor(productId).trim() && {
           notes: this.notesFor(productId).trim(),
         }),
-      });
+      };
+      // QUI-1277 — una línea por combinación de adiciones; el servidor valida
+      // las reglas y calcula el precio.
+      // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
+      // campo, así un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta. El selector ya exige los grupos obligatorios. La estación no
+      // ofrece adiciones.
+      const optionLines = this.optionLinesOf(productId);
+      if (optionLines.length === 0) {
+        items.push(line);
+        continue;
+      }
+      for (const { quantity, selection } of optionLines) {
+        items.push({
+          ...line,
+          quantity,
+          ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
+          ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
+        });
+      }
     }
     if (items.length === 0) {
       this.toastService.error('Agrega al menos un producto con cantidad > 0');
@@ -851,6 +1038,9 @@ export class AddItemsModalComponent {
     // pedido siguiente sin que nadie la pidiera.
     this.notesByProduct.set(new Map());
     this.showNotesByProduct.set(new Set());
+    this.optionLinesByProduct.set(new Map());
+    this.optionSelector.set(null);
+    this.optionGroups.clear();
     this.recipeProductId.set(null);
     this.searchTerm.set('');
     this.resetBatch();
@@ -866,7 +1056,7 @@ export class AddItemsModalComponent {
 
   private bumpQty(product: SellableProductOption, delta: number): void {
     const current = this.selectedQty().get(product.id) ?? 0;
-    this.applyQty(product, Math.max(0, current + delta));
+    this.setQty(product, current + delta);
   }
 
   /**

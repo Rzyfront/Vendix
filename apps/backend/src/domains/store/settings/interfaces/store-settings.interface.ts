@@ -177,6 +177,9 @@ export interface EcommerceSettings {
     // Opt-in: muestra el tiempo de preparación del producto en el catálogo
     // público (lista y detalle). Ausente ⇒ apagado (default `false`).
     show_preparation_time?: boolean;
+    // Opt-in (QUI-1292): fila de categorías bajo el navbar de la tienda en
+    // línea. Ausente ⇒ apagado (se lee `=== true`).
+    enable_quick_filters?: boolean;
   };
   cart?: {
     allow_guest_checkout: boolean;
@@ -840,6 +843,11 @@ export interface CashRegisterSettings {
    * Ausente = `false` (cierre normal).
    */
   blind_close?: boolean;
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = `false`:
+   * el cierre impreso no cambia.
+   */
+  include_products_in_close?: boolean;
 }
 
 export interface TipsSettings {
@@ -892,6 +900,10 @@ export interface PosSettings {
   /** QUI-727 (B.4) — ventas por alias (nombre/mesa) sin cliente formal. */
   allow_alias_sales?: boolean;
   alias_sales_as_default?: boolean;
+  /** QUI-1284 — «Registrar ventas con código de vendedor». Ausente = apagado. */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — «Exigir el código para registrar ventas». Solo con la anterior. */
+  seller_code_required?: boolean;
   /** @deprecated ADR-10: clave legacy aceptada en JSON, sin efecto en el cobro. */
   tax_line_gate?: 'block' | 'warn' | 'off';
   business_hours: Record<string, BusinessHours>;
@@ -1366,7 +1378,21 @@ export interface RestaurantSettings {
    * dishes are marked delivered by hand.
    */
   kitchen_mode?: KitchenMode;
+  /**
+   * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
+   * quota of the plan; each screen still turns its own voice on.
+   */
+  kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
+   * 'off'). `selected`: only products marked «Sí»; `all`: every physical
+   * product unless it is marked «No». Read only via
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
 }
+
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
 
 export interface FingerprintDeviceConfig {
   /**

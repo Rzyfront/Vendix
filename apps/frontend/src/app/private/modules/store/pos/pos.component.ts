@@ -9,6 +9,7 @@ import {
   viewChild,
   viewChildren,
   afterNextRender,
+  untracked,
 } from '@angular/core';
 import {
   applyCustomerParam,
@@ -76,6 +77,7 @@ import {
   CartSummary,
   deliveryTypeToEntregaChoice,
   fulfillmentModeForLine,
+  tableLineOptionIds,
 } from './models/cart.model';
 import { PosSplitBillModalComponent } from './components/pos-split-bill-modal.component';
 import {
@@ -143,7 +145,10 @@ import { PosQueueService } from './services/pos-queue.service';
 import { PosSessionOpenModalComponent } from './components/pos-session-open-modal.component';
 import { PosSessionCloseModalComponent } from './components/pos-session-close-modal.component';
 import { PosCashMovementModalComponent } from './components/pos-cash-movement-modal.component';
-import { PosSessionDetailModalComponent } from './components/pos-session-detail-modal.component';
+import {
+  PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
+} from './components/pos-session-detail-modal.component';
 import { PosScheduleModalComponent } from './components/pos-schedule-modal.component';
 import { PosHeaderDropdownComponent } from './components/pos-header-dropdown.component';
 import { BookingSchedulerModalComponent } from '../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
@@ -1390,6 +1395,19 @@ export class PosComponent {
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
 
+    // QUI-1288 — de vuelta de una orden abierta desde el detalle de la sesión
+    // de caja: se reabre el detalle cuando la sesión activa es esa.
+    const returnSessionId = signal(takeCashSessionReturnParam());
+    effect(() => {
+      const id = returnSessionId();
+      if (id != null && this.activeSession()?.id === id) {
+        untracked(() => {
+          returnSessionId.set(null);
+          this.showSessionDetailModal.set(true);
+        });
+      }
+    });
+
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
     // means "is the POS open" is answered by the component's own lifetime —
@@ -2569,6 +2587,8 @@ export class PosComponent {
       is_takeaway?: boolean;
       notes?: string;
       fulfillment_destination?: 'stock' | 'production';
+      option_ids?: number[];
+      option_notes?: Array<{ option_id: number; note: string }>;
     }> = [];
     for (const it of cart?.items ?? []) {
       if (it.itemType === 'custom') continue;
@@ -2586,6 +2606,8 @@ export class PosComponent {
         is_takeaway?: boolean;
         notes?: string;
         fulfillment_destination?: 'stock' | 'production';
+        option_ids?: number[];
+        option_notes?: Array<{ option_id: number; note: string }>;
       } = {
         product_id: productId,
         quantity: it.quantity,
@@ -2612,6 +2634,10 @@ export class PosComponent {
       if (trimmedNote) {
         line.notes = trimmedNote;
       }
+      // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
+      // Solo viaja con adiciones (ver `tableLineOptionIds`).
+      Object.assign(line, tableLineOptionIds(it.option_ids));
+      if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
 

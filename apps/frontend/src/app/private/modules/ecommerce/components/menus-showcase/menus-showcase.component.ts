@@ -26,6 +26,7 @@ import {
 } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../next-available-notice';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { WishlistService } from '../../services/wishlist.service';
 import { TableContextService } from '../../services/table-context.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
@@ -33,17 +34,29 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
+import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
+import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
 /**
  * Compact "Cartas" summary rendered on the storefront home. Fully self-gating:
  * the public `/ecommerce/catalog/menus` endpoint returns no menus for
  * non-restaurant stores, so the component renders nothing in that case.
  *
- * Renders ONE block per available carta (grouped by menu, not a flat list),
- * each capped at `limit` dishes. When no carta is available right now, it
+ * Renders ONE block per available carta, COMPLETE and grouped by section
+ * (QUI-1291): every section with available dishes and all of its dishes, no
+ * cap. Rendering is progressive: the first sections (counted across the
+ * cartas shown, up to `EAGER_SECTIONS` sections and `EAGER_DISHES` dishes)
+ * render at once; the rest go in `@defer` blocks
+ * (viewport or timer) whose placeholder is a skeleton with the same grid and
+ * card count, so the page does not jump when they arrive. The data itself
+ * comes in the single `/menus` request already made today.
+ *
+ * When no carta is available right now, it
  * renders exactly one fallback block: the carta with the globally-smallest
  * `next_available` delta (same formula as backend `nextAvailableWindow`),
- * with its dishes listed and the Agregar button disabled.
+ * with its dishes listed (capped at `limit`) and the Agregar button disabled.
  *
  * Off-schedule dish filtering is FIXED (always `is_available_now`); the old
  * `availabilityDisplay` knob is gone — it only governs `/cartas` now.
@@ -52,6 +65,39 @@ interface CartaBlock {
   menu: PublicMenu;
   dishes: MenuItem[];
 }
+
+/** Sección de la carta disponible, lista para el home (QUI-1291). */
+export interface CartaSectionBlock {
+  id: number;
+  name: string;
+  dishes: MenuItem[];
+  /** false → se renderiza en diferido (`@defer`) con placeholder de altura estable. */
+  eager: boolean;
+}
+
+/** Carta disponible ahora, completa y agrupada por secciones (QUI-1291). */
+export interface AvailableCartaBlock {
+  menu: PublicMenu;
+  sections: CartaSectionBlock[];
+}
+
+/**
+ * Secciones que se pintan de inmediato. Una carta de hasta este número de
+ * secciones carga completa de una vez; en una más grande el resto se difiere.
+ */
+export const EAGER_SECTIONS = 4;
+
+/**
+ * Tope de platos que se pintan de inmediato (además del de secciones), para
+ * que una carta con secciones muy largas no dispare el DOM inicial. La primera
+ * sección siempre se pinta de inmediato; las siguientes, mientras el total
+ * acumulado no pase de este número. Una carta de 3 secciones y 20 platos sigue
+ * cargando completa de una vez.
+ */
+export const EAGER_DISHES = 24;
+
+/** Tarjetas esqueleto que se muestran mientras llega la respuesta de `/menus`. */
+export const LOADING_SKELETON_CARDS = 8;
 
 @Component({
   selector: 'app-menus-showcase',
@@ -64,10 +110,28 @@ interface CartaBlock {
     BadgeComponent,
     IconComponent,
     NextAvailableNoticeComponent,
+    ProductQuickViewModalComponent,
+    ViewFocusDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (renderCartas().length || fallbackMenu()) {
+    @if (is_loading()) {
+      <!-- Mientras llega /menus el bloque conserva su altura (QUI-1291): así
+           el diferido del inicio no pasa de un hueco a nada y luego a la carta. -->
+      <section class="menus-section menus-section--loading" aria-hidden="true">
+        <div class="section-header">
+          <h2>{{ title() || 'Nuestras cartas' }}</h2>
+          <p class="subtitle">
+            {{ subtitle() || 'Descubre los platos disponibles según el horario' }}
+          </p>
+        </div>
+        <div class="dishes-grid">
+          @for (i of loading_skeletons; track i) {
+            <ng-container [ngTemplateOutlet]="dishSkeleton" />
+          }
+        </div>
+      </section>
+    } @else if (renderCartas().length || fallbackMenu()) {
       <section class="menus-section">
         <div class="section-header">
           <h2>{{ title() || 'Nuestras cartas' }}</h2>
@@ -84,6 +148,7 @@ interface CartaBlock {
         <ng-template #dishCard let-dish="dish">
           <a
             class="dish-card"
+            appViewFocus
             [class.dish-card--off]="!dish.is_available_now || !!dish.is_sold_out"
             [class.dish-card--sold-out]="!!dish.is_sold_out"
             [routerLink]="
@@ -163,22 +228,14 @@ interface CartaBlock {
                 <button
                   type="button"
                   class="dish-quick-btn"
-                  [attr.aria-label]="
-                    dish.product?.has_variants
-                      ? 'Ver opciones'
-                      : 'Agregar al carrito'
-                  "
-                  [title]="
-                    dish.product?.has_variants
-                      ? 'Ver opciones'
-                      : 'Agregar al carrito'
-                  "
+                  [attr.aria-label]="quickLabel()"
+                  [attr.aria-haspopup]="needsSelector(dish) ? 'dialog' : null"
+                  [attr.aria-disabled]="quickAddBusy() ? 'true' : null"
+                  [title]="quickLabel()"
                   (click)="onQuickAdd($event, dish)"
                 >
-                  <app-icon
-                    [name]="dish.product?.has_variants ? 'eye' : 'shopping-cart'"
-                    [size]="17"
-                  />
+                  <app-icon name="shopping-cart" [size]="17" />
+                  <span class="dish-quick-label" aria-hidden="true">{{ quickLabel() }}</span>
                 </button>
               }
             </div>
@@ -207,6 +264,20 @@ interface CartaBlock {
           </a>
         </ng-template>
 
+        <ng-template #sectionTpl let-section="section">
+          <div class="carta-section">
+            <h4 class="carta-section__name">{{ section.name }}</h4>
+            <div class="dishes-grid">
+              @for (dish of section.dishes; track dish.id) {
+                <ng-container
+                  [ngTemplateOutlet]="dishCard"
+                  [ngTemplateOutletContext]="{ dish: dish }"
+                />
+              }
+            </div>
+          </div>
+        </ng-template>
+
         @if (renderCartas().length) {
           @for (carta of renderCartas(); track carta.menu.id) {
             <div class="carta-block">
@@ -214,21 +285,43 @@ interface CartaBlock {
                 <h3 class="carta-name">{{ carta.menu.name }}</h3>
                 <app-badge variant="success">Disponible ahora</app-badge>
               </div>
-              <div class="dishes-grid">
-                @for (dish of carta.dishes; track dish.id) {
+              @for (section of carta.sections; track section.id) {
+                @if (section.eager) {
                   <ng-container
-                    [ngTemplateOutlet]="dishCard"
-                    [ngTemplateOutletContext]="{ dish: dish }"
+                    [ngTemplateOutlet]="sectionTpl"
+                    [ngTemplateOutletContext]="{ section: section }"
                   />
+                } @else {
+                  <!-- Diferida: al acercarse con el scroll o a los 3 s. El
+                       placeholder repite nombre, grilla y número de tarjetas
+                       para que la altura no cambie al llegar el contenido. -->
+                  @defer (on viewport; on timer(3s)) {
+                    <ng-container
+                      [ngTemplateOutlet]="sectionTpl"
+                      [ngTemplateOutletContext]="{ section: section }"
+                    />
+                  } @placeholder {
+                    <div
+                      class="carta-section carta-section--placeholder"
+                      aria-hidden="true"
+                    >
+                      <h4 class="carta-section__name">{{ section.name }}</h4>
+                      <div class="dishes-grid">
+                        @for (dish of section.dishes; track dish.id) {
+                          <ng-container [ngTemplateOutlet]="dishSkeleton" />
+                        }
+                      </div>
+                    </div>
+                  }
                 }
-              </div>
-              <div class="carta-cta">
-                <app-button variant="outline" [routerLink]="['/cartas']">
-                  Ver carta completa
-                </app-button>
-              </div>
+              }
             </div>
           }
+          <div class="carta-cta">
+            <app-button variant="outline" [routerLink]="['/cartas']">
+              Ver nuestras cartas
+            </app-button>
+          </div>
         } @else if (fallbackMenu(); as fb) {
           <div class="carta-block carta-block--fallback">
             <div class="carta-header">
@@ -257,6 +350,33 @@ interface CartaBlock {
         }
       </section>
     }
+
+    <!-- QUI-1290: selector de variantes / adiciones sin salir de la carta. -->
+    @if (selectorSlug(); as slug) {
+      <app-product-quick-view-modal
+        [isOpen]="true"
+        [productSlug]="slug"
+        [addLabel]="quickLabel()"
+        (closed)="selectorSlug.set(null)"
+        (addedToCart)="onSelectorAdded()"
+      />
+    }
+
+    <!-- Tarjeta esqueleto: misma proporción que .dish-card (imagen 1:1 +
+         cuerpo con 2 líneas de nombre y precio; más alto si va el badge de
+         envío) para que el cambio a la tarjeta real no mueva la página. -->
+    <ng-template #dishSkeleton>
+      <div
+        class="dish-skeleton"
+        [class.dish-skeleton--shipping]="show_shipping_badge()"
+      >
+        <div class="dish-skeleton__image"></div>
+        <div class="dish-skeleton__body">
+          <div class="dish-skeleton__line"></div>
+          <div class="dish-skeleton__line dish-skeleton__line--short"></div>
+        </div>
+      </div>
+    </ng-template>
   `,
   styles: [
     `
@@ -286,7 +406,8 @@ interface CartaBlock {
       .carta-block {
         margin-bottom: 2rem;
       }
-      .carta-block:last-child {
+      .carta-block:last-child,
+      .carta-block:has(+ .carta-cta) {
         margin-bottom: 0;
       }
       .carta-header {
@@ -305,6 +426,53 @@ interface CartaBlock {
       .carta-cta {
         text-align: center;
         margin-top: 1rem;
+      }
+      .carta-section {
+        margin-bottom: 1.5rem;
+      }
+      .carta-section:last-child {
+        margin-bottom: 0;
+      }
+      .carta-section__name {
+        font-size: var(--fs-md);
+        font-weight: 700;
+        color: var(--color-text-primary);
+        margin: 0 0 0.75rem;
+      }
+      /* Esqueleto de sección diferida: misma grilla y proporciones que
+         .dish-card (imagen 1:1 + cuerpo) para que el cambio a contenido real
+         no mueva la página. */
+      .dish-skeleton {
+        display: flex;
+        flex-direction: column;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        overflow: hidden;
+        background: var(--color-surface);
+      }
+      .dish-skeleton__image {
+        aspect-ratio: 1;
+        background: var(--color-background);
+      }
+      /* 2 líneas de nombre (~2.3rem) + precio (~1.8rem) + padding (~1.7rem). */
+      .dish-skeleton__body {
+        min-height: 5.85rem;
+        padding: 0.82rem 0.85rem 0.9rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+      .dish-skeleton__line {
+        height: 0.75rem;
+        border-radius: 999px;
+        background: var(--color-background);
+      }
+      .dish-skeleton__line--short {
+        width: 45%;
+      }
+      /* + badge «Envío disponible» (~1.25rem con su separación). */
+      .dish-skeleton--shipping .dish-skeleton__body {
+        min-height: 7.1rem;
       }
       /* Espejo del grid canónico del ecommerce (.products-grid del home):
          mobile-first con 2 columnas fijas en móvil, escalando en desktop, para
@@ -470,6 +638,11 @@ interface CartaBlock {
         outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
         outline-offset: 2px;
       }
+      .dish-quick-btn[aria-disabled='true'] {
+        color: var(--color-text-secondary);
+        cursor: not-allowed;
+        filter: opacity(0.55);
+      }
 
       .dish-body {
         padding: 0.82rem 0.85rem 0.9rem;
@@ -584,13 +757,137 @@ interface CartaBlock {
           transform: none;
         }
       }
+
+      /* QUI-1290: el círculo se expande en píldora con el texto (ancho + opacidad,
+         sin empujar nada: el botón es absoluto). En computador por hover / foco de
+         teclado; en celular cuando el plato está en el foco de la pantalla
+         (directiva appViewFocus). */
+      .dish-quick-btn {
+        width: auto;
+        min-width: 36px;
+        max-width: calc(100% - 1.2rem);
+        padding: 0 9px;
+        font-size: var(--fs-xs, 0.75rem);
+        font-weight: var(--fw-semibold, 600);
+        line-height: 1;
+        white-space: nowrap;
+
+        app-icon {
+          flex-shrink: 0;
+        }
+      }
+
+      .dish-card:hover .dish-quick-btn,
+      .dish-card:focus-within .dish-quick-btn {
+        opacity: 1;
+        transform: translateY(0);
+        color: var(--color-primary, #2f6f4e);
+        border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
+      }
+
+      .dish-quick-label {
+        display: inline-block;
+        max-width: 0;
+        margin-left: 0;
+        opacity: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition:
+          max-width 0.22s ease,
+          margin-left 0.22s ease,
+          opacity 0.18s ease;
+      }
+
+      .dish-card:hover .dish-quick-label,
+      .dish-card:focus-within .dish-quick-label {
+        max-width: 11rem;
+        margin-left: 0.4rem;
+        opacity: 1;
+      }
+
+      @media (hover: none), (pointer: coarse) {
+        .dish-quick-btn {
+          opacity: 1;
+          transform: none;
+        }
+
+        .dish-card.is-view-focus .dish-quick-label {
+          max-width: 11rem;
+          margin-left: 0.4rem;
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .dish-quick-btn,
+        .dish-quick-label {
+          transition: none;
+        }
+      }
+
+      /* Sin animación: en celular la píldora queda visible directo. */
+      @media (prefers-reduced-motion: reduce) and (hover: none),
+        (prefers-reduced-motion: reduce) and (pointer: coarse) {
+        .dish-quick-label {
+          max-width: 11rem;
+          margin-left: 0.4rem;
+          opacity: 1;
+        }
+      }
+
+      /* QUI-1290: la píldora expandida ocupa la fila inferior; la etiqueta
+         «N variantes» se desvanece mientras tanto para no quedar tapada. */
+      .dish-variant-badge {
+        transition: opacity 0.18s ease;
+      }
+
+      .dish-card:hover .dish-variant-badge,
+      .dish-card:focus-within .dish-variant-badge {
+        opacity: 0;
+      }
+
+      @media (hover: none), (pointer: coarse) {
+        .dish-card.is-view-focus .dish-variant-badge {
+          opacity: 0;
+        }
+
+        /* Tarjetas angostas (2 columnas en celular): píldora más compacta para que
+           el texto completo quepa sin cortarse. */
+        .dish-quick-btn {
+          max-width: calc(100% - 0.9rem);
+          padding: 0 8px;
+          font-size: 0.6875rem;
+        }
+
+        .dish-card.is-view-focus .dish-quick-label {
+          margin-left: 0.3rem;
+        }
+      }
+
+      /* Sin animación en celular la píldora está siempre abierta: la etiqueta sube
+         sobre la fila de la píldora y queda visible. */
+      @media (prefers-reduced-motion: reduce) and (hover: none),
+        (prefers-reduced-motion: reduce) and (pointer: coarse) {
+        .dish-variant-badge,
+        .dish-card:hover .dish-variant-badge,
+        .dish-card:focus-within .dish-variant-badge,
+        .dish-card.is-view-focus .dish-variant-badge {
+          bottom: calc(0.6rem + 36px + 0.35rem);
+          opacity: 1;
+        }
+
+        .dish-quick-label {
+          margin-left: 0.3rem;
+        }
+      }
     `,
   ],
 })
 export class MenusShowcaseComponent implements OnInit {
   readonly title = input<string>('');
   readonly subtitle = input<string>('');
-  /** Tope de platos por carta en el teaser del home. */
+  /** Tope de platos del aviso «sin carta disponible ahora» (fallback). La
+   *  carta disponible se muestra completa (QUI-1291). */
   readonly limit = input<number>(8);
   /** Muestra el badge "Envío disponible" en cada plato (espejo del input
    *  homónimo de <app-product-card>). Lo provee el home desde el store setting. */
@@ -604,6 +901,7 @@ export class MenusShowcaseComponent implements OnInit {
 
   private readonly catalogService = inject(CatalogService);
   private readonly cartService = inject(CartService);
+  private readonly productOptions = inject(EcommerceProductOptionsService);
   /** QR-mode-aware visibility (Step 7) — consumed by the dish-quick-btn
    *  template to hide purchase CTAs when the active scan mode forbids it. */
   protected readonly tableContext = inject(TableContextService);
@@ -612,7 +910,46 @@ export class MenusShowcaseComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** QUI-1290: slug del plato cuyo selector de variantes/adiciones está abierto. */
+  readonly selectorSlug = signal<string | null>(null);
+
+  /** «Agregar a mi cuenta» en mesa QR; si no, «Agregar a la orden». */
+  quickLabel(): string {
+    if (this.tableContext.isOpenTab()) return 'Agregar a mi cuenta';
+    return ADD_TO_ORDER_LABEL;
+  }
+
+  /** En mesa, un plato se está enviando: los demás botones rápidos esperan. */
+  quickAddBusy(): boolean {
+    return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
+  }
+
+  /** El plato tiene algo que elegir antes de agregarse. */
+  needsSelector(item: MenuItem): boolean {
+    return (
+      !!item.product &&
+      (!!item.product.has_variants ||
+        this.productOptions.hasOptions(item.product.id))
+    );
+  }
+
+  /** El selector ya agregó (mesa o carrito); solo se confirma. */
+  onSelectorAdded(): void {
+    this.selectorSlug.set(null);
+    if (!this.tableContext.isOpenTab()) this.confirmAdded();
+  }
+
+  private confirmAdded(): void {
+    this.toastService.success('Plato agregado a la orden');
+  }
+
   private readonly menus = signal<PublicMenu[]>([]);
+  /** true hasta que responde `/menus` (o falla): se pinta el esqueleto. */
+  readonly is_loading = signal(true);
+  protected readonly loading_skeletons = Array.from(
+    { length: LOADING_SKELETON_CARDS },
+    (_, i) => i,
+  );
   /** Store-local "now" decomposition from the backend response (NOT a client
    * clock) — used to compute the next-available delta for the fallback carta. */
   private readonly now = signal<{
@@ -631,24 +968,43 @@ export class MenusShowcaseComponent implements OnInit {
   private readonly wishlist_ids = signal<Set<number>>(new Set());
 
   /**
-   * Cartas disponibles ahora, cada una con sus platos disponibles capados a
-   * `limit()`. Solo se incluyen cartas con ≥1 plato disponible.
+   * Cartas disponibles ahora, completas y agrupadas por sección (QUI-1291):
+   * cada sección con sus platos disponibles, sin tope. Quedan `eager` las
+   * primeras secciones (contadas a lo largo de las cartas mostradas) mientras
+   * no pasen de `EAGER_SECTIONS` secciones ni de `EAGER_DISHES` platos
+   * acumulados (la primera siempre); desde la primera diferida, el resto
+   * también se difiere para conservar el orden. Solo se incluyen secciones y cartas
+   * con ≥1 plato disponible (los platos fuera de horario siguen ocultos en el
+   * home, como antes).
    */
-  readonly renderCartas = computed<CartaBlock[]>(() => {
-    const cap = this.limit();
-    const out: CartaBlock[] = [];
+  readonly renderCartas = computed<AvailableCartaBlock[]>(() => {
+    const out: AvailableCartaBlock[] = [];
+    let eager_sections = 0;
+    let eager_dishes = 0;
+    let deferring = false;
     for (const menu of this.menus()) {
       if (!menu.is_available_now) continue;
-      const dishes: MenuItem[] = [];
+      const sections: CartaSectionBlock[] = [];
       for (const section of menu.sections ?? []) {
-        for (const item of section.items ?? []) {
-          if (!item.product) continue;
-          if (!item.is_available_now) continue;
-          dishes.push(item);
+        const dishes = (section.items ?? []).filter(
+          (item) => !!item.product && item.is_available_now,
+        );
+        if (dishes.length === 0) continue;
+        const eager =
+          !deferring &&
+          eager_sections < EAGER_SECTIONS &&
+          (eager_sections === 0 ||
+            eager_dishes + dishes.length <= EAGER_DISHES);
+        if (eager) {
+          eager_sections++;
+          eager_dishes += dishes.length;
+        } else {
+          deferring = true;
         }
+        sections.push({ id: section.id, name: section.name, dishes, eager });
       }
-      if (dishes.length === 0) continue;
-      out.push({ menu, dishes: dishes.slice(0, cap) });
+      if (sections.length === 0) continue;
+      out.push({ menu, sections });
     }
     return out;
   });
@@ -699,11 +1055,13 @@ export class MenusShowcaseComponent implements OnInit {
           this.now.set(res.data?.now ?? null);
           this.storeTimezone.set(res.data?.store_timezone ?? null);
           this.menus.set(res.data?.menus ?? []);
+          this.is_loading.set(false);
         },
         error: () => {
           this.now.set(null);
           this.storeTimezone.set(null);
           this.menus.set([]);
+          this.is_loading.set(false);
         },
       });
 
@@ -823,10 +1181,16 @@ export class MenusShowcaseComponent implements OnInit {
    * qty fija de 1 — al carrito ecommerce, o a la mesa en sesión dine-in open_tab. */
   onQuickAdd(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
+    if (this.quickAddBusy()) return;
     if (!item.is_available_now || item.is_sold_out) return;
-    if (item.product?.has_variants) {
+    if (
+      item.product &&
+      (item.product.has_variants ||
+        this.productOptions.hasOptions(item.product.id))
+    ) {
+      // QUI-1290: el selector se abre aquí, sin ir al detalle.
       const slug = item.product?.slug;
-      if (slug) this.router.navigate(['/products', slug]);
+      if (slug) this.selectorSlug.set(slug);
       return;
     }
     this.addToCartOrTab(item);
@@ -844,11 +1208,20 @@ export class MenusShowcaseComponent implements OnInit {
     const qty = 1;
     const isMesa = this.tableContext.isOpenTab();
     const result = this.cartService.addProduct(product.id, qty);
-    if (isMesa) return; // mesa path toasts internally inside addProduct
-    const done = () => this.toastService.success('Plato agregado al carrito');
+    if (isMesa) {
+      // Sin suscripción el POST no sale. `addProduct` ya avisa éxito y error.
+      if (result) result.subscribe();
+      return;
+    }
+    const done = () => this.confirmAdded();
     if (result) {
-      result.subscribe({ next: done });
-    } else {
+      result.subscribe({
+        next: done,
+        error: (err) => this.toastService.error(parseApiError(err).userMessage),
+      });
+    } else if (!this.tableContext.isActive()) {
+      // Invitado: el carrito local se actualiza en el acto. Con mesa activa
+      // sin cuenta abierta `addProduct` no agrega nada: no se confirma.
       done();
     }
   }

@@ -825,6 +825,36 @@ describe('TableSessionPageComponent waiter delivery', () => {
       }
     });
 
+    it('QUI-1278: un producto «Por entregar» aún sin entregar sí se puede quitar', () => {
+      const pendingDelivery = {
+        ...unfired,
+        kitchen_ticket_items: [{ id: 6, status: 'ready', kitchen_ticket_id: 60, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([pendingDelivery]));
+      expect(component.canRemoveItem(pendingDelivery)).toBeTrue();
+      expect(component.removeDisabledReason(pendingDelivery)).toBeNull();
+    });
+
+    it('QUI-1278: un producto «Por entregar» ya entregado o consumido al envío no se quita', () => {
+      const delivered = {
+        ...unfired,
+        delivered_at: '2026-09-23T12:30:00Z',
+        kitchen_ticket_items: [{ id: 6, status: 'delivered', kitchen_ticket_id: 60, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([delivered]));
+      expect(component.canRemoveItem(delivered)).toBeFalse();
+      expect(component.removeDisabledReason(delivered)).toBe(FIRED);
+
+      const consumed = {
+        ...unfired,
+        inventory_consumed_at_fire: true,
+        kitchen_ticket_items: [{ id: 7, status: 'ready', kitchen_ticket_id: 61, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([consumed]));
+      expect(component.canRemoveItem(consumed)).toBeFalse();
+      expect(component.removeDisabledReason(consumed)).toBe(FIRED);
+    });
+
     it('un plato entregado no se puede quitar y avisa', () => {
       const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
       component.session.set(session([delivered]));

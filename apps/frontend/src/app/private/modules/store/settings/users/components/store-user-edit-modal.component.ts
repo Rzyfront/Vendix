@@ -1,4 +1,9 @@
 import {
+  SELLER_CODE_MESSAGE,
+  normalizeSellerCode,
+  sellerCodeValidator,
+} from '../../../../../../shared/utils/seller-code.util';
+import {
   Component,
   input,
   output,
@@ -260,6 +265,16 @@ interface RoleScopeGroup {
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
                       />
+                      <app-input
+                        formControlName="seller_code"
+                        label="Código de vendedor"
+                        placeholder="JUAN01"
+                        helperText="Opcional. Es el código con el que se registran sus ventas. No se repite."
+                        [maxlength]="20"
+                        [control]="infoForm.get('seller_code')"
+                        [error]="sellerCodeError()"
+                        data-testid="user-seller-code"
+                      ></app-input>
                       <app-input
                         formControlName="whatsapp_username"
                         label="Usuario de WhatsApp"
@@ -805,6 +820,12 @@ export class StoreUserEditModalComponent implements OnChanges {
   infoForm: FormGroup;
   readonly usernameState: UsernameFieldState;
   private readonly actions$ = inject(Actions);
+  /**
+   * QUI-1275 — Guardado de General o Roles que este modal espera. Sólo su éxito
+   * cierra el modal: el de otro usuario, o uno lanzado antes de cerrar y
+   * reabrir, se ignora.
+   */
+  private pendingSave: { type: string; userId: number } | null = null;
   passwordForm: FormGroup;
   carrierTariffForm: FormGroup;
 
@@ -925,7 +946,17 @@ export class StoreUserEditModalComponent implements OnChanges {
       ],
       phone: [''],
       whatsapp_username: ['', [whatsappUsernameValidator]],
+      seller_code: ['', [sellerCodeValidator]],
     });
+
+    // El código se ve siempre en mayúsculas.
+    this.infoForm.controls['seller_code'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value) => {
+        if (typeof value === 'string' && value !== value.toUpperCase()) {
+          this.infoForm.controls['seller_code'].setValue(value.toUpperCase(), { emitEvent: false });
+        }
+      });
 
     this.usernameState = createUsernameFieldState(
       this.infoForm.controls['username'],
@@ -933,6 +964,25 @@ export class StoreUserEditModalComponent implements OnChanges {
       undefined,
       USERNAME_INVALID_MESSAGE_STORE,
     );
+
+    // QUI-1275 — Guardado con éxito: cerrar. El aviso y la recarga de la lista
+    // los hacen los effects. Si falla, el modal sigue abierto con lo escrito.
+    this.actions$
+      .pipe(
+        ofType(
+          StoreUsersActions.updateUserSuccess,
+          StoreUsersActions.updateUserRolesSuccess,
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ type, user }) => {
+        if (
+          this.pendingSave?.type === type &&
+          this.pendingSave.userId === user.id
+        ) {
+          this.onCancel();
+        }
+      });
 
     // A taken username (409 USER_USERNAME_TAKEN) is flagged on the field; the
     // effect skips the generic toast for it.
@@ -972,6 +1022,7 @@ export class StoreUserEditModalComponent implements OnChanges {
           username: detail.username || '',
           phone: detail.phone || '',
           whatsapp_username: detail.whatsapp_username || '',
+          seller_code: detail.seller_code || '',
         });
         // Sólo las asignaciones PROPIAS de esta tienda son editables. Las
         // heredadas (`assignment_store_id === null`) viven en
@@ -1036,6 +1087,9 @@ export class StoreUserEditModalComponent implements OnChanges {
       this.activeTab.set('info');
       this.activePanelUITab.set('STORE_ADMIN');
       this.passwordForm.reset();
+      this.pendingSave = null;
+      // Descarta un detalle que haya llegado con el modal ya cerrado.
+      this.store.dispatch(StoreUsersActions.clearUserDetail());
       this.store.dispatch(
         StoreUsersActions.loadUserDetail({ id: currentUser.id }),
       );
@@ -1050,13 +1104,26 @@ export class StoreUserEditModalComponent implements OnChanges {
     return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
   }
 
+  protected sellerCodeError(): string | undefined {
+    const control = this.infoForm.controls['seller_code'];
+    return control.touched && control.invalid ? SELLER_CODE_MESSAGE : undefined;
+  }
+
   saveInfo(): void {
     const currentUser = this.user();
     if (this.infoForm.invalid || this.infoForm.pending || !currentUser) return;
+    this.pendingSave = {
+      type: StoreUsersActions.updateUserSuccess.type,
+      userId: currentUser.id,
+    };
     this.store.dispatch(
       StoreUsersActions.updateUser({
         id: currentUser.id,
-        user: this.infoForm.value,
+        user: {
+          ...this.infoForm.value,
+          // Vacío lo quita: el backend espera null.
+          seller_code: normalizeSellerCode(this.infoForm.value.seller_code),
+        },
       }),
     );
   }
@@ -1170,6 +1237,10 @@ export class StoreUserEditModalComponent implements OnChanges {
     const currentUser = this.user();
     if (!currentUser) return;
 
+    this.pendingSave = {
+      type: StoreUsersActions.updateUserRolesSuccess.type,
+      userId: currentUser.id,
+    };
     this.store.dispatch(
       StoreUsersActions.updateUserRoles({
         id: currentUser.id,
@@ -1389,6 +1460,7 @@ export class StoreUserEditModalComponent implements OnChanges {
   }
 
   onCancel(): void {
+    this.pendingSave = null;
     this.isOpen.set(false);
     this.store.dispatch(StoreUsersActions.clearUserDetail());
     // QUI-554 — `onUserUpdated` estaba declarado y nunca se emitía, así que el

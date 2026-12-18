@@ -22,6 +22,7 @@
    masking it would fade the tab labels along with the chrome. */
 .sticky-header-tabs-shell {
   position: relative;
+  display: flow-root; /* contiene el margen negativo de la zona táctil del <nav> */
   width: fit-content;
   max-width: 100%;
   border-radius: 0 0 calc(var(--radius-md) + 0.125rem)
@@ -277,5 +278,37 @@
 
   .sticky-header-tab:active {
     transform: none;
+  }
+}
+
+/* QUI-1229: en pantallas táctiles la pestaña mide 26px pero se toca en 44: la
+   zona sube por el aire del riel y baja sobre la fila del título, que no es
+   interactiva (volver y acciones van por encima con `z-10`). `--ui-touch-min`
+   solo existe dentro del panel, en celular o táctil. */
+@media screen and (max-width: 767px), screen and (pointer: coarse) {
+  :host-context(html[data-ui-scale]) {
+    --ui-tab-above: 7px;
+    --ui-tab-below: 13px;
+
+    .sticky-header-tabs {
+      padding-top: var(--ui-tab-above);
+      padding-bottom: var(--ui-tab-below);
+      margin-bottom: calc(var(--ui-tab-below) * -1);
+    }
+
+    .sticky-header-tab {
+      --ui-tab-h: 26px;
+      min-height: var(--ui-tab-h);
+    }
+
+    .sticky-header-tab::after {
+      content: "";
+      position: absolute;
+      inset: calc(var(--ui-tab-above) * -1) 0 calc(var(--ui-tab-below) * -1);
+    }
+
+    .sticky-header-main-row {
+      min-height: calc(var(--ui-touch-min) + 0.75rem);
+    }
   }
 }

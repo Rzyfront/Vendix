@@ -1,4 +1,8 @@
 import { HttpErrorResponse } from '@angular/common/http';
+import {
+  customerDisplayName,
+  type CustomerNameLike,
+} from '../../../../../shared/utils/customer-display-name.util';
 import type { ExistingCustomerSummary } from '../models/customer.model';
 
 /**
@@ -16,7 +20,7 @@ import type { ExistingCustomerSummary } from '../models/customer.model';
  *   }
  *
  * Códigos relevantes (ver `apps/backend/src/common/errors/error-codes.ts`):
- *   - SYS_CONFLICT_001       (409) -> documento duplicado en organización
+ *   - SYS_CONFLICT_001       (409) -> documento o correo duplicado (ver `details.kind`)
  *   - SYS_VALIDATION_001     (422) -> validación de DTO (class-validator)
  *   - SYS_NOT_FOUND_001      (404) -> recurso no encontrado
  *   - SYS_FORBIDDEN_001      (403) -> acceso denegado
@@ -61,8 +65,8 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
     'Abre tu caja para registrar pagos.',
 
   // System (used by customers domain)
-  SYS_CONFLICT_001:
-    'Ya existe un cliente con este documento en la organización',
+  // SYS_CONFLICT_001 se resuelve dinámicamente según `details.kind` (correo vs
+  // documento) para no reportar un conflicto de correo como documento repetido.
   SYS_VALIDATION_001:
     'Datos del formulario inválidos. Revisa los campos marcados.',
   SYS_NOT_FOUND_001: 'No se encontró el recurso solicitado',
@@ -93,6 +97,93 @@ function extractValidationMessages(details: unknown): string[] {
     .filter((m): m is string => typeof m === 'string')
     .map((m) => m.trim())
     .filter((m) => m.length > 0);
+}
+
+/**
+ * Nombre del cliente que tiene el dato repetido, solo si el backend confirma
+ * que es de esta tienda (`existing_customer.in_store === true`). Si es de otra
+ * tienda, o no se sabe, devuelve `null` y el aviso no nombra a nadie.
+ */
+function extractConflictOwnerName(details: unknown): string | null {
+  const existing = (
+    details as {
+      existing_customer?: CustomerNameLike & { in_store?: boolean };
+    } | null
+  )?.existing_customer;
+  if (existing?.in_store !== true) return null;
+  return customerDisplayName(existing, '') || null;
+}
+
+function isReadableConflictMessage(message: string | undefined): message is string {
+  if (!message) return false;
+  const trimmed = message.trim();
+  if (!trimmed) return false;
+  if (/^(conflict|resource conflict)$/i.test(trimmed)) return false;
+  return /^[A-Za-zÁÉÍÓÚÑáéíóúñ]/.test(trimmed);
+}
+
+/**
+ * Construye el copy específico para conflictos 409 (`SYS_CONFLICT_001` u otro
+ * 409 sin código propio) distinguiendo correo vs documento y mostrando quién
+ * tiene el dato cuando el backend lo informa.
+ */
+function formatConflictMessage(
+  details: unknown,
+  apiMessage: string | undefined,
+): string {
+  const kind =
+    details &&
+    typeof details === 'object' &&
+    typeof (details as Record<string, unknown>)['kind'] === 'string'
+      ? ((details as Record<string, unknown>)['kind'] as string)
+          .trim()
+          .toLowerCase()
+      : undefined;
+  const ownerName = extractConflictOwnerName(details);
+
+  if (kind === 'email') {
+    if (ownerName) {
+      return `Ya existe otro cliente con este correo (${ownerName}).`;
+    }
+    // QUI-1265 — el servidor dice si el correo es de un cliente de otra tienda
+    // y qué hacer; su mensaje no nombra a la persona.
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe otro cliente o usuario con este correo.';
+  }
+
+  if (kind === 'document') {
+    if (ownerName) {
+      return `Ya existe un cliente con este documento (${ownerName}).`;
+    }
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe un cliente con este documento.';
+  }
+
+  if (apiMessage && /correo|e-?mail/i.test(apiMessage)) {
+    return ownerName
+      ? `Ya existe otro cliente con este correo (${ownerName}).`
+      : 'Ya existe otro cliente o usuario con este correo.';
+  }
+
+  if (apiMessage && /document/i.test(apiMessage)) {
+    if (ownerName) {
+      return `Ya existe un cliente con este documento (${ownerName}).`;
+    }
+    if (isReadableConflictMessage(apiMessage)) {
+      return apiMessage.trim();
+    }
+    return 'Ya existe un cliente con este documento.';
+  }
+
+  if (isReadableConflictMessage(apiMessage)) {
+    return apiMessage.trim();
+  }
+
+  return 'Ya existe un cliente con uno de estos datos.';
 }
 
 /**
@@ -150,7 +241,17 @@ export function translateCustomerError(
   }
 
   // 1. Specific known codes
+  if (code === 'SYS_CONFLICT_001') {
+    return formatConflictMessage(details, apiMessage);
+  }
+
   if (code && ERROR_CODE_MESSAGES[code]) {
+    if (code === 'CUSTOMER_DOCUMENT_DUPLICATE') {
+      const ownerName = extractConflictOwnerName(details);
+      if (ownerName) {
+        return `Ya existe un cliente con este documento (${ownerName}).`;
+      }
+    }
     // For validation, if the message touches the document fields use a more
     // specific copy regardless of generic mapping.
     if (code === 'SYS_VALIDATION_001' || code === 'CUST_VALIDATE_001') {
@@ -167,7 +268,7 @@ export function translateCustomerError(
 
   // 2. HTTP-status fallbacks
   if (status === 409) {
-    return 'Ya existe un cliente con este documento';
+    return formatConflictMessage(details, apiMessage);
   }
   if (status === 404) {
     return 'No se encontró el cliente';
@@ -224,9 +325,15 @@ export function extractDocumentConflict(
     | undefined;
   if (!existing || typeof existing.id !== 'number') return null;
   const matchedBy = details?.['matched_by'];
+  // De un cliente de otra tienda solo llega el id: el correo es el que se
+  // escribió, y es el que usa «Agregar a esta tienda».
+  const typedEmail = kind === 'email' ? details?.['value'] : undefined;
   const otherMatches = details?.['other_matches'];
   return {
     ...existing,
+    ...(existing.in_store === false && typeof typedEmail === 'string'
+      ? { email: typedEmail }
+      : {}),
     matched_by: Array.isArray(matchedBy)
       ? (matchedBy as ExistingCustomerSummary['matched_by'])
       : [kind],

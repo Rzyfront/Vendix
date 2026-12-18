@@ -33,6 +33,7 @@ import {
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
 import { normalizeKitchenMode } from '../../store/kitchen-fire/kitchen-mode.util';
+import { orderItemAddonLabels } from '@common/utils/order-item-addons.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — mismo resolvedor que
 // usan los providers del gateway de impresión para las superficies
@@ -166,6 +167,8 @@ export interface BillItemView {
    * are passed through untouched to avoid double-signing.
    */
   image_url: string | null;
+  /** Adiciones de la línea (nombre y nota). Su valor ya está en el precio. */
+  addons: string[];
   /**
    * Nota libre de preparación del mesero o comensal (ej: "sin cebolla").
    */
@@ -732,6 +735,9 @@ export class EcommerceTablesService {
     const updated = await this.tableSessionsService.addItems(
       activeSession.id,
       dto,
+      // El comensal compra desde la tienda en línea: respeta «Permitir
+      // adiciones en la tienda en línea».
+      { channel: 'ecommerce' },
     );
 
     const orderId = updated.order?.id ?? activeSession.order_id;
@@ -1022,6 +1028,10 @@ export class EcommerceTablesService {
         price_unit_quantity: true,
         variant_image_url: true,
         notes: true,
+        order_item_options: {
+          orderBy: { id: 'asc' },
+          select: { option_name: true, note: true },
+        },
         cancelled_at: true,
         products: {
           select: {
@@ -1083,6 +1093,7 @@ export class EcommerceTablesService {
           tax_amount: Math.max(Math.round((lineTotalGross - netTotal) * 100) / 100, 0),
           cancelled_at: it.cancelled_at ?? null,
           image_url: signedImageUrl,
+          addons: orderItemAddonLabels(it.order_item_options),
           // QUI-1152: the diner sees only the text a person wrote, never the
           // schedule marker (`[BOOKING:{...}]`).
           notes: stripBookingMarker(it.notes) ?? null,

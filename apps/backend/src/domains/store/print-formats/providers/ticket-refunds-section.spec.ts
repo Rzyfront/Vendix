@@ -230,6 +230,47 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
       expect(net).toContain(`$${(2500).toLocaleString('es-CO')}`);
     });
 
+    describe.each([
+      ['pos_sale_ticket', PosSaleTicketDataProvider, [10, 7]],
+      ['sales_order_invoice', SalesOrderInvoiceDataProvider, [7]],
+    ])('%s: propina y envío devueltos (QUI-1293)', (_name, Provider, ids) => {
+      const print = async (grandTotal: number, refunds: any[]) => {
+        const model: any = { totals: { grand_total: grandTotal }, custom_variables: {} };
+        await (new (Provider as any)(makePrisma(refunds)) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+        const at = (id: string) => html.slice(html.indexOf(`data-element-id="${id}"`)).split('</tr>')[0];
+        return { totals: model.custom_variables.refunds.totals, refunded: at('rf_refunded'), net: at('rf_net') };
+      };
+      const money = (n: number) => n.toLocaleString('es-CO');
+
+      it('reembolso total con propina: Reembolsado = lo que salió y Neto 0', async () => {
+        const out = await print(124300, [
+          refundRow({ amount: 124300, refund_items: [refundLine({ refund_amount: 113000 })] }),
+        ]);
+        expect(out.totals.refunded_amount).toBe(124300);
+        expect(out.refunded).toContain(money(124300));
+        expect(out.net).toContain('>$0<');
+      });
+
+      it('línea cancelada antes de entregar: el neto resta solo propina y envío', async () => {
+        const cancelled = refundLine({
+          refund_amount: 2500,
+          order_items: { product_name: 'Café', cancelled_at: new Date() },
+        });
+        const out = await print(8000, [refundRow({ amount: 3000, refund_items: [cancelled] })]);
+        expect(out.totals.refunded_amount).toBe(3000);
+        expect(out.net).toContain(money(7500));
+      });
+
+      it('una cancelación sin ítems no infla lo reembolsado', async () => {
+        const out = await print(5000, [refundRow(), refundRow({ id: 56, amount: 900, refund_items: [] })]);
+        expect(out.totals.refunded_amount).toBe(2500);
+        expect(out.net).toContain(money(2500));
+      });
+    });
+
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {
       const provider = new SalesOrderInvoiceDataProvider(makePrisma([]));
       const model: any = { custom_variables: {} };

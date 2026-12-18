@@ -28,6 +28,7 @@ import { PromotionEngineService } from '../../store/promotions/promotion-engine/
 import { CouponsService } from '../../store/coupons/coupons.service';
 import { FiscalInvoiceThresholdService } from '@common/services/fiscal-invoice-threshold.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
+import { OptionPricingService } from '../../store/product-options/option-pricing.service';
 import { RequestContextService } from '@common/context/request-context.service';
 
 // The durable outbox write has its own spec (workflow-trigger.fanout.spec.ts).
@@ -72,7 +73,7 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
   const STORE_ID = 1;
   const USER_ID = 42;
 
-  async function boot(products: Record<number, any>, taxRows: any[] = INC8_ROWS) {
+  async function boot(products: Record<number, any>, taxRows: any[] = INC8_ROWS, optionGroups: any[] = []) {
     warn = jest.fn();
 
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(STORE_ID);
@@ -278,6 +279,15 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
           },
         },
         {
+          // Validación y precio reales; solo se simulan los grupos guardados.
+          provide: OptionPricingService,
+          useValue: new OptionPricingService({
+            isEnabled: async () => true,
+            isAllowedOnline: async () => true,
+            applicableForProduct: async () => optionGroups,
+          } as any),
+        },
+        {
           provide: CheckoutIdempotencyService,
           useValue: {
             begin: jest.fn().mockResolvedValue({ replay: false }),
@@ -289,7 +299,7 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
     }).compile();
 
     service = module.get<CheckoutService>(CheckoutService);
-    (service as unknown as { logger: unknown }).logger = { warn } as any;
+    (service as unknown as { logger: unknown }).logger = { warn, error: jest.fn(), log: jest.fn() } as any;
   }
 
   afterEach(() => {
@@ -396,5 +406,97 @@ describe('CheckoutService — precio con impuesto por línea (gross)', () => {
     expect(
       result.subtotal_gross + result.shipping_cost - result.discount_amount,
     ).toBeCloseTo(Number(result.total), 2);
+  });
+
+  describe('adiciones (QUI-1277)', () => {
+    const option = (id: number, name: string) => ({
+      id, name, price_delta: 5000, component_type: 'ingredient',
+      component_product_id: 500 + id, component_variant_id: null, quantity: 1, uom: 'g',
+    });
+    const INGREDIENTES = {
+      id: 1, name: 'Ingredientes', min_select: 0, max_select: 2, is_required: false,
+      scope: 'per_unit', options: [option(11, 'Tocineta'), option(12, 'Maíz'), option(13, 'Piña')],
+    };
+    const pizza = { 100: buildProduct({ id: 100, name: 'Pizza', price: 45000 }) };
+    const createdLines = () => prisma.orders.create.mock.calls[0][0].data.order_items.create;
+    const backendCart = (lines: any[]) =>
+      prisma.carts.findFirst.mockResolvedValue({
+        id: 9, currency: 'COP',
+        cart_items: lines.map((l, i) => ({
+          id: i + 1, product_id: 100, product_variant_id: null, applied_price_tier_id: null,
+          quantity: 1, notes: null, product: pizza[100], product_variant: null, ...l,
+        })),
+      });
+
+    it('pizza $45.000 + 2 × $5.000 se paga a $55.000 sin día ni hora', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      mockOrderCreate();
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: 100, quantity: 1, option_ids: [11, 12] }],
+      } as any);
+      expect(Number(result.total)).toBe(55000);
+      const [line] = createdLines();
+      expect(line.order_item_options.create.map((o: any) => o.option_name)).toEqual(['Tocineta', 'Maíz']);
+    });
+
+    it('un tercer ingrediente se rechaza si el máximo es 2', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: 100, quantity: 1, option_ids: [11, 12, 13] }],
+        } as any),
+      ).rejects.toMatchObject({ message: 'Puedes elegir máximo 2 en Ingredientes' });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('con sesión: dos pizzas con adiciones distintas son dos líneas, cada una con lo suyo', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      mockOrderCreate();
+      backendCart([{ option_ids: [11] }, { option_ids: [12, 13] }]);
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [
+          { product_id: 100, quantity: 1, option_ids: [13, 12], notes: 'bien tostada' },
+          { product_id: 100, quantity: 1, option_ids: [11], notes: 'sin cortar' },
+        ],
+      } as any);
+      expect(Number(result.total)).toBe(50000 + 55000);
+      expect(
+        createdLines().map((l: any) => [
+          l.order_item_options.create.map((o: any) => o.option_id),
+          l.notes,
+        ]),
+      ).toEqual([[[11], 'sin cortar'], [[12, 13], 'bien tostada']]);
+    });
+
+    it('cliente sin actualizar: toma las adiciones del envío solo si la línea es inequívoca', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      mockOrderCreate();
+      backendCart([{ option_ids: [] }]);
+      const one: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: 100, quantity: 1, option_ids: [11] }],
+      } as any);
+      expect(Number(one.total)).toBe(50000);
+
+      prisma.orders.create.mockClear();
+      backendCart([{ option_ids: [] }, { option_ids: [11] }]);
+      const two: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: 100, quantity: 1, option_ids: [11] }],
+      } as any);
+      // La pizza sola sigue sola: no hereda las adiciones de la otra línea.
+      expect(Number(two.total)).toBe(45000 + 50000);
+    });
+
+    it('el endpoint heredado de WhatsApp no cobra en silencio sin las adiciones', async () => {
+      await boot(pizza, [], [INGREDIENTES]);
+      backendCart([{ option_ids: [11] }]);
+      await expect(service.whatsappCheckout({} as any)).rejects.toMatchObject({
+        message: 'Los productos con adiciones se pagan desde el carrito de la tienda.',
+      });
+    });
   });
 });

@@ -620,7 +620,7 @@ describe('RentalPrepayService', () => {
 
   describe('S1: el pago por enlace deja método, cuenta y comprobante', () => {
     const transferEvent = () =>
-      ({ store_id: 1, payment_request_id: 31, purpose: 'service_rental:77', amount: 75000, method: 'transfer', paid_at: new Date() }) as any;
+      ({ store_id: 1, payment_request_id: 31, purpose: 'service_rental:77', amount: 75000, method: 'transfer', confirmed_by_user_id: 33, paid_at: new Date() }) as any;
 
     it('transferencia: el pago lleva el método de la tienda, la única cuenta del método y el comprobante', async () => {
       const { service, tx, prisma } = build();
@@ -639,6 +639,8 @@ describe('RentalPrepayService', () => {
           bank_account_id: 21,
           receipt_s3_key: 'receipts/r1.jpg',
           receipt_uploaded_at: new Date('2026-11-05T10:00:00Z'),
+          // QUI-1284 — cobra quien confirmó la transferencia.
+          collected_by_user_id: 33,
         }),
       );
     });
@@ -667,6 +669,7 @@ describe('RentalPrepayService', () => {
       expect(data.store_payment_method_id).toBe(3);
       expect(data.bank_account_id).toBeNull();
       expect(data.receipt_s3_key).toBeNull();
+      expect(data.collected_by_user_id).toBeNull();
     });
   });
 

@@ -50,6 +50,14 @@ export class PqrDetailPageComponent {
   readonly showEditModal = signal(false);
   readonly editTitle = signal('');
   readonly editDescription = signal('');
+  /** Same minimum as `EditPqrContentDto.description` on the server. */
+  readonly descriptionMinLength = 20;
+  readonly editDescriptionRemaining = computed(() =>
+    Math.max(
+      0,
+      this.descriptionMinLength - this.editDescription().trim().length,
+    ),
+  );
   readonly editRequesterFirstName = signal('');
   readonly editRequesterLastName = signal('');
   readonly editRequesterEmail = signal('');
@@ -172,6 +180,11 @@ export class PqrDetailPageComponent {
     const email = (d.requester_email ?? '').trim();
     if (email) return email.slice(0, 1).toUpperCase();
     return '?';
+  }
+
+  /** Which side wrote a comment; legacy rows do not record it. */
+  commentAuthorLabel(authorType: string): string {
+    return authorType === 'platform_admin' ? 'Vendix' : 'Equipo';
   }
 
   onIsInternalChange(value: boolean) {
@@ -316,7 +329,7 @@ export class PqrDetailPageComponent {
     return (
       !this.editSubmitting() &&
       this.editTitle().trim().length >= 5 &&
-      this.editDescription().trim().length >= 10
+      this.editDescriptionRemaining() === 0
     );
   }
 

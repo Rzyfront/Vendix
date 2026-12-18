@@ -9,6 +9,7 @@ import {
   toMovementExportSheetRows,
 } from './services/inventory-analytics.service';
 import { ReservationFeesAnalyticsService } from './services/reservation-fees-analytics.service';
+import { KdsDeliveriesAnalyticsService } from './services/kds-deliveries-analytics.service';
 import { ProductsAnalyticsService } from './services/products-analytics.service';
 import { OverviewAnalyticsService } from './services/overview-analytics.service';
 import { CustomersAnalyticsService } from './services/customers-analytics.service';
@@ -78,6 +79,7 @@ export class AnalyticsController {
     private readonly response_service: ResponseService,
     private readonly prisma: StorePrismaService,
     private readonly reservation_fees_analytics_service: ReservationFeesAnalyticsService,
+    private readonly kds_deliveries_analytics_service: KdsDeliveriesAnalyticsService,
   ) {}
 
   // ==================== REPORT EMISSION HELPERS ====================
@@ -164,6 +166,15 @@ export class AnalyticsController {
       result.meta.pagination.page,
       result.meta.pagination.limit,
     );
+  }
+
+  /** QUI-1288 — opciones de los filtros Caja y Sesión de «Por Producto». */
+  @Get('sales/cash-session-options')
+  @Permissions('store:analytics:read')
+  async getCashSessionFilterOptions(@Query() query: SalesAnalyticsQueryDto) {
+    const result =
+      await this.sales_analytics_service.getCashSessionFilterOptions(query);
+    return this.response_service.success(result);
   }
 
   @Get('sales/by-category')
@@ -257,6 +268,38 @@ export class AnalyticsController {
       this.toSheet('Gastos de reserva', columns, report.rows, tz, {
         total_retained: report.summary.total_retained,
         tax: report.summary.tax,
+      }),
+    ]);
+  }
+
+  // QUI-1278 — entregas por KDS (productos que no se preparan): quién, cuándo,
+  // estación y producto en el rango. Pantalla y Excel salen de la misma lectura.
+  @Get('kitchen/deliveries')
+  @Permissions('store:analytics:read')
+  async getKdsDeliveries(@Query() query: AnalyticsQueryDto) {
+    const report = await this.kds_deliveries_analytics_service.getDeliveries(query);
+    return this.response_service.success(report.rows);
+  }
+
+  @Get('kitchen/deliveries/export')
+  @Permissions('store:analytics:read')
+  async exportKdsDeliveries(
+    @Query() query: AnalyticsQueryDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    const tz = await this.resolveReportTz();
+    const report = await this.kds_deliveries_analytics_service.getDeliveries(query);
+    const columns: ReportColumn[] = [
+      { key: 'delivered_at', header: 'Fecha', type: 'datetime' },
+      { key: 'order_number', header: 'Orden', type: 'text' },
+      { key: 'product_name', header: 'Producto', type: 'text' },
+      { key: 'quantity', header: 'Cantidad', type: 'number' },
+      { key: 'kds_name', header: 'Estación', type: 'text' },
+      { key: 'delivered_by_name', header: 'Entregó', type: 'text' },
+    ];
+    await this.emitReport(res, 'entregas_por_kds', tz, [
+      this.toSheet('Entregas por KDS', columns, report.rows, tz, {
+        quantity: report.summary.units,
       }),
     ]);
   }
@@ -384,6 +427,8 @@ export class AnalyticsController {
       { key: 'orders_count', header: 'Órdenes', type: 'number' },
       { key: 'items_sold', header: 'Unidades Vendidas', type: 'number' },
       { key: 'grand_total', header: 'Total Vendido', type: 'currency' },
+      { key: 'refunded_total', header: 'Devuelto', type: 'currency' },
+      { key: 'net_total', header: 'Neto', type: 'currency' },
       { key: 'avg_order', header: 'Ticket Promedio', type: 'currency' },
       { key: 'last_order_date', header: 'Última Venta', type: 'date', tz },
     ];

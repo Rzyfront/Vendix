@@ -9,6 +9,8 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { ModalComponent, IconComponent, SpinnerComponent, TooltipComponent } from '../../../../../../shared/components';
 import { ToastService } from '../../../../../../shared/components';
+import { StationDepositLegendComponent } from '../../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
+import { stationDepositLegend } from '../../../../../../shared/utils/station-deposit-legend.util';
 import { ReservationsService } from '../../services/reservations.service';
 import { DataCollectionSubmissionsService } from '../../../data-collection/services/data-collection-submissions.service';
 import { Booking, BookingDeposit, BookingOrderSummary, BookingPrepay, BookingStatus, AvailabilitySlot, ProviderDateInfo, ServiceProvider } from '../../interfaces/reservation.interface';
@@ -63,6 +65,7 @@ export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
     CurrencyPipe,
     DatePipe,
     NgClass,
+    StationDepositLegendComponent,
   ],
   templateUrl: './booking-detail-modal.component.html',
   styleUrls: ['./booking-detail-modal.component.scss'],
@@ -394,6 +397,40 @@ export class BookingDetailModalComponent {
     const dep = this.deposit();
     if (!b || !dep || dep.required == null || dep.received >= dep.required) return false;
     return ['pending', 'confirmed', 'arriving', 'attending'].includes(b.status);
+  });
+
+  /** The booking is still to be served: what reserving asks is explained only then. */
+  private readonly explainsDeposit = computed(() =>
+    ['pending', 'confirmed', 'arriving', 'attending'].includes(this.booking()?.status ?? ''),
+  );
+
+  /** QUI-1283: legend of the consumable deposit, with the amount of the open link or the one received. */
+  readonly depositLegend = computed(() => {
+    const dep = this.deposit();
+    if (!dep?.terms || !this.explainsDeposit()) return null;
+    return stationDepositLegend({
+      mode: 'consumable',
+      amount: dep.pending_request?.amount ?? Math.max(dep.required ?? 0, dep.received),
+      optional: dep.terms.policy === 'optional',
+      leftoverPolicy: dep.terms.leftover_policy,
+      accumulatesConsumption: dep.terms.accumulates_consumption,
+      audience: 'staff',
+    });
+  });
+
+  /** QUI-1283: legend of the charge that is part of the price of the booking. */
+  readonly prepayLegend = computed(() => {
+    const block = this.prepay();
+    const minimum = block?.min_amount ?? 0;
+    if (!block || !(minimum > 0) || !this.explainsDeposit()) return null;
+    const amount = Math.max(minimum, block.pending_request?.amount ?? 0);
+    return stationDepositLegend({
+      mode: 'rental',
+      amount,
+      total: block.order_total,
+      balance: block.order_total - Math.max(amount, block.paid_amount),
+      audience: 'staff',
+    });
   });
 
   openRegisterCharge(kind: 'prepay' | 'deposit'): void {

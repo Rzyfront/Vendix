@@ -1,6 +1,7 @@
 import { Component, input, output, computed, signal, effect, inject } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { ReportColumn, ReportDefinition } from '../../interfaces/report.interface';
+import { PEOPLE_FILTER_ERROR } from '../../../shared/utils/payments-filters.util';
 import { aggregateStat } from './aggregate-stat';
 import { ReportDataAdapterService } from '../../services/report-data-adapter.service';
 import { NestedReportComponent } from '../nested-report/nested-report.component';
@@ -411,6 +412,13 @@ export class ReportViewerComponent {
   readonly categoryOptions = input<SelectorOption[]>([]);
   /** Opciones del select de plantas (las carga la página cuando el reporte las declara). */
   readonly plantOptions = input<SelectorOption[]>([]);
+  /** Opciones del select de personal (vendedor, cobrador). */
+  readonly staffOptions = input<SelectorOption[]>([]);
+  /** QUI-1288 — opciones de los filtros Caja y Sesión de caja. */
+  readonly cashRegisterOptions = input<SelectorOption[]>([]);
+  readonly cashSessionOptions = input<SelectorOption[]>([]);
+  /** `true` = la lista de personal no cargó; el filtro avisa en vez de verse vacío. */
+  readonly staffOptionsFailed = input(false);
   /**
    * Filtros vigentes en el store (la página los pasa). Si el viewer nace o
    * vuelve con valores distintos a los locales (recreación, navegación),
@@ -454,6 +462,26 @@ export class ReportViewerComponent {
           type: 'select',
           placeholder: f.placeholder ?? 'Todas',
           options: this.plantOptions(),
+        });
+      } else if (f.optionsSource === 'cash_registers' || f.optionsSource === 'cash_sessions') {
+        configs.push({
+          key: f.key,
+          label: f.label,
+          type: 'select',
+          placeholder: f.placeholder ?? 'Todas',
+          options:
+            f.optionsSource === 'cash_registers'
+              ? this.cashRegisterOptions()
+              : this.cashSessionOptions(),
+        });
+      } else if (f.optionsSource === 'staff') {
+        configs.push({
+          key: f.key,
+          label: f.label,
+          type: 'select',
+          placeholder: f.placeholder ?? 'Todos',
+          options: this.staffOptions(),
+          helpText: this.staffOptionsFailed() ? PEOPLE_FILTER_ERROR : undefined,
         });
       }
     }

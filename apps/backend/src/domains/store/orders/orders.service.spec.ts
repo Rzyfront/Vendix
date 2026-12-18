@@ -144,7 +144,13 @@ describe('OrdersService', () => {
     shipping_methods: { findFirst: jest.fn() },
     shipping_rates: { findFirst: jest.fn() },
     addresses: { findFirst: jest.fn() },
-    users: { findUnique: jest.fn(), findFirst: jest.fn() },
+    users: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    // QUI-1284 — findOne: abonos de Cartera sin `payment_id`.
+    ar_payments: { findMany: jest.fn().mockResolvedValue([]) },
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1377,6 +1383,14 @@ describe('OrdersService', () => {
 
       expect(args.include.table_sessions).toBeDefined();
       expect(args.include.table_sessions.select.table).toBeDefined();
+
+      // El tiquete imprime «Reembolsado» con el envío y la propina devueltos:
+      // sin el desglose por línea contaría 0 y mostraría mal el neto (QUI-1293).
+      expect(args.include.refunds.select).toEqual({
+        state: true,
+        amount: true,
+        refund_items: { select: { refund_amount: true } },
+      });
     });
 
     it('returns the persisted promotion + coupon snapshots untouched (no recalculation)', async () => {

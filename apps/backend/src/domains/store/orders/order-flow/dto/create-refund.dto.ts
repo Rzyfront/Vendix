@@ -53,6 +53,17 @@ export class CreateRefundDto {
   @IsBoolean()
   include_shipping: boolean;
 
+  /**
+   * QUI-1293 — devolver también la propina (proporcional a lo devuelto; la
+   * pendiente completa si el reembolso cierra la orden). OPCIONAL: si no
+   * llega, el servidor no devuelve propina (comportamiento anterior), así un
+   * frontend viejo con backend nuevo no cambia. El valor «marcado» por
+   * defecto vive en la pantalla.
+   */
+  @IsOptional()
+  @IsBoolean()
+  include_tip?: boolean;
+
   @IsIn(['original_payment', 'cash', 'bank_transfer', 'store_credit'])
   refund_method: string;
 

@@ -40,6 +40,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     }),
     stores: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
     },
     users: {
       findFirst: jest.fn(),
@@ -306,7 +307,6 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         password: 'secret-hash',
         user_roles: [],
       });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce(null);
 
       const error: any = await service
         .create(1, {
@@ -326,7 +326,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
             legal_name: 'Distribuidora Andes SAS',
             document_number: '900123456',
             person_type: 'JURIDICA',
-            in_store: false,
+            in_store: true,
           },
         },
       });
@@ -341,7 +341,6 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         password: 'secret-hash',
         user_roles: [],
       });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce({ id: 1 });
 
       const error: any = await service
         .create(1, {
@@ -366,12 +365,11 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         { getOperatingScope: jest.fn().mockResolvedValue(scope) } as any,
       );
 
-    it('D6: en scope STORE el bloqueo sigue siendo por organización y solo la info se limita a la tienda', async () => {
+    it('QUI-1265: el correo bloquea por organización; el documento, solo por tienda', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([]);
       mockPrismaService.users.findFirst
         .mockResolvedValueOnce(null) // correo libre en la organización
         .mockResolvedValueOnce({ id: 77, document_type: 'CC', document_number: '12345678', user_roles: [] });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce(null);
 
       const error: any = await build('STORE')
         .create(1, {
@@ -383,18 +381,18 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         } as any)
         .catch((e) => e);
 
-      // El documento existe en otra tienda de la org: igual se bloquea.
       expect(error.getResponse().details).toMatchObject({
         kind: 'document',
-        existing_customer: { id: 77, in_store: false },
+        existing_customer: { id: 77, in_store: true },
       });
       const hardChecks = (mockPrismaService.users.findFirst as jest.Mock).mock.calls.map(
         (c) => c[0].where,
       );
-      for (const w of hardChecks) {
-        expect(w.organization_id).toBe(100);
-        expect(w.store_users).toBeUndefined();
-      }
+      const [byEmail, byDocument] = hardChecks;
+      expect(byEmail.organization_id).toBe(100);
+      expect(byEmail.store_users).toBeUndefined();
+      expect(byDocument.organization_id).toBe(100);
+      expect(byDocument.store_users).toEqual({ some: { store_id: 1 } });
       // La información de coincidencias sí se limita a la tienda.
       expect(
         (mockPrismaService.users.findMany as jest.Mock).mock.calls[0][0].where
@@ -414,7 +412,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       expect(mockPrismaService.users.findMany).not.toHaveBeenCalled();
     });
 
-    it('en scope ORGANIZATION busca en toda la organización', async () => {
+    it('en scope ORGANIZATION el documento también es por tienda (QUI-1265)', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([]);
       await build('ORGANIZATION').create(1, {
         first_name: 'Ana',
@@ -426,18 +424,18 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         .map((c) => c[0].where)
         .find((w) => w.document_number);
       expect(docCall.organization_id).toBe(100);
-      expect(docCall.store_users).toBeUndefined();
+      expect(docCall.store_users).toEqual({ some: { store_id: 1 } });
     });
 
     it('informa por qué datos coincide y los otros clientes que coinciden', async () => {
       (mockPrismaService.users.findMany as jest.Mock).mockResolvedValue([
         { id: 77, legal_name: 'Andes SAS', document_type: 'NIT', document_number: '900123456', email: null, store_users: [{ id: 1 }] },
-        { id: 88, first_name: 'Ana', last_name: 'Pérez', document_type: 'CC', document_number: '1', email: 'compras@andes.co', store_users: [] },
+        { id: 88, first_name: 'Ana', last_name: 'Pérez', document_type: 'CC', document_number: '1', email: 'compras@andes.co', store_users: [{ id: 2 }] },
+        { id: 99, first_name: 'Eva', last_name: 'Ríos', document_type: 'CC', document_number: '2', email: 'compras@andes.co', store_users: [] },
       ]);
       mockPrismaService.users.findFirst
         .mockResolvedValueOnce(null) // correo: no hay en este alcance (otro mock de findMany sí)
         .mockResolvedValueOnce({ id: 77, legal_name: 'Andes SAS', document_type: 'NIT', document_number: '900123456', user_roles: [] });
-      mockPrismaService.store_users.findFirst.mockResolvedValueOnce({ id: 1 });
 
       const error: any = await build('ORGANIZATION')
         .create(1, {
@@ -796,6 +794,8 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         expect(sqlText).toContain('organization_id');
         expect(sqlText).toContain("'archived'");
         expect(call.values).toContain(100);
+        // QUI-1265: solo homónimos de esta tienda.
+        expect(sqlText).toContain('su.store_id');
         expect(call.values).toContain('Ana Lucia Gomez');
       });
 
@@ -1437,6 +1437,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const include = mockPrismaService.users.findMany.mock.calls[0][0].include;
       expect(include.addresses.where).toEqual({
         type: { in: ['shipping', 'billing'] },
+        OR: [{ store_id: 7 }, { store_id: null }],
       });
       expect(include.addresses.orderBy).toEqual({ is_primary: 'desc' });
 
@@ -1485,6 +1486,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const where = mockPrismaService.users.findMany.mock.calls[0][0].where;
       expect(where.addresses).toEqual({
         some: {
+          OR: [{ store_id: 7 }, { store_id: null }],
           state_province: { equals: 'Antioquia', mode: 'insensitive' },
           city: { equals: 'Medellín', mode: 'insensitive' },
         },
@@ -1505,6 +1507,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
       const [withDept, none] = mockPrismaService.users.findMany.mock.calls;
       expect(withDept[0].where.addresses).toEqual({
         some: {
+          OR: [{ store_id: 7 }, { store_id: null }],
           state_province: { equals: 'Antioquia', mode: 'insensitive' },
         },
       });
@@ -1523,12 +1526,35 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         addresses: {
           some: {
             type: 'shipping',
+            OR: [{ store_id: 7 }, { store_id: null }],
             label: { contains: 'Sede Norte', mode: 'insensitive' },
           },
         },
       });
       // count usa el mismo where: la paginación sigue cuadrando.
       expect(mockPrismaService.users.count.mock.calls[0][0].where).toBe(where);
+    });
+
+    it('todas las lecturas de clientes piden las direcciones de la tienda o sin tienda', async () => {
+      const own = { OR: [{ store_id: 7 }, { store_id: null }] };
+      mockPrismaService.users.findMany.mockResolvedValue([]);
+      mockPrismaService.users.findFirst.mockResolvedValue({ id: 5, store_users: [], addresses: [] });
+      mockPrismaService.orders.groupBy.mockResolvedValue([]);
+
+      await service.findOne(7, 5);
+      await service.findByDocumentInOrganization(100, '1020304050', 'CC', 7);
+      for (const [args] of mockPrismaService.users.findFirst.mock.calls) {
+        expect(args.include.addresses.where).toMatchObject(own);
+      }
+
+      mockPrismaService.orders.groupBy.mockResolvedValue([
+        { customer_id: 5, _count: { _all: 2 } },
+      ]);
+      await service.getTopCustomers(7);
+      await service.findCustomerCitiesForAgent(7, [5]);
+      const [[top], [cities]] = mockPrismaService.users.findMany.mock.calls;
+      expect(top.include.addresses.where).toMatchObject(own);
+      expect(cities.select.addresses.where).toMatchObject(own);
     });
 
     it('sin billing primaria toma la más reciente', async () => {
@@ -1682,6 +1708,150 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
         ['tax_regime', 'person_type'].includes(e.property),
       );
       expect(offending).toEqual([]);
+    });
+
+    it('conflicto por correo en update() envía details.kind=email sin revelar datos de otra tienda (QUI-1267)', async () => {
+      mockPrismaService.users.findFirst
+        .mockResolvedValueOnce(makeExistingUser())
+        .mockResolvedValueOnce({ id: 999 });
+
+      let caught: unknown;
+      try {
+        await service.update(STORE_ID, CUSTOMER_ID, {
+          email: '  Repetido@Ejemplo.CO  ',
+        } as any);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(VendixHttpException);
+      const ex = caught as VendixHttpException;
+      const body = ex.getResponse() as { details?: Record<string, unknown> };
+      expect(ex.errorCode).toBe('SYS_CONFLICT_001');
+      expect(body.details).toEqual({
+        kind: 'email',
+        value: 'repetido@ejemplo.co',
+      });
+      expect(body.details).not.toHaveProperty('existing_customer');
+      expect(body.details).not.toHaveProperty('existing_customer_id');
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+    });
+
+    const documentConflictBody = async (owner: Record<string, unknown>) => {
+      mockPrismaService.users.findFirst
+        .mockResolvedValueOnce(makeExistingUser())
+        .mockResolvedValueOnce({
+          id: 77,
+          first_name: 'Ana',
+          last_name: 'Gómez',
+          legal_name: null,
+          email: 'privado@ejemplo.co',
+          phone: '3000000000',
+          document_type: 'CC',
+          document_number: '222',
+          addresses: [],
+          ...owner,
+        });
+      const error = await service
+        .update(STORE_ID, CUSTOMER_ID, {
+          document_type: 'CC',
+          document_number: '222',
+        } as any)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect((error as VendixHttpException).errorCode).toBe('SYS_CONFLICT_001');
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      return (error as VendixHttpException).getResponse() as {
+        message: string;
+        details?: Record<string, unknown>;
+      };
+    };
+
+    it('documento repetido en esta tienda: dice qué cliente lo tiene y no envía el resto de su ficha (QUI-1267)', async () => {
+      const body = await documentConflictBody({
+        store_users: [{ store_id: STORE_ID }],
+      });
+
+      expect(body.message).toBe(
+        'Ya existe un cliente con este documento en esta tienda: Ana Gómez',
+      );
+      expect(body.details).toEqual({
+        kind: 'document',
+        existing_customer_id: 77,
+      });
+    });
+
+    it('documento repetido en otra tienda: avisa sin nombre ni id (QUI-1267)', async () => {
+      mockPrismaService.stores.findFirst.mockResolvedValueOnce({
+        name: 'Centro',
+      });
+      const body = await documentConflictBody({
+        store_users: [{ store_id: STORE_ID + 1 }],
+      });
+
+      // QUI-1265: se nombra la tienda que comparten, nunca a la persona.
+      expect(body.message).toContain('también es de la tienda «Centro»');
+      expect(body.details).toEqual({ kind: 'document' });
+      expect(JSON.stringify(body)).not.toMatch(/Ana|Gómez|77|privado/);
+    });
+
+    describe('correo que ya estaba repetido antes de editar (QUI-1267)', () => {
+      beforeEach(() => {
+        // Otro usuario de la organización comparte el correo; el documento
+        // nuevo está libre.
+        mockPrismaService.users.findFirst.mockImplementation(
+          async ({ where }: any) => {
+            if (where.email) return { id: 999 };
+            if (where.document_number) return null;
+            return makeExistingUser({ email: 'Compartido@Ejemplo.co' });
+          },
+        );
+      });
+      afterEach(() => mockPrismaService.users.findFirst.mockReset());
+
+      it.each([
+        ['ficha', {}],
+        ['edición masiva (lectura mínima)', { lean: true }],
+      ])('guarda el documento nuevo si el correo no cambió: %s', async (_, options) => {
+        await service.update(
+          STORE_ID,
+          CUSTOMER_ID,
+          {
+            email: ' compartido@ejemplo.co ',
+            document_type: 'CC',
+            document_number: '222',
+          } as any,
+          undefined,
+          options,
+        );
+
+        expect(mockPrismaService.users.update).toHaveBeenCalledTimes(1);
+        expect(
+          mockPrismaService.users.update.mock.calls[0][0].data.document_number,
+        ).toBe('222');
+      });
+
+      it('la lectura mínima trae el correo guardado para poder compararlo', async () => {
+        await service.update(
+          STORE_ID,
+          CUSTOMER_ID,
+          { email: 'compartido@ejemplo.co' } as any,
+          undefined,
+          { lean: true },
+        );
+        expect(
+          mockPrismaService.users.findFirst.mock.calls[0][0].select.email,
+        ).toBe(true);
+      });
+
+      it('sigue rechazando un correo distinto que ya usa otro', async () => {
+        await expect(
+          service.update(STORE_ID, CUSTOMER_ID, {
+            email: 'otro@ejemplo.co',
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+        expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+      });
     });
   });
 });

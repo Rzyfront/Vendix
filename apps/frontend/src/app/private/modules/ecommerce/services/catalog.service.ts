@@ -573,11 +573,20 @@ export class CatalogService {
       .pipe(map((res) => res?.data ?? (res as unknown as PlanQuote)));
   }
 
-  getCategories(): Observable<{ success: boolean; data: Category[] }> {
+  /**
+   * `with_products` (QUI-1292, filtros rápidos): solo las categorías con
+   * productos visibles en la tienda en línea.
+   */
+  getCategories(
+    options: { with_products?: boolean } = {},
+  ): Observable<{ success: boolean; data: Category[] }> {
+    let params = new HttpParams();
+    if (options.with_products) params = params.set('with_products', 'true');
     return this.http.get<{ success: boolean; data: Category[] }>(
       `${this.api_url}/categories`,
       {
         headers: this.getHeaders(),
+        params,
       },
     );
   }

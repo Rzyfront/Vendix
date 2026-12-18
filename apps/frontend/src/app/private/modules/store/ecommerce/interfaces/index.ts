@@ -70,6 +70,7 @@ export interface EcommerceSettings {
     enable_filters?: boolean;
     enable_sale_unit_selector?: boolean;
     show_preparation_time?: boolean;
+    enable_quick_filters?: boolean;
   };
 
   // Carrito

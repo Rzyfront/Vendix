@@ -90,6 +90,21 @@ describe('order-history-audit.util', () => {
     it('los tipos previos conservan su título de siempre', () => {
       expect(auditEventLabel(evt({ event_type: 'payment_registered' }), orderStateLabel)).toBeNull();
       expect(orderEventLabel(evt({ event_type: 'customer_changed' }), money)).toBe('Cliente cambiado');
+      expect(
+        orderEventLabel(
+          evt({
+            event_type: 'seller_changed',
+            payload: { from_label: 'Juan Paz', to_label: 'Ana Ruiz' },
+          }),
+          money,
+        ),
+      ).toBe('Vendedor cambiado de Juan Paz a Ana Ruiz');
+      expect(
+        orderEventLabel(
+          evt({ event_type: 'seller_changed', payload: { to_label: 'Ana Ruiz' } }),
+          money,
+        ),
+      ).toBe('Vendedor asignado: Ana Ruiz');
     });
   });
 

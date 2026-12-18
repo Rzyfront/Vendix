@@ -130,6 +130,11 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       cancelTicketInTx: jest.fn(),
       emitTicketCancelledEvent: jest.fn(),
       emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
+      // QUI-1278: con la entrega por KDS en «No» no se envía nada.
+      sendDeliveryLinesInTx: jest
+        .fn()
+        .mockResolvedValue({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] }),
+      emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
     };
     const stockLevelManager = {
       getDefaultLocationForProduct: jest.fn().mockResolvedValue(1),
@@ -436,6 +441,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         state: 'succeeded', payment_id: paymentId,
       });
 
+      // QUI-1284 — cobra quien confirma el pago del comensal.
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ collected_by_user_id: context.user_id }),
+      }));
       expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
       }));
@@ -822,6 +831,31 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
     });
 
+    it('QUI-1284: con código de vendedor la cuenta nace a nombre de su dueño y quien la abre sigue como creador', async () => {
+      (tablesService.getById as jest.Mock).mockResolvedValue({ id: 5, status: 'available' });
+      prismaMock.orders.create.mockResolvedValue({ id: 9001 });
+      prismaMock.table_sessions.create.mockResolvedValue({ id: 77, order_id: 9001, table_id: 5 });
+      (prismaMock as any).store_users = {
+        findFirst: jest.fn().mockResolvedValue({
+          user: { id: 2, first_name: 'Ana', last_name: 'Ruiz', state: 'active' },
+        }),
+      };
+      jest.spyOn((service as any).settingsService, 'getSettings').mockResolvedValue({
+        pos: { allow_anonymous_sales: true, seller_code_enabled: true, seller_code_required: true },
+      });
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77 } as any);
+
+      await service.openSession({ table_id: 5, seller_code: 'A1' } as any);
+      expect(prismaMock.orders.create.mock.calls[0][0].data).toMatchObject({
+        created_by_user_id: USER_ID,
+        seller_user_id: 2,
+      });
+
+      // Abrir una mesa no cobra: sin código no se bloquea.
+      await service.openSession({ table_id: 5 } as any);
+      expect(prismaMock.orders.create.mock.calls[1][0].data).not.toHaveProperty('seller_user_id');
+    });
+
     it('opens a cleaning table and returns its prior status without blocking', async () => {
       (tablesService.getById as jest.Mock).mockResolvedValue({
         id: 5,
@@ -918,6 +952,36 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         51, undefined, 1, 2, 'order', 100, USER_ID,
         true, prismaMock, undefined, false, undefined, false,
       );
+    });
+
+    it('QUI-1278: al agregar la línea la envía como «Por entregar» dentro de la misma transacción y emite el ticket después del commit', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 709 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const kds = (service as any).kitchenFireService;
+      let committed = false;
+      const realTx = prismaMock.$transaction.getMockImplementation();
+      prismaMock.$transaction.mockImplementation(async (...args: any[]) => {
+        const out = await realTx(...args);
+        committed = true;
+        return out;
+      });
+      kds.sendDeliveryLinesInTx.mockImplementationOnce(async () => {
+        expect(committed).toBe(false);
+        // La línea ya quedó reservada antes de enviarse: el envío no toca inventario.
+        expect((service as any).stockLevelManager.reserveStock).toHaveBeenCalled();
+        return { createdTicketIds: [900], joinedTicketIds: [], orderItemIds: [709] };
+      });
+      kds.emitDeliveryTicketsAfterCommit.mockImplementationOnce(async () => {
+        expect(committed).toBe(true);
+      });
+
+      await service.addItems(1, { items: [{ product_id: 51, quantity: 1 }] } as any);
+
+      expect(kds.sendDeliveryLinesInTx).toHaveBeenCalledWith(prismaMock, STORE_ID, 100);
+      expect(kds.emitDeliveryTicketsAfterCommit).toHaveBeenCalledWith(STORE_ID, [900]);
+      expect((service as any).stockLevelManager.updateStock).not.toHaveBeenCalled();
     });
 
     it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
@@ -1503,6 +1567,104 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
           }),
         }),
       );
+    });
+
+    describe('QUI-1277 — adiciones en la cuenta de mesa', () => {
+      const snap = (option_id: number, name: string) => ({
+        option_id, group_name: 'Ingredientes', option_name: name, scope: 'per_unit',
+        price_delta: new Prisma.Decimal(5000), component_type: 'ingredient', component_product_id: 100 + option_id,
+        component_variant_id: null, quantity: new Prisma.Decimal(30), uom: 'g',
+      });
+      const resolve = jest.fn();
+
+      beforeEach(() => {
+        resolve.mockReset().mockImplementation(async (_s: number, _p: number, ids: number[] = []) => {
+          if (ids.length > 2) throw new Error('Puedes elegir máximo 2 en Ingredientes');
+          return {
+            unit_price_delta: new Prisma.Decimal(5000 * ids.length),
+            snapshots: ids.map((id) => snap(id, `Ingrediente ${id}`)),
+          };
+        });
+        (service as any).optionPricing = { resolve };
+        prismaMock.table_sessions.findFirst.mockResolvedValue({
+          id: 1, order_id: 100, closed_at: null, table_id: 5,
+          order: { state: 'draft', order_items: [] },
+          table: { id: 5, name: 'Mesa 5', zone: null, status: 'occupied' },
+        });
+        prismaMock.products.findMany.mockResolvedValue([
+          { id: 70, name: 'Pizza', base_price: 45000, is_sellable: true, state: 'active', product_type: 'prepared', track_inventory: false },
+        ]);
+        prismaMock.order_items.findMany.mockResolvedValue([]);
+        prismaMock.order_items.create.mockResolvedValue({});
+        prismaMock.orders.update.mockResolvedValue({});
+      });
+      const created = () => prismaMock.order_items.create.mock.calls.map(([arg]: any) => arg.data);
+
+      it('pizza de 45.000 con dos ingredientes de 5.000 entra a 55.000 con sus adiciones y notas', async () => {
+        await service.addItems(1, {
+          items: [{ product_id: 70, quantity: 1, option_ids: [11, 12], option_notes: [{ option_id: 12, note: ' bien dorada ' }] }],
+        } as any);
+        const [line] = created();
+        expect(Number(line.final_unit_price)).toBe(55000);
+        expect(Number(line.total_price)).toBe(55000);
+        expect(line.order_item_options.create).toEqual([
+          expect.objectContaining({ store_id: STORE_ID, option_id: 11, note: null }),
+          expect.objectContaining({ store_id: STORE_ID, option_id: 12, note: 'bien dorada' }),
+        ]);
+      });
+
+      it('con impuesto incluido (INC 8 %) el precio final sigue siendo 55.000 y la línea cuadra', async () => {
+        prismaMock.product_tax_assignments.findMany.mockResolvedValue([
+          { product_id: 70, is_inclusive: true, tax_categories: { tax_type: 'inc', tax_rates: [{ id: 1, name: 'INC', rate: 0.08, is_inclusive: true }] } },
+        ]);
+        await service.addItems(1, { items: [{ product_id: 70, quantity: 1, option_ids: [11, 12] }] } as any);
+        const [line] = created();
+        const [tax] = line.order_item_taxes.create;
+        expect(Number(line.final_unit_price)).toBe(55000);
+        expect(Number(line.total_price) + tax.tax_amount).toBeCloseTo(55000, 2);
+        expect(tax.is_inclusive).toBe(true);
+      });
+
+      it('con impuesto por fuera la adición no vuelve a pagar impuesto: suma su precio final', async () => {
+        prismaMock.product_tax_assignments.findMany.mockResolvedValue([
+          { product_id: 70, is_inclusive: false, tax_categories: { tax_type: 'iva', tax_rates: [{ id: 1, name: 'IVA', rate: 0.19, is_inclusive: false }] } },
+        ]);
+        await service.addItems(1, { items: [{ product_id: 70, quantity: 1, option_ids: [11, 12] }] } as any);
+        const [line] = created();
+        // El despeje puede dejar un centavo inalcanzable (regla F-061 del cobro).
+        expect(Math.abs(Number(line.final_unit_price) - (45000 * 1.19 + 10000))).toBeLessThanOrEqual(0.011);
+        expect(line.order_item_taxes.create[0].is_inclusive).toBe(false);
+      });
+
+      it('dos pizzas con ingredientes distintos quedan en dos líneas', async () => {
+        await service.addItems(1, {
+          items: [
+            { product_id: 70, quantity: 1, option_ids: [11] },
+            { product_id: 70, quantity: 1, option_ids: [12] },
+          ],
+        } as any);
+        expect(created().map((l: any) => l.order_item_options.create.map((o: any) => o.option_id))).toEqual([[11], [12]]);
+      });
+
+      it('un tercer ingrediente con máximo dos rechaza el lote y no escribe nada', async () => {
+        await expect(
+          service.addItems(1, { items: [{ product_id: 70, quantity: 1, option_ids: [11, 12, 13] }] } as any),
+        ).rejects.toThrow('Puedes elegir máximo 2 en Ingredientes');
+        expect(prismaMock.order_items.create).not.toHaveBeenCalled();
+      });
+
+      it('sin adiciones la línea queda como siempre', async () => {
+        await service.addItems(1, { items: [{ product_id: 70, quantity: 1 }] } as any);
+        const [line] = created();
+        expect(Number(line.final_unit_price)).toBe(45000);
+        expect(line).not.toHaveProperty('order_item_options');
+      });
+
+      it('la cuenta devuelve las adiciones de cada línea sin su precio (la lee cocina)', async () => {
+        await service.findOne(1);
+        const { select } = prismaMock.table_sessions.findFirst.mock.calls.at(-1)[0].include.order.select.order_items;
+        expect(select.order_item_options.select).toEqual({ option_id: true, group_name: true, option_name: true, note: true });
+      });
     });
 
     /**

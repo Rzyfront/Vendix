@@ -7,7 +7,9 @@ const template = readFileSync(join(__dirname, 'options-dropdown.component.html')
 describe('options-dropdown compact appearance source guards', () => {
   it('keeps the original 40px mobile and 44px desktop trigger with compact filter controls', () => {
     expect(styles).toContain('height: 2.5rem;');
-    expect(styles).toContain('width: 2.5rem;');
+    // Cuadrado 1:1 aun con el piso táctil del panel (QUI-1229).
+    expect(styles).toContain('height: max(2.5rem, var(--ui-touch-min, 0px));');
+    expect(styles).toContain('width: max(2.5rem, var(--ui-touch-min, 0px));');
     expect(styles).toMatch(/@media \(min-width: 640px\)\s*\{\s*height: 2\.75rem;/);
     expect(styles).toContain('.clear-filter-btn {');
     expect(styles).toContain('width: 1.25rem;');

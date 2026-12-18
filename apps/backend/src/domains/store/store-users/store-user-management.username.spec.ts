@@ -15,6 +15,7 @@ describe('StoreUserManagementService username uniqueness', () => {
   const globalUsers = { findFirst: jest.fn() };
   const globalPrisma = { withoutScope: () => ({ users: globalUsers }) };
   const prisma = {
+    roles: { findFirst: jest.fn() },
     users: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     store_users: { findFirst: jest.fn(), update: jest.fn() },
     withoutScope: jest.fn(),
@@ -69,6 +70,7 @@ describe('StoreUserManagementService username uniqueness', () => {
     prisma.withoutScope.mockReturnValue(prisma);
     prisma.$transaction.mockImplementation((callback) => callback(prisma));
     prisma.users.findFirst.mockResolvedValue(null);
+    prisma.roles.findFirst.mockResolvedValue({ id: 5 });
     prisma.users.create.mockImplementation(({ data }) =>
       Promise.resolve({ id: 7, username: data.username }),
     );
@@ -77,8 +79,13 @@ describe('StoreUserManagementService username uniqueness', () => {
       prisma as never,
       {} as never,
       staff as never,
-      {} as never,
+      {
+        authorizeRoleForNewUser: jest
+          .fn()
+          .mockResolvedValue({ id: 5, name: 'employee', store_id: 4 }),
+      } as never,
       new UsernameService(globalPrisma as never),
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 

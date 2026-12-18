@@ -533,6 +533,17 @@ export class OrderItemChangesService {
             );
           }
         }
+        // QUI-1278 — un producto agregado con entrega por KDS va a su estación
+        // como «Por entregar», igual que un plato agregado va a cocina. Con
+        // fire, ya viajó en él; sin fire se envía aquí. Sin inventario.
+        let kdsDeliveryTicketIds: number[] = [];
+        if (!fireResult && newItemIds.length > 0) {
+          kdsDeliveryTicketIds = (
+            await this.kitchenFireService.sendDeliveryLinesInTx(tx, storeId, orderId, {
+              orderItemIds: newItemIds,
+            })
+          ).createdTicketIds;
+        }
 
         // --- Totales: UN recálculo desde las líneas activas -----------------
         const freshOrder = await this.orderFlowService.getOrder(orderId, tx);
@@ -556,13 +567,26 @@ export class OrderItemChangesService {
           reason: reason || null,
         });
 
-        return { plan, cancelEffects, fireResult, newItemIds, reserveWarnings };
+        return {
+          plan,
+          cancelEffects,
+          fireResult,
+          newItemIds,
+          reserveWarnings,
+          kdsDeliveryTicketIds,
+        };
       },
       { timeout: 20_000, maxWait: 5_000 },
     );
 
-    const { plan, cancelEffects, fireResult, newItemIds, reserveWarnings } =
-      txResult;
+    const {
+      plan,
+      cancelEffects,
+      fireResult,
+      newItemIds,
+      reserveWarnings,
+      kdsDeliveryTicketIds,
+    } = txResult;
 
     // --- Post-commit: nada de esto revierte el cambio ya persistido ---------
     for (const effects of cancelEffects) {
@@ -579,7 +603,14 @@ export class OrderItemChangesService {
         );
       }
     }
-    let kitchenTicketIds: number[] = fireResult?.ticketIds ?? [];
+    await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
+      storeId,
+      kdsDeliveryTicketIds,
+    );
+    let kitchenTicketIds: number[] = [
+      ...(fireResult?.ticketIds ?? []),
+      ...kdsDeliveryTicketIds,
+    ];
     if (fireResult) {
       try {
         const emitted = await this.kitchenFireService.emitKitchenFiredAfterCommit(
@@ -762,6 +793,7 @@ export class OrderItemChangesService {
           select: { id: true, name: true, sku: true, track_inventory_override: true },
         },
         order_item_taxes: true,
+        order_item_options: { select: { scope: true } },
         kitchen_ticket_items: {
           orderBy: { id: 'desc' },
           take: 1,
@@ -955,6 +987,13 @@ export class OrderItemChangesService {
           line,
           'Es un producto por peso: quítalo y agrégalo de nuevo con el peso correcto',
         );
+      } else if (l.order_item_options?.some((o: any) => o.scope === 'per_line')) {
+        // Su valor está repartido entre las unidades de la línea: cambiar la
+        // cantidad lo cobraría de más o de menos.
+        markBlocked(
+          line,
+          'Tiene una adición cobrada por línea: quítalo y agrégalo de nuevo con la cantidad correcta',
+        );
       } else if (fired && !increase) {
         markBlocked(
           line,
@@ -1144,6 +1183,9 @@ export class OrderItemChangesService {
         const blockReason =
           !product
             ? 'Es un producto personalizado: no tiene tarifas'
+            : l.order_item_options?.length
+              ? // La tarifa recalcula el precio del producto solo y perdería el valor de las adiciones.
+                'Tiene adiciones: quítalo y agrégalo de nuevo para aplicar la tarifa'
             : l.is_price_overridden === true
               ? 'Tiene un precio editado a mano; quítalo y agrégalo de nuevo para aplicar la tarifa'
               : l.weight != null && Number(l.weight) > 0

@@ -71,6 +71,7 @@ import {
   consumableDepositOffCounterBlocker,
   rentalMinimumBlocker,
   rentalMinimumTotal,
+  stationChargeLegend,
   salePaidNow,
   stationDepositSignature,
   stationDepositRejection,
@@ -79,6 +80,8 @@ import {
   stationDepositSkippedMessage,
   withStationDeposits,
 } from '../../../utils/pos-station-deposit.util';
+import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
+import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
 import { resolveStockUnitsConsumed } from '../../../utils/line-units.util';
@@ -194,6 +197,7 @@ export function isAdoptedOrEditedOrder(
     PosSerialSelectionModalComponent,
     PosRegisterConfigModalComponent,
     DepositPaymentModalComponent,
+    PosSellerCodeFieldComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -250,6 +254,10 @@ export class PosPaymentStepComponent implements OnInit {
    * envía — nunca se crea una segunda cuenta para la misma mesa.
    */
   readonly sessionId = input<number | null>(null);
+  /** QUI-1284 — orden guardada que se cobra, para mostrar su vendedor (null = venta nueva). */
+  readonly sellerOrderId = input<number | null>(null);
+  /** QUI-1284 — pedir el código si esa orden no tiene vendedor (mesa abierta por el comensal). */
+  readonly askSellerWithoutOwner = input<boolean>(false);
   /** Anonymous-sale flag owned by the shell (drives collector requireCustomer). */
   readonly isAnonymous = input<boolean>(false);
   /**
@@ -317,6 +325,9 @@ export class PosPaymentStepComponent implements OnInit {
   /** The headless collector — the shell drives it through this step's API. */
   protected readonly collector = viewChild(PaymentCollectorComponent);
 
+  private readonly sellerCodeField = viewChild(PosSellerCodeFieldComponent);
+
+  private readonly sellerCode = inject(PosSellerCodeService);
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);
   private readonly cashRegisterService = inject(PosCashRegisterService);
@@ -394,6 +405,8 @@ export class PosPaymentStepComponent implements OnInit {
   private depositJustConfirmed = false;
   readonly depositModalOpen = signal(false);
   readonly depositModalAmount = signal(0);
+  /** QUI-1283: same name the cart legend shows. */
+  readonly depositModalTitle = signal('Anticipo de la estación');
   readonly depositModalSubtitle = signal<string | null>(null);
   private depositModalLineId: string | null = null;
   private depositModalMinimum = 0;
@@ -442,6 +455,7 @@ export class PosPaymentStepComponent implements OnInit {
     this.depositModalLineId = item.id;
     this.depositModalMinimum = minimum;
     this.depositModalAmount.set(minimum);
+    this.depositModalTitle.set(stationChargeLegend(item)?.title ?? 'Anticipo de la estación');
     this.depositModalSubtitle.set(
       [booking?.station_name, booking?.date ? `${booking.date} ${String(booking.start_time ?? '').slice(0, 5)}`.trim() : null]
         .filter((part): part is string => !!part)
@@ -1215,11 +1229,36 @@ export class PosPaymentStepComponent implements OnInit {
     this.registerModalOpen.set(false);
   }
 
+  /** QUI-1284 — lleva el foco al código solo si es obligatorio y falta. */
+  focusSellerCode(): boolean {
+    return (
+      !this.sellerCode.ready() && (this.sellerCodeField()?.focus() ?? false)
+    );
+  }
+
+  /**
+   * QUI-1284 — el cobro espera a que el código esté confirmado. Si estaba a
+   * medio confirmar, se muestra el nombre y el cajero cobra al verlo.
+   */
+  private async confirmSellerCode(): Promise<void> {
+    if (await this.sellerCode.confirm()) {
+      this.toastService.info(
+        `Vendedor: ${this.sellerCode.sellerName()}. Confirma el cobro.`,
+      );
+      return;
+    }
+    this.sellerCodeField()?.focus();
+  }
+
   // ── The single collector submit handler (all POS gates preserved) ────────
   //
   onCollectorSubmit(submit: PaymentSubmit, partialConfirmed = false): void {
     if (this.processing()) return;
     if (!this.cartState()) return;
+    if (!this.sellerCode.ready()) {
+      void this.confirmSellerCode();
+      return;
+    }
     // Abono: confirm first (never for reservations, where a deposit is expected).
     if (submit.partial && !partialConfirmed && !this.reservationContext()) {
       this.pendingPartialSubmit = submit;
@@ -1428,6 +1467,7 @@ export class PosPaymentStepComponent implements OnInit {
           amount: this.cartState()!.summary.total + (submit.tip ?? 0),
           amount_received: submit.amountReceived,
           ...(submit.bankAccountId != null ? { bank_account_id: submit.bankAccountId } : {}),
+          ...this.sellerCode.payload(),
           ...(submit.tip != null && submit.tip > 0
             ? {
                 tip_amount: submit.tip,

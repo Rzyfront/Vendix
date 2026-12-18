@@ -594,6 +594,12 @@
                             <span class="sr-only">Variante: </span>{{ item.variant_label }}
                           </p>
                         }
+                        <!-- QUI-1277: adiciones debajo de su producto. -->
+                        @for (option of item.order_item_options ?? []; track $index) {
+                          <p class="item-addon">
+                            + {{ option.option_name }}@if (option.note) {<span> · {{ option.note }}</span>}
+                          </p>
+                        }
                         @if (item.notes) {
                           <div
                             class="item-comanda-note"
@@ -649,7 +655,7 @@
                             <app-icon name="rotate-ccw" [size]="11"></app-icon>
                             Entrega reversada
                           </app-badge>
-                        } @else if (isPrepared(item)) {
+                        } @else if (isPrepared(item) || isKdsDelivery(item)) {
                           @if (kitchenStatusFor(item); as status) {
                             @if (status === 'delivered') {
                               <span
@@ -669,7 +675,7 @@
                                 [attr.aria-label]="deliverHint(item)"
                               >
                                 <app-icon name="chef-hat" [size]="11"></app-icon>
-                                {{ kitchenStatusLabel(status) }}
+                                {{ kitchenStatusLabel(status, item) }}
                                 @if (status !== 'cancelled' && status !== 'expired' && ticketNumberFor(item) != null) {
                                   <span class="status-extra">
                                     · #{{ ticketNumberFor(item) }} · {{ firedMinutesFor(item) }} min
@@ -811,7 +817,7 @@
         [variant]="checkoutEnabled() ? 'outline' : 'primary'"
         size="md"
         customClasses="!h-11"
-        [fullWidth]="!checkoutEnabled()"
+        [fullWidth]="true"
         [disabled]="isClosed() || hasFinancialSplit()"
         [attr.title]="hasFinancialSplit() ? splitLockedAddReason : null"
         (clicked)="openAddItems()"
@@ -918,6 +924,7 @@
       [total]="orderTotal()"
       [tipBase]="tipBase()"
       [tableName]="session()?.table?.name ?? ''"
+      [orderId]="session()?.order_id ?? null"
       [isProcessing]="isPaying()"
       (isOpenChange)="isPayOpen.set($event)"
       (pay)="onPay($event)"

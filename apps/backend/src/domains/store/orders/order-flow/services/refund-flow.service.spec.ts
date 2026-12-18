@@ -46,6 +46,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   const mockPrisma = {
     orders: { findFirst: jest.fn(), update: jest.fn() },
     stores: { findUnique: jest.fn() },
+    invoices: { findFirst: jest.fn() },
     inventory_locations: { findFirst: jest.fn() },
     refunds: {
       create: jest.fn(),
@@ -57,7 +58,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     accounting_entry_failures: { create: jest.fn() },
     $queryRaw: jest.fn(),
     refund_items: { create: jest.fn(), findMany: jest.fn() },
-    order_items: { findMany: jest.fn() },
+    order_items: { findFirst: jest.fn(), findMany: jest.fn() },
     payments: {
       update: jest.fn(),
     },
@@ -265,6 +266,44 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       const payload = eventEmitter.emit.mock.calls[0][1];
       expect(payload.amount).toBe(59.5);
       expect(payload).not.toHaveProperty('withholding_reversal');
+      expect(payload).not.toHaveProperty('tip_amount');
+      expect(mockPrisma.invoices.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1231: la propina anulada viaja aparte solo si la factura registró su propio ingreso', async () => {
+      const breakdown = {
+        amount: new Prisma.Decimal('110.00'),
+        cash: new Prisma.Decimal('110.00'),
+        withholdingReversal: new Prisma.Decimal(0),
+        withholdingReversalLines: [],
+        subtotal: new Prisma.Decimal('100.00'),
+        tax: new Prisma.Decimal(0),
+        tip: new Prisma.Decimal('10.00'),
+        shipping: new Prisma.Decimal(0),
+        shippingTax: new Prisma.Decimal(0),
+        shippingTaxType: null,
+      };
+      mockPrisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      for (const invoice of [{ id: 5 }, null]) {
+        eventEmitter.emit.mockClear();
+        mockPrisma.invoices.findFirst.mockResolvedValue(invoice);
+        await service.emitCancellationCashRefund(
+          { id: 9001, store_id: 10, grand_total: new Prisma.Decimal('110.00') },
+          { refund: { id: 81 } as any, breakdown },
+        );
+        const payload = eventEmitter.emit.mock.calls[0][1];
+        expect(payload.amount).toBe(110);
+        expect(payload.tip_amount).toBe(invoice ? 10 : undefined);
+      }
+      // POS invoices (`not_applicable`) and other organizations do not count.
+      expect(mockPrisma.invoices.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order_id: 9001, organization_id: 1, accounting_status: 'posted',
+          }),
+        }),
+      );
     });
   });
 
@@ -462,6 +501,72 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(payload.tax_amount).toBe(800);
       expect(payload.tax_breakdown).toEqual([{ tax_type: 'inc', tax_amount: 800 }]);
     });
+
+    it('QUI-1293: la propina devuelta viaja como tip_amount, guardada fuera del subtotal', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        id: 1, store_id: 10, state: 'finished',
+        payments: [{ id: 100, state: 'succeeded' }],
+        stores: { id: 10, organization_id: 1 },
+        order_items: [],
+      });
+      mockCalculationService.calculate.mockResolvedValue({
+        items: [], subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
+        shipping_tax_refund: 0, shipping_tax_type: null, tip_refund: 11300, tip_refundable: 11300,
+        total_refund: 124300, is_full_refund: true, already_refunded: 0, max_refundable: 124300,
+      });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+      mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'pending' });
+      mockPrisma.refunds.update.mockResolvedValue({ id: 999, state: 'completed', refund_items: [] });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+      mockPrisma.payments.update.mockResolvedValue({});
+
+      await service.createRefund(1, {
+        items: [], include_shipping: false, include_tip: true, refund_method: 'store_credit', reason: 'test',
+      } as any);
+
+      expect(mockCalculationService.calculate).toHaveBeenCalledWith(
+        expect.objectContaining({ include_tip: true }),
+      );
+      const created = mockPrisma.refunds.create.mock.calls[0][0].data;
+      expect(created.amount).toBe(124300);
+      expect(created.subtotal_refund).toBe(113000);
+      const payload = eventEmitter.emit.mock.calls.find(([n]) => n === 'refund.completed')![1];
+      expect(payload.amount).toBe(124300);
+      expect(payload.tip_amount).toBe(11300);
+      expect(payload.is_full_refund).toBe(true);
+    });
+
+    it('QUI-1293: sin propina devuelta el payload no lleva tip_amount', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        id: 1, store_id: 10, state: 'finished',
+        payments: [{ id: 100, state: 'succeeded' }],
+        stores: { id: 10, organization_id: 1 },
+        order_items: [],
+      });
+      mockCalculationService.calculate.mockResolvedValue({
+        items: [], subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
+        shipping_tax_refund: 0, shipping_tax_type: null, tip_refund: 0, tip_refundable: 11300,
+        total_refund: 113000, is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+      });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+      mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'pending' });
+      mockPrisma.refunds.update.mockResolvedValue({ id: 999, state: 'completed', refund_items: [] });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+      mockPrisma.payments.update.mockResolvedValue({});
+
+      await service.createRefund(1, {
+        items: [], include_shipping: false, refund_method: 'store_credit', reason: 'test',
+      } as any);
+
+      expect(mockCalculationService.calculate).toHaveBeenCalledWith(
+        expect.objectContaining({ include_tip: false }),
+      );
+      const payload = eventEmitter.emit.mock.calls.find(([n]) => n === 'refund.completed')![1];
+      expect(payload.amount).toBe(113000);
+      expect(payload).not.toHaveProperty('tip_amount');
+    });
   });
 
   describe('cash-register gate', () => {
@@ -600,6 +705,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       mockPrisma.refunds.create.mockResolvedValue({ id: 2002, state: 'processing' });
       mockPrisma.refunds.update.mockResolvedValue({ id: 2002, state: 'completed', payment_id: 12, refund_items: [] });
       mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.refund_items.findMany.mockResolvedValue([]);
       mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
       mockPrisma.refund_items.create.mockResolvedValue({ id: 1 });
       mockPrisma.payments.update.mockResolvedValue({});
@@ -654,6 +760,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       refundQty?: number;
       action?: string;
     }) => {
+      mockPrisma.refund_items.findMany.mockResolvedValue([]);
       afterCommit = jest.fn().mockResolvedValue(undefined);
       orderFlowMock = {
         getOrder: jest.fn().mockResolvedValue({ id: 8101, store_id: 10, payments: [] }),

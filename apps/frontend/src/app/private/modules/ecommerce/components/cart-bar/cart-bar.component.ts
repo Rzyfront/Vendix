@@ -248,7 +248,12 @@ export class CartBarComponent {
   private lineKey(item: CartItem): string {
     return (
       item.line_key ??
-      cartLineKey(item.product_id, item.product_variant_id, item.price_tier?.id)
+      cartLineKey(
+        item.product_id,
+        item.product_variant_id,
+        item.price_tier?.id,
+        item.options?.option_ids,
+      )
     );
   }
 }

@@ -119,22 +119,44 @@ export function resolveOptionSelection(
   return { unit_price_delta: unit.add(per_line_unit).toDecimalPlaces(2), snapshots };
 }
 
+/**
+ * QUI-994: copia la nota de cada adición elegida a su snapshot. Sin notas el
+ * resultado no cambia (los cobros viejos guardan lo mismo de siempre); la nota
+ * de una opción no elegida se ignora.
+ */
+export function applyOptionNotes(
+  resolved: ResolvedOptions,
+  notes: Array<{ option_id: number; note?: string | null }> | undefined,
+): ResolvedOptions {
+  if (!notes?.length || !resolved.snapshots.length) return resolved;
+  const byOption = new Map<number, string>();
+  for (const n of notes) {
+    const text = n.note?.trim();
+    if (text) byOption.set(Number(n.option_id), text);
+  }
+  return {
+    ...resolved,
+    snapshots: resolved.snapshots.map((s) => ({ ...s, note: byOption.get(s.option_id) ?? null })),
+  };
+}
+
 @Injectable()
 export class OptionPricingService {
   constructor(private readonly productOptions: ProductOptionsService) {}
 
   /**
-   * Resuelve la selección de una línea. Sin ids y sin grupos obligatorios →
-   * sin cambios (flujo de hoy). Con el ajuste apagado e ids enviados →
-   * OPT_DISABLED.
+   * Única validación de adiciones para todos los canales (caja, mesa, QR de
+   * mesa, tienda en línea y pedidos programados): pertenencia al producto y a
+   * la tienda, grupo obligatorio, mínimo, máximo y precio (QUI-1277). Ningún
+   * canal tiene reglas propias; solo cambia dónde se descuenta el insumo.
    *
-   * QUI-999: en tiendas restaurante las adiciones se venden también "para ya"
-   * (`restaurant: true`): se descuentan donde se consume la línea (al vender,
-   * al mandar a cocina o al terminar la producción). En el resto de industrias
-   * siguen exigiendo pedido programado (`scheduled`): sin agendamiento, ids
-   * enviados → OPT_REQUIRES_SCHEDULE; sin ids el producto se vende solo, aunque
-   * tenga grupos obligatorios. Un borrador (`draft`) guarda las adiciones
-   * elegidas sin agendamiento (no cobra ni descuenta).
+   * Con el ajuste apagado (o fuera de restaurante) la línea se vende sola y
+   * los ids enviados se rechazan con OPT_DISABLED.
+   *
+   * Los grupos obligatorios se exigen solo a quien puede elegir: la petición
+   * trae `option_ids` (aunque sea vacío; así lo mandan los clientes web con
+   * selector) o es un pedido programado (`scheduled`, como siempre). Sin el
+   * campo —app móvil, Vexi, escáner— el producto se vende solo, como antes.
    *
    * QUI-1005: `channel: 'ecommerce'` marca la tienda en línea. Con
    * «Permitir adiciones en la tienda en línea» apagado, ids enviados →
@@ -147,21 +169,21 @@ export class OptionPricingService {
     option_ids: number[] | undefined,
     line_quantity: number,
     options: {
-      scheduled: boolean;
-      draft?: boolean;
-      /** Restaurant store: add-ons are sold without a schedule. */
-      restaurant?: boolean;
       client?: Prisma.TransactionClient;
       /** Sales channel; only the online store honours `allow_online`. */
       channel?: 'ecommerce';
-    },
+      /** Scheduled order: required groups apply even without `option_ids`. */
+      scheduled?: boolean;
+    } = {},
   ): Promise<ResolvedOptions> {
     const ids = option_ids ?? [];
-    const { scheduled, draft, restaurant, client, channel } = options;
+    const { client, channel, scheduled } = options;
     if (!product_id) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_SELECTION_INVALID);
       return EMPTY;
     }
+    // Cliente sin selector: nada que validar ni cobrar.
+    if (option_ids === undefined && !scheduled) return EMPTY;
     const enabled = await this.productOptions.isEnabled(store_id);
     if (!enabled) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_DISABLED);
@@ -170,12 +192,6 @@ export class OptionPricingService {
     if (channel === 'ecommerce' && !(await this.productOptions.isAllowedOnline(store_id))) {
       if (ids.length) throw new VendixHttpException(ErrorCodes.OPT_ONLINE_DISABLED);
       return EMPTY;
-    }
-    if (!scheduled) {
-      if (!ids.length) return EMPTY;
-      if (!draft && !restaurant) {
-        throw new VendixHttpException(ErrorCodes.OPT_REQUIRES_SCHEDULE);
-      }
     }
     const groups = (await this.productOptions.applicableForProduct(store_id, product_id, {
       withCost: false,

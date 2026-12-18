@@ -587,6 +587,9 @@ export interface HospitalitySettings {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1278 — KDS delivery of non-prepared products. */
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
+
 export interface RestaurantSettings {
   /**
    * When `true`, the table view exposes a checkout action so the bill can be
@@ -612,6 +615,13 @@ export interface RestaurantSettings {
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;
+  /** QUI-1272 — spoken KDS announcements (AI voice). Missing/null resolves to off. */
+  kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
+   * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
 }
 
 /**
@@ -828,6 +838,8 @@ export interface CashRegisterSettings {
   track_non_cash_payments: boolean;
   /** QUI-1171 — «Cierre de caja ciego». Ausente = false (cierre normal). */
   blind_close?: boolean;
+  /** QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = false. */
+  include_products_in_close?: boolean;
 }
 
 export type VariableBarcodePreset =
@@ -875,6 +887,10 @@ export interface PosSettings {
    */
   allow_alias_sales?: boolean;
   anonymous_sales_as_default: boolean;
+  /** QUI-1284 — registrar el código de vendedor en la venta (default false). */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — exigir el código; sin efecto si `seller_code_enabled` es false. */
+  seller_code_required?: boolean;
   business_hours: Record<string, BusinessHours>;
   schedule_mode?: 'continuous' | 'custom';
   enable_schedule_validation: boolean;

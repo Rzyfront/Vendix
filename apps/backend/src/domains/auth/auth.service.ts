@@ -1,4 +1,10 @@
 import {
+  BANNER_DISMISSALS_CONFIG_KEY,
+  BannerDismissalInput,
+  BannerDismissalRecord,
+  mergeBannerDismissals,
+} from './utils/banner-dismissals.util';
+import {
   Injectable,
   Logger,
   ConflictException,
@@ -35,6 +41,7 @@ import {
 import { OnboardingService } from '../organization/onboarding/onboarding.service';
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
 import { toTitleCase } from '@common/utils/format.util';
+import { GEOIP_ATTRIBUTION, GeoIpService } from '@common/geoip/geoip.service';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { mergeUserConfigPanelUi } from '../../common/utils/panel-ui-merge.util';
@@ -86,6 +93,51 @@ import {
   sanitizeEmailFailureReason,
 } from './helpers/password-recovery-audit.util';
 import { parseUserDocumentType } from '../../common/constants/document-types';
+import { bucketHash } from '@common/utils/client-ip.util';
+import {
+  LOGIN_COUNT_TTL_MS,
+  LOGIN_LOCKED_MESSAGE,
+  LOGIN_LOCK_MAX_ATTEMPTS,
+  LOGIN_LOCK_MS,
+  LoginSurface,
+} from '@common/utils/login-lockout.util';
+import { resolveTimezoneCascade } from '@common/utils/store-timezone.util';
+import {
+  LoginAttempt,
+  LoginClientInfo,
+  LoginFailure,
+  LoginLockoutService,
+} from './services/login-lockout.service';
+import { accountLockedEmail } from '../../email/templates/account-locked-email.template';
+
+const CUSTOMER_INVALID_CREDENTIALS = 'Credenciales inválidas';
+
+/** Largo de la parte aleatoria (hex) de un token de restablecimiento. */
+const RESET_TOKEN_RANDOM_LENGTH = 64;
+
+/** Cuenta sobre la que recae un intento fallido de ingreso. */
+interface LoginAccount {
+  id: number;
+  email: string | null;
+  first_name: string;
+  state: string;
+  organization_id: number;
+  main_store_id: number | null;
+  failed_login_attempts: number;
+  locked_until: Date | null;
+}
+
+/** Datos que el ingreso va resolviendo y que usa el registro del fallo. */
+interface GuardedLogin {
+  attempt: LoginAttempt;
+  account: LoginAccount | null;
+  /** Solo en la tienda en línea. */
+  store: { id: number; name: string } | null;
+  /** Tienda escrita en el ingreso del panel, si es de la organización de la cuenta. */
+  panelStore: { id: number; name: string } | null;
+  /** La contraseña ya coincidió: lo que falle después no cuenta. */
+  passwordMatched: boolean;
+}
 
 /**
  * Result of organization lookup with smart fallback logic
@@ -152,6 +204,8 @@ export class AuthService {
     private readonly concurrentSessions: ConcurrentSessionsService,
     // QUI-1196: the store can switch off (or template) the customer welcome.
     private readonly customerFlows: CustomerFlowSenderService,
+    private readonly loginLockout: LoginLockoutService,
+    private readonly geoIp: GeoIpService,
   ) {}
 
   /**
@@ -586,22 +640,79 @@ export class AuthService {
   async updateSettings(userId: number, updateSettingsDto: any) {
     const { config } = updateSettingsDto;
 
-    // Upsert logic: create if not exists, update if exists
-    // But since user_settings usually created at registration, update should suffice or upsert is safer.
+    // QUI-1286 · `banner_dismissals` solo lo escribe `PUT /auth/banner-dismissals`.
+    // El cliente manda aquí su `config` completo, que puede venir viejo de otra
+    // sesión: se ignora esa llave y se conserva la del servidor.
+    let nextConfig = config;
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      const existing = await this.prismaService.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { config: true },
+      });
+      const stored =
+        existing?.config && typeof existing.config === 'object'
+          ? (existing.config as Record<string, any>)[BANNER_DISMISSALS_CONFIG_KEY]
+          : undefined;
+      const { [BANNER_DISMISSALS_CONFIG_KEY]: _ignored, ...rest } = config as Record<
+        string,
+        any
+      >;
+      nextConfig =
+        stored === undefined ? rest : { ...rest, [BANNER_DISMISSALS_CONFIG_KEY]: stored };
+    }
 
     return this.prismaService.user_settings.upsert({
       where: { user_id: userId },
       update: {
-        config: config ? config : undefined,
+        config: nextConfig ? nextConfig : undefined,
         updated_at: new Date(),
       },
       create: {
         user_id: userId,
-        config: config || {},
+        config: nextConfig || {},
         created_at: new Date(),
         updated_at: new Date(),
       },
     });
+  }
+
+  /**
+   * QUI-1286 · Guarda decisiones sobre banners informativos ("recordar más
+   * tarde" / "no volver a mostrar") en la configuración del usuario, sin
+   * pisar el resto de sus preferencias. Devuelve el mapa resultante.
+   */
+  async saveBannerDismissals(
+    userId: number,
+    items: BannerDismissalInput[],
+  ): Promise<Record<string, BannerDismissalRecord>> {
+    const existing = await this.prismaService.user_settings.findUnique({
+      where: { user_id: userId },
+    });
+    const currentConfig: Record<string, any> =
+      existing?.config && typeof existing.config === 'object'
+        ? (existing.config as Record<string, any>)
+        : {};
+
+    const dismissals = mergeBannerDismissals(
+      currentConfig[BANNER_DISMISSALS_CONFIG_KEY],
+      items,
+    );
+    const updatedConfig: Record<string, any> = {
+      ...currentConfig,
+      [BANNER_DISMISSALS_CONFIG_KEY]: dismissals,
+    };
+
+    await this.prismaService.user_settings.upsert({
+      where: { user_id: userId },
+      update: { config: updatedConfig as any, updated_at: new Date() },
+      create: {
+        user_id: userId,
+        config: updatedConfig as any,
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+    });
+    return dismissals;
   }
 
   /**
@@ -1786,6 +1897,16 @@ export class AuthService {
     loginDto: LoginDto,
     client_info?: { ip_address?: string; user_agent?: string },
   ) {
+    return this.runGuardedLogin('panel', loginDto.email, client_info, (guard) =>
+      this.performLogin(loginDto, client_info, guard),
+    );
+  }
+
+  private async performLogin(
+    loginDto: LoginDto,
+    client_info: LoginClientInfo | undefined,
+    guard: GuardedLogin,
+  ) {
     const {
       email,
       password,
@@ -1805,12 +1926,15 @@ export class AuthService {
     // When store_slug is provided, resolve the org slug from the store first
     // so multi-account disambiguation works correctly
     let orgIdentifierForLookup = organization_slug;
+    let requestedStore: { id: number; name: string; organization_id: number } | null =
+      null;
     if (store_slug && !organization_slug) {
       const storeForLookup = await this.prismaService.stores.findFirst({
         where: { slug: store_slug },
         include: { organizations: { select: { slug: true } } },
       });
       if (storeForLookup) {
+        requestedStore = storeForLookup;
         orgIdentifierForLookup = storeForLookup.organizations.slug;
       }
     }
@@ -1822,16 +1946,29 @@ export class AuthService {
 
     // Handle account lookup results
     if (accountLookup.matchType === 'not_found') {
-      await this.logLoginAttempt(null, false, email);
+      await this.loginLockout.compareWithoutAccount(password);
       throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
     }
 
     if (accountLookup.matchType === 'no_account_in_org') {
-      await this.logLoginAttempt(null, false, email);
+      await this.loginLockout.compareWithoutAccount(password);
       throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
     }
 
     if (accountLookup.matchType === 'account_disambiguation') {
+      // QUI-1264: el selector de organización solo se muestra a quien conoce
+      // la contraseña de alguna de las cuentas.
+      const candidates = await this.prismaService.users.findMany({
+        where: { id: { in: accountLookup.accounts!.map((a) => a.id) } },
+        select: { password: true },
+      });
+      const matches = await Promise.all(
+        candidates.map((c) => bcrypt.compare(password, c.password)),
+      );
+      if (!matches.includes(true)) {
+        throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
+      }
+
       // HTTP 300 Multiple Choices - Frontend shows account selector
       const HTTP_MULTIPLE_CHOICES = 300;
       throw new HttpException(
@@ -1852,6 +1989,20 @@ export class AuthService {
 
     // Account resolved (single_account or account_resolved) → continue with login
     const user = accountLookup.user!;
+    guard.account = user;
+    if (requestedStore?.organization_id === user.organization_id) {
+      guard.panelStore = requestedStore;
+    }
+
+    // QUI-1264: la contraseña se valida ANTES que el estado, la tienda o la
+    // organización: sin ella, toda respuesta es la misma que la de un correo
+    // sin cuenta y nada de la cuenta cambia.
+    guard.passwordMatched =
+      (await bcrypt.compare(password, user.password)) &&
+      !this.isLockedInDatabase(guard);
+    if (!guard.passwordMatched) {
+      throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
+    }
 
     // Obtener user_settings por separado para las validaciones
     let userSettings = await this.prismaService.user_settings.findUnique({
@@ -1920,7 +2071,6 @@ export class AuthService {
         !targetStore ||
         targetStore.organization_id !== user.organization_id
       ) {
-        await this.logLoginAttempt(user.id, false);
         throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
       }
 
@@ -1933,26 +2083,17 @@ export class AuthService {
         });
 
         if (!isStoreUser) {
-          await this.logLoginAttempt(user.id, false);
           throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
         }
       }
 
       // El login por dominio/slug de una tienda inactiva se bloquea (regla de
-      // producto, incidente vendix-centro). Para no revelar que la tienda
-      // existe e está inactiva a quien no tiene acceso ni la contraseña, el
-      // aviso específico solo sale DESPUÉS de validar membresía y contraseña.
-      // Un owner/admin que quiera revisarla o reactivarla entra a la
-      // organización y la abre desde el panel (cambio de tienda explícito).
+      // producto, incidente vendix-centro). El aviso específico solo sale con
+      // la contraseña y la membresía ya validadas. Un owner/admin que quiera
+      // revisarla o reactivarla entra a la organización y la abre desde el
+      // panel (cambio de tienda explícito).
       if (!targetStore.is_active) {
-        const locked = !!user.locked_until && new Date() < user.locked_until;
-        const passwordOk =
-          !locked && (await bcrypt.compare(password, user.password));
         await this.logLoginAttempt(user.id, false);
-        if (!passwordOk) {
-          if (!locked) await this.handleFailedLogin(user.id, client_info);
-          throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
-        }
         throw new VendixHttpException(ErrorCodes.AUTH_STORE_INACTIVE_001);
       }
     }
@@ -2216,34 +2357,6 @@ export class AuthService {
       login_context = `store:${effective_store_slug}`;
     }
 
-    // Verificar si la cuenta está bloqueada
-    if (user.locked_until && new Date() < user.locked_until) {
-      throw new VendixHttpException(ErrorCodes.AUTH_VALIDATE_001);
-    }
-
-    // Verificar contraseña
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-
-    if (!isPasswordValid) {
-      // Registrar auditoría de login fallido
-      await this.auditService.logAuth(
-        user.id,
-        AuditAction.LOGIN_FAILED,
-        {
-          email: user.email,
-          reason: 'Invalid credentials',
-          attempt_number: user.failed_login_attempts + 1,
-        },
-        client_info?.ip_address || '127.0.0.1',
-        client_info?.user_agent || 'Unknown',
-      );
-
-      // Incrementar intentos fallidos
-      await this.handleFailedLogin(user.id, client_info);
-      await this.logLoginAttempt(user.id, false);
-      throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
-    }
-
     // S14: con la contraseña validada se aplica la regla del aliado. Aliado: ni
     // slug de tienda ni app guardada distinta a la suya (se corrige). Cuenta no
     // aliada con la app del aliado guardada: no entra a ella.
@@ -2267,15 +2380,7 @@ export class AuthService {
     }
 
     // Reset intentos fallidos en login exitoso
-    if (user.failed_login_attempts > 0) {
-      await this.prismaService.users.update({
-        where: { id: user.id },
-        data: {
-          failed_login_attempts: 0,
-          locked_until: null,
-        },
-      });
-    }
+    await this.resetFailedLogins(user, guard, client_info);
 
     // CD6: si no se resolvió un target explícito (p.ej. ORG_ADMIN sin slug),
     // el token arranca en la organización del usuario.
@@ -3117,24 +3222,7 @@ export class AuthService {
       return { message: genericMessage };
     }
 
-    // Invalidar tokens anteriores
-    await this.prismaService.password_reset_tokens.updateMany({
-      where: { user_id: user.id },
-      data: { used: true },
-    });
-
-    // Crear nuevo token
-    const token = this.generateRandomToken();
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 1); // Expira en 1 hora
-
-    await this.prismaService.password_reset_tokens.create({
-      data: {
-        user_id: user.id,
-        token,
-        expires_at: expiresAt,
-      },
-    });
+    const token = await this.issuePasswordResetToken(user);
 
     const delivery = await this.deliverPasswordResetEmail(
       user,
@@ -3424,24 +3512,8 @@ export class AuthService {
       return { message: genericMessage };
     }
 
-    // 4. Invalidar tokens anteriores
-    await this.prismaService.password_reset_tokens.updateMany({
-      where: { user_id: user.id },
-      data: { used: true },
-    });
-
-    // Crear nuevo token (expira en 1 hora)
-    const token = this.generateRandomToken();
-    const expiresAt = new Date();
-    expiresAt.setHours(expiresAt.getHours() + 1);
-
-    await this.prismaService.password_reset_tokens.create({
-      data: {
-        user_id: user.id,
-        token,
-        expires_at: expiresAt,
-      },
-    });
+    // 4. Nuevo token; los anteriores dejan de servir
+    const token = await this.issuePasswordResetToken(user);
 
     // 5. Resolver URL de reseteo con el hostname del ecommerce de la tienda
     const base = await this.emailBrandingService.getStoreEcommerceUrl(store_id);
@@ -3534,9 +3606,12 @@ export class AuthService {
 
     // Verificar que el usuario aún existe y puede recuperar su clave.
     // QUI-1045: `pending_verification` también (dueños y empleados que nunca
-    // verificaron fijan así su clave); su estado no cambia aquí.
+    // verificaron fijan así su clave).
     if (!resetToken.users || !canRecoverPassword(resetToken.users.state)) {
       throw new VendixHttpException(ErrorCodes.AUTH_FIND_001);
+    }
+    if (!this.wasSentToCurrentEmail(token, resetToken.users.email)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Validar fortaleza de la nueva contraseña
@@ -3558,26 +3633,18 @@ export class AuthService {
     // Hashear nueva contraseña
     const hashedPassword = await bcrypt.hash(newPassword, 12);
 
-    // Actualizar contraseña y marcar token como usado
-    await this.prismaService.$transaction([
-      this.prismaService.password_reset_tokens.update({
-        where: { id: resetToken.id },
-        data: { used: true },
-      }),
-      this.prismaService.users.update({
-        where: { id: resetToken.user_id },
-        data: {
-          password: hashedPassword,
-          failed_login_attempts: 0,
-          locked_until: null,
-        },
-      }),
-    ]);
-
-    // Invalidar todas las sesiones activas - eliminar todos los refresh tokens
-    await this.prismaService.refresh_tokens.deleteMany({
-      where: { user_id: resetToken.user_id },
-    });
+    // QUI-1264: abrir el enlace prueba que la persona recibe ese correo, así
+    // que al guardar queda verificado y una cuenta pendiente queda activa.
+    const email_verified_now = !resetToken.users.email_verified;
+    const consumed = await this.consumeResetToken(
+      resetToken,
+      hashedPassword,
+      email_verified_now || resetToken.users.state === 'pending_verification',
+    );
+    if (!consumed) {
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
+    }
+    await this.unlockAfterPasswordReset(resetToken.users);
 
     // Registrar auditoría de reset de contraseña
     await this.auditService.logAuth(
@@ -3587,6 +3654,7 @@ export class AuthService {
         method: 'password_reset_token',
         success: true,
         token_used: true,
+        email_verified_now,
         // QUI-943: visible en la auditoría de la organización del usuario.
         organization_id: resetToken.users.organization_id,
       },
@@ -3624,6 +3692,10 @@ export class AuthService {
 
     if (!resetToken.users) {
       throw new VendixHttpException(ErrorCodes.AUTH_FIND_001);
+    }
+
+    if (!this.wasSentToCurrentEmail(token, resetToken.users.email)) {
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Confirm this token was issued via the customer flow — defensive
@@ -3692,43 +3764,15 @@ export class AuthService {
     const wasPending = resetToken.users.state === 'pending_verification';
     const wasUnverified = !resetToken.users.email_verified;
 
-    // Atomic consume: only mark `used = true` if the row is still
-    // unused. If two concurrent requests race, only the first one
-    // updates the row — the second sees count = 0 and bails. The
-    // second statement then throws and the whole $transaction rolls
-    // back, so the password change is not persisted.
-    const consumed = await this.prismaService.$transaction(async (tx) => {
-      const result = await tx.password_reset_tokens.updateMany({
-        where: {
-          id: resetToken.id,
-          used: false,
-          expires_at: { gt: new Date() },
-        },
-        data: { used: true },
-      });
-      if (result.count === 0) {
-        // Another request consumed this token first. Abort.
-        return null;
-      }
-      await tx.users.update({
-        where: { id: resetToken.user_id },
-        data: {
-          password: hashedPassword,
-          failed_login_attempts: 0,
-          locked_until: null,
-          ...(wasPending || wasUnverified
-            ? { state: 'active', email_verified: true }
-            : {}),
-        },
-      });
-      await tx.refresh_tokens.deleteMany({
-        where: { user_id: resetToken.user_id },
-      });
-      return result;
-    });
+    const consumed = await this.consumeResetToken(
+      resetToken,
+      hashedPassword,
+      wasPending || wasUnverified,
+    );
     if (!consumed) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
+    await this.unlockAfterPasswordReset(resetToken.users);
 
     // Link the customer to the ecommerce store (idempotent). Activation is
     // already handled by the $transaction above, so we only need the link.
@@ -3759,6 +3803,7 @@ export class AuthService {
       {
         method: 'customer_password_reset_token',
         success: true,
+        organization_id: resetToken.users.organization_id,
         account_activated: wasPending || wasUnverified,
       },
     );
@@ -3770,6 +3815,61 @@ export class AuthService {
           : 'Contraseña restablecida exitosamente',
       activated: wasPending || wasUnverified,
     };
+  }
+
+  /**
+   * Guarda la contraseña nueva, desbloquea la cuenta y cierra las sesiones.
+   *
+   * Atomic consume: only mark `used = true` if the row is still unused. If two
+   * concurrent requests race, only the first one updates the row — the second
+   * sees count = 0 and changes nothing. The account state and email are part
+   * of the write condition, so an account suspended (or whose email changed)
+   * meanwhile is not touched either.
+   *
+   * @returns `false` si el enlace ya no servía.
+   */
+  private async consumeResetToken(
+    resetToken: {
+      id: number;
+      user_id: number;
+      users: { email: string | null };
+    },
+    hashedPassword: string,
+    activate: boolean,
+  ): Promise<boolean> {
+    return this.prismaService.$transaction(async (tx) => {
+      const { count } = await tx.password_reset_tokens.updateMany({
+        where: {
+          id: resetToken.id,
+          used: false,
+          expires_at: { gt: new Date() },
+        },
+        data: { used: true },
+      });
+      if (count === 0) return false;
+
+      const updated = await tx.users.updateMany({
+        where: {
+          id: resetToken.user_id,
+          email: resetToken.users.email,
+          state: { in: [...PASSWORD_RECOVERY_USER_STATES] },
+        },
+        data: {
+          password: hashedPassword,
+          failed_login_attempts: 0,
+          locked_until: null,
+          ...(activate
+            ? { state: 'active' as const, email_verified: true }
+            : {}),
+        },
+      });
+      if (updated.count === 0) return false;
+
+      await tx.refresh_tokens.deleteMany({
+        where: { user_id: resetToken.user_id },
+      });
+      return true;
+    });
   }
 
   async changePassword(
@@ -3957,6 +4057,39 @@ export class AuthService {
       .trim();
   }
 
+  /**
+   * Enlace de restablecimiento: un solo uso, 1 hora, y reemplaza los previos.
+   *
+   * QUI-1264: el token termina con la huella del correo al que se envía. Como
+   * el valor completo debe existir en la base, nadie puede alterarla, y al
+   * usarlo se comprueba que el correo de la cuenta sigue siendo ese.
+   */
+  private async issuePasswordResetToken(user: {
+    id: number;
+    email: string | null;
+  }): Promise<string> {
+    await this.prismaService.password_reset_tokens.updateMany({
+      where: { user_id: user.id },
+      data: { used: true },
+    });
+
+    const token = `${this.generateRandomToken()}${bucketHash(user.email ?? '')}`;
+    await this.prismaService.password_reset_tokens.create({
+      data: {
+        user_id: user.id,
+        token,
+        expires_at: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    return token;
+  }
+
+  /** Un token sin huella (emitido antes de QUI-1264) se acepta hasta que vence. */
+  private wasSentToCurrentEmail(token: string, email: string | null): boolean {
+    const fingerprint = token.slice(RESET_TOKEN_RANDOM_LENGTH);
+    return !fingerprint || fingerprint === bucketHash(email ?? '');
+  }
+
   private generateRandomToken(): string {
     return require('crypto').randomBytes(32).toString('hex');
   }
@@ -4078,42 +4211,508 @@ export class AuthService {
     });
   }
 
-  private async handleFailedLogin(
-    user_id: number,
-    client_info?: { ip_address?: string; user_agent?: string },
+  /**
+   * QUI-1264 — compuerta del ingreso, igual para el panel y la tienda en línea.
+   *
+   * Todo lo que ve quien intenta ingresar depende solo del correo escrito: el
+   * conteo, el bloqueo, el mensaje y el tiempo son los mismos exista o no la
+   * cuenta. Lo que sí depende de la cuenta (columnas, auditoría y correo) corre
+   * fuera de la respuesta.
+   */
+  private async runGuardedLogin<T>(
+    surface: LoginSurface,
+    email: string,
+    client_info: LoginClientInfo | undefined,
+    run: (guard: GuardedLogin) => Promise<T>,
+  ): Promise<T> {
+    const attempt = await this.loginLockout.begin(surface, email);
+    if (!attempt) throw this.loginLockedError();
+
+    const guard: GuardedLogin = {
+      attempt,
+      account: null,
+      store: null,
+      panelStore: null,
+      passwordMatched: false,
+    };
+    try {
+      const result = await run(guard);
+      await this.loginLockout.clear(attempt);
+      return result;
+    } catch (error) {
+      if (!this.isInvalidCredentials(error)) {
+        await this.loginLockout.release(attempt);
+        throw error;
+      }
+      if (guard.passwordMatched) {
+        // Contraseña correcta en una tienda que no es la suya: mismo mensaje y
+        // mismo tiempo, pero no es un intento fallido de contraseña.
+        await this.loginLockout.release(attempt);
+        await this.loginLockout.settle(attempt);
+        throw error;
+      }
+
+      const failure = await this.loginLockout.fail(attempt, client_info);
+      if (failure) {
+        void this.recordFailedLogin(guard, failure, client_info);
+      } else {
+        // Sin Redis el bloqueo vive en la cuenta y la respuesta es siempre la
+        // de credenciales incorrectas, exista o no.
+        attempt.degraded = true;
+        const counted = await this.countFailureInDatabase(guard, client_info);
+        if (counted) void this.recordFailedLogin(guard, counted, client_info);
+      }
+      await this.loginLockout.settle(attempt);
+      throw (failure?.count ?? 0) >= LOGIN_LOCK_MAX_ATTEMPTS
+        ? this.loginLockedError()
+        : error;
+    }
+  }
+
+  private loginLockedError(): VendixHttpException {
+    return new VendixHttpException(
+      ErrorCodes.AUTH_ACCOUNT_LOCKED_001,
+      LOGIN_LOCKED_MESSAGE,
+    );
+  }
+
+  private isInvalidCredentials(error: unknown): boolean {
+    return (
+      (error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.AUTH_CREDENTIALS_001.code) ||
+      (error instanceof UnauthorizedException &&
+        error.message === CUSTOMER_INVALID_CREDENTIALS)
+    );
+  }
+
+  /** Solo cuando Redis no responde: el bloqueo se lee de la cuenta. */
+  private isLockedInDatabase({ attempt, account }: GuardedLogin): boolean {
+    return (
+      attempt.degraded &&
+      !!account?.locked_until &&
+      account.locked_until > new Date()
+    );
+  }
+
+  /**
+   * Conteo y bloqueo en la base cuando Redis no responde. `null` si no hay
+   * cuenta o ya estaba bloqueada. Solo un intento recibe `justLocked`.
+   *
+   * El conteo sigue el último `LOGIN_FAILED` de la auditoría, que guarda la
+   * cuenta exacta, dónde fue el intento, su número y su hora. `updated_at` no
+   * sirve como hora del fallo: es la última edición de la persona.
+   */
+  private async countFailureInDatabase(
+    guard: GuardedLogin,
+    client_info?: LoginClientInfo,
+  ): Promise<LoginFailure | null> {
+    const { account, attempt } = guard;
+    if (!account || this.isLockedInDatabase(guard)) return null;
+    try {
+      return await this.prismaService.$transaction(async (tx) => {
+        // Retiene la fila hasta el final: un intento simultáneo espera y ya
+        // encuentra registrado este fallo, así que no reinicia de nuevo.
+        const row = await tx.users.update({
+          where: { id: account.id },
+          data: { failed_login_attempts: { increment: 1 } },
+          select: { failed_login_attempts: true, locked_until: true },
+        });
+        const now = Date.now();
+        if (row.locked_until && row.locked_until.getTime() > now) return null;
+
+        const last = await tx.audit_logs.findFirst({
+          where: {
+            user_id: account.id,
+            action: AuditAction.LOGIN_FAILED,
+            created_at: { gt: new Date(now - LOGIN_COUNT_TTL_MS) },
+            metadata: { path: ['surface'], equals: attempt.surface },
+          },
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+          select: { created_at: true, metadata: true },
+        });
+        // En cero antes de este intento: un ingreso correcto, un cambio de
+        // contraseña o soporte reiniciaron el conteo.
+        const restarted = row.failed_login_attempts === 1 || !!row.locked_until;
+        const previous =
+          last && !restarted
+            ? Number((last.metadata as any)?.attempt_number) || 0
+            : 0;
+        const lockEnd = new Date(
+          (last?.created_at?.getTime() ?? 0) + LOGIN_LOCK_MS,
+        );
+        const wasLocked = previous >= LOGIN_LOCK_MAX_ATTEMPTS;
+        if (wasLocked && lockEnd.getTime() > now) {
+          // Bloqueo que Redis tenía al caer: ya se avisó. Se mantiene hasta su
+          // misma hora, sin otro correo.
+          await tx.users.update({
+            where: { id: account.id },
+            data: { failed_login_attempts: previous, locked_until: lockEnd },
+          });
+          return null;
+        }
+
+        // Un bloqueo o un conteo vencido se reinicia: otra vez hay 5 intentos.
+        const count = wasLocked ? 1 : previous + 1;
+        const justLocked = count >= LOGIN_LOCK_MAX_ATTEMPTS;
+        const lockedUntil = justLocked ? new Date(now + LOGIN_LOCK_MS) : null;
+        if (
+          count !== row.failed_login_attempts ||
+          lockedUntil ||
+          row.locked_until
+        ) {
+          await tx.users.update({
+            where: { id: account.id },
+            data: { failed_login_attempts: count, locked_until: lockedUntil },
+          });
+        }
+        const { organization_id, store_id, ...metadata } =
+          this.failedLoginMetadata(guard, account, count);
+        await tx.audit_logs.create({
+          data: {
+            user_id: account.id,
+            action: AuditAction.LOGIN_FAILED,
+            resource: AuditResource.AUTH,
+            organization_id,
+            store_id,
+            metadata,
+            ip_address: client_info?.ip_address?.slice(0, 45),
+            user_agent: client_info?.user_agent,
+            created_at: new Date(now),
+          },
+        });
+        return {
+          count,
+          justLocked,
+          lockedUntil,
+          attempts: [this.loginLockout.describeAttempt(client_info)],
+        };
+      });
+    } catch (error) {
+      this.logFailedLoginEffect(error);
+      return null;
+    }
+  }
+
+  /** Organización y tienda a las que se atribuye el intento. */
+  private loginTenant(guard: GuardedLogin, account: LoginAccount) {
+    return {
+      organization_id: account.organization_id,
+      store_id:
+        (guard.store ?? guard.panelStore)?.id ??
+        account.main_store_id ??
+        undefined,
+    };
+  }
+
+  /** `surface` y `attempt_number` sostienen el conteo cuando falta Redis. */
+  private failedLoginMetadata(
+    guard: GuardedLogin,
+    account: LoginAccount,
+    count: number,
   ) {
-    const user = await this.prismaService.users.findUnique({
-      where: { id: user_id },
-    });
+    return {
+      email: account.email,
+      reason: 'Invalid credentials',
+      surface: guard.attempt.surface,
+      attempt_number: count,
+      ...this.loginTenant(guard, account),
+    };
+  }
 
-    if (!user) return;
+  /**
+   * El bloqueo de la tienda en línea vive en Redis y no llena `locked_until`:
+   * en la cuenta solo queda el conteo completo.
+   */
+  private hadCustomerLock(
+    { attempt }: GuardedLogin,
+    account: LoginAccount,
+  ): boolean {
+    return (
+      attempt.surface !== 'panel' &&
+      !account.locked_until &&
+      account.failed_login_attempts >= LOGIN_LOCK_MAX_ATTEMPTS
+    );
+  }
 
-    const failed_attempts = user.failed_login_attempts + 1;
-    const updateData: any = { failed_login_attempts: failed_attempts };
+  /**
+   * Efectos de un intento fallido sobre la cuenta. Nunca lanza: corre fuera de
+   * la respuesta y un fallo aquí no levanta el bloqueo.
+   */
+  private async recordFailedLogin(
+    guard: GuardedLogin,
+    failure: LoginFailure,
+    client_info?: LoginClientInfo,
+  ): Promise<void> {
+    try {
+      const account =
+        guard.account ??
+        (failure.justLocked && guard.attempt.surface === 'panel'
+          ? await this.findPanelAccountToNotify(guard.attempt.email)
+          : null);
+      if (!account) return;
 
-    // Bloquear cuenta después de 5 intentos fallidos por 30 minutos
-    if (failed_attempts >= 5) {
-      updateData.locked_until = new Date(Date.now() + 30 * 60 * 1000);
+      const tenant = this.loginTenant(guard, account);
+      const ip = client_info?.ip_address;
+      const user_agent = client_info?.user_agent;
+      const expired = account.locked_until
+        ? account.locked_until <= new Date()
+        : failure.count === 1 && this.hadCustomerLock(guard, account);
 
-      // Registrar auditoría de bloqueo de cuenta
+      // Un fallo al guardar el registro no puede dejar sin aviso ni auditoría
+      // un bloqueo que ya ocurrió.
+      await this.saveFailedLogin(guard, account, failure, expired).catch(
+        (error) => this.logFailedLoginEffect(error),
+      );
+      if (expired) await this.auditUnlock(account, 'lock_expired', client_info);
+      // Sin Redis ya quedó registrado junto con el conteo.
+      if (!guard.attempt.degraded) {
+        await this.auditService.logAuth(
+          account.id,
+          AuditAction.LOGIN_FAILED,
+          this.failedLoginMetadata(guard, account, failure.count),
+          ip,
+          user_agent,
+        );
+      }
+      if (!failure.justLocked) return;
+
       await this.auditService.logAuth(
-        user_id,
+        account.id,
         AuditAction.ACCOUNT_LOCKED,
         {
           reason: 'Too many failed login attempts',
-          failed_attempts: failed_attempts,
-          locked_until: updateData.locked_until,
+          failed_attempts: failure.count,
+          locked_until: failure.lockedUntil,
+          ...tenant,
         },
-        client_info?.ip_address || '127.0.0.1',
-        client_info?.user_agent || 'Unknown',
+        ip,
+        user_agent,
       );
+      await this.notifyAccountLocked(account, guard, failure, tenant);
+    } catch (error) {
+      this.logFailedLoginEffect(error);
     }
+  }
 
-    await this.prismaService.users.update({
-      where: { id: user_id },
-      data: updateData,
+  private logFailedLoginEffect(error: unknown): void {
+    this.logger.error(
+      `Failed login side effects not completed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  private async saveFailedLogin(
+    guard: GuardedLogin,
+    account: LoginAccount,
+    failure: LoginFailure,
+    expired: boolean,
+  ): Promise<void> {
+    if (!guard.attempt.degraded) {
+      // En la tienda en línea el bloqueo es solo del ingreso y vive en Redis;
+      // `locked_until` refleja el del panel.
+      const locks = failure.justLocked && guard.attempt.surface === 'panel';
+      await this.prismaService.users.update({
+        where: { id: account.id },
+        data: {
+          failed_login_attempts: failure.count,
+          ...(locks
+            ? { locked_until: failure.lockedUntil }
+            : expired
+              ? { locked_until: null }
+              : {}),
+        },
+      });
+    }
+    await this.logLoginAttempt(account.id, false);
+  }
+
+  /**
+   * El correo tiene cuenta en el panel pero el ingreso no la resolvió (varias
+   * organizaciones sin elegir una): se avisa a la de uso más reciente.
+   */
+  private async findPanelAccountToNotify(
+    email: string,
+  ): Promise<LoginAccount | null> {
+    return this.prismaService.users.findFirst({
+      where: {
+        email: emailEquals(normalizeEmail(email)),
+        state: { in: [...PASSWORD_RECOVERY_USER_STATES] },
+        user_roles: { some: { roles: { name: { not: 'customer' } } } },
+      },
+      orderBy: { last_login: { sort: 'desc', nulls: 'last' } },
     });
   }
+
+  /** Correo del bloqueo, con un enlace de restablecimiento de un solo uso. */
+  private async notifyAccountLocked(
+    account: LoginAccount,
+    { store, panelStore }: GuardedLogin,
+    failure: LoginFailure,
+    tenant: { organization_id: number; store_id?: number },
+  ): Promise<void> {
+    if (!canRecoverPassword(account.state)) {
+      this.logger.warn(
+        `Account locked: user ${account.id} is ${account.state} — email suppressed`,
+      );
+      return;
+    }
+
+    let sent = false;
+    let failureReason: string | undefined = account.email
+      ? undefined
+      : 'no_email';
+    if (account.email) {
+      try {
+        const token = await this.issuePasswordResetToken(account);
+        const [names, place, branding, ecommerceUrl] = await Promise.all([
+          this.emailBrandingService.getNames(
+            tenant.organization_id,
+            tenant.store_id,
+          ),
+          tenant.store_id
+            ? this.prismaService.stores.findUnique({
+                where: { id: tenant.store_id },
+                select: { timezone: true },
+              })
+            : null,
+          // Los clientes ven la marca de su tienda; el panel, la de Vendix.
+          store ? this.emailBrandingService.getStoreBranding(store.id) : null,
+          store
+            ? this.emailBrandingService.getStoreEcommerceUrl(store.id)
+            : null,
+        ]);
+        const frontend = process.env.FRONTEND_URL || 'http://localhost:4200';
+        // La tienda solo se nombra si el intento fue en ella.
+        const storeName = (store ?? panelStore)?.name;
+        // En memoria y en este servidor: la IP no sale a ningún servicio. La
+        // base se lee de forma asíncrona, una sola vez.
+        const attemptsWithLocation = await Promise.all(
+          failure.attempts.map(async (attempt) => ({
+            ...attempt,
+            location: await this.geoIp.describe(attempt.ip),
+          })),
+        );
+        const locationAvailable = await this.geoIp.isAvailable();
+        const email = accountLockedEmail({
+          firstName: account.first_name,
+          placeLabel: storeName
+            ? `la tienda ${storeName}`
+            : names.organizationName
+              ? `la organización ${names.organizationName}`
+              : 'Vendix',
+          brandName: store?.name ?? 'Vendix',
+          branding: branding ?? undefined,
+          resetUrl: store
+            ? `${ecommerceUrl || frontend}/reset-password?token=${token}&store_id=${store.id}`
+            : `${frontend}/auth/reset-owner-password?token=${token}`,
+          lockedUntil: failure.lockedUntil!,
+          timezone: resolveTimezoneCascade(place?.timezone),
+          attemptCount: failure.count,
+          attempts: attemptsWithLocation,
+          locationSource: locationAvailable ? GEOIP_ATTRIBUTION : null,
+        });
+        const result = await this.emailService.sendEmail(
+          account.email,
+          email.subject,
+          email.html,
+          email.text,
+          undefined,
+          store
+            ? {
+                outbound_log: {
+                  store_id: store.id,
+                  origin: 'notification',
+                  origin_key: 'account_locked',
+                  customer_id: account.id,
+                  protected_content: true,
+                },
+              }
+            : undefined,
+        );
+        sent = !!result?.success;
+        if (!sent) {
+          failureReason = sanitizeEmailFailureReason(
+            'provider_rejected',
+            result?.error,
+          );
+        }
+      } catch (error) {
+        failureReason = sanitizeEmailFailureReason(
+          'provider_error',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+    if (!sent) {
+      this.logger.error(
+        `Account locked email for user ${account.id} was not sent: ${failureReason}`,
+      );
+    }
+    await this.auditService.logAuth(
+      account.id,
+      AuditAction.PASSWORD_RESET,
+      {
+        method: 'account_locked_email',
+        success: sent,
+        email_sent: sent,
+        ...(failureReason && { email_failure_reason: failureReason }),
+        ...tenant,
+      },
+    );
+  }
+
+  /** Ingreso correcto: limpia el conteo de la cuenta y audita el desbloqueo. */
+  private async resetFailedLogins(
+    account: LoginAccount,
+    guard: GuardedLogin,
+    client_info?: LoginClientInfo,
+  ): Promise<void> {
+    if (!account.failed_login_attempts && !account.locked_until) return;
+    await this.prismaService.users.update({
+      where: { id: account.id },
+      data: { failed_login_attempts: 0, locked_until: null },
+    });
+    if (account.locked_until || this.hadCustomerLock(guard, account)) {
+      // Con Redis, la compuerta solo deja pasar si el bloqueo ya terminó.
+      const expired = account.locked_until
+        ? account.locked_until <= new Date()
+        : !guard.attempt.degraded;
+      await this.auditUnlock(
+        account,
+        expired ? 'lock_expired' : 'login',
+        client_info,
+      );
+    }
+  }
+
+  private async auditUnlock(
+    account: Pick<LoginAccount, 'id' | 'organization_id' | 'main_store_id'>,
+    method: 'password_reset' | 'lock_expired' | 'login',
+    client_info?: LoginClientInfo,
+  ): Promise<void> {
+    await this.auditService.logAuth(
+      account.id,
+      AuditAction.ACCOUNT_UNLOCKED,
+      {
+        method,
+        organization_id: account.organization_id,
+        store_id: account.main_store_id ?? undefined,
+      },
+      client_info?.ip_address,
+      client_info?.user_agent,
+    );
+  }
+
+  /** Tras restablecer la contraseña se puede ingresar de inmediato. */
+  private async unlockAfterPasswordReset(account: LoginAccount): Promise<void> {
+    const wasLocked = await this.loginLockout.clearAccount(account);
+    if (
+      wasLocked ||
+      (account.locked_until && account.locked_until > new Date())
+    ) {
+      await this.auditUnlock(account, 'password_reset');
+    }
+  }
+
   private async logLoginAttempt(
     user_id: number | null,
     successful: boolean,
@@ -4809,16 +5408,38 @@ export class AuthService {
     loginCustomerDto: any,
     client_info?: { ip_address?: string; user_agent?: string },
   ) {
-    const { email, password, store_id } = loginCustomerDto;
-
     // Buscar la tienda
     const store = await this.prismaService.stores.findUnique({
-      where: { id: store_id },
+      where: { id: loginCustomerDto.store_id },
     });
 
     if (!store) {
       throw new BadRequestException('Tienda no encontrada');
     }
+
+    return this.runGuardedLogin(
+      `customer:${store.organization_id}`,
+      loginCustomerDto.email,
+      client_info,
+      (guard) => {
+        guard.store = store;
+        return this.performCustomerLogin(
+          loginCustomerDto,
+          store,
+          client_info,
+          guard,
+        );
+      },
+    );
+  }
+
+  private async performCustomerLogin(
+    loginCustomerDto: any,
+    store: { id: number; organization_id: number },
+    client_info: LoginClientInfo | undefined,
+    guard: GuardedLogin,
+  ) {
+    const { email, password } = loginCustomerDto;
 
     // Buscar usuario
     const user = await this.prismaService.users.findFirst({
@@ -4850,15 +5471,21 @@ export class AuthService {
     });
 
     if (!user) {
-      await this.logLoginAttempt(null, false, email);
-      throw new UnauthorizedException('Credenciales inválidas');
+      await this.loginLockout.compareWithoutAccount(password);
+      throw new UnauthorizedException(CUSTOMER_INVALID_CREDENTIALS);
+    }
+    // Una cuenta que no es de cliente no se bloquea ni recibe correo por
+    // intentos hechos en la tienda en línea.
+    if (user.user_roles?.some((ur) => ur.roles?.name === 'customer')) {
+      guard.account = user;
     }
 
     // Validar contraseña
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-      await this.logLoginAttempt(user.id, false);
-      throw new UnauthorizedException('Credenciales inválidas');
+    guard.passwordMatched =
+      (await bcrypt.compare(password, user.password)) &&
+      !this.isLockedInDatabase(guard);
+    if (!guard.passwordMatched) {
+      throw new UnauthorizedException(CUSTOMER_INVALID_CREDENTIALS);
     }
 
     // Validar que el usuario no esté inactivo, suspendido o archivado (QUI-1045)
@@ -4877,6 +5504,8 @@ export class AuthService {
     if (user.store_users.length === 0) {
       throw new UnauthorizedException('No tienes acceso a esta tienda');
     }
+
+    await this.resetFailedLogins(user, guard, client_info);
 
     // Generar tokens — customer login siempre es STORE_ECOMMERCE
     const tokens = await this.generateTokens(user, {

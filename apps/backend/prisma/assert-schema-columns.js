@@ -39,6 +39,12 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
+  // listar órdenes, pagos y usuarios dan 500.
+  'orders.seller_user_id',
+  'payments.collected_by_user_id',
+  'store_users.seller_code',
   // --- Cuentas contables de raíz (PR #1836: 20270310090100, 20270310090200,
   // 20270312090000, 20270312100000 y 20270312110000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, Mapeos,
@@ -504,6 +510,10 @@ const REQUIRED_COLUMNS = [
   'products.plan_includes',
   'products.plan_excludes',
   'products.plan_recommendations',
+  // QUI-1278 — entrega por KDS (20270418090000): toda lectura de products y de
+  // tickets de cocina nombra estas columnas; sin ellas catálogo y KDS dan 500.
+  'products.kds_delivery',
+  'kitchen_ticket_items.is_delivery_only',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',

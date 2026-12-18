@@ -73,6 +73,90 @@ describe('writes.tools · upsert_customer JURIDICA (F1)', () => {
   });
 });
 
+/**
+ * QUI-1265 — Como administrador de la tienda B, quiero que el asistente valide
+ * la cédula por tienda, sin enseñarme clientes de otra tienda.
+ */
+describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () => {
+  const ana = { id: 10, first_name: 'Ana', last_name: 'Pérez' };
+  const customersService = {
+    findOrganizationIdByStoreForAgent: jest.fn(),
+    findUserByEmailInOrganizationForAgent: jest.fn(),
+    findByDocumentInOrganization: jest.fn(),
+    documentConflict: jest.fn(),
+    findOne: jest.fn(),
+  };
+  const [tool] = createCustomerWriteTools({ customersService: customersService as any });
+  const ctx = { store_id: 2, organization_id: 6 } as any;
+  const doc = { document_type: 'CC', document_number: '12345678' };
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    customersService.findOne.mockResolvedValue({
+      id: 20, first_name: 'Luis', last_name: 'Gómez', organization_id: 6,
+      document_type: null, document_number: null,
+    });
+  });
+
+  it('editar: responde el motivo del servicio y no arma uno con los datos del otro cliente', async () => {
+    // El servicio decide si se puede nombrar (ver document-per-store.spec).
+    const reason = 'Este cliente también es de la tienda «Centro», donde otro cliente ya tiene este documento';
+    customersService.findByDocumentInOrganization.mockResolvedValue(ana);
+    customersService.documentConflict.mockResolvedValue(new Error(reason));
+    const preview = await tool.preview!({ customer_id: 20, ...doc }, ctx);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2, 20);
+    expect(customersService.documentConflict).toHaveBeenCalledWith(2, 20, ana);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain(reason);
+    expect(JSON.stringify(preview)).not.toMatch(/Ana|Pérez|\b10\b/);
+  });
+
+  it('crear: busca la cédula solo en esta tienda', async () => {
+    customersService.findByDocumentInOrganization.mockResolvedValue(null);
+    await tool.preview!({ first_name: 'Luis', last_name: 'Gómez', ...doc }, ctx);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2);
+  });
+
+  it.each([
+    ['de otra tienda: «Agregar a esta tienda»', 1, 'Agregar a esta tienda', 'find_customer'],
+    ['de esta tienda: find_customer', 2, 'find_customer', 'Agregar a esta tienda'],
+  ])('crear con el correo de un cliente %s', async (_name, store_id, expected, absent) => {
+    customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({
+      ...ana, user_roles: [{ id: 1 }], store_users: [{ store_id }],
+    });
+    const preview = JSON.stringify(
+      await tool.preview!({ first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co' }, ctx),
+    );
+    expect(preview).toContain(expected);
+    expect(preview).not.toContain(absent);
+  });
+
+  describe.each([
+    ['crear', { first_name: 'Luis', last_name: 'Gómez' }],
+    ['editar', { customer_id: 20 }],
+  ])('%s: correo en uso (QUI-1281)', (_name, args) => {
+    const previewWith = async (owner: object) => {
+      customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({ ...ana, ...owner });
+      const preview = await tool.preview!({ ...args, email: 'uso@x.co' }, ctx);
+      expect(preview.status).toBe('error');
+      return JSON.stringify(preview);
+    };
+
+    it.each([
+      ['cliente de otra tienda', { user_roles: [{ id: 1 }], store_users: [{ store_id: 1 }] }],
+      ['personal', { user_roles: [], store_users: [{ store_id: 2 }] }],
+    ])('%s: responde sin ficha', async (_owner, owner) => {
+      const preview = await previewWith(owner);
+      expect(preview).toContain('uso@x.co');
+      expect(preview).not.toMatch(/Ana|Pérez|usuario 10/);
+    });
+
+    it('cliente de esta tienda: lo nombra', async () => {
+      expect(await previewWith({ user_roles: [{ id: 1 }], store_users: [{ store_id: 2 }] })).toContain('Ana Pérez');
+    });
+  });
+});
+
 describe('writes.tools · adjust_stock pre-verificación guiada del conteo', () => {
   const PRODUCT = {
     id: 9,

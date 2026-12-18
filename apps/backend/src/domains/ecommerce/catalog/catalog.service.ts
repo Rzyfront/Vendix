@@ -188,19 +188,7 @@ export class CatalogService {
 
     const catalogSettings = await this.getCatalogSettings(store_id);
 
-    const where: any = {
-      state: 'active',
-      available_for_ecommerce: true,
-      is_sellable: true,
-      // Los insumos nunca se publican en la tienda en línea (defensa de datos viejos).
-      is_ingredient: false,
-      // Naturaleza de uso: Insumo y Uso interno nunca salen en la tienda.
-      usage_nature: 'sale',
-      // Hotelería (R5): las noches "Noche – {tipo}" se cobran desde la cuenta
-      // del huésped, nunca se venden en la tienda en línea.
-      lodging_unit_type: { is: null },
-      // store_id se aplica automáticamente por EcommercePrismaService
-    };
+    const where: any = this.buildPublicProductBaseWhere();
     const andFilters: any[] = [];
     const categoryIds = this.mergeIdFilters(category_id, category_ids);
     const brandIds = this.mergeIdFilters(brand_id, brand_ids);
@@ -277,31 +265,9 @@ export class CatalogService {
       where.is_featured = true;
     }
 
-    if (catalogSettings.show_out_of_stock !== true) {
-      andFilters.push({
-        OR: [
-          { product_type: 'service' },
-          { track_inventory: false },
-          { stock_quantity: { gt: 0 } },
-          {
-            product_variants: {
-              some: {
-                OR: [
-                  { track_inventory_override: false },
-                  { stock_quantity: { gt: 0 } },
-                ],
-              },
-            },
-          },
-        ],
-      });
-      // QUI-432: a combo passes the filter above through
-      // `track_inventory = false`; hide it when its components are short.
-      const soldOutComboIds = await this.resolveSoldOutComboIds(store_id);
-      if (soldOutComboIds.length) {
-        andFilters.push({ id: { notIn: soldOutComboIds } });
-      }
-    }
+    andFilters.push(
+      ...(await this.buildPublicStockFilters(store_id, catalogSettings)),
+    );
 
     if (andFilters.length > 0) {
       where.AND = [
@@ -960,12 +926,38 @@ export class CatalogService {
     );
   }
 
-  async getCategories() {
+  /**
+   * Categorías activas de la tienda. Con `with_products` (QUI-1292, filtros
+   * rápidos) solo devuelve las que tienen al menos un producto que el listado
+   * público mostraría: misma visibilidad y regla de agotados que
+   * `getProducts`. Sin la opción, la respuesta es la de siempre.
+   */
+  async getCategories(options: { with_products?: boolean } = {}) {
+    const where: any = {
+      state: 'active',
+      // store_id se aplica automáticamente por EcommercePrismaService
+    };
+
+    if (options.with_products) {
+      const store_id = RequestContextService.getStoreId();
+      if (!store_id) return [];
+      const catalogSettings = await this.getCatalogSettings(store_id);
+      const stockFilters = await this.buildPublicStockFilters(
+        store_id,
+        catalogSettings,
+      );
+      where.product_categories = {
+        some: {
+          products: {
+            ...this.buildPublicProductBaseWhere(),
+            ...(stockFilters.length ? { AND: stockFilters } : {}),
+          },
+        },
+      };
+    }
+
     const categories = await this.prisma.categories.findMany({
-      where: {
-        state: 'active',
-        // store_id se aplica automáticamente por EcommercePrismaService
-      },
+      where,
       orderBy: [{ is_featured: 'desc' }, { name: 'asc' }],
       select: {
         id: true,
@@ -1413,6 +1405,63 @@ export class CatalogService {
    * through `track_inventory = false`; these ids are excluded so a sold-out
    * combo is hidden like any sold-out product.
    */
+  /**
+   * Producto publicable en la tienda en línea (sin contar stock). Compartido
+   * por el listado público y por las categorías con productos (QUI-1292).
+   */
+  private buildPublicProductBaseWhere(): Record<string, unknown> {
+    return {
+      state: 'active',
+      available_for_ecommerce: true,
+      is_sellable: true,
+      // Los insumos nunca se publican en la tienda en línea (defensa de datos viejos).
+      is_ingredient: false,
+      // Naturaleza de uso: Insumo y Uso interno nunca salen en la tienda.
+      usage_nature: 'sale',
+      // Hotelería (R5): las noches "Noche – {tipo}" se cobran desde la cuenta
+      // del huésped, nunca se venden en la tienda en línea.
+      lodging_unit_type: { is: null },
+      // store_id se aplica automáticamente por EcommercePrismaService
+    };
+  }
+
+  /**
+   * Filtros de agotados del listado público: vacío si la tienda muestra los
+   * productos sin stock.
+   */
+  private async buildPublicStockFilters(
+    storeId: number,
+    catalogSettings: { show_out_of_stock?: boolean },
+  ): Promise<any[]> {
+    if (catalogSettings.show_out_of_stock === true) return [];
+    const filters: any[] = [
+      {
+        OR: [
+          { product_type: 'service' },
+          { track_inventory: false },
+          { stock_quantity: { gt: 0 } },
+          {
+            product_variants: {
+              some: {
+                OR: [
+                  { track_inventory_override: false },
+                  { stock_quantity: { gt: 0 } },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    ];
+    // QUI-432: a combo passes the filter above through
+    // `track_inventory = false`; hide it when its components are short.
+    const soldOutComboIds = await this.resolveSoldOutComboIds(storeId);
+    if (soldOutComboIds.length) {
+      filters.push({ id: { notIn: soldOutComboIds } });
+    }
+    return filters;
+  }
+
   private async resolveSoldOutComboIds(storeId: number): Promise<number[]> {
     const db = this.prisma.withoutScope();
     const combos: Array<{ id: number }> = await db.products.findMany({
@@ -2453,6 +2502,33 @@ export class CatalogService {
     return Array.from(directProductIds);
   }
 
+  /**
+   * Plato de la carta sin existencia: mismas sumas que el listado y el detalle.
+   * Solo lo afirma cuando ningún canal lo vendería. Servicios, preparados,
+   * combos y productos que se producen no dependen de su propia existencia.
+   */
+  private isMenuItemOutOfStock(product: any): boolean {
+    if (
+      product.is_combo === true ||
+      product.is_batch_produced === true ||
+      product.product_type === 'service' ||
+      product.product_type === 'prepared'
+    ) {
+      return false;
+    }
+    const variants: any[] = product.product_variants ?? [];
+    if (variants.length > 0) {
+      return variants.every(
+        (variant) =>
+          this.resolveEffectiveTracking(product, variant) &&
+          this.sumStockLevelsAvailable(variant.stock_levels) <= 0,
+      );
+    }
+    return (
+      this.resolveEffectiveTracking(product) && this.sumBaseProductStock(product) <= 0
+    );
+  }
+
   // --------------------------------------------------- Fase G menu windows
 
   /**
@@ -2566,6 +2642,19 @@ export class CatalogService {
                     // (no variants) vs "Ver opciones" (has variants) without a
                     // second round-trip. Same source the regular catalog uses.
                     _count: { select: { product_variants: true } },
+                    // Existencia para «Agotado» (misma fuente que el listado).
+                    product_type: true,
+                    track_inventory: true,
+                    is_batch_produced: true,
+                    stock_levels: {
+                      select: { product_variant_id: true, quantity_available: true },
+                    },
+                    product_variants: {
+                      select: {
+                        track_inventory_override: true,
+                        stock_levels: { select: { quantity_available: true } },
+                      },
+                    },
                   },
                 },
               },
@@ -2574,6 +2663,8 @@ export class CatalogService {
         },
       },
     });
+    const allowsOversell =
+      (store?.store_settings?.settings as any)?.inventory?.allow_negative_stock === true;
 
     const mapWindow = (w: {
       id: number;
@@ -2631,7 +2722,10 @@ export class CatalogService {
                   // "Agotado" (off-card + sin quick-add). cart.addItem y checkout
                   // lo rechazan backend-side. Va a nivel item, no del product,
                   // porque es un estado de display del plato en la carta.
-                  is_sold_out: p ? !p.is_sellable : false,
+                  // QUI-1290: también sin existencia, para no descubrirlo al pagar.
+                  is_sold_out: p
+                    ? !p.is_sellable || (!allowsOversell && this.isMenuItemOutOfStock(p))
+                    : false,
                   next_available: isAvail
                     ? null
                     : this.nextAvailableWindow(

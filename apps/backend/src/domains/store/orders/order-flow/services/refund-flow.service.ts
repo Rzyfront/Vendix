@@ -44,6 +44,10 @@ import {
 } from '../../../cash-registers/movements/movements.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
+import {
+  restockStockLineAddons,
+  restockedRefundUnitsBefore,
+} from '../../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../../kitchen-fire/kitchen-fire.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '@common/audit/audit.service';
@@ -651,6 +655,9 @@ export class RefundFlowService {
     // reconstruye el valor devuelto (bruto) = amount + Σ withholding_reversal
     // y acredita la 1355xx. Sin retención el payload es el histórico.
     const withholdingReversalLines = result.breakdown.withholdingReversalLines ?? [];
+    const tip = Number(result.breakdown.tip ?? 0);
+    const returnsTip =
+      tip > 0 && (await this.tipWasKeptOutOfInvoice(order.id, store.organization_id));
     this.eventEmitter.emit('refund.completed', {
       refund_id: result.refund.id,
       order_id: order.id,
@@ -669,7 +676,30 @@ export class RefundFlowService {
       ...(withholdingReversalLines.length > 0
         ? { withholding_reversal: withholdingReversalLines }
         : {}),
+      ...(returnsTip ? { tip_amount: tip } : {}),
     });
+  }
+
+  /**
+   * QUI-1231 — an invoice that booked its own revenue never carries the tip:
+   * the collection credited it to its own liability, so the refund has to take
+   * it from there. The POS lane (`not_applicable`) keeps its entry unchanged.
+   */
+  private async tipWasKeptOutOfInvoice(
+    orderId: number,
+    organizationId: number,
+  ): Promise<boolean> {
+    const invoice = await this.prisma.invoices.findFirst({
+      where: {
+        order_id: orderId,
+        organization_id: organizationId,
+        invoice_type: { in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'] },
+        status: { notIn: ['cancelled', 'voided', 'rejected'] },
+        accounting_status: 'posted',
+      },
+      select: { id: true },
+    });
+    return !!invoice;
   }
 
   /**
@@ -976,6 +1006,7 @@ export class RefundFlowService {
       items: dto.items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
+      include_tip: dto.include_tip === true,
     });
   }
 
@@ -1038,6 +1069,7 @@ export class RefundFlowService {
       items: dto.items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
+      include_tip: dto.include_tip === true,
     });
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
@@ -1266,6 +1298,7 @@ export class RefundFlowService {
             items: dto.items,
             include_shipping: dto.include_shipping,
             include_pending_states: true,
+            include_tip: dto.include_tip === true,
           },
           tx,
         );
@@ -1509,6 +1542,25 @@ export class RefundFlowService {
               },
               tx,
             );
+
+            // Con el producto vuelven las adiciones que salieron con él. Las
+            // unidades devueltas antes son las de reembolsos vigentes que
+            // repusieron stock, leídas bajo el bloqueo de la orden.
+            const returnedBefore = await restockedRefundUnitsBefore(tx, {
+              order_id: orderId,
+              store_id: order.store_id,
+              order_item_id: orderItem.id,
+              refund_id: refund.id,
+              ledger_states: REFUND_LEDGER_STATES,
+            });
+            await restockStockLineAddons(tx, this.stockLevelManager, {
+              order_item_id: orderItem.id,
+              units: Number(item.quantity),
+              units_before: returnedBefore,
+              reason: `reembolso #${refund.id}`,
+              source_module: 'refund_addons',
+              user_id: userId,
+            });
 
             // QUI-431 — serialized product returning to sellable stock: move
             // the serials that were sold on the original order_item back to
@@ -1834,6 +1886,12 @@ export class RefundFlowService {
               // (CR 1355xx). Aditivo: ausente/[] sin retención.
               ...(calculation.withholding_reversal_lines?.length
                 ? { withholding_reversal: calculation.withholding_reversal_lines }
+                : {}),
+              // QUI-1293 — la propina devuelta reversa su pasivo
+              // (`payment.received.tip_payable`), no el ingreso: mismo campo
+              // que usa la cancelación.
+              ...(Number(calculation.tip_refund ?? 0) > 0
+                ? { tip_amount: Number(calculation.tip_refund) }
                 : {}),
             });
           }

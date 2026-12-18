@@ -296,6 +296,7 @@ export class CartComponent implements OnInit {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }

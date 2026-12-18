@@ -68,6 +68,12 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import {
+  canCorrectOrderSeller,
+  orderCollectorNames,
+  paymentCollectorLabel,
+} from './order-seller.util';
+import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -191,6 +197,7 @@ import { formatStockWarningSummary } from '../../../../../../core/utils/stock-sh
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { PosShippingService } from '../../../pos/services/pos-shipping.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
+import { kitchenLineLabel } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -831,7 +838,7 @@ export function lifecycleLookupState(state: OrderState): OrderState {
  */
 export function kitchenStateForItem(
   item: Pick<OrderItem, 'kitchen_ticket_items'>,
-): { status: string; kitchen_ticket_id?: number } | null {
+): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
   const items = item.kitchen_ticket_items;
   if (!items || items.length === 0) return null;
   const inFlight = items.find(
@@ -1384,6 +1391,17 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
+/** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
+export function isInternalReturnUrl(url: string | null | undefined): url is string {
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !url.includes('\\') &&
+    !/^\/[^?#]*:/.test(url)
+  );
+}
+
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
@@ -1395,6 +1413,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     ReactiveFormsModule,
     AlertBannerComponent,
     ButtonComponent,
+    StoreUserSelectComponent,
     CardComponent,
     IconComponent,
     StickyHeaderComponent,
@@ -1515,6 +1534,11 @@ export class OrderDetailsPageComponent {
   readonly listReturnQuery = signal<Record<string, string> | undefined>(
     undefined,
   );
+  /**
+   * QUI-1288 — ruta del «Volver». Por defecto el listado; si se llegó desde el
+   * detalle de una sesión de caja (`return_to`), esa pantalla con la sesión.
+   */
+  readonly backRoute = signal('/admin/orders');
   /**
    * C.9 CP-pos-exclusive-tax-double-charge — entrada del diccionario de alerta
    * fiscal para el `fiscal_alert_code` de la orden; `null` = sin banner. El
@@ -2120,14 +2144,18 @@ export class OrderDetailsPageComponent {
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
     const order = this.order();
     if (!order?.order_items) return [];
+    // QUI-1278 — productos con entrega por KDS aún sin enviar (el backend
+    // aplica la regla de tienda/producto y los lista).
+    const deliveryPending = new Set(order.kds_delivery_pending_item_ids ?? []);
     return order.order_items.filter(
       (it) =>
-        it.product_id != null &&
-        it.skip_kds !== true &&
-        it.inventory_consumed_at_fire !== true &&
-        it.cancelled_at == null &&
-        (it.kitchen_ticket_items?.length ?? 0) === 0 &&
-        it.products?.product_type === 'prepared',
+        deliveryPending.has(it.id) ||
+        (it.product_id != null &&
+          it.skip_kds !== true &&
+          it.inventory_consumed_at_fire !== true &&
+          it.cancelled_at == null &&
+          (it.kitchen_ticket_items?.length ?? 0) === 0 &&
+          it.products?.product_type === 'prepared'),
     );
   });
   /**
@@ -3776,14 +3804,26 @@ export class OrderDetailsPageComponent {
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
-        const back: Record<string, string> = {};
-        for (const key of qp.keys) {
-          const value = qp.get(key);
-          if (value != null) back[key] = value;
+        const returnTo = qp.get('return_to');
+        if (isInternalReturnUrl(returnTo)) {
+          const tree = this.router.parseUrl(returnTo);
+          this.backRoute.set(returnTo.split(/[?#]/)[0]);
+          const rq: Record<string, string> = {};
+          for (const [k, v] of Object.entries(tree.queryParams)) {
+            if (typeof v === 'string') rq[k] = v;
+          }
+          this.listReturnQuery.set(Object.keys(rq).length > 0 ? rq : undefined);
+        } else {
+          this.backRoute.set('/admin/orders');
+          const back: Record<string, string> = {};
+          for (const key of qp.keys) {
+            const value = qp.get(key);
+            if (value != null) back[key] = value;
+          }
+          this.listReturnQuery.set(
+            Object.keys(back).length > 0 ? back : undefined,
+          );
         }
-        this.listReturnQuery.set(
-          Object.keys(back).length > 0 ? back : undefined,
-        );
         if (this.orderId) {
           // Carril B - B3: abre el SSE del detalle filtrado por esta orden.
           // Idempotente: si navegamos a otra orden, connect() cierra la
@@ -6669,7 +6709,7 @@ export class OrderDetailsPageComponent {
 
   kitchenStateFor(
     item: OrderItem,
-  ): { status: string; kitchen_ticket_id?: number } | null {
+  ): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
     return kitchenStateForItem(item); // items are pre-sorted desc by the backend include
   }
 
@@ -7384,6 +7424,70 @@ export class OrderDetailsPageComponent {
   readonly noteEditorItem = signal<OrderItem | null>(null);
   readonly noteEditorText = signal('');
   readonly noteSaving = signal(false);
+
+  // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
+  readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly registeredByName = computed(
+    () => this.order()?.registered_by?.name?.trim() || null,
+  );
+  readonly collectorNames = computed(() => orderCollectorNames(this.order()));
+  /** «Corregir vendedor»: permiso `store:orders:seller:update` + función encendida. */
+  readonly canCorrectSeller = computed(() =>
+    canCorrectOrderSeller(
+      this.authFacade.hasPermission('store:orders:seller:update'),
+      this.settingsFacade.pos()?.seller_code_enabled,
+    ),
+  );
+  readonly sellerModalOpen = signal(false);
+  readonly sellerPickedId = signal<number | null>(null);
+  readonly sellerSaving = signal(false);
+  readonly paymentCollectorLabel = paymentCollectorLabel;
+
+  openSellerModal(): void {
+    this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);
+    this.sellerModalOpen.set(true);
+  }
+
+  closeSellerModal(): void {
+    if (this.sellerSaving()) return;
+    this.sellerModalOpen.set(false);
+  }
+
+  saveSeller(): void {
+    const orderId = this.order()?.id;
+    const sellerId = this.sellerPickedId();
+    if (!orderId || sellerId == null || this.sellerSaving()) return;
+    this.sellerSaving.set(true);
+    this.ordersService
+      .updateSeller(String(orderId), sellerId)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.sellerSaving.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          this.sellerModalOpen.set(false);
+          this.toastService.success('Vendedor actualizado');
+          this.refreshOrder();
+          this.reloadTimeline();
+        },
+        // El mensaje del servidor es el más claro (SELLER_INVALID_001, etc.).
+        error: (error: unknown) =>
+          this.toastService.error(extractApiErrorMessage(error)),
+      });
+  }
+
+  /** Vuelve a pedir el historial (p. ej. tras corregir el vendedor). */
+  private reloadTimeline(): void {
+    if (!this.orderId) return;
+    this.ordersService
+      .getOrderTimeline(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((timeline) => {
+        this.timelineLegacy.set(timeline?.legacy !== false);
+        this.rawTimeline.set(Array.isArray(timeline?.events) ? timeline.events : []);
+      });
+  }
 
   /** La nota se edita salvo ítem cancelado u orden cancelada/reembolsada. */
   canEditItemNotes(item: OrderItem): boolean {
@@ -8267,8 +8371,12 @@ export class OrderDetailsPageComponent {
   }
 
   /** Localised label for the KDS state badge. */
-  kitchenStateLabel(ks: { status: string }): string {
-    switch (ks.status) {
+  kitchenStateLabel(ks: { status: string; is_delivery_only?: boolean }): string {
+    return kitchenLineLabel(ks.status, ks.is_delivery_only, this.kitchenBaseLabel(ks.status));
+  }
+
+  private kitchenBaseLabel(status: string): string {
+    switch (status) {
       case 'pending':
         return 'Pendiente';
       case 'in_preparation':
@@ -8283,7 +8391,7 @@ export class OrderDetailsPageComponent {
       case 'expired':
         return 'Vencido';
       default:
-        return ks.status;
+        return status;
     }
   }
 

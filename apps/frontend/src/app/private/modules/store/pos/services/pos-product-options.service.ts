@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
-import { Observable, of } from 'rxjs';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { Observable, of, throwError } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import type { OptionDeltaParts } from '../../../../../shared/utils/option-pricing.util';
@@ -43,6 +43,28 @@ export interface PosOptionSelection {
   delta_parts: OptionDeltaParts;
 }
 
+/** Aviso cuando los grupos de adiciones no se pudieron cargar (red o servidor). */
+export const OPTION_GROUPS_LOAD_FAILED_MESSAGE =
+  'No se pudieron cargar las adiciones, intenta de nuevo';
+
+/**
+ * Los grupos de adiciones no llegaron por una falla de red o del servidor. El
+ * llamador no agrega el producto: la mesa y el QR ya no mandan `option_ids`
+ * vacío, así que el servidor no frenaría un grupo obligatorio sin elegir.
+ */
+export class OptionGroupsLoadError extends Error {
+  constructor() {
+    super(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+    this.name = 'OptionGroupsLoadError';
+  }
+}
+
+/** Red caída (status 0) o error del servidor (5xx). */
+function isLoadFailure(error: unknown): boolean {
+  if (!(error instanceof HttpErrorResponse)) return true;
+  return error.status === 0 || error.status >= 500;
+}
+
 /**
  * Add-ons (adiciones) available for a product in the POS.
  * Endpoint returns an empty list when `product_options.enabled` is off.
@@ -62,8 +84,15 @@ export class PosProductOptionsService {
           const data = Array.isArray(response) ? response : response?.data;
           return (data ?? []).filter((g) => (g.options?.length ?? 0) > 0);
         }),
-        // Never block a sale because add-ons could not be loaded.
-        catchError(() => of([] as PosProductOptionGroup[])),
+        // QUI-1277: una falla de red o del servidor se propaga
+        // (`OptionGroupsLoadError`) para no agregar el producto sin su
+        // selector. Un 4xx (por ejemplo un rol sin permiso de lectura) sigue
+        // como antes: sin adiciones, sin frenar la venta.
+        catchError((error: unknown) =>
+          isLoadFailure(error)
+            ? throwError(() => new OptionGroupsLoadError())
+            : of([] as PosProductOptionGroup[]),
+        ),
       );
   }
 }

@@ -30,6 +30,7 @@ import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
   defaultAccountLabel,
+  defaultAccountLabelClass,
   defaultAccountProblemFor,
   inheritedHintFor,
 } from '../../../../../../../../shared/utils/account-mapping-defaults.util';
@@ -104,6 +105,10 @@ export class CategoryListComponent {
       ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
       : defaultAccountLabel(this.defaultAccount(), !!this.defaultAccountProblem());
   }
+
+  /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
+  private readonly accountClass = (_label: string, category: ProductCategory): string =>
+    defaultAccountLabelClass(category.account_code, this.defaultAccountProblem());
 
   /**
    * Filas con la cuenta ya rotulada: la tabla de escritorio no llama a
@@ -206,6 +211,7 @@ export class CategoryListComponent {
       key: 'account_display',
       label: 'Cuenta de ingreso',
       priority: 3,
+      cellClass: this.accountClass,
     },
     {
       key: 'state',
@@ -291,6 +297,7 @@ export class CategoryListComponent {
         key: 'account_display',
         label: 'Cuenta de ingreso',
         icon: 'book-open',
+        valueClass: this.accountClass,
       },
       {
         key: 'is_featured',

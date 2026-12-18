@@ -312,4 +312,123 @@ describe('PqrNotificationsListener — F-006 roles canónicos', () => {
       expect(platform.notifyPlatform).toHaveBeenCalled();
     });
   });
+
+  describe('QUI-1271: PQRS creadas desde panel de tienda vs clientes de storefront', () => {
+    it('pqr.created con store_id y source_channel=store_panel avisa al superadmin y no depende del flujo de tienda', async () => {
+      const prisma: any = makePrisma();
+      const flowPolicy = makeFlowPolicy(false);
+      const platform = makePlatform();
+      const listener = new PqrNotificationsListener(
+        prisma,
+        platform as any,
+        flowPolicy as any,
+        makeDispatcher() as any,
+      );
+
+      await listener.handlePqrCreated({
+        ticket: {
+          id: 42,
+          ticket_number: 'PQRS-2-00001',
+          title: 'Incidencia en facturación',
+          store_id: 10,
+          organization_id: 2,
+          source_channel: 'store_panel',
+        },
+        contact: { pqr_type: 'CLAIM', name: 'Admin Tienda', email: 'admin@tienda.co' },
+      } as any);
+
+      expect(flowPolicy.resolveEmission).not.toHaveBeenCalled();
+      expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+      expect(platform.notifyPlatform).toHaveBeenCalledWith({
+        type: 'pqr_new',
+        title: 'Nueva Reclamo: PQRS-2-00001',
+        body: 'Incidencia en facturación — pendiente de respuesta del equipo de soporte.',
+        data: {
+          kind: 'pqr.created',
+          ticket_id: 42,
+          ticket_number: 'PQRS-2-00001',
+          organization_id: 2,
+          store_id: 10,
+          pqr_type: 'CLAIM',
+          route: '/super-admin/support/pqrs/42',
+        },
+      });
+    });
+
+    it('pqr.created con store_id y source_channel=storefront (cliente final) solo avisa a la tienda y nunca al superadmin', async () => {
+      const prisma: any = makePrisma();
+      prisma.users.findMany.mockResolvedValue([{ id: 21 }]);
+      const flowPolicy = makeFlowPolicy(true);
+      const platform = makePlatform();
+      const listener = new PqrNotificationsListener(
+        prisma,
+        platform as any,
+        flowPolicy as any,
+        makeDispatcher() as any,
+      );
+
+      await listener.handlePqrCreated({
+        ticket: {
+          id: 43,
+          ticket_number: 'PQRS-2-00002',
+          title: 'Pedido retrasado',
+          store_id: 10,
+          organization_id: 2,
+          source_channel: 'storefront',
+        },
+        contact: { pqr_type: 'COMPLAINT', name: 'Cliente Final', email: 'cliente@example.com' },
+      } as any);
+
+      expect(platform.notifyPlatform).not.toHaveBeenCalled();
+      expect(flowPolicy.resolveEmission).toHaveBeenCalledWith(10, 'pqr_new');
+      expect(prisma.notifications.createMany).toHaveBeenCalledTimes(1);
+    });
+
+    describe('respuesta en una PQRS del panel de tienda: avisa al lado contrario', () => {
+      const run = async (actor: 'store' | 'platform', source_channel = 'store_panel') => {
+        const prisma: any = makePrisma();
+        prisma.support_tickets.findUnique.mockResolvedValue({
+          id: 42,
+          ticket_number: 'PQRS-2-00001',
+          title: 'Incidencia en facturación',
+          store_id: 10,
+          organization_id: 2,
+          source_channel,
+        });
+        prisma.users.findMany.mockResolvedValue([{ id: 21 }]);
+        const platform = makePlatform();
+        const listener = new PqrNotificationsListener(
+          prisma,
+          platform as any,
+          makeFlowPolicy() as any,
+          makeDispatcher() as any,
+        );
+        await listener.handlePqrResponseSent({ ticket_id: 42, actor } as any);
+        return { prisma, platform };
+      };
+
+      it('escribe la tienda: campana del superadmin, no la de la tienda', async () => {
+        const { prisma, platform } = await run('store');
+        expect(platform.notifyPlatform).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'pqr_update',
+            title: 'Nueva réplica en PQRS PQRS-2-00001',
+            data: expect.objectContaining({ route: '/super-admin/support/pqrs/42' }),
+          }),
+        );
+        expect(prisma.notifications.createMany).not.toHaveBeenCalled();
+      });
+
+      it('escribe Vendix: campana de la tienda, no la del superadmin', async () => {
+        const { prisma, platform } = await run('platform');
+        expect(prisma.notifications.createMany).toHaveBeenCalledTimes(1);
+        expect(platform.notifyPlatform).not.toHaveBeenCalled();
+      });
+
+      it('la de un cliente final nunca llega al superadmin', async () => {
+        const { platform } = await run('store', 'storefront');
+        expect(platform.notifyPlatform).not.toHaveBeenCalled();
+      });
+    });
+  });
 });

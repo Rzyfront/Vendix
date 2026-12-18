@@ -89,7 +89,7 @@ describe('computeDocumentFormatHint', () => {
     const cases: Array<{
       type: string;
       valid: string;
-      invalid: string; // one char too short
+      invalid: string; // one char too short ('' = el tipo admite desde 1)
       overflow: string; // strictly over the max
       label: string;
       minHint?: string;
@@ -101,7 +101,7 @@ describe('computeDocumentFormatHint', () => {
       { type: 'RC', valid: '12345678901', invalid: '123', overflow: '1234567890123', label: 'Registro Civil', minHint: 'entre 8 y 11' },
       { type: 'PA', valid: 'AB12345', invalid: 'AB', overflow: 'AB1234567890123456', label: 'Pasaporte', minHint: 'entre 5 y 16' },
       { type: 'PEP', valid: '123456789', invalid: '123', overflow: '12345678901234567', label: 'Permiso Especial', minHint: 'entre 9 y 15' },
-      { type: 'PPT', valid: '123456789', invalid: '123', overflow: '12345678901234567', label: 'Permiso por Protección', minHint: 'entre 9 y 15' },
+      { type: 'PPT', valid: '1234567', invalid: '', overflow: '12345678901234567', label: 'Permiso por Protección', minHint: 'entre 1 y 8' },
       { type: 'DIE', valid: 'AB12345', invalid: 'AB', overflow: 'AB12345678901234567890', label: 'Documento de Identificación', minHint: 'entre 5 y 20' },
       { type: 'NUIP', valid: '12345678901', invalid: '123', overflow: '1234567890123', label: 'Número Único', minHint: 'entre 8 y 11' },
     ];
@@ -115,9 +115,11 @@ describe('computeDocumentFormatHint', () => {
 
         // Below min — the text uses "caracteres" (or "carácter" for missing=1).
         // Regex matches either form by allowing optional plural suffix.
-        const below = computeDocumentFormatHint(c.type, c.invalid);
-        expect(below?.tone).toBe('info');
-        expect(below?.text).toMatch(/Faltan \d+ caracter(?:es)?/);
+        if (c.invalid) {
+          const below = computeDocumentFormatHint(c.type, c.invalid);
+          expect(below?.tone).toBe('info');
+          expect(below?.text).toMatch(/Faltan \d+ caracter(?:es)?/);
+        }
 
         // Overflow — input must EXCEED the max (no match for exactly-at-max).
         const over = computeDocumentFormatHint(c.type, c.overflow);
@@ -134,7 +136,8 @@ describe('extractMinFromRegex', () => {
     expect(extractMinFromRegex(/^\d{8,12}-?\d?$/)).toBe(8); // NIT
     expect(extractMinFromRegex(/^\d{8,11}$/)).toBe(8); // TI/RC/NUIP
     expect(extractMinFromRegex(/^[A-Z0-9]{5,16}$/)).toBe(5); // PA
-    expect(extractMinFromRegex(/^\d{9,15}$/)).toBe(9); // PEP/PPT
+    expect(extractMinFromRegex(/^\d{9,15}$/)).toBe(9); // PEP
+    expect(extractMinFromRegex(/^\d{1,8}$/)).toBe(1); // PPT
     expect(extractMinFromRegex(/^[A-Z0-9]{5,20}$/)).toBe(5); // DIE
   });
 

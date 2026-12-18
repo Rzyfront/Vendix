@@ -17,8 +17,11 @@ import {
   AbstractControl,
 } from '@angular/forms';
 import { tap } from 'rxjs/operators';
+import { Actions, ofType } from '@ngrx/effects';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import * as AuthActions from '../../../../core/store/auth/auth.actions';
+import { StoreUiService } from '../../../../private/modules/ecommerce/services/store-ui.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { CardComponent } from '../../../../shared/components/card/card.component';
@@ -36,9 +39,8 @@ import { passwordsMatchValidator } from '../../../auth/components/reset-owner-pa
  * Reads the token from the query params, collects and validates the new
  * password, and dispatches `authFacade.resetCustomerPassword(token, pwd)`.
  *
- * Success toast + navigation to `/` are handled by the
- * `resetCustomerPasswordSuccess$` effect — this page does NOT navigate on
- * success. Failure toasts are handled by the auth `failureToast$` effect;
+ * On success the page itself confirms the customer can sign in (QUI-1264).
+ * Failure toasts are handled by the auth `failureToast$` effect;
  * the inline error block below mirrors the current `authError` signal.
  */
 @Component({
@@ -69,11 +71,35 @@ import { passwordsMatchValidator } from '../../../auth/components/reset-owner-pa
           >
             Restablecer Contraseña
           </h2>
-          <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
-            Ingresa tu nueva contraseña.
-          </p>
+          @if (!completed()) {
+            <p class="mt-2 text-sm text-[var(--color-text-secondary)]">
+              Ingresa tu nueva contraseña.
+            </p>
+          }
         </div>
 
+        @if (completed()) {
+          <!-- QUI-1264: confirmación en la misma página -->
+          <app-card shadow="md" [animateOnLoad]="true">
+            <div class="space-y-6 text-center" role="status">
+              <p class="text-base font-semibold text-[var(--color-text-primary)]">
+                Tu contraseña se cambió
+              </p>
+              <p class="text-sm text-[var(--color-text-secondary)]">
+                Ya puedes ingresar con tu contraseña nueva. Por seguridad cerramos
+                las demás sesiones abiertas.
+              </p>
+              <app-button
+                type="button"
+                variant="primary"
+                size="md"
+                [fullWidth]="true"
+                (clicked)="goToLogin()"
+                >Iniciar sesión</app-button
+              >
+            </div>
+          </app-card>
+        } @else {
         <!-- Card with form -->
         <app-card shadow="md" [animateOnLoad]="true">
           <form
@@ -107,6 +133,15 @@ import { passwordsMatchValidator } from '../../../auth/components/reset-owner-pa
                       >
                         {{ errorMessage() }}
                       </h3>
+                      @if (linkInvalid()) {
+                        <button
+                          type="button"
+                          class="mt-2 text-sm font-medium underline text-[var(--color-primary)]"
+                          (click)="requestNewLink()"
+                        >
+                          Pedir un enlace nuevo
+                        </button>
+                      }
                     </div>
                   </div>
                 </div>
@@ -175,6 +210,7 @@ import { passwordsMatchValidator } from '../../../auth/components/reset-owner-pa
             </div>
           </form>
         </app-card>
+        }
       </div>
     </div>
   `,
@@ -187,6 +223,21 @@ export class ResetPasswordComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly actions$ = inject(Actions);
+  private readonly storeUi = inject(StoreUiService);
+
+  /** QUI-1264: la contraseña ya se cambió; la página lo confirma. */
+  readonly completed = signal(false);
+
+  /** El enlace venció, ya se usó o fue reemplazado: se ofrece pedir otro. */
+  readonly linkInvalid = computed(() => {
+    const error = this.authFacade.authError();
+    return (
+      !!error &&
+      typeof error !== 'string' &&
+      error.error_code === 'AUTH_RESET_TOKEN_001'
+    );
+  });
 
   /** Recovery token read from the `?token=` query param. */
   readonly token = signal<string | null>(null);
@@ -228,6 +279,13 @@ export class ResetPasswordComponent implements OnInit, OnDestroy {
     // Clear any stale error so we don't show a previous screen's message.
     this.authFacade.setAuthError(null);
 
+    this.actions$
+      .pipe(
+        ofType(AuthActions.resetCustomerPasswordSuccess),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.completed.set(true));
+
     this.route.queryParamMap
       .pipe(
         tap((params) => {
@@ -258,14 +316,22 @@ export class ResetPasswordComponent implements OnInit, OnDestroy {
     this.authFacade.setAuthError(null);
   }
 
+  async goToLogin(): Promise<void> {
+    await this.router.navigateByUrl('/');
+    this.storeUi.openLoginModal();
+  }
+
+  async requestNewLink(): Promise<void> {
+    await this.router.navigateByUrl('/');
+    this.storeUi.openForgotModal();
+  }
+
   onSubmit(): void {
     this.authFacade.setAuthError(null);
 
     const token = this.token();
     if (this.resetPasswordForm.valid && token) {
       const { new_password } = this.resetPasswordForm.value;
-      // Success toast + navigation to '/' are handled by the
-      // resetCustomerPasswordSuccess$ effect — do not duplicate them here.
       this.authFacade.resetCustomerPassword(
         token,
         new_password,

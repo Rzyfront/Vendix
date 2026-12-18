@@ -138,6 +138,9 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
     fireOrderItemsInTx: jest.fn().mockResolvedValue({ ticketId: 1, ticketIds: [1], firedItemSnapshots: [], cogsTotal: 0, consumedLineCount: 0 }),
     emitKitchenFiredAfterCommit: jest.fn().mockResolvedValue({ kitchen_ticket_id: 1, kitchen_ticket_ids: [1] }),
     previewIngredientShortfall: jest.fn().mockResolvedValue({ allowIngredientOveruse: true, shortages: [] }),
+    // QUI-1278: con la entrega por KDS en «No» no se envía nada.
+    sendDeliveryLinesInTx: jest.fn().mockResolvedValue({ createdTicketIds: [], joinedTicketIds: [], orderItemIds: [] }),
+    emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
   };
   const promotionEngine = { quoteDiscounts: jest.fn().mockResolvedValue({ total_discount: 0, order_promotions_snapshot: [] }) };
   const coupons = { validate: jest.fn().mockResolvedValue({ coupon_id: 1, discount_amount: 10 }) };
@@ -1398,6 +1401,19 @@ describe('OrderItemChangesService (QUI-650)', () => {
   });
 
   // Tarifa preferencial del cliente sobre líneas existentes (S6, detalle de orden).
+  describe('líneas con adiciones (QUI-1277)', () => {
+    it('cambiar la cantidad se permite con adiciones por unidad y se bloquea con las de por línea', async () => {
+      const perUnit = build([mkLine(1, { order_item_options: [{ scope: 'per_unit' }] })]);
+      const ok = await perUnit.service.preview(ORDER_ID, { update: [{ order_item_id: 1, quantity: 3 }] });
+      expect(ok.lines[0].blocked).toBe(false);
+
+      const perLine = build([mkLine(1, { order_item_options: [{ scope: 'per_line' }] })]);
+      const no = await perLine.service.preview(ORDER_ID, { update: [{ order_item_id: 1, quantity: 3 }] });
+      expect(no.lines[0].blocked).toBe(true);
+      expect(no.lines[0].blocked_reason).toContain('adición cobrada por línea');
+    });
+  });
+
   describe('retier', () => {
     const TIER = {
       id: 82, name: 'Preferencial 10', is_package_unit: false, units_per_package: null,
@@ -1412,6 +1428,13 @@ describe('OrderItemChangesService (QUI-650)', () => {
       ctx.db.product_price_tier_assignments.findMany.mockResolvedValue([{ product_id: 11, price_tier_id: 82 }]);
       return ctx;
     };
+
+    it('QUI-1277: una línea con adiciones no cambia de tarifa (perdería su valor)', async () => {
+      const ctx = buildTier([mkLine(1, { order_item_options: [{ scope: 'per_unit' }] })]);
+      const preview = await ctx.service.preview(ORDER_ID, { retier: [{ order_item_id: 1, price_tier_id: 82 }] });
+      expect(preview.can_apply).toBe(false);
+      expect(preview.lines[0].blocked_reason).toContain('Tiene adiciones');
+    });
 
     it('T1) aplica la tarifa: precio del servidor, impuesto re-tasado y snapshot de tarifa', async () => {
       const ctx = buildTier([mkLine(1), mkLine(2)]);

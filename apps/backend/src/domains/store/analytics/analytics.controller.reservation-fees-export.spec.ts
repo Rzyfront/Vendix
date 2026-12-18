@@ -13,7 +13,7 @@ describe('AnalyticsController reservation fees report (QUI-1015)', () => {
     const service = { getRetainedFees: jest.fn().mockResolvedValue({ rows, summary: {} }) };
     const controller = new AnalyticsController(
       null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
-      new ResponseService(), null!, service as never,
+      new ResponseService(), null!, service as never, null!,
     );
     const res = await controller.getReservationFeesRetained({} as never);
     expect(res.data).toEqual(rows);

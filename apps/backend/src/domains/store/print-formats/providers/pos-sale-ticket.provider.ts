@@ -32,7 +32,10 @@ import {
   resolveFiscalIssuerForPrint,
   resolveFiscalQualitiesLine,
 } from '../services/fiscal-issuer-identity';
-import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
+import {
+  refundedBeyondItems,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Descargo no fiscal del tiquete POS: texto único real + muestra (ADR-2). */
 const NON_FISCAL_DISCLAIMER = 'Este documento no es factura electrónica de venta.';
@@ -43,6 +46,12 @@ import {
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import { mapUserAddress } from '../lib/customer-address';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+} from '../../sellers/order-people.util';
+import { resolvePrintCashierNames, resolvePrintSellerName } from '../lib/print-people';
 import { ORDER_PAYMENT_MEANS_INCLUDE } from '../../payments/order-payment-means.contract';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — el tiquete declara
 // `money_basis: 'gross'` (G-01) y propaga el gate fiscal que C.1 resolvió,
@@ -182,7 +191,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // no intentarlo), anida `system_payment_method` para la cascada de
         // nombres y ordena por `paid_at` para que un pago mixto se lea en el
         // orden en que el cliente pagó.
-        payments: ORDER_PAYMENT_MEANS_INCLUDE,
+        payments: {
+          ...ORDER_PAYMENT_MEANS_INCLUDE,
+          // QUI-1284 — quién cobró cada pago (columna o movimiento de caja).
+          include: {
+            ...ORDER_PAYMENT_MEANS_INCLUDE.include,
+            ...PAYMENT_COLLECTOR_INCLUDE,
+          },
+        },
+        // QUI-1284 — quién vendió (vendedor o, si no hay, quien registró).
+        users_orders_seller: { select: ORDER_PERSON_SELECT },
+        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         // QUI-1152 — cita vigente de cada servicio agendado: tras reprogramar o
         // cambiar de profesional el papel dice lo mismo que el detalle.
         bookings: {
@@ -603,9 +622,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         orderId,
         bridgeLines,
       );
+      // Líneas + envío y propina devueltos: lo que de verdad salió.
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
-        0,
+        refundedBeyondItems(refunds).toNumber(),
       );
       const ncCoveredAmount = sectionLines.reduce(
         (sum, line) => sum + line.nc_covered_amount,
@@ -971,6 +991,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         state: 'finished',
         state_label: 'Completada',
         cashier_name: 'Carlos Gómez',
+        seller_name: 'Ana Ruiz',
         pos_terminal: 'Caja 01',
         payment_method: 'Efectivo',
         amount_received: 100000,
@@ -1381,6 +1402,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // `undefined` se propaga tal cual: la fila no se emite. Un tiquete que dice
     // «Efectivo» por defecto afirma una entrada de caja que nadie hizo.
     const paymentMethod = this.resolvePaymentBreakdown(order.payments);
+    const sellerName = resolvePrintSellerName(order as any);
+    const cashierNames = resolvePrintCashierNames(
+      order as any,
+      store.store_settings?.settings,
+    );
     const { amount_received, change_due } = this.resolveCashTender(
       order.payments,
     );
@@ -1484,6 +1510,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // C.3 QUI-733 — mesa + mesero en el recibo POS.
         table_number: tableName,
         waiter_name: waiterName,
+        // QUI-1284 — vendedor y cajero (quien cobró). El cajero solo sale con
+        // la función de código de vendedor encendida: apagada, el tiquete
+        // imprime lo mismo que antes.
+        ...(sellerName ? { seller_name: sellerName } : {}),
+        ...(cashierNames ? { cashier_name: cashierNames } : {}),
         // Spread condicional en los tres: el modelo los declara opcionales y
         // el compositor decide por PRESENCIA (`doc.payment_method`,
         // `Number(doc.amount_received) > 0`). Escribir la clave con

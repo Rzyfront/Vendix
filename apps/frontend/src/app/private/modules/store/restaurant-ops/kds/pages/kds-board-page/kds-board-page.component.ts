@@ -42,12 +42,14 @@ import type {
   KdsUnattributedConsumption,
 } from '../../interfaces';
 import { KitchenConfirmModalComponent } from '../../components/kitchen-confirm-modal/kitchen-confirm-modal.component';
+import { KdsVoiceBarComponent } from '../../components/kds-voice-bar/kds-voice-bar.component';
 import { KdsSessionStatusBarComponent } from '../../components/kds-session-status-bar/kds-session-status-bar.component';
 import {
   KdsConnectionState,
   KdsDisplayService,
   KdsSseService,
   KdsStationsService,
+  KdsVoiceService,
   KitchenMutationError,
   KitchenTicketsService,
 } from '../../services';
@@ -82,6 +84,14 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
  *    connection indicator + reconnect counter, and toasts when the
  *    stream recovers from a failure.
  */
+/** QUI-1278 — filtro de vista del tablero. */
+export type KdsViewFilter = 'all' | 'prepare' | 'deliver';
+export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string }> = [
+  { id: 'all', label: 'Todo' },
+  { id: 'prepare', label: 'Por preparar' },
+  { id: 'deliver', label: 'Por entregar' },
+];
+
 @Component({
   selector: 'app-kds-board-page',
   standalone: true,
@@ -96,6 +106,7 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
     ButtonComponent,
     KitchenConfirmModalComponent,
     KdsSessionStatusBarComponent,
+    KdsVoiceBarComponent,
   ],
   templateUrl: './kds-board-page.component.html',
   styleUrl: './kds-board-page.component.scss',
@@ -124,6 +135,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   readonly sessionGateOpen = signal(false);
   readonly openingSession = signal(false);
   private readonly toastService = inject(ToastService);
+  private readonly voice = inject(KdsVoiceService);
   private readonly dialogService = inject(DialogService);
   private readonly recipesService = inject(RecipesService);
   private readonly destroyRef = inject(DestroyRef);
@@ -220,22 +232,51 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     });
   });
 
+  // ─── QUI-1278 — filtro Todo / Por preparar / Por entregar ───────────
+  readonly viewFilter = signal<KdsViewFilter>('all');
+  readonly viewFilters = KDS_VIEW_FILTERS;
+  /** El filtro solo aparece si hay líneas «Por entregar»: con el modo «No» no cambia nada. */
+  readonly hasDeliveryItems = computed(() =>
+    this.visibleTickets().some((t) =>
+      (t.items ?? []).some((it) => it.is_delivery_only === true),
+    ),
+  );
+
+  /** `visibleTickets` + filtro de vista. La voz sigue leyendo `visibleTickets` completo. */
+  readonly boardTickets = computed<KitchenTicket[]>(() => {
+    const mode = this.viewFilter();
+    const all = this.visibleTickets();
+    if (mode === 'all') return all;
+    if (mode === 'prepare') {
+      return all.filter((t) => (t.items ?? []).some((it) => !it.is_delivery_only));
+    }
+    return all.filter((t) =>
+      (t.items ?? []).some(
+        (it) => it.is_delivery_only === true && it.status === 'ready',
+      ),
+    );
+  });
+
+  setViewFilter(filter: KdsViewFilter): void {
+    this.viewFilter.set(filter);
+  }
+
   readonly pendingTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'pending'),
+    this.boardTickets().filter((t) => t.status === 'pending'),
   );
   readonly inPreparationTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'in_preparation'),
+    this.boardTickets().filter((t) => t.status === 'in_preparation'),
   );
   readonly readyTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'ready'),
+    this.boardTickets().filter((t) => t.status === 'ready'),
   );
   /** Only delivered tickets — kept separate from cancelled (green column). */
   readonly deliveredTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'delivered'),
+    this.boardTickets().filter((t) => t.status === 'delivered'),
   );
   /** Only cancelled/voided tickets (red column). */
   readonly cancelledTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'cancelled'),
+    this.boardTickets().filter((t) => t.status === 'cancelled'),
   );
 
   readonly columnCounts = computed<Record<KdsColumn, number>>(() => ({
@@ -445,6 +486,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       ticketId != null ? (ticket ? [ticket] : []) : this.tickets();
     const candidates = targetTickets
       .flatMap((t) => t.items ?? [])
+      // QUI-1278 — una línea «Por entregar» no tiene receta que refrescar.
+      .filter((item) => !item.is_delivery_only)
       .filter((item) => ticketId != null || !itemHasActiveRecipe(item));
     if (candidates.length === 0) return;
 
@@ -593,6 +636,22 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.watchFullscreenChanges();
+
+    // QUI-1272 — la voz mira lo MISMO que se ve: los tickets de la estación y
+    // del día que muestra el tablero. Los cambios los deduce `KdsVoiceService`;
+    // aquí solo se le pasa el estado vigente.
+    this.voice.enter(this.kdsSse.snapshotVersion());
+    effect(() => {
+      const view = {
+        stationId: this.stationsService.selectedStationId(),
+        snapshotVersion: this.kdsSse.snapshotVersion(),
+        tickets: this.visibleTickets(),
+        businessDate: this.currentBusinessDate(),
+        now: this.now(),
+        available: this.voice.available(),
+      };
+      untracked(() => this.voice.observe(view));
+    });
 
     // Toast when the stream recovers from a failure. We track the previous
     // state in a signal and only fire on (error|reconnecting) → open, never
@@ -798,6 +857,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.kdsSse.disconnect();
+    this.voice.leave();
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
@@ -1248,6 +1308,13 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   markTicketDelivered(ticket: KitchenTicket): void {
     this.runMutation(ticket.id, () =>
       this.ticketsService.markDelivered(ticket.id),
+    );
+  }
+
+  /** QUI-1278 — un toque: entrega UNA línea «Por entregar». */
+  deliverTicketItem(item: KitchenTicketItem): void {
+    this.runMutation(item.kitchen_ticket_id, () =>
+      this.ticketsService.deliverItem(item.id),
     );
   }
 

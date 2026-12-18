@@ -4242,6 +4242,8 @@ export class ProductsService {
       preparation_time_minutes: product.preparation_time_minutes,
       kds_id: product.kds_id,
       kds: product.kds,
+      // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
+      kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la

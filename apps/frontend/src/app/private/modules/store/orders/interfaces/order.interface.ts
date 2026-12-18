@@ -198,6 +198,11 @@ export interface Order {
    * (respuesta vieja) = no pintar botones, nunca un fallback local.
    */
   available_actions?: OrderAvailableAction[];
+  /**
+   * QUI-1278 — líneas con entrega por KDS (productos que no se preparan) que
+   * aún no llegan a su estación. «Enviar a cocina» también las envía.
+   */
+  kds_delivery_pending_item_ids?: number[];
   /** Financial accounts share this physical order; they are not child orders. */
   active_financial_split_id?: number | null;
   channel?: OrderChannel;
@@ -273,7 +278,22 @@ export interface Order {
   addresses_orders_shipping_address_idToaddresses?: Address;
   /** Dirección capturada al vender (JSON); la remisión la acepta. */
   shipping_address_snapshot?: Record<string, unknown> | null;
+  /** Reembolsos de la orden (detalle e impresión masiva), para el tiquete. */
+  refunds?: {
+    state: string;
+    amount: number | string;
+    refund_items?: { refund_amount: number | string | null }[];
+  }[];
   payments?: Payment[];
+  /** QUI-1284 — quién vendió la orden (null si no se registró). */
+  seller?: OrderPerson | null;
+  /** QUI-1284 — quién registró la orden. */
+  registered_by?: OrderPerson | null;
+  /**
+   * QUI-1284 — abonos recibidos desde Cartera (sin fila en `payments`), cada uno
+   * con quién lo cobró. Solo los trae el detalle.
+   */
+  receivable_collections?: ReceivableCollection[];
   /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
    * practicó sobre el cobro). Informativas: se declaran ante la DIAN, no son
@@ -580,6 +600,8 @@ export interface OrderItem {
   variant_image_url?: string | null;
   /** Nota libre del ítem (máx. 200). La escriben POS/ecommerce. */
   notes?: string | null;
+  /** Adiciones vendidas en la línea; su valor ya está en el precio. */
+  order_item_options?: Array<{ option_name: string; note?: string | null }> | null;
   quantity: number;
   unit_price: number;
   total_price: number;
@@ -657,6 +679,8 @@ export interface OrderItem {
    */
   kitchen_ticket_items?: Array<{
     id: number;
+    /** QUI-1278 — producto que no se prepara: «Por entregar» / «Entregado». */
+    is_delivery_only?: boolean;
     status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired';
     kitchen_ticket_id: number;
     kitchen_ticket?: {
@@ -766,8 +790,33 @@ export interface ProductVariant {
   attributes?: string;
 }
 
+/** QUI-1284 — persona de la tienda con el nombre que muestra la pantalla. */
+export interface OrderPerson {
+  user_id: number | null;
+  name: string;
+}
+
+/** QUI-1284 — quién recibió un pago; null = pago aún no recibido. */
+export interface PaymentCollector {
+  kind: 'user' | 'online' | 'unrecorded';
+  user_id: number | null;
+  name: string | null;
+}
+
+/** QUI-1284 — abono de Cartera de la orden; siempre lo recibió una persona. */
+export interface ReceivableCollection {
+  id: number;
+  /** Igual que `Payment.amount`: lo que recibió quien registró el abono. */
+  amount: number;
+  payment_date: string;
+  payment_method: string | null;
+  collector: PaymentCollector;
+}
+
 export interface Payment {
   id: number;
+  /** QUI-1284 — quién cobró este pago. */
+  collector?: PaymentCollector | null;
   order_id: number;
   customer_id?: number;
   /** Lo recaudado (neto). */
@@ -1157,6 +1206,8 @@ export interface PayOrderDto {
    * `forbidNonWhitelisted` convierte cualquier otro en un 400.
    */
   payments?: OrderPaymentLeg[];
+  /** QUI-1284 — código de vendedor digitado en el POS; lo valida el servidor. */
+  seller_code?: string;
   // Propina (T3). Mismos nombres que `CreatePosPaymentDto` y que el
   // `PayOrderDto` del backend: el collector es uno solo para POS, mesa y
   // detalle de orden, asi que el contrato tiene que ser identico en los tres
@@ -1319,6 +1370,8 @@ export type OrderEventType =
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
   | 'balance_adjusted'
   | 'customer_changed'
+  // QUI-1284 — vendedor corregido: payload {from_user_id, from_label, to_user_id, to_label}.
+  | 'seller_changed'
   | 'item_delivered'
   | 'item_cancelled'
   | 'item_delivery_reverted'
@@ -1447,6 +1500,11 @@ export interface RefundItemRequest {
 export interface CreateRefundRequest {
   items: RefundItemRequest[];
   include_shipping: boolean;
+  /**
+   * QUI-1293 — devolver también la propina. Opcional: sin el campo el
+   * backend no la devuelve. La pantalla la envía marcada por defecto.
+   */
+  include_tip?: boolean;
   refund_method: RefundMethod;
   reason: string;
   notes?: string;
@@ -1476,6 +1534,10 @@ export interface RefundCalculationResult {
   subtotal_refund: number;
   tax_refund: number;
   shipping_refund: number;
+  /** QUI-1293 — propina que devuelve este reembolso (0 sin casilla). */
+  tip_refund?: number;
+  /** QUI-1293 — propina que devolvería con la casilla marcada. */
+  tip_refundable?: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;

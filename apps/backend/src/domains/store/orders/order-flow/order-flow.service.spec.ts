@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -171,10 +172,15 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
 
   it('reserva antes del pago, mantiene processing durante el cobro y audita el conteo', async () => {
     const h = harness();
-    await h.service.payOrder(1, DTO);
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => h.service.payOrder(1, DTO),
+    );
     expect(h.reservations).toHaveLength(1);
     expect(h.events).toEqual(['reserve', 'payment']);
     expect(h.prismaMock.payments.create).toHaveBeenCalledTimes(1);
+    // QUI-1284 — cobra quien está autenticado.
+    expect((h.prismaMock.payments.create.mock.calls as any)[0][0].data.collected_by_user_id).toBe(33);
     const args = h.stock.reserveStock.mock.calls[0];
     expect(args.slice(0, 6)).toEqual([701, undefined, 11, 2, 'order', 1]);
     expect([args[7], args[8], args[10], args[12]]).toEqual([
@@ -2613,6 +2619,7 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
       );
       expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
         discountOverride: 40,
+        keepTip: true,
       });
     });
 
@@ -2633,7 +2640,10 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
         [{ orderItemId: 11, refundAmount: 600 }],
         'cliente no lo quiso',
       );
-      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, undefined);
+      // QUI-1293 — la propina cobrada se conserva (también la porcentual).
+      expect(recalc).toHaveBeenCalledWith(txMock, expect.anything(), ORDER_ID, {
+        keepTip: true,
+      });
     });
   });
 
@@ -2847,6 +2857,100 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
       rejectSentOrDeliveredMessage: 'x',
     });
     expect(txMock.order_items.update).toHaveBeenCalled();
+  });
+
+  describe('QUI-1278 — línea «Por entregar» en el KDS (producto que no se prepara)', () => {
+    const deliveryRow = {
+      id: 900,
+      status: 'ready',
+      is_delivery_only: true,
+      kitchen_ticket_id: TICKET_ID,
+      kitchen_ticket: { id: TICKET_ID, status: 'ready' },
+    };
+    const build = () => {
+      const h = buildService({
+        order: { id: ORDER_ID, store_id: 4, state: 'processing', payments: [] },
+        item: unfiredItem({
+          product_name: 'Agua',
+          product_id: 55,
+          product_variant_id: null,
+          quantity: 2,
+          products: { product_type: 'physical' },
+          kitchen_ticket_items: [deliveryRow],
+        }),
+      });
+      (h.stockLevelManager as any).releaseReservationQuantity = jest.fn().mockResolvedValue(2);
+      (h.kitchenFireService as any).emitTicketUpdatedEvent = jest.fn().mockResolvedValue(undefined);
+      h.txMock.order_items.findFirst = jest.fn().mockResolvedValue({
+        delivered_at: null,
+        inventory_consumed_at_fire: false,
+        kitchen_ticket_items: [{ status: 'ready', is_delivery_only: true }],
+      });
+      h.txMock.kitchen_ticket_items.findFirst.mockResolvedValue({
+        id: 900,
+        status: 'ready',
+        kitchen_ticket_id: TICKET_ID,
+      });
+      h.txMock.kitchen_ticket_items.update = jest.fn().mockResolvedValue({});
+      h.txMock.kitchen_ticket_items.findMany.mockResolvedValue([{ status: 'cancelled' }]);
+      h.txMock.kitchen_tickets.update = jest.fn().mockResolvedValue({});
+      return h;
+    };
+
+    it.each([
+      ['desde la orden', {}],
+      ['desde la mesa (verificación bajo el lock)', { rejectSentOrDeliveredMessage: 'x' }],
+    ])('cancelarla %s quita la fila del KDS y libera la reserva', async (_label, opts) => {
+      const { service, txMock, stockLevelManager, kitchenFireService } = build();
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, opts);
+
+      expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect(txMock.kitchen_tickets.update).toHaveBeenCalledWith({
+        where: { id: TICKET_ID },
+        data: expect.objectContaining({ status: 'cancelled' }),
+      });
+      expect((stockLevelManager as any).releaseReservationQuantity).toHaveBeenCalledWith(
+        'order', ORDER_ID, 55, undefined, 2, 'cancelled', txMock,
+      );
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(kitchenFireService.emitTicketCancelledEvent).toHaveBeenCalledWith(TICKET_ID);
+      expect(txMock.order_items.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: ITEM_ID },
+          data: expect.objectContaining({ cancelled_at: expect.any(Date) }),
+        }),
+      );
+    });
+
+    it('si el ticket tiene otras líneas vivas, la cancelación emite ticket.updated', async () => {
+      const { service, txMock, kitchenFireService } = build();
+      txMock.kitchen_ticket_items.findMany.mockResolvedValue([{ status: 'cancelled' }, { status: 'pending' }]);
+
+      await service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, {
+        rejectSentOrDeliveredMessage: 'x',
+      });
+
+      expect(txMock.kitchen_tickets.update).not.toHaveBeenCalled();
+      expect((kitchenFireService as any).emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
+    });
+
+    it('la mesa sigue rechazando una fila de entrega ya entregada', async () => {
+      const { service, txMock } = build();
+      txMock.order_items.findFirst.mockResolvedValue({
+        delivered_at: new Date(),
+        inventory_consumed_at_fire: false,
+        kitchen_ticket_items: [{ status: 'delivered', is_delivery_only: true }],
+      });
+
+      await expect(
+        service.cancelOrderItem(ORDER_ID, ITEM_ID, 'se pidió por error', undefined, { rejectSentOrDeliveredMessage: 'bloqueada' }),
+      ).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' });
+      expect(txMock.order_items.update).not.toHaveBeenCalled();
+    });
   });
 
   it('si el pago entra después de la prelectura, el lock impide cancelar la línea', async () => {
@@ -3694,6 +3798,8 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       order_items: {
+        // Línea sin adiciones descontadas, salvo que la prueba diga otra cosa.
+        findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue(
           opts.activeItems ?? [{ total_price: 30000, order_item_taxes: [] }],
@@ -3989,6 +4095,56 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       }),
     );
     expect((result as any).id).toBe(ORDER_ID);
+  });
+
+  describe('QUI-1277 — adiciones de una línea de mostrador', () => {
+    // Línea de mostrador cuyas adiciones ya salieron con la venta: es la
+    // única que la reversa devuelve al inventario con sus adiciones.
+    const withAddon = (item: Record<string, unknown> = {}) => {
+      const ctx = buildService({
+        item: deliveredItem({
+          fulfillment_destination: 'stock',
+          addons_consumed_at: new Date('2026-09-10T11:00:00.000Z'),
+          ...item,
+        }),
+      });
+      ctx.txMock.order_items.findFirst.mockResolvedValue({
+        id: ITEM_ID, product_id: 11, product_variant_id: null, quantity: 2,
+        order_item_options: [
+          {
+            option_id: 5, option_name: 'Salsa', scope: 'per_unit', component_type: 'ingredient',
+            component_product_id: 500, component_variant_id: null, quantity: 3, uom: null,
+          },
+        ],
+      });
+      return ctx;
+    };
+    const moves = (stock: { updateStock: jest.Mock }) =>
+      stock.updateStock.mock.calls.map(([m]) => [m.product_id, m.quantity_change]);
+
+    it('vuelven al inventario con el producto', async () => {
+      const { service, stockLevelManager } = withAddon();
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2], [500, 6]]);
+    });
+
+    it('como merma no vuelve nada', async () => {
+      const { service, stockLevelManager } = withAddon();
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'se dañó', 'waste');
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('si las adiciones aún no se descontaron, solo vuelve el producto', async () => {
+      const { service, stockLevelManager } = withAddon({ addons_consumed_at: null });
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2]]);
+    });
+
+    it('una línea de cocina (KDS) no devuelve adiciones por esta vía', async () => {
+      const { service, stockLevelManager } = withAddon({ fulfillment_destination: 'kds' });
+      await service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'devolución', 'restock');
+      expect(moves(stockLevelManager)).toEqual([[11, 2]]);
+    });
   });
 
   it('entrega no comprometida libera reserva sin inventar stock', async () => {
@@ -6773,12 +6929,19 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
           },
     );
 
-    await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 });
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 }),
+    );
 
     expect(h.prismaMock.orders.update).toHaveBeenCalledWith({
       where: { id: 1 },
       data: { total_paid: 90, remaining_balance: 70 },
     });
+    // QUI-1284 — el abono es de quien lo recibió.
+    expect(h.prismaMock.payments.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
   });
 
   it('rechaza el abono con SPLIT_ACCOUNT_LOCKED si la orden tiene cuentas independientes', async () => {

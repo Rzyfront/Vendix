@@ -31,7 +31,6 @@ import {
   StickyHeaderActionButton,
 } from '../../../../../../shared/components';
 import { StickyHeaderComponent } from '../../../../../../shared/components/sticky-header/sticky-header.component';
-import { PqrService } from '../../../../../../shared/services/pqr.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
@@ -62,7 +61,6 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 export class PqrListPageComponent {
   private destroyRef = inject(DestroyRef);
   private readonly adminService = inject(PqrAdminService);
-  private readonly pqrService = inject(PqrService);
   private readonly authFacade = inject(AuthFacade);
   private readonly router = inject(Router);
   private readonly toastService = inject(ToastService);
@@ -384,11 +382,13 @@ export class PqrListPageComponent {
 
   // ── "New PQR" modal state ────────────────────────────────────────────────
   //
-  // The store-admin can also create PQRs of their own (e.g. escalations to
-  // Vendix Corp support). Pre-fills requester info from the auth facade so
-  // they don't have to type their name/email again. Uses the public
-  // `PqrService.createPublic()` endpoint — same channel visitors use, but
-  // surfaced inside the store-admin panel.
+  // The store-admin can create PQRs directed to Vendix Corp support.
+  // Pre-fills requester info from the auth facade and submits through
+  // the authenticated `POST /store/support/pqr` endpoint so the server
+  // stamps `source_channel = 'store_panel'` and pins the tenant from JWT.
+
+  readonly descriptionMinLength = 20;
+  readonly descriptionMaxLength = 5000;
 
   readonly showNewPqrModal = signal(false);
   readonly newPqrType = signal<PqrType>('PETITION');
@@ -397,6 +397,13 @@ export class PqrListPageComponent {
   readonly newPqrPriority = signal<PqrPriority>('P3');
   readonly newPqrSubmitting = signal(false);
   readonly newPqrError = signal<string | null>(null);
+
+  readonly descriptionTrimLength = computed(
+    () => this.newPqrDescription().trim().length,
+  );
+  readonly descriptionRemainingChars = computed(() =>
+    Math.max(0, this.descriptionMinLength - this.descriptionTrimLength()),
+  );
 
   // ── Requester fields captured by the modal ───────────────────────────
   // Pre-filled from the auth facade (the store-admin's own profile)
@@ -508,7 +515,7 @@ export class PqrListPageComponent {
     return (
       !this.newPqrSubmitting() &&
       this.newPqrTitle().trim().length >= 5 &&
-      this.newPqrDescription().trim().length >= 10 &&
+      this.descriptionTrimLength() >= this.descriptionMinLength &&
       this.newPqrRequesterFirstName().trim().length >= 2 &&
       this.newPqrRequesterLastName().trim().length >= 2 &&
       this.newPqrRequesterEmail().trim().length >= 5
@@ -519,27 +526,18 @@ export class PqrListPageComponent {
     if (!this.canSubmitNewPqr()) return;
     this.newPqrSubmitting.set(true);
     this.newPqrError.set(null);
-    this.pqrService
-      .createPublic({
+    this.adminService
+      .create({
         pqr_type: this.newPqrType(),
-        // Legacy fields still required by the public endpoint's auth
-        // layer; the backend uses them as fallback when the structured
-        // requester_* fields below aren't populated.
         name:
           `${this.newPqrRequesterFirstName()} ${this.newPqrRequesterLastName()}`.trim(),
         email: this.newPqrRequesterEmail().trim(),
         subject: this.newPqrTitle().trim(),
         description: this.newPqrDescription().trim(),
         priority: this.newPqrPriority(),
-        // Pass tenant context so the row lands under the requester's
-        // org/store, not under the Vendix platform org (which would
-        // hide it from the org-admin PQR oversight view).
-        organization_id: this.authFacade.userOrganization()?.id ?? undefined,
-        store_id: this.authFacade.userStore()?.id ?? undefined,
         // Structured requester fields — preferred over the legacy
-        // `name`/`email`/`phone` triplet. The backend stores them in
-        // dedicated columns so the Solicitante card on the detail
-        // page shows them without parsing the description.
+        // `name`/`email`/`phone` triplet. Tenant scope and origin
+        // channel are enforced server-side from the authenticated session.
         requester_first_name: this.newPqrRequesterFirstName().trim(),
         requester_last_name: this.newPqrRequesterLastName().trim(),
         requester_email: this.newPqrRequesterEmail().trim(),

@@ -337,6 +337,85 @@ describe('CatalogService reviews', () => {
       where: { product_id: 100, state: 'approved' },
     });
   });
+  describe('getCategories with_products (QUI-1292, filtros rápidos)', () => {
+    let storeIdSpy: jest.SpyInstance;
+    const categoriesFindMany = jest.fn();
+
+    beforeEach(() => {
+      storeIdSpy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      categoriesFindMany.mockReset().mockResolvedValue([
+        {
+          id: 3,
+          name: 'Bebidas',
+          slug: 'bebidas',
+          description: null,
+          image_url: null,
+          is_featured: true,
+        },
+      ]);
+      (prisma as any).categories = { findMany: categoriesFindMany };
+      (prisma as any).withoutScope = jest.fn(() => ({
+        products: { findMany: jest.fn().mockResolvedValue([]) },
+      }));
+    });
+    afterEach(() => storeIdSpy.mockRestore());
+
+    it('sin la opción conserva la consulta de siempre (activas, sin filtro de productos)', async () => {
+      const result = await service.getCategories();
+
+      expect(result.map((c) => c.name)).toEqual(['Bebidas']);
+      const args = categoriesFindMany.mock.calls[0][0];
+      expect(args.where).toEqual({ state: 'active' });
+      expect(args.orderBy).toEqual([{ is_featured: 'desc' }, { name: 'asc' }]);
+      expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('con la opción solo pide categorías con productos publicables y en stock', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { ecommerce: { catalog: { show_out_of_stock: false } } },
+      });
+
+      await service.getCategories({ with_products: true });
+
+      const args = categoriesFindMany.mock.calls[0][0];
+      expect(args.orderBy).toEqual([{ is_featured: 'desc' }, { name: 'asc' }]);
+      const products = args.where.product_categories.some.products;
+      expect(args.where.state).toBe('active');
+      expect(products).toMatchObject({
+        state: 'active',
+        available_for_ecommerce: true,
+        is_sellable: true,
+        is_ingredient: false,
+        usage_nature: 'sale',
+        lodging_unit_type: { is: null },
+      });
+      expect(products.AND).toEqual([
+        expect.objectContaining({
+          OR: expect.arrayContaining([{ stock_quantity: { gt: 0 } }]),
+        }),
+      ]);
+    });
+
+    it('si la tienda muestra agotados no filtra por stock', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { ecommerce: { catalog: { show_out_of_stock: true } } },
+      });
+
+      await service.getCategories({ with_products: true });
+
+      const products =
+        categoriesFindMany.mock.calls[0][0].where.product_categories.some.products;
+      expect(products.AND).toBeUndefined();
+      expect(products.available_for_ecommerce).toBe(true);
+    });
+
+    it('sin tienda resuelta no consulta nada', async () => {
+      storeIdSpy.mockReturnValue(undefined);
+
+      await expect(service.getCategories({ with_products: true })).resolves.toEqual([]);
+      expect(categoriesFindMany).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('CatalogService active promotions on listing', () => {
@@ -1795,5 +1874,98 @@ describe('CatalogQueryDto y paridad precio vista previa == público', () => {
     } finally {
       storeSpy.mockRestore();
     }
+  });
+});
+
+describe('CatalogService carta pública — agotado por existencia (QUI-1290)', () => {
+  const dish = (extra: object = {}) => ({
+    id: 1, name: 'Torta', slug: 'torta', base_price: 8000, sale_price: null, is_on_sale: false,
+    product_tax_assignments: [], is_combo: false, is_sellable: true, is_ingredient: false,
+    usage_nature: 'sale', state: 'active', available_for_ecommerce: true, lodging_unit_type: null,
+    product_images: [], _count: { product_variants: 0 }, product_type: 'physical',
+    track_inventory: true, is_batch_produced: false, stock_levels: [], product_variants: [],
+    ...extra,
+  });
+  const level = (quantity_available: number, product_variant_id: number | null = null) => ({
+    product_variant_id, quantity_available,
+  });
+  const variant = (quantity: number, track_inventory_override: boolean | null = null) => ({
+    track_inventory_override, stock_levels: [{ quantity_available: quantity }],
+  });
+
+  async function soldOut(products: object[], inventory: object = {}) {
+    const menusFindMany = jest.fn().mockResolvedValue([
+      {
+        id: 1, name: 'Carta', is_active: true, availability_windows: [],
+        sections: [{
+          id: 1, name: 'Platos', sort_order: 0, availability_windows: [],
+          items: products.map((product, i) => ({ id: i + 1, product_id: i + 1, sort_order: i, product })),
+        }],
+      },
+    ]);
+    const prisma = {
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({
+          industries: ['restaurant'],
+          store_settings: { settings: { inventory } },
+        }),
+      },
+    };
+    const checker = {
+      getDateInTimezone: () => ({ day: 1, hours: 12, minutes: 0 }),
+      isWindowActive: () => true,
+    };
+    const price = { resolvePrice: () => ({ unitBasePrice: 8000, unitPriceWithTax: 8000 }) };
+    const service = new CatalogService(
+      prisma as any, { menus: { findMany: menusFindMany } } as any,
+      { signUrl: jest.fn() } as any, price as any, new StorefrontPriceService(price as any),
+      {} as any, checker as any, {} as any, {} as any,
+    );
+    const spy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+    try {
+      const { menus } = await service.getPublicMenus();
+      // Una sola consulta de carta, sin importar cuántos platos tenga.
+      expect(menusFindMany).toHaveBeenCalledTimes(1);
+      return menus[0].sections[0].items.map((item: any) => item.is_sold_out);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it('sin existencia sale agotado; con existencia no', async () => {
+    expect(
+      await soldOut([
+        dish(),
+        dish({ stock_levels: [level(0)] }),
+        dish({ stock_levels: [level(0), level(2)] }),
+        dish({ is_sellable: false, stock_levels: [level(5)] }),
+      ]),
+    ).toEqual([true, true, false, true]);
+  });
+
+  it('nunca marca lo que no depende de su propia existencia', async () => {
+    expect(
+      await soldOut([
+        dish({ track_inventory: false }),
+        dish({ product_type: 'prepared' }),
+        dish({ product_type: 'service' }),
+        dish({ is_combo: true }),
+        dish({ is_batch_produced: true }),
+      ]),
+    ).toEqual([false, false, false, false, false]);
+  });
+
+  it('con variantes solo si ninguna se puede comprar', async () => {
+    expect(
+      await soldOut([
+        dish({ product_variants: [variant(0), variant(3)] }),
+        dish({ product_variants: [variant(0), variant(0, false)] }),
+        dish({ product_variants: [variant(0), variant(0)] }),
+      ]),
+    ).toEqual([false, false, true]);
+  });
+
+  it('tienda que permite vender sin existencia: no marca agotado', async () => {
+    expect(await soldOut([dish()], { allow_negative_stock: true })).toEqual([false]);
   });
 });

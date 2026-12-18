@@ -342,14 +342,27 @@ describe('Vexi closed tool catalog (F1)', () => {
 });
 
 describe('seedAIAgents — Vexi row (F1)', () => {
-  function fakeClient(vexiRow: Record<string, unknown> | null) {
-    const rows = new Map<string, any>([
-      ['vex', { key: 'vex', allowed_tools: [], denied_tools: ['ui_navigate'] }],
-    ]);
+  function fakeClient(
+    vexiRow: Record<string, unknown> | null,
+    vexTools: { allowed_tools: string[]; denied_tools: string[] } = {
+      allowed_tools: [],
+      denied_tools: ['ui_navigate'],
+    },
+  ) {
+    const rows = new Map<string, any>([['vex', { key: 'vex', ...vexTools }]]);
     if (vexiRow) rows.set('vexi', vexiRow);
     return {
       ai_agents: {
         findUnique: jest.fn(async ({ where }) => rows.get(where.key) ?? null),
+        findMany: jest.fn(async ({ where }) =>
+          [...rows.values()].filter((row) =>
+            where.OR.some((clause: Record<string, { hasSome: string[] }>) =>
+              Object.entries(clause).some(([column, { hasSome }]) =>
+                row[column].some((name: string) => hasSome.includes(name)),
+              ),
+            ),
+          ),
+        ),
         update: jest.fn(async ({ where, data }) => {
           rows.set(where.key, { ...rows.get(where.key), ...data });
         }),
@@ -407,5 +420,39 @@ describe('seedAIAgents — Vexi row (F1)', () => {
     await seedAIAgents(client as any);
     expect(client.ai_agents.update).not.toHaveBeenCalled();
     expect(client.rows.get('vex').denied_tools).toEqual(['ui_navigate']);
+  });
+
+  it('drops the retired tour tools from an existing vex row, keeps the rest, and is idempotent (QUI-1282)', async () => {
+    const client = fakeClient(null, {
+      allowed_tools: [],
+      denied_tools: [
+        'ui_navigate',
+        'ui_list_tours',
+        'ui_start_tour',
+        'ui_reset_tour',
+        'operator_choice',
+      ],
+    });
+    const first = await seedAIAgents(client as any);
+    expect(first.agentsWithRetiredToolsCleaned).toBe(1);
+    expect(client.rows.get('vex').denied_tools).toEqual([
+      'ui_navigate',
+      'operator_choice',
+    ]);
+
+    const second = await seedAIAgents(client as any);
+    expect(second.agentsWithRetiredToolsCleaned).toBe(0);
+    expect(client.ai_agents.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('never empties allowed_tools: an empty list would mean no filter', async () => {
+    const client = fakeClient(null, {
+      allowed_tools: ['ui_list_tours'],
+      denied_tools: [],
+    });
+    const result = await seedAIAgents(client as any);
+    expect(result.agentsWithRetiredToolsCleaned).toBe(0);
+    expect(client.ai_agents.update).not.toHaveBeenCalled();
+    expect(client.rows.get('vex').allowed_tools).toEqual(['ui_list_tours']);
   });
 });

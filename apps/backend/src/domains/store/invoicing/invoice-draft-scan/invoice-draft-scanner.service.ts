@@ -1438,15 +1438,17 @@ export class InvoiceDraftScannerService {
 
   private async attachExistingCustomer(result: InvoiceDraftScanResult): Promise<void> {
     const number = result.acquirer.document_number.value;
-    const organizationId = RequestContextService.getContext()?.organization_id;
-    if (!number || !organizationId) return;
+    const context = RequestContextService.getContext();
+    const organizationId = context?.organization_id;
+    const storeId = context?.store_id;
+    if (!number || !organizationId || !storeId) return;
     try {
-      // `findByDocumentInOrganization` es un `findFirst` (rol customer, no
-      // archivado): NO vincula a la tienda, a diferencia de CustomerLookupService.
+      // Solo clientes de esta tienda (rol customer, no archivados): QUI-1265.
       const customer = await this.customersService.findByDocumentInOrganization(
         organizationId,
         number,
         result.acquirer.document_type.value ?? undefined,
+        storeId,
       );
       result.acquirer.existing_customer_id =
         typeof customer?.id === 'number' ? customer.id : null;

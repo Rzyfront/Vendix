@@ -1,4 +1,10 @@
-import { stationBookingCharge, stationDepositMinimumCents, stationPrepayCents } from './station-booking-charge.util';
+import {
+  depositCoveredValueCents,
+  stationBookingCharge,
+  stationDepositMinimumCents,
+  stationDepositTerms,
+  stationPrepayCents,
+} from './station-booking-charge.util';
 
 describe('stationBookingCharge (QUI-1166)', () => {
   it('rental $400.000 + required deposit $200.000: pay at least $200.000 and at most $400.000', () => {
@@ -78,5 +84,26 @@ describe('stationDepositMinimumCents (paquete estaciones: anticipo mínimo)', ()
       min_cents: 20_000_000,
       max_cents: 40_000_000,
     });
+  });
+});
+
+describe('QUI-1283: datos para explicar el anticipo', () => {
+  it('stationDepositTerms exposes the leftover and the consumption flag only, with the session defaults', () => {
+    const station = { leftover_policy: 'minimum_spend', accumulates_consumption: false, deposit_exhausted_policy: 'recharge' };
+    expect(stationDepositTerms(station)).toEqual({ leftover_policy: 'minimum_spend', accumulates_consumption: false });
+    expect(stationDepositTerms(null)).toEqual({ leftover_policy: 'refund_or_credit', accumulates_consumption: true });
+  });
+
+  it('with minimum spend the rental never counts as paid by the deposit', () => {
+    const base = { leftover_policy: 'minimum_spend', rental_on_own_order: false };
+    expect(depositCoveredValueCents({ ...base, product_cents: 0, product_is_rental: false, rental_cents: 10000 })).toBe(0);
+    expect(depositCoveredValueCents({ ...base, product_cents: 8000, product_is_rental: true, rental_cents: 0 })).toBe(0);
+    expect(depositCoveredValueCents({ ...base, product_cents: 8000, product_is_rental: false, rental_cents: 10000 })).toBe(8000);
+  });
+
+  it('with a refundable leftover the rental counts unless it is charged on its own order', () => {
+    const base = { leftover_policy: 'refund_or_credit', product_cents: 8000, product_is_rental: false, rental_cents: 10000 };
+    expect(depositCoveredValueCents({ ...base, rental_on_own_order: false })).toBe(18000);
+    expect(depositCoveredValueCents({ ...base, rental_on_own_order: true })).toBe(8000);
   });
 });

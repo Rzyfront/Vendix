@@ -1173,17 +1173,19 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'User not found',
   },
+  // SUP_PQR_001/002 llegan a visitantes anónimos: el texto no nombra la causa
+  // interna; esa queda en el log de PqrService (QUI-1202).
   SUP_PQR_001: {
     code: 'SUP_PQR_001',
     httpStatus: 500,
     devMessage:
-      'Falta la organización plataforma de PQRS en la base de datos. Ejecuta los seeders para configurarla.',
+      'No pudimos procesar tu solicitud en este momento. Intenta de nuevo en unos minutos.',
   },
   SUP_PQR_002: {
     code: 'SUP_PQR_002',
     httpStatus: 500,
     devMessage:
-      'Falta el usuario anónimo de PQRS en la base de datos. Ejecuta los seeders para configurarlo.',
+      'No pudimos procesar tu solicitud en este momento. Intenta de nuevo en unos minutos.',
   },
   SUP_PQR_003: {
     code: 'SUP_PQR_003',
@@ -2119,6 +2121,38 @@ export const ErrorCodes = {
   // Política canónica: `settings.checkout.require_customer_data=true`. Una orden
   // POS sin cliente queda huérfana y no se puede cobrar, facturar ni atender
   // soporte. Se valida en backend ANTES de abrir la transacción de pago.
+  // QUI-1284 — código de vendedor
+  SELLER_CODE_REQUIRED_001: {
+    code: 'SELLER_CODE_REQUIRED_001',
+    httpStatus: 422,
+    devMessage: 'Digita el código de vendedor para registrar la venta',
+  },
+  SELLER_CODE_NOT_FOUND_001: {
+    code: 'SELLER_CODE_NOT_FOUND_001',
+    httpStatus: 422,
+    devMessage: 'Ese código de vendedor no existe en esta tienda',
+  },
+  SELLER_CODE_INACTIVE_001: {
+    code: 'SELLER_CODE_INACTIVE_001',
+    httpStatus: 422,
+    devMessage: 'Ese código pertenece a un usuario inactivo',
+  },
+  SELLER_CODE_TAKEN_001: {
+    code: 'SELLER_CODE_TAKEN_001',
+    httpStatus: 409,
+    devMessage: 'Ese código de vendedor ya lo tiene otra persona de la tienda',
+  },
+  SELLER_FEATURE_OFF_001: {
+    code: 'SELLER_FEATURE_OFF_001',
+    httpStatus: 422,
+    devMessage:
+      'Activa «Registrar ventas con código de vendedor» para corregir el vendedor',
+  },
+  SELLER_INVALID_001: {
+    code: 'SELLER_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'El vendedor debe ser un usuario activo de esta tienda',
+  },
   POS_CUSTOMER_REQUIRED_001: {
     code: 'POS_CUSTOMER_REQUIRED_001',
     httpStatus: 422,
@@ -9425,6 +9459,29 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La estación tiene productos asignados: reasígnalos a otra estación antes de eliminarla',
+  },
+  // QUI-1272 — voz del KDS. Códigos propios y no `SUBSCRIPTION_005/006`: esos
+  // abren el modal de planes del panel, y un aviso automático nunca debe tapar
+  // el tablero de cocina.
+  KDS_VOICE_DISABLED: {
+    code: 'KDS_VOICE_DISABLED',
+    httpStatus: 409,
+    devMessage: 'La voz del KDS está apagada en la configuración de la tienda',
+  },
+  KDS_VOICE_NOT_IN_PLAN: {
+    code: 'KDS_VOICE_NOT_IN_PLAN',
+    httpStatus: 403,
+    devMessage: 'El plan de la tienda no incluye voz con IA',
+  },
+  KDS_VOICE_QUOTA_EXHAUSTED: {
+    code: 'KDS_VOICE_QUOTA_EXHAUSTED',
+    httpStatus: 429,
+    devMessage: 'Se acabó el cupo de voz con IA de este mes',
+  },
+  KDS_VOICE_UNAVAILABLE: {
+    code: 'KDS_VOICE_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'No se pudo generar la voz en este momento',
   },
   KDS_SESSION_NOT_FOUND: {
     code: 'KDS_SESSION_NOT_FOUND',

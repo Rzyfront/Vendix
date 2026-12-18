@@ -1,16 +1,76 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Pipe, PipeTransform, signal } from '@angular/core';
+import {
+  ComponentFixture,
+  DeferBlockBehavior,
+  DeferBlockState,
+  TestBed,
+} from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { Router, provideRouter, RouterLink } from '@angular/router';
+import { Observable, of, Subject, throwError } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { MenusShowcaseComponent } from './menus-showcase.component';
+import {
+  EAGER_DISHES,
+  EAGER_SECTIONS,
+  LOADING_SKELETON_CARDS,
+  MenusShowcaseComponent,
+} from './menus-showcase.component';
 import {
   CatalogService,
   MenuItem,
+  MenuSection,
   PublicMenu,
   PublicMenusResponse,
 } from '../../services/catalog.service';
 import { CartService } from '../../services/cart.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
+import { WishlistService } from '../../services/wishlist.service';
+import { TableContextService } from '../../services/table-context.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+
+/** Sustituto del CurrencyPipe real (que depende del store de tenant). */
+@Pipe({ name: 'currency', standalone: true })
+class StubCurrencyPipe implements PipeTransform {
+  transform(value: unknown): string {
+    return String(value ?? '');
+  }
+}
+
+/** Carta disponible con `sectionCount` secciones de `perSection` platos. */
+function makeBigMenu(
+  id: number,
+  sectionCount: number,
+  perSection: number,
+): PublicMenu {
+  const sections: MenuSection[] = [];
+  for (let s = 1; s <= sectionCount; s++) {
+    const items: MenuItem[] = [];
+    for (let i = 1; i <= perSection; i++) {
+      items.push(makeItem(id * 1000 + s * 100 + i, { is_available_now: true }));
+    }
+    sections.push({
+      id: id * 100 + s,
+      name: `Sección ${s}`,
+      sort_order: s,
+      is_available_now: true,
+      next_available: null,
+      availability_windows: [],
+      items,
+    });
+  }
+  return {
+    id,
+    name: `Carta ${id}`,
+    is_active: true,
+    is_available_now: true,
+    next_available: null,
+    availability_windows: [],
+    sections,
+  };
+}
 
 /** Minimal product shape attached to each item (only fields the showcase reads). */
 function makeItem(
@@ -91,12 +151,17 @@ describe('MenusShowcaseComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: CatalogService,
           useValue: { getMenus: () => of(getMenus$) },
         },
         { provide: CartService, useValue: {} },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
         { provide: ToastService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: TableContextService, useValue: { isOpenTab: signal(false), isActive: signal(false), hideDineInPurchase: signal(false) } },
       ],
     });
     fixture = TestBed.createComponent(MenusShowcaseComponent);
@@ -127,7 +192,7 @@ describe('MenusShowcaseComponent', () => {
 
     expect(component.renderCartas().length).toBe(2);
     expect(component.renderCartas()[0].menu.id).toBe(1);
-    expect(component.renderCartas()[0].dishes.length).toBe(2);
+    expect(component.renderCartas()[0].sections[0].dishes.length).toBe(2);
     expect(component.renderCartas()[1].menu.id).toBe(2);
     expect(component.showFallback()).toBeFalse();
   });
@@ -168,5 +233,376 @@ describe('MenusShowcaseComponent', () => {
     expect(component.renderCartas().length).toBe(0);
     expect(component.fallbackMenu()).toBeNull();
     expect(component.showFallback()).toBeFalse();
+  });
+
+  it('(d) QUI-1291: carta de 3 secciones y 21 platos se muestra completa, sin tope de 8', () => {
+    configureWith([makeBigMenu(1, 3, 7)], { day_of_week: 2, minutes: 600 });
+
+    const [carta] = component.renderCartas();
+    expect(carta.sections.map((s) => s.name)).toEqual([
+      'Sección 1',
+      'Sección 2',
+      'Sección 3',
+    ]);
+    const total = carta.sections.reduce((n, s) => n + s.dishes.length, 0);
+    expect(total).toBe(21);
+    // Carta pequeña (≤ 4 secciones): todo se pinta de una vez.
+    expect(carta.sections.every((s) => s.eager)).toBeTrue();
+  });
+
+  it('(e) QUI-1291: carta de 9 secciones → 4 inmediatas y 5 diferidas', () => {
+    configureWith([makeBigMenu(1, 9, 3)], { day_of_week: 2, minutes: 600 });
+
+    const sections = component.renderCartas()[0].sections;
+    expect(sections.length).toBe(9);
+    expect(sections.filter((s) => s.eager).length).toBe(EAGER_SECTIONS);
+    expect(sections.slice(0, 4).every((s) => s.eager)).toBeTrue();
+    expect(sections.slice(4).some((s) => s.eager)).toBeFalse();
+  });
+
+  it('(f) QUI-1291: el tope de 4 secciones inmediatas cuenta a lo largo de las cartas', () => {
+    configureWith(
+      [makeBigMenu(1, 3, 2), makeBigMenu(2, 3, 2)],
+      { day_of_week: 2, minutes: 600 },
+    );
+
+    const eager = component
+      .renderCartas()
+      .flatMap((c) => c.sections)
+      .map((s) => s.eager);
+    expect(eager).toEqual([true, true, true, true, false, false]);
+  });
+
+  it('(h) QUI-1291: 4 secciones de 25 platos → solo la primera inmediata (tope de platos)', () => {
+    configureWith([makeBigMenu(1, 4, 25)], { day_of_week: 2, minutes: 600 });
+
+    const eager = component.renderCartas()[0].sections.map((s) => s.eager);
+    expect(eager).toEqual([true, false, false, false]);
+  });
+
+  it('(i) QUI-1291: desde la primera sección diferida, las siguientes también (orden)', () => {
+    const menu = makeBigMenu(1, 3, 2);
+    menu.sections[0].items = makeBigMenu(9, 1, 10).sections[0].items;
+    menu.sections[1].items = makeBigMenu(8, 1, EAGER_DISHES).sections[0].items;
+    configureWith([menu], { day_of_week: 2, minutes: 600 });
+
+    // 10 + 24 > 24 → la 2.ª se difiere; la 3.ª (2 platos) también, para no
+    // pintarse antes que la 2.ª.
+    const eager = component.renderCartas()[0].sections.map((s) => s.eager);
+    expect(eager).toEqual([true, false, false]);
+  });
+
+  it('(g) QUI-1291: el fallback (sin carta disponible) conserva el tope `limit`', () => {
+    const items = Array.from({ length: 12 }, (_, i) =>
+      makeItem(500 + i, { is_available_now: false }),
+    );
+    const closed = makeMenu(5, {
+      is_available_now: false,
+      next_available: { day_of_week: 3, start_time: '08:00' },
+      items,
+    });
+    configureWith([closed], { day_of_week: 2, minutes: 600 });
+
+    expect(component.renderCartas().length).toBe(0);
+    expect(component.fallbackMenu()?.dishes.length).toBe(8);
+  });
+});
+
+describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () => {
+  let fixture: ComponentFixture<MenusShowcaseComponent>;
+
+  async function render(
+    menus: PublicMenu[],
+    response$?: Observable<{ success: boolean; data: PublicMenusResponse }>,
+    table = { isOpenTab: signal(false), isAddingOrder: signal(false) },
+  ): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [MenusShowcaseComponent],
+      providers: [
+        provideRouter([]),
+        {
+          provide: CatalogService,
+          useValue: {
+            getMenus: () =>
+              response$ ??
+              of(makeResponse({ day_of_week: 2, minutes: 600 }, menus)),
+          },
+        },
+        { provide: CartService, useValue: {} },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
+        { provide: ToastService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        {
+          provide: TableContextService,
+          useValue: {
+            hideDineInPurchase: signal(false),
+            isActive: signal(false),
+            ...table,
+          },
+        },
+      ],
+      deferBlockBehavior: DeferBlockBehavior.Manual,
+    });
+    TestBed.overrideComponent(MenusShowcaseComponent, {
+      remove: { imports: [CurrencyPipe] },
+      add: { imports: [StubCurrencyPipe] },
+    });
+    fixture = TestBed.createComponent(MenusShowcaseComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  const realSections = () =>
+    fixture.nativeElement.querySelectorAll(
+      '.carta-section:not(.carta-section--placeholder)',
+    ).length;
+  const placeholders = () =>
+    fixture.nativeElement.querySelectorAll('.carta-section--placeholder').length;
+  const dishCards = () =>
+    fixture.nativeElement.querySelectorAll('.dish-card').length;
+
+  it('carta de 9 secciones: 4 secciones reales + 5 placeholders; al cargar, las 9', async () => {
+    await render([makeBigMenu(1, 9, 5)]);
+
+    expect(realSections()).toBe(4);
+    expect(placeholders()).toBe(5);
+    expect(dishCards()).toBe(20);
+    // El placeholder conserva el nombre y una tarjeta-esqueleto por plato
+    // (misma grilla) para reservar la altura.
+    expect(
+      fixture.nativeElement.querySelectorAll('.dish-skeleton').length,
+    ).toBe(25);
+
+    const blocks = await fixture.getDeferBlocks();
+    expect(blocks.length).toBe(5);
+    for (const block of blocks) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+
+    expect(realSections()).toBe(9);
+    expect(placeholders()).toBe(0);
+    expect(dishCards()).toBe(45);
+  });
+
+  it('carta de 3 secciones y 20 platos: todo de una vez, sin bloques diferidos', async () => {
+    const menu = makeBigMenu(1, 3, 7);
+    menu.sections[2].items = menu.sections[2].items.slice(0, 6);
+    await render([menu]);
+
+    expect(realSections()).toBe(3);
+    expect(placeholders()).toBe(0);
+    expect(dishCards()).toBe(20);
+    expect((await fixture.getDeferBlocks()).length).toBe(0);
+    const names = Array.from(
+      fixture.nativeElement.querySelectorAll('.carta-section__name'),
+    ).map((el) => (el as HTMLElement).textContent?.trim());
+    expect(names).toEqual(['Sección 1', 'Sección 2', 'Sección 3']);
+  });
+
+  it('medición: 4 secciones de 25 platos → 25 tarjetas iniciales (no 100); al cargar, 100', async () => {
+    await render([makeBigMenu(1, 4, 25)]);
+
+    // Tarjetas reales en el primer render: solo la 1.ª sección (25 ≤ tope
+    // efectivo); sin el tope de platos serían 100.
+    expect(dishCards()).toBe(25);
+    expect(realSections()).toBe(1);
+    expect(placeholders()).toBe(3);
+
+    const blocks = await fixture.getDeferBlocks();
+    for (const block of blocks) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+    expect(dishCards()).toBe(100);
+  });
+
+  it('mientras carga /menus pinta su esqueleto (altura estable) y luego la carta', async () => {
+    const response$ = new Subject<{
+      success: boolean;
+      data: PublicMenusResponse;
+    }>();
+    await render([], response$);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('.menus-section--loading')).not.toBeNull();
+    expect(host.querySelectorAll('.dish-skeleton').length).toBe(
+      LOADING_SKELETON_CARDS,
+    );
+
+    response$.next(
+      makeResponse({ day_of_week: 2, minutes: 600 }, [makeBigMenu(1, 2, 3)]),
+    );
+    fixture.detectChanges();
+
+    expect(host.querySelector('.menus-section--loading')).toBeNull();
+    expect(dishCards()).toBe(6);
+  });
+
+  it('si /menus no trae cartas, el esqueleto desaparece y no queda nada', async () => {
+    const response$ = new Subject<{
+      success: boolean;
+      data: PublicMenusResponse;
+    }>();
+    await render([], response$);
+    response$.next(makeResponse({ day_of_week: 2, minutes: 600 }, []));
+    fixture.detectChanges();
+
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('section'),
+    ).toBeNull();
+  });
+
+  it('mesa: los botones rápidos se marcan desactivados mientras se envía un plato', async () => {
+    const table = { isOpenTab: signal(true), isAddingOrder: signal(false) };
+    await render([makeBigMenu(1, 1, 2)], undefined, table);
+    const disabled = () =>
+      fixture.nativeElement.querySelectorAll(
+        '.dish-quick-btn[aria-disabled="true"]',
+      ).length;
+    expect(disabled()).toBe(0);
+    table.isAddingOrder.set(true);
+    fixture.detectChanges();
+    expect(disabled()).toBe(2);
+    table.isAddingOrder.set(false);
+    fixture.detectChanges();
+    expect(disabled()).toBe(0);
+  });
+
+  it('«Ver nuestras cartas» lleva a /cartas', async () => {
+    await render([makeBigMenu(1, 2, 2)]);
+
+    const cta = fixture.debugElement
+      .queryAll(By.directive(RouterLink))
+      .find((de) =>
+        (de.nativeElement as HTMLElement).textContent?.includes(
+          'Ver nuestras cartas',
+        ),
+      );
+    expect(cta).withContext('botón Ver nuestras cartas').toBeTruthy();
+    expect(cta!.injector.get(RouterLink).urlTree?.toString()).toBe('/cartas');
+  });
+});
+
+describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)', () => {
+  let component: MenusShowcaseComponent;
+  let router: Router;
+  let addProduct: jasmine.Spy;
+  let hasOptions: jasmine.Spy;
+  let toastSuccess: jasmine.Spy;
+  let toastError: jasmine.Spy;
+  const isActive = signal(false);
+  const isOpenTab = signal(false);
+  const isAddingOrder = signal(false);
+
+  beforeEach(() => {
+    isActive.set(false);
+    isOpenTab.set(false);
+    isAddingOrder.set(false);
+    toastError = jasmine.createSpy('error');
+    addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
+    hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
+    toastSuccess = jasmine.createSpy('success');
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CatalogService, useValue: { getMenus: () => of(makeResponse({ day_of_week: 1, minutes: 0 }, [])) } },
+        { provide: CartService, useValue: { addProduct } },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
+        { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: TableContextService, useValue: { isOpenTab, isActive, isAddingOrder, hideDineInPurchase: signal(false) } },
+      ],
+    });
+    router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+    component = TestBed.createComponent(MenusShowcaseComponent).componentInstance;
+  });
+
+  it('el texto es siempre «Agregar a la orden»', () => {
+    expect(component.quickLabel()).toBe('Agregar a la orden');
+  });
+
+  it('plato simple: agrega y confirma sin abrir el detalle', () => {
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('Plato agregado a la orden');
+  });
+
+  it('mesa activa sin cuenta abierta (addProduct no agrega): no confirma', () => {
+    isActive.set(true);
+    addProduct.and.returnValue(undefined);
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('mesa con cuenta abierta: envía el pedido una vez y deja el aviso a addProduct', () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    let sent = 0;
+    addProduct.and.returnValue(
+      new Observable((observer) => {
+        sent++;
+        observer.next({ success: true });
+        observer.complete();
+      }),
+    );
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(sent).toBe(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('mesa: mientras se envía un plato, los demás botones esperan; fuera de la mesa no', () => {
+    isAddingOrder.set(true);
+    expect(component.quickAddBusy()).toBeFalse();
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+
+    isOpenTab.set(true);
+    isActive.set(true);
+    expect(component.quickAddBusy()).toBeTrue();
+    const click = new Event('click', { cancelable: true });
+    component.onQuickAdd(click, makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(click.defaultPrevented).toBeTrue(); // tampoco abre el detalle
+
+    isAddingOrder.set(false);
+    component.onQuickAdd(new Event('click'), makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(2);
+  });
+
+  it('si el servidor rechaza, avisa el error y no confirma', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(toastError).toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('plato con variantes: abre el selector, no agrega ni navega', () => {
+    const item = makeItem(2);
+    item.product!.has_variants = true;
+    component.onQuickAdd(new Event('click'), item);
+    expect(component.selectorSlug()).toBe('plato-2');
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it('plato con adiciones obligatorias: abre el selector para elegirlas', () => {
+    hasOptions.and.returnValue(true);
+    component.onQuickAdd(new Event('click'), makeItem(3));
+    expect(component.selectorSlug()).toBe('plato-3');
+    expect(addProduct).not.toHaveBeenCalled();
+  });
+
+  it('plato agotado: no se agrega', () => {
+    const item = { ...makeItem(4), is_sold_out: true } as MenuItem;
+    component.onQuickAdd(new Event('click'), item);
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(component.selectorSlug()).toBeNull();
   });
 });

@@ -119,6 +119,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'account_email_verification is a locked mandatory flow; its welcome asks «Bienvenida» (welcomeDefaultOnResend)',
   'domains/auth/auth.service.ts#deliverPasswordResetEmail#sendPasswordResetEmail':
     'callers ask account_password_reset first (forgotPasswordCustomer); the staff reset is an account email',
+  'domains/auth/auth.service.ts#notifyAccountLocked#sendEmail':
+    'mandatory account security email (login lockout, QUI-1264): the holder needs it to regain access, so no store can turn it off',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
@@ -127,6 +129,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'the hub sender itself: every caller passes the flow already resolved',
   'domains/store/service-sessions/service-sessions.service.ts#sendDefaultAccessEmail#sendEmail':
     'its caller asks service_session_link and only falls back to the default email',
+  'domains/support/pqr/pqr-email.service.ts#notifyVendixOfStoreFollowUp#sendEmail':
+    'goes to the Vendix support inbox about a request the store filed to Vendix: not a notice of the store',
 };
 
 /**

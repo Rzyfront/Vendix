@@ -7,6 +7,8 @@ export interface StoreUser {
   phone?: string;
   /** Usuario de WhatsApp en esta tienda, sin «@» (QUI-1257). */
   whatsapp_username?: string | null;
+  /** QUI-1284 — Código de vendedor (mayúsculas), null si no tiene. */
+  seller_code?: string | null;
   state: StoreUserState;
   last_login?: string;
   created_at: string;
@@ -73,13 +75,12 @@ export interface CreateStoreUserDto {
   password: string;
   username?: string;
   /**
-   * QUI-581 — Rol operativo con el que nace el usuario. Opcional: el backend
-   * (`CreateStoreUserDto.role`) ya lo aceptaba y validaba contra
-   * `ASSIGNABLE_STORE_USER_ROLES`, pero el modal nunca lo enviaba, así que todo
-   * usuario nacía `employee` y sólo podía corregirse en el modal de edición.
+   * QUI-1276 — Rol con el que nace el usuario, tomado de `GET /store/roles`.
+   * El backend lo autoriza igual que al editar.
    */
-  role?: string;
+  role_id?: number;
   whatsapp_username?: string | null;
+  seller_code?: string | null;
 }
 
 export interface UpdateStoreUserDto {
@@ -90,6 +91,8 @@ export interface UpdateStoreUserDto {
   phone?: string;
   /** Vacío = quitarlo. */
   whatsapp_username?: string | null;
+  /** QUI-1284 — null = quitarlo. */
+  seller_code?: string | null;
 }
 
 export interface UpdateUserRolesDto {

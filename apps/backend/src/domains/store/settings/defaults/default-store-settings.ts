@@ -155,6 +155,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // DTO garantiza que nunca se guarde true con allow_alias_sales=false.
       allow_alias_sales: false,
       alias_sales_as_default: false,
+      // QUI-1284 — código de vendedor en el cobro, apagado por defecto.
+      seller_code_enabled: false,
+      seller_code_required: false,
       business_hours: getDefaultBusinessHours(),
       schedule_mode: 'continuous',
       enable_schedule_validation: false,
@@ -187,6 +190,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_closing_count: true,
         track_non_cash_payments: true,
         blind_close: false,
+        include_products_in_close: false,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo
@@ -560,6 +564,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       qr_scan_behavior: 'menu_only',
       qr_auto_fire: false,
       kitchen_mode: 'virtual',
+      kds_voice_enabled: false,
+      kds_delivery_mode: 'off',
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

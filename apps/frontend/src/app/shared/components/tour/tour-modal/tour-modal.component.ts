@@ -12,7 +12,7 @@ import {
 
 import { ButtonComponent } from '../../button/button.component';
 import { TourService, TourStep, TourConfig } from '../services/tour.service';
-import { POS_TOUR_CONFIG } from '../configs/pos-tour.config';
+import { UiScaleService } from '../../../../core/services/ui-scale.service';
 
 interface SpotlightPosition {
   top: number;
@@ -534,9 +534,10 @@ interface SpotlightPosition {
 export class TourModalComponent {
   private tourService = inject(TourService);
   private destroyRef = inject(DestroyRef);
+  private uiScale = inject(UiScaleService);
 
   readonly isOpen = model<boolean>(false);
-  readonly tourConfig = input<TourConfig>(POS_TOUR_CONFIG);
+  readonly tourConfig = input.required<TourConfig>();
   readonly completed = output<void>();
   readonly skipped = output<void>();
 
@@ -732,11 +733,6 @@ export class TourModalComponent {
       }
 
       if (isTargetClicked) {
-        // Mobile: Close sidebar after clicking sidebar link
-        if (this.isMobile() && target?.includes('app-sidebar')) {
-          setTimeout(() => this.closeMobileSidebarForTour(), 100);
-        }
-
         // Wait a moment for the action to take effect
         await new Promise((resolve) => setTimeout(resolve, 200));
 
@@ -774,15 +770,7 @@ export class TourModalComponent {
 
     this.clearSpotlight();
 
-    // Mobile: Open sidebar if target is in sidebar
     const currentStep = this.currentStep();
-    const deviceSelector = this.getDeviceSelector(currentStep?.target);
-    if (this.isMobile() && deviceSelector?.includes('app-sidebar')) {
-      await this.openMobileSidebarForTour();
-      // Wait for sidebar animation to complete
-      await this.delay(200);
-    }
-
     if (currentStep?.beforeShow) {
       try {
         await currentStep.beforeShow();
@@ -798,7 +786,6 @@ export class TourModalComponent {
     ) {
       const deviceSelector = this.getDeviceSelector(currentStep.target);
       if (deviceSelector) {
-        // On mobile, DON'T scroll to top for dynamic elements - they need to be in viewport
         if (this.isMobile()) {
           window.scrollTo({ top: 0, behavior: 'instant' });
           await this.delay(150);
@@ -826,11 +813,6 @@ export class TourModalComponent {
     timeout = 8000,
   ): Promise<boolean> {
     return new Promise((resolve) => {
-      // Check if this is a dynamic element
-      const isDynamicElement =
-        selector.includes('.product-card') ||
-        selector.includes('pos-product-selection');
-
       const check = () => {
         // Support multiple selectors separated by comma
         const selectors = selector.split(',').map((s) => s.trim());
@@ -852,14 +834,9 @@ export class TourModalComponent {
 
       if (check()) return;
 
-      let attempts = 0;
-      // For dynamic elements, check more frequently (every 50ms instead of 100ms)
-      const checkInterval = isDynamicElement ? 50 : 100;
-      const maxAttempts = timeout / checkInterval;
-
-      // On mobile, scroll down periodically ONLY for non-dynamic elements
+      // On mobile, scroll down periodically
       let scrollInterval: any = null;
-      if (this.isMobile() && !isDynamicElement) {
+      if (this.isMobile()) {
         let scrollY = 0;
         const maxScroll = document.body.scrollHeight - window.innerHeight;
         scrollInterval = setInterval(() => {
@@ -871,7 +848,6 @@ export class TourModalComponent {
       }
 
       const observer = new MutationObserver(() => {
-        attempts++;
         if (check()) {
           if (scrollInterval) clearInterval(scrollInterval);
           observer.disconnect();
@@ -977,11 +953,13 @@ export class TourModalComponent {
   }
 
   private positionTooltip(elementRect: DOMRect): void {
+    // QUI-1229: las mismas medidas del CSS, que siguen el tamaño de la interfaz.
+    const px = (value: number) => value * this.uiScale.factor();
     const tooltipWidth = this.isMobile()
-      ? Math.min(window.innerWidth - 24, 340)
-      : 320;
-    const tooltipHeight = this.isMobile() ? 240 : 190;
-    const margin = this.isMobile() ? 12 : 16;
+      ? Math.min(window.innerWidth - px(24), px(340))
+      : px(320);
+    const tooltipHeight = px(this.isMobile() ? 240 : 190);
+    const margin = px(this.isMobile() ? 12 : 16);
 
     if (this.isMobile()) {
       // Mobile: Smart positioning - place tooltip to NOT overlap the target element
@@ -996,24 +974,14 @@ export class TourModalComponent {
       const availableLeft = margin + safeAreaLeft;
       const availableRight = window.innerWidth - margin - safeAreaRight;
 
-      // Check if target is in bottom footer (checkout button) by checking selector
-      const deviceSelector = this.getDeviceSelector(this.currentStep()?.target);
-      const isFooterTarget =
-        deviceSelector?.includes('pos-mobile-footer') ||
-        deviceSelector?.includes('checkout-btn');
-
       let top: number;
       let left: number;
 
-      if (isFooterTarget && elementRect.bottom > availableBottom - 100) {
-        // Footer checkout button - place tooltip ABOVE to avoid blocking
-        top = elementRect.top - tooltipHeight - margin;
-        left = elementRect.left + elementRect.width / 2 - tooltipWidth / 2;
-      } else if (
+      if (
         elementRect.bottom + tooltipHeight + margin <
         availableBottom
       ) {
-        // DEFAULT: Place BELOW target first (better for sidebar, products, etc.)
+        // DEFAULT: Place BELOW target first
         top = elementRect.bottom + margin;
         left = elementRect.left + elementRect.width / 2 - tooltipWidth / 2;
       } else if (elementRect.top - tooltipHeight - margin > availableTop) {
@@ -1081,11 +1049,13 @@ export class TourModalComponent {
   }
 
   private centerTooltip(): void {
+    // QUI-1229: las mismas medidas del CSS, que siguen el tamaño de la interfaz.
+    const px = (value: number) => value * this.uiScale.factor();
     const tooltipWidth = this.isMobile()
-      ? Math.min(window.innerWidth - 24, 340)
-      : 320;
-    const tooltipHeight = this.isMobile() ? 240 : 200;
-    const margin = this.isMobile() ? 12 : 16;
+      ? Math.min(window.innerWidth - px(24), px(340))
+      : px(320);
+    const tooltipHeight = px(this.isMobile() ? 240 : 200);
+    const margin = px(this.isMobile() ? 12 : 16);
 
     if (this.isMobile()) {
       // Mobile: Center in upper portion of screen, avoid blocking important content
@@ -1231,23 +1201,12 @@ export class TourModalComponent {
     ) {
       const deviceSelector = this.getDeviceSelector(currentStep.target);
       if (deviceSelector) {
-        // Check if this is a dynamic element (generated by ngFor like product cards)
-        const isDynamicElement =
-          deviceSelector.includes('.product-card') ||
-          deviceSelector.includes('pos-product-selection');
-
-        // On mobile, DON'T scroll to top for dynamic elements - they need to be in viewport
-        if (this.isMobile() && !isDynamicElement) {
+        if (this.isMobile()) {
           window.scrollTo({ top: 0, behavior: 'instant' });
           await this.delay(150);
         }
 
-        // Use longer timeout for dynamic elements (API call + Angular rendering)
-        const timeout = this.isMobile()
-          ? isDynamicElement
-            ? 10000
-            : 6000
-          : 8000;
+        const timeout = this.isMobile() ? 6000 : 8000;
         const found = await this.waitForElement(deviceSelector, timeout);
         if (found) {
           await this.delay(100);
@@ -1263,41 +1222,6 @@ export class TourModalComponent {
 
   private delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  private async openMobileSidebarForTour(): Promise<void> {
-    // Try multiple selectors for the hamburger button
-    const selectors = [
-      'button[aria-label="Abrir menú"]', // Mobile button with logo
-      'button[aria-label="Toggle sidebar"]', // Desktop hamburger
-      'header button:first-child', // First button in header
-      '.desktop-menu-btn', // Desktop menu button class
-    ];
-
-    for (const selector of selectors) {
-      const button = document.querySelector(selector) as HTMLElement;
-      if (button) {
-        button.click();
-        return;
-      }
-    }
-  }
-
-  private closeMobileSidebarForTour(): void {
-    const sidebar = document.querySelector('app-sidebar') as HTMLElement;
-    if (!sidebar) return;
-
-    // Close the mobile sidebar by clicking the close button or backdrop
-    const closeButton = document.querySelector(
-      '.sidebar-mobile-close',
-    ) as HTMLElement;
-    const backdrop = document.querySelector('.sidebar-backdrop') as HTMLElement;
-
-    if (closeButton) {
-      closeButton.click();
-    } else if (backdrop) {
-      backdrop.click();
-    }
   }
 
   /**

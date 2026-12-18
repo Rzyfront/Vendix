@@ -11,7 +11,11 @@ import {
   MaxLength,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../../sellers/seller-code.util';
 import { PaymentLegDto } from '../../../payments/dto/payment-leg.dto';
 
 export enum PaymentType {
@@ -72,6 +76,15 @@ export class PayOrderDto {
   @Min(1)
   @Type(() => Number)
   bank_account_id?: number;
+
+  /**
+   * QUI-1284 — código de vendedor digitado en el POS al cobrar una orden
+   * guardada que no tiene vendedor. Lo valida el servidor; nunca es obligatorio.
+   */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 
   /**
    * Cobro multimétodo de contado: 2..5 tramos cuya suma debe ser igual al

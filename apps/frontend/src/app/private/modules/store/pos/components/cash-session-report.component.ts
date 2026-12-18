@@ -24,6 +24,23 @@ export const CASH_METHOD_LABELS: Record<string, string | undefined> = {
   unknown: 'Sin especificar',
 };
 
+/**
+ * QUI-1288 — ¿la sesión tuvo descuentos? Sin órdenes con descuento ni monto,
+ * la pantalla dice «Sin descuentos» en vez de «Total (0 órdenes) $0».
+ */
+export function cashReportHasDiscounts(
+  d: CashSessionCloseReport['discounts'] | null | undefined,
+): boolean {
+  if (!d) return false;
+  return (
+    Number(d.orders_with_discount ?? 0) > 0 ||
+    Number(d.total ?? 0) !== 0 ||
+    (d.promotions?.length ?? 0) > 0 ||
+    (d.coupons?.length ?? 0) > 0 ||
+    Number(d.other?.count ?? 0) > 0
+  );
+}
+
 export function cashMethodLabel(method: string): string {
   return CASH_METHOD_LABELS[method] ?? method;
 }
@@ -368,34 +385,38 @@ export function cashDiffLabel(diff: number | null | undefined): string {
 
       }
 
-      <!-- Descuentos -->
+      <!-- Descuentos (Rafael 17-dic: sin descuentos, una línea y no un total en cero) -->
       <section class="csr-sec">
         <h3 class="csr-title">Descuentos</h3>
-        <div class="csr-row csr-strong">
-          <span>Total ({{ r.discounts.orders_with_discount }} órdenes)</span>
-          <span class="csr-num">{{ r.discounts.total | currency }}</span>
-        </div>
-        @for (p of r.discounts.promotions; track p.name) {
-          <div class="csr-row csr-sub">
-            <span>Promoción: {{ p.name }} ({{ p.count }})</span>
-            <span class="csr-num">{{ p.total | currency }}</span>
+        @if (hasDiscounts()) {
+          <div class="csr-row csr-strong">
+            <span>Total ({{ r.discounts.orders_with_discount }} {{ r.discounts.orders_with_discount === 1 ? 'orden' : 'órdenes' }})</span>
+            <span class="csr-num">{{ r.discounts.total | currency }}</span>
           </div>
-        } @empty {
-          <p class="csr-empty">Sin promociones</p>
-        }
-        @for (c of r.discounts.coupons; track c.code) {
-          <div class="csr-row csr-sub">
-            <span>Cupón: {{ c.code }} ({{ c.count }})</span>
-            <span class="csr-num">{{ c.total | currency }}</span>
-          </div>
-        } @empty {
-          <p class="csr-empty">Sin cupones</p>
-        }
-        @if (r.discounts.other.count > 0) {
-          <div class="csr-row csr-sub">
-            <span>Otros descuentos ({{ r.discounts.other.count }})</span>
-            <span class="csr-num">{{ r.discounts.other.total | currency }}</span>
-          </div>
+          @for (p of r.discounts.promotions; track p.name) {
+            <div class="csr-row csr-sub">
+              <span>Promoción: {{ p.name }} ({{ p.count }})</span>
+              <span class="csr-num">{{ p.total | currency }}</span>
+            </div>
+          } @empty {
+            <p class="csr-empty">Sin promociones</p>
+          }
+          @for (c of r.discounts.coupons; track c.code) {
+            <div class="csr-row csr-sub">
+              <span>Cupón: {{ c.code }} ({{ c.count }})</span>
+              <span class="csr-num">{{ c.total | currency }}</span>
+            </div>
+          } @empty {
+            <p class="csr-empty">Sin cupones</p>
+          }
+          @if (r.discounts.other.count > 0) {
+            <div class="csr-row csr-sub">
+              <span>Otros descuentos ({{ r.discounts.other.count }})</span>
+              <span class="csr-num">{{ r.discounts.other.total | currency }}</span>
+            </div>
+          }
+        } @else {
+          <p class="csr-empty" data-testid="csr-no-discounts">Sin descuentos</p>
         }
       </section>
     </div>
@@ -465,6 +486,7 @@ export class CashSessionReportComponent {
     return closed ? formatStoreDateTime(closed, this.settings.timezone()) : '';
   });
   readonly hasNew = computed(() => cashReportHasNew(this.report()));
+  readonly hasDiscounts = computed(() => cashReportHasDiscounts(this.report().discounts));
   readonly sales = computed(() => cashReportSales(this.report()));
   readonly cancelled = computed(() => {
     const c = this.report().sales_summary?.cancelled;

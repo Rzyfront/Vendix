@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentType } from './dto';
@@ -527,8 +528,15 @@ describe('OrderFlowService.confirmPayment — payment_registered + state_changed
     const { service, orderHistoryService } = buildHarness();
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder());
 
-    await service.confirmPayment(ORDER_ID);
+    await RequestContextService.runIsolated(
+      { store_id: 1, organization_id: 1, user_id: 33, roles: ['cashier'] } as any,
+      () => service.confirmPayment(ORDER_ID),
+    );
 
+    // QUI-1284 — cobra quien confirma el pago pendiente.
+    expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
     expect(orderHistoryService.record).toHaveBeenCalledWith(
       prismaMock,
       expect.objectContaining({
@@ -967,6 +975,73 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
   });
 });
 
+describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-1278)', () => {
+  const ORDER_ID = 2001;
+  const ITEM_ID = 701;
+
+  it('si otro toque ya la entregó mientras esperaba el lock, no vuelve a estampar, descontar ni registrar historial', async () => {
+    const prismaMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_items: {
+        findFirst: jest
+          .fn()
+          // Lectura previa (fuera del lock): aún sin entregar.
+          .mockResolvedValueOnce({
+            id: ITEM_ID,
+            order_id: ORDER_ID,
+            product_name: 'Agua',
+            item_type: 'physical',
+            skip_kds: true,
+            products: { product_type: 'physical' },
+            delivered_at: null,
+            kitchen_ticket_items: [{ id: 900, status: 'ready' }],
+          })
+          // Relectura bajo el lock: el primer toque ya la entregó.
+          .mockResolvedValueOnce({ cancelled_at: null, delivered_at: new Date('2026-12-01T12:00:00Z') }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      kitchen_ticket_items: {
+        findFirst: jest.fn().mockResolvedValue({ id: 900, status: 'delivered', kitchen_ticket_id: 55 }),
+        update: jest.fn().mockResolvedValue({}),
+        findMany: jest.fn().mockResolvedValue([{ status: 'delivered' }]),
+      },
+      kitchen_tickets: {
+        update: jest.fn().mockResolvedValue({}),
+        findMany: jest.fn().mockResolvedValue([{ status: 'delivered' }]),
+      },
+    };
+    prismaMock.$transaction = jest.fn((cb: any) => cb(prismaMock));
+    prismaMock.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'processing' }]);
+    const orderStockCommit = { commitOrderLines: jest.fn().mockResolvedValue(undefined) };
+    const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+    const service = new OrderFlowService(
+      prismaMock as unknown as StorePrismaService,
+      { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any,
+      orderStockCommit as any,
+      { logCustom: jest.fn().mockResolvedValue(undefined) } as any,
+      { emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined) } as any,
+      undefined, undefined, undefined, undefined, undefined,
+      orderHistoryService as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: ORDER_ID,
+      store_id: 4,
+      state: 'processing',
+      delivery_type: 'direct_delivery',
+      stores: { organization_id: 9 },
+    });
+
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID);
+
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(orderStockCommit.commitOrderLines).not.toHaveBeenCalled();
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
+    expect(orderHistoryService.record).not.toHaveBeenCalled();
+  });
+});
+
 describe('OrderFlowService.cancelOrderItem — item_cancelled', () => {
   const ORDER_ID = 1017;
   const ITEM_ID = 501;
@@ -1382,7 +1457,13 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
       amount: 30000,
       correlationKey: 'dispatch_route_stop:5',
       paymentMethod: 'transfer',
+      collectedByUserId: 33,
     });
+
+    // QUI-1284 — cobra quien liquidó la parada.
+    expect(prismaMock.payments.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ collected_by_user_id: 33 }) }),
+    );
 
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
     expect(orderHistoryService.record).toHaveBeenCalledTimes(1);

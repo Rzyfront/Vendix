@@ -9,6 +9,7 @@ import {
   signal,
   computed,
   untracked,
+  viewChild,
 } from '@angular/core';
 import {
   toSignal,
@@ -60,7 +61,12 @@ import {
   vexiCollectValidationErrors,
 } from '../../../../../../core/services/vexi-ui-host.registry';
 import { Customer, CreateCustomerRequest } from '../../models/customer.model';
-import { CustomersService } from '../../services/customers.service';
+import {
+  CustomersService,
+  type CustomerAddressPayload,
+  type PendingCustomerAddressEdit,
+} from '../../services/customers.service';
+export type { PendingCustomerAddressEdit } from '../../services/customers.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { Observable, of } from 'rxjs';
 import { finalize, switchMap } from 'rxjs/operators';
@@ -138,26 +144,89 @@ interface CustomerAddress {
   is_primary?: boolean;
 }
 
-/** Payload del DTO `POST /store/addresses` (nombres backend con guion bajo). */
-interface AddressDtoPayload {
-  address_line_1: string;
-  address_line_2?: string;
-  city: string;
-  state: string;
-  country: string;
-  postal_code?: string;
-  type: 'shipping';
-  is_primary: true;
-  customer_id?: number;
-  latitude?: string;
-  longitude?: string;
-  /**
-   * Código DANE del municipio. Es el dato que desbloquea la facturación
-   * electrónica: `invoice-flow.service.ts` lee `addresses.municipality_code`
-   * para poblar `customer_address.city_code`, y sin él el validador de
-   * identidad fiscal lanza `CITY_CODE_REQUIRED` (bloqueante).
-   */
-  municipality_code?: string;
+function normalizeAddressText(value: string | null | undefined): string {
+  return (value ?? '').trim();
+}
+
+function normalizeAddressCountry(value: string | null | undefined): string {
+  return (value ?? '').trim().toUpperCase();
+}
+
+function normalizeAddressCoord(
+  lat: number | null | undefined,
+  lng: number | null | undefined,
+): { lat: number; lng: number } | null {
+  if (
+    lat == null ||
+    lng == null ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+  return { lat, lng };
+}
+
+function areAddressCoordsEqual(
+  a: AddressPayload | null,
+  b: AddressPayload | null,
+): boolean {
+  const ca = a ? normalizeAddressCoord(a.latitude, a.longitude) : null;
+  const cb = b ? normalizeAddressCoord(b.latitude, b.longitude) : null;
+  if (ca === null && cb === null) return true;
+  if (ca === null || cb === null) return false;
+  return Math.abs(ca.lat - cb.lat) < 1e-6 && Math.abs(ca.lng - cb.lng) < 1e-6;
+}
+
+function areAddressPayloadsEqual(
+  initial: AddressPayload,
+  current: AddressPayload,
+): boolean {
+  if (
+    normalizeAddressText(initial.address_line1) !==
+    normalizeAddressText(current.address_line1)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.address_line2) !==
+    normalizeAddressText(current.address_line2)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.city) !== normalizeAddressText(current.city)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.state_province) !==
+    normalizeAddressText(current.state_province)
+  ) {
+    return false;
+  }
+  const initialCountry = normalizeAddressCountry(initial.country_code) || 'CO';
+  const currentCountry = normalizeAddressCountry(current.country_code) || 'CO';
+  if (initialCountry !== currentCountry) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.postal_code) !==
+    normalizeAddressText(current.postal_code)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.municipality_code) !==
+    normalizeAddressText(current.municipality_code)
+  ) {
+    return false;
+  }
+  return areAddressCoordsEqual(initial, current);
 }
 
 @Component({
@@ -426,6 +495,13 @@ interface AddressDtoPayload {
               </div>
             </div>
 
+            @if (person_type() === 'JURIDICA' && !legalPersonDocumentTypeWarning()) {
+              <!-- QUI-1266 — el tipo queda bloqueado en NIT: decir por qué y cómo cambiarlo. -->
+              <p class="text-xs text-[var(--color-text-secondary)]" data-testid="legal-person-nit-hint">
+                Una persona jurídica solo puede usar NIT. Para elegir otro tipo de
+                documento, cambia «Tipo de persona» a Persona natural.
+              </p>
+            }
             @if (legalPersonDocumentTypeWarning()) {
               <!--
                 P2 — el candado JURIDICA→NIT normalmente fuerza y bloquea
@@ -465,6 +541,7 @@ interface AddressDtoPayload {
                 [showErrors]="addressShowErrors()"
                 (addressChange)="onAddressChange($event)"
                 (validChange)="onAddressValid($event)"
+                (locatingChange)="addressLocating.set($event)"
               ></app-address-form-fields>
             </div>
           </section>
@@ -647,6 +724,12 @@ export class CustomerModalComponent {
    */
   readonly initialValues = input<Partial<CreateCustomerRequest> | null>(null);
   readonly loadingInput = input(false, { alias: 'loading' });
+  /**
+   * Cuando es `true`, en modo editar el modal NO persiste la dirección antes
+   * de emitir `save`; emite `addressEdit` (o `null` si no cambió) para que el
+   * padre guarde primero el cliente y después la dirección.
+   */
+  readonly deferAddressSave = input(false);
   private readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
   readonly isOpenChange = output<boolean>();
@@ -657,15 +740,29 @@ export class CustomerModalComponent {
    * Emite la dirección capturada en crear-mode para que el consumidor padre
    * la persista vía `CustomersService.createCustomerAddress` tras crear el
    * cliente (el modal no conoce el nuevo `customer_id` hasta que el padre
-   * recibe la respuesta de `createCustomer`). En editar-mode el modal
-   * persiste la dirección directamente.
+   * recibe la respuesta de `createCustomer`).
    */
   readonly addressData = output<AddressPayload>();
+
+  /**
+   * En modo editar con `deferAddressSave=true`, emite el cambio de dirección
+   * pendiente justo antes de `save` (`null` si la dirección no cambió).
+   */
+  readonly addressEdit = output<PendingCustomerAddressEdit | null>();
+
+  private readonly addressFormRef = viewChild(AddressFormFieldsComponent);
 
   /** Última dirección emitida por el formulario hijo. */
   readonly addressPayload = signal<AddressPayload | null>(null);
   /** Validez del formulario hijo. */
   readonly addressValid = signal(false);
+  /** El formulario hijo aún busca en el mapa la dirección recién escrita. */
+  readonly addressLocating = signal(false);
+  /**
+   * Si la dirección estaba tocada al pasar a modo rápido, donde el formulario
+   * hijo deja de existir; `null` si nunca se pasó.
+   */
+  private addressTouchedOnQuick: boolean | null = null;
   /**
    * `true` tras el primer intento de guardar. Junto con el prefill enciende
    * `showErrors` en la dirección para que los obligatorios vacíos salgan en
@@ -698,7 +795,8 @@ export class CustomerModalComponent {
       phone_number: addr.phone_number ?? null,
       latitude: lat,
       longitude: lng,
-      municipality_code: addr.municipality_code ?? null,
+      // Sin `?? null`: `undefined` (la ficha no trae el dato) no es «sin código».
+      municipality_code: addr.municipality_code,
     };
   });
 
@@ -1112,6 +1210,7 @@ export class CustomerModalComponent {
         // cuando el hijo aplique el effect de prefill.
         this.addressPayload.set(null);
         this.addressValid.set(false);
+        this.addressLocating.set(false);
         // Editar: arrancar en advanced para mostrar todos los campos DIAN.
         this.mode.set('advanced');
         this.needsInvoicing.set(true);
@@ -1281,6 +1380,7 @@ export class CustomerModalComponent {
 
   /** Cambia del modal rápido (md) al modal completo (DIAN). */
   switchToAdvanced(): void {
+    if (this.mode() === 'quick') this.addressLocating.set(false);
     this.mode.set('advanced');
     this.needsInvoicing.set(true);
     this.applyModeValidators('advanced');
@@ -1292,6 +1392,7 @@ export class CustomerModalComponent {
 
   /** Vuelve del modal completo al modal rápido. */
   switchToQuick(): void {
+    this.addressTouchedOnQuick = this.addressFormRef()?.form.dirty ?? null;
     this.mode.set('quick');
     this.needsInvoicing.set(false);
     this.applyModeValidators('quick');
@@ -1322,47 +1423,135 @@ export class CustomerModalComponent {
    * state_province, country_code) al DTO del backend (`address_line_1`,
    * `state`, `country` con guion bajo y nombres cortos). Verifica
    * `apps/backend/src/domains/store/addresses/dto/index.ts`.
+   *
+   * En actualización (`isUpdate = true`) se omiten `type` e `is_primary` para
+   * no sobreescribir una dirección existente de otro tipo (p. ej. `billing`)
+   * ni alterar su marca de principal.
    */
   private mapAddressToDto(
     p: AddressPayload,
     customerId?: number,
-  ): AddressDtoPayload {
-    const dto: AddressDtoPayload = {
+    isUpdate = false,
+  ): CustomerAddressPayload {
+    const dto: CustomerAddressPayload = {
       address_line_1: p.address_line1 ?? '',
       city: p.city ?? '',
       state: p.state_province ?? '',
       country: p.country_code ?? '',
-      type: 'shipping',
-      is_primary: true,
     };
-    if (p.address_line2) dto.address_line_2 = p.address_line2;
+    if (!isUpdate) {
+      dto.type = 'shipping';
+      dto.is_primary = true;
+    }
+    if (isUpdate) {
+      if (p.address_line2 != null) dto.address_line_2 = p.address_line2;
+    } else if (p.address_line2) {
+      dto.address_line_2 = p.address_line2;
+    }
     if (p.postal_code) dto.postal_code = p.postal_code;
     if (p.latitude != null) dto.latitude = String(p.latitude);
+    else if (isUpdate) dto.latitude = null; // dirección nueva sin ubicar: no conservar el punto viejo
     if (p.longitude != null) dto.longitude = String(p.longitude);
+    else if (isUpdate) dto.longitude = null;
     if (p.municipality_code) dto.municipality_code = p.municipality_code;
-    if (customerId != null) dto.customer_id = customerId;
+    if (!isUpdate && customerId != null) dto.customer_id = customerId;
     return dto;
   }
 
   /**
-   * Persiste la dirección de envío para un cliente EXISTENTE (editar-mode).
-   * - Si hay `existingAddressId` → PATCH /store/addresses/:id (update).
-   * - Si no → POST /store/addresses con customer_id (create).
-   * Retorna un Observable que completa tras la persistencia.
+   * Determina si la dirección actual difiere de la guardada en el cliente.
+   * Cuando la ficha ya tiene dirección y el usuario no la tocó (ni movió el
+   * pin), devuelve `false` para no disparar peticiones ni avisos innecesarios.
    */
-  private saveExistingAddress(
-    customerId: number,
-  ): Observable<unknown> {
+  private hasAddressChanged(): boolean {
     const payload = this.addressPayload();
     if (!this.addressValid() || !payload) {
-      // Nada que guardar: flujo no-op.
-      return of(null);
+      return false;
     }
-    const dto = this.mapAddressToDto(payload, customerId);
     const existingId = this.existingAddressId();
-    return existingId
-      ? this.customersService.updateCustomerAddress(existingId, dto)
-      : this.customersService.createCustomerAddress(dto);
+    const initial = this.existingAddress();
+    if (existingId == null || !initial) {
+      return true;
+    }
+    const coordsChanged = !areAddressCoordsEqual(initial, payload);
+    const touched =
+      this.addressFormRef()?.form.dirty ?? this.addressTouchedOnQuick;
+    if (
+      touched === false &&
+      !(payload.pin_confirmed === true && coordsChanged)
+    ) {
+      return false;
+    }
+    return !areAddressPayloadsEqual(initial, payload);
+  }
+
+  /** Construye el cambio de dirección pendiente en editar-mode, o `null`. */
+  private buildPendingAddressEdit(
+    customerId: number,
+  ): PendingCustomerAddressEdit | null {
+    const payload = this.addressPayload();
+    if (!payload) return null;
+    if (!this.hasAddressChanged()) {
+      return this.buildMissingMunicipalityCodeEdit(payload);
+    }
+    // Mientras el mapa busca la dirección nueva, las coordenadas del
+    // formulario son de la anterior: no se guardan con el texto nuevo.
+    const current = this.addressLocating()
+      ? { ...payload, latitude: null, longitude: null }
+      : payload;
+    const existingAddressId = this.existingAddressId();
+    if (existingAddressId == null) {
+      return {
+        existingAddressId: null,
+        dto: this.mapAddressToDto(current, customerId),
+      };
+    }
+    return {
+      existingAddressId,
+      dto: this.mapAddressToDto(current, customerId, true),
+    };
+  }
+
+  /**
+   * Dirección antigua guardada sin código DANE y sin tocar: completa solo ese
+   * código con el municipio que el formulario resolvió por nombre. Sin él la
+   * factura electrónica se bloquea con `CITY_CODE_REQUIRED`.
+   */
+  private buildMissingMunicipalityCodeEdit(
+    payload: AddressPayload,
+  ): PendingCustomerAddressEdit | null {
+    const existingAddressId = this.existingAddressId();
+    const savedCode = this.existingAddress()?.municipality_code;
+    const resolvedCode = normalizeAddressText(payload.municipality_code);
+    if (
+      existingAddressId == null ||
+      !this.addressValid() ||
+      savedCode === undefined ||
+      normalizeAddressText(savedCode) ||
+      !resolvedCode
+    ) {
+      return null;
+    }
+    return {
+      existingAddressId,
+      dto: { municipality_code: resolvedCode },
+      municipalityCodeOnly: true,
+    };
+  }
+
+  /**
+   * Persiste una edición de dirección (ruta legacy para consumidores en modo
+   * editar que no activan `deferAddressSave`).
+   */
+  private persistAddressEdit(
+    edit: PendingCustomerAddressEdit,
+  ): Observable<unknown> {
+    return edit.existingAddressId != null
+      ? this.customersService.updateCustomerAddress(
+          edit.existingAddressId,
+          edit.dto,
+        )
+      : this.customersService.createCustomerAddress(edit.dto);
   }
 
   onSubmit() {
@@ -1439,27 +1628,36 @@ export class CustomerModalComponent {
     }
 
     if (customer) {
-      // EDITAR-MODE: el modal persiste la dirección (independiente del update
-      // del cliente que hace el padre). Tras éxito/fracaso de la dirección,
-      // emite `save` para que el padre actualice el cliente + refresque lista.
-      if (this.addressValid() && this.addressPayload()) {
+      const pendingAddressEdit = this.buildPendingAddressEdit(customer.id);
+      if (this.deferAddressSave()) {
+        // EDITAR-MODE coordinado (Clientes y Perfil): emitir el cambio de
+        // dirección (o `null`) antes que `save` para que el padre actualice
+        // primero el cliente y solo después la dirección si cambió.
+        this.addressEdit.emit(pendingAddressEdit);
+        this.save.emit(data);
+        return;
+      }
+
+      // EDITAR-MODE legacy (consumidores que no escuchan `addressEdit`):
+      // solo guarda la dirección si realmente cambió y evita el toast extra.
+      if (pendingAddressEdit) {
         this.internalLoading.set(true);
-        this.saveExistingAddress(customer.id)
+        this.persistAddressEdit(pendingAddressEdit)
           .pipe(
             takeUntilDestroyed(this.destroyRef),
             finalize(() => this.internalLoading.set(false)),
           )
           .subscribe({
             next: () => {
-              this.toast.success('Dirección de envío guardada.');
               this.save.emit(data);
             },
             error: (err: unknown) => {
               console.error('Error saving customer address:', err);
-              this.toast.error(
-                'No se pudo guardar la dirección de envío. El cliente se actualizará igualmente.',
-              );
-              // Igual emitimos para que el cliente se actualice.
+              if (!pendingAddressEdit.municipalityCodeOnly) {
+                this.toast.warning(
+                  'No se pudo guardar la dirección. Se intentarán guardar los datos del cliente.',
+                );
+              }
               this.save.emit(data);
             },
           });
@@ -1530,6 +1728,11 @@ export class CustomerModalComponent {
         default:
           return `Debe tener al menos ${errors['minlength'].requiredLength} caracteres`;
       }
+    }
+
+    const documentFormat = this.selectedDocumentType()?.format;
+    if (field === 'document_number' && documentFormat && (errors['maxlength'] || errors['pattern'])) {
+      return `Número de documento inválido para ${this.selectedDocumentType()?.label}: ${documentFormat}`;
     }
 
     if (errors['maxlength']) {

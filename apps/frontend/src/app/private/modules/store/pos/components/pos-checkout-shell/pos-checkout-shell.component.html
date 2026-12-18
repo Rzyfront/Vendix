@@ -371,6 +371,8 @@
               [deliveryType]="deliveryTypeForPayment()"
               [takeawayOrder]="isTakeawayOrder()"
               [sessionId]="checkoutSessionId()"
+              [sellerOrderId]="sellerOrderId()"
+              [askSellerWithoutOwner]="askSellerWithoutOwner()"
               [isAnonymous]="isAnonymousSale()"
               [isAlias]="saleMode() === 'alias'"
               [customerAlias]="customerAlias()"
@@ -393,6 +395,13 @@
 
           <div class="cliente-grid">
             <div class="cliente-main">
+              <!-- Un borrador no pasa por Cobro: el código de vendedor va aquí. -->
+              @if (effectiveMode() === 'create-draft') {
+                <app-pos-seller-code-field
+                  [orderId]="sellerOrderId()"
+                  [disabled]="submittingDraft()"
+                ></app-pos-seller-code-field>
+              }
               <!-- Tipo (Consumidor final / Alias / Cliente registrado). Rafael 15:21:
                    un solo paso: el tipo queda siempre a la vista y, debajo, el
                    alias o el buscador del cliente (sin tarjeta intermedia). -->
@@ -770,13 +779,16 @@
                 >
               </div>
             }
-            @if (isReservation() && stationDepositMin() > 0) {
-              <div class="summary-row">
-                <span>Anticipo mínimo de la reserva</span>
-                <span class="summary-value">{{ stationDepositMin() | currency }}</span>
-              </div>
-            }
           </div>
+
+          <!-- QUI-1283: fuera del detalle plegable, para que en celular se lea sin tocar «Ver resumen». -->
+          @if (isReservation() && stationDepositMin() > 0) {
+            <div class="station-deposit-legends">
+              @for (legend of stationDepositLegends(); track $index) {
+                <app-station-deposit-legend [legend]="legend" />
+              }
+            </div>
+          }
 
           <!-- F-134 (C.9, major) -->
           <div class="total-section" aria-live="polite" aria-atomic="true">

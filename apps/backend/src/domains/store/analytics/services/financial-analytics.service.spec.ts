@@ -1981,6 +1981,8 @@ describe('FinancialAnalyticsService', () => {
       inconsistent?: number;
       /** Freight tax inside the refunded shipping: [current, previous]. */
       shippingTax?: [number, number];
+      /** Tip returned inside the refunds: [current, previous]. */
+      tipRefund?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
     }) => {
       prisma.refunds.aggregate
@@ -2014,8 +2016,12 @@ describe('FinancialAnalyticsService', () => {
         .mockResolvedValueOnce(revenueAgg(opts.revenue[0]))
         .mockResolvedValueOnce(revenueAgg(opts.revenue[1]));
       const shippingTaxQueue = [...(opts.shippingTax ?? [0, 0])];
+      const tipQueue = [...(opts.tipRefund ?? [0, 0])];
       prisma.$queryRaw.mockImplementation((q: any) => {
         const text = sqlText(q);
+        if (text.includes('AS tip_refund')) {
+          return Promise.resolve([{ tip_refund: tipQueue.shift() ?? 0 }]);
+        }
         if (text.includes('shipping_tax_refund')) {
           // Called current first, then previous (Promise.all order).
           return Promise.resolve([
@@ -2141,6 +2147,38 @@ describe('FinancialAnalyticsService', () => {
       expect(sql.sql).toContain('COALESCE(r.subtotal_refund, 0)');
       expect(sql.sql).toContain("r.state IN ('completed', 'approved')");
       expect(sql.values).toEqual(expect.arrayContaining([1]));
+    });
+
+    it('QUI-1293: the tip returned with a refund is neither an inconsistent split nor part of the return rate', async () => {
+      // Refund of $124.300 = products 113.000 + tip 11.300 (residue = tip).
+      setupSummary({
+        current: { amount: 124300, subtotal: 113000, tax: 0, shipping: 0, count: 1 },
+        previous: { amount: 62150, count: 1, tax: 0 },
+        revenue: [1130000, 565000],
+        tipRefund: [11300, 5650],
+        inconsistent: 0,
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // (124300 - 11300) / 1130000
+      expect(result.previous_return_rate).toBe(10); // (62150 - 5650) / 565000
+      // The money cards stay what was actually returned.
+      expect(result.total_refunds).toBe(124300);
+
+      const inconsistentSql = prisma.$queryRaw.mock.calls.find((c) =>
+        sqlText(c[0]).includes('ABS('),
+      )![0] as Prisma.Sql;
+      expect(inconsistentSql.sql).toContain('BETWEEN 0 AND COALESCE(o.tip_amount, 0)');
+      const tipCalls = prisma.$queryRaw.mock.calls.filter((c) =>
+        sqlText(c[0]).includes('AS tip_refund'),
+      );
+      expect(tipCalls).toHaveLength(2);
+      for (const c of tipCalls) {
+        expect(sqlText(c[0])).toContain('o.store_id =');
+        expect(sqlText(c[0])).toContain('t.residue <= t.tip');
+        expect(c.slice(1)).toContain(1);
+      }
     });
 
     it('emits a zero-filled daily series in the store local calendar', async () => {
@@ -2322,7 +2360,8 @@ describe('FinancialAnalyticsService', () => {
       );
       const topProducts = calls.find((q) => q.text.includes('refund_items'));
       expect(topProducts).toBeDefined();
-      expect(calls).toHaveLength(5);
+      // QUI-1293: + the two tip-returned queries (current, previous).
+      expect(calls).toHaveLength(7);
       for (const q of calls) {
         expect(q.text).toContain('o.store_id = ');
         expect(q.values).toContain(42);

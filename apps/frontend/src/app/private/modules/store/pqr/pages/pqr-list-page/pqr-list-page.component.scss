@@ -393,10 +393,33 @@ select.modal__input {
     min-height: 100px;
   }
 
+  &__counter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  &__min-hint {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary, #64748b);
+
+    &--warn {
+      color: var(--color-warning-700, #b45309);
+      font-weight: 500;
+    }
+
+    &--ok {
+      color: var(--color-success-700, #15803d);
+      font-weight: 500;
+    }
+  }
+
   &__counter {
     font-size: 0.75rem;
     color: #94a3b8;
-    align-self: flex-end;
+    margin-left: auto;
   }
 
   &__error {

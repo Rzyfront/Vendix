@@ -35,7 +35,13 @@ import {
   assertStoreWhatsappUsernameFree,
   saveStoreWhatsappUsername,
 } from '../customers/store-whatsapp-username';
+import { assertSellerCodeFree, saveSellerCode } from '../sellers/seller-code.util';
 import { UsernameService } from '@common/services/username.service';
+import {
+  ADMIN_UNLOCK_RESET_DATA,
+  ADMIN_UNLOCK_SELECT,
+  AdminPasswordUnlockService,
+} from '../../auth/services/admin-password-unlock.service';
 import {
   STORE_USERNAME_PATTERN,
   normalizeUsername,
@@ -49,6 +55,7 @@ export class StoreUserManagementService {
     private staffProvisioning: StaffProvisioningService,
     private userRoleAssignment: UserRoleAssignmentService,
     private usernames: UsernameService,
+    private adminPasswordUnlock: AdminPasswordUnlockService,
   ) {}
 
   /**
@@ -91,6 +98,9 @@ export class StoreUserManagementService {
     if (!store_id || !organization_id) {
       throw new BadRequestException('Store and organization context required');
     }
+    // Antes de cualquier escritura: un rol rechazado no deja usuario a medias.
+    const authorizedRole = await this.authorizeInitialRole(dto);
+
     const email = normalizeEmail(dto.email);
 
     // A1 (hard check): a staff/owner account must have a globally-unique email.
@@ -144,12 +154,10 @@ export class StoreUserManagementService {
       username = await this.usernames.generateUnique(base);
     }
 
-    // El rol es parametrizable (default `employee`). Regla de negocio:
-    // `app_type` es MANUAL únicamente — asignar el rol `carrier` NO mueve al
-    // usuario a la app de reparto (evita dejarlo atrapado por error). Todo
-    // usuario nuevo nace en STORE_ADMIN; STORE_DELIVERY se fija después a mano
+    // Regla de negocio: `app_type` es MANUAL únicamente — asignar el rol
+    // `carrier` NO mueve al usuario a la app de reparto (evita dejarlo atrapado
+    // por error). Todo usuario nuevo nace en STORE_ADMIN; STORE_DELIVERY se fija después a mano
     // vía PATCH management/:id/app-type (que exige rol carrier).
-    const roleName = dto.role ?? 'employee';
     const appType: 'STORE_ADMIN' | 'STORE_DELIVERY' = 'STORE_ADMIN';
 
     // Create the user and provision its staff membership atomically. The
@@ -186,12 +194,15 @@ export class StoreUserManagementService {
         userId: user.id,
         storeId: store_id,
         organizationId: organization_id,
-        roleName,
+        authorizedRole,
         appType,
         setMainStore: true,
       });
       if (dto.whatsapp_username) {
         await saveStoreWhatsappUsername(tx, store_id, user.id, dto.whatsapp_username);
+      }
+      if (dto.seller_code) {
+        await saveSellerCode(tx, store_id, user.id, dto.seller_code);
       }
 
       return user;
@@ -201,6 +212,34 @@ export class StoreUserManagementService {
     return creation.catch((error: unknown) =>
       this.usernames.rethrowAsConflict(error),
     );
+  }
+
+  /**
+   * QUI-1276 — Rol con el que nace el usuario: `role_id`, o el rol de sistema
+   * llamado `role` (contrato anterior; por defecto `employee`). Ambos pasan por
+   * la misma autorización que asignar el rol al editar.
+   */
+  private async authorizeInitialRole(dto: CreateStoreUserDto) {
+    const actor = this.buildActor();
+    if (dto.role_id != null) {
+      return this.userRoleAssignment.authorizeRoleForNewUser(
+        dto.role_id,
+        actor,
+      );
+    }
+
+    const role = await this.prisma.roles.findFirst({
+      where: {
+        name: dto.role ?? 'employee',
+        organization_id: null,
+        is_system_role: true,
+      },
+      select: { id: true },
+    });
+    if (!role) {
+      throw new VendixHttpException(ErrorCodes.AUTH_ROLE_001);
+    }
+    return this.userRoleAssignment.authorizeRoleForNewUser(role.id, actor);
   }
 
   async findAll(query: QueryStoreUsersDto) {
@@ -282,6 +321,7 @@ export class StoreUserManagementService {
         created_at: item.user.created_at,
         avatar_url: item.user.avatar_url,
         whatsapp_username: item.whatsapp_username ?? null,
+        seller_code: item.seller_code ?? null,
         store_user_id: item.id,
       })),
       meta: {
@@ -378,6 +418,7 @@ export class StoreUserManagementService {
       ...userData,
       store_user_id: store_user.id,
       whatsapp_username: store_user.whatsapp_username ?? null,
+      seller_code: store_user.seller_code ?? null,
       roles,
       panel_ui: mergedPanelUI,
       app_type: user_settings?.app_type ?? 'STORE_ADMIN',
@@ -389,11 +430,15 @@ export class StoreUserManagementService {
     const user = await this.findOne(userId);
 
     // QUI-1257: `whatsapp_username` belongs to the membership in this store.
-    const { whatsapp_username, ...user_dto } = dto;
+    // QUI-1284: y el código de vendedor también.
+    const { whatsapp_username, seller_code, ...user_dto } = dto;
     const update_data: any = { ...user_dto, updated_at: new Date() };
     const store_id = RequestContextService.getContext()?.store_id;
     if (whatsapp_username !== undefined && store_id) {
       await assertStoreWhatsappUsernameFree(this.prisma, store_id, userId, whatsapp_username);
+    }
+    if (seller_code !== undefined && store_id) {
+      await assertSellerCodeFree(this.prisma, store_id, userId, seller_code);
     }
     if (typeof dto.email === 'string') {
       const email = normalizeEmail(dto.email);
@@ -450,6 +495,9 @@ export class StoreUserManagementService {
     if (whatsapp_username !== undefined && store_id) {
       await saveStoreWhatsappUsername(this.prisma, store_id, userId, whatsapp_username);
     }
+    if (seller_code !== undefined && store_id) {
+      await saveSellerCode(this.prisma, store_id, userId, seller_code);
+    }
 
     return updated_user;
   }
@@ -505,17 +553,28 @@ export class StoreUserManagementService {
 
     // Verify user belongs to this store
     await this.findOne(userId);
+    const lockBefore = await this.prisma.users.findUnique({
+      where: { id: userId },
+      select: ADMIN_UNLOCK_SELECT,
+    });
+    if (!lockBefore) {
+      throw new NotFoundException('User not found in this store');
+    }
 
     const hashed_password = await bcrypt.hash(dto.new_password, 10);
 
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { id: userId },
       data: {
         password: hashed_password,
+        // QUI-1264: la contraseña fijada por un administrador desbloquea.
+        ...ADMIN_UNLOCK_RESET_DATA,
         updated_at: new Date(),
       },
       select: SAFE_USER_SELECT,
     });
+    await this.adminPasswordUnlock.afterPasswordSet(lockBefore, 'store_users');
+    return updated;
   }
 
   /**

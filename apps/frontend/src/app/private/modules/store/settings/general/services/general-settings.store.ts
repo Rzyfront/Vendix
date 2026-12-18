@@ -800,6 +800,16 @@ export class GeneralSettingsStore {
         sanitizedSettings.general = withoutSlug;
       }
 
+      // QUI-1272 — la voz del KDS se enciende desde la configuración del KDS.
+      // Enviar aquí el valor leído al abrir la página la revertiría en silencio;
+      // sin la clave, el backend conserva el valor guardado.
+      if (sanitizedSettings.restaurant) {
+        const restaurant = { ...sanitizedSettings.restaurant };
+        delete restaurant.kds_voice_enabled;
+        delete restaurant.kds_delivery_mode;
+        sanitizedSettings.restaurant = restaurant;
+      }
+
       // Guardar todo. Tras el éxito, re-leer los settings del backend para que
       // la señal `settings` refleje el estado canónico — incluidos los defaults
       // que el backend pueda aplicar a campos que el frontend no envió. Sin esa

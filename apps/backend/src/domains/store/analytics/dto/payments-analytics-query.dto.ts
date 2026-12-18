@@ -2,45 +2,9 @@ import { IsEnum, IsIn, IsInt, IsOptional, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { payments_state_enum } from '@prisma/client';
 import { AnalyticsQueryDto } from './analytics-query.dto';
+import { normalizeIntMultiValue, normalizeMultiValue } from './multi-value.util';
 
-/**
- * Normaliza un filtro multi-valor: params repetidos (`?state=a&state=b`) llegan
- * como array, el frontend serializa con coma (`?state=a,b`) y el valor único
- * es un string. Réplica local de `normalizeMultiValue` de order-query.dto.ts
- * (allí no es exportable). undefined/vacío -> undefined.
- */
-export function normalizeMultiValue({
-  value,
-}: {
-  value: unknown;
-}): string[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (Array.isArray(value)) {
-    const parts = value
-      .flatMap((v) => String(v).split(','))
-      .map((v) => v.trim())
-      .filter((v) => v.length > 0);
-    return parts.length > 0 ? parts : undefined;
-  }
-  if (typeof value !== 'string') return [String(value)];
-  const parts = value
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  return parts.length > 0 ? parts : undefined;
-}
-
-/** Igual que {@link normalizeMultiValue} pero convierte cada elemento a entero. */
-function normalizeIntMultiValue({
-  value,
-}: {
-  value: unknown;
-}): number[] | undefined {
-  const parts = normalizeMultiValue({ value });
-  if (!parts) return undefined;
-  // NaN se conserva a propósito: @IsInt({each}) lo rechaza con 400.
-  return parts.map((part) => Number(part));
-}
+export { normalizeMultiValue };
 
 export const PAYMENTS_SORT_FIELDS = [
   'effective_date',
@@ -65,6 +29,18 @@ export class PaymentsAnalyticsQueryDto extends AnalyticsQueryDto {
   @Transform(normalizeIntMultiValue)
   @IsInt({ each: true })
   payment_method_id?: number[];
+
+  /** Vendedor de la orden (`users.id`, multi). */
+  @IsOptional()
+  @Transform(normalizeIntMultiValue)
+  @IsInt({ each: true })
+  seller_user_id?: number[];
+
+  /** Quién recibió el pago (`users.id`, multi). */
+  @IsOptional()
+  @Transform(normalizeIntMultiValue)
+  @IsInt({ each: true })
+  collected_by_user_id?: number[];
 
   @IsOptional()
   @IsString()
