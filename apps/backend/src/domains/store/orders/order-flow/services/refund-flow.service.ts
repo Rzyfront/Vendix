@@ -1006,6 +1006,7 @@ export class RefundFlowService {
       items: dto.items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
+      include_tip: dto.include_tip === true,
     });
   }
 
@@ -1068,6 +1069,7 @@ export class RefundFlowService {
       items: dto.items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
+      include_tip: dto.include_tip === true,
     });
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
@@ -1296,6 +1298,7 @@ export class RefundFlowService {
             items: dto.items,
             include_shipping: dto.include_shipping,
             include_pending_states: true,
+            include_tip: dto.include_tip === true,
           },
           tx,
         );
@@ -1883,6 +1886,12 @@ export class RefundFlowService {
               // (CR 1355xx). Aditivo: ausente/[] sin retención.
               ...(calculation.withholding_reversal_lines?.length
                 ? { withholding_reversal: calculation.withholding_reversal_lines }
+                : {}),
+              // QUI-1293 — la propina devuelta reversa su pasivo
+              // (`payment.received.tip_payable`), no el ingreso: mismo campo
+              // que usa la cancelación.
+              ...(Number(calculation.tip_refund ?? 0) > 0
+                ? { tip_amount: Number(calculation.tip_refund) }
                 : {}),
             });
           }

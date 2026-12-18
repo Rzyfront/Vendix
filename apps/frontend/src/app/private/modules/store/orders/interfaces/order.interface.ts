@@ -1494,6 +1494,11 @@ export interface RefundItemRequest {
 export interface CreateRefundRequest {
   items: RefundItemRequest[];
   include_shipping: boolean;
+  /**
+   * QUI-1293 — devolver también la propina. Opcional: sin el campo el
+   * backend no la devuelve. La pantalla la envía marcada por defecto.
+   */
+  include_tip?: boolean;
   refund_method: RefundMethod;
   reason: string;
   notes?: string;
@@ -1523,6 +1528,10 @@ export interface RefundCalculationResult {
   subtotal_refund: number;
   tax_refund: number;
   shipping_refund: number;
+  /** QUI-1293 — propina que devuelve este reembolso (0 sin casilla). */
+  tip_refund?: number;
+  /** QUI-1293 — propina que devolvería con la casilla marcada. */
+  tip_refundable?: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;

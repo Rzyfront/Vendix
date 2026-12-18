@@ -942,4 +942,45 @@ describe('SalesAnalyticsService', () => {
       expect(exportData.truncated).toBe(false);
     });
   });
+
+  describe('getTipsByWaiter (QUI-1293: descuenta la propina devuelta)', () => {
+    const waiter = { id: 7, first_name: 'Ana', last_name: 'Mesa', email: 'ana@example.com' };
+    const tipped = (id: number, tip: number, refunds: unknown[]) => ({
+      id,
+      created_at: new Date('2026-07-08T15:30:00.000Z'),
+      tip_amount: tip,
+      tip_waiter_id: 7,
+      users_orders_tip_waiter_idTousers: waiter,
+      refunds,
+    });
+
+    it('resta lo devuelto y omite la orden cuya propina se devolvió toda', async () => {
+      prisma.orders.findMany.mockResolvedValue([
+        // Parcial 50 %: devolvió 5.650 de propina (residuo del reembolso).
+        tipped(1, 11300, [
+          { amount: 62150, subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0 },
+        ]),
+        // Reembolso sin propina: el mesero la conserva entera.
+        tipped(2, 1000, [
+          { amount: 5000, subtotal_refund: 5000, tax_refund: 0, shipping_refund: 0 },
+        ]),
+        // Propina devuelta por completo.
+        tipped(3, 2000, [
+          { amount: 12000, subtotal_refund: 10000, tax_refund: 0, shipping_refund: 0 },
+        ]),
+      ]);
+
+      const result = await service.getTipsByWaiter(QUERY as any);
+      const row = result.data.find((r) => r.waiter_id === 7)!;
+      expect(row.total_tips).toBe(5650 + 1000);
+      expect(row.tipped_orders_count).toBe(2);
+      expect(prisma.orders.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            refunds: expect.objectContaining({ where: { state: 'completed' } }),
+          }),
+        }),
+      );
+    });
+  });
 });

@@ -1434,6 +1434,42 @@ export class FinancialAnalyticsService {
     return Number(rows?.[0]?.shipping_tax_refund ?? 0);
   }
 
+  /**
+   * QUI-1293 — tip returned inside `refunds.amount`: the residue
+   * `amount − subtotal − tax − shipping` when it lies between 0 and the
+   * order's tip (a refund or cancellation that returned the tip). The tip is
+   * not operating revenue, so the return-rate numerator leaves it out.
+   */
+  private async aggregateRefundTip(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<number> {
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ tip_refund: unknown }>
+    >`
+      SELECT COALESCE(SUM(t.residue), 0) AS tip_refund
+      FROM (
+        SELECT
+          r.amount - (
+            COALESCE(r.subtotal_refund, 0)
+            + COALESCE(r.tax_refund, 0)
+            + COALESCE(r.shipping_refund, 0)
+          ) AS residue,
+          COALESCE(o.tip_amount, 0) AS tip
+        FROM refunds r
+        INNER JOIN orders o ON o.id = r.order_id
+        WHERE o.store_id = ${storeId}
+          AND r.state IN ('completed', 'approved')
+          AND r.created_at >= ${startDate}
+          AND r.created_at <= ${endDate}
+          AND COALESCE(o.tip_amount, 0) > 0
+      ) t
+      WHERE t.residue > 0 AND t.residue <= t.tip
+    `;
+    return Number(rows?.[0]?.tip_refund ?? 0);
+  }
+
   private async computeProfitLossSummary(
     query: AnalyticsQueryDto,
     storeId: number,
@@ -1942,6 +1978,8 @@ export class FinancialAnalyticsService {
       seriesRows,
       currentShippingTaxRefund,
       previousShippingTaxRefund,
+      currentTipRefund,
+      previousTipRefund,
     ] = await Promise.all([
       this.prisma.refunds.aggregate({
         where: {
@@ -2036,6 +2074,15 @@ export class FinancialAnalyticsService {
               + COALESCE(r.shipping_refund, 0)
             )
           ) > 0.01
+          -- QUI-1293: a residue between 0 and the order's tip is the tip
+          -- returned with the refund, not a split that fails to add up.
+          AND NOT (
+            r.amount - (
+              COALESCE(r.subtotal_refund, 0)
+              + COALESCE(r.tax_refund, 0)
+              + COALESCE(r.shipping_refund, 0)
+            ) BETWEEN 0 AND COALESCE(o.tip_amount, 0)
+          )
       `),
       // Time series by the store's LOCAL period. `refunds.created_at` is an
       // INSTANT → bucket with localPeriodSql (tz-aware), never a raw truncation.
@@ -2063,6 +2110,9 @@ export class FinancialAnalyticsService {
         previousStartDate,
         previousEndDate,
       ),
+      // QUI-1293: tip returned with the refund (not revenue).
+      this.aggregateRefundTip(storeId, startDate, endDate),
+      this.aggregateRefundTip(storeId, previousStartDate, previousEndDate),
     ]);
 
     const currentRevenue = computeOperatingRevenue({
@@ -2141,12 +2191,18 @@ export class FinancialAnalyticsService {
     // emitted as 0 (contract unchanged).
     const taxRefunds = Number(currentPeriod._sum.tax_refund || 0);
     const previousTaxRefunds = Number(previousPeriod._sum.tax_refund || 0);
+    // QUI-1293: the returned tip is not revenue either (the denominator
+    // excludes the tip), so it leaves the numerator too.
     const preTaxRefunds =
-      totalRefunds - taxRefunds - Number(currentShippingTaxRefund || 0);
+      totalRefunds -
+      taxRefunds -
+      Number(currentShippingTaxRefund || 0) -
+      Number(currentTipRefund || 0);
     const previousPreTaxRefunds =
       previousRefunds -
       previousTaxRefunds -
-      Number(previousShippingTaxRefund || 0);
+      Number(previousShippingTaxRefund || 0) -
+      Number(previousTipRefund || 0);
     // `null` (not 0) without operating revenue: a rate over no base is not
     // "0 % returns", it is "no base" (metrics contract, growth rule).
     const returnRate =

@@ -67,9 +67,13 @@ export function buildManualRefundFiscalPayload(
     const tax = cents(row.tax_refund);
     const grossShipping = cents(row.shipping_refund);
     const residual = paid - base - tax - grossShipping;
-    if (residual < 0 || (residual > 0 && row.refund_items.length > 0)) {
+    if (residual < 0 || (residual > 0 && row.refund_items.length > 0 && tipCeiling === 0)) {
       throw new UnexplainedRefundAmountError(`refund #${row.id} has unexplained amount`);
     }
+    // QUI-1293 — un reembolso por ítems que devolvió propina la guarda en
+    // `amount` y fuera de `subtotal_refund`: el residuo ES la propina (el tope
+    // acumulado contra `order.tip_amount` se valida abajo).
+    if (residual > 0 && row.refund_items.length > 0) return residual;
     if (residual > 0) {
       if (!hasCancellationMarker(row.notes)) {
         throw new UnexplainedRefundAmountError(`refund #${row.id} has an unproven residual fee`);
@@ -96,10 +100,12 @@ export function buildManualRefundFiscalPayload(
     priorTip += tipAllocation(row);
   }
   const tip = tipAllocation(refund);
-  if (tip < 0 || priorTip + tip > tipCeiling || subtotal < tip) {
+  // Sólo la fila legada (propina embebida en el subtotal) la resta del subtotal.
+  const embeddedTip = amount - subtotal - productTax - shipping === 0;
+  if (tip < 0 || priorTip + tip > tipCeiling || (embeddedTip && subtotal < tip)) {
     throw new UnexplainedRefundAmountError('amount differs from product, tax, shipping and available tip');
   }
-  if (amount - subtotal - productTax - shipping === 0) subtotal -= tip;
+  if (embeddedTip) subtotal -= tip;
 
   const productRows = refund.refund_items.length > 0
     ? refund.refund_items.flatMap((item) =>
