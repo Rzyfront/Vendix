@@ -1,4 +1,4 @@
-import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, Injector, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -13,6 +13,31 @@ import { getDefaultDateRange } from '../../state/reports.state';
 import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import { environment } from '../../../../../../../environments/environment';
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+
+/** QUI-1288 — sesión de caja tal como la devuelve `sales/cash-session-options`. */
+export interface CashSessionOptionRow {
+  id: number;
+  cash_register_id: number;
+  register_name: string | null;
+  status: string;
+  opened_at: string;
+  closed_at: string | null;
+  opened_by_name: string | null;
+}
+
+/** «Caja 1 · #42 · 17/12/2026 08:00 · Ana» (abierta si aún no cierra). */
+export function cashSessionOptionLabel(s: CashSessionOptionRow, tz: string): string {
+  const parts = [
+    s.register_name || 'Caja',
+    `#${s.id}`,
+    formatStoreDateTime(s.opened_at, tz),
+  ];
+  if (s.opened_by_name) parts.push(s.opened_by_name);
+  if (s.status === 'open') parts.push('abierta');
+  return parts.join(' · ');
+}
 import {
   VexiUiHost,
   VexiUiHostRegistry,
@@ -57,6 +82,8 @@ import {
       [plantOptions]="plantOptions()"
       [staffOptions]="staffOptions()"
       [staffOptionsFailed]="staffOptionsFailed()"
+      [cashRegisterOptions]="cashRegisterOptions()"
+      [cashSessionOptions]="cashSessionOptions()"
       [activeDataFilters]="activeDataFilters()"
       (dataFiltersChange)="onDataFiltersChange($event)"
     />
@@ -91,6 +118,11 @@ export class GenericReportPageComponent {
   readonly plantOptions = signal<SelectorOption[]>([]);
   /** Opciones de personal (vendedor, cobrador); solo se cargan si el reporte las declara. */
   readonly staffOptions = signal<SelectorOption[]>([]);
+  /** QUI-1288 — cajas y sesiones de caja (solo si el reporte las declara). */
+  readonly cashRegisterOptions = signal<SelectorOption[]>([]);
+  readonly cashSessionOptions = signal<SelectorOption[]>([]);
+  /** Se resuelve solo al cargar sesiones: los demás reportes no lo necesitan. */
+  private readonly injector = inject(Injector);
   /** La lista de personal no cargó: el filtro lo dice en vez de verse vacío. */
   readonly staffOptionsFailed = signal(false);
   /** Filtros vigentes en el store: el viewer los adopta al nacer o volver. */
@@ -137,6 +169,23 @@ export class GenericReportPageComponent {
         this.staffOptions.set([]);
       }
     });
+
+    // QUI-1288 — las sesiones dependen del período y de la caja elegida.
+    effect(() => {
+      const needsCash = (this.report()?.dataFilters ?? []).some(
+        (f) => f.optionsSource === 'cash_registers' || f.optionsSource === 'cash_sessions',
+      );
+      if (!needsCash) {
+        untracked(() => {
+          if (this.cashRegisterOptions().length) this.cashRegisterOptions.set([]);
+          if (this.cashSessionOptions().length) this.cashSessionOptions.set([]);
+        });
+        return;
+      }
+      const range = this.dateRange() as { start_date?: string; end_date?: string } | undefined;
+      const registerId = this.activeDataFilters()?.['cash_register_id'] ?? null;
+      untracked(() => this.loadCashSessionOptions(range, registerId));
+    });
   }
 
   /**
@@ -153,6 +202,48 @@ export class GenericReportPageComponent {
           this.staffOptions.set(users.map((u) => ({ value: String(u.id), label: u.name })));
         },
         error: () => this.staffOptionsFailed.set(true),
+      });
+  }
+
+  private cashOptionsKey: string | null = null;
+
+  private loadCashSessionOptions(
+    range: { start_date?: string; end_date?: string } | undefined,
+    registerId: string | null,
+  ): void {
+    const key = `${range?.start_date ?? ''}|${range?.end_date ?? ''}|${registerId ?? ''}`;
+    if (key === this.cashOptionsKey) return;
+    this.cashOptionsKey = key;
+    const params: Record<string, string> = {};
+    if (range?.start_date) params['date_from'] = range.start_date;
+    if (range?.end_date) params['date_to'] = range.end_date;
+    if (registerId) params['cash_register_id'] = registerId;
+    this.http
+      .get<{
+        data?: {
+          registers: Array<{ id: number; name: string }>;
+          sessions: CashSessionOptionRow[];
+        };
+      }>(`${environment.apiUrl}/store/analytics/sales/cash-session-options`, { params })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const tz = this.injector.get(StoreSettingsFacade).timezone();
+          this.cashRegisterOptions.set(
+            (res?.data?.registers ?? []).map((r) => ({ value: String(r.id), label: r.name })),
+          );
+          this.cashSessionOptions.set(
+            (res?.data?.sessions ?? []).map((s) => ({
+              value: String(s.id),
+              label: cashSessionOptionLabel(s, tz),
+            })),
+          );
+        },
+        error: () => {
+          this.cashOptionsKey = null;
+          this.cashRegisterOptions.set([]);
+          this.cashSessionOptions.set([]);
+        },
       });
   }
 
