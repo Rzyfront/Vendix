@@ -387,6 +387,15 @@ export class EcommerceCatalogDto {
   @IsOptional()
   @IsBoolean()
   show_preparation_time?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Muestra bajo la barra de navegación de la tienda en línea una fila de categorías (filtros rápidos) que abren los productos filtrados. Opt-in: ausente ⇒ apagado.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enable_quick_filters?: boolean;
 }
 
 /**

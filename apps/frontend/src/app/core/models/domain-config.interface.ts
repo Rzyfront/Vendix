@@ -155,6 +155,8 @@ export interface EcommerceConfig {
     // Opt-in: muestra el tiempo de preparación del producto en el catálogo
     // público (lista y detalle). Ausente ⇒ apagado (se lee `=== true`).
     show_preparation_time?: boolean;
+    // Opt-in (QUI-1292): filtros rápidos por categoría bajo el navbar.
+    enable_quick_filters?: boolean;
   };
   cart?: {
     allow_guest_checkout: boolean;

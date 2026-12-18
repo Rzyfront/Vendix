@@ -390,6 +390,12 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Una prueba de cinco ventas: efectivo, tarjeta, devolución, cierre de caja e impresión.',
       'El costo total a un año de cada proveedor, con equipos y salida incluidos.',
     ],
+    video: {
+      youtubeId: 'F_RbnWrDME8',
+      title: '¿Qué es un sistema POS y cómo funciona? (explicado fácil)',
+      caption:
+        'Grabado en la tienda de demostración de Vendix con datos de prueba: una venta real, cómo baja el inventario, el cierre de caja y tres cosas para revisar antes de elegir un POS.',
+    },
   },
   'evitar-robos-en-tu-negocio': {
     title: 'Cómo evitar robos en tu negocio: inventario y caja',
