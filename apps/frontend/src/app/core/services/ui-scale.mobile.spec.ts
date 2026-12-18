@@ -334,9 +334,15 @@ describe('Tamaño de la interfaz · medidas reales', () => {
             const chart = el(`${card} .chart-container`).getBoundingClientRect();
             expect(chart.height).withContext(`${card} gráfico`).toBeGreaterThanOrEqual(120);
             expect(chart.bottom).withContext(`${card} gráfico`).toBeLessThanOrEqual(b.bottom + 0.5);
-          } else if (level !== 'xlarge') {
-            // Nada se recorta ni hace falta desplazar.
-            expect(body.scrollHeight).withContext(`${card} ${state} recorte`).toBeLessThanOrEqual(body.clientHeight + 1);
+          } else {
+            if (level !== 'xlarge') {
+              // Nada se recorta ni hace falta desplazar.
+              expect(body.scrollHeight).withContext(`${card} ${state} recorte`).toBeLessThanOrEqual(body.clientHeight + 1);
+            }
+            // Si no cupiera, nada queda por encima del inicio del desplazamiento.
+            const content = (body.querySelector('.empty-state-icon') ?? body.firstElementChild!).getBoundingClientRect();
+            const padTop = parseFloat(frame.contentWindow!.getComputedStyle(body).paddingTop);
+            expect(content.top).withContext(`${card} ${state} arriba`).toBeGreaterThanOrEqual(b.top + padTop - 0.5);
           }
         }
       });
@@ -348,6 +354,30 @@ describe('Tamaño de la interfaz · medidas reales', () => {
     expect(box('[data-t=trend]').height).toBeCloseTo(240, 0);
     expect(el('[data-t=trend] .chart-container').getBoundingClientRect().height).toBeGreaterThanOrEqual(120);
   });
+
+  for (const level of ['normal', 'xlarge']) {
+    it(`celular pequeño 390×667, ${level}, sin datos: el estado vacío no se recorta arriba y se desplaza`, async () => {
+      frame = await renderAt(390, level, DashboardChartsSampleComponent, 667, (c) => {
+        (c as DashboardChartsSampleComponent).state = 'empty';
+      });
+      for (const card of ['[data-t=trend]', '[data-t=channels] [data-testid=channels-card]']) {
+        const body = el(`${card} > .dashboard-chart-body:not(.hidden)`);
+        const b = body.getBoundingClientRect();
+        const padTop = parseFloat(frame.contentWindow!.getComputedStyle(body).paddingTop);
+        const icon = body.querySelector('.empty-state-icon')!.getBoundingClientRect();
+        const text = body.querySelector('.empty-state-description')!.getBoundingClientRect();
+        // El círculo del ícono empieza dentro del cuerpo, no por encima.
+        expect(icon.top).withContext(`${card} ícono`).toBeGreaterThanOrEqual(b.top + padTop - 0.5);
+        // Lo que no cabe queda abajo, al alcance del desplazamiento.
+        body.scrollTop = body.scrollHeight;
+        expect(body.querySelector('.empty-state-description')!.getBoundingClientRect().bottom)
+          .withContext(`${card} texto alcanzable`)
+          .toBeLessThanOrEqual(b.bottom + 0.5);
+        body.scrollTop = 0;
+        expect(text.height).toBeGreaterThan(0);
+      }
+    });
+  }
 
   it('escritorio 1280 y tableta 768: los gráficos del panel siguen como antes', async () => {
     const cards = ['[data-t=trend]', '[data-t=channels] [data-testid=channels-card]'];

@@ -49,6 +49,10 @@ describe('Rosa de «Ventas por Canal»', () => {
     document.body.appendChild(host);
     chart = echarts.init(host);
     chart.setOption(option());
+    return layout();
+  };
+
+  const layout = () => {
     const data = (chart as unknown as ChartInternals).getModel().getSeriesByIndex(0).getData();
     const layouts = Array.from({ length: data.count() }, (_, i) => data.getItemLayout(i));
     const { cx, cy } = layouts[0];
@@ -77,5 +81,15 @@ describe('Rosa de «Ventas por Canal»', () => {
       chart.dispose();
       host.remove();
     }
+  });
+
+  it('de bajo a alto (rotación a «Bitácora» y vuelta): recupera el radio de computador', () => {
+    const short = render(380, 200);
+    expect(short.r).withContext('regla corta aplicada').toBeLessThan(110);
+    host.style.height = '400px';
+    chart.resize();
+    const { cy, r } = layout();
+    expect(r).toBe(110);
+    expect(cy).toBeCloseTo(400 * 0.45, 0);
   });
 });
