@@ -979,6 +979,11 @@
                 label="Mostrar tiempo de preparación"
                 description="Muestra ~X min en la vitrina cuando el producto tiene un tiempo de preparación mayor a cero."
               ></app-setting-toggle>
+              <app-setting-toggle
+                [formControl]="enableQuickFiltersControl"
+                label="Activar filtros rápidos"
+                description="Muestra bajo la barra de navegación una fila de categorías que abre sus productos con un toque. Solo salen las categorías con productos visibles."
+              ></app-setting-toggle>
             </div>
           </div>
           <!-- SECCIÓN 5.1: CONFIGURACIÓN DE SLIDER (solo visible si "Mostrar slider principal" está activo) -->

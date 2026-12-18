@@ -337,6 +337,85 @@ describe('CatalogService reviews', () => {
       where: { product_id: 100, state: 'approved' },
     });
   });
+  describe('getCategories with_products (QUI-1292, filtros rápidos)', () => {
+    let storeIdSpy: jest.SpyInstance;
+    const categoriesFindMany = jest.fn();
+
+    beforeEach(() => {
+      storeIdSpy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      categoriesFindMany.mockReset().mockResolvedValue([
+        {
+          id: 3,
+          name: 'Bebidas',
+          slug: 'bebidas',
+          description: null,
+          image_url: null,
+          is_featured: true,
+        },
+      ]);
+      (prisma as any).categories = { findMany: categoriesFindMany };
+      (prisma as any).withoutScope = jest.fn(() => ({
+        products: { findMany: jest.fn().mockResolvedValue([]) },
+      }));
+    });
+    afterEach(() => storeIdSpy.mockRestore());
+
+    it('sin la opción conserva la consulta de siempre (activas, sin filtro de productos)', async () => {
+      const result = await service.getCategories();
+
+      expect(result.map((c) => c.name)).toEqual(['Bebidas']);
+      const args = categoriesFindMany.mock.calls[0][0];
+      expect(args.where).toEqual({ state: 'active' });
+      expect(args.orderBy).toEqual([{ is_featured: 'desc' }, { name: 'asc' }]);
+      expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('con la opción solo pide categorías con productos publicables y en stock', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { ecommerce: { catalog: { show_out_of_stock: false } } },
+      });
+
+      await service.getCategories({ with_products: true });
+
+      const args = categoriesFindMany.mock.calls[0][0];
+      expect(args.orderBy).toEqual([{ is_featured: 'desc' }, { name: 'asc' }]);
+      const products = args.where.product_categories.some.products;
+      expect(args.where.state).toBe('active');
+      expect(products).toMatchObject({
+        state: 'active',
+        available_for_ecommerce: true,
+        is_sellable: true,
+        is_ingredient: false,
+        usage_nature: 'sale',
+        lodging_unit_type: { is: null },
+      });
+      expect(products.AND).toEqual([
+        expect.objectContaining({
+          OR: expect.arrayContaining([{ stock_quantity: { gt: 0 } }]),
+        }),
+      ]);
+    });
+
+    it('si la tienda muestra agotados no filtra por stock', async () => {
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { ecommerce: { catalog: { show_out_of_stock: true } } },
+      });
+
+      await service.getCategories({ with_products: true });
+
+      const products =
+        categoriesFindMany.mock.calls[0][0].where.product_categories.some.products;
+      expect(products.AND).toBeUndefined();
+      expect(products.available_for_ecommerce).toBe(true);
+    });
+
+    it('sin tienda resuelta no consulta nada', async () => {
+      storeIdSpy.mockReturnValue(undefined);
+
+      await expect(service.getCategories({ with_products: true })).resolves.toEqual([]);
+      expect(categoriesFindMany).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('CatalogService active promotions on listing', () => {
