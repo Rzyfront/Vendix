@@ -34,6 +34,15 @@ describe('EcommerceProductOptionsService.hasOptions (QUI-1277)', () => {
     expect(service.hasOptions(70)).toBeFalse();
   });
 
+  it('mayHaveOptions: sin averiguar no se descartan; con la lista, solo las que tiene (QUI-1290)', () => {
+    expect(service.mayHaveOptions(70)).toBeTrue();
+    service.loadProductIds().subscribe();
+    expect(service.mayHaveOptions(70)).toBeTrue();
+    listRequest().flush({ data: [5] });
+    expect(service.mayHaveOptions(5)).toBeTrue();
+    expect(service.mayHaveOptions(70)).toBeFalse();
+  });
+
   it('mientras la tienda no confirma o la lista no llega, manda a la ficha', () => {
     service.markPending();
     expect(service.hasOptions(70)).toBeTrue();
@@ -59,6 +68,7 @@ describe('EcommerceProductOptionsService.hasOptions (QUI-1277)', () => {
     service.markPending();
     service.markNotOffered();
     expect(service.hasOptions(70)).toBeFalse();
+    expect(service.mayHaveOptions(70)).toBeFalse();
   });
 });
 

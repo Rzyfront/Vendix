@@ -69,8 +69,13 @@ const LOAD_FAILED_STATE: ProductOptionSelectorState = {
     @if (loadFailed()) {
       <div class="pos-options" role="alert">
         <p class="pos-options__hint">{{ loadFailedMessage }}</p>
-        <button type="button" class="pos-options__retry" (click)="load()">
-          Reintentar
+        <button
+          type="button"
+          class="pos-options__retry"
+          [disabled]="loading()"
+          (click)="load()"
+        >
+          {{ loading() ? 'Cargando…' : 'Reintentar' }}
         </button>
       </div>
     } @else if (groups().length > 0) {
@@ -205,6 +210,10 @@ const LOAD_FAILED_STATE: ProductOptionSelectorState = {
         font-weight: var(--fw-medium);
         cursor: pointer;
       }
+      .pos-options__retry:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
       .pos-options__note {
         margin: 0;
         font-size: var(--fs-xs);
@@ -232,8 +241,18 @@ export class ProductOptionSelectorComponent {
 
   readonly groups = signal<EcommerceProductOptionGroup[]>([]);
   readonly selectedIds = signal<number[]>([]);
-  /** Falla de red o del servidor al cargar los grupos. */
-  readonly loadFailed = signal(false);
+  /** Hay una consulta de grupos en curso (también al reintentar). */
+  readonly loading = signal(false);
+  /** La última consulta de grupos falló por red o por el servidor. */
+  private readonly loadError = signal(false);
+  /**
+   * La falla solo bloquea si el producto puede tener adiciones: las tiene, o
+   * aún no se sabe. Al ser `computed` se corrige solo si la lista llega
+   * después de la falla.
+   */
+  readonly loadFailed = computed(
+    () => this.loadError() && this.optionsService.mayHaveOptions(this.productId()),
+  );
   readonly loadFailedMessage = OPTION_GROUPS_LOAD_FAILED_MESSAGE;
   private loadSubscription?: Subscription;
 
@@ -322,19 +341,25 @@ export class ProductOptionSelectorComponent {
     this.selectedIds.set([]);
     // En mesa no hay pedido programado: el producto se pide sin adiciones.
     if (this.tableContext.isActive()) {
-      this.loadFailed.set(false);
+      this.loadError.set(false);
+      this.loading.set(false);
       return;
     }
     // El aviso de falla (y el bloqueo) sigue hasta que un reintento responda.
+    this.loading.set(true);
     this.loadSubscription = this.optionsService
       .getForProduct(this.productId())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (groups) => {
           this.groups.set(groups);
-          this.loadFailed.set(false);
+          this.loadError.set(false);
+          this.loading.set(false);
         },
-        error: () => this.loadFailed.set(true),
+        error: () => {
+          this.loadError.set(true);
+          this.loading.set(false);
+        },
       });
   }
 

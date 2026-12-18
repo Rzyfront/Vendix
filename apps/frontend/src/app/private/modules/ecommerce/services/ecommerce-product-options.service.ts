@@ -65,8 +65,12 @@ export class EcommerceProductOptionsService {
    * la ficha del producto, que siempre consulta los grupos: la mesa y el QR ya
    * no envían `option_ids` vacío, así que el servidor no frenaría un grupo
    * obligatorio sin elegir. `idle`: la tienda no ofrece adiciones en línea.
+   * `unknown`: nadie lo ha averiguado (páginas públicas de producto, reserva o
+   * landing, que no pasan por el layout de la tienda).
    */
-  private readonly ids_state = signal<'idle' | 'pending' | 'ready' | 'failed'>('idle');
+  private readonly ids_state = signal<
+    'unknown' | 'idle' | 'pending' | 'ready' | 'failed'
+  >('unknown');
 
   /**
    * El producto ofrece adiciones: «agregar rápido» debe abrir su ficha, igual
@@ -77,6 +81,14 @@ export class EcommerceProductOptionsService {
     const state = this.ids_state();
     if (state === 'pending' || state === 'failed') return true;
     return this.product_ids().has(productId);
+  }
+
+  /**
+   * El producto tiene adiciones o no se puede descartar. Solo es `false` cuando
+   * la tienda confirmó que no las ofrece o la lista cargada no lo incluye.
+   */
+  mayHaveOptions(productId: number): boolean {
+    return this.ids_state() === 'unknown' || this.hasOptions(productId);
   }
 
   /** La tienda aún no confirma si ofrece adiciones en línea. */
