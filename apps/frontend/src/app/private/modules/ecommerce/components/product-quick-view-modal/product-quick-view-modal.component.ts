@@ -34,6 +34,7 @@ import { TableContextService } from '../../services/table-context.service';
 import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { finalize } from 'rxjs';
 import { ShareModalComponent } from '../share-modal/share-modal.component';
 import {
   PromotionStackComponent,
@@ -1221,8 +1222,11 @@ export class ProductQuickViewModalComponent {
       this.quantity(),
       this.buildAddOptions(),
     );
-    // Invitado: el carrito local se actualiza en el acto.
     if (!result) {
+      // Mesa activa sin cuenta abierta: `addProduct` no agregó nada; no se
+      // confirma una adición que no ocurrió.
+      if (this.tableContext.isActive()) return;
+      // Invitado: el carrito local se actualiza en el acto.
       this.addedToCart.emit(product);
       this.onClose();
       return;
@@ -1231,19 +1235,26 @@ export class ProductQuickViewModalComponent {
     // sale cuando el servidor aceptó. Si falla, el modal queda abierto con el
     // mensaje para que el cliente corrija la elección.
     this.adding.set(true);
-    result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (res) => {
-        this.adding.set(false);
-        // Mesa: `addProduct` ya mostró el error y devuelve null.
-        if (res === null || res?.success === false) return;
-        this.addedToCart.emit(product);
-        this.onClose();
-      },
-      error: (err) => {
-        this.adding.set(false);
-        this.toast.error(parseApiError(err).userMessage);
-      },
-    });
+    result
+      .pipe(
+        // Apaga «agregando» también si completa sin emitir (p. ej. la mesa ya
+        // tiene otra petición en curso); si no, el modal quedaría bloqueado.
+        finalize(() => this.adding.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (res) => {
+          this.adding.set(false);
+          // Mesa: `addProduct` ya mostró el error y devuelve null.
+          if (res === null || res?.success === false) return;
+          this.addedToCart.emit(product);
+          this.onClose();
+        },
+        error: (err) => {
+          this.adding.set(false);
+          this.toast.error(parseApiError(err).userMessage);
+        },
+      });
   }
 
   onBuyNow(): void {

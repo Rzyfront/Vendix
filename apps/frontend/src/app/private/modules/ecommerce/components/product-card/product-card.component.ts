@@ -1148,8 +1148,8 @@ export class ProductCardComponent {
     return (
       !this.isUnavailable() &&
       this.tableContext.isOpenTab() &&
-      !this.hasVariants() &&
-      !this.hasSaleUnitChoice()
+      // Con selector la cantidad se elige allí; el contador se ignoraría.
+      !this.needsSelector()
     );
   }
 
@@ -1198,9 +1198,12 @@ export class ProductCardComponent {
         // `addItem` no avisa el error en la ruta con sesión: se informa aquí.
         error: (err) => this.toast.error(parseApiError(err).userMessage),
       });
-    } else {
+    } else if (!this.tableContext.isActive()) {
       // Invitado: el carrito local se actualiza en el acto.
       this.confirmAdded();
+    } else {
+      // Mesa activa sin cuenta abierta: `addProduct` no agregó nada (void).
+      return;
     }
     this.add_to_cart.emit(this.product());
   }

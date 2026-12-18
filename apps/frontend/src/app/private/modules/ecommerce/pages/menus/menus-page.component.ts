@@ -37,6 +37,7 @@ import { BadgeComponent } from '../../../../../shared/components/badge/badge.com
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ShareModalComponent } from '../../components/share-modal/share-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { StoreSeoService } from '../../services/store-seo';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
@@ -342,8 +343,13 @@ export class MenusPageComponent implements OnInit {
     if (isMesa) return; // mesa path toasts internally inside addProduct
     const done = () => this.confirmAdded();
     if (result) {
-      result.subscribe({ next: done });
-    } else {
+      result.subscribe({
+        next: done,
+        error: (err) => this.toastService.error(parseApiError(err).userMessage),
+      });
+    } else if (!this.tableContext.isActive()) {
+      // Invitado: el carrito local se actualiza en el acto. Con mesa activa
+      // sin cuenta abierta `addProduct` no agrega nada: no se confirma.
       done();
     }
   }

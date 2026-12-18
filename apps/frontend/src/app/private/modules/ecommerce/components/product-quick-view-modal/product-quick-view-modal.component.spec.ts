@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { Subject, of, throwError } from 'rxjs';
+import { EMPTY, Subject, of, throwError } from 'rxjs';
 
 import { ProductQuickViewModalComponent } from './product-quick-view-modal.component';
 import { CatalogService, ProductDetail } from '../../services/catalog.service';
@@ -16,11 +16,13 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
  */
 describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1290)', () => {
   const isOpenTab = signal(false);
+  const isActive = signal(false);
   let addProduct: jasmine.Spy;
   let toastError: jasmine.Spy;
 
   beforeEach(() => {
     isOpenTab.set(false);
+    isActive.set(false);
     addProduct = jasmine.createSpy('addProduct');
     toastError = jasmine.createSpy('error');
     TestBed.configureTestingModule({
@@ -35,7 +37,7 @@ describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1
         },
         {
           provide: TableContextService,
-          useValue: { isOpenTab, hideDineInPurchase: signal(false) },
+          useValue: { isOpenTab, isActive, hideDineInPurchase: signal(false) },
         },
         { provide: ToastService, useValue: { error: toastError, success: jasmine.createSpy('success') } },
       ],
@@ -132,6 +134,29 @@ describe('ProductQuickViewModalComponent — confirmar solo si se agregó (QUI-1
 
     expect(added.length).toBe(0);
     expect(closed.length).toBe(0);
+  });
+
+  it('mesa activa sin cuenta abierta (addProduct no agrega): no emite addedToCart', () => {
+    isActive.set(true);
+    isOpenTab.set(false);
+    addProduct.and.returnValue(undefined);
+    const { cmp, added } = make();
+
+    cmp.onAddToCart();
+
+    expect(addProduct).toHaveBeenCalled();
+    expect(added.length).toBe(0);
+  });
+
+  it('si el Observable completa sin emitir, deja de «agregar» y se puede cerrar', () => {
+    addProduct.and.returnValue(EMPTY);
+    const { cmp, added } = make();
+
+    cmp.onAddToCart();
+
+    expect(cmp.adding()).toBeFalse();
+    expect(cmp.canClose()).toBeTrue();
+    expect(added.length).toBe(0);
   });
 
   it('invitado (carrito local, sin respuesta del servidor): emite y cierra en el acto', () => {

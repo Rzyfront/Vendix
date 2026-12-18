@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { MenusPageComponent } from './menus-page.component';
 import { CatalogService, MenuItem } from '../../services/catalog.service';
@@ -48,10 +48,14 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
   let addProduct: jasmine.Spy;
   let hasOptions: jasmine.Spy;
   let toastSuccess: jasmine.Spy;
+  let toastError: jasmine.Spy;
   const isOpenTab = signal(false);
+  const isActive = signal(false);
 
   beforeEach(() => {
     isOpenTab.set(false);
+    isActive.set(false);
+    toastError = jasmine.createSpy('error');
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
     hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
@@ -67,7 +71,7 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
         { provide: StoreUiService, useValue: {} },
         {
           provide: TableContextService,
-          useValue: { isOpenTab, hideDineInPurchase: signal(false) },
+          useValue: { isOpenTab, isActive, hideDineInPurchase: signal(false) },
         },
         {
           provide: StoreSeoService,
@@ -75,7 +79,7 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
         },
         { provide: AuthFacade, useValue: {} },
         { provide: TenantFacade, useValue: {} },
-        { provide: ToastService, useValue: { success: toastSuccess } },
+        { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
       ],
     });
     component = TestBed.runInInjectionContext(() => new MenusPageComponent());
@@ -93,6 +97,21 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
     expect(navigate).not.toHaveBeenCalled();
     expect(component.selectorSlug()).toBeNull();
     expect(toastSuccess).toHaveBeenCalledWith('Plato agregado a la orden');
+  });
+
+  it('mesa activa sin cuenta abierta (addProduct no agrega): no confirma', () => {
+    isActive.set(true);
+    addProduct.and.returnValue(undefined);
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('si el servidor rechaza, avisa el error y no confirma', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(toastError).toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it('plato con variantes: abre el selector, no agrega ni navega', () => {

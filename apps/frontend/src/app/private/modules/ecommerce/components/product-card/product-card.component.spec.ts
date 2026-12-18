@@ -51,6 +51,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
   let fixture: ComponentFixture<ProductCardComponent>;
   let router: Router;
   const isOpenTab = signal(false);
+  const isActive = signal(false);
   const hideDineInPurchase = signal(false);
   let addProduct: jasmine.Spy;
   let hasOptions: jasmine.Spy;
@@ -59,6 +60,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
 
   beforeEach(() => {
     isOpenTab.set(false);
+    isActive.set(false);
     hideDineInPurchase.set(false);
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
     hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
@@ -75,7 +77,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
         { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
         {
           provide: TableContextService,
-          useValue: { isOpenTab, hideDineInPurchase },
+          useValue: { isOpenTab, isActive, hideDineInPurchase },
         },
         {
           provide: TenantFacade,
@@ -123,6 +125,32 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
   it('nunca dice «Agregar al carrito» (mismo texto en restaurante y comercio)', async () => {
     const el = await render(makeProduct());
     expect(el.textContent).not.toContain('Agregar al carrito');
+  });
+
+  it('mesa activa sin cuenta abierta (addProduct no agrega): no confirma ni notifica', async () => {
+    isActive.set(true);
+    isOpenTab.set(false);
+    addProduct.and.returnValue(undefined);
+    const el = await render(makeProduct());
+    const emitted: EcommerceProduct[] = [];
+    fixture.componentInstance.add_to_cart.subscribe((p) => emitted.push(p));
+
+    quickBtn(el)!.click();
+    await fixture.whenStable();
+
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(emitted.length).toBe(0);
+  });
+
+  it('invitado sin mesa (carrito local, addProduct sin respuesta): confirma', async () => {
+    addProduct.and.returnValue(undefined);
+    const el = await render(makeProduct());
+
+    quickBtn(el)!.click();
+    await fixture.whenStable();
+
+    expect(toastSuccess).toHaveBeenCalledWith('Se agregó Hamburguesa a la orden');
   });
 
   it('producto simple: tocar la píldora agrega, confirma y NO abre el detalle', async () => {
@@ -225,6 +253,14 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
 
     expect(toastError).toHaveBeenCalled();
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('cuenta de mesa por QR con adiciones: no muestra el contador (la cantidad va en el selector)', async () => {
+    isOpenTab.set(true);
+    hasOptions.and.returnValue(true);
+    const el = await render(makeProduct());
+    expect(el.querySelector('.open-tab-qty')).toBeNull();
+    expect(quickBtn(el)).not.toBeNull();
   });
 
   it('cuenta de mesa por QR: la píldora dice «Agregar a mi cuenta» y no tapa el contador', async () => {
