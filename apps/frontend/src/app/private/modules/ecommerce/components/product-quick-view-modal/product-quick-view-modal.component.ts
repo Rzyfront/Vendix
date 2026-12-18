@@ -31,6 +31,9 @@ import {
   ProductOptionSelectorState,
 } from '../product-option-selector/product-option-selector.component';
 import { TableContextService } from '../../services/table-context.service';
+import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ShareModalComponent } from '../share-modal/share-modal.component';
 import {
   PromotionStackComponent,
@@ -296,7 +299,8 @@ import {
                   variant="secondary"
                   size="sm"
                   [fullWidth]="true"
-                  [disabled]="purchaseDisabled()"
+                  [disabled]="purchaseDisabled() || adding()"
+                  [loading]="adding()"
                   (clicked)="onAddToCart()"
                 >
                   <app-icon slot="icon" [name]="tableContext.isOpenTab() ? 'concierge-bell' : 'shopping-cart'" [size]="18" />
@@ -719,7 +723,9 @@ export class ProductQuickViewModalComponent {
    * tarjeta pasa «Agregar a la orden» en restaurantes o «Agregar a mi cuenta»
    * en la cuenta de mesa por QR.
    */
-  readonly addLabel = input<string>('Agregar al carrito');
+  readonly addLabel = input<string>(ADD_TO_ORDER_LABEL);
+  /** Agregado en curso: evita doble envío mientras el servidor responde. */
+  readonly adding = signal(false);
 
   readonly product = signal<ProductDetail | null>(null);
   readonly selectedVariant = signal<ProductVariantDetail | null>(null);
@@ -1035,6 +1041,7 @@ export class ProductQuickViewModalComponent {
    *  active scan mode (`menu_only` / pre-session `mark_occupied` /
    *  pre-session `require_staff`) forbids ordering right now. */
   protected readonly tableContext = inject(TableContextService);
+  private readonly toast = inject(ToastService);
 
   constructor() {
     this.currencyFormat.loadCurrency();
@@ -1196,11 +1203,29 @@ export class ProductQuickViewModalComponent {
       this.quantity(),
       this.buildAddOptions(),
     );
-    if (result) {
-      result.subscribe();
+    // Invitado: el carrito local se actualiza en el acto.
+    if (!result) {
+      this.addedToCart.emit(product);
+      this.onClose();
+      return;
     }
-    this.addedToCart.emit(product);
-    this.onClose();
+    // QUI-1290: `addedToCart` (que dispara la confirmación en la tarjeta) solo
+    // sale cuando el servidor aceptó. Si falla, el modal queda abierto con el
+    // mensaje para que el cliente corrija la elección.
+    this.adding.set(true);
+    result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (res) => {
+        this.adding.set(false);
+        // Mesa: `addProduct` ya mostró el error y devuelve null.
+        if (res === null || res?.success === false) return;
+        this.addedToCart.emit(product);
+        this.onClose();
+      },
+      error: (err) => {
+        this.adding.set(false);
+        this.toast.error(parseApiError(err).userMessage);
+      },
+    });
   }
 
   onBuyNow(): void {
@@ -1257,6 +1282,7 @@ export class ProductQuickViewModalComponent {
     this.selectedVariant.set(null);
     this.selectedTierId.set(null);
     this.hasError.set(false);
+    this.adding.set(false);
     this.quantity.set(1);
     this.optionState.set(EMPTY_OPTION_STATE);
   }

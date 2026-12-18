@@ -1,7 +1,7 @@
 import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { ProductCardComponent } from './product-card.component';
 import { EcommerceProduct } from '../../services/catalog.service';
@@ -55,6 +55,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
   let addProduct: jasmine.Spy;
   let hasOptions: jasmine.Spy;
   let toastSuccess: jasmine.Spy;
+  let toastError: jasmine.Spy;
 
   beforeEach(() => {
     isOpenTab.set(false);
@@ -62,6 +63,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
     hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
     toastSuccess = jasmine.createSpy('success');
+    toastError = jasmine.createSpy('error');
 
     TestBed.configureTestingModule({
       imports: [ProductCardComponent],
@@ -70,7 +72,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
         provideRouter([]),
         { provide: CartService, useValue: { addProduct } },
         { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
-        { provide: ToastService, useValue: { success: toastSuccess } },
+        { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
         {
           provide: TableContextService,
           useValue: { isOpenTab, hideDineInPurchase },
@@ -116,7 +118,6 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     expect(btn.querySelector('.quick-cart-label--full')!.textContent!.trim()).toBe(
       'Agregar a la orden',
     );
-    expect(btn.querySelector('.quick-cart-label--short')!.textContent!.trim()).toBe('Agregar');
   });
 
   it('nunca dice «Agregar al carrito» (mismo texto en restaurante y comercio)', async () => {
@@ -134,7 +135,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
 
     expect(addProduct).toHaveBeenCalledOnceWith(7, 1);
     expect(router.navigate).not.toHaveBeenCalled();
-    expect(toastSuccess).toHaveBeenCalledWith('Hamburguesa agregado a la orden');
+    expect(toastSuccess).toHaveBeenCalledWith('Se agregó Hamburguesa a la orden');
     expect(emitted.length).toBe(1);
   });
 
@@ -184,7 +185,7 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     await fixture.whenStable();
 
     expect(el.querySelector('.stub-selector')).toBeNull();
-    expect(toastSuccess).toHaveBeenCalledWith('Hamburguesa agregado a la orden');
+    expect(toastSuccess).toHaveBeenCalledWith('Se agregó Hamburguesa a la orden');
   });
 
   it('tocar el resto de la tarjeta sigue abriendo el detalle', async () => {
@@ -215,12 +216,33 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     expect(addProduct).not.toHaveBeenCalled();
   });
 
-  it('cuenta de mesa por QR: «Agregar a mi cuenta», píldora compacta y sin doble aviso', async () => {
+  it('si el servidor rechaza el agregado directo: avisa el error y no confirma', async () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    const el = await render(makeProduct());
+
+    quickBtn(el)!.click();
+    await fixture.whenStable();
+
+    expect(toastError).toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('cuenta de mesa por QR: la píldora dice «Agregar a mi cuenta» y no tapa el contador', async () => {
     isOpenTab.set(true);
     const el = await render(makeProduct());
     const btn = quickBtn(el)!;
     expect(btn.getAttribute('aria-label')).toBe('Agregar a mi cuenta');
-    expect(btn.classList).toContain('quick-cart-btn--compact');
+    // Texto visible de la píldora: el completo, nunca «Agregar» a secas.
+    expect(btn.querySelector('.quick-cart-label--full')!.textContent!.trim()).toBe(
+      'Agregar a mi cuenta',
+    );
+    expect(btn.textContent!.trim()).toBe('Agregar a mi cuenta');
+    // El contador sube sobre la fila de la píldora.
+    const qty = el.querySelector('.open-tab-qty') as HTMLElement;
+    expect(qty.classList).toContain('open-tab-qty--above-pill');
+    expect(qty.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      btn.getBoundingClientRect().top + 1,
+    );
 
     btn.click();
     await fixture.whenStable();

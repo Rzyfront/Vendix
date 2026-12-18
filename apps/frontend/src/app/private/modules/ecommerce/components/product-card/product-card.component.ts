@@ -33,6 +33,7 @@ import {
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/storefront/storefront.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
 import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
@@ -135,7 +136,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
             class="quick-cart-btn"
             type="button"
             data-testid="quick-cart-btn"
-            [class.quick-cart-btn--compact]="showsOpenTabStepper()"
             [attr.aria-label]="quickActionLabel()"
             [attr.aria-haspopup]="needsSelector() ? 'dialog' : null"
             [title]="quickActionLabel()"
@@ -143,13 +143,12 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
           >
             <app-icon [name]="quickActionIcon()" [size]="17"></app-icon>
             <span class="quick-cart-label quick-cart-label--full" aria-hidden="true">{{ quickActionLabel() }}</span>
-            <span class="quick-cart-label quick-cart-label--short" aria-hidden="true">{{ quickActionShortLabel() }}</span>
           </button>
         }
 
         <!-- QR table open_tab — quantity stepper for "Agregar a mi cuenta" -->
         @if (showsOpenTabStepper()) {
-          <div class="open-tab-qty" (click)="$event.stopPropagation()">
+          <div class="open-tab-qty open-tab-qty--above-pill" (click)="$event.stopPropagation()">
             <app-quantity-control
               [value]="qtyToAdd()"
               (valueChange)="qtyToAdd.set($event)"
@@ -443,11 +442,6 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         opacity 0.18s ease;
     }
 
-    .quick-cart-label--short {
-      display: none;
-      margin-left: 0.3rem;
-    }
-
     .product-card:hover .quick-cart-label--full,
     .product-card:focus-within .quick-cart-label--full {
       max-width: 11rem;
@@ -455,14 +449,10 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       opacity: 1;
     }
 
-    /* Con el contador de la cuenta de mesa abajo a la izquierda, la píldora
-       queda compacta para no taparlo. */
-    .quick-cart-btn--compact .quick-cart-label--full {
-      display: none;
-    }
-
-    .quick-cart-btn--compact .quick-cart-label--short {
-      display: inline;
+    /* Cuenta de mesa (QR): el contador sube sobre la fila de la píldora para
+       que «Agregar a mi cuenta» se expanda completo sin taparlo. */
+    .open-tab-qty--above-pill {
+      bottom: calc(0.6rem + 36px + 0.35rem);
     }
 
     /* Celular (sin hover, decisión de Rafael): el círculo siempre visible y se
@@ -1161,8 +1151,8 @@ export class ProductCardComponent {
     if (result) {
       result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => this.confirmAdded(),
-        // El carrito ya informa el error; aquí solo no se confirma.
-        error: () => undefined,
+        // `addItem` no avisa el error en la ruta con sesión: se informa aquí.
+        error: (err) => this.toast.error(parseApiError(err).userMessage),
       });
     } else {
       // Invitado: el carrito local se actualiza en el acto.
@@ -1181,7 +1171,7 @@ export class ProductCardComponent {
 
   /** Confirmación breve (QUI-1290); el contador del carrito ya es reactivo. */
   private confirmAdded(): void {
-    this.toast.success(`${this.product().name} agregado a la orden`);
+    this.toast.success(`Se agregó ${this.product().name} a la orden`);
   }
 
   isUnavailable(): boolean {
@@ -1223,14 +1213,6 @@ export class ProductCardComponent {
     // QUI-1290: con variantes/adiciones el mismo botón abre el selector; el
     // texto no cambia y es el mismo en restaurante y comercio.
     return ADD_TO_ORDER_LABEL;
-  }
-
-  /** Texto corto de la píldora compacta (celular / cuenta de mesa). */
-  quickActionShortLabel(): string {
-    if (this.product().requires_booking && this.product().product_type === 'service') {
-      return 'Agendar';
-    }
-    return 'Agregar';
   }
 
   onWishlistClick(event: Event): void {
