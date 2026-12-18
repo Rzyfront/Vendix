@@ -64,8 +64,9 @@ export class SegmentRowActionComponent {
   }
 
   onPointerDown(event: PointerEvent): void {
-    if (event.pointerType !== 'touch') return;
+    // Any new press starts clean, so a long press never swallows a later mouse click.
     this.longPressed = false;
+    if (event.pointerType !== 'touch') return;
     clearTimeout(this.pressTimer);
     clearTimeout(this.hideTimer);
     this.pressTimer = setTimeout(() => {

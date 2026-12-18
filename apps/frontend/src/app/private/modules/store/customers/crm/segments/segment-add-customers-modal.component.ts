@@ -72,7 +72,14 @@ interface AddCustomerRow {
               {{ term() ? 'Ningún cliente coincide con la búsqueda.' : 'Tu tienda aún no tiene clientes.' }}
             </p>
           } @else {
-            <ul class="flex flex-col divide-y divide-border" role="list" aria-label="Resultados de la búsqueda">
+            <ul
+              class="flex flex-col divide-y divide-border transition-opacity"
+              [class.opacity-50]="loading()"
+              [class.pointer-events-none]="loading()"
+              [attr.aria-busy]="loading()"
+              role="list"
+              aria-label="Resultados de la búsqueda"
+            >
               @for (row of rows(); track row.id) {
                 <li>
                   <label
@@ -241,15 +248,19 @@ export class SegmentAddCustomersModalComponent {
     try {
       let added = 0;
       let already = 0;
+      let missing = 0;
       for (let start = 0; start < ids.length; start += ADD_CHUNK) {
         const result = await firstValueFrom(
           this.segmentsApi.addSegmentMembers(segment.id, ids.slice(start, start + ADD_CHUNK)),
         );
         added += result.added;
         already += result.already;
+        missing += result.not_found?.length ?? 0;
       }
-      const message = `Se agregaron ${added} ${added === 1 ? 'cliente' : 'clientes'}`;
-      this.toast.success(already ? `${message} · ${already} ya estaban` : message);
+      let message = `Se agregaron ${added} ${added === 1 ? 'cliente' : 'clientes'}`;
+      if (already) message += ` · ${already} ya estaban`;
+      if (missing) message += ` · ${missing} no se ${missing === 1 ? 'pudo' : 'pudieron'} agregar`;
+      this.toast.success(message);
       this.selected.set(new Set());
       this.added.emit(added);
       this.isOpen.set(false);

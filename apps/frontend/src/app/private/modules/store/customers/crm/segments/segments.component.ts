@@ -12,6 +12,7 @@ import {
   SpinnerComponent,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton, StickyHeaderTab } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -54,6 +55,7 @@ const PAGE_SIZE = 25;
     InputsearchComponent,
     SpinnerComponent,
     StickyHeaderComponent,
+    TooltipComponent,
     CampaignDetailModalComponent,
     CampaignWizardModalComponent,
     SegmentFormModalComponent,
@@ -75,7 +77,8 @@ const PAGE_SIZE = 25;
         (tabChanged)="tab.set($any($event))"
       ></app-sticky-header>
 
-      <app-card>
+      <!-- visible: the rows' «⋯» menu must not be clipped on the last rows. -->
+      <app-card overflow="visible">
         @if (tab() === 'segments') {
           <div class="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-end">
             <app-inputsearch
@@ -162,9 +165,15 @@ const PAGE_SIZE = 25;
                         [hint]="segment.is_dynamic ? 'Editar el nombre y las reglas' : 'Editar el nombre y la descripción'"
                         (pressed)="openEdit(segment, false)"
                       ></app-crm-segment-row-action>
+                      <app-tooltip
+                        content="Más acciones: congelar, duplicar o eliminar"
+                        position="top"
+                        color="default"
+                        [visible]="menu.open() ? false : undefined"
+                      >
                       <app-dropdown #menu align="right">
                         <!-- The trigger is the dropdown's real <button>: its name comes from this text. -->
-                        <span dropdown-trigger class="-mx-0.5 inline-flex items-center" title="Más acciones">
+                        <span dropdown-trigger class="-mx-0.5 inline-flex items-center">
                           <app-icon name="more-horizontal" [size]="16" aria-hidden="true"></app-icon>
                           <span class="sr-only">Más acciones de {{ segment.name }}</span>
                         </span>
@@ -204,6 +213,7 @@ const PAGE_SIZE = 25;
                           Eliminar
                         </button>
                       </app-dropdown>
+                      </app-tooltip>
                     }
                   </div>
                 </li>

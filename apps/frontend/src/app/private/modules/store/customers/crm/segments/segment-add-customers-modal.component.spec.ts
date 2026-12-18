@@ -149,4 +149,12 @@ describe('SegmentAddCustomersModalComponent (QUI-1289)', () => {
     await modal.submit();
     expect(segmentsApi.addSegmentMembers).not.toHaveBeenCalled();
   });
+
+  it('says how many picked customers could not be added', async () => {
+    segmentsApi.addSegmentMembers.and.returnValue(of({ added: 1, already: 1, not_found: [3], total: 9 }));
+    await search('Ana');
+    [1, 2, 3].forEach((id) => modal.toggle(row(id)));
+    await modal.submit();
+    expect(toast.success).toHaveBeenCalledWith('Se agregaron 1 cliente · 1 ya estaban · 1 no se pudo agregar');
+  });
 });

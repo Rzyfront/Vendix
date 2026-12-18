@@ -67,4 +67,19 @@ describe('SegmentRowActionComponent (QUI-1289)', () => {
       jasmine.clock().uninstall();
     }
   });
+
+  it('a long press without its click does not swallow the next mouse click', () => {
+    jasmine.clock().install();
+    try {
+      const component = fixture.componentInstance;
+      component.onPointerDown({ pointerType: 'touch' } as PointerEvent);
+      jasmine.clock().tick(600);
+      component.onPointerEnd(); // the browser never fires the click (pointercancel / context menu)
+      component.onPointerDown({ pointerType: 'mouse' } as PointerEvent);
+      component.onClick();
+      expect(pressed).toBe(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
 });
