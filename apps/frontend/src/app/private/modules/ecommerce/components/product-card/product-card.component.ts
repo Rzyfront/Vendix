@@ -32,6 +32,11 @@ import {
   PromotionStackItem,
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/storefront/storefront.component';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
+import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
+import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
 @Component({
   selector: 'app-product-card',
@@ -45,9 +50,11 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
     QuantityControlComponent,
     NextAvailableNoticeComponent,
     PromotionStackComponent,
+    ProductQuickViewModalComponent,
+    ViewFocusDirective,
   ],
   template: `
-    <article class="product-card" [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()" (click)="onCardClick($event)">
+    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()" (click)="onCardClick($event)">
       <div class="product-image">
         @if (product().image_url) {
           <img [src]="product().image_url" [alt]="product().name" loading="lazy">
@@ -122,20 +129,26 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
         </div>
 
         @if (!isUnavailable() && !tableContext.hideDineInPurchase()) {
+          <!-- QUI-1290: círculo que se expande en píldora con el texto en
+               computador (hover/foco) y píldora compacta visible en celular.
+               El nombre accesible es siempre el texto completo. -->
           <button
             class="quick-cart-btn"
             type="button"
+            data-testid="quick-cart-btn"
             [attr.aria-label]="quickActionLabel()"
+            [attr.aria-haspopup]="needsSelector() ? 'dialog' : null"
             [title]="quickActionLabel()"
             (click)="onAddToCart($event)"
           >
             <app-icon [name]="quickActionIcon()" [size]="17"></app-icon>
+            <span class="quick-cart-label quick-cart-label--full" aria-hidden="true">{{ quickActionLabel() }}</span>
           </button>
         }
 
         <!-- QR table open_tab — quantity stepper for "Agregar a mi cuenta" -->
-        @if (!isUnavailable() && tableContext.isOpenTab() && !hasVariants() && !hasSaleUnitChoice()) {
-          <div class="open-tab-qty" (click)="$event.stopPropagation()">
+        @if (showsOpenTabStepper()) {
+          <div class="open-tab-qty open-tab-qty--above-pill" (click)="$event.stopPropagation()">
             <app-quantity-control
               [value]="qtyToAdd()"
               (valueChange)="qtyToAdd.set($event)"
@@ -239,6 +252,19 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
         </div>
       </div>
     </article>
+
+    <!-- QUI-1290: selector de variantes / presentaciones / adiciones sin salir
+         del catálogo. Fuera del <article> para que sus clics no abran el
+         detalle; solo existe mientras está abierto. -->
+    @if (selectorOpen()) {
+      <app-product-quick-view-modal
+        [isOpen]="true"
+        [productSlug]="product().slug"
+        [addLabel]="quickActionLabel()"
+        (closed)="selectorOpen.set(false)"
+        (addedToCart)="onSelectorAdded()"
+      />
+    }
   `,
   styles: [`
     :host {
@@ -328,11 +354,17 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
       right: 0.6rem;
       bottom: 0.6rem;
       z-index: 2;
-      width: 36px;
+      min-width: 36px;
+      max-width: calc(100% - 1.2rem);
       height: 36px;
+      padding: 0 9px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      font-size: var(--fs-xs);
+      font-weight: var(--fw-semibold);
+      line-height: 1;
+      white-space: nowrap;
       color: var(--color-text-primary);
       background: rgba(var(--color-surface-rgb), 0.9);
       border: 1px solid rgba(148, 163, 184, 0.24);
@@ -349,6 +381,10 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
         border-color 0.15s ease,
         color 0.15s ease,
         transform 0.15s ease;
+
+      app-icon {
+        flex-shrink: 0;
+      }
 
       &:hover {
         color: var(--color-primary);
@@ -381,9 +417,68 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
     }
 
     .product-card:hover .quick-cart-btn,
-    .quick-cart-btn:focus-visible {
+    .product-card:focus-within .quick-cart-btn {
       opacity: 1;
       transform: translateY(0);
+      color: var(--color-primary);
+      border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
+    }
+
+    /* QUI-1290: el texto crece por ancho + opacidad; el botón es absoluto, así
+       que la píldora no empuja nada (sin saltos de diseño). */
+    .quick-cart-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .quick-cart-label--full {
+      display: inline-block;
+      max-width: 0;
+      margin-left: 0;
+      opacity: 0;
+      transition:
+        max-width 0.22s ease,
+        margin-left 0.22s ease,
+        opacity 0.18s ease;
+    }
+
+    .product-card:hover .quick-cart-label--full,
+    .product-card:focus-within .quick-cart-label--full {
+      max-width: 11rem;
+      margin-left: 0.4rem;
+      opacity: 1;
+    }
+
+    /* Cuenta de mesa (QR): el contador sube sobre la fila de la píldora para
+       que «Agregar a mi cuenta» se expanda completo sin taparlo. */
+    .open-tab-qty--above-pill {
+      bottom: calc(0.6rem + 36px + 0.35rem);
+    }
+
+    /* Celular (sin hover, decisión de Rafael): el círculo siempre visible y se
+       expande en píldora solo cuando la tarjeta está en el foco de la pantalla
+       (franja central, directiva appViewFocus). Se detecta por capacidad, no por ancho. */
+    @media (hover: none), (pointer: coarse) {
+      .quick-cart-btn {
+        opacity: 1;
+        transform: none;
+      }
+
+      .product-card.is-view-focus .quick-cart-label--full {
+        max-width: 11rem;
+        margin-left: 0.4rem;
+        opacity: 1;
+      }
+    }
+
+    /* Sin animación: en celular la píldora queda visible directo. */
+    @media (prefers-reduced-motion: reduce) and (hover: none),
+      (prefers-reduced-motion: reduce) and (pointer: coarse) {
+      .quick-cart-label--full {
+        max-width: 11rem;
+        margin-left: 0.4rem;
+        opacity: 1;
+      }
     }
 
     .stock-badge-pos {
@@ -407,6 +502,50 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
       color: var(--color-text-primary);
       border: 1px solid rgba(148, 163, 184, 0.24);
       z-index: 1;
+      transition: opacity 0.18s ease;
+    }
+
+    /* QUI-1290: la píldora expandida ocupa la fila inferior; la etiqueta
+       «N variantes» se desvanece mientras tanto para no quedar tapada. */
+    .product-card:hover .variant-badge,
+    .product-card:focus-within .variant-badge {
+      opacity: 0;
+    }
+
+    @media (hover: none), (pointer: coarse) {
+      .product-card.is-view-focus .variant-badge {
+        opacity: 0;
+      }
+
+      /* Tarjetas angostas (2 columnas en celular): píldora más compacta para
+         que el texto completo quepa sin cortarse. */
+      .quick-cart-btn {
+        max-width: calc(100% - 0.8rem);
+        right: 0.4rem;
+        padding: 0 8px;
+        font-size: 0.6875rem;
+      }
+
+      .product-card.is-view-focus .quick-cart-label--full {
+        margin-left: 0.3rem;
+      }
+    }
+
+    /* Sin animación en celular la píldora está siempre abierta: la etiqueta
+       sube sobre la fila de la píldora y queda visible. */
+    @media (prefers-reduced-motion: reduce) and (hover: none),
+      (prefers-reduced-motion: reduce) and (pointer: coarse) {
+      .variant-badge,
+      .product-card:hover .variant-badge,
+      .product-card:focus-within .variant-badge,
+      .product-card.is-view-focus .variant-badge {
+        bottom: calc(0.6rem + 36px + 0.35rem);
+        opacity: 1;
+      }
+
+      .quick-cart-label--full {
+        margin-left: 0.3rem;
+      }
     }
 
     .card-actions {
@@ -641,8 +780,8 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
       }
 
       .quick-cart-btn {
-        width: 34px !important;
-        height: 34px !important;
+        min-width: 34px;
+        height: 34px;
         opacity: 1;
         transform: none;
       }
@@ -652,6 +791,7 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
       .product-card,
       .product-image img,
       .quick-cart-btn,
+      .quick-cart-label--full,
       .card-actions {
         transition: none;
       }
@@ -693,6 +833,10 @@ export class ProductCardComponent {
   private readonly cartService = inject(CartService);
   private readonly productOptions = inject(EcommerceProductOptionsService);
   private tenantFacade = inject(TenantFacade);
+  private readonly toast = inject(ToastService);
+
+  /** QUI-1290: selector de variantes/adiciones abierto sobre el catálogo. */
+  readonly selectorOpen = signal(false);
 
   /**
    * Detailed `next_available` (label + delta + target Date) for the off-schedule
@@ -986,6 +1130,29 @@ export class ProductCardComponent {
     this.router.navigate(['/cart']);
   }
 
+  /**
+   * El comprador tiene que elegir antes de agregar: variante, presentación
+   * (multitarifa) o adiciones. Agregar la opción por defecto le cobraría algo
+   * que no pidió.
+   */
+  needsSelector(): boolean {
+    return (
+      this.hasVariants() ||
+      this.hasSaleUnitChoice() ||
+      this.productOptions.hasOptions(this.product().id)
+    );
+  }
+
+  /** Contador de cantidad de la cuenta de mesa (QR open_tab). */
+  showsOpenTabStepper(): boolean {
+    return (
+      !this.isUnavailable() &&
+      this.tableContext.isOpenTab() &&
+      // Con selector la cantidad se elige allí; el contador se ignoraría.
+      !this.needsSelector()
+    );
+  }
+
   onAddToCart(event: Event): void {
     event.stopPropagation();
     event.preventDefault();
@@ -993,16 +1160,10 @@ export class ProductCardComponent {
       this.router.navigate(['/book', this.product().id]);
       return;
     }
-    // Mismo precedente que las variantes: con varias presentaciones el botón
-    // rápido NO agrega — el comprador aún no ha elegido QUÉ presentación
-    // compra, y agregar la por defecto le cobraría una escala que no pidió.
-    // Con adiciones es lo mismo: se eligen en la ficha.
-    if (
-      this.hasVariants() ||
-      this.hasSaleUnitChoice() ||
-      this.productOptions.hasOptions(this.product().id)
-    ) {
-      this.router.navigate(['/products', this.product().slug]);
+    // QUI-1290: con algo por elegir, el selector se abre AQUÍ (modal sobre el
+    // catálogo) en vez de navegar al detalle. No se agrega sin elegir.
+    if (this.needsSelector()) {
+      this.selectorOpen.set(true);
       return;
     }
     // Chokepoint (D3): mesa-vs-cart routing + mesa success/error toast live in
@@ -1032,9 +1193,32 @@ export class ProductCardComponent {
     // `qtyToAdd()`, allá 1). Los contenedores ya no agregan; si alguien
     // reintroduce un `addProduct` en un listener de `add_to_cart`, vuelve el bug.
     if (result) {
-      result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+      result.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        next: () => this.confirmAdded(),
+        // `addItem` no avisa el error en la ruta con sesión: se informa aquí.
+        error: (err) => this.toast.error(parseApiError(err).userMessage),
+      });
+    } else if (!this.tableContext.isActive()) {
+      // Invitado: el carrito local se actualiza en el acto.
+      this.confirmAdded();
+    } else {
+      // Mesa activa sin cuenta abierta: `addProduct` no agregó nada (void).
+      return;
     }
     this.add_to_cart.emit(this.product());
+  }
+
+  /** El selector ya agregó (mesa o carrito); solo se confirma y notifica. */
+  onSelectorAdded(): void {
+    this.selectorOpen.set(false);
+    // La cuenta de mesa ya muestra su propio aviso en `addProduct`.
+    if (!this.tableContext.isOpenTab()) this.confirmAdded();
+    this.add_to_cart.emit(this.product());
+  }
+
+  /** Confirmación breve (QUI-1290); el contador del carrito ya es reactivo. */
+  private confirmAdded(): void {
+    this.toast.success(`Se agregó ${this.product().name} a la orden`);
   }
 
   isUnavailable(): boolean {
@@ -1062,7 +1246,6 @@ export class ProductCardComponent {
     if (this.product().requires_booking && this.product().product_type === 'service') {
       return 'calendar-check';
     }
-    if (this.hasVariants() || this.hasSaleUnitChoice()) return 'eye';
     // QR table open_tab → cuenta icon
     if (this.tableContext.isOpenTab()) return 'concierge-bell';
     return 'shopping-cart';
@@ -1072,10 +1255,11 @@ export class ProductCardComponent {
     if (this.product().requires_booking && this.product().product_type === 'service') {
       return 'Agendar';
     }
-    if (this.hasVariants() || this.hasSaleUnitChoice()) return 'Ver opciones';
     // QR table open_tab → cuenta label
     if (this.tableContext.isOpenTab()) return 'Agregar a mi cuenta';
-    return 'Agregar al carrito';
+    // QUI-1290: con variantes/adiciones el mismo botón abre el selector; el
+    // texto no cambia y es el mismo en restaurante y comercio.
+    return ADD_TO_ORDER_LABEL;
   }
 
   onWishlistClick(event: Event): void {
