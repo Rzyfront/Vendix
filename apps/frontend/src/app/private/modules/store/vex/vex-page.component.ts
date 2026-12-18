@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -31,6 +32,7 @@ import { TourModalComponent } from '../../../../shared/components/tour/tour-moda
 import { TourService } from '../../../../shared/components/tour/services/tour.service';
 import { VEX_TOUR_CONFIG } from '../../../../shared/components/tour/configs/vex-tour.config';
 import { VEX_COPY } from './vex-copy';
+import { UiScaleService } from '../../../../core/services/ui-scale.service';
 
 const DESKTOP_QUERY = '(min-width: 1024px)';
 function isDesktop(): boolean {
@@ -287,6 +289,9 @@ export class VexPageComponent {
   private readonly injector = inject(Injector);
 
   constructor() {
+    // QUI-1229: Vex vive fuera del layout de tienda; sigue el tamaño elegido.
+    inject(UiScaleService).applyWhile(inject(DestroyRef));
+
     // First visit only: completing or skipping it is remembered per user.
     afterNextRender(() => {
       if (this.tours.canShowTour(VEX_TOUR_CONFIG.id)) this.tour_open.set(true);

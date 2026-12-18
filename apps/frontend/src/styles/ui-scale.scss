@@ -1,0 +1,185 @@
+/* ── Tamaño de la interfaz (QUI-1229) ──────────────────────────────────────
+   `UiScaleService` pone `data-ui-scale` en <html> solo mientras vive un layout
+   interno (tienda, organización, super admin, repartos). Sin ese atributo —
+   tienda en línea, páginas públicas — y al imprimir no aplica nada de esto.
+
+   Una sola perilla: `--ui-scale` mueve el tamaño raíz, y con él todo lo que
+   está en `rem` (tokens y utilidades de Tailwind); las medidas en px la siguen
+   porque la compilación las multiplica (scripts/postcss-ui-scale.cjs, que no
+   toca las variables `--ui-*`). Los factores van iguales en UI_SCALE_OPTIONS. */
+@media screen {
+  html[data-ui-scale] {
+    /* Piso de la letra: ningún texto se achica por debajo de este tamaño. */
+    --ui-font-min: 11px;
+    font-size: calc(100% * var(--ui-scale));
+  }
+
+  html[data-ui-scale="compact"] { --ui-scale: 0.8; }
+  html[data-ui-scale="normal"] { --ui-scale: 1; }
+  html[data-ui-scale="large"] { --ui-scale: 1.15; }
+  html[data-ui-scale="xlarge"] { --ui-scale: 1.3; }
+
+  /* Tamaño fijo, por pedido expreso: los logos del menú lateral y del
+     encabezado y los botones de acción de las tarjetas de listados conservan
+     su tamaño original en todos los niveles. `data-ui-fixed` anula la escala
+     (también la de sus íconos, que la heredan) y el piso táctil; sus medidas
+     van en px, porque los `rem` siguen la letra raíz. */
+  html[data-ui-scale] [data-ui-fixed] {
+    --ui-scale: 1;
+    --ui-touch-min: 0px;
+  }
+
+  /* El svg trae su tamaño como atributo; `app-icon` lo expone en una variable. */
+  html[data-ui-scale] app-icon svg {
+    width: calc(var(--app-icon-size) * var(--ui-scale));
+    height: calc(var(--app-icon-size) * var(--ui-scale));
+  }
+}
+
+/* ── Celular y pantallas táctiles ──
+   El tamaño elegido no reduce lo que se toca ni lo que se escribe: zonas de
+   44 px y campos de 16 px reales (menos de 16 hace que iOS acerque la página). */
+@media screen and (max-width: 767px), screen and (pointer: coarse) {
+  html[data-ui-scale] {
+    --ui-touch-min: 44px;
+    --ui-field-font-min: 16px;
+    --ui-check-min: 20px;
+    --ui-font-min: 12px;
+
+    /* Alto real de la cabecera y las métricas fijas, para lo que se pega debajo. */
+    --ui-header-h: calc(var(--ui-touch-min) + 0.75rem + 1px);
+    --ui-header-tabs-h: calc(var(--ui-header-h) + 33px + 0.4375rem + 1px);
+    --ui-stats-h: calc(5.25rem + max(15px, 0.9375rem));
+    --sticky-header-tabs-offset: var(--ui-header-tabs-h);
+    --sticky-header-tabs-search-offset: calc(var(--ui-header-tabs-h) + var(--ui-stats-h));
+  }
+
+  html[data-ui-scale] .top-\[52px\] { top: var(--ui-header-h); }
+  html[data-ui-scale] .top-\[99px\] { top: var(--ui-stats-h); }
+  html[data-ui-scale] .top-\[155px\] { top: calc(var(--ui-header-h) + var(--ui-stats-h)); }
+
+  html[data-ui-scale] :is(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"], .sr-only),
+    select,
+    textarea
+  ) {
+    font-size: max(var(--ui-field-font-min), 1rem) !important;
+  }
+
+  html[data-ui-scale] :where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"], .sr-only),
+    select,
+    textarea,
+    .inputsearch-wrapper,
+    app-quantity-control .qc-wrapper > div
+  ) {
+    min-height: var(--ui-touch-min);
+  }
+
+  html[data-ui-scale] :where(
+    input:is([type="checkbox"], [type="radio"]):not(.sr-only, .hidden, [hidden])
+  ) {
+    min-width: var(--ui-check-min);
+    min-height: var(--ui-check-min);
+  }
+
+  /* Botones. Quedan fuera los que no crecen sin deformarse: conmutadores y
+     pestañas de cabecera (amplían su zona sin cambiar de forma, abajo), los
+     superpuestos en `absolute`, los puntos de carrusel y las superficies con
+     geometría propia marcadas `data-ui-dense`. */
+  html[data-ui-scale] :where(
+    button:not(
+      [role="switch"],
+      app-toggle > button,
+      .w-11.h-6,
+      .sticky-header-tab,
+      .absolute,
+      .h-1,
+      .h-1\.5,
+      .h-2,
+      .rounded-full.h-5,
+      .rounded-full.h-6,
+      [data-ui-segmented] > button,
+      [data-ui-dense] *
+    ),
+    .menu-item,
+    .submenu-item > a
+  ) {
+    min-width: var(--ui-touch-min);
+    min-height: var(--ui-touch-min);
+  }
+
+  /* Enlaces con forma de botón (relleno o alto propios) y controles `role="button"`
+     que no son <button>. Los enlaces dentro del texto son `inline`: ahí
+     `min-height` y `min-width` no aplican y no cambian. */
+  html[data-ui-scale] :where(
+    a:is(
+      [class^="p-"], [class*=" p-"],
+      [class^="px-"], [class*=" px-"],
+      [class^="py-"], [class*=" py-"],
+      [class^="h-"], [class*=" h-"],
+      [class*="min-h-"]
+    ):not(.absolute, [data-ui-dense] *),
+    [role="button"]:not(button, .absolute, [data-ui-dense] *)
+  ) {
+    min-width: var(--ui-touch-min);
+    min-height: var(--ui-touch-min);
+  }
+
+  /* Superpuestos en `absolute` (quitar imagen, flechas de galería): no crecen
+     para no tapar lo que adornan; se amplía solo la zona que se toca, centrada,
+     como en los conmutadores. Fuera quedan los puntos de carrusel. */
+  html[data-ui-scale] :where(
+    :is(button, [role="button"]).absolute:not(
+      .h-1,
+      .h-1\.5,
+      .h-2,
+      [data-ui-dense] *
+    )
+  )::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));
+  }
+
+  /* Control segmentado (`app-input-buttons`): la píldora activa vive dentro de
+     su carril y no crece en alto, que la sacaría por arriba y por abajo. Gana
+     los 44 px de ancho de verdad y en alto amplía solo la zona que se toca. */
+  html[data-ui-scale] :where([data-ui-segmented] > button) {
+    position: relative;
+    min-width: var(--ui-touch-min);
+  }
+
+  html[data-ui-scale] :where([data-ui-segmented] > button)::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2)) 0;
+  }
+
+  /* Botones cuadrados junto al buscador (atajo de crear, «Acciones» y
+     «Filtros» en solo ícono, por debajo de 1024 px): crecen al piso táctil, así
+     que su ícono vuelve a su tamaño original en vez de seguir la escala y
+     perderse en el botón. */
+  @media (max-width: 1023px) {
+    html[data-ui-scale] :is(button.w-10.sm\:w-11.\!px-0, .options-dropdown-trigger) app-icon {
+      --ui-scale: 1;
+    }
+  }
+
+  /* Riel de un conmutador: no es una medida táctil, va con el recorrido de la perilla. */
+  html[data-ui-scale] .w-11.h-6 {
+    /* Por variable: el paso de compilación le pondría el piso táctil a `width`. */
+    --ui-switch-w: 2.75rem;
+    width: var(--ui-switch-w);
+  }
+
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"], button.w-11.h-6) {
+    position: relative;
+  }
+
+  html[data-ui-scale] :where(app-toggle > button, button[role="switch"], button.w-11.h-6)::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, calc((100% - var(--ui-touch-min)) / 2));
+  }
+}

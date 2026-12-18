@@ -414,6 +414,9 @@ export class ReportViewerComponent {
   readonly plantOptions = input<SelectorOption[]>([]);
   /** Opciones del select de personal (vendedor, cobrador). */
   readonly staffOptions = input<SelectorOption[]>([]);
+  /** QUI-1288 — opciones de los filtros Caja y Sesión de caja. */
+  readonly cashRegisterOptions = input<SelectorOption[]>([]);
+  readonly cashSessionOptions = input<SelectorOption[]>([]);
   /** `true` = la lista de personal no cargó; el filtro avisa en vez de verse vacío. */
   readonly staffOptionsFailed = input(false);
   /**
@@ -459,6 +462,17 @@ export class ReportViewerComponent {
           type: 'select',
           placeholder: f.placeholder ?? 'Todas',
           options: this.plantOptions(),
+        });
+      } else if (f.optionsSource === 'cash_registers' || f.optionsSource === 'cash_sessions') {
+        configs.push({
+          key: f.key,
+          label: f.label,
+          type: 'select',
+          placeholder: f.placeholder ?? 'Todas',
+          options:
+            f.optionsSource === 'cash_registers'
+              ? this.cashRegisterOptions()
+              : this.cashSessionOptions(),
         });
       } else if (f.optionsSource === 'staff') {
         configs.push({

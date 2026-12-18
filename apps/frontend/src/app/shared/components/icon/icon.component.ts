@@ -1,5 +1,5 @@
 
-import { Component, input } from '@angular/core';
+import { Component, computed, input } from '@angular/core';
 import { LucideAngularModule } from 'lucide-angular';
 import { ICON_REGISTRY, IconName } from './icons.registry';
 
@@ -12,6 +12,9 @@ import { ICON_REGISTRY, IconName } from './icons.registry';
 @Component({
   selector: 'app-icon',
   standalone: true,
+  // QUI-1229: el svg lleva su tamaño como atributo en px; la escala de la
+  // interfaz lo lee de aquí (regla `app-icon svg` en styles.scss).
+  host: { '[style.--app-icon-size]': 'cssSize()' },
   imports: [LucideAngularModule],
   template: `
     <i-lucide
@@ -41,6 +44,11 @@ export class IconComponent {
   readonly color = input<string>();
   readonly cls = input('', { alias: "class" });
   readonly spin = input<boolean>(false);
+
+  protected readonly cssSize = computed(() => {
+    const size = this.size();
+    return Number.isFinite(Number(size)) ? `${size}px` : `${size}`;
+  });
 
   get iconData() {
     return ICON_REGISTRY[this.name()] || ICON_REGISTRY['default'];

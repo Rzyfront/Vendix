@@ -414,7 +414,7 @@ const toDateString = (date: Date) => format(date, 'yyyy-MM-dd');
                 class="grid min-w-full text-xs"
                 [class.w-max]="isDesktop()"
                 [style.grid-template-columns]="gridColumns()"
-                [style.grid-template-rows]="'repeat(' + (rows().length + 1) + ', 2.75rem)'"
+                [style.grid-template-rows]="'repeat(' + (rows().length + 1) + ', max(2.75rem, calc(var(--ui-touch-min, 0px) + 0.5rem)))'"
                 [attr.aria-busy]="loading()"
                 data-testid="rack-grid"
               >
@@ -738,7 +738,7 @@ export class HospitalityRackPageComponent implements OnInit {
   readonly gridColumns = computed(() =>
     this.isDesktop()
       ? `minmax(6.5rem, 9rem) repeat(${this.days()}, minmax(2.5rem, 1fr))`
-      : `3.5rem repeat(${this.days()}, minmax(2.75rem, 1fr))`,
+      : `3.5rem repeat(${this.days()}, minmax(max(2.75rem, var(--ui-touch-min, 0px)), 1fr))`,
   );
 
   readonly rangeLabel = computed(() => {

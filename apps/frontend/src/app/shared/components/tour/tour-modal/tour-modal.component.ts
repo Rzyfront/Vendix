@@ -12,6 +12,7 @@ import {
 
 import { ButtonComponent } from '../../button/button.component';
 import { TourService, TourStep, TourConfig } from '../services/tour.service';
+import { UiScaleService } from '../../../../core/services/ui-scale.service';
 
 interface SpotlightPosition {
   top: number;
@@ -533,6 +534,7 @@ interface SpotlightPosition {
 export class TourModalComponent {
   private tourService = inject(TourService);
   private destroyRef = inject(DestroyRef);
+  private uiScale = inject(UiScaleService);
 
   readonly isOpen = model<boolean>(false);
   readonly tourConfig = input.required<TourConfig>();
@@ -951,11 +953,13 @@ export class TourModalComponent {
   }
 
   private positionTooltip(elementRect: DOMRect): void {
+    // QUI-1229: las mismas medidas del CSS, que siguen el tamaño de la interfaz.
+    const px = (value: number) => value * this.uiScale.factor();
     const tooltipWidth = this.isMobile()
-      ? Math.min(window.innerWidth - 24, 340)
-      : 320;
-    const tooltipHeight = this.isMobile() ? 240 : 190;
-    const margin = this.isMobile() ? 12 : 16;
+      ? Math.min(window.innerWidth - px(24), px(340))
+      : px(320);
+    const tooltipHeight = px(this.isMobile() ? 240 : 190);
+    const margin = px(this.isMobile() ? 12 : 16);
 
     if (this.isMobile()) {
       // Mobile: Smart positioning - place tooltip to NOT overlap the target element
@@ -1045,11 +1049,13 @@ export class TourModalComponent {
   }
 
   private centerTooltip(): void {
+    // QUI-1229: las mismas medidas del CSS, que siguen el tamaño de la interfaz.
+    const px = (value: number) => value * this.uiScale.factor();
     const tooltipWidth = this.isMobile()
-      ? Math.min(window.innerWidth - 24, 340)
-      : 320;
-    const tooltipHeight = this.isMobile() ? 240 : 200;
-    const margin = this.isMobile() ? 12 : 16;
+      ? Math.min(window.innerWidth - px(24), px(340))
+      : px(320);
+    const tooltipHeight = px(this.isMobile() ? 240 : 200);
+    const margin = px(this.isMobile() ? 12 : 16);
 
     if (this.isMobile()) {
       // Mobile: Center in upper portion of screen, avoid blocking important content

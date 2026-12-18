@@ -1,7 +1,8 @@
-import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef} from '@angular/core';
+import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef, afterNextRender} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
-import { DatePipe } from '@angular/common';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -16,7 +17,8 @@ import {
   CashRegisterMovement,
   CashSessionCloseReport,
 } from '../services/pos-cash-register.service';
-import { CashSessionReportComponent } from './cash-session-report.component';
+import { CashSessionReportComponent, cashMethodLabel } from './cash-session-report.component';
+import { CashSessionProductsComponent } from './cash-session-products.component';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -28,10 +30,34 @@ const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
 export const BLIND_CLOSE_OPEN_NOTICE =
   'No disponible mientras la caja esté abierta: cierre de caja ciego activo';
 
+/** QUI-1288 — query param con el que una orden regresa al detalle de su sesión. */
+export const CASH_SESSION_RETURN_PARAM = 'cash_session';
+
+/**
+ * QUI-1288 — al volver de una orden abierta desde el detalle de una sesión,
+ * devuelve el id de la sesión a reabrir (o null) y limpia el parámetro de la
+ * URL tras el primer render. Llamar en contexto de inyección (constructor).
+ */
+export function takeCashSessionReturnParam(): number | null {
+  const route = inject(ActivatedRoute);
+  const router = inject(Router);
+  const id = Number(route.snapshot.queryParamMap.get(CASH_SESSION_RETURN_PARAM));
+  if (!Number.isInteger(id) || id <= 0) return null;
+  afterNextRender(() => {
+    router.navigate([], {
+      relativeTo: route,
+      queryParams: { [CASH_SESSION_RETURN_PARAM]: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  });
+  return id;
+}
+
 @Component({
   selector: 'app-pos-session-detail-modal',
   standalone: true,
-  imports: [DatePipe, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent],
+  imports: [DatePipe, NgTemplateOutlet, RouterLink, BadgeComponent, ButtonComponent, ModalComponent, IconComponent, CurrencyPipe, CashSessionReportComponent, CashSessionProductsComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -104,6 +130,31 @@ export const BLIND_CLOSE_OPEN_NOTICE =
             <app-icon name="info" [size]="16"></app-icon>
             <span>Cierre de caja ciego activo: el detalle de la caja lo ve el administrador en Cajas registradoras.</span>
           </div>
+        } @else {
+        <!-- QUI-1288: pestañas Resumen / Productos vendidos -->
+        @if (!blindOpenNotice()) {
+          <div class="sd-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="sd-tab"
+              [class.sd-tab-active]="activeTab() === 'summary'"
+              [attr.aria-selected]="activeTab() === 'summary'"
+              (click)="activeTab.set('summary')"
+            >Resumen</button>
+            <button
+              type="button"
+              role="tab"
+              class="sd-tab"
+              data-testid="session-products-tab"
+              [class.sd-tab-active]="activeTab() === 'products'"
+              [attr.aria-selected]="activeTab() === 'products'"
+              (click)="activeTab.set('products')"
+            >Productos vendidos</button>
+          </div>
+        }
+        @if (activeTab() === 'products' && !blindOpenNotice()) {
+          <app-cash-session-products [sessionId]="session()!.id"></app-cash-session-products>
         } @else {
         <!-- Summary Cards -->
         <div class="sd-cards">
@@ -188,54 +239,33 @@ export const BLIND_CLOSE_OPEN_NOTICE =
           <div class="sd-list">
             <div class="sd-list-scroll">
               @for (mov of movements(); track mov.id) {
-                <div class="sd-row">
-                  <!-- Type icon -->
-                  <div
-                    class="sd-mov-icon"
-                    [class]="getMovementIconClass(mov.type)"
+                <!-- Rafael 17-dic: toda fila ligada a una orden (venta,
+                     reembolso, anulación) abre su orden; el regreso vuelve a
+                     esta sesión. Entradas/salidas sin orden no son enlace. -->
+                @if (movementOrderId(mov); as orderId) {
+                  <a
+                    class="sd-row sd-row-link"
+                    data-testid="session-movement-order-link"
+                    [routerLink]="['/admin/orders', orderId]"
+                    [queryParams]="{ return_to: returnUrl() }"
+                    [attr.aria-label]="movementAriaLabel(mov)"
+                    (click)="onOpenOrder()"
                   >
-                    <app-icon
-                      [name]="getMovementIcon(mov.type)"
-                      [size]="16"
-                    ></app-icon>
+                    <ng-container
+                      *ngTemplateOutlet="movRow; context: { $implicit: mov, link: true }"
+                    ></ng-container>
+                  </a>
+                } @else {
+                  <div class="sd-row">
+                    <ng-container
+                      *ngTemplateOutlet="movRow; context: { $implicit: mov, link: false }"
+                    ></ng-container>
                   </div>
-
-                  <!-- Info -->
-                  <div class="sd-row-main">
-                    <p class="sd-row-title">
-                      {{ getMovementLabel(mov.type) }}
-                      @if (mov.order?.order_number) {
-                        <span class="sd-row-order">
-                          — {{ mov.order?.order_number }}
-                        </span>
-                      }
-                    </p>
-                    <p class="sd-row-sub">
-                      {{ mov.created_at | date : 'shortTime' }}
-                      @if (mov.payment_method && mov.type === 'sale') {
-                        · {{ mov.payment_method }}
-                      }
-                      @if (mov.reference) {
-                        · {{ mov.reference }}
-                      }
-                    </p>
-                    @if (mov.notes) {
-                      <p class="sd-row-notes">{{ mov.notes }}</p>
-                    }
-                  </div>
-
-                  <!-- Amount -->
-                  <p
-                    class="sd-row-amount"
-                    [class.sd-plus]="isPositiveMovement(mov.type)"
-                    [class.sd-minus]="!isPositiveMovement(mov.type)"
-                  >
-                    {{ isPositiveMovement(mov.type) ? '+' : '-' }}{{ mov.amount | currency:0 }}
-                  </p>
-                </div>
+                }
               }
             </div>
           </div>
+        }
         }
         }
       </div>
@@ -258,6 +288,53 @@ export const BLIND_CLOSE_OPEN_NOTICE =
         </app-button>
       </div>
     </app-modal>
+
+    <ng-template #movRow let-mov let-link="link">
+                  <!-- Type icon -->
+                  <div
+                    class="sd-mov-icon"
+                    [class]="getMovementIconClass(mov.type)"
+                  >
+                    <app-icon
+                      [name]="getMovementIcon(mov.type)"
+                      [size]="16"
+                    ></app-icon>
+                  </div>
+
+                  <!-- Info -->
+                  <div class="sd-row-main">
+                    <p class="sd-row-title">
+                      {{ getMovementLabel(mov.type) }}
+                      @if (mov.order?.order_number) {
+                        <span class="sd-row-order">{{ mov.order?.order_number }}</span>
+                      }
+                    </p>
+                    <p class="sd-row-sub">
+                      {{ mov.created_at | date : 'shortTime' }}
+                      @if (mov.payment_method && mov.type === 'sale') {
+                        · {{ paymentMethodLabel(mov.payment_method) }}
+                      }
+                      @if (mov.reference) {
+                        · {{ mov.reference }}
+                      }
+                    </p>
+                    @if (mov.notes) {
+                      <p class="sd-row-notes">{{ mov.notes }}</p>
+                    }
+                  </div>
+
+                  <!-- Amount -->
+                  <p
+                    class="sd-row-amount"
+                    [class.sd-plus]="isPositiveMovement(mov.type)"
+                    [class.sd-minus]="!isPositiveMovement(mov.type)"
+                  >
+                    {{ isPositiveMovement(mov.type) ? '+' : '-' }}{{ mov.amount | currency:0 }}
+                  </p>
+                  @if (link) {
+                    <app-icon name="chevron-right" [size]="16" class="sd-row-chevron"></app-icon>
+                  }
+    </ng-template>
   `,
   styles: [`
     /* Stitch paso 7 — detalle de sesión: estado con app-badge sólido,
@@ -295,6 +372,32 @@ export const BLIND_CLOSE_OPEN_NOTICE =
       font-size: 14px;
       color: var(--color-neutral-600);
       margin: 0;
+    }
+
+    .sd-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--color-surface-secondary);
+    }
+
+    .sd-tab {
+      flex: 1;
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 14px;
+      font-weight: 500;
+      background: transparent;
+      color: var(--color-neutral-600);
+      cursor: pointer;
+    }
+
+    .sd-tab-active {
+      background: var(--color-surface);
+      color: var(--color-text-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
     }
 
     .sd-body {
@@ -542,19 +645,45 @@ export const BLIND_CLOSE_OPEN_NOTICE =
       min-width: 0;
     }
 
+    /* Rafael 17-dic: el número de orden se ve completo en celular (se parte
+       en su propia línea si no cabe), nunca cortado con «…». */
     .sd-row-title {
       font-size: 14px;
       font-weight: 500;
       color: var(--color-text-primary);
       margin: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      display: flex;
+      flex-wrap: wrap;
+      column-gap: 6px;
     }
 
     .sd-row-order {
       color: var(--color-neutral-600);
       font-weight: 400;
+      overflow-wrap: anywhere;
+    }
+
+    /* Fila ligada a una orden: toda la fila es el área táctil. */
+    .sd-row-link {
+      color: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .sd-row-link .sd-row-order {
+      color: var(--color-primary);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .sd-row-link:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: -2px;
+    }
+
+    .sd-row-chevron {
+      flex-shrink: 0;
+      color: var(--color-neutral-600);
     }
 
     .sd-row-sub {
@@ -633,6 +762,8 @@ export class PosSessionDetailModalComponent {
   readonly renderedAiSummary = signal('');
 
   readonly report = signal<CashSessionCloseReport | null>(null);
+  /** QUI-1288 — pestaña visible del detalle. */
+  readonly activeTab = signal<'summary' | 'products'>('summary');
   readonly reportLoading = signal(false);
   readonly printing = signal(false);
   /**
@@ -655,6 +786,7 @@ export class PosSessionDetailModalComponent {
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);
 
+  private router = inject(Router);
   private cashRegisterService = inject(PosCashRegisterService);
   private reportPrint = inject(CashSessionReportPrintService);
   private toastService = inject(ToastService);
@@ -683,6 +815,7 @@ export class PosSessionDetailModalComponent {
         untracked(() => {
           this.movements.set([]);
           this.report.set(null);
+          this.activeTab.set('summary');
           this.blindOpenNotice.set(false);
           this.totalSales.set(0);
           this.totalRefunds.set(0);
@@ -810,6 +943,41 @@ export class PosSessionDetailModalComponent {
       cash_out: 'sd-mov-icon sd-mov-out',
     };
     return classes[type] || 'sd-mov-icon sd-mov-unknown';
+  }
+
+  /**
+   * Orden a la que lleva la fila (venta, reembolso o anulación con orden), o
+   * null: entradas y salidas de efectivo sin orden no son enlace.
+   */
+  movementOrderId(mov: CashRegisterMovement): number | null {
+    const id = mov.order?.id ?? mov.order_id ?? null;
+    return id != null && Number(id) > 0 ? Number(id) : null;
+  }
+
+  /** Método de pago en español, el mismo nombre del resumen del cierre. */
+  paymentMethodLabel(method: string | undefined): string {
+    return method ? cashMethodLabel(method) : '';
+  }
+
+  movementAriaLabel(mov: CashRegisterMovement): string {
+    const order = mov.order?.order_number ?? `#${this.movementOrderId(mov)}`;
+    return `${this.getMovementLabel(mov.type)} ${order}: ver la orden`;
+  }
+
+  /**
+   * URL actual con `cash_session=<id>`: el «Volver» de la orden la usa para
+   * reabrir este detalle de sesión.
+   */
+  returnUrl(): string {
+    const id = this.session()?.id;
+    const tree = this.router.parseUrl(this.router.url);
+    if (id != null) tree.queryParams = { ...tree.queryParams, [CASH_SESSION_RETURN_PARAM]: String(id) };
+    return this.router.serializeUrl(tree);
+  }
+
+  /** La navegación la hace el enlace; el modal se cierra para no quedar encima. */
+  onOpenOrder(): void {
+    this.isOpenChange.emit(false);
   }
 
   getMovementLabel(type: string): string {

@@ -22,9 +22,15 @@
   // Desktop layout: horizontal with icon on right
   @apply p-3.5 flex items-center;
 
-  // Mobile layout (< 640px): Block layout with icon in corner
+  // Mobile layout (< 640px): icon in the corner, over the content.
+  // La fila de métricas estira cada tarjeta al alto de la más alta (p. ej.
+  // cuando un texto de abajo ocupa dos líneas). En bloque, ese sobrante caía
+  // todo abajo; en una sola celda de grid centrada se reparte igual arriba y
+  // abajo, y la tarjeta más alta queda justa a su contenido.
   @media (max-width: 639px) {
-    @apply p-3 block relative w-full h-full;
+    @apply p-3 grid relative w-full h-full;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
     min-height: 88px; // Prevent skeleton collapse during loading
   }
 }
@@ -39,9 +45,11 @@
   // Desktop: compact icon container on right (use order to move visually)
   @apply w-8 h-8 ml-1.5 order-2;
 
-  // Mobile: absolute positioning in top-right corner, inline with title
+  // Mobile: top-right corner of the content, inline with the title. Comparte
+  // celda con el contenido, así sigue al título cuando la tarjeta lo centra.
   @media (max-width: 639px) {
-    @apply absolute top-3 right-3 w-auto h-auto ml-0 order-none bg-transparent !important;
+    @apply relative self-start justify-self-end w-auto h-auto ml-0 order-none bg-transparent !important;
+    grid-area: 1 / 1;
 
     app-icon {
       @apply text-lg;
@@ -59,6 +67,7 @@
 
   @media (max-width: 639px) {
     @apply order-none;
+    grid-area: 1 / 1;
   }
 }
 
@@ -143,6 +152,11 @@
 }
 
 .stat-skeleton {
+  // Mobile: el esqueleto sigue arriba, como antes (su ícono va en absolute).
+  @media (max-width: 639px) {
+    align-content: start;
+  }
+
   // Desktop: horizontal layout matching real card
   .skeleton-icon {
     @apply w-8 h-8 rounded-xl flex-shrink-0 ml-1.5 order-2;

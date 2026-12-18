@@ -108,6 +108,7 @@ const WHEEL_ZOOM_FACTOR = 0.0015;
   imports: [CommonModule, IconComponent, ButtonComponent],
   templateUrl: './table-floor-map.component.html',
   styleUrl: './table-floor-map.component.scss',
+  host: { 'data-ui-dense': '', style: '--ui-scale: 1' },
 })
 export class TableFloorMapComponent {
   private readonly adminTablesSse = inject(AdminTablesSseService);

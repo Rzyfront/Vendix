@@ -51,7 +51,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
             class="flex md:hidden items-center gap-1.5 flex-shrink-0 p-1 rounded-lg transition-all duration-200 hover:bg-black/5 dark:hover:bg-white/10 border-0 bg-transparent cursor-pointer"
             aria-label="Abrir menú"
           >
-            <div class="mobile-logo-container">
+            <div class="mobile-logo-container" data-ui-fixed>
               @if (storeLogo()) {
                 <img
                   [src]="storeLogo()"

@@ -241,7 +241,8 @@
               }
               <!-- Right: Actions (Buttons + Dropdown Menu) -->
               <div class="footer-actions-wrap relative">
-                <div class="footer-actions flex gap-2">
+                <!-- Tamaño de antes en todos los niveles de la interfaz (QUI-1229). -->
+                <div class="footer-actions flex gap-2" data-ui-fixed>
                   @if (actionsDisplay() === 'buttons') {
                     <!-- First configured visible actions -->
                     @for (
