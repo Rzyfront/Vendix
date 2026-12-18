@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { BrowserSpeechService } from '../../../../../../core/services/browser-speech.service';
 import { NotificationSoundPlayerService } from '../../../../../../core/services/notification-sound-player.service';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type { KitchenTicket } from '../interfaces';
@@ -18,6 +19,14 @@ describe('KdsVoiceService (QUI-1272)', () => {
   let preferences: KdsVoicePreferencesService;
   let settings: ReturnType<typeof signal<any>>;
   let player: { isSupported: jasmine.Spy; unlock: jasmine.Spy; play: jasmine.Spy; stop: jasmine.Spy };
+  let browserSpeech: {
+    supported: ReturnType<typeof signal<boolean>>;
+    voicesLoaded: ReturnType<typeof signal<boolean>>;
+    hasSpanishVoices: ReturnType<typeof signal<boolean>>;
+    unlock: jasmine.Spy;
+    speak: jasmine.Spy;
+    stop: jasmine.Spy;
+  };
   let sounds: { holdForVoice: jasmine.Spy };
   let finishPlaying: (() => void) | null;
 
@@ -79,6 +88,24 @@ describe('KdsVoiceService (QUI-1272)', () => {
       play: jasmine.createSpy().and.callFake(() => new Promise<void>((r) => (finishPlaying = r))),
       stop: jasmine.createSpy(),
     };
+    browserSpeech = {
+      supported: signal(true),
+      voicesLoaded: signal(true),
+      hasSpanishVoices: signal(true),
+      unlock: jasmine.createSpy('unlock'),
+      speak: jasmine.createSpy('speak').and.resolveTo({
+        ok: true,
+        voice: {
+          voiceURI: 'Soledad::es-CO',
+          name: 'Soledad',
+          lang: 'es-CO',
+          localService: true,
+          isLatinSpanish: true,
+          voice: {} as SpeechSynthesisVoice,
+        },
+      }),
+      stop: jasmine.createSpy('stop'),
+    };
     sounds = { holdForVoice: jasmine.createSpy() };
     TestBed.configureTestingModule({
       providers: [
@@ -87,6 +114,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
         provideHttpClientTesting(),
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: KdsVoicePlayerService, useValue: player },
+        { provide: BrowserSpeechService, useValue: browserSpeech },
         { provide: NotificationSoundPlayerService, useValue: sounds },
       ],
     });
@@ -94,6 +122,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     preferences = TestBed.inject(KdsVoicePreferencesService);
     voice = TestBed.inject(KdsVoiceService);
     preferences.setEnabled(true);
+    preferences.setMode('vendix');
     voice.enter(0);
     answerSwitch(true);
     observe([]);
@@ -379,5 +408,130 @@ describe('KdsVoiceService (QUI-1272)', () => {
     expect(player.stop).toHaveBeenCalled();
     expect(sounds.holdForVoice.calls.mostRecent().args).toEqual([false]);
     await finish();
+  });
+
+  describe('modos de voz en KDS (QUI-1298)', () => {
+    it('pantalla nueva arranca en «voz de este equipo»; pantalla ya encendida sin modo conserva «Voz Vendix»', () => {
+      localStorage.removeItem(KdsVoicePreferencesService.STORAGE_KEY);
+      const fresh = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
+      expect(fresh.mode()).toBe('device');
+
+      localStorage.setItem(
+        KdsVoicePreferencesService.STORAGE_KEY,
+        JSON.stringify({ enabled: true, kinds: ['new'], volume: 90 }),
+      );
+      const legacyOn = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
+      expect(legacyOn.mode()).toBe('vendix');
+
+      localStorage.setItem(
+        KdsVoicePreferencesService.STORAGE_KEY,
+        JSON.stringify({ enabled: false, kinds: ['new'], volume: 90 }),
+      );
+      const legacyOff = TestBed.runInInjectionContext(() => new KdsVoicePreferencesService());
+      expect(legacyOff.mode()).toBe('device');
+    });
+
+    it('en modo «este equipo» no llama a POST /store/kds/voice y lee varios tickets en orden', async () => {
+      voice.setMode('device');
+      const spoken: string[] = [];
+      let finishDevice: (() => void) | null = null;
+      const doneDevice = () => {
+        const fn = finishDevice;
+        finishDevice = null;
+        fn?.();
+      };
+      browserSpeech.speak.and.callFake((phrase: string) => {
+        spoken.push(phrase);
+        return new Promise((resolve) => {
+          finishDevice = () =>
+            resolve({
+              ok: true,
+              voice: {
+                voiceURI: 'Soledad::es-CO',
+                name: 'Soledad',
+                lang: 'es-CO',
+                localService: true,
+                isLatinSpanish: true,
+                voice: {} as SpeechSynthesisVoice,
+              },
+            });
+        });
+      });
+
+      observe([ticket(1), ticket(2), ticket(3)]);
+      await settle();
+      expect(spoken).toEqual(['Nuevo pedido para la mesa 1']);
+      http.expectNone((r) => r.url.endsWith('/store/kds/voice'));
+
+      doneDevice();
+      await settle();
+      expect(spoken).toEqual([
+        'Nuevo pedido para la mesa 1',
+        'Nuevo pedido para la mesa 2',
+      ]);
+
+      doneDevice();
+      await settle();
+      expect(spoken).toEqual([
+        'Nuevo pedido para la mesa 1',
+        'Nuevo pedido para la mesa 2',
+        'Nuevo pedido para la mesa 3',
+      ]);
+      doneDevice();
+      await settle();
+      expect(voice.activeSource()).toBe('device');
+      expect(player.play).not.toHaveBeenCalled();
+    });
+
+    it('sin voces en español en el equipo muestra aviso claro y no llama al servidor', async () => {
+      voice.setMode('device');
+      browserSpeech.hasSpanishVoices.set(false);
+
+      observe([ticket(1)]);
+      await settle();
+
+      expect(voice.notice()?.kind).toBe('problem');
+      expect(voice.notice()?.message).toContain('voces en español');
+      expect(browserSpeech.speak).not.toHaveBeenCalled();
+      http.expectNone((r) => r.url.endsWith('/store/kds/voice'));
+    });
+
+    it('en modo automático, al agotarse el cupo anuncia con la voz del equipo una sola vez y pasa los siguientes sin pedir más', async () => {
+      voice.setMode('auto');
+      observe([ticket(1)]);
+      await settle();
+      http
+        .expectOne((r) => r.url.endsWith('/store/kds/voice'))
+        .flush({ error_code: 'KDS_VOICE_QUOTA_EXHAUSTED' }, { status: 429, statusText: 'x' });
+      await settle();
+
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(1);
+      expect(browserSpeech.speak.calls.argsFor(0)[0]).toBe('Nuevo pedido para la mesa 1');
+      expect(voice.activeSource()).toBe('device');
+      expect(voice.notice()?.kind).toBe('info');
+      expect(voice.notice()?.message).toContain('voz de este equipo');
+
+      // El siguiente ticket va directo a la voz del equipo sin volver a golpear el servidor.
+      observe([ticket(1), ticket(2)]);
+      await settle();
+      http.expectNone((r) => r.url.endsWith('/store/kds/voice'));
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(2);
+      expect(browserSpeech.speak.calls.argsFor(1)[0]).toBe('Nuevo pedido para la mesa 2');
+    });
+
+    it('en modo automático, si falla la voz Vendix el aviso se oye con la del equipo y no se repite', async () => {
+      voice.setMode('auto');
+      observe([ticket(1)]);
+      await settle();
+      http
+        .expectOne((r) => r.url.endsWith('/store/kds/voice'))
+        .flush(null, { status: 500, statusText: 'x' });
+      await settle();
+
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(1);
+      expect(browserSpeech.speak.calls.argsFor(0)[0]).toBe('Nuevo pedido para la mesa 1');
+      expect(player.play).not.toHaveBeenCalled();
+      expect(voice.activeSource()).toBe('device');
+    });
   });
 });

@@ -5,6 +5,8 @@ import { VexChatStore } from './vex-chat.store';
 import { VexApiService, VexStreamChunk } from '../services/vex-api.service';
 import { VexiApiService } from '../../../../../core/services/vexi-api.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { throwError } from 'rxjs';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import type { VexMessage } from '../models/vex.models';
@@ -24,6 +26,8 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     startTurn: jasmine.Spy;
     enqueue: jasmine.Spy;
     finishTurn: jasmine.Spy;
+    notice: jasmine.Spy;
+    speakWithDevice: jasmine.Spy;
     interrupt: jasmine.Spy;
     cancelRecording: jasmine.Spy;
   };
@@ -103,11 +107,23 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
         .and.callFake((id: string) => activeTurnId.set(id)),
       enqueue: jasmine.createSpy('enqueue'),
       finishTurn: jasmine.createSpy('finishTurn'),
+      notice: jasmine.createSpy('notice'),
+      speakWithDevice: jasmine
+        .createSpy('speakWithDevice')
+        .and.callFake((id: string) => {
+          activeTurnId.set(id);
+          return Promise.resolve({ ok: true });
+        }),
       interrupt: jasmine
         .createSpy('interrupt')
         .and.callFake(() => activeTurnId.set(null)),
       cancelRecording: jasmine.createSpy('cancelRecording'),
     };
+    for (const k of Object.keys(localStorage)) {
+      if (k.startsWith(PanelVoicePreferencesService.STORAGE_PREFIX)) {
+        localStorage.removeItem(k);
+      }
+    }
 
     TestBed.configureTestingModule({
       providers: [
@@ -124,6 +140,7 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
           useValue: {
             error: jasmine.createSpy('error'),
             warning: jasmine.createSpy('warning'),
+            info: jasmine.createSpy('info'),
           },
         },
       ],
@@ -344,5 +361,56 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(api.synthesizeSpeech).toHaveBeenCalledTimes(2);
+  });
+
+  describe('QUI-1298: selector de modo de voz en Vex', () => {
+    it('en modo «este equipo» «Escuchar» no llama al servidor y lee localmente', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('device');
+      const msg: VexMessage = store.active_conversation()!.messages[0];
+
+      store.toggleListenMessage(msg);
+      await Promise.resolve();
+
+      expect(api.synthesizeSpeech).not.toHaveBeenCalled();
+      expect(voice.speakWithDevice).toHaveBeenCalledTimes(1);
+      expect(voice.speakWithDevice.calls.argsFor(0)[1]).toBe(msg.content);
+    });
+
+    it('en modo «este equipo» el modo voz no pide speak al servidor y lee al cerrar el turno', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('device');
+      store.toggleVoiceMode();
+      store.sendMessage('Hola Vex');
+      await settle();
+
+      expect(api.createStreamIntent).toHaveBeenCalledWith(
+        10,
+        'Hola Vex',
+        { attachmentIds: undefined },
+      );
+
+      stream$.next({ type: 'text', content: 'Respuesta de prueba.' });
+      stream$.next({ type: 'done' });
+      stream$.complete();
+      await Promise.resolve();
+
+      expect(voice.speakWithDevice).toHaveBeenCalledTimes(1);
+      expect(voice.speakWithDevice.calls.argsFor(0)[1]).toBe('Respuesta de prueba.');
+    });
+
+    it('en modo automático si «Escuchar» falla con Voz Vendix pasa una sola vez a la voz del equipo', async () => {
+      const panelVoice = TestBed.inject(PanelVoicePreferencesService);
+      panelVoice.setMode('auto');
+      api.synthesizeSpeech.and.returnValue(throwError(() => new Error('quota')));
+      const msg: VexMessage = store.active_conversation()!.messages[0];
+
+      store.toggleListenMessage(msg);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(voice.speakWithDevice).toHaveBeenCalledTimes(1);
+      expect(panelVoice.activeSource()).toBe('device');
+    });
   });
 });

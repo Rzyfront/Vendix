@@ -45,6 +45,7 @@ import type {
 } from '../../../../../../../core/models/store-settings.interface';
 import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
+import { VoiceModeSelectorComponent } from '../../../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
 /**
  * Gestión de estaciones de KDS y sus turnos — QUI-651.
@@ -78,6 +79,7 @@ import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interfac
     ModalComponent,
     SpinnerComponent,
     ToggleComponent,
+    VoiceModeSelectorComponent,
   ],
   templateUrl: './kds-manage-page.component.html',
   styleUrl: './kds-manage-page.component.scss',
@@ -265,8 +267,8 @@ export class KdsManagePageComponent implements OnInit {
       });
   }
 
-  setVoiceVolume(event: Event): void {
-    this.voicePreferences.setVolume(Number((event.target as HTMLInputElement).value));
+  setVoiceVolume(volume: number): void {
+    this.voicePreferences.setVolume(volume);
   }
 
   ngOnInit(): void {

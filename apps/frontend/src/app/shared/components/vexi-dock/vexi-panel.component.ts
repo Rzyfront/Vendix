@@ -30,6 +30,10 @@ import {
 } from '../../../core/services/vexi-api.service';
 import { markdownToHtml } from '../../utils/markdown.util';
 import { IconComponent } from '../icon/icon.component';
+import { VoiceModeSelectorComponent } from '../voice-mode-selector/voice-mode-selector.component';
+import { PanelVoicePreferencesService } from '../../../core/services/panel-voice-preferences.service';
+import { PanelVoiceTestService } from '../../../core/services/panel-voice-test.service';
+import { activeVoiceSourceLabel } from '../../../core/services/voice-readout.types';
 import { VexiVoicePipelineService } from '../../../core/services/vexi-voice-pipeline.service';
 import {
   VexiAvatarComponent,
@@ -92,6 +96,7 @@ const SUGGESTIONS: readonly string[] = [
   standalone: true,
   imports: [
     IconComponent,
+    VoiceModeSelectorComponent,
     VexiAvatarComponent,
     VexiConfirmationCardComponent,
     VexiToolTraceComponent,
@@ -150,6 +155,18 @@ const SUGGESTIONS: readonly string[] = [
         <button
           type="button"
           class="vexi-panel__icon-btn"
+          [class.is-active]="voiceSettingsOpen()"
+          (click)="voiceSettingsOpen.set(!voiceSettingsOpen())"
+          [attr.aria-pressed]="voiceSettingsOpen()"
+          aria-label="Elegir voz de lectura"
+          title="Elegir voz de lectura"
+        >
+          <app-icon name="volume-2" [size]="18" />
+        </button>
+
+        <button
+          type="button"
+          class="vexi-panel__icon-btn"
           [class.is-active]="voiceUi()"
           (click)="toggleVoiceUi()"
           [attr.aria-pressed]="voiceUi()"
@@ -188,6 +205,26 @@ const SUGGESTIONS: readonly string[] = [
            partido en columnas de siete caracteres. La raíz .vexi-panel sí es
            flex column, que es la dirección que este bloque necesita.
            Sigue fuera de #scroller, así que tampoco se va con el scroll. -->
+      @if (voiceSettingsOpen()) {
+        <div class="vexi-voice__settings" data-testid="vexi-panel-voice-settings">
+          <app-voice-mode-selector
+            ariaLabel="Modo de voz de lectura en Vexi"
+            [mode]="panelVoice.mode()"
+            [voiceURI]="panelVoice.voiceURI()"
+            [rate]="panelVoice.rate()"
+            [volume]="panelVoice.volume()"
+            [testing]="panelVoiceTest.testing()"
+            [activeSource]="panelVoice.activeSource()"
+            [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
+            (modeChange)="panelVoice.setMode($event)"
+            (voiceURIChange)="panelVoice.setVoiceURI($event)"
+            (rateChange)="panelVoice.setRate($event)"
+            (volumeChange)="panelVoice.setVolume($event)"
+            (testRequested)="panelVoiceTest.test()"
+          />
+        </div>
+      }
+
       @if (voiceUi()) {
         <div class="vexi-voice__stage">
           <span
@@ -201,6 +238,7 @@ const SUGGESTIONS: readonly string[] = [
             />
           </span>
           <p class="vexi-voice__status" role="status">{{ voiceStatus() }}</p>
+          <p class="vexi-voice__source">{{ activeVoiceChip() }}</p>
         </div>
       }
 
@@ -995,6 +1033,21 @@ const SUGGESTIONS: readonly string[] = [
 
       /* ── Modo voz ─────────────────────────────────────────────────────── */
 
+      .vexi-voice__settings {
+        padding: 12px;
+        border-bottom: 1px solid var(--color-border, rgba(0, 0, 0, 0.07));
+        background: var(--color-background, #f8fafc);
+        max-height: 260px;
+        overflow-y: auto;
+        flex-shrink: 0;
+      }
+
+      .vexi-voice__source {
+        margin: 0;
+        font-size: 11px;
+        color: var(--color-text-secondary, #64748b);
+      }
+
       .vexi-voice__stage {
         display: grid;
         justify-items: center;
@@ -1439,6 +1492,13 @@ export class VexiPanelComponent {
   // ── Modo voz ────────────────────────────────────────────────────────────
 
   private readonly voice = inject(VexiVoicePipelineService);
+  protected readonly panelVoice = inject(PanelVoicePreferencesService);
+  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
+  protected readonly voiceSettingsOpen = signal(false);
+  protected readonly activeVoiceChip = computed(() => {
+    const label = activeVoiceSourceLabel(this.panelVoice.activeSource());
+    return this.panelVoice.mode() === 'auto' ? `Automática · ${label}` : label;
+  });
 
   /**
    * Which of the two views of this panel is showing.

@@ -3,6 +3,12 @@ import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
+import { BrowserSpeechService, type BrowserSpeakResult } from './browser-speech.service';
+import {
+  NO_SPANISH_VOICE_MESSAGE,
+  UNSUPPORTED_BROWSER_SPEECH_MESSAGE,
+  type VoiceReadoutPrefs,
+} from './voice-readout.types';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { environment } from '../../../environments/environment';
 
@@ -119,6 +125,7 @@ export function micLevelFromSamples(samples: ArrayLike<number>): number {
 export class VexiVoicePipelineService {
   private readonly http = inject(HttpClient);
   private readonly safety = inject(VexiVoiceSafetyService);
+  private readonly browserSpeech = inject(BrowserSpeechService);
   private readonly toast = inject(ToastService);
   private readonly baseUrl = `${environment.apiUrl}/store/vexi/voice`;
 
@@ -218,6 +225,7 @@ export class VexiVoicePipelineService {
    * are never blocked by browser autoplay policy.
    */
   primeAudio(): void {
+    this.browserSpeech.unlock();
     if (this.playing || typeof Audio === 'undefined') return;
     const player = this.ensurePlayer();
     if (!player) return;
@@ -453,6 +461,43 @@ export class VexiVoicePipelineService {
     if (!text) return;
     this.voiceNotice.set(text);
     this.toast.show({ description: text, variant: 'info', duration: 5000 });
+  }
+
+  /**
+   * QUI-1298 — lee una respuesta con la voz gratuita del navegador/equipo,
+   * compartiendo `activeTurnId` y `speaking()` con la ruta de voz Vendix para
+   * que Vex, Vexi y `interrupt()` funcionen de forma idéntica.
+   */
+  async speakWithDevice(
+    turnId: string,
+    text: string,
+    prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>,
+  ): Promise<BrowserSpeakResult> {
+    this.resetPlayback();
+    this.acceptingStreamId = turnId;
+    this.activeTurnId.set(turnId);
+    this.turnFinished = true;
+    const generation = ++this.generation;
+    this.state.set('speaking');
+
+    const result = await this.browserSpeech.speak(text, {
+      voiceURI: prefs.voiceURI,
+      rate: prefs.rate,
+      volume: prefs.volume / 100,
+      stripMarkdown: true,
+    });
+
+    if (generation === this.generation) {
+      this.acceptingStreamId = null;
+      this.activeTurnId.set(null);
+      if (this.state() === 'speaking') this.state.set('idle');
+      if (!result.ok && result.reason === 'no_spanish_voice') {
+        this.notice(NO_SPANISH_VOICE_MESSAGE);
+      } else if (!result.ok && result.reason === 'unsupported') {
+        this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
+      }
+    }
+    return result;
   }
 
   /** Stops playback and drops everything queued. */
@@ -725,6 +770,7 @@ export class VexiVoicePipelineService {
     this.generation++;
     this.clearHoleTimer();
     this.detachListeners();
+    this.browserSpeech.stop();
 
     if (this.player) {
       this.player.pause();
