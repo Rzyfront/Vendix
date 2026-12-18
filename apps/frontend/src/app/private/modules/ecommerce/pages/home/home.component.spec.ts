@@ -1,4 +1,10 @@
-import { TestBed } from '@angular/core/testing';
+import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import {
+  DeferBlockBehavior,
+  DeferBlockState,
+  TestBed,
+} from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
@@ -108,5 +114,92 @@ describe('HomeComponent · bloques diferidos (QUI-1291)', () => {
     });
 
     expect(home.deferred_home_sections().size).toBe(0);
+  });
+});
+
+/**
+ * QUI-1291 · la plantilla del inicio respeta el escalonado: los bloques
+ * diferidos se ven como marcador hasta completar su `@defer` y luego aparecen
+ * una sola vez. Los hijos se sustituyen por elementos sin comportamiento
+ * (NO_ERRORS_SCHEMA) para probar solo la plantilla del inicio.
+ */
+describe('HomeComponent · plantilla con bloques diferidos (QUI-1291)', () => {
+  async function renderHome() {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        {
+          provide: CatalogService,
+          useValue: {
+            getProducts: () => of({ data: [] }),
+            getPublicConfig: () => of({ data: {} }),
+          },
+        },
+        { provide: CartService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: StoreUiService, useValue: {} },
+        { provide: TableContextService, useValue: {} },
+        {
+          provide: StoreSeoService,
+          useValue: { listingPage: () => null, apply: () => {}, release: () => {} },
+        },
+        { provide: TenantFacade, useValue: { domainConfig$: of(null) } },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(false) } },
+        { provide: ToastService, useValue: {} },
+      ],
+      deferBlockBehavior: DeferBlockBehavior.Manual,
+    });
+    TestBed.overrideComponent(HomeComponent, {
+      set: { imports: [NgTemplateOutlet], schemas: [NO_ERRORS_SCHEMA] },
+    });
+    const fixture = TestBed.createComponent(HomeComponent);
+    fixture.detectChanges();
+
+    const home = fixture.componentInstance;
+    const current = home.home_sections();
+    home.home_sections.set({
+      ...current,
+      slider: { ...current.slider, enabled: false },
+      welcome: { ...current.welcome, enabled: false },
+      categories: { ...current.categories, enabled: true },
+      brands: { ...current.brands, enabled: true },
+      featured_products: { ...current.featured_products, enabled: true },
+      promotions: { ...current.promotions, enabled: true },
+      menus: { ...current.menus, enabled: true },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    return fixture;
+  }
+
+  const count = (host: HTMLElement, selector: string) =>
+    host.querySelectorAll(selector).length;
+
+  it('pinta 2 bloques reales y 3 marcadores; al completar, los 5 sin duplicarse', async () => {
+    const fixture = await renderHome();
+    const host = fixture.nativeElement as HTMLElement;
+
+    expect(count(host, 'app-categories-showcase')).toBe(1);
+    expect(count(host, 'app-brands-showcase')).toBe(1);
+    expect(count(host, '.products-section')).toBe(0);
+    expect(count(host, 'app-promotions-showcase')).toBe(0);
+    expect(count(host, 'app-menus-showcase')).toBe(0);
+    expect(count(host, '.home-section-placeholder')).toBe(3);
+    // Solo «Destacados» reserva altura; promociones y cartas pueden quedar vacías.
+    expect(count(host, '.home-section-placeholder--reserved')).toBe(1);
+
+    const blocks = await fixture.getDeferBlocks();
+    expect(blocks.length).toBe(3);
+    for (const block of blocks) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+
+    expect(count(host, '.home-section-placeholder')).toBe(0);
+    expect(count(host, 'app-categories-showcase')).toBe(1);
+    expect(count(host, 'app-brands-showcase')).toBe(1);
+    expect(count(host, '.products-section')).toBe(1);
+    expect(count(host, 'app-promotions-showcase')).toBe(1);
+    expect(count(host, 'app-menus-showcase')).toBe(1);
   });
 });

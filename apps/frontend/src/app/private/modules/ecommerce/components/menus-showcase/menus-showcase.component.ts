@@ -42,8 +42,9 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
  *
  * Renders ONE block per available carta, COMPLETE and grouped by section
  * (QUI-1291): every section with available dishes and all of its dishes, no
- * cap. Rendering is progressive: the first `EAGER_SECTIONS` sections (counted
- * across the cartas shown) render at once; the rest go in `@defer` blocks
+ * cap. Rendering is progressive: the first sections (counted across the
+ * cartas shown, up to `EAGER_SECTIONS` sections and `EAGER_DISHES` dishes)
+ * render at once; the rest go in `@defer` blocks
  * (viewport or timer) whose placeholder is a skeleton with the same grid and
  * card count, so the page does not jump when they arrive. The data itself
  * comes in the single `/menus` request already made today.
@@ -82,6 +83,18 @@ export interface AvailableCartaBlock {
  */
 export const EAGER_SECTIONS = 4;
 
+/**
+ * Tope de platos que se pintan de inmediato (además del de secciones), para
+ * que una carta con secciones muy largas no dispare el DOM inicial. La primera
+ * sección siempre se pinta de inmediato; las siguientes, mientras el total
+ * acumulado no pase de este número. Una carta de 3 secciones y 20 platos sigue
+ * cargando completa de una vez.
+ */
+export const EAGER_DISHES = 24;
+
+/** Tarjetas esqueleto que se muestran mientras llega la respuesta de `/menus`. */
+export const LOADING_SKELETON_CARDS = 8;
+
 @Component({
   selector: 'app-menus-showcase',
   standalone: true,
@@ -96,7 +109,23 @@ export const EAGER_SECTIONS = 4;
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (renderCartas().length || fallbackMenu()) {
+    @if (is_loading()) {
+      <!-- Mientras llega /menus el bloque conserva su altura (QUI-1291): así
+           el diferido del inicio no pasa de un hueco a nada y luego a la carta. -->
+      <section class="menus-section menus-section--loading" aria-hidden="true">
+        <div class="section-header">
+          <h2>{{ title() || 'Nuestras cartas' }}</h2>
+          <p class="subtitle">
+            {{ subtitle() || 'Descubre los platos disponibles según el horario' }}
+          </p>
+        </div>
+        <div class="dishes-grid">
+          @for (i of loading_skeletons; track i) {
+            <ng-container [ngTemplateOutlet]="dishSkeleton" />
+          }
+        </div>
+      </section>
+    } @else if (renderCartas().length || fallbackMenu()) {
       <section class="menus-section">
         <div class="section-header">
           <h2>{{ title() || 'Nuestras cartas' }}</h2>
@@ -280,13 +309,7 @@ export const EAGER_SECTIONS = 4;
                       <h4 class="carta-section__name">{{ section.name }}</h4>
                       <div class="dishes-grid">
                         @for (dish of section.dishes; track dish.id) {
-                          <div class="dish-skeleton">
-                            <div class="dish-skeleton__image"></div>
-                            <div class="dish-skeleton__body">
-                              <div class="dish-skeleton__line"></div>
-                              <div class="dish-skeleton__line dish-skeleton__line--short"></div>
-                            </div>
-                          </div>
+                          <ng-container [ngTemplateOutlet]="dishSkeleton" />
                         }
                       </div>
                     </div>
@@ -328,6 +351,22 @@ export const EAGER_SECTIONS = 4;
         }
       </section>
     }
+
+    <!-- Tarjeta esqueleto: misma proporción que .dish-card (imagen 1:1 +
+         cuerpo con 2 líneas de nombre y precio; más alto si va el badge de
+         envío) para que el cambio a la tarjeta real no mueva la página. -->
+    <ng-template #dishSkeleton>
+      <div
+        class="dish-skeleton"
+        [class.dish-skeleton--shipping]="show_shipping_badge()"
+      >
+        <div class="dish-skeleton__image"></div>
+        <div class="dish-skeleton__body">
+          <div class="dish-skeleton__line"></div>
+          <div class="dish-skeleton__line dish-skeleton__line--short"></div>
+        </div>
+      </div>
+    </ng-template>
   `,
   styles: [
     `
@@ -357,7 +396,8 @@ export const EAGER_SECTIONS = 4;
       .carta-block {
         margin-bottom: 2rem;
       }
-      .carta-block:last-child {
+      .carta-block:last-child,
+      .carta-block:has(+ .carta-cta) {
         margin-bottom: 0;
       }
       .carta-header {
@@ -404,8 +444,9 @@ export const EAGER_SECTIONS = 4;
         aspect-ratio: 1;
         background: var(--color-background);
       }
+      /* 2 líneas de nombre (~2.3rem) + precio (~1.8rem) + padding (~1.7rem). */
       .dish-skeleton__body {
-        min-height: 4.75rem;
+        min-height: 5.85rem;
         padding: 0.82rem 0.85rem 0.9rem;
         display: flex;
         flex-direction: column;
@@ -418,6 +459,10 @@ export const EAGER_SECTIONS = 4;
       }
       .dish-skeleton__line--short {
         width: 45%;
+      }
+      /* + badge «Envío disponible» (~1.25rem con su separación). */
+      .dish-skeleton--shipping .dish-skeleton__body {
+        min-height: 7.1rem;
       }
       /* Espejo del grid canónico del ecommerce (.products-grid del home):
          mobile-first con 2 columnas fijas en móvil, escalando en desktop, para
@@ -728,6 +773,12 @@ export class MenusShowcaseComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly menus = signal<PublicMenu[]>([]);
+  /** true hasta que responde `/menus` (o falla): se pinta el esqueleto. */
+  readonly is_loading = signal(true);
+  protected readonly loading_skeletons = Array.from(
+    { length: LOADING_SKELETON_CARDS },
+    (_, i) => i,
+  );
   /** Store-local "now" decomposition from the backend response (NOT a client
    * clock) — used to compute the next-available delta for the fallback carta. */
   private readonly now = signal<{
@@ -747,15 +798,19 @@ export class MenusShowcaseComponent implements OnInit {
 
   /**
    * Cartas disponibles ahora, completas y agrupadas por sección (QUI-1291):
-   * cada sección con sus platos disponibles, sin tope. Las primeras
-   * `EAGER_SECTIONS` secciones (contadas a lo largo de las cartas mostradas)
-   * quedan `eager`; el resto se difiere. Solo se incluyen secciones y cartas
+   * cada sección con sus platos disponibles, sin tope. Quedan `eager` las
+   * primeras secciones (contadas a lo largo de las cartas mostradas) mientras
+   * no pasen de `EAGER_SECTIONS` secciones ni de `EAGER_DISHES` platos
+   * acumulados (la primera siempre); desde la primera diferida, el resto
+   * también se difiere para conservar el orden. Solo se incluyen secciones y cartas
    * con ≥1 plato disponible (los platos fuera de horario siguen ocultos en el
    * home, como antes).
    */
   readonly renderCartas = computed<AvailableCartaBlock[]>(() => {
     const out: AvailableCartaBlock[] = [];
-    let shown = 0;
+    let eager_sections = 0;
+    let eager_dishes = 0;
+    let deferring = false;
     for (const menu of this.menus()) {
       if (!menu.is_available_now) continue;
       const sections: CartaSectionBlock[] = [];
@@ -764,13 +819,18 @@ export class MenusShowcaseComponent implements OnInit {
           (item) => !!item.product && item.is_available_now,
         );
         if (dishes.length === 0) continue;
-        sections.push({
-          id: section.id,
-          name: section.name,
-          dishes,
-          eager: shown < EAGER_SECTIONS,
-        });
-        shown++;
+        const eager =
+          !deferring &&
+          eager_sections < EAGER_SECTIONS &&
+          (eager_sections === 0 ||
+            eager_dishes + dishes.length <= EAGER_DISHES);
+        if (eager) {
+          eager_sections++;
+          eager_dishes += dishes.length;
+        } else {
+          deferring = true;
+        }
+        sections.push({ id: section.id, name: section.name, dishes, eager });
       }
       if (sections.length === 0) continue;
       out.push({ menu, sections });
@@ -824,11 +884,13 @@ export class MenusShowcaseComponent implements OnInit {
           this.now.set(res.data?.now ?? null);
           this.storeTimezone.set(res.data?.store_timezone ?? null);
           this.menus.set(res.data?.menus ?? []);
+          this.is_loading.set(false);
         },
         error: () => {
           this.now.set(null);
           this.storeTimezone.set(null);
           this.menus.set([]);
+          this.is_loading.set(false);
         },
       });
 

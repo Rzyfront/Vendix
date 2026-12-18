@@ -256,10 +256,15 @@
   }
 }
 
-// QUI-1291: reserva de altura de un bloque del inicio en diferido. Está debajo
-// del primer pantallazo, así que cambiar a contenido real no mueve lo visible.
+// QUI-1291: marcador de un bloque del inicio en diferido. Sin altura por
+// defecto: un bloque que puede quedar vacío (promociones, cartas) no deja un
+// hueco que luego se cierre; mientras carga, cada bloque pinta su esqueleto.
 .home-section-placeholder {
-  min-height: 24rem;
   max-width: 1280px;
   margin: 0 auto;
+}
+
+// Solo «Destacados» reserva altura: siempre pinta grilla o estado vacío.
+.home-section-placeholder--reserved {
+  min-height: 24rem;
 }

@@ -51,7 +51,9 @@
   }
   <!-- QUI-1291: con 4 o más bloques de catálogo activos, los 2 primeros se
        pintan de inmediato y el resto en diferido (al acercarse con el scroll o
-       a los 2 s), con un placeholder de altura reservada. -->
+       a los 2 s). Solo «Destacados», que siempre pinta algo, reserva altura;
+       los demás pueden quedar vacíos (sin promociones, sin carta) y mantienen
+       su altura mientras cargan con su propio esqueleto. -->
   @for (section of ordered_home_sections(); track section.key) {
     @if (deferred_home_sections().has(section.key)) {
       @defer (on viewport; on timer(2s)) {
@@ -60,7 +62,13 @@
           [ngTemplateOutletContext]="{ $implicit: section }"
         />
       } @placeholder {
-        <div class="home-section-placeholder" aria-hidden="true"></div>
+        <div
+          class="home-section-placeholder"
+          [class.home-section-placeholder--reserved]="
+            section.key === 'featured_products'
+          "
+          aria-hidden="true"
+        ></div>
       }
     } @else {
       <ng-container

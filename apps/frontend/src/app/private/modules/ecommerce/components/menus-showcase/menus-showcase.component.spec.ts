@@ -7,10 +7,12 @@ import {
 } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { provideRouter, RouterLink } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, of, Subject } from 'rxjs';
 
 import {
+  EAGER_DISHES,
   EAGER_SECTIONS,
+  LOADING_SKELETON_CARDS,
   MenusShowcaseComponent,
 } from './menus-showcase.component';
 import {
@@ -267,6 +269,25 @@ describe('MenusShowcaseComponent', () => {
     expect(eager).toEqual([true, true, true, true, false, false]);
   });
 
+  it('(h) QUI-1291: 4 secciones de 25 platos → solo la primera inmediata (tope de platos)', () => {
+    configureWith([makeBigMenu(1, 4, 25)], { day_of_week: 2, minutes: 600 });
+
+    const eager = component.renderCartas()[0].sections.map((s) => s.eager);
+    expect(eager).toEqual([true, false, false, false]);
+  });
+
+  it('(i) QUI-1291: desde la primera sección diferida, las siguientes también (orden)', () => {
+    const menu = makeBigMenu(1, 3, 2);
+    menu.sections[0].items = makeBigMenu(9, 1, 10).sections[0].items;
+    menu.sections[1].items = makeBigMenu(8, 1, EAGER_DISHES).sections[0].items;
+    configureWith([menu], { day_of_week: 2, minutes: 600 });
+
+    // 10 + 24 > 24 → la 2.ª se difiere; la 3.ª (2 platos) también, para no
+    // pintarse antes que la 2.ª.
+    const eager = component.renderCartas()[0].sections.map((s) => s.eager);
+    expect(eager).toEqual([true, false, false]);
+  });
+
   it('(g) QUI-1291: el fallback (sin carta disponible) conserva el tope `limit`', () => {
     const items = Array.from({ length: 12 }, (_, i) =>
       makeItem(500 + i, { is_available_now: false }),
@@ -286,7 +307,10 @@ describe('MenusShowcaseComponent', () => {
 describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () => {
   let fixture: ComponentFixture<MenusShowcaseComponent>;
 
-  async function render(menus: PublicMenu[]): Promise<void> {
+  async function render(
+    menus: PublicMenu[],
+    response$?: Observable<{ success: boolean; data: PublicMenusResponse }>,
+  ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [MenusShowcaseComponent],
       providers: [
@@ -295,6 +319,7 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
           provide: CatalogService,
           useValue: {
             getMenus: () =>
+              response$ ??
               of(makeResponse({ day_of_week: 2, minutes: 600 }, menus)),
           },
         },
@@ -367,6 +392,59 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
       fixture.nativeElement.querySelectorAll('.carta-section__name'),
     ).map((el) => (el as HTMLElement).textContent?.trim());
     expect(names).toEqual(['Sección 1', 'Sección 2', 'Sección 3']);
+  });
+
+  it('medición: 4 secciones de 25 platos → 25 tarjetas iniciales (no 100); al cargar, 100', async () => {
+    await render([makeBigMenu(1, 4, 25)]);
+
+    // Tarjetas reales en el primer render: solo la 1.ª sección (25 ≤ tope
+    // efectivo); sin el tope de platos serían 100.
+    expect(dishCards()).toBe(25);
+    expect(realSections()).toBe(1);
+    expect(placeholders()).toBe(3);
+
+    const blocks = await fixture.getDeferBlocks();
+    for (const block of blocks) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+    expect(dishCards()).toBe(100);
+  });
+
+  it('mientras carga /menus pinta su esqueleto (altura estable) y luego la carta', async () => {
+    const response$ = new Subject<{
+      success: boolean;
+      data: PublicMenusResponse;
+    }>();
+    await render([], response$);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('.menus-section--loading')).not.toBeNull();
+    expect(host.querySelectorAll('.dish-skeleton').length).toBe(
+      LOADING_SKELETON_CARDS,
+    );
+
+    response$.next(
+      makeResponse({ day_of_week: 2, minutes: 600 }, [makeBigMenu(1, 2, 3)]),
+    );
+    fixture.detectChanges();
+
+    expect(host.querySelector('.menus-section--loading')).toBeNull();
+    expect(dishCards()).toBe(6);
+  });
+
+  it('si /menus no trae cartas, el esqueleto desaparece y no queda nada', async () => {
+    const response$ = new Subject<{
+      success: boolean;
+      data: PublicMenusResponse;
+    }>();
+    await render([], response$);
+    response$.next(makeResponse({ day_of_week: 2, minutes: 600 }, []));
+    fixture.detectChanges();
+
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('section'),
+    ).toBeNull();
   });
 
   it('«Ver nuestras cartas» lleva a /cartas', async () => {
