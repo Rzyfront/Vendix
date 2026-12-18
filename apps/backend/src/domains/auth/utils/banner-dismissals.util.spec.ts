@@ -64,6 +64,63 @@ describe('mergeBannerDismissals (QUI-1286)', () => {
     expect(merged['store-1:a'].type).toBe('snoozed');
   });
 
+  it('aviso crítico (versión :critical): "para siempre" pasa a posponer 15 días', () => {
+    const merged = mergeBannerDismissals(
+      {},
+      [
+        {
+          scope: 'store-1',
+          banner_id: 'fiscal-obligation',
+          type: 'forever',
+          at: '2026-12-17T12:00:00.000Z',
+          version: 'invoicing:critical',
+        },
+      ],
+      now,
+    );
+    expect(merged['store-1:fiscal-obligation']).toEqual({
+      type: 'snoozed',
+      at: '2026-12-17T12:00:00.000Z',
+      until: '2027-01-01T12:00:00.000Z',
+      version: 'invoicing:critical',
+    });
+  });
+
+  it('aviso crítico: una posposición de más de 15 días se recorta; una menor se respeta', () => {
+    const merged = mergeBannerDismissals(
+      {},
+      [
+        {
+          scope: 'store-1',
+          banner_id: 'fiscal-obligation',
+          type: 'snoozed',
+          at: '2026-12-17T12:00:00.000Z',
+          until: '2099-01-01T00:00:00.000Z',
+          version: 'invoicing:critical',
+        },
+        {
+          scope: 'store-2',
+          banner_id: 'fiscal-obligation',
+          type: 'snoozed',
+          at: '2026-12-17T12:00:00.000Z',
+          until: '2026-12-24T12:00:00.000Z',
+          version: 'invoicing:critical',
+        },
+        {
+          scope: 'store-3',
+          banner_id: 'fiscal-obligation',
+          type: 'forever',
+          at: '2026-12-17T12:00:00.000Z',
+          version: 'suggestion',
+        },
+      ],
+      now,
+    );
+    expect(merged['store-1:fiscal-obligation'].until).toBe('2027-01-01T12:00:00.000Z');
+    expect(merged['store-2:fiscal-obligation'].until).toBe('2026-12-24T12:00:00.000Z');
+    expect(merged['store-3:fiscal-obligation'].type).toBe('forever');
+  });
+
   it('ignora un "posponer" sin fecha o ya vencido (no borra lo guardado)', () => {
     const merged = mergeBannerDismissals(
       { 'store-1:a': { type: 'forever', at: '2026-01-01T00:00:00.000Z' } },
