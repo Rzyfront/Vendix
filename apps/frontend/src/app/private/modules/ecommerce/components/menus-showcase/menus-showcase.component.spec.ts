@@ -6,8 +6,10 @@ import {
   TestBed,
 } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { provideRouter, RouterLink } from '@angular/router';
-import { Observable, of, Subject } from 'rxjs';
+import { Router, provideRouter, RouterLink } from '@angular/router';
+import { Observable, of, Subject, throwError } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 
 import {
   EAGER_DISHES,
@@ -149,6 +151,8 @@ describe('MenusShowcaseComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: CatalogService,
           useValue: { getMenus: () => of(getMenus$) },
@@ -157,7 +161,7 @@ describe('MenusShowcaseComponent', () => {
         { provide: EcommerceProductOptionsService, useValue: { hasOptions: () => false } },
         { provide: ToastService, useValue: {} },
         { provide: WishlistService, useValue: { wishlist$: of(null) } },
-        { provide: TableContextService, useValue: {} },
+        { provide: TableContextService, useValue: { isOpenTab: signal(false), isActive: signal(false), hideDineInPurchase: signal(false) } },
       ],
     });
     fixture = TestBed.createComponent(MenusShowcaseComponent);
@@ -332,6 +336,7 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
           useValue: {
             hideDineInPurchase: signal(false),
             isOpenTab: signal(false),
+            isActive: signal(false),
           },
         },
       ],
@@ -459,5 +464,88 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
       );
     expect(cta).withContext('botón Ver nuestras cartas').toBeTruthy();
     expect(cta!.injector.get(RouterLink).urlTree?.toString()).toBe('/cartas');
+  });
+});
+
+describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)', () => {
+  let component: MenusShowcaseComponent;
+  let router: Router;
+  let addProduct: jasmine.Spy;
+  let hasOptions: jasmine.Spy;
+  let toastSuccess: jasmine.Spy;
+  let toastError: jasmine.Spy;
+  const isActive = signal(false);
+
+  beforeEach(() => {
+    isActive.set(false);
+    toastError = jasmine.createSpy('error');
+    addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
+    hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
+    toastSuccess = jasmine.createSpy('success');
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CatalogService, useValue: { getMenus: () => of(makeResponse({ day_of_week: 1, minutes: 0 }, [])) } },
+        { provide: CartService, useValue: { addProduct } },
+        { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
+        { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: TableContextService, useValue: { isOpenTab: signal(false), isActive, hideDineInPurchase: signal(false) } },
+      ],
+    });
+    router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+    component = TestBed.createComponent(MenusShowcaseComponent).componentInstance;
+  });
+
+  it('el texto es siempre «Agregar a la orden»', () => {
+    expect(component.quickLabel()).toBe('Agregar a la orden');
+  });
+
+  it('plato simple: agrega y confirma sin abrir el detalle', () => {
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('Plato agregado a la orden');
+  });
+
+  it('mesa activa sin cuenta abierta (addProduct no agrega): no confirma', () => {
+    isActive.set(true);
+    addProduct.and.returnValue(undefined);
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('si el servidor rechaza, avisa el error y no confirma', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(toastError).toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('plato con variantes: abre el selector, no agrega ni navega', () => {
+    const item = makeItem(2);
+    item.product!.has_variants = true;
+    component.onQuickAdd(new Event('click'), item);
+    expect(component.selectorSlug()).toBe('plato-2');
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it('plato con adiciones obligatorias: abre el selector para elegirlas', () => {
+    hasOptions.and.returnValue(true);
+    component.onQuickAdd(new Event('click'), makeItem(3));
+    expect(component.selectorSlug()).toBe('plato-3');
+    expect(addProduct).not.toHaveBeenCalled();
+  });
+
+  it('plato agotado: no se agrega', () => {
+    const item = { ...makeItem(4), is_sold_out: true } as MenuItem;
+    component.onQuickAdd(new Event('click'), item);
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(component.selectorSlug()).toBeNull();
   });
 });

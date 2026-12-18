@@ -34,6 +34,10 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
+import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
+import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
 /**
  * Compact "Cartas" summary rendered on the storefront home. Fully self-gating:
@@ -106,6 +110,8 @@ export const LOADING_SKELETON_CARDS = 8;
     BadgeComponent,
     IconComponent,
     NextAvailableNoticeComponent,
+    ProductQuickViewModalComponent,
+    ViewFocusDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -142,6 +148,7 @@ export const LOADING_SKELETON_CARDS = 8;
         <ng-template #dishCard let-dish="dish">
           <a
             class="dish-card"
+            appViewFocus
             [class.dish-card--off]="!dish.is_available_now || !!dish.is_sold_out"
             [class.dish-card--sold-out]="!!dish.is_sold_out"
             [routerLink]="
@@ -221,22 +228,13 @@ export const LOADING_SKELETON_CARDS = 8;
                 <button
                   type="button"
                   class="dish-quick-btn"
-                  [attr.aria-label]="
-                    dish.product?.has_variants
-                      ? 'Ver opciones'
-                      : 'Agregar al carrito'
-                  "
-                  [title]="
-                    dish.product?.has_variants
-                      ? 'Ver opciones'
-                      : 'Agregar al carrito'
-                  "
+                  [attr.aria-label]="quickLabel()"
+                  [attr.aria-haspopup]="needsSelector(dish) ? 'dialog' : null"
+                  [title]="quickLabel()"
                   (click)="onQuickAdd($event, dish)"
                 >
-                  <app-icon
-                    [name]="dish.product?.has_variants ? 'eye' : 'shopping-cart'"
-                    [size]="17"
-                  />
+                  <app-icon name="shopping-cart" [size]="17" />
+                  <span class="dish-quick-label" aria-hidden="true">{{ quickLabel() }}</span>
                 </button>
               }
             </div>
@@ -350,6 +348,17 @@ export const LOADING_SKELETON_CARDS = 8;
           </div>
         }
       </section>
+    }
+
+    <!-- QUI-1290: selector de variantes / adiciones sin salir de la carta. -->
+    @if (selectorSlug(); as slug) {
+      <app-product-quick-view-modal
+        [isOpen]="true"
+        [productSlug]="slug"
+        [addLabel]="quickLabel()"
+        (closed)="selectorSlug.set(null)"
+        (addedToCart)="onSelectorAdded()"
+      />
     }
 
     <!-- Tarjeta esqueleto: misma proporción que .dish-card (imagen 1:1 +
@@ -742,6 +751,129 @@ export const LOADING_SKELETON_CARDS = 8;
           transform: none;
         }
       }
+
+      /* QUI-1290: el círculo se expande en píldora con el texto (ancho + opacidad,
+         sin empujar nada: el botón es absoluto). En computador por hover / foco de
+         teclado; en celular cuando el plato está en el foco de la pantalla
+         (directiva appViewFocus). */
+      .dish-quick-btn {
+        width: auto;
+        min-width: 36px;
+        max-width: calc(100% - 1.2rem);
+        padding: 0 9px;
+        font-size: var(--fs-xs, 0.75rem);
+        font-weight: var(--fw-semibold, 600);
+        line-height: 1;
+        white-space: nowrap;
+
+        app-icon {
+          flex-shrink: 0;
+        }
+      }
+
+      .dish-card:hover .dish-quick-btn,
+      .dish-card:focus-within .dish-quick-btn {
+        opacity: 1;
+        transform: translateY(0);
+        color: var(--color-primary, #2f6f4e);
+        border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
+      }
+
+      .dish-quick-label {
+        display: inline-block;
+        max-width: 0;
+        margin-left: 0;
+        opacity: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition:
+          max-width 0.22s ease,
+          margin-left 0.22s ease,
+          opacity 0.18s ease;
+      }
+
+      .dish-card:hover .dish-quick-label,
+      .dish-card:focus-within .dish-quick-label {
+        max-width: 11rem;
+        margin-left: 0.4rem;
+        opacity: 1;
+      }
+
+      @media (hover: none), (pointer: coarse) {
+        .dish-quick-btn {
+          opacity: 1;
+          transform: none;
+        }
+
+        .dish-card.is-view-focus .dish-quick-label {
+          max-width: 11rem;
+          margin-left: 0.4rem;
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .dish-quick-btn,
+        .dish-quick-label {
+          transition: none;
+        }
+      }
+
+      /* Sin animación: en celular la píldora queda visible directo. */
+      @media (prefers-reduced-motion: reduce) and (hover: none),
+        (prefers-reduced-motion: reduce) and (pointer: coarse) {
+        .dish-quick-label {
+          max-width: 11rem;
+          margin-left: 0.4rem;
+          opacity: 1;
+        }
+      }
+
+      /* QUI-1290: la píldora expandida ocupa la fila inferior; la etiqueta
+         «N variantes» se desvanece mientras tanto para no quedar tapada. */
+      .dish-variant-badge {
+        transition: opacity 0.18s ease;
+      }
+
+      .dish-card:hover .dish-variant-badge,
+      .dish-card:focus-within .dish-variant-badge {
+        opacity: 0;
+      }
+
+      @media (hover: none), (pointer: coarse) {
+        .dish-card.is-view-focus .dish-variant-badge {
+          opacity: 0;
+        }
+
+        /* Tarjetas angostas (2 columnas en celular): píldora más compacta para que
+           el texto completo quepa sin cortarse. */
+        .dish-quick-btn {
+          max-width: calc(100% - 0.9rem);
+          padding: 0 8px;
+          font-size: 0.6875rem;
+        }
+
+        .dish-card.is-view-focus .dish-quick-label {
+          margin-left: 0.3rem;
+        }
+      }
+
+      /* Sin animación en celular la píldora está siempre abierta: la etiqueta sube
+         sobre la fila de la píldora y queda visible. */
+      @media (prefers-reduced-motion: reduce) and (hover: none),
+        (prefers-reduced-motion: reduce) and (pointer: coarse) {
+        .dish-variant-badge,
+        .dish-card:hover .dish-variant-badge,
+        .dish-card:focus-within .dish-variant-badge,
+        .dish-card.is-view-focus .dish-variant-badge {
+          bottom: calc(0.6rem + 36px + 0.35rem);
+          opacity: 1;
+        }
+
+        .dish-quick-label {
+          margin-left: 0.3rem;
+        }
+      }
     `,
   ],
 })
@@ -771,6 +903,34 @@ export class MenusShowcaseComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+
+  /** QUI-1290: slug del plato cuyo selector de variantes/adiciones está abierto. */
+  readonly selectorSlug = signal<string | null>(null);
+
+  /** «Agregar a mi cuenta» en mesa QR; si no, «Agregar a la orden». */
+  quickLabel(): string {
+    if (this.tableContext.isOpenTab()) return 'Agregar a mi cuenta';
+    return ADD_TO_ORDER_LABEL;
+  }
+
+  /** El plato tiene algo que elegir antes de agregarse. */
+  needsSelector(item: MenuItem): boolean {
+    return (
+      !!item.product &&
+      (!!item.product.has_variants ||
+        this.productOptions.hasOptions(item.product.id))
+    );
+  }
+
+  /** El selector ya agregó (mesa o carrito); solo se confirma. */
+  onSelectorAdded(): void {
+    this.selectorSlug.set(null);
+    if (!this.tableContext.isOpenTab()) this.confirmAdded();
+  }
+
+  private confirmAdded(): void {
+    this.toastService.success('Plato agregado a la orden');
+  }
 
   private readonly menus = signal<PublicMenu[]>([]);
   /** true hasta que responde `/menus` (o falla): se pinta el esqueleto. */
@@ -1016,8 +1176,9 @@ export class MenusShowcaseComponent implements OnInit {
       (item.product.has_variants ||
         this.productOptions.hasOptions(item.product.id))
     ) {
+      // QUI-1290: el selector se abre aquí, sin ir al detalle.
       const slug = item.product?.slug;
-      if (slug) this.router.navigate(['/products', slug]);
+      if (slug) this.selectorSlug.set(slug);
       return;
     }
     this.addToCartOrTab(item);
@@ -1036,10 +1197,15 @@ export class MenusShowcaseComponent implements OnInit {
     const isMesa = this.tableContext.isOpenTab();
     const result = this.cartService.addProduct(product.id, qty);
     if (isMesa) return; // mesa path toasts internally inside addProduct
-    const done = () => this.toastService.success('Plato agregado al carrito');
+    const done = () => this.confirmAdded();
     if (result) {
-      result.subscribe({ next: done });
-    } else {
+      result.subscribe({
+        next: done,
+        error: (err) => this.toastService.error(parseApiError(err).userMessage),
+      });
+    } else if (!this.tableContext.isActive()) {
+      // Invitado: el carrito local se actualiza en el acto. Con mesa activa
+      // sin cuenta abierta `addProduct` no agrega nada: no se confirma.
       done();
     }
   }

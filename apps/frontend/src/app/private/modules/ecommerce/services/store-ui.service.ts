@@ -2,6 +2,12 @@ import { Injectable, computed, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 
 /**
+ * QUI-1290 (decisión de Rafael): la acción rápida de agregar dice siempre
+ * «Agregar a la orden», en restaurantes y en comercios.
+ */
+export const ADD_TO_ORDER_LABEL = 'Agregar a la orden';
+
+/**
  * Coordina interacciones de UI globales del layout store-ecommerce.
  *
  * Nota Zoneless/Signals: `open_auth_modal_subject` es un Subject con payload
