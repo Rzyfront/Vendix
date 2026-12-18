@@ -23,13 +23,63 @@ import {
   OrderItem,
   InventoryAction,
   RefundMethod,
+  RefundTipMode,
   RefundItemRequest,
   CreateRefundRequest,
   RefundCalculationResult,
 } from '../../interfaces/order.interface';
+import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+/**
+ * QUI-1300 — validación pura del valor escrito en «Otro valor» para la propina.
+ * Solo acepta pesos enteros (> 0), sin centavos, sin superar ni la propina
+ * pendiente ni el saldo disponible según lo cobrado al cliente.
+ */
+export function parseCustomTipInput(
+  raw: string,
+  tipPending: number,
+  tipRefundable: number,
+): { value: number | null; error: string | null } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return { value: null, error: 'Escribe el valor de la propina a devolver.' };
+  }
+  if (trimmed.startsWith('-')) {
+    return { value: null, error: 'El valor debe ser mayor que cero.' };
+  }
+  if (/[.,]/.test(trimmed)) {
+    return {
+      value: null,
+      error: 'Escribe un valor en pesos enteros, sin centavos.',
+    };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      value: null,
+      error: 'Escribe solo números en pesos enteros.',
+    };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return { value: null, error: 'El valor debe ser mayor que cero.' };
+  }
+  if (parsed > tipPending) {
+    return {
+      value: null,
+      error: 'No puede superar la propina pendiente por devolver.',
+    };
+  }
+  if (parsed > tipRefundable) {
+    return {
+      value: null,
+      error: 'Supera el saldo disponible según lo que el cliente pagó.',
+    };
+  }
+  return { value: parsed, error: null };
+}
 
 interface RefundItemState {
   orderItem: OrderItem;
@@ -406,27 +456,177 @@ interface RefundItemState {
               </button>
             </div>
 
-            <!-- QUI-1293: devolver propina, marcada por defecto. Sólo si la orden tiene propina. -->
+            <!-- QUI-1300: opciones de propina (completa, otro valor o ninguna). Sólo si la orden tiene propina. -->
             @if (hasTip()) {
-              <div class="flex items-center justify-between gap-3 p-3 bg-surface rounded-xl border border-border">
-                <div class="min-w-0">
-                  <p class="text-sm font-semibold text-text-primary tabular-nums">Devolver propina ({{ tipToReturn() | currency }})</p>
-                  <p class="text-xs text-text-secondary tabular-nums">Propina de la orden: {{ orderTip() | currency }}</p>
+              <div class="p-3 bg-surface rounded-xl border border-border space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-sm font-bold text-text-primary">Propina</p>
+                  @if (tipPending() <= 0) {
+                    <span class="text-xs font-medium text-text-secondary">Ya devuelta por completo</span>
+                  }
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  [attr.aria-checked]="includeTip()"
-                  aria-label="Devolver propina"
-                  (click)="toggleTip()"
-                  class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-                  [ngClass]="includeTip() ? 'bg-primary' : 'bg-border'"
-                >
-                  <span
-                    class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-surface shadow-2xs transition"
-                    [ngClass]="includeTip() ? 'translate-x-5' : 'translate-x-0'"
-                  ></span>
-                </button>
+
+                <!-- Regla 3: muestra cobrada, ya devuelta y lo que queda por devolver. -->
+                <div class="grid grid-cols-3 gap-2 p-2 rounded-lg bg-background/60 border border-border text-center">
+                  <div class="min-w-0">
+                    <p class="text-[11px] text-text-secondary truncate">Cobrada</p>
+                    <p class="text-xs sm:text-sm font-bold text-text-primary tabular-nums truncate">
+                      {{ tipTotal() | currency }}
+                    </p>
+                  </div>
+                  <div class="min-w-0">
+                    <p class="text-[11px] text-text-secondary truncate">Devuelta</p>
+                    <p class="text-xs sm:text-sm font-bold text-text-secondary tabular-nums truncate">
+                      {{ tipAlreadyRefunded() | currency }}
+                    </p>
+                  </div>
+                  <div class="min-w-0">
+                    <p class="text-[11px] text-text-secondary truncate">Por devolver</p>
+                    <p class="text-xs sm:text-sm font-bold text-primary-on-tint tabular-nums truncate">
+                      {{ tipPending() | currency }}
+                    </p>
+                  </div>
+                </div>
+
+                @if (tipPending() > 0 && tipRefundable() < tipPending()) {
+                  <p class="text-xs text-text-secondary tabular-nums">
+                    Disponible según lo cobrado: <strong>{{ tipRefundable() | currency }}</strong>
+                  </p>
+                }
+
+                @if (tipPending() > 0) {
+                  <div class="space-y-2" role="radiogroup" aria-label="Cómo devolver la propina">
+                    <!-- 1. Devolver completa (por defecto) -->
+                    <button
+                      type="button"
+                      role="radio"
+                      [attr.aria-checked]="tipMode() === 'full'"
+                      (click)="selectTipMode('full')"
+                      class="w-full min-h-11 px-3 py-2 flex items-center justify-between gap-2.5 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      [ngClass]="tipMode() === 'full'
+                        ? 'border-primary/35 bg-primary/10 text-primary-on-tint'
+                        : 'border-border bg-surface text-text-primary hover:border-text-secondary hover:bg-text-secondary/5'"
+                    >
+                      <span class="flex items-center gap-2.5 min-w-0">
+                        <span
+                          class="w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0"
+                          [ngClass]="tipMode() === 'full' ? 'border-primary' : 'border-border'"
+                          aria-hidden="true"
+                        >
+                          @if (tipMode() === 'full') {
+                            <span class="w-2 h-2 rounded-full bg-primary"></span>
+                          }
+                        </span>
+                        <span class="min-w-0">
+                          <span class="block text-sm font-semibold">Devolver completa</span>
+                          <span class="block text-xs text-text-secondary">Toda la propina que falta por devolver</span>
+                        </span>
+                      </span>
+                      <span class="text-sm font-bold tabular-nums whitespace-nowrap flex-shrink-0">
+                        {{ tipRefundable() | currency }}
+                      </span>
+                    </button>
+
+                    <!-- 2. Otro valor -->
+                    <div
+                      class="rounded-xl border transition-colors"
+                      [ngClass]="tipMode() === 'amount'
+                        ? 'border-primary/35 bg-primary/5'
+                        : 'border-border bg-surface hover:border-text-secondary'"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        [attr.aria-checked]="tipMode() === 'amount'"
+                        (click)="selectTipMode('amount')"
+                        class="w-full min-h-11 px-3 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      >
+                        <span class="flex items-center gap-2.5 min-w-0">
+                          <span
+                            class="w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0"
+                            [ngClass]="tipMode() === 'amount' ? 'border-primary' : 'border-border'"
+                            aria-hidden="true"
+                          >
+                            @if (tipMode() === 'amount') {
+                              <span class="w-2 h-2 rounded-full bg-primary"></span>
+                            }
+                          </span>
+                          <span class="min-w-0">
+                            <span class="block text-sm font-semibold text-text-primary">Otro valor</span>
+                            <span class="block text-xs text-text-secondary">Escribe en pesos enteros cuánto devolver</span>
+                          </span>
+                        </span>
+                        @if (tipMode() === 'amount' && customTipValidation().value !== null) {
+                          <span class="text-sm font-bold text-primary-on-tint tabular-nums whitespace-nowrap flex-shrink-0">
+                            {{ customTipValidation().value! | currency }}
+                          </span>
+                        }
+                      </button>
+
+                      @if (tipMode() === 'amount') {
+                        <div class="px-3 pb-3 pt-1 space-y-1.5">
+                          <label for="refund-custom-tip-input" class="sr-only">Valor de propina a devolver</label>
+                          <div
+                            class="flex items-center rounded-xl border bg-surface px-3 h-10 transition-colors focus-within:ring-2 focus-within:ring-primary/20"
+                            [ngClass]="customTipError() ? 'border-error' : 'border-border focus-within:border-primary'"
+                          >
+                            <span class="text-sm font-semibold text-text-secondary mr-1.5 select-none" aria-hidden="true">$</span>
+                            <input
+                              id="refund-custom-tip-input"
+                              type="text"
+                              inputmode="numeric"
+                              autocomplete="off"
+                              class="w-full bg-transparent text-sm font-semibold text-text-primary tabular-nums focus:outline-none placeholder:text-muted placeholder:font-normal"
+                              [ngModel]="customTipRaw()"
+                              (ngModelChange)="onCustomTipChange($event)"
+                              [attr.aria-invalid]="customTipError() !== null"
+                              aria-describedby="refund-custom-tip-help"
+                              placeholder="Ej: 5000"
+                            />
+                          </div>
+                          @if (customTipError()) {
+                            <p id="refund-custom-tip-help" class="text-xs font-medium text-error flex items-start gap-1.5" role="alert">
+                              <app-icon name="alert-circle" [size]="14" class="mt-0.5 flex-shrink-0" />
+                              <span class="min-w-0">{{ customTipError() }}</span>
+                            </p>
+                          } @else {
+                            <p id="refund-custom-tip-help" class="text-xs text-text-secondary tabular-nums">
+                              Máximo disponible: {{ tipRefundable() | currency }} (pesos enteros, sin centavos)
+                            </p>
+                          }
+                        </div>
+                      }
+                    </div>
+
+                    <!-- 3. No devolver propina -->
+                    <button
+                      type="button"
+                      role="radio"
+                      [attr.aria-checked]="tipMode() === 'none'"
+                      (click)="selectTipMode('none')"
+                      class="w-full min-h-11 px-3 py-2 flex items-center justify-between gap-2.5 rounded-xl border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      [ngClass]="tipMode() === 'none'
+                        ? 'border-primary/35 bg-primary/10 text-primary-on-tint'
+                        : 'border-border bg-surface text-text-primary hover:border-text-secondary hover:bg-text-secondary/5'"
+                    >
+                      <span class="flex items-center gap-2.5 min-w-0">
+                        <span
+                          class="w-4 h-4 rounded-full border-2 flex items-center justify-center flex-shrink-0"
+                          [ngClass]="tipMode() === 'none' ? 'border-primary' : 'border-border'"
+                          aria-hidden="true"
+                        >
+                          @if (tipMode() === 'none') {
+                            <span class="w-2 h-2 rounded-full bg-primary"></span>
+                          }
+                        </span>
+                        <span class="text-sm font-semibold">No devolver propina</span>
+                      </span>
+                      <span class="text-sm font-semibold text-text-secondary tabular-nums whitespace-nowrap flex-shrink-0">
+                        {{ 0 | currency }}
+                      </span>
+                    </button>
+                  </div>
+                }
               </div>
             }
 
@@ -499,10 +699,10 @@ interface RefundItemState {
                   <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ preview()!.shipping_refund | currency }}</span>
                 </div>
               }
-              @if (tipRefund() > 0) {
+              @if (effectiveTipRefund() > 0) {
                 <div class="flex justify-between gap-3 text-sm">
                   <span class="text-text-secondary min-w-0">Propina</span>
-                  <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ tipRefund() | currency }}</span>
+                  <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ effectiveTipRefund() | currency }}</span>
                 </div>
               }
               @if (preview()!.already_refunded > 0) {
@@ -516,7 +716,7 @@ interface RefundItemState {
                      cliente agente retenedor se reversa en libros. -->
                 <div class="flex justify-between gap-3 text-sm">
                   <span class="text-text-secondary min-w-0">Total devuelto</span>
-                  <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ preview()!.total_refund | currency }}</span>
+                  <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ effectiveTotalRefund() | currency }}</span>
                 </div>
                 <div class="flex justify-between gap-3 text-sm">
                   <span class="text-text-secondary min-w-0">Retención del cliente (se reversa)</span>
@@ -525,27 +725,33 @@ interface RefundItemState {
                 <div class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-primary/10">
                   <span class="text-sm sm:text-base font-bold text-primary-on-tint min-w-0">A devolver al cliente</span>
                   <span class="text-lg sm:text-xl font-bold text-primary-on-tint tabular-nums whitespace-nowrap">
-                    {{ cashRefund() | currency }}
+                    {{ effectiveCashRefund() | currency }}
                   </span>
                 </div>
               } @else {
                 <div class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-primary/10">
                   <span class="text-sm sm:text-base font-bold text-primary-on-tint min-w-0">Total Reembolso</span>
                   <span class="text-lg sm:text-xl font-bold text-primary-on-tint tabular-nums whitespace-nowrap">
-                    {{ preview()!.total_refund | currency }}
+                    {{ effectiveTotalRefund() | currency }}
                   </span>
                 </div>
               }
               @if (tipLeftBehind() > 0) {
-                <div class="flex items-start gap-2 p-2.5 rounded-xl bg-surface border border-border text-xs text-text-secondary">
-                  <app-icon name="info" [size]="14" class="mt-0.5 flex-shrink-0" />
-                  <span class="min-w-0 tabular-nums">La propina ({{ tipLeftBehind() | currency }}) no se devuelve: la orden no quedará reembolsada por completo.</span>
+                <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary">
+                  <app-icon name="info" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
+                  <span class="min-w-0 tabular-nums">Quedarán {{ tipLeftBehind() | currency }} de propina sin devolver. La orden no quedará reembolsada por completo.</span>
                 </div>
               }
-              @if (preview()!.is_full_refund) {
+              @if (effectiveIsFullRefund()) {
                 <div class="flex items-start gap-2 p-2.5 rounded-xl bg-warning/10 border border-warning/25 text-xs text-text-primary font-medium">
                   <app-icon name="alert-circle" [size]="14" class="text-warning mt-0.5 flex-shrink-0" />
                   <span class="min-w-0">Reembolso total — la orden pasará a estado "reembolsada"</span>
+                </div>
+              }
+              @if (submitError()) {
+                <div class="flex items-start gap-2 p-2.5 rounded-xl bg-error/10 border border-error/25 text-xs text-error font-medium" role="alert">
+                  <app-icon name="alert-circle" [size]="14" class="mt-0.5 flex-shrink-0" />
+                  <span class="min-w-0 break-words">{{ submitError() }}</span>
                 </div>
               }
             </div>
@@ -578,7 +784,7 @@ interface RefundItemState {
           <app-button
             variant="primary"
             (clicked)="submitRefund()"
-            [disabled]="isProcessing() || !preview()"
+            [disabled]="!canSubmit()"
           >
             {{ isProcessing() ? 'Procesando...' : 'Procesar Reembolso' }}
           </app-button>
@@ -612,8 +818,13 @@ export class OrderRefundModalComponent {
   reason = signal('');
   notes = '';
   includeShipping = signal(false);
-  /** QUI-1293 — «Devolver propina», marcada por defecto. */
-  includeTip = signal(true);
+  /** QUI-1300 — modo de propina: 'full' (por defecto), 'amount' o 'none'. */
+  tipMode = signal<RefundTipMode>('full');
+  /** Valor crudo escrito en el campo «Otro valor». */
+  customTipRaw = signal('');
+  /** Error al enviar el reembolso (ej. carrera concurrente o validación del servidor). */
+  submitError = signal<string | null>(null);
+  private previewDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   /** Propina cobrada en la orden (0 sin propina). */
   readonly orderTip = computed(() => Number(this.order()?.tip_amount ?? 0) || 0);
   readonly hasTip = computed(() => this.orderTip() > 0);
@@ -629,16 +840,97 @@ export class OrderRefundModalComponent {
     if (!preview) return 0;
     return Number(preview.cash_refund ?? preview.total_refund);
   });
-  /** QUI-1293 — propina que devuelve el reembolso calculado. */
-  readonly tipRefund = computed(() => Number(this.preview()?.tip_refund ?? 0));
-  /** Lo que devolvería la casilla: del cálculo si ya existe, si no la propina de la orden. */
-  readonly tipToReturn = computed(() => {
+  /** QUI-1300 — propina cobrada en la orden (del preview si llegó, si no de la orden). */
+  readonly tipTotal = computed(() => {
     const preview = this.preview();
-    return preview ? Number(preview.tip_refundable ?? 0) : this.orderTip();
+    return preview?.tip_total != null ? Number(preview.tip_total) : this.orderTip();
   });
-  /** Propina pendiente que este reembolso deja sin devolver (casilla desmarcada). */
-  readonly tipLeftBehind = computed(() =>
-    this.hasTip() && !this.includeTip() ? Number(this.preview()?.tip_refundable ?? 0) : 0,
+  /** QUI-1300 — propina ya devuelta en reembolsos previos. */
+  readonly tipAlreadyRefunded = computed(() =>
+    Number(this.preview()?.tip_already_refunded ?? 0),
+  );
+  /** QUI-1300 — propina que falta por devolver en la orden. */
+  readonly tipPending = computed(() => {
+    const preview = this.preview();
+    if (preview?.tip_pending != null) return Number(preview.tip_pending);
+    return Math.max(
+      0,
+      Math.round((this.tipTotal() - this.tipAlreadyRefunded()) * 100) / 100,
+    );
+  });
+  /** QUI-1300 — máximo devolvible en este reembolso («Completa»). */
+  readonly tipRefundable = computed(() => {
+    const preview = this.preview();
+    return preview?.tip_refundable != null
+      ? Number(preview.tip_refundable)
+      : this.tipPending();
+  });
+  /** Validación en vivo de «Otro valor». */
+  readonly customTipValidation = computed(() =>
+    this.tipMode() === 'amount' && this.tipPending() > 0
+      ? parseCustomTipInput(
+          this.customTipRaw(),
+          this.tipPending(),
+          this.tipRefundable(),
+        )
+      : { value: null, error: null },
+  );
+  readonly customTipError = computed(() => this.customTipValidation().error);
+  readonly isTipInputInvalid = computed(
+    () =>
+      this.hasTip() &&
+      this.tipPending() > 0 &&
+      this.tipMode() === 'amount' &&
+      this.customTipError() !== null,
+  );
+  /** Propina efectiva que devuelve este reembolso (actualización inmediata al cambiar opción o valor). */
+  readonly effectiveTipRefund = computed(() => {
+    if (!this.hasTip() || this.tipPending() <= 0) return 0;
+    const mode = this.tipMode();
+    if (mode === 'none') return 0;
+    if (mode === 'full') return this.tipRefundable();
+    return this.customTipValidation().value ?? 0;
+  });
+  /** Compatibilidad con pruebas existentes. */
+  readonly tipRefund = computed(() => this.effectiveTipRefund());
+  /** Total en tiempo real al cambiar opción o valor de propina (Regla 4). */
+  readonly effectiveTotalRefund = computed(() => {
+    const preview = this.preview();
+    if (!preview) return 0;
+    const previewTipCents = Math.round(Number(preview.tip_refund ?? 0) * 100);
+    const liveTipCents = Math.round(this.effectiveTipRefund() * 100);
+    if (previewTipCents === liveTipCents) return Number(preview.total_refund);
+    const productsCents =
+      Math.round(Number(preview.subtotal_refund || 0) * 100) +
+      Math.round(Number(preview.tax_refund || 0) * 100) +
+      Math.round(Number(preview.shipping_refund || 0) * 100);
+    return (productsCents + liveTipCents) / 100;
+  });
+  readonly effectiveCashRefund = computed(() => {
+    const totalCents = Math.round(this.effectiveTotalRefund() * 100);
+    const whCents = Math.round(this.withholdingReversal() * 100);
+    return Math.max(0, totalCents - whCents) / 100;
+  });
+  /** Propina pendiente que quedará sin devolver tras este reembolso (Regla 8). */
+  readonly tipLeftBehind = computed(() => {
+    if (!this.hasTip() || this.tipPending() <= 0) return 0;
+    return Math.max(
+      0,
+      Math.round((this.tipPending() - this.effectiveTipRefund()) * 100) / 100,
+    );
+  });
+  readonly effectiveIsFullRefund = computed(() => {
+    const preview = this.preview();
+    if (!preview) return false;
+    if (this.tipLeftBehind() > 0) return false;
+    return preview.is_full_refund;
+  });
+  readonly canSubmit = computed(
+    () =>
+      !this.isProcessing() &&
+      !!this.preview() &&
+      !this.isLoadingPreview() &&
+      !this.isTipInputInvalid(),
   );
   isLoadingPreview = signal(false);
   // REFUND OVERHAUL — previewError replaces the silent swallow that
@@ -713,6 +1005,9 @@ export class OrderRefundModalComponent {
         this.loadRefundedQuantities();
         this.loadAvailableMethods();
       }
+    });
+    this.destroyRef.onDestroy(() => {
+      this.clearPreviewDebounce();
     });
   }
 
@@ -1007,12 +1302,41 @@ export class OrderRefundModalComponent {
   toggleShipping(): void {
     this.includeShipping.update((v) => !v);
     // Re-fetch preview with updated shipping flag
-    this.loadPreview();
+    if (!this.isTipInputInvalid()) {
+      this.loadPreview();
+    }
   }
 
-  toggleTip(): void {
-    this.includeTip.update((v) => !v);
-    this.loadPreview();
+  selectTipMode(mode: RefundTipMode): void {
+    this.tipMode.set(mode);
+    this.submitError.set(null);
+    this.clearPreviewDebounce();
+    if (mode === 'full' || mode === 'none') {
+      this.loadPreview();
+    } else if (this.customTipValidation().value !== null) {
+      this.loadPreview();
+    }
+  }
+
+  onCustomTipChange(raw: string): void {
+    this.customTipRaw.set(raw);
+    this.submitError.set(null);
+    this.clearPreviewDebounce();
+    if (this.tipMode() === 'amount' && this.customTipValidation().value !== null) {
+      this.previewDebounceTimer = setTimeout(() => {
+        this.previewDebounceTimer = null;
+        if (this.tipMode() === 'amount' && this.customTipValidation().value !== null) {
+          this.loadPreview();
+        }
+      }, 300);
+    }
+  }
+
+  private clearPreviewDebounce(): void {
+    if (this.previewDebounceTimer !== null) {
+      clearTimeout(this.previewDebounceTimer);
+      this.previewDebounceTimer = null;
+    }
   }
 
   nextStep(): void {
@@ -1062,12 +1386,34 @@ export class OrderRefundModalComponent {
             : undefined,
       })),
       include_shipping: this.includeShipping(),
-      // QUI-1293 — sólo viaja si la orden tiene propina.
-      ...(this.hasTip() ? { include_tip: this.includeTip() } : {}),
+      // QUI-1300 — sólo viaja si la orden tiene propina.
+      ...(this.hasTip() ? this.buildTipFields() : {}),
       refund_method: method,
       reason: this.reason().trim(),
       notes: this.notes.trim() || undefined,
       bank_account_id: bankAccountId,
+    };
+  }
+
+  private buildTipFields(): Pick<
+    CreateRefundRequest,
+    'tip_mode' | 'tip_amount' | 'include_tip'
+  > {
+    if (this.preview() != null && this.tipPending() <= 0) {
+      return { tip_mode: 'none', include_tip: false };
+    }
+    const mode = this.tipMode();
+    if (mode === 'full') {
+      return { tip_mode: 'full', include_tip: true };
+    }
+    if (mode === 'none') {
+      return { tip_mode: 'none', include_tip: false };
+    }
+    const parsed = this.customTipValidation().value;
+    return {
+      tip_mode: 'amount',
+      ...(parsed !== null ? { tip_amount: parsed } : {}),
+      include_tip: true,
     };
   }
 
@@ -1103,9 +1449,10 @@ export class OrderRefundModalComponent {
 
   submitRefund(): void {
     const orderId = this.order()?.id;
-    if (!orderId || this.isProcessing()) return;
+    if (!orderId || !this.canSubmit()) return;
 
     this.isProcessing.set(true);
+    this.submitError.set(null);
     this.ordersService
       .createRefund(orderId.toString(), this.buildDto())
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -1115,8 +1462,12 @@ export class OrderRefundModalComponent {
           this.refundSubmitted.emit();
           this.onModalClosed();
         },
-        error: () => {
+        error: (err) => {
           this.isProcessing.set(false);
+          this.submitError.set(
+            extractApiErrorMessage(err) ||
+              'No se pudo procesar el reembolso. Intenta de nuevo.',
+          );
         },
       });
   }
@@ -1128,13 +1479,16 @@ export class OrderRefundModalComponent {
   }
 
   private resetState(): void {
+    this.clearPreviewDebounce();
     this.currentStep.set(0);
     this.refundItems.set([]);
     this.itemsLoaded.set(false);
     this.reason.set('');
     this.notes = '';
     this.includeShipping.set(false);
-    this.includeTip.set(true);
+    this.tipMode.set('full');
+    this.customTipRaw.set('');
+    this.submitError.set(null);
     this.refundMethod.set('original_payment');
     this.preview.set(null);
     this.previewError.set(null);

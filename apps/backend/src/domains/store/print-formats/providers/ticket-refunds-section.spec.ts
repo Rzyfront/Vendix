@@ -269,6 +269,87 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
         expect(out.totals.refunded_amount).toBe(2500);
         expect(out.net).toContain(money(2500));
       });
+
+      it('QUI-1300: dos reembolsos parciales en la reimpresión muestran ambos y el acumulado exacto sin duplicar', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        const r1 = refundRow({
+          id: 81,
+          amount: 61500,
+          subtotal_refund: 56500,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_method: 'cash',
+          refund_items: [refundLine({ id: 1, order_item_id: 11, quantity: 1, refund_amount: 56500 })],
+        });
+        const r2 = refundRow({
+          id: 82,
+          amount: 62800,
+          subtotal_refund: 56500,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_method: 'bank_transfer',
+          refund_items: [refundLine({ id: 2, order_item_id: 11, quantity: 1, refund_amount: 56500 })],
+        });
+        await (new (Provider as any)(makePrisma([r1, r2])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        expect(model.custom_variables.refunds.totals).toMatchObject({
+          subtotal_refund: 113000,
+          tip_refund: 11300,
+          refunded_amount: 124300,
+        });
+        expect(html).toContain('Reembolso #81 (Completado)');
+        expect(html).toContain('Reembolso #82 (Completado)');
+        expect(html).toContain('Efectivo');
+        expect(html).toContain('Transferencia bancaria');
+        expect(html).toContain('Propina devuelta:');
+        expect(html).toContain(money(11300));
+        expect(html).toContain(money(124300));
+        expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain('>$0<');
+      });
+
+      it('QUI-1300: propina devuelta parcialmente en la reimpresión dice "$5.000 de $11.300"', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        const r1 = refundRow({
+          id: 83,
+          amount: 61500,
+          subtotal_refund: 56500,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_method: 'cash',
+          refund_items: [refundLine({ id: 1, order_item_id: 11, quantity: 1, refund_amount: 56500 })],
+        });
+        await (new (Provider as any)(makePrisma([r1])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        expect(html).toContain(`$${money(5000)} de $${money(11300)}`);
+        expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain(money(62800));
+      });
+
+      it('QUI-1300: orden facturada con propina fuera del total fiscal (tip_outside_total) imprime Neto $0 en reembolso total', async () => {
+        const model: any = {
+          totals: { grand_total: 113000, tip_amount: 11300, tip_outside_total: true, total_paid: 124300 },
+          custom_variables: {},
+        };
+        const rFull = refundRow({
+          id: 84,
+          amount: 124300,
+          subtotal_refund: 113000,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_items: [refundLine({ id: 1, order_item_id: 11, quantity: 2, refund_amount: 113000 })],
+        });
+        await (new (Provider as any)(makePrisma([rFull])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain('>$0<');
+      });
     });
 
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {

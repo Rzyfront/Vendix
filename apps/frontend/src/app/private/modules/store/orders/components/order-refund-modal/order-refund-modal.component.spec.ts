@@ -1,12 +1,15 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject } from 'rxjs';
-import { OrderRefundModalComponent } from './order-refund-modal.component';
+import {
+  OrderRefundModalComponent,
+  parseCustomTipInput,
+} from './order-refund-modal.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import type { Order, RefundRecord } from '../../interfaces/order.interface';
 
-describe('OrderRefundModalComponent — reusar por defecto', () => {
+describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)', () => {
   let fixture: ComponentFixture<OrderRefundModalComponent>;
   let refunds: Subject<RefundRecord[]>;
   let locations: Subject<{ data: { id: number; name: string; code: string; is_default: boolean }[] }>;
@@ -92,44 +95,111 @@ describe('OrderRefundModalComponent — reusar por defecto', () => {
     expect(component.selectedItems()).toHaveSize(0);
   });
 
-  describe('QUI-1293 — devolver propina', () => {
-    it('con propina, la casilla viene marcada y el pedido la envía', () => {
+  describe('QUI-1300 — propina completa, otro valor o ninguna', () => {
+    it('con propina, «Devolver completa» viene elegida por defecto y envía tip_mode=full', () => {
       const component = open(1, { tip_amount: '11300.00' } as Partial<Order>);
       component.toggleSelectAll();
       expect(component.hasTip()).toBeTrue();
-      expect(component.includeTip()).toBeTrue();
-      expect(component.tipToReturn()).toBe(11300);
+      expect(component.tipMode()).toBe('full');
+      expect(component.tipTotal()).toBe(11300);
+      expect(component.tipRefundable()).toBe(11300);
+      expect(component['buildDto']().tip_mode).toBe('full');
       expect(component['buildDto']().include_tip).toBeTrue();
     });
 
-    it('desmarcada, el pedido envía include_tip: false y avisa cuánto queda sin devolver', () => {
+    it('«Otro valor» de $5.000 actualiza el total en vivo, envía tip_mode=amount y avisa que quedan $6.300', () => {
       const component = open(1, { tip_amount: 11300 } as Partial<Order>);
       component.toggleSelectAll();
-      component.toggleTip();
-      expect(component['buildDto']().include_tip).toBeFalse();
+      component.preview.set({
+        items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+        tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
+        tip_refund: 11300, tip_refundable: 11300, total_refund: 67800,
+        is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+      });
+
+      component.selectTipMode('amount');
+      component.onCustomTipChange('5000');
+
+      expect(component.customTipError()).toBeNull();
+      expect(component.effectiveTipRefund()).toBe(5000);
+      expect(component.effectiveTotalRefund()).toBe(61500);
+      expect(component.tipLeftBehind()).toBe(6300);
+      expect(component.canSubmit()).toBeTrue();
+      expect(component['buildDto']()).toEqual(
+        jasmine.objectContaining({ tip_mode: 'amount', tip_amount: 5000 }),
+      );
+    });
+
+    it('«No devolver propina» quita la propina del total y marca aviso de orden incompleta', () => {
+      const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+      component.toggleSelectAll();
       component.preview.set({
         items: [], subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0,
+        tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
         tip_refund: 0, tip_refundable: 11300, total_refund: 113000,
         is_full_refund: false, already_refunded: 0, max_refundable: 124300,
       });
+
+      component.selectTipMode('none');
+
+      expect(component['buildDto']().tip_mode).toBe('none');
+      expect(component['buildDto']().include_tip).toBeFalse();
+      expect(component.effectiveTipRefund()).toBe(0);
+      expect(component.effectiveTotalRefund()).toBe(113000);
       expect(component.tipLeftBehind()).toBe(11300);
-      expect(component.tipRefund()).toBe(0);
+      expect(component.effectiveIsFullRefund()).toBeFalse();
     });
 
-    it('sin propina, la casilla no aparece y el pedido es el de siempre', () => {
+    it('rechaza valores inválidos en «Otro valor» (vacío, 0, negativo, centavos, > pendiente) y bloquea confirmar', () => {
+      const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+      component.preview.set({
+        items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+        tip_total: 11300, tip_already_refunded: 5000, tip_pending: 6300,
+        tip_refund: 6300, tip_refundable: 6300, total_refund: 62800,
+        is_full_refund: false, already_refunded: 61500, max_refundable: 62800,
+      });
+      component.selectTipMode('amount');
+
+      for (const bad of ['', '0', '-500', '5000.5', '5000,50', '6301']) {
+        component.onCustomTipChange(bad);
+        expect(component.customTipError()).not.toBeNull();
+        expect(component.canSubmit()).toBeFalse();
+      }
+
+      component.onCustomTipChange('6300');
+      expect(component.customTipError()).toBeNull();
+      expect(component.canSubmit()).toBeTrue();
+    });
+
+    it('sin propina, la sección no aplica y el pedido no envía campos de propina', () => {
       const component = open(1);
       component.toggleSelectAll();
       expect(component.hasTip()).toBeFalse();
-      expect('include_tip' in component['buildDto']()).toBeFalse();
+      const dto = component['buildDto']();
+      expect('include_tip' in dto).toBeFalse();
+      expect('tip_mode' in dto).toBeFalse();
+      expect('tip_amount' in dto).toBeFalse();
     });
 
-    it('vuelve a quedar marcada al abrir otro reembolso', () => {
+    it('vuelve a «Devolver completa» al abrir otro reembolso', () => {
       const component = open(1, { tip_amount: 5000 } as Partial<Order>);
-      component.toggleTip();
+      component.selectTipMode('none');
       fixture.componentRef.setInput('isOpen', false);
       fixture.detectChanges();
       open(1, { tip_amount: 5000 } as Partial<Order>);
-      expect(component.includeTip()).toBeTrue();
+      expect(component.tipMode()).toBe('full');
+      expect(component.customTipRaw()).toBe('');
+    });
+  });
+
+  describe('parseCustomTipInput', () => {
+    it('valida enteros, positivos y topes de propina pendiente y saldo pagado', () => {
+      expect(parseCustomTipInput('5000', 11300, 11300)).toEqual({ value: 5000, error: null });
+      expect(parseCustomTipInput('0', 11300, 11300).error).toContain('mayor que cero');
+      expect(parseCustomTipInput('-100', 11300, 11300).error).toContain('mayor que cero');
+      expect(parseCustomTipInput('5000.5', 11300, 11300).error).toContain('pesos enteros');
+      expect(parseCustomTipInput('12000', 11300, 11300).error).toContain('propina pendiente');
+      expect(parseCustomTipInput('6000', 11300, 5000).error).toContain('saldo disponible');
     });
   });
 });

@@ -33,6 +33,7 @@ import {
   CreateRefundRequest,
   RefundCalculationResult,
   RefundRecord,
+  RefundTicketResponse,
   RefundCoverageResult,
   FastTrackOrderDto,
   AssignShippingMethodDto,
@@ -942,6 +943,23 @@ export class StoreOrdersService {
       map((r) => r.data || r),
       catchError((error) => {
         console.error('Error fetching order refunds:', error);
+        return throwError(() => this.buildApiError(error));
+      }),
+    );
+  }
+
+  /** QUI-1300 — tiquete impreso individual de un reembolso (58 mm / 80 mm). */
+  getRefundTicket(
+    orderId: string,
+    refundId: number,
+    format?: 'thermal_58' | 'thermal_80',
+  ): Observable<RefundTicketResponse> {
+    const query = format ? `?format=${format}` : '';
+    const url = `${this.apiUrl}/store/orders/${orderId}/refunds/${refundId}/ticket${query}`;
+    return this.http.get<any>(url).pipe(
+      map((r) => r.data || r),
+      catchError((error) => {
+        console.error('Error fetching refund ticket:', error);
         return throwError(() => this.buildApiError(error));
       }),
     );

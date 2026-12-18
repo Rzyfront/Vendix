@@ -2832,6 +2832,28 @@
                         {{ refund.reason }}
                       </p>
                     }
+                    @if (
+                      refund.state === "completed" ||
+                      refund.state === "processing" ||
+                      refund.state === "pending_approval"
+                    ) {
+                      <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <app-button
+                          variant="outline"
+                          size="xs"
+                          [disabled]="printingRefundId() !== null"
+                          (clicked)="printRefundTicket(refund)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="printingRefundId() === refund.id ? 'loader-2' : 'printer'"
+                            [size]="13"
+                            [spin]="printingRefundId() === refund.id"
+                          />
+                          {{ printingRefundId() === refund.id ? 'Generando…' : 'Imprimir tiquete' }}
+                        </app-button>
+                      </div>
+                    }
                     <!-- B.3 — sugerencia de NC con el detalle del reembolso.
                          1 clic crea la nota; emitirla siempre pregunta. -->
                     @if (refundNoteCandidateIds().has(refund.id)) {

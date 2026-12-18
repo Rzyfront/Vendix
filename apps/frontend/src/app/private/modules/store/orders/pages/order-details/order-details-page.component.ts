@@ -2036,6 +2036,8 @@ export class OrderDetailsPageComponent {
   resolveRefundContext = signal<RefundRecord | null>(null);
   showReactivateModal = signal(false);
   showRefundModal = signal(false);
+  /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
+  printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
   showDispatchModal = signal(false);
   /** Chooser modal: "con remisión" vs "sin remisión" (single dispatch entry). */
@@ -5719,6 +5721,31 @@ export class OrderDetailsPageComponent {
     this.showRefundModal.set(false);
     this.toastService.success('Reembolso procesado exitosamente');
     this.loadData();
+  }
+
+  /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
+  async printRefundTicket(refund: RefundRecord): Promise<void> {
+    if (!this.orderId || this.printingRefundId() !== null) return;
+
+    this.printingRefundId.set(refund.id);
+    try {
+      const ticket = await firstValueFrom(
+        this.ordersService.getRefundTicket(this.orderId, refund.id),
+      );
+      if (!ticket?.html) {
+        this.toastService.error('No se pudo generar el tiquete del reembolso.');
+        return;
+      }
+      await this.documentPrintService.printGatewayHtml(
+        ticket.html,
+        ticket.copies ?? 1,
+      );
+    } catch (err) {
+      console.error('Error printing refund ticket:', err);
+      this.toastService.error('No se pudo imprimir el tiquete del reembolso.');
+    } finally {
+      this.printingRefundId.set(null);
+    }
   }
 
   copyTrackingNumber(): void {

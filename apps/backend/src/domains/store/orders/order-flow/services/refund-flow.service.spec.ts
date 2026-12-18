@@ -567,6 +567,84 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(payload.amount).toBe(113000);
       expect(payload).not.toHaveProperty('tip_amount');
     });
+
+    it('QUI-1300: tip_mode=amount pasa a cálculo pre-tx y bajo lock, y persiste/emite exactamente $5.000', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        id: 1, store_id: 10, state: 'finished',
+        payments: [{ id: 100, state: 'succeeded' }],
+        stores: { id: 10, organization_id: 1 },
+        order_items: [],
+      });
+      mockCalculationService.calculate.mockResolvedValue({
+        items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+        shipping_tax_refund: 0, shipping_tax_type: null,
+        tip_refund: 5000, tip_refundable: 11300, tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
+        total_refund: 61500, is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+      });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+      mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'processing' });
+      mockPrisma.refunds.update.mockResolvedValue({ id: 999, state: 'completed', refund_items: [] });
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+      mockPrisma.payments.update.mockResolvedValue({});
+
+      await service.createRefund(1, {
+        items: [], include_shipping: false, tip_mode: 'amount', tip_amount: 5000,
+        refund_method: 'store_credit', reason: 'devolucion parcial',
+      } as any);
+
+      expect(mockCalculationService.calculate).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ tip_mode: 'amount', tip_amount: 5000 }),
+      );
+      expect(mockCalculationService.calculate).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ tip_mode: 'amount', tip_amount: 5000 }),
+        mockPrisma,
+      );
+      const created = mockPrisma.refunds.create.mock.calls[0][0].data;
+      expect(created.amount).toBe(61500);
+      expect(created.subtotal_refund).toBe(56500);
+      const payload = eventEmitter.emit.mock.calls.find(([n]) => n === 'refund.completed')![1];
+      expect(payload.amount).toBe(61500);
+      expect(payload.tip_amount).toBe(5000);
+      expect(payload.is_full_refund).toBe(false);
+    });
+
+    it('QUI-1300: carrera concurrente bajo FOR UPDATE — si otro reembolso ya consumió la propina, aborta sin persistir', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue({
+        id: 1, store_id: 10, state: 'finished',
+        payments: [{ id: 100, state: 'succeeded' }],
+        stores: { id: 10, organization_id: 1 },
+        order_items: [],
+      });
+      // Pre-tx vio $11.300 de propina; al entrar al FOR UPDATE ya fue devuelta por otro reembolso ($0).
+      mockCalculationService.calculate
+        .mockResolvedValueOnce({
+          items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+          tip_refund: 11300, tip_refundable: 11300, total_refund: 67800,
+          is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+        })
+        .mockResolvedValueOnce({
+          items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+          tip_refund: 0, tip_refundable: 0, total_refund: 56500,
+          is_full_refund: true, already_refunded: 67800, max_refundable: 56500,
+        });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
+
+      await expect(
+        service.createRefund(1, {
+          items: [], include_shipping: false, tip_mode: 'full',
+          refund_method: 'store_credit', reason: 'carrera concurrente',
+        } as any),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'REF_VALIDATE_001' }),
+      });
+
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
   });
 
   describe('cash-register gate', () => {
