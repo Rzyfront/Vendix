@@ -314,6 +314,7 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
   async function render(
     menus: PublicMenu[],
     response$?: Observable<{ success: boolean; data: PublicMenusResponse }>,
+    table = { isOpenTab: signal(false), isAddingOrder: signal(false) },
   ): Promise<void> {
     TestBed.configureTestingModule({
       imports: [MenusShowcaseComponent],
@@ -335,8 +336,8 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
           provide: TableContextService,
           useValue: {
             hideDineInPurchase: signal(false),
-            isOpenTab: signal(false),
             isActive: signal(false),
+            ...table,
           },
         },
       ],
@@ -452,6 +453,22 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     ).toBeNull();
   });
 
+  it('mesa: los botones rápidos se marcan desactivados mientras se envía un plato', async () => {
+    const table = { isOpenTab: signal(true), isAddingOrder: signal(false) };
+    await render([makeBigMenu(1, 1, 2)], undefined, table);
+    const disabled = () =>
+      fixture.nativeElement.querySelectorAll(
+        '.dish-quick-btn[aria-disabled="true"]',
+      ).length;
+    expect(disabled()).toBe(0);
+    table.isAddingOrder.set(true);
+    fixture.detectChanges();
+    expect(disabled()).toBe(2);
+    table.isAddingOrder.set(false);
+    fixture.detectChanges();
+    expect(disabled()).toBe(0);
+  });
+
   it('«Ver nuestras cartas» lleva a /cartas', async () => {
     await render([makeBigMenu(1, 2, 2)]);
 
@@ -475,9 +492,13 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
   let toastSuccess: jasmine.Spy;
   let toastError: jasmine.Spy;
   const isActive = signal(false);
+  const isOpenTab = signal(false);
+  const isAddingOrder = signal(false);
 
   beforeEach(() => {
     isActive.set(false);
+    isOpenTab.set(false);
+    isAddingOrder.set(false);
     toastError = jasmine.createSpy('error');
     addProduct = jasmine.createSpy('addProduct').and.returnValue(of({ success: true }));
     hasOptions = jasmine.createSpy('hasOptions').and.returnValue(false);
@@ -492,7 +513,7 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
         { provide: EcommerceProductOptionsService, useValue: { hasOptions } },
         { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
         { provide: WishlistService, useValue: { wishlist$: of(null) } },
-        { provide: TableContextService, useValue: { isOpenTab: signal(false), isActive, hideDineInPurchase: signal(false) } },
+        { provide: TableContextService, useValue: { isOpenTab, isActive, isAddingOrder, hideDineInPurchase: signal(false) } },
       ],
     });
     router = TestBed.inject(Router);
@@ -517,6 +538,42 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
     component.onQuickAdd(new Event('click'), makeItem(1));
     expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('mesa con cuenta abierta: envía el pedido una vez y deja el aviso a addProduct', () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    let sent = 0;
+    addProduct.and.returnValue(
+      new Observable((observer) => {
+        sent++;
+        observer.next({ success: true });
+        observer.complete();
+      }),
+    );
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(sent).toBe(1);
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('mesa: mientras se envía un plato, los demás botones esperan; fuera de la mesa no', () => {
+    isAddingOrder.set(true);
+    expect(component.quickAddBusy()).toBeFalse();
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+
+    isOpenTab.set(true);
+    isActive.set(true);
+    expect(component.quickAddBusy()).toBeTrue();
+    const click = new Event('click', { cancelable: true });
+    component.onQuickAdd(click, makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(click.defaultPrevented).toBeTrue(); // tampoco abre el detalle
+
+    isAddingOrder.set(false);
+    component.onQuickAdd(new Event('click'), makeItem(2));
+    expect(addProduct).toHaveBeenCalledTimes(2);
   });
 
   it('si el servidor rechaza, avisa el error y no confirma', () => {

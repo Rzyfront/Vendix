@@ -781,6 +781,14 @@ describe('OrdersBulkService', () => {
 
       expect(args.include.users.select.phone).toBe(true);
 
+      // El tiquete imprime «Reembolsado» con el envío y la propina devueltos:
+      // sin el desglose por línea contaría 0 y mostraría mal el neto (QUI-1293).
+      expect(args.include.refunds.select).toEqual({
+        state: true,
+        amount: true,
+        refund_items: { select: { refund_amount: true } },
+      });
+
       // Lo que el layout de factura de PDFKit arrastraba y el tiquete no lee.
       expect(
         args.include.addresses_orders_billing_address_idToaddresses,
