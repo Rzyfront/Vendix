@@ -6,7 +6,7 @@ import { SelectorComponent } from './selector.component';
 /**
  * QUI-1229: el menú del selector mide 260 px a tamaño normal y crece con el
  * tamaño de la interfaz. La decisión de abrir hacia arriba usa ese alto real,
- * así en «Muy grande» no abre hacia abajo para quedar cortado.
+ * así abre hacia abajo solo cuando el menú cabe de verdad.
  */
 describe('SelectorComponent · dirección del menú según el tamaño de la interfaz', () => {
   const destroyers: (() => void)[] = [];
@@ -23,13 +23,13 @@ describe('SelectorComponent · dirección del menú según el tamaño de la inte
 
   afterEach(() => destroyers.splice(0).forEach((fn) => fn()));
 
-  function opensUpward(): boolean {
+  /** `below` px libres debajo del selector y 660 arriba. */
+  function opensUpward(below = 300): boolean {
     const fixture = TestBed.createComponent(SelectorComponent);
     spyOnProperty(window, 'innerHeight').and.returnValue(1000);
-    // 300 px libres debajo y 660 arriba.
     spyOn(fixture.nativeElement as HTMLElement, 'getBoundingClientRect').and.returnValue({
       top: 660,
-      bottom: 700,
+      bottom: 1000 - below,
     } as DOMRect);
     const component = fixture.componentInstance as unknown as { shouldOpenUpward(): boolean };
     const result = component.shouldOpenUpward();
@@ -41,10 +41,17 @@ describe('SelectorComponent · dirección del menú según el tamaño de la inte
     expect(opensUpward()).toBeFalse();
   });
 
-  it('«Muy grande» en el panel: el menú mide 338 px, abre hacia arriba', () => {
+  it('«Normal» en el panel con 230 px libres: el menú mide 260 px, abre hacia arriba', () => {
     const scale = TestBed.inject(UiScaleService);
-    scale.setSaved('xlarge');
+    scale.setSaved('normal');
     scale.applyWhile(layout);
-    expect(opensUpward()).toBeTrue();
+    expect(opensUpward(230)).toBeTrue();
+  });
+
+  it('«Más pequeño» en el panel con 230 px libres: el menú mide 195 px, abre hacia abajo', () => {
+    const scale = TestBed.inject(UiScaleService);
+    scale.setSaved('small');
+    scale.applyWhile(layout);
+    expect(opensUpward(230)).toBeFalse();
   });
 });

@@ -293,6 +293,74 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
+    // QUI-1229: fila «Tamaño» con − nivel + (mismo aspecto que una opción).
+    .ui-scale-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      margin: 8px;
+      padding: var(--control-padding);
+      padding-top: 0.25rem;
+      padding-bottom: 0.25rem;
+
+      .item-icon {
+        color: var(--color-text-secondary);
+        flex-shrink: 0;
+      }
+
+      .item-label {
+        font-size: var(--fs-sm);
+        color: var(--color-text-primary);
+        font-weight: 500;
+        flex: 1;
+      }
+    }
+
+    .ui-scale-stepper {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      flex-shrink: 0;
+    }
+
+    .ui-scale-step {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2rem;
+      height: 2rem;
+      padding: 0;
+      border: 1px solid var(--color-border);
+      border-radius: 0.5rem;
+      background: var(--color-surface);
+      color: var(--color-text-primary);
+      cursor: pointer;
+      transition: background 0.15s ease;
+
+      &:hover:not(:disabled) {
+        background: var(--color-background);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+    }
+
+    .ui-scale-value {
+      min-width: 5.5rem;
+      text-align: center;
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      color: var(--color-text-primary);
+      white-space: nowrap;
+    }
+
     .dropdown-content {
       padding: 8px;
 
@@ -356,6 +424,12 @@
     .dropdown-menu {
       min-width: 15rem; /* 240px */
       right: -0.75rem;
+    }
+
+    // Zona táctil de 44 px reales en celular (el piso no baja con el tamaño).
+    .ui-scale-step {
+      min-width: var(--ui-touch-min, 44px);
+      min-height: var(--ui-touch-min, 44px);
     }
   }
 }
