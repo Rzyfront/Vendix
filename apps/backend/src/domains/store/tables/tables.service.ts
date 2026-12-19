@@ -50,6 +50,12 @@ export interface FloorMapTable {
     paid_at: Date | null;
     closed_at: Date | null;
     guest_count: number | null;
+    /**
+     * QUI-1316 — a quién pertenece la cuenta, para la tarjeta del plano: el
+     * alias de la mesa o el nombre del cliente registrado. `null` cuando la
+     * cuenta es de consumidor final.
+     */
+    customer_label: string | null;
   } | null;
   effective_status: TableStatus;
   pending_bookings?: Array<{
@@ -894,6 +900,29 @@ export class TablesService {
    * `effective_status` — `occupied` if a session is open, else the
    * table's persisted `status`.
    */
+  /**
+   * QUI-1316 — etiqueta de la cuenta: el alias gana (la mesa se abrió con un
+   * nombre de referencia) y si no, el nombre del cliente registrado. Cliente y
+   * alias son excluyentes en la orden (CHECK `orders_customer_xor_alias`).
+   */
+  private static accountLabel(
+    order:
+      | {
+          customer_alias: string | null;
+          users: { first_name: string | null; last_name: string | null } | null;
+        }
+      | null
+      | undefined,
+  ): string | null {
+    const alias = order?.customer_alias?.trim();
+    if (alias) return alias;
+    const name = [order?.users?.first_name, order?.users?.last_name]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ');
+    return name || null;
+  }
+
   async floorMap(): Promise<FloorMapTable[]> {
     const storeId = this.requireStoreId();
 
@@ -920,6 +949,13 @@ export class TablesService {
       orderBy: { opened_at: 'desc' },
       include: {
         opener: { select: { id: true, first_name: true, last_name: true } },
+        // QUI-1316 — alias o cliente de la cuenta para la tarjeta de la mesa.
+        order: {
+          select: {
+            customer_alias: true,
+            users: { select: { first_name: true, last_name: true } },
+          },
+        },
       },
     });
 
@@ -974,6 +1010,7 @@ export class TablesService {
               paid_at: active.paid_at,
               closed_at: active.closed_at,
               guest_count: active.guest_count,
+              customer_label: TablesService.accountLabel(active.order),
             }
           : null,
         effective_status: active ? 'occupied' : (t.status as TableStatus),

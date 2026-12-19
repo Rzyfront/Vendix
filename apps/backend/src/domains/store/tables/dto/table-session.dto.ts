@@ -51,15 +51,20 @@ export class OpenTableSessionDto {
 
   /**
    * QUI-737 (B.4) — Alias de venta con mesa (FB-21 aprobado): el alias aplica
-   * también a mesas. Mutuamente excluyente con `customer_id`. `@Transform`
-   * colapsa string en blanco a `undefined`.
+   * también a mesas. Mutuamente excluyente con `customer_id`.
+   *
+   * QUI-1316 — es un nombre breve de referencia («Señora de rojo»): se recorta
+   * y se limita a 40 caracteres ya recortado. `@Transform` colapsa el texto en
+   * blanco a `undefined` para que no cuente como alias en la regla de cliente.
    */
   @IsOptional()
   @IsString()
-  @MaxLength(100)
-  @Transform(({ value }) =>
-    typeof value === 'string' && value.trim() === '' ? undefined : value,
-  )
+  @MaxLength(40)
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : trimmed;
+  })
   customer_alias?: string;
 
   /**

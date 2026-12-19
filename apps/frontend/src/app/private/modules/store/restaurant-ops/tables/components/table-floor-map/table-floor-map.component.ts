@@ -27,6 +27,8 @@ interface TableCell {
   statusIcon: IconName;
   isOccupied: boolean;
   guestCount: number | null;
+  /** QUI-1316 — alias o cliente de la cuenta abierta; `null` = consumidor final. */
+  customerLabel: string | null;
   /** Pagada por snapshot persistido o por el evento específico session_paid. */
   isPaid: boolean;
   /**
@@ -319,6 +321,7 @@ export class TableFloorMapComponent {
         statusIcon: TablesService.statusIcon(status),
         isOccupied: status === 'occupied',
         guestCount: t.active_session?.guest_count ?? null,
+        customerLabel: t.active_session?.customer_label?.trim() || null,
         isPaid: sessionId != null && (
           !!t.active_session?.paid_at || paidSessionIds.has(sessionId)
         ),

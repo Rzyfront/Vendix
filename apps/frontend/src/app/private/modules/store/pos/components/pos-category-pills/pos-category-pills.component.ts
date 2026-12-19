@@ -27,13 +27,18 @@ export interface PosCategoryPill {
  *
  * Reglas de negocio (decisión del plan): sin conteos por categoría — solo
  * "Todos (N)" usa el total existente (`totalCount`).
+ *
+ * QUI-1315 — fila compacta (píldoras de ~26px, flechas de 24px) visible
+ * también en celular; el padre la llena con las categorías que más vende la
+ * tienda. `loading` reserva la fila con marcadores mientras llegan. Tocar
+ * la categoría elegida la quita, y los nombres largos se cortan con «…».
  */
 @Component({
   selector: 'app-pos-category-pills',
   standalone: true,
   imports: [IconComponent],
   template: `
-    <div class="relative mt-3 flex items-center" role="group" aria-label="Categorías">
+    <div class="relative mt-2 flex items-center" role="group" aria-label="Categorías">
       <!-- Flecha izquierda -->
       <button
         type="button"
@@ -43,9 +48,9 @@ export interface PosCategoryPill {
         [class.opacity-0]="!canScrollLeft()"
         [class.pointer-events-none]="!canScrollLeft()"
         [class.opacity-100]="canScrollLeft()"
-        class="absolute left-0 z-10 w-7 h-7 flex items-center justify-center bg-white/95 hover:bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-full shadow-sm hover:shadow transition-all focus:outline-none"
+        class="absolute left-0 z-10 w-6 h-6 flex items-center justify-center bg-white/95 hover:bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-full shadow-sm hover:shadow transition-all focus:outline-none"
       >
-        <app-icon name="chevron-left" [size]="16"></app-icon>
+        <app-icon name="chevron-left" [size]="14"></app-icon>
       </button>
       <!-- Máscara gradiente izquierda -->
       <div
@@ -58,8 +63,9 @@ export interface PosCategoryPill {
         #scrollContainer
         role="tablist"
         aria-label="Filtrar por categoría"
+        [attr.aria-busy]="loading()"
         (scroll)="onScroll()"
-        class="flex-1 flex items-center gap-2 overflow-x-auto no-scrollbar scroll-smooth py-1 px-0.5"
+        class="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar scroll-smooth py-0.5 px-0.5"
       >
         @for (cat of categories(); track cat.id) {
           <button
@@ -67,16 +73,33 @@ export interface PosCategoryPill {
             role="tab"
             [attr.aria-selected]="isSelected(cat)"
             [attr.aria-label]="pillLabel(cat)"
+            [attr.title]="cat.id === '' ? null : cat.name"
             (click)="selectCategory(cat.id)"
             [class]="
               isSelected(cat) ? selectedPillClass : unselectedPillClass
             "
           >
-            {{ cat.name }}
             @if (cat.id === '') {
+              {{ cat.name }}
               <span class="font-normal" [class.text-white/80]="isSelected(cat)" [class.text-slate-400]="!isSelected(cat)">({{ totalCount() }})</span>
+            } @else {
+              <!-- Nombres largos: se cortan con «…»; el title muestra el completo. -->
+              <span
+                data-testid="pill-name"
+                class="inline-block max-w-[12rem] truncate align-bottom"
+                >{{ cat.name }}</span
+              >
             }
           </button>
+        }
+        @if (loading()) {
+          @for (slot of skeletonSlots; track slot) {
+            <span
+              data-testid="pill-skeleton"
+              aria-hidden="true"
+              class="h-6 w-16 shrink-0 rounded-lg bg-slate-200/70 animate-pulse"
+            ></span>
+          }
         }
       </div>
       <!-- Máscara gradiente derecha -->
@@ -94,9 +117,9 @@ export interface PosCategoryPill {
         [class.opacity-0]="!canScrollRight()"
         [class.pointer-events-none]="!canScrollRight()"
         [class.opacity-100]="canScrollRight()"
-        class="absolute right-0 z-10 w-7 h-7 flex items-center justify-center bg-white/95 hover:bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-full shadow-sm hover:shadow transition-all focus:outline-none"
+        class="absolute right-0 z-10 w-6 h-6 flex items-center justify-center bg-white/95 hover:bg-white text-slate-600 hover:text-slate-900 border border-slate-200 rounded-full shadow-sm hover:shadow transition-all focus:outline-none"
       >
-        <app-icon name="chevron-right" [size]="16"></app-icon>
+        <app-icon name="chevron-right" [size]="14"></app-icon>
       </button>
     </div>
   `,
@@ -125,6 +148,8 @@ export class PosCategoryPillsComponent {
   readonly selectedId = input<string>('');
   /** Total existente del backend para "Todos (N)". Sin conteos por categoría. */
   readonly totalCount = input<number>(0);
+  /** QUI-1315 — las categorías principales aún cargan: marcadores en la fila. */
+  readonly loading = input<boolean>(false);
   /** Emite el id elegido; el padre escribe al filtro `category_id` existente. */
   readonly categorySelected = output<string>();
 
@@ -136,10 +161,14 @@ export class PosCategoryPillsComponent {
   /** Hay contenido oculto a la derecha → flecha/máscara derecha visibles. */
   readonly canScrollRight = signal(false);
 
+  /** Marcadores de carga (QUI-1315). */
+  readonly skeletonSlots = [0, 1, 2];
+
+  // QUI-1315 — compactas: misma altura seleccionada o no (borde en ambas).
   readonly selectedPillClass =
-    'px-3.5 py-1.5 rounded-lg text-xs font-bold bg-primary text-white shrink-0 shadow-xs whitespace-nowrap';
+    'px-3 py-1 rounded-lg text-xs leading-4 font-bold bg-primary text-white border border-primary shrink-0 shadow-xs whitespace-nowrap';
   readonly unselectedPillClass =
-    'px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 shrink-0 transition-colors whitespace-nowrap';
+    'px-3 py-1 rounded-lg text-xs leading-4 font-semibold bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 shrink-0 transition-colors whitespace-nowrap';
 
   constructor() {
     // Estado de bordes SIEMPRE fresco: el scroll/resize no cubre cambios de
@@ -199,9 +228,17 @@ export class PosCategoryPillsComponent {
       : `Filtrar por ${cat.name}`;
   }
 
+  /**
+   * Emite la categoría tocada. Tocar otra vez la ya elegida la quita (emite
+   * `''` = «Todos»), igual que en la lista de Productos. Tocar «Todos» ya
+   * elegido no hace nada.
+   */
   selectCategory(id: string): void {
-    if (id !== (this.selectedId() ?? '')) {
+    const selected = this.selectedId() ?? '';
+    if (id !== selected) {
       this.categorySelected.emit(id);
+    } else if (id !== '') {
+      this.categorySelected.emit('');
     }
   }
 

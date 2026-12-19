@@ -72,12 +72,20 @@
             [attr.tabindex]="editable() ? null : 0"
             [attr.aria-label]="
               'Mesa ' + cell.table.name + ' - ' + cell.statusLabel + (cell.isPaid ? ' - Pagada' : '') +
+              (cell.isOccupied && cell.customerLabel ? ' - Cuenta: ' + cell.customerLabel : '') +
               (cell.table.active_session?.waiter ? ' - Mesero: ' + cell.table.active_session?.waiter?.first_name + ' ' + cell.table.active_session?.waiter?.last_name : '')
             "
           >
             <span class="table-name" [title]="cell.table.name">{{ cell.table.name }}</span>
 
             <div class="cell-meta">
+              <!-- QUI-1316: a quién pertenece la cuenta (alias o cliente). -->
+              @if (cell.isOccupied && cell.customerLabel) {
+                <span class="meta account" [title]="'Cuenta: ' + cell.customerLabel">
+                  <app-icon name="user" [size]="13"></app-icon>
+                  <span class="meta-text">{{ cell.customerLabel }}</span>
+                </span>
+              }
               <span class="meta location">
                 <app-icon name="map-pin" [size]="13"></app-icon>
                 <span class="meta-text">{{ cell.table.zone || 'Sin zona' }}</span>

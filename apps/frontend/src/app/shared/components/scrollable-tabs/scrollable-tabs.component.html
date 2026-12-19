@@ -20,26 +20,33 @@
     (keydown)="onKeydown($event)"
     (scroll)="onScroll()">
     @for (tab of tabs(); track tab.id) {
+      @if (tab.dividerBefore) {
+        <span class="scrollable-tabs-divider" aria-hidden="true"></span>
+      }
       <button
         #tab_button
         type="button"
         class="scrollable-tab"
-        [class.scrollable-tab--active]="activeTab() === tab.id"
-        [class.scrollable-tab--inactive]="activeTab() !== tab.id"
+        [class.scrollable-tab--active]="isActive(tab.id)"
+        [class.scrollable-tab--inactive]="!isActive(tab.id)"
         [attr.data-tab-id]="tab.id"
         [attr.data-testid]="tabTestIdPrefix() ? tabTestIdPrefix() + tab.id : null"
         [attr.id]="panelId() ? tabElementId(tab.id) : null"
         [attr.role]="panelId() ? 'tab' : null"
         [attr.aria-selected]="panelId() ? activeTab() === tab.id : null"
+        [attr.aria-pressed]="panelId() ? null : isActive(tab.id)"
         [attr.aria-controls]="panelId()"
         [attr.tabindex]="panelId() ? (activeTab() === tab.id ? 0 : -1) : null"
+        [attr.title]="tab.truncate ? tab.label : null"
         (click)="onTabClick(tab.id)">
         @if (tab.icon) {
           <app-icon [name]="tab.icon" [size]="tab_icon_size()"></app-icon>
         }
-        <span>{{ tab.label }}</span>
+        <span [class.scrollable-tab__label--truncate]="tab.truncate">{{ tab.label }}</span>
       </button>
     }
+    <!-- Optional trailing content inside the row (e.g. loading / retry). -->
+    <ng-content />
   </nav>
 
   <!-- Right scroll arrow -->

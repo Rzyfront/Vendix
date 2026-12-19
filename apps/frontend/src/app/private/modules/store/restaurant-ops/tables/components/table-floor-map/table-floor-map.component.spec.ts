@@ -114,4 +114,40 @@ describe('TableFloorMapComponent auto-layout', () => {
     expect(tile.getAttribute('aria-label')).not.toContain('Mesero:');
     expect(tile.querySelector('.footer-meta')?.textContent?.trim()).toBe('#42');
   });
+
+  // QUI-1316 — la tarjeta muestra a quién pertenece la cuenta abierta.
+  it('shows the alias of an open account on the table card', () => {
+    fixture.componentRef.setInput('tables', [{
+      ...table(9, 0, 0),
+      status: 'occupied',
+      active_session: {
+        id: 43, order_id: 92, opened_by: 4, waiter: null,
+        opened_at: '2026-12-19T12:00:00Z', closed_at: null, guest_count: null,
+        customer_label: 'Señora de rojo',
+      },
+    }]);
+    fixture.detectChanges();
+
+    const tile = fixture.nativeElement.querySelector('.table-cell') as HTMLElement;
+    expect(tile.querySelector('.meta.account')?.textContent?.trim()).toBe('Señora de rojo');
+    expect(tile.getAttribute('aria-label')).toContain('Cuenta: Señora de rojo');
+  });
+
+  it('shows no account line for consumidor final or a free table', () => {
+    fixture.componentRef.setInput('tables', [
+      {
+        ...table(10, 0, 0),
+        status: 'occupied',
+        active_session: {
+          id: 44, order_id: 93, opened_by: 4, waiter: null,
+          opened_at: '2026-12-19T12:00:00Z', closed_at: null, guest_count: null,
+          customer_label: null,
+        },
+      },
+      table(11, 200, 0),
+    ]);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelectorAll('.meta.account').length).toBe(0);
+  });
 });
