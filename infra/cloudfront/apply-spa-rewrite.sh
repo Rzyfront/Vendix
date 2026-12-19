@@ -215,8 +215,8 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /.well-known/apple-app-site-association /.well-known/apple-app-site-association
 /precios 301:https://vendix.online/pricing
 /pricing 301:https://vendix.online/pricing www.vendix.online
-/precios /index.html tienda-demo.vendix.online
-/precios /index.html midominio.com
+/precios /precios tienda-demo.vendix.online
+/precios /precios midominio.com
 / 301:https://mesura.beauty/ www.mesura.beauty
 /productos/labial-rojo 301:https://mesura.beauty/productos/labial-rojo www.mesura.beauty
 / /index.html mesura.beauty
@@ -226,7 +226,7 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /auth/login /noindex/index.html
 /pqr/consultar/T-123 /noindex/index.html
 /super-admin/dashboard /noindex/index.html
-/ruta-que-no-existe-seo-smoke /index.html tienda-demo.vendix.online
+/ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
 /cart /noindex/index.html tienda-demo.vendix.online
 /checkout /noindex/index.html mesura.beauty
 /pedido/0b6f5c1e-2d3a-4e5f-8a9b-1c2d3e4f5a6b /noindex/index.html tienda-demo.vendix.online
