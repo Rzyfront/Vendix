@@ -7,6 +7,11 @@ import { QrService } from '@common/services/qr.service';
 import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  assertTableSessionSettled,
+  blocksCloseWithoutPayment,
+} from './utils/table-unpaid-balance.util';
 import {
   BulkCreateTablesDto,
   CreateTableDto,
@@ -145,6 +150,7 @@ export class TablesService {
     private readonly qrService: QrService,
     private readonly notificationsSseService?: NotificationsSseService,
     private readonly s3Service?: S3Service,
+    private readonly settingsService?: SettingsService,
   ) {}
 
   // ------------------------------------------------------------------ helpers
@@ -170,6 +176,30 @@ export class TablesService {
       where: { zone },
       orderBy: [{ name: 'asc' }],
     });
+  }
+
+  /**
+   * QUI-1313 — with «No permitir cerrar mesa sin pago» on, a table is not
+   * freed while the order of its last session still has a balance. An order
+   * that now lives in an OPEN session of another table (transfer, ADR-07
+   * reassignment) is that table's debt, not this one's.
+   */
+  private async assertLastSessionSettled(tableId: number): Promise<void> {
+    if (!this.settingsService) return;
+    const settings = await this.settingsService.getSettings();
+    if (!blocksCloseWithoutPayment(settings)) return;
+    const last = await this.prisma.table_sessions.findFirst({
+      where: { table_id: tableId },
+      orderBy: { opened_at: 'desc' },
+      select: { order_id: true, paid_at: true },
+    });
+    if (!last) return;
+    const openElsewhere = await this.prisma.table_sessions.findFirst({
+      where: { order_id: last.order_id, closed_at: null },
+      select: { id: true },
+    });
+    if (openElsewhere) return;
+    await assertTableSessionSettled(this.prisma, last, 'release');
   }
 
   /**
@@ -751,7 +781,7 @@ export class TablesService {
 
   async update(id: number, dto: UpdateTableDto) {
     const storeId = this.requireStoreId();
-    await this.getById(id);
+    const current = await this.getById(id);
 
     if (dto.name) {
       const dup = await this.prisma.tables.findFirst({
@@ -778,6 +808,13 @@ export class TablesService {
           ErrorCodes.TABLE_INVALID_STATUS,
           `La mesa tiene una cuenta abierta; no puede marcarse como "${dto.status}"`,
         );
+      }
+      // QUI-1313 — liberar (de ocupada/en limpieza a libre/reservada) una
+      // mesa cuya última cuenta tiene saldo, con «No permitir cerrar mesa sin
+      // pago» activo. Una mesa que ya está libre o reservada no se libera:
+      // cambiarla entre esos dos estados no bloquea nada.
+      if (current.status === 'occupied' || current.status === 'cleaning') {
+        await this.assertLastSessionSettled(id);
       }
     }
 

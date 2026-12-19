@@ -171,6 +171,119 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 
+  // QUI-1313 — «No permitir cerrar mesa sin pago» también protege «Liberar».
+  describe('update — liberar mesa con el flag «No permitir cerrar mesa sin pago»', () => {
+    let settingsMock: { getSettings: jest.Mock };
+    let guarded: TablesService;
+
+    const unpaidOrder = {
+      state: 'created',
+      grand_total: 12500.5,
+      remaining_balance: null,
+      payment_form: '1',
+      payments: [],
+    };
+    const lastSession = { order_id: 30, paid_at: null };
+
+    beforeEach(() => {
+      prismaMock.orders = { findFirst: jest.fn() };
+      settingsMock = {
+        getSettings: jest.fn().mockResolvedValue({
+          restaurant: { block_close_without_payment: true },
+        }),
+      };
+      guarded = new TablesService(
+        prismaMock as any,
+        { generateDataUrl: jest.fn() } as any,
+        { push: jest.fn() } as any,
+        undefined,
+        settingsMock as any,
+      );
+      prismaMock.tables.update.mockResolvedValue({
+        id: 1,
+        name: 'Mesa 1',
+        status: 'available',
+      });
+    });
+
+    const tableIn = (status: string) =>
+      prismaMock.tables.findFirst.mockResolvedValueOnce({
+        id: 1,
+        name: 'Mesa 1',
+        status,
+      });
+
+    it('con saldo por cobrar NO libera la mesa y dice cuánto falta', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null) // sin cuenta abierta
+        .mockResolvedValueOnce(lastSession) // última cuenta de la mesa
+        .mockResolvedValueOnce(null); // la orden no sigue en otra mesa
+      prismaMock.orders.findFirst.mockResolvedValueOnce(unpaidOrder);
+
+      const err = await guarded
+        .update(1, { status: 'available' } as any)
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(VendixHttpException);
+      const response = (err as VendixHttpException).getResponse() as {
+        error_code: string;
+        message: string;
+      };
+      expect(response.error_code).toBe('TABLE_SESSION_UNPAID_BALANCE');
+      expect(response.message).toContain('$12.500,50 por cobrar');
+      expect(prismaMock.tables.update).not.toHaveBeenCalled();
+    });
+
+    it('con la cuenta pagada libera como hoy', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ order_id: 30, paid_at: new Date() });
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la orden sigue abierta en otra mesa (traslado), esta mesa se libera', async () => {
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(lastSession)
+        .mockResolvedValueOnce({ id: 88 });
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('una mesa que ya está libre pasa a reservada sin revisar cuentas viejas', async () => {
+      tableIn('available');
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+
+      await guarded.update(1, { status: 'reserved' } as any);
+
+      expect(settingsMock.getSettings).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('con el flag apagado libera aunque haya saldo', async () => {
+      settingsMock.getSettings.mockResolvedValue({
+        restaurant: { block_close_without_payment: false },
+      });
+      tableIn('cleaning');
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+
+      await guarded.update(1, { status: 'available' } as any);
+
+      expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+      expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // QUI-899 — creación masiva con la misma configuración y numeración continua.
   describe('bulkCreate', () => {
     let nextId: number;

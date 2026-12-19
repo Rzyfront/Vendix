@@ -255,6 +255,8 @@ export interface TableSessionOrderItem {
    */
   delivered_at: string | null;
   delivered_by_user_id: number | null;
+  /** QUI-1304 — hora en que la línea entró a la cuenta («Mis entregas» ordena por antigüedad). */
+  created_at?: string | null;
   /**
    * carril D / lina — D2: soft cancel por línea. El ítem NO se borra:
    * queda VISIBLE marcado como cancelado pero EXCLUIDO del total
@@ -302,6 +304,8 @@ export interface KitchenTicketItemRef {
     status: string;
     daily_number: number | null;
     fired_at: string | Date;
+    /** QUI-1304 — estación (KDS) que prepara el ticket: «Cocina», «Barra». */
+    station_name?: string | null;
   };
 }
 
