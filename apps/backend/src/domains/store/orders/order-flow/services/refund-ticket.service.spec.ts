@@ -193,6 +193,36 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(t2.data.total_refund + t1.data.total_refund).toBe(124300);
   });
 
+  it('si el primer reembolso ya devolvió toda la propina, el segundo no muestra aviso engañoso de "$0 de $11.300"', async () => {
+    const first = makeRefund({
+      id: 701,
+      amount: d(67800), // 56.500 producto + 11.300 propina completa
+      subtotal_refund: d(56500),
+      created_at: new Date('2026-12-18T15:00:00.000Z'),
+      processed_at: new Date('2026-12-18T15:00:00.000Z'),
+    });
+    const second = makeRefund({
+      id: 702,
+      amount: d(56500), // 56.500 producto + 0 propina
+      subtotal_refund: d(56500),
+      created_at: new Date('2026-12-18T15:10:00.000Z'),
+      processed_at: new Date('2026-12-18T15:10:00.000Z'),
+    });
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [first, second] }));
+
+    const t1 = await service.renderRefundTicket(9001, 701);
+    expect(t1.data.tip_refund).toBe(11300);
+    expect(t1.data.partial_tip_notice).toBeNull();
+
+    const t2 = await service.renderRefundTicket(9001, 702);
+    expect(t2.data.prior_refunded).toBe(67800);
+    expect(t2.data.total_refund).toBe(56500);
+    expect(t2.data.tip_refund).toBe(0);
+    expect(t2.data.remaining_paid).toBe(0);
+    expect(t2.data.partial_tip_notice).toBeNull();
+    expect(t2.html).not.toContain('Propina devuelta:');
+  });
+
   it('orden sin propina: no pinta fila de propina ni aviso de propina parcial', async () => {
     prisma.orders.findFirst.mockResolvedValue(
       makeOrder({

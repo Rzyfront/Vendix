@@ -235,8 +235,14 @@ export class RefundTicketService {
       (orderTipCents === 0 || tipCents >= orderTipCents) &&
       allActiveLinesCovered;
 
+    const priorTipCents = priorRefunds.reduce(
+      (sum, r) => sum + refundTipCents(r),
+      0,
+    );
     const partialTipNotice =
-      orderTipCents > 0 && tipCents < orderTipCents
+      orderTipCents > 0 &&
+      tipCents < orderTipCents &&
+      priorTipCents < orderTipCents
         ? `Propina devuelta: ${formatRefundMoney(tipCents / 100)} de ${formatRefundMoney(orderTipCents / 100)}`
         : null;
 
