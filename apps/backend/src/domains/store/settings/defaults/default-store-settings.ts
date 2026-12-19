@@ -567,6 +567,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       kitchen_mode: 'virtual',
       kds_voice_enabled: false,
       kds_delivery_mode: 'off',
+      // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
+      block_close_without_payment: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

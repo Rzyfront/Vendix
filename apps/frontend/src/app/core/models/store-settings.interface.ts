@@ -598,6 +598,12 @@ export interface RestaurantSettings {
    */
   enable_table_checkout: boolean;
   /**
+   * QUI-1313 — «No permitir cerrar mesa sin pago»: when `true`, a table whose
+   * check still has a balance cannot be closed nor freed (the backend answers
+   * with how much is missing). Missing/null resolves to off.
+   */
+  block_close_without_payment?: boolean;
+  /**
    * Behavior when a customer scans a table QR code.
    * - `menu_only`: show the digital menu only (no table state change).
    * - `mark_occupied`: mark the table as occupied.
