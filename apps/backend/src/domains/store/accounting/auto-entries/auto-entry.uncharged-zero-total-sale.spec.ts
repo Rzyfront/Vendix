@@ -175,7 +175,7 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
       tax_amount: 19000,
       discount_amount: 119000,
       tax_breakdown: [
-        { tax_type: 'vat', tax_amount: 19000, taxable_amount: 100000, tax_rate: 0.19 },
+        { tax_type: 'iva', tax_amount: 19000, taxable_amount: 100000, tax_rate: 0.19 },
       ],
     });
 
