@@ -35,6 +35,8 @@ import {
   OrderItemActionSnapshot,
   isServiceOnlyOrder,
   isZeroTotalServiceOrder,
+  isZeroTotalFinishCandidate,
+  canFinishZeroTotalOrder,
 } from './order-action-policy.util';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 
@@ -1407,6 +1409,45 @@ describe('QUI-1160 (PR #1683 P2-4) — orden de $0 solo de servicios', () => {
     expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [cancelledProduct] })).toBe(false);
     expect(isZeroTotalServiceOrder({ grand_total: 35000, order_items: [line('service')] })).toBe(false);
     expect(isZeroTotalServiceOrder({ grand_total: null, order_items: [line('service')] })).toBe(false);
+  });
+});
+
+describe('QUI-1307 — la orden de $0 (cupón del 100 %) se finaliza sin cobro', () => {
+  const zeroDraft = (
+    overrides: Partial<OrderActionSnapshot> & { delivery_type?: string | null } = {},
+  ) => ({ ...order({ state: 'draft', grand_total: '0.00' }), ...overrides });
+
+  it('borrador o creada, $0 y con una línea viva: se finaliza sin cobro', () => {
+    expect(isZeroTotalFinishCandidate(zeroDraft())).toBe(true);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ state: 'created' }))).toBe(true);
+    expect(canFinishZeroTotalOrder(zeroDraft())).toEqual({ enabled: true });
+    // El cobro sigue cerrado: nada que pagar.
+    expect(canPay(zeroDraft())).toEqual({ enabled: false, reason: ALREADY_PAID });
+  });
+
+  it('con saldo, sin cargar, sin líneas vivas, domicilio u otro estado: no aplica', () => {
+    expect(isZeroTotalFinishCandidate(zeroDraft({ grand_total: 157000 }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ grand_total: null }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ order_items: [] }))).toBe(false);
+    expect(
+      isZeroTotalFinishCandidate(
+        zeroDraft({ order_items: [{ cancelled_at: new Date('2026-12-01T00:00:00Z') }] }),
+      ),
+    ).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ delivery_type: 'home_delivery' }))).toBe(false);
+    expect(isZeroTotalFinishCandidate(zeroDraft({ state: 'processing' }))).toBe(false);
+    expect(canFinishZeroTotalOrder(zeroDraft({ grand_total: 157000 }))).toEqual({ enabled: false });
+  });
+
+  it('reparto financiero activo o cocina pendiente: visible pero deshabilitado con su motivo', () => {
+    expect(canFinishZeroTotalOrder(zeroDraft({ active_financial_split_id: 5 }))).toEqual({
+      enabled: false,
+      reason: SPLIT_LOCKED,
+    });
+    expect(canFinishZeroTotalOrder(zeroDraft({ hasPendingKitchen: true }))).toEqual({
+      enabled: false,
+      reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
   });
 });
 

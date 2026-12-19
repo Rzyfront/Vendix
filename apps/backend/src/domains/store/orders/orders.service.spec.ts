@@ -165,6 +165,9 @@ describe('OrdersService', () => {
       // vigente, y solo sin ella preguntan por historial de mesa.
       findFirst: jest.fn(),
     },
+    // QUI-1307 — `findOne` pregunta si el borrador de $0 es la cuenta de
+    // una sesión de servicio en curso antes de ofrecer «Finalizar Orden».
+    service_sessions: { findFirst: jest.fn() },
     // `updateOrderItems` lee las reservas de estación de la orden dentro de
     // la tx; sin servicios con estación devuelve `[]`.
     bookings: { findMany: jest.fn().mockResolvedValue([]) },
@@ -2083,6 +2086,65 @@ describe('OrdersService', () => {
       const codes = ((order as any).available_actions as Array<{ code: string }>).map((action) => action.code);
       expect(codes).not.toContain('dispatch_order');
       expect(codes).not.toContain('collect_payment');
+    });
+
+    describe('QUI-1307 — borrador de $0 por cupón del 100 %', () => {
+      const zeroDraft = (id: number) => ({
+        id,
+        store_id: 1,
+        state: 'draft',
+        delivery_type: 'direct_delivery',
+        shipping_method_id: null,
+        payment_form: '1',
+        subtotal_amount: 157_000,
+        discount_amount: 157_000,
+        grand_total: 0,
+        payments: [],
+        refunds: [],
+        order_items: [
+          { id: id * 10, item_type: 'direct', delivered_at: new Date('2026-12-18T15:00:00Z'), kitchen_ticket_items: [] },
+        ],
+        order_promotions: [],
+        coupon_uses: [],
+      });
+
+      beforeEach(() => {
+        mockPrismaService.service_sessions.findFirst.mockReset().mockResolvedValue(null);
+      });
+
+      it('ofrece «Finalizar Orden» habilitado y deja «Registrar pago» cerrado', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue(zeroDraft(56));
+
+        const order = await service.findOne(56);
+        const actions = (order as any).available_actions as Array<{ code: string; enabled: boolean }>;
+
+        expect(actions.find((a) => a.code === 'confirm_delivery')).toMatchObject({
+          code: 'confirm_delivery',
+          label_key: 'ORD_ACTION_CONFIRM_DELIVERY',
+          enabled: true,
+        });
+        expect(actions.find((a) => a.code === 'pay')).toMatchObject({ enabled: false });
+      });
+
+      it('la cuenta de una mesa abierta no ofrece «Finalizar Orden»: se cierra desde Mesas', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue(zeroDraft(57));
+        mockPrismaService.table_sessions.findFirst.mockResolvedValue({ id: 7 });
+
+        const order = await service.findOne(57);
+        const codes = ((order as any).available_actions as Array<{ code: string }>).map((a) => a.code);
+
+        expect(codes).not.toContain('confirm_delivery');
+      });
+
+      it('una orden con saldo no cambia: sin «Finalizar Orden»', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...zeroDraft(58), grand_total: 157_000, discount_amount: 0 });
+
+        const order = await service.findOne(58);
+        const codes = ((order as any).available_actions as Array<{ code: string }>).map((a) => a.code);
+
+        expect(codes).not.toContain('confirm_delivery');
+        expect(mockPrismaService.service_sessions.findFirst).not.toHaveBeenCalled();
+      });
     });
 
     it('attaches item-level available_actions (deliver/cancel/reverse_delivered/resend) per order item', async () => {

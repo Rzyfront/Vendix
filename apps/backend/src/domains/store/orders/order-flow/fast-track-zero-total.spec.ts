@@ -1,8 +1,9 @@
 import { OrderFlowService } from './order-flow.service';
 
 /**
- * QUI-1160 — a $0 order (a "Sin costo" service booked from Reservas, a 100 %
- * coupon) closes through "Procesar orden completa" without a payment method.
+ * QUI-1160 / QUI-1307 — a $0 order (a "Sin costo" service booked from Reservas,
+ * a product with a 100 % coupon) closes through "Procesar orden completa"
+ * without a payment method.
  * Before the fix it stayed in `created`: `pay` treats it as already paid
  * (0 ≥ 0) and fast-track had no step that moved it to `processing`.
  */
@@ -211,10 +212,10 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     });
   });
 
-  describe('PR #1683 P2-4: solo la orden de $0 de servicios toma el camino sin cobro', () => {
+  describe('QUI-1307: la orden de $0 con productos (cupón del 100 %) también se cierra sin cobro', () => {
     const product = (product_type: string) => ({ id: 11, cancelled_at: null, products: { product_type } });
 
-    it('orden de $0 con un producto (cupón del 100 %): queda como antes, sin avanzar ni cobrar', async () => {
+    it('orden de $0 con un producto (cupón del 100 %): se cierra sin pedir medio de pago ni cobrar', async () => {
       const t = build({
         state: 'created',
         grand_total: 0,
@@ -227,12 +228,31 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
       await t.service.fastTrackOrder(1, {} as any);
 
       expect(t.pay).not.toHaveBeenCalled();
-      expect(t.updateState).not.toHaveBeenCalled();
-      expect(t.ship).not.toHaveBeenCalled();
-      expect(t.state()).toBe('created');
+      expect(t.updateState).toHaveBeenCalledWith(1, 'processing', {});
+      expect(t.ship).toHaveBeenCalled();
+      expect(t.deliver).toHaveBeenCalled();
+      expect(t.finish).toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
     });
 
-    it('orden de $0 mixta (servicio + producto con cupón): queda como antes', async () => {
+    it('el borrador POS de $0 con productos ya entregados se promueve y se cierra', async () => {
+      const t = build({
+        state: 'draft',
+        grand_total: 0,
+        remaining_balance: 0,
+        subtotal_amount: 157000,
+        discount_amount: 157000,
+        order_items: [product('physical'), { ...product('physical'), id: 12 }],
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.promote).toHaveBeenCalledWith(1, 3);
+      expect(t.pay).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+
+    it('orden de $0 mixta (servicio + producto con cupón): se cierra', async () => {
       const t = build({
         state: 'created',
         grand_total: 0,
@@ -242,8 +262,24 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
 
       await t.service.fastTrackOrder(1, {} as any);
 
+      expect(t.pay).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+
+    it('una orden de productos con saldo sigue exigiendo el medio de pago', async () => {
+      const t = build({
+        state: 'draft',
+        grand_total: 157000,
+        remaining_balance: 0,
+        order_items: [product('physical')],
+      });
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'ORD_FAST_TRACK_PAYMENT_REQUIRED_001',
+      });
+      expect(t.promote).not.toHaveBeenCalled();
       expect(t.updateState).not.toHaveBeenCalled();
-      expect(t.state()).toBe('created');
+      expect(t.state()).toBe('draft');
     });
 
     it('un producto cancelado no cuenta: la orden de $0 de servicios se cierra', async () => {
