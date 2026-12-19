@@ -52,7 +52,47 @@
   </div>
 
   <app-card [responsive]="true" [padding]="false" overflow="visible">
-    @if (isLoading()) {
+    @if (view() === 'deliveries') {
+      <div class="p-2 md:p-3" data-testid="my-deliveries">
+        @if (deliveriesLoading() && deliveries().length === 0) {
+          <div class="loading">
+            <app-spinner size="md"></app-spinner>
+            <p>Cargando entregas…</p>
+          </div>
+        } @else if (deliveries().length === 0) {
+          <div class="my-tables-empty" data-testid="my-deliveries-empty">
+            <app-icon name="package" [size]="32" />
+            <p>No tienes entregas pendientes en tus mesas.</p>
+          </div>
+        } @else {
+          <ul class="flex flex-col gap-1.5">
+            @for (t of deliveries(); track t.id) {
+              <li
+                class="flex items-center gap-2 rounded-lg border border-[var(--color-border)] px-2.5 py-1.5 text-sm"
+                data-testid="delivery-row"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold whitespace-nowrap">{{ t.table?.name ?? ('Mesa #' + (t.table_id ?? '')) }}</span>
+                    <span class="text-xs text-[var(--color-text-secondary)] whitespace-nowrap">{{ ticketOrderLabel(t) }}</span>
+                    <span class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700 whitespace-nowrap">{{ elapsedLabel(t) }}</span>
+                    <span class="text-xs text-[var(--color-text-secondary)] truncate">{{ deliveryItemsLabel(t) }}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="shrink-0 rounded-lg bg-[var(--color-primary)] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                  [disabled]="deliveriesBusy() != null"
+                  (click)="deliverOne(t)"
+                >
+                  Entregar
+                </button>
+              </li>
+            }
+          </ul>
+        }
+      </div>
+    } @else if (isLoading()) {
       <div class="loading">
         <app-spinner size="md"></app-spinner>
         <p>Cargando mapa de mesas…</p>

@@ -21,6 +21,7 @@ import {
   StickyHeaderComponent,
   StickyHeaderTab,
   ToastService,
+  DialogService,
 } from '../../../../../../../shared/components/index';
 import { Table, TableStatus, OpenTableSessionDto } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
@@ -34,8 +35,10 @@ import { SeatBookingModalComponent } from '../../components/seat-booking-modal/s
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
+import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
+import { KitchenTicket } from '../../../kds/interfaces/kitchen-ticket.interface';
 
-type FloorView = 'all' | 'mine';
+type FloorView = 'all' | 'mine' | 'deliveries';
 
 const FLOOR_VIEW_STORAGE_KEY = 'vendix:tables-floor-view/v1';
 
@@ -81,6 +84,8 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly authFacade = inject(AuthFacade);
+  private readonly kitchenTicketsService = inject(KitchenTicketsService);
+  private readonly dialogService = inject(DialogService);
 
   private readonly floorMap = viewChild(TableFloorMapComponent);
 
@@ -98,7 +103,37 @@ export class TablesFloorPageComponent implements OnInit {
   readonly headerTabs = computed<StickyHeaderTab[]>(() => [
     { id: 'all', label: 'Todas', icon: 'table' },
     { id: 'mine', label: `Mis mesas (${this.myTables().length})`, icon: 'user' },
+    { id: 'deliveries', label: `Mis entregas (${this.deliveries().length})`, icon: 'package' },
   ]);
+
+  // ── Mis entregas (QUI-1304) ─────────────────────────────────────────
+  readonly kdsTickets = signal<KitchenTicket[]>([]);
+  readonly deliveriesLoading = signal(false);
+  readonly deliveriesBusy = signal<number | null>(null);
+  private readonly myTableIds = computed<Set<number>>(
+    () => new Set(this.myTables().map((t) => t.id)),
+  );
+  private readonly myOrderIds = computed<Set<number>>(() => {
+    const ids = new Set<number>();
+    for (const t of this.myTables()) {
+      const oid = (t.active_session as any)?.order_id;
+      if (oid != null) ids.add(Number(oid));
+    }
+    return ids;
+  });
+  /** Tickets de cocina/entrega pendientes de mis mesas, el más antiguo primero. */
+  readonly deliveries = computed<KitchenTicket[]>(() => {
+    const tables = this.myTableIds();
+    const orders = this.myOrderIds();
+    return this.kdsTickets()
+      .filter((t) => {
+        if (!(t.status === 'pending' || t.status === 'in_preparation' || t.status === 'ready')) return false;
+        const tId = t.table_id ?? t.table?.id ?? null;
+        const oId = (t as any).order_id ?? (t as any).order?.id ?? null;
+        return (tId != null && tables.has(Number(tId))) || (oId != null && orders.has(Number(oId)));
+      })
+      .sort((a, b) => new Date(a.fired_at).getTime() - new Date(b.fired_at).getTime());
+  });
   readonly isLoading = signal(false);
   readonly selectedTable = signal<Table | null>(null);
   readonly isOpenModalOpen = signal(false);
@@ -129,7 +164,18 @@ export class TablesFloorPageComponent implements OnInit {
     () => this.adminTablesSseService.waiterCall()?.table_id ?? null,
   );
 
-  readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
+  readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
+    const actions: StickyHeaderActionButton[] = [];
+    if (this.view() === 'deliveries') {
+      actions.push({
+        id: 'deliver-all',
+        label: 'Entregar todo',
+        variant: 'primary',
+        icon: 'check',
+        disabled: this.deliveries().length === 0 || this.deliveriesBusy() != null,
+      });
+    }
+    actions.push(
     {
       id: 'manage',
       label: 'Gestionar mesas',
@@ -142,7 +188,9 @@ export class TablesFloorPageComponent implements OnInit {
       variant: 'ghost',
       icon: 'refresh-cw',
     },
-  ]);
+    );
+    return actions;
+  });
 
   readonly stats = computed<TablesStats>(() => {
     const list = this.tables();
@@ -157,6 +205,7 @@ export class TablesFloorPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadFloor();
+    if (this.view() === 'deliveries') this.loadDeliveries();
     // Conectar el SSE staff al entrar a la página. La desconexión
     // ocurre en `DestroyRef.onDestroy` (zoneless-safe; equivalente a
     // ngOnDestroy sin la sobrecarga del ciclo de vida Angular clásico).
@@ -189,13 +238,106 @@ export class TablesFloorPageComponent implements OnInit {
       this.router.navigate(['/admin/restaurant-ops/tables/manage']);
     } else if (id === 'refresh') {
       this.loadFloor();
+      if (this.view() === 'deliveries') this.loadDeliveries();
+    } else if (id === 'deliver-all') {
+      void this.deliverAll();
     }
   }
 
+  // ── Mis entregas: carga y entrega ────────────────────────────────────
+  loadDeliveries(): void {
+    this.deliveriesLoading.set(true);
+    this.kitchenTicketsService
+      .getSnapshot(720)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (snap) => {
+          this.kdsTickets.set(snap.tickets ?? []);
+          this.deliveriesLoading.set(false);
+        },
+        error: () => {
+          this.kdsTickets.set([]);
+          this.deliveriesLoading.set(false);
+        },
+      });
+  }
+
+  elapsedLabel(t: KitchenTicket): string {
+    const from = new Date(t.fired_at).getTime();
+    if (Number.isNaN(from)) return '';
+    const mins = Math.max(0, Math.floor((Date.now() - from) / 60000));
+    if (mins < 60) return `${mins} min`;
+    const h = Math.floor(mins / 60);
+    return `${h} h ${mins % 60} min`;
+  }
+
+  ticketOrderLabel(t: KitchenTicket): string {
+    const anyT = t as unknown as { order_id?: number | null };
+    if (t.order?.order_number) return t.order.order_number;
+    return anyT.order_id != null ? `#${anyT.order_id}` : '';
+  }
+
+  deliveryItemsLabel(t: KitchenTicket): string {
+    const items = t.items ?? [];
+    if (items.length === 0) return 'Sin ítems';
+    const parts = items.slice(0, 3).map((it: any) => {
+      const name = it.product?.name ?? it.name ?? `#${it.product_id}`;
+      const variant = it.variant_label ? ` (${it.variant_label})` : '';
+      return `${it.quantity ?? 1}× ${name}${variant}`;
+    });
+    if (items.length > 3) parts.push(`+${items.length - 3} más`);
+    return parts.join(', ');
+  }
+
+  deliverOne(t: KitchenTicket): void {
+    if (this.deliveriesBusy() != null) return;
+    this.deliveriesBusy.set(t.id);
+    this.kitchenTicketsService.markDelivered(t.id).subscribe({
+      next: () => {
+        this.deliveriesBusy.set(null);
+        this.kdsTickets.update((list) => list.map((x) => (x.id === t.id ? { ...x, status: 'delivered' as any } : x)));
+        this.toastService.success('Entrega registrada');
+        this.loadDeliveries();
+      },
+      error: () => {
+        this.deliveriesBusy.set(null);
+        this.toastService.error('No se pudo marcar la entrega');
+      },
+    });
+  }
+
+  async deliverAll(): Promise<void> {
+    const list = this.deliveries();
+    if (list.length === 0 || this.deliveriesBusy() != null) return;
+    const ok = await this.dialogService.confirm({
+      title: 'Entregar todo',
+      message: `¿Marcar como entregados los ${list.length} tickets pendientes?`,
+      confirmText: 'Entregar todo',
+      cancelText: 'Cancelar',
+      confirmVariant: 'primary',
+    });
+    if (!ok) return;
+    for (const t of list) {
+      this.deliveriesBusy.set(t.id);
+      await new Promise<void>((resolve) => {
+        this.kitchenTicketsService.markDelivered(t.id).subscribe({
+          next: () => { this.kdsTickets.update((xs) => xs.map((x) => (x.id === t.id ? { ...x, status: 'delivered' as any } : x))); resolve(); },
+          error: () => resolve(),
+        });
+      });
+    }
+    this.deliveriesBusy.set(null);
+    this.toastService.success('Entregas registradas');
+    this.loadDeliveries();
+  }
+
   onTabChanged(id: string): void {
-    const view: FloorView = id === 'mine' ? 'mine' : 'all';
+    const view: FloorView = id === 'mine' ? 'mine' : id === 'deliveries' ? 'deliveries' : 'all';
     if (view === this.view()) return;
     this.view.set(view);
+    if (view === 'deliveries') {
+      this.loadDeliveries();
+    }
     try {
       localStorage.setItem(this.viewStorageKey(), view);
     } catch {
@@ -213,9 +355,8 @@ export class TablesFloorPageComponent implements OnInit {
 
   private readView(): FloorView {
     try {
-      return localStorage.getItem(this.viewStorageKey()) === 'mine'
-        ? 'mine'
-        : 'all';
+      const v = localStorage.getItem(this.viewStorageKey());
+      return v === 'mine' || v === 'deliveries' ? v : 'all';
     } catch {
       return 'all';
     }

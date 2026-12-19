@@ -10,6 +10,8 @@ import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
 import { TablesFloorPageComponent } from './tables-floor-page.component';
+import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
+import { DialogService } from '../../../../../../../shared/components';
 
 const USER_ID = 7;
 
@@ -68,7 +70,9 @@ describe('TablesFloorPageComponent · Mis mesas', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: AuthFacade, useValue: { user: signal({ id: USER_ID }) } },
-        { provide: ToastService, useValue: {} },
+        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
+        { provide: KitchenTicketsService, useValue: { getSnapshot: () => of({ tickets: [], total: 0, server_ts: 0, window_minutes: 720 }), markDelivered: () => of({}) } },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(false) } },
         {
           provide: TablesService,
           useValue: { floorTables, getFloorMap: () => of(floorTables()) },
@@ -102,6 +106,7 @@ describe('TablesFloorPageComponent · Mis mesas', () => {
     expect(page.headerTabs().map((t) => t.label)).toEqual([
       'Todas',
       'Mis mesas (1)',
+      'Mis entregas (0)',
     ]);
   });
 
