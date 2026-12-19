@@ -12,6 +12,7 @@ import {
   keyboardInsetPx,
 } from './add-items-modal.component';
 import { ProductsService } from '../../../../products/services/products.service';
+import { CategoriesService } from '../../../../products/services/categories.service';
 import { TablesService } from '../../services/tables.service';
 import { ToastService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -125,6 +126,7 @@ describe('AddItemsModalComponent — precio con promo y total', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: CategoriesService, useValue: { getAllCategories: () => of([]) } },
         { provide: TablesService, useValue: {} },
         { provide: ToastService, useValue: { warning: () => {}, error: () => {} } },
       ],
@@ -276,6 +278,7 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: CategoriesService, useValue: { getAllCategories: () => of([]) } },
         { provide: TablesService, useValue: {} },
         { provide: PosProductOptionsService, useValue: { getGroupsForProduct } },
         { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
@@ -419,6 +422,7 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: CategoriesService, useValue: { getAllCategories: () => of([]) } },
         { provide: TablesService, useValue: {} },
         { provide: PosProductOptionsService, useValue: { getGroupsForProduct: () => of([]) } },
         { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
@@ -635,5 +639,144 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     await keyboard(0);
     expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
     expect(info.getBoundingClientRect().height).toBe(fullHeight);
+  });
+});
+
+/**
+ * QUI-1321 — «Buscar productos por categorías» (restaurant.table_search_by_categories).
+ * Flag apagado: todo igual (busca y lista productos). Flag encendido: el modal
+ * abre en la lista de categorías → productos de la categoría → vuelve a
+ * categorías; la cabecera de la categoría trae flecha atrás.
+ */
+describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () => {
+  let fixture: ComponentFixture<AddItemsModalComponent>;
+  let getProducts: jasmine.Spy;
+  let getAllCategories: jasmine.Spy;
+
+  const pizza: any = { id: 70, name: 'Pizza', final_price: 45000, active_promotion: null };
+  const soda: any = { id: 71, name: 'Gaseosa', final_price: 5000, active_promotion: null };
+  const categories: any[] = [
+    { id: 1, name: 'Bebidas', slug: 'bebidas', product_count: 3 },
+    { id: 2, name: 'Postres', slug: 'postres', product_count: 1 },
+    { id: 9, name: 'Vacía', slug: 'vacia', product_count: 0 },
+  ];
+
+  beforeEach(async () => {
+    getProducts = jasmine.createSpy('getProducts').and.returnValue(
+      of({ data: [pizza, soda], pagination: { limit: 30, hasNext: false } }),
+    );
+    getAllCategories = jasmine.createSpy('getAllCategories').and.returnValue(of(categories));
+    await TestBed.configureTestingModule({
+      imports: [AddItemsModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: { getProducts } },
+        { provide: CategoriesService, useValue: { getAllCategories } },
+        { provide: TablesService, useValue: {} },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct: () => of([]) } },
+        { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { format: (n: number) => `$${n}`, loadCurrency: () => Promise.resolve() },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AddItemsModalComponent);
+  });
+  afterEach(() => fixture.destroy());
+
+  const open = async (searchByCategories: boolean, searchTerm = ''): Promise<HTMLElement> => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('searchByCategories', searchByCategories);
+    if (searchTerm) fixture.componentInstance.searchTerm.set(searchTerm);
+    await fixture.whenStable();
+    return fixture.nativeElement as HTMLElement;
+  };
+  const categoriesList = (host: HTMLElement): HTMLElement | null =>
+    host.querySelector('[data-testid="add-items-categories"]');
+  const backButton = (host: HTMLElement): HTMLButtonElement | null =>
+    host.querySelector('[data-testid="add-items-back"]');
+  const productRows = (host: HTMLElement): HTMLElement[] =>
+    Array.from(host.querySelectorAll('.product-row'));
+  const categoryRows = (host: HTMLElement): HTMLButtonElement[] =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>('.category-row'));
+
+  it('con el flag apagado no pide categorías y lista productos como siempre', async () => {
+    const host = await open(false);
+    expect(getAllCategories).not.toHaveBeenCalled();
+    expect(categoriesList(host)).toBeNull();
+    expect(backButton(host)).toBeNull();
+    expect(getProducts).toHaveBeenCalled();
+    expect(productRows(host).length).toBe(2);
+  });
+
+  it('con el flag encendido abre en la lista de categorías (solo las que tienen productos)', async () => {
+    const host = await open(true);
+    expect(getAllCategories).toHaveBeenCalledTimes(1);
+    expect(getProducts).not.toHaveBeenCalled();
+    expect(categoriesList(host)).not.toBeNull();
+    expect(productRows(host).length).toBe(0);
+    const rows = categoryRows(host);
+    expect(rows.map((row) => row.textContent!.replace(/\s+/g, ' ').trim())).toEqual([
+      'Bebidas 3 productos',
+      'Postres 1 producto',
+    ]);
+  });
+
+  it('tocar una categoría lista sus productos filtrados y muestra la flecha atrás', async () => {
+    const host = await open(true);
+    categoryRows(host)[0].click();
+    await fixture.whenStable();
+
+    expect(getProducts).toHaveBeenCalled();
+    expect(getProducts.calls.mostRecent().args[0].category_id).toBe(1);
+    expect(categoriesList(host)).toBeNull();
+    expect(productRows(host).length).toBe(2);
+    expect(backButton(host)).not.toBeNull();
+  });
+
+  it('agregar un producto se queda en la lista de productos de la categoría (con la selección)', async () => {
+    const host = await open(true);
+    categoryRows(host)[0].click();
+    await fixture.whenStable();
+    productRows(host)[0].click();
+    await fixture.whenStable();
+
+    const c = fixture.componentInstance;
+    expect(c.quantityOf(pizza.id)).toBe(1);
+    expect(categoriesList(host)).toBeNull();
+    expect(productRows(host).length).toBe(2);
+    expect(backButton(host)).not.toBeNull();
+  });
+
+  it('la flecha atrás de la cabecera vuelve a la lista de categorías', async () => {
+    const host = await open(true);
+    categoryRows(host)[1].click();
+    await fixture.whenStable();
+    expect(backButton(host)).not.toBeNull();
+
+    backButton(host)!.click();
+    await fixture.whenStable();
+    expect(categoriesList(host)).not.toBeNull();
+    expect(backButton(host)).toBeNull();
+  });
+
+  it('escribir en el buscador busca productos por texto y al limpiar vuelve a las categorías', async () => {
+    const host = await open(true);
+    const c = fixture.componentInstance;
+
+    c.onSearchChange('pizza');
+    await fixture.whenStable();
+    expect(categoriesList(host)).toBeNull();
+    expect(backButton(host)).toBeNull();
+    const query = getProducts.calls.mostRecent().args[0];
+    expect(query.search).toBe('pizza');
+    expect(query.category_id).toBeUndefined();
+    expect(productRows(host).length).toBe(2);
+
+    c.onSearchChange('');
+    await fixture.whenStable();
+    expect(categoriesList(host)).not.toBeNull();
+    expect(productRows(host).length).toBe(0);
   });
 });

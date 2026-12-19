@@ -2,6 +2,79 @@
   margin-bottom: 1rem;
 }
 
+/* ── QUI-1321 — «Buscar productos por categorías» ─────────────────────── */
+/* Flecha atrás proyectada en la cabecera del modal (slot=header). */
+.category-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-surface, #fff);
+  color: var(--color-text-primary, #111827);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+
+  &:hover {
+    background: var(--color-background, #f9fafb);
+    border-color: var(--color-primary, #2563eb);
+  }
+}
+
+.category-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.category-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.875rem 0.75rem;
+  text-align: left;
+  background: var(--color-surface, #fff);
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: var(--radius-md, 8px);
+  color: var(--color-text-primary, #111827);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+
+  &:hover {
+    background: var(--color-background, #f9fafb);
+    border-color: var(--color-primary, #2563eb);
+  }
+
+  &__name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    font-size: 0.9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__count {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    color: var(--color-text-secondary, #6b7280);
+  }
+
+  app-icon {
+    flex-shrink: 0;
+    color: var(--color-text-muted, #94a3b8);
+  }
+}
+
 .product-list {
   display: flex;
   flex-direction: column;

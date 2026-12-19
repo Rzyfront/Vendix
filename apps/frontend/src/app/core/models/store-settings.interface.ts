@@ -620,6 +620,14 @@ export interface RestaurantSettings {
   /** Enviar a KDS automáticamente lo agregado desde «Agregar a la cuenta» (mesas). */
   tables_auto_fire_on_add?: boolean;
   /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de las mesas. Default false (el modal busca y lista productos
+   * como siempre). Encendido, el modal abre en la lista de categorías; tocar
+   * una lista sus productos (con flecha atrás) y agregar uno se queda en los
+   * productos de esa categoría. Escribir en el buscador sigue buscando productos por texto.
+   */
+  table_search_by_categories?: boolean;
+  /**
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */
   kitchen_mode?: KitchenMode;

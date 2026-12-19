@@ -1411,6 +1411,15 @@ export interface RestaurantSettings {
    * `tables/utils/table-unpaid-balance.util.ts`.
    */
   block_close_without_payment?: boolean;
+  /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de la mesa (absent/null => off). Cuando está encendido, el modal
+   * abre en la lista de categorías de la tienda; al tocar una se listan sus
+   * productos (con flecha atrás) y al agregar uno se sigue en los productos de esa categoría.
+   * Escribir en el buscador sigue buscando productos por texto. Solo cambia
+   * la vista del modal: el mesero ve la selección igual que hoy.
+   */
+  table_search_by_categories?: boolean;
 }
 
 export type KdsDeliveryMode = 'off' | 'selected' | 'all';
