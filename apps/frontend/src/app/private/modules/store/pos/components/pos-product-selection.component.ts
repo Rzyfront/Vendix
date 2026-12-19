@@ -86,7 +86,11 @@ import {
 } from '../services/pos-product-options.service';
 import { PosStockSourcingModalComponent } from './pos-stock-sourcing-modal.component';
 import { PosSerialSelectionModalComponent } from './pos-serial-selection-modal/pos-serial-selection-modal.component';
-import { PosCategoryPillsComponent } from './pos-category-pills/pos-category-pills.component';
+import {
+  PosCategoryPill,
+  PosCategoryPillsComponent,
+} from './pos-category-pills/pos-category-pills.component';
+import { CategoriesService } from '../../products/services/categories.service';
 import { MultiSelectorOption } from '../../../../../shared/components/multi-selector/multi-selector.component';
 import { SerialNumbersService } from '../../serial-numbers/services/serial-numbers.service';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
@@ -282,11 +286,12 @@ export function scannedPriceTierIdOf(product: {
 
         <!-- Barra táctil de categorías (Stitch PSVERSION0001 paso 2).
              Escribe al mismo filtro category_id que el dropdown Filtros.
-             En móvil se oculta (hidden lg:block) para ganar espacio vertical. -->
-        @if (categories().length > 1) {
+             QUI-1315: las que más vende la tienda (máx. 8 + «Todos»), fila
+             compacta visible también en celular. -->
+        @if (topCategoriesStatus() === 'loading' || categoryPills().length > 1) {
           <app-pos-category-pills
-            class="hidden lg:block"
-            [categories]="categories()"
+            [categories]="categoryPills()"
+            [loading]="topCategoriesStatus() === 'loading'"
             [selectedId]="selectedCategory()?.id ?? ''"
             [totalCount]="totalResults()"
             (categorySelected)="onCategoryPillSelected($event)"
@@ -1117,6 +1122,8 @@ export function scannedPriceTierIdOf(product: {
 export class PosProductSelectionComponent {
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
   private static readonly GRID_PAGE_SIZE = 20;
+  /** QUI-1315 — categorías principales en la barra (además de «Todos»). */
+  private static readonly TOP_CATEGORY_PILLS_LIMIT = 8;
 
   private destroyRef = inject(DestroyRef);
   readonly loading = signal(false);
@@ -1125,6 +1132,15 @@ export class PosProductSelectionComponent {
   readonly selectedBrand = signal<any>(null);
   readonly filteredProducts = signal<any[]>([]);
   readonly categories = signal<any[]>([]);
+  /** QUI-1315 — categorías principales (ya ordenadas por ventas en backend). */
+  readonly topCategoryPills = signal<PosCategoryPill[]>([]);
+  readonly topCategoriesStatus = signal<'loading' | 'ready' | 'error'>(
+    'loading',
+  );
+  /** QUI-1315 — «Todos» + categorías principales de la barra compacta. */
+  readonly categoryPills = computed<PosCategoryPill[]>(() =>
+    this.resolveCategoryPills(),
+  );
   readonly brands = signal<any[]>([]);
   addingToCart = new Set<string>();
 
@@ -1362,6 +1378,7 @@ export class PosProductSelectionComponent {
     viewChild<ElementRef<HTMLButtonElement>>('loadMoreButton');
   private hostRef = inject(ElementRef);
   private productService = inject(PosProductService);
+  private categoriesService = inject(CategoriesService);
   private cartService = inject(PosCartService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
@@ -1498,6 +1515,64 @@ export class PosProductSelectionComponent {
     this.categories.set([allCategory]);
     this.selectedCategory.set(allCategory);
     this.loadCategories();
+    this.loadTopCategories();
+  }
+
+  /**
+   * QUI-1315 — mismo cálculo que la lista de Productos
+   * (`GET /store/categories/top-selling`): ventas de 90 días de la tienda;
+   * sin ventas, número de productos. Si falla, la barra sigue con las
+   * categorías de la tienda en su orden normal (no bloquea la grilla).
+   */
+  private loadTopCategories(): void {
+    this.topCategoriesStatus.set('loading');
+    this.categoriesService
+      .getTopSellingCategories(
+        PosProductSelectionComponent.TOP_CATEGORY_PILLS_LIMIT,
+      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (top) => {
+          this.topCategoryPills.set(
+            top.map((cat) => ({ id: String(cat.id), name: cat.name })),
+          );
+          this.topCategoriesStatus.set('ready');
+        },
+        error: () => this.topCategoriesStatus.set('error'),
+      });
+  }
+
+  private resolveCategoryPills(): PosCategoryPill[] {
+    const all: PosCategoryPill = { id: '', name: 'Todos' };
+    switch (this.topCategoriesStatus()) {
+      case 'ready':
+        return [all, ...this.topCategoryPills()];
+      case 'error':
+        return [
+          all,
+          ...this.categories()
+            .filter((cat) => cat.id !== '')
+            .slice(0, PosProductSelectionComponent.TOP_CATEGORY_PILLS_LIMIT)
+            .map((cat) => ({ id: String(cat.id), name: cat.name })),
+        ];
+      default:
+        return [all];
+    }
+  }
+
+  /**
+   * QUI-1315 — resuelve un id de categoría: primero la lista del menú
+   * Filtros (primeras 10 del backend) y, si no está, las píldoras (una
+   * categoría principal puede quedar fuera de esas 10). Sin id o sin
+   * coincidencia → «Todos».
+   */
+  private findCategory(categoryId: string): any {
+    if (!categoryId) return this.categories()[0];
+    return (
+      this.categories().find((c) => c.id === categoryId) ??
+      this.categoryPills().find((c) => c.id === categoryId) ??
+      this.categories()[0]
+    );
   }
 
   private initializeBrands(): void {
@@ -2133,8 +2208,7 @@ export class PosProductSelectionComponent {
    * que el dropdown (misma señal, mismo request).
    */
   onCategoryPillSelected(categoryId: string): void {
-    const found = this.categories().find((c) => c.id === categoryId);
-    this.onSelectCategory(found ?? this.categories()[0]);
+    this.onSelectCategory(this.findCategory(categoryId));
   }
 
   onSelectBrand(brand: Brand): void {
@@ -2148,14 +2222,7 @@ export class PosProductSelectionComponent {
     const categoryId = values['category_id'] as string;
     const brandId = values['brand_id'] as string;
 
-    if (categoryId) {
-      this.selectedCategory.set(
-        this.categories().find((c) => c.id === categoryId) ||
-          this.categories()[0],
-      );
-    } else {
-      this.selectedCategory.set(this.categories()[0]);
-    }
+    this.selectedCategory.set(this.findCategory(categoryId));
 
     if (brandId) {
       this.selectedBrand.set(
