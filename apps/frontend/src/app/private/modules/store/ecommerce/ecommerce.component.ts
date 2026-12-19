@@ -26,7 +26,10 @@ import {
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { selectStoreSettings } from '../../../../core/store/auth/auth.selectors';
+import {
+  selectStoreSettings,
+  selectUserStore,
+} from '../../../../core/store/auth/auth.selectors';
 import { ShippingMethodsService } from '../settings/shipping/services/shipping-methods.service';
 import { EcommerceService } from './services/ecommerce.service';
 import { ProductService } from '../products/services/product.service';
@@ -419,6 +422,16 @@ export class EcommerceComponent {
   /** Zoneless: se lee del valor del formulario como señal, no de `.value`. */
   readonly sliderProfileLogoEnabled = computed(
     () => this.formValueSignal()?.slider?.profile_logo?.enabled === true,
+  );
+  /** Tienda de la sesión (su `logo_url` es el logo propio de la tienda). */
+  private readonly userStore = this.store.selectSignal(selectUserStore);
+  /**
+   * QUI-1310: hay un logo que el slider puede mostrar: el de Inicio o el
+   * logo propio de la tienda (la tienda en línea usa los dos, nunca el de
+   * Vendix). Sin ninguno, el panel avisa que hay que subirlo.
+   */
+  readonly hasStoreLogo = computed(
+    (): boolean => !!this.logoPreview() || !!this.userStore()?.logo_url,
   );
 
   readonly sliderActionOptions: Array<{

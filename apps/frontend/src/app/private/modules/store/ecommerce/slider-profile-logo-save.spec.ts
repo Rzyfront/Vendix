@@ -12,6 +12,7 @@ import { ShippingMethodsService } from '../settings/shipping/services/shipping-m
 import { EcommerceComponent } from './ecommerce.component';
 import { EcommerceSettings } from './interfaces';
 import { EcommerceService } from './services/ecommerce.service';
+import { selectUserStore } from '../../../../core/store/auth/auth.selectors';
 
 /**
  * QUI-1310 — configuración del logo del slider en «Slider Principal»: una sola
@@ -19,6 +20,10 @@ import { EcommerceService } from './services/ecommerce.service';
  */
 describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
   let updateSettings: jasmine.Spy<(settings: EcommerceSettings) => unknown>;
+  /** Tienda de la sesión (su `logo_url` es el logo propio de la tienda). */
+  const userStore = signal<{ logo_url?: string | null } | null>(null);
+
+  beforeEach(() => userStore.set(null));
 
   function create(slider?: EcommerceSettings['slider']): EcommerceComponent {
     updateSettings = jasmine.createSpy('updateSettings').and.returnValue(of({}));
@@ -32,7 +37,13 @@ describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
         { provide: BrandsService, useValue: { getAllBrands: () => NEVER } },
         { provide: ShippingMethodsService, useValue: { getShippingMethodStats: () => NEVER } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined } },
-        { provide: Store, useValue: { selectSignal: () => signal(null) } },
+        {
+          provide: Store,
+          useValue: {
+            selectSignal: (selector: unknown) =>
+              selector === selectUserStore ? userStore : signal(null),
+          },
+        },
         { provide: Router, useValue: {} },
         { provide: DialogService, useValue: {} },
         {
@@ -85,6 +96,20 @@ describe('EcommerceComponent — logo del slider (QUI-1310)', () => {
       shape: 'rounded',
       position: 'right',
     });
+  });
+
+  it('sin logo en Inicio ni logo de la tienda: avisa que hay que subirlo', () => {
+    const component = create({ enable: true, photos: [] });
+    expect(component.hasStoreLogo()).toBeFalse();
+
+    component.logoPreview.set('https://cdn.test/logo-inicio.png');
+    expect(component.hasStoreLogo()).toBeTrue();
+  });
+
+  it('con el logo propio de la tienda no avisa (la tienda en línea lo usa primero)', () => {
+    userStore.set({ logo_url: 'https://cdn.test/logo-tienda.png' });
+    const component = create({ enable: true, photos: [] });
+    expect(component.hasStoreLogo()).toBeTrue();
   });
 
   it('opciones en español simple', () => {
