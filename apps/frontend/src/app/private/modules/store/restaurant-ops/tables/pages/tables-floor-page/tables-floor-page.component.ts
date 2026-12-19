@@ -271,6 +271,12 @@ export class TablesFloorPageComponent implements OnInit {
     return `${h} h ${mins % 60} min`;
   }
 
+  ticketOrderLabel(t: KitchenTicket): string {
+    const anyT = t as unknown as { order_id?: number | null };
+    if (t.order?.order_number) return t.order.order_number;
+    return anyT.order_id != null ? `#${anyT.order_id}` : '';
+  }
+
   deliveryItemsLabel(t: KitchenTicket): string {
     const items = t.items ?? [];
     if (items.length === 0) return 'Sin ítems';
