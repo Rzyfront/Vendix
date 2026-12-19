@@ -382,6 +382,8 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
     expect(where.OR).toEqual([
       { source_type: 'credit_sale.created', source_id: SALE.order_id },
       { source_type: 'lodging.folio_sale', source_id: SALE.order_id },
+      // QUI-1307: la venta de $0 cerrada sin cobro (sin fila de pago).
+      { source_type: 'order.zero_total_sale', source_id: SALE.order_id },
     ]);
   });
 

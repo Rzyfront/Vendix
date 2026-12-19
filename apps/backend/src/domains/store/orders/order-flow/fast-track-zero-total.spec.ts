@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { OrderFlowService } from './order-flow.service';
 
 /**
@@ -12,12 +13,14 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     let state = String(order.state);
     const prisma: any = {
       orders: { findFirst: jest.fn(async () => ({ id: 1, state })) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
+    const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const service = new OrderFlowService(
       prisma,
-      { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+      events as any,
       {} as any,
       {} as any,
       {} as any,
@@ -76,11 +79,25 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     const kitchen = jest
       .spyOn(service as any, 'hasPendingKitchenItems')
       .mockResolvedValue(false);
+    // Draft stock guard of `promoteDraftToCreated`, run before the coupon.
+    const stock = jest
+      .spyOn(service as any, 'assertSplitSourceSettleable')
+      .mockResolvedValue(undefined);
+    const posInvoice = jest
+      .spyOn(service as any, 'emitPosSaleCompletedIfFullyPaid')
+      .mockResolvedValue(undefined);
+    /** `order.zero_total_sale` events: the uncharged sale's accounting entry. */
+    const saleEvents = () =>
+      events.emitAsync.mock.calls.filter(([name]) => name === 'order.zero_total_sale');
     return {
       service,
       prisma,
+      events,
       promote,
       kitchen,
+      stock,
+      posInvoice,
+      saleEvents,
       updateState,
       pay,
       ship,
@@ -393,6 +410,98 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
       expect(t.promote).not.toHaveBeenCalled();
       expect(t.updateState).not.toHaveBeenCalled();
       expect(t.ship).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+  });
+
+  /**
+   * PR #1981 r2 MAJOR-1 — «Procesar orden completa» of a $0 order closed
+   * without a payment leaves the trace of its POS charge: the sale entry
+   * (DR discount / CR revenue) and then the automatic invoice, once.
+   */
+  describe('rastro contable y fiscal del cierre sin cobro', () => {
+    const couponOrder = {
+      state: 'draft',
+      grand_total: 0,
+      remaining_balance: 0,
+      subtotal_amount: 80000,
+      discount_amount: 80000,
+      tax_amount: 0,
+      channel: 'pos',
+      stores: { organization_id: 6 },
+      order_items: [{ id: 11, cancelled_at: null, products: { product_type: 'physical' } }],
+    };
+
+    it('orden de $0 por cupón: asienta la venta y dispara la factura una sola vez, después de cerrar', async () => {
+      const t = build(couponOrder);
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(1);
+      expect(t.saleEvents()[0][1]).toEqual(
+        expect.objectContaining({
+          order_id: 1,
+          store_id: 3,
+          organization_id: 6,
+          subtotal_amount: 80000,
+          discount_amount: 80000,
+          tax_amount: 0,
+        }),
+      );
+      expect(t.posInvoice).toHaveBeenCalledTimes(1);
+      expect(t.posInvoice).toHaveBeenCalledWith(1, 'zero_total_finish');
+      const saleIndex = t.events.emitAsync.mock.calls.findIndex(
+        ([name]) => name === 'order.zero_total_sale',
+      );
+      expect(t.finish.mock.invocationCallOrder[0]).toBeLessThan(
+        t.events.emitAsync.mock.invocationCallOrder[saleIndex],
+      );
+      expect(t.events.emitAsync.mock.invocationCallOrder[saleIndex]).toBeLessThan(
+        t.posInvoice.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('un servicio «Sin costo» se cierra sin asiento ni factura (QUI-1160)', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        subtotal_amount: 0,
+        discount_amount: 0,
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+
+    it('una orden con saldo se cobra por su camino: sin asiento de venta sin cobro', async () => {
+      const t = build({ state: 'created', grand_total: 50000, remaining_balance: 50000 });
+
+      await t.service.fastTrackOrder(1, { payment: { store_payment_method_id: 1 } } as any);
+
+      expect(t.pay).toHaveBeenCalled();
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+
+    it('sin stock en el borrador, no se registra el cupón ni avanza (r2 MINOR-1)', async () => {
+      const t = build({ ...couponOrder, coupon_id: 9 });
+      t.prisma.$transaction = jest.fn();
+      t.stock.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.INV_STOCK_INSUFFICIENT_LINES),
+      );
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+      });
+      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.saleEvents()).toHaveLength(0);
       expect(t.state()).toBe('draft');
     });
   });

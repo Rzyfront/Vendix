@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { OrderFlowService } from './order-flow.service';
 
 /**
@@ -40,7 +41,7 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
     service_session_id: null,
     payments: [],
     order_items: [product(10), product(11)],
-    stores: { industries: ['retail'] },
+    stores: { industries: ['retail'], organization_id: 6 },
     ...overrides,
   });
 
@@ -51,10 +52,20 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      // `restorePreClaimState` (processing → created only from `processing`)
+      // and the cash payment form of the uncharged close.
+      orders: {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          if (where.state !== undefined && where.state !== state) return { count: 0 };
+          if (data.state) state = String(data.state);
+          return { count: 1 };
+        }),
+      },
     };
+    const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const service = new OrderFlowService(
       prisma,
-      { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+      events as any,
       {} as any,
       {} as any,
       {} as any,
@@ -84,8 +95,31 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
     const invoice = jest
       .spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady')
       .mockResolvedValue(undefined);
+    const posInvoice = jest
+      .spyOn(service as any, 'emitPosSaleCompletedIfFullyPaid')
+      .mockResolvedValue(undefined);
+    // Draft stock guard of `promoteDraftToCreated`, run before the coupon.
+    const stock = jest
+      .spyOn(service as any, 'assertSplitSourceSettleable')
+      .mockResolvedValue(undefined);
     const pay = jest.spyOn(service, 'payOrder');
-    return { service, prisma, promote, updateState, kitchen, invoice, pay, state: () => state };
+    /** `order.zero_total_sale` events: the uncharged sale's accounting entry. */
+    const saleEvents = () =>
+      events.emitAsync.mock.calls.filter(([name]) => name === 'order.zero_total_sale');
+    return {
+      service,
+      prisma,
+      events,
+      promote,
+      updateState,
+      kitchen,
+      invoice,
+      posInvoice,
+      stock,
+      pay,
+      saleEvents,
+      state: () => state,
+    };
   }
 
   describe('confirmDelivery («Finalizar Orden»)', () => {
@@ -292,6 +326,161 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
       expect(t.prisma.$transaction).not.toHaveBeenCalled();
       expect(t.prisma.coupon_uses.create).not.toHaveBeenCalled();
       expect(t.state()).toBe('finished');
+    });
+  });
+
+  /**
+   * PR #1981 r2 MAJOR-1 — the same $0 sale charged in the POS keeps a $0
+   * payment whose `payment.received` books DR discount / CR revenue, and
+   * `POS_SALE_COMPLETED_EVENT` issues its invoice (base 0, tax 0). The close
+   * without a payment must leave the same trace: the sale entry first, then
+   * the automatic invoice, once, after the order is finished.
+   */
+  describe('rastro contable y fiscal del cierre sin cobro', () => {
+    it('«Finalizar Orden» asienta la venta (descuento e ingreso) y dispara la factura POS, en ese orden y tras cerrar', async () => {
+      const t = build(couponDraft({ tax_amount: '0.00' }));
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.saleEvents()).toHaveLength(1);
+      expect(t.saleEvents()[0][1]).toEqual(
+        expect.objectContaining({
+          order_id: 1,
+          store_id: 3,
+          organization_id: 6,
+          order_number: 'POS-1',
+          subtotal_amount: 157000,
+          discount_amount: 157000,
+          tax_amount: 0,
+          shipping_amount: 0,
+        }),
+      );
+      expect(t.posInvoice).toHaveBeenCalledTimes(1);
+      expect(t.posInvoice).toHaveBeenCalledWith(1, 'zero_total_finish');
+
+      const saleIndex = t.events.emitAsync.mock.calls.findIndex(
+        ([name]) => name === 'order.zero_total_sale',
+      );
+      const saleOrder = t.events.emitAsync.mock.invocationCallOrder[saleIndex];
+      const finishOrder = t.updateState.mock.invocationCallOrder[1];
+      expect(finishOrder).toBeLessThan(saleOrder);
+      expect(saleOrder).toBeLessThan(t.posInvoice.mock.invocationCallOrder[0]);
+    });
+
+    it('el borrador POS sin forma de pago se factura de contado, como su cobro POS; uno ya de contado no se toca', async () => {
+      const draft = build(couponDraft({ payment_form: null }));
+      await draft.service.confirmDelivery(1);
+      expect(draft.prisma.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, payment_form: null },
+        data: { payment_form: '1' },
+      });
+      expect(draft.prisma.orders.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        draft.posInvoice.mock.invocationCallOrder[0],
+      );
+
+      const cash = build(couponDraft({ payment_form: '1' }));
+      await cash.service.confirmDelivery(1);
+      expect(cash.prisma.orders.updateMany).not.toHaveBeenCalled();
+      expect(cash.posInvoice).toHaveBeenCalledTimes(1);
+    });
+
+    it('un servicio «Sin costo» (sin subtotal ni descuento) se cierra sin asiento ni factura (QUI-1160)', async () => {
+      const t = build(
+        couponDraft({ subtotal_amount: '0.00', discount_amount: '0.00' }),
+      );
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+
+    it('una orden con saldo no deja asiento ni factura de venta sin cobro', async () => {
+      const t = build(
+        couponDraft({ grand_total: '157000.00', discount_amount: '0.00' }),
+      );
+
+      await expect(t.service.confirmDelivery(1)).rejects.toThrow();
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+
+    it('«Finalizar» de una orden de $0 ya entregada no lo repite: lo deja «Procesar orden completa»', async () => {
+      const t = build(couponDraft({ state: 'delivered' }));
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * PR #1981 r2 MINOR-1 — the coupon use and the move to `processing` used to
+   * happen before anything checked the finish was possible: a draft without
+   * stock consumed the coupon, and a serial failure at the end stranded the
+   * order in `processing` (not editable).
+   */
+  describe('un cierre que no se puede completar no deja la orden varada', () => {
+    it('sin stock en el borrador, no se registra el cupón y la orden queda como estaba', async () => {
+      const t = build(couponDraft({ coupon_id: 9 }));
+      t.prisma.$transaction = jest.fn();
+      t.stock.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.INV_STOCK_INSUFFICIENT_LINES),
+      );
+
+      await expect(t.service.confirmDelivery(1)).rejects.toMatchObject({
+        errorCode: 'INV_STOCK_INSUFFICIENT_LINES',
+      });
+      expect(t.stock).toHaveBeenCalledWith(1, 3, t.prisma);
+      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('si el cierre lo bloquea un serial, la orden vuelve a «created» (editable) sin asiento ni factura', async () => {
+      const t = build(couponDraft());
+      const advance = t.updateState.getMockImplementation()!;
+      t.updateState.mockImplementation(async (id: unknown, next: unknown) => {
+        if (next === 'finished') {
+          throw new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001);
+        }
+        return advance(id, next);
+      });
+
+      await expect(t.service.confirmDelivery(1)).rejects.toMatchObject({
+        errorCode: 'SERIAL_REQUIRED_001',
+      });
+      expect(t.prisma.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, state: 'processing' },
+        data: expect.objectContaining({ state: 'created' }),
+      });
+      expect(t.state()).toBe('created');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+    });
+
+    it('una orden con saldo que falla al cerrar no se toca (comportamiento previo)', async () => {
+      const t = build(
+        couponDraft({
+          state: 'processing',
+          grand_total: '157000.00',
+          discount_amount: '0.00',
+          payments: [{ state: 'succeeded', amount: '157000.00', withheld_amount: '0' }],
+        }),
+      );
+      t.updateState.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001),
+      );
+
+      await expect(t.service.confirmDelivery(1)).rejects.toMatchObject({
+        errorCode: 'SERIAL_REQUIRED_001',
+      });
+      expect(t.prisma.orders.updateMany).not.toHaveBeenCalled();
+      expect(t.state()).toBe('processing');
     });
   });
 

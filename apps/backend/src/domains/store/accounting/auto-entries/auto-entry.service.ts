@@ -3906,6 +3906,8 @@ export class AutoEntryService {
       'lodging.folio_settlement': 'auto_invoice',
       'lodging.folio_sale': 'auto_invoice',
       'lodging.folio_sale_settlement': 'auto_invoice',
+      // QUI-1307 — venta de $0 sin cobro: reconoce la venta sin pago.
+      'order.zero_total_sale': 'auto_invoice',
       'lodging.deposit': 'auto_payment',
       'lodging.deposit_retained': 'auto_payment',
       'service_deposit.received': 'auto_payment',
@@ -5099,7 +5101,8 @@ export class AutoEntryService {
 
   /**
    * Does this posted entry recognize a sale? By origin: `credit_sale.created`,
-   * the lodging folio sale and the «Venta POS» lane of `payment.received`.
+   * the lodging folio sale, the uncharged $0 sale (`order.zero_total_sale`)
+   * and the «Venta POS» lane of `payment.received`.
    */
   static recognizesSale(entry: {
     source_type?: string | null;
@@ -5107,7 +5110,9 @@ export class AutoEntryService {
   }): boolean {
     if (
       entry.source_type === 'credit_sale.created' ||
-      entry.source_type === 'lodging.folio_sale'
+      entry.source_type === 'lodging.folio_sale' ||
+      // QUI-1307: $0 order (100 % coupon) closed without a payment.
+      entry.source_type === AutoEntryService.ZERO_TOTAL_SALE_SOURCE
     )
       return true;
     if (
@@ -5190,6 +5195,11 @@ export class AutoEntryService {
           { source_type: 'credit_sale.created', source_id: order_id },
           // Folio closed without e-invoicing: the check-out already sold it.
           { source_type: 'lodging.folio_sale', source_id: order_id },
+          // QUI-1307: $0 order closed without a payment (no `payments` row).
+          {
+            source_type: AutoEntryService.ZERO_TOTAL_SALE_SOURCE,
+            source_id: order_id,
+          },
           ...(payment_ids.length
             ? [
                 {
@@ -6296,65 +6306,21 @@ export class AutoEntryService {
           0,
           data.store_id,
         ),
-      ];
-
-      // Discount line (debit contra-revenue account 4175)
-      if (discount > 0) {
-        lines.push(
-          await this.resolveAccountLine(
-            data.organization_id,
-            'payment.received.sales_discount',
-            `Descuento en venta${order_ref}`,
-            discount,
-            0,
-            data.store_id,
-          ),
-        );
-      }
-
-      lines.push(
-        ...(await this.resolveSaleRevenueLines({
+        // DR descuento (4175), CR ingreso, CR flete y CR impuestos tipados.
+        ...(await this.resolveDirectSaleLines({
           organization_id: data.organization_id,
           store_id: data.store_id,
-          source: { kind: 'order', order_id: data.order_id },
-          revenue_total: subtotal,
-          default_mapping_key: 'payment.received.revenue',
-          label: `Venta directa${order_ref}`,
-        })),
-      );
-
-      // Plan Despacho Economía — FASE 4 paso 15. Línea separada de flete
-      // (414505). Sin esta línea el asiento NO cuadraría cuando
-      // `order.shipping_cost > 0` (POS directo sin factura).
-      if (shipping_amount > 0) {
-        lines.push(
-          await this.resolveAccountLine(
-            data.organization_id,
-            'payment.received.shipping_income',
-            `Ingreso por flete${order_ref}`,
-            0,
-            shipping_amount,
-            data.store_id,
-          ),
-        );
-      }
-
-      // Separate tax lines per fiscal type (IVA→2408, INC→2436, ICA→241205)
-      lines.push(
-        ...(await this.resolveTaxLines({
-          organization_id: data.organization_id,
-          store_id: data.store_id,
-          prefix: 'payment.received',
-          suffix: 'payable',
-          side: 'credit',
-          total: tax,
-          breakdown: data.tax_breakdown,
-          legacyKey: 'payment.received.vat_payable',
-          label: `IVA venta directa${order_ref}`,
+          order_id: data.order_id,
+          order_ref,
+          subtotal,
+          discount,
+          shipping_amount,
+          tax,
+          tax_breakdown: data.tax_breakdown,
           source_type: 'payment.received',
           source_id: data.payment_id,
         })),
-      );
+      ];
 
       // Caso 2 (retenido) on POS-direct sale (QUI-576, decisión 1-dic-2026):
       // the POS collects the NET (`data.amount` = porción bruta − retención del
@@ -6405,6 +6371,192 @@ export class AutoEntryService {
       source_id: data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,      description,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
+  /**
+   * Sale lines of a POS direct sale (the «sin factura» lane): DR discount
+   * (4175), CR revenue, CR shipping income (414505) and CR typed taxes, in
+   * this order. Shared by `payment.received` (after its DR cash/bank line)
+   * and the uncharged $0 sale (`onZeroTotalSale`, QUI-1307), so both
+   * recognize the sale with the same mapping keys and line labels.
+   */
+  private async resolveDirectSaleLines(params: {
+    organization_id: number;
+    store_id?: number;
+    order_id?: number;
+    order_ref: string;
+    subtotal: number;
+    discount: number;
+    shipping_amount: number;
+    tax: number;
+    tax_breakdown?: TaxBreakdownItem[];
+    source_type: string;
+    source_id: number;
+  }): Promise<(AutoEntryLine | null)[]> {
+    const { organization_id, store_id, order_ref } = params;
+    const lines: (AutoEntryLine | null)[] = [];
+
+    // Discount line (debit contra-revenue account 4175)
+    if (params.discount > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          organization_id,
+          'payment.received.sales_discount',
+          `Descuento en venta${order_ref}`,
+          params.discount,
+          0,
+          store_id,
+        ),
+      );
+    }
+
+    lines.push(
+      ...(await this.resolveSaleRevenueLines({
+        organization_id,
+        store_id,
+        source: { kind: 'order', order_id: params.order_id },
+        revenue_total: params.subtotal,
+        default_mapping_key: 'payment.received.revenue',
+        label: `Venta directa${order_ref}`,
+      })),
+    );
+
+    // Plan Despacho Economía — FASE 4 paso 15. Línea separada de flete
+    // (414505). Sin esta línea el asiento NO cuadraría cuando
+    // `order.shipping_cost > 0` (POS directo sin factura).
+    if (params.shipping_amount > 0) {
+      lines.push(
+        await this.resolveAccountLine(
+          organization_id,
+          'payment.received.shipping_income',
+          `Ingreso por flete${order_ref}`,
+          0,
+          params.shipping_amount,
+          store_id,
+        ),
+      );
+    }
+
+    // Separate tax lines per fiscal type (IVA→2408, INC→2436, ICA→241205)
+    lines.push(
+      ...(await this.resolveTaxLines({
+        organization_id,
+        store_id,
+        prefix: 'payment.received',
+        suffix: 'payable',
+        side: 'credit',
+        total: params.tax,
+        breakdown: params.tax_breakdown,
+        legacyKey: 'payment.received.vat_payable',
+        label: `IVA venta directa${order_ref}`,
+        source_type: params.source_type,
+        source_id: params.source_id,
+      })),
+    );
+
+    return lines;
+  }
+
+  /** Source of the uncharged $0 sale entry (QUI-1307), keyed by `orders.id`. */
+  static readonly ZERO_TOTAL_SALE_SOURCE = 'order.zero_total_sale';
+
+  /**
+   * QUI-1307 — a $0 order (100 % coupon) closed WITHOUT a payment from the
+   * order detail («Finalizar Orden» / «Procesar orden completa»). The POS
+   * keeps a $0 payment whose `payment.received` books DR discount / CR
+   * revenue; here there is no payment, so the order is the source: the same
+   * direct-sale lines (`resolveDirectSaleLines`) under
+   * `(order.zero_total_sale, order_id)`. `recognizesSale` counts it as the
+   * sale, so the $0 invoice that follows does not recognize it again.
+   *
+   * No entry when: the sale has no value («Sin costo» service), the order
+   * already has this entry (a retried close never duplicates it), or it has
+   * a live invoice (the invoice recognizes the sale, as in the invoiced lane
+   * of `payment.received`).
+   */
+  async onZeroTotalSale(data: {
+    order_id: number;
+    organization_id: number;
+    store_id?: number;
+    order_number?: string;
+    subtotal_amount: number;
+    tax_amount: number;
+    tax_breakdown?: TaxBreakdownItem[];
+    discount_amount: number;
+    shipping_amount?: number;
+    user_id?: number;
+  }) {
+    const source_type = AutoEntryService.ZERO_TOTAL_SALE_SOURCE;
+    const subtotal = Number(data.subtotal_amount || 0);
+    const discount = Number(data.discount_amount || 0);
+    const tax = Number(data.tax_amount || 0);
+    const shipping_amount = Math.max(0, Number(data.shipping_amount || 0));
+    const order_ref = data.order_number ? ` - Orden ${data.order_number}` : '';
+
+    if (![subtotal, discount, tax, shipping_amount].some((value) => value > 0)) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type,
+        source_id: data.order_id,
+        cause: 'SKIPPED_ZERO_AMOUNT',
+        detail:
+          `Venta de $0 sin valor de la orden #${data.order_id}${order_ref}: ` +
+          'no hay descuento ni ingreso que asentar.',
+        event_payload: data,
+      });
+      return null;
+    }
+
+    const existing = await this.prisma.withoutScope().accounting_entries.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        source_type,
+        source_id: data.order_id,
+      },
+      select: { id: true },
+    });
+    if (existing) {
+      this.logger.log(
+        `${source_type} #${data.order_id}: ya existe el asiento #${existing.id}; no se duplica.`,
+      );
+      return null;
+    }
+
+    const { has_invoice } = await resolvePaymentInvoiceBranch(this.prisma, {
+      order_id: data.order_id,
+      organization_id: data.organization_id,
+    });
+    if (has_invoice) {
+      this.logger.log(
+        `${source_type} #${data.order_id}: la orden ya tiene factura o venta a crédito; ella reconoce la venta.`,
+      );
+      return null;
+    }
+
+    const lines = await this.resolveDirectSaleLines({
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      order_id: data.order_id,
+      order_ref,
+      subtotal,
+      discount,
+      shipping_amount,
+      tax,
+      tax_breakdown: data.tax_breakdown,
+      source_type,
+      source_id: data.order_id,
+    });
+
+    return this.createAutoEntry({
+      source_type,
+      source_id: data.order_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description: `Venta sin cobro #${data.order_id}${order_ref}`,
       lines,
       user_id: data.user_id,
     });
