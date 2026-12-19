@@ -1,20 +1,25 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
   inject,
+  Injector,
   OnInit,
   signal,
+  viewChild,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   CardComponent,
+  IconComponent,
   SpinnerComponent,
   StatsComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
+  StickyHeaderTab,
   ToastService,
 } from '../../../../../../../shared/components/index';
 import { Table, TableStatus, OpenTableSessionDto } from '../../interfaces';
@@ -27,6 +32,12 @@ import { TableFloorMapComponent } from '../../components/table-floor-map/table-f
 import { OpenTableModalComponent } from '../../components/open-table-modal/open-table-modal.component';
 import { SeatBookingModalComponent } from '../../components/seat-booking-modal/seat-booking-modal.component';
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { tablesOpenedBy } from '../../utils/my-tables.util';
+
+type FloorView = 'all' | 'mine';
+
+const FLOOR_VIEW_STORAGE_KEY = 'vendix:tables-floor-view/v1';
 
 interface TablesStats {
   total: number;
@@ -52,6 +63,7 @@ interface TablesStats {
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
+    IconComponent,
     SpinnerComponent,
     TableFloorMapComponent,
     OpenTableModalComponent,
@@ -67,8 +79,26 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly authFacade = inject(AuthFacade);
+
+  private readonly floorMap = viewChild(TableFloorMapComponent);
 
   readonly tables = this.tablesService.floorTables;
+
+  /** «Todas» o «Mis mesas». Se recuerda en este equipo, por usuario. */
+  readonly view = signal<FloorView>(this.readView());
+  /** Mesas con cuenta abierta por el usuario que tiene la sesión. */
+  readonly myTables = computed(() =>
+    tablesOpenedBy(this.tables(), this.authFacade.user()?.id),
+  );
+  readonly visibleTables = computed(() =>
+    this.view() === 'mine' ? this.myTables() : this.tables(),
+  );
+  readonly headerTabs = computed<StickyHeaderTab[]>(() => [
+    { id: 'all', label: 'Todas', icon: 'table' },
+    { id: 'mine', label: `Mis mesas (${this.myTables().length})`, icon: 'user' },
+  ]);
   readonly isLoading = signal(false);
   readonly selectedTable = signal<Table | null>(null);
   readonly isOpenModalOpen = signal(false);
@@ -159,6 +189,35 @@ export class TablesFloorPageComponent implements OnInit {
       this.router.navigate(['/admin/restaurant-ops/tables/manage']);
     } else if (id === 'refresh') {
       this.loadFloor();
+    }
+  }
+
+  onTabChanged(id: string): void {
+    const view: FloorView = id === 'mine' ? 'mine' : 'all';
+    if (view === this.view()) return;
+    this.view.set(view);
+    try {
+      localStorage.setItem(this.viewStorageKey(), view);
+    } catch {
+      // Storage lleno o bloqueado: la elección vale hasta salir de la pantalla.
+    }
+    // El plano conserva su encuadre al cambiar la lista: se centra en lo visible.
+    afterNextRender(() => this.floorMap()?.refit(), {
+      injector: this.injector,
+    });
+  }
+
+  private viewStorageKey(): string {
+    return `${FLOOR_VIEW_STORAGE_KEY}:${this.authFacade.user()?.id ?? 'anon'}`;
+  }
+
+  private readView(): FloorView {
+    try {
+      return localStorage.getItem(this.viewStorageKey()) === 'mine'
+        ? 'mine'
+        : 'all';
+    } catch {
+      return 'all';
     }
   }
 
