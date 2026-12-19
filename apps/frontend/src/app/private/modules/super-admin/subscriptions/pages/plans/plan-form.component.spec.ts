@@ -2,11 +2,13 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AI_CAPABILITIES } from '../../../../../../shared/constants/ai-capabilities';
+import { AIPlanMatrixComponent } from '../../components/ai-plan-matrix/ai-plan-matrix.component';
 import { SubscriptionAdminService } from '../../services/subscription-admin.service';
 import { PlanFormComponent } from './plan-form.component';
 
@@ -361,6 +363,113 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       cmp.confirmTierVoiceCapChange();
       expect(cmp.pendingTierVoiceChange()).toBeNull();
       expect(voiceCapOf(cmp)).toEqual([18000, 18000]);
+    });
+
+    async function openMatrix(cmp: PlanFormComponent): Promise<AIPlanMatrixComponent> {
+      cmp.activeTab.set('ai-matrix');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return fixture.debugElement.query(By.directive(AIPlanMatrixComponent))
+        .componentInstance as AIPlanMatrixComponent;
+    }
+
+    const sharedVoiceInput = () =>
+      fixture.nativeElement.querySelector(
+        '[data-testid="ai-shared-voice-cap"] input[type="number"]',
+      ) as HTMLInputElement | null;
+
+    it('r3 MAJOR-1: plan nuevo Turbo, encender la voz de Vex conserva 300 min (18000 s), no 30', async () => {
+      const cmp = setup(null);
+      cmp.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+      cmp.form.controls.ai_tier.setValue('turbo');
+      const matrix = await openMatrix(cmp);
+      matrix.setEnabled('vex.agent', true);
+      matrix.setEnabled('vexi.agent', true);
+
+      matrix.setEnabled('vex.voice_readout', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const vexVoice = cmp
+        .aiEntitlements()
+        .find((r) => r.agent_key === 'vex' && r.capability_key === 'voice_readout');
+      expect(vexVoice?.enabled).toBeTrue();
+      expect(vexVoice?.cap_value).toBe(18000);
+      expect(matrix.sharedVoiceCap()?.inputValue).toBe('300');
+      // ngModel writes the field on the next cycle.
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(sharedVoiceInput()?.value).toBe('300');
+
+      matrix.setEnabled('vexi.voice_readout', true);
+      expect(voiceCapOf(cmp)).toEqual([18000, 18000]);
+
+      cmp.onSubmit();
+      const sent = service.createPlan.calls.mostRecent().args[0] as {
+        ai_entitlements: { capability_key: string; cap_value: number | null }[];
+      };
+      expect(
+        sent.ai_entitlements
+          .filter((r) => r.capability_key === 'voice_readout')
+          .map((r) => r.cap_value),
+      ).toEqual([18000, 18000]);
+    });
+
+    it('r3 MAJOR-1: plan nuevo Potenciada, encender la voz arranca en 150 min (9000 s)', async () => {
+      const cmp = setup(null);
+      cmp.form.controls.ai_tier.setValue('potenciada');
+      const matrix = await openMatrix(cmp);
+      matrix.setEnabled('vexi.agent', true);
+
+      matrix.setEnabled('vexi.voice_readout', true);
+
+      expect(
+        cmp
+          .aiEntitlements()
+          .find((r) => r.agent_key === 'vexi' && r.capability_key === 'voice_readout')?.cap_value,
+      ).toBe(9000);
+    });
+
+    it('r3 MAJOR-1: desmarcar «Sin límite» en un plan Potenciada vuelve a 150 min, no a 30', async () => {
+      const cmp = setup(
+        '7',
+        stored({
+          ai_tier: 'potenciada',
+          ai_entitlements: [
+            { agent_key: 'vex', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vex', capability_key: 'voice_readout', enabled: true, cap_value: 9000, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'voice_readout', enabled: true, cap_value: 9000, on_limit: 'block' },
+          ],
+        }),
+      );
+      const matrix = await openMatrix(cmp);
+
+      matrix.setSharedVoiceUnlimited(true);
+      expect(voiceCapOf(cmp)).toEqual([null, null]);
+
+      matrix.setSharedVoiceUnlimited(false);
+      expect(voiceCapOf(cmp)).toEqual([9000, 9000]);
+    });
+
+    it('r3 MAJOR-1: encender la voz conserva un tope elegido a mano que ya traía la fila', async () => {
+      const cmp = setup(
+        '7',
+        stored({
+          ai_tier: 'esencial',
+          ai_entitlements: [
+            { agent_key: 'vex', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vex', capability_key: 'voice_readout', enabled: false, cap_value: 2400, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'voice_readout', enabled: false, cap_value: 2400, on_limit: 'block' },
+          ],
+        }),
+      );
+      const matrix = await openMatrix(cmp);
+
+      matrix.setEnabled('vex.voice_readout', true);
+
+      expect(voiceCapOf(cmp)).toEqual([2400, 2400]);
     });
   });
 });

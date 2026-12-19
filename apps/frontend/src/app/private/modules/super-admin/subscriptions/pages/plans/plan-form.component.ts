@@ -484,6 +484,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               [(entitlements)]="aiEntitlements"
               [otherPlans]="otherPlans()"
               (copyFromPlan)="onCopyAIFromPlan($event)"
+              [voiceTierCapSeconds]="voiceTierCapSeconds()"
               (sharedVoiceInvalidChange)="sharedVoiceInvalid.set($event)"
             ></app-ai-plan-matrix>
           </div>
@@ -675,7 +676,11 @@ export class PlanFormComponent {
     nextMinutes: number;
     currentMinutes: number | null;
   } | null>(null);
-  private lastAiTier: 'esencial' | 'potenciada' | 'turbo' = 'esencial';
+  private readonly lastAiTier = signal<'esencial' | 'potenciada' | 'turbo'>('esencial');
+  /** QUI-1297: tope de voz del nivel elegido; la matriz lo usa al encender la voz. */
+  readonly voiceTierCapSeconds = computed(
+    () => PlanFormComponent.VOICE_CAP_BY_TIER[this.lastAiTier()] ?? 1800,
+  );
   /** Other plans offered by «Copiar de otro plan». */
   readonly otherPlans = signal<AIPlanMatrixPlanOption[]>([]);
   readonly pricing = signal<PlanPricing[] | undefined>(undefined);
@@ -917,8 +922,8 @@ export class PlanFormComponent {
     this.form.controls.ai_tier.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((tier) => {
-        const previousTier = this.lastAiTier;
-        this.lastAiTier = tier;
+        const previousTier = this.lastAiTier();
+        this.lastAiTier.set(tier);
         if (!this.isEdit()) {
           this.applyTierDefaultVoiceCap(tier);
           return;
@@ -1082,7 +1087,7 @@ export class PlanFormComponent {
           },
           { emitEvent: false },
         );
-        this.lastAiTier = (plan.ai_tier ?? 'esencial') as 'esencial' | 'potenciada' | 'turbo';
+        this.lastAiTier.set((plan.ai_tier ?? 'esencial') as 'esencial' | 'potenciada' | 'turbo');
         this.sharedVoiceInvalid.set(false);
         this.pendingTierVoiceChange.set(null);
         this.aiEntitlements.set(completeAIEntitlements(plan.ai_entitlements));

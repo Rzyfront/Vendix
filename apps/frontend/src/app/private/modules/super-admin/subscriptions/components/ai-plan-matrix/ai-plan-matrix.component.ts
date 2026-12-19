@@ -257,6 +257,11 @@ export class AIPlanMatrixComponent {
   readonly copyFromPlan = output<string>();
   /** Emitted when the shared voice minutes input is left empty or below 1 minute. */
   readonly sharedVoiceInvalidChange = output<boolean>();
+  /**
+   * QUI-1297: monthly voice seconds of the plan's AI tier. Used when the voice
+   * is switched on with no other voice row on, or «Sin límite» is unchecked.
+   */
+  readonly voiceTierCapSeconds = input<number>(1800);
 
   readonly onLimitOptions = ON_LIMIT_OPTIONS;
   readonly engineLines = AI_ENGINE_CONFIG_LINES;
@@ -400,7 +405,7 @@ export class AIPlanMatrixComponent {
   setSharedVoiceUnlimited(unlimited: boolean): void {
     this.clearSharedVoiceDraft();
     this.patchAllVoice({
-      cap_value: unlimited ? null : 1800,
+      cap_value: unlimited ? null : this.voiceTierCapSeconds(),
       on_limit: 'block',
     });
   }
@@ -422,12 +427,22 @@ export class AIPlanMatrixComponent {
   setEnabled(id: string, enabled: boolean): void {
     if (enabled && id.endsWith('.voice_readout')) {
       const current = this.sharedVoiceCap();
-      const cap =
-        current && !current.unlimited && current.inputValue !== ''
-          ? Math.max(60, Math.round(Number(current.inputValue) * 60))
-          : current?.unlimited
-            ? null
-            : 1800;
+      let cap: number | null;
+      if (current === null) {
+        // First voice row on: keep the cap the row already carries (the tier's
+        // one on a new plan), falling back to the tier's cap.
+        const own = this.rowOf(id).cap_value;
+        cap =
+          typeof own === 'number' && Number.isFinite(own) && own >= 60
+            ? own
+            : this.voiceTierCapSeconds();
+      } else if (current.unlimited) {
+        cap = null;
+      } else if (current.inputValue !== '' && Number.isFinite(Number(current.inputValue))) {
+        cap = Math.max(60, Math.round(Number(current.inputValue) * 60));
+      } else {
+        cap = this.voiceTierCapSeconds();
+      }
       this.patch(id, { enabled, cap_value: cap, on_limit: 'block' });
       return;
     }
