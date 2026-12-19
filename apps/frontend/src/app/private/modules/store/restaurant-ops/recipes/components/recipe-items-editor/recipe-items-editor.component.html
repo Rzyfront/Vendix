@@ -34,6 +34,8 @@
   <!-- Loading ingredients hint -->
   @if (isLoadingIngredients()) {
     <div
+      role="status"
+      data-testid="recipe-ingredients-loading"
       class="flex items-center gap-2 text-sm text-text-secondary px-3 py-2 rounded-md bg-background border border-border"
     >
       <span
@@ -42,6 +44,58 @@
       ></span>
       Cargando insumos disponibles…
     </div>
+  } @else if (isSearchingIngredients()) {
+    <div
+      role="status"
+      data-testid="recipe-ingredients-searching"
+      class="flex items-center gap-2 text-xs text-text-secondary px-3 py-1.5 rounded-md bg-background border border-border"
+    >
+      <span
+        class="inline-block h-3.5 w-3.5 rounded-full border-2 border-border border-b-primary animate-spin"
+        aria-hidden="true"
+      ></span>
+      Buscando ingredientes…
+    </div>
+  }
+
+  <!-- Explicit error state with retry (saved rows stay visible below) -->
+  @if (ingredientsError(); as errorMsg) {
+    <div
+      role="alert"
+      data-testid="recipe-ingredients-error"
+      class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-red-200 bg-red-50 text-red-900 text-sm"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <app-icon name="alert-circle" [size]="16" class="text-red-600 shrink-0" />
+        <span>
+          {{ errorMsg }}
+          @if (items().length > 0) {
+            Los ingredientes guardados siguen visibles.
+          }
+        </span>
+      </div>
+      <app-button
+        variant="outline"
+        size="sm"
+        data-testid="recipe-ingredients-retry"
+        (clicked)="retryIngredientSearch()"
+      >
+        <app-icon slot="icon" name="refresh-cw" [size]="14" />
+        Reintentar
+      </app-button>
+    </div>
+  } @else if (
+    !isLoadingIngredients() &&
+    !isSearchingIngredients() &&
+    searchResultsTruncated()
+  ) {
+    <p
+      data-testid="recipe-ingredients-truncated"
+      class="text-xs text-text-secondary"
+    >
+      Se muestran los primeros resultados: escribe el nombre o el código en el
+      buscador para afinar.
+    </p>
   }
 
   <!-- Empty state -->
@@ -57,21 +111,25 @@
   <!-- Rows -->
   <div class="space-y-3">
     @for (row of items().controls; track row; let i = $index) {
+      @let selectedId = row.controls.component_product_id.value;
+      @let archived = isArchivedComponent(selectedId);
       <div
         class="recipe-item rounded-lg p-3 bg-[var(--color-surface)] border shadow-sm transition-colors"
         data-testid="recipe-item-row"
         [class.recipe-item--just-added]="row === justAddedRow()"
         [style.borderColor]="
-          isUnsaved(row)
-            ? 'rgba(var(--color-primary-rgb), 0.4)'
-            : 'var(--color-border)'
+          archived
+            ? '#f59e0b'
+            : isUnsaved(row)
+              ? 'rgba(var(--color-primary-rgb), 0.4)'
+              : 'var(--color-border)'
         "
         [formGroup]="row"
       >
         <!-- Ingrediente. QUI-1212: la grilla de la fila (áreas) vive en el
              SCSS para que se lea bien en el panel derecho angosto. -->
         <div class="recipe-item__component">
-          <div class="flex items-center gap-2 mb-1">
+          <div class="flex flex-wrap items-center gap-2 mb-1">
             <label class="text-xs font-semibold text-text-secondary uppercase">
               Ingrediente
             </label>
@@ -83,22 +141,47 @@
                 Sin guardar
               </span>
             }
+            @if (archived) {
+              <span
+                data-testid="recipe-item-archived-badge"
+                class="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full text-amber-800 bg-amber-100"
+              >
+                <app-icon name="alert-triangle" [size]="10" />
+                Archivado
+              </span>
+            }
           </div>
           <app-selector
             formControlName="component_product_id"
             [placeholder]="selectorPlaceholder()"
-            [options]="componentOptions()"
+            searchPlaceholder="Buscar por nombre o código…"
+            [options]="optionsForRow(selectedId)"
             [disabled]="isLoadingIngredients()"
             [searchable]="true"
+            [remoteSearch]="true"
             [required]="true"
             tooltipText="Insumo o sub-receta que entra en el plato."
+            (searchChange)="onIngredientSearch($event)"
             (valueChange)="onComponentSelected($event, row)"
           />
+          @if (archived) {
+            <p
+              data-testid="recipe-item-archived-warning"
+              role="status"
+              class="mt-1 flex items-center gap-1.5 text-xs text-amber-700"
+            >
+              <app-icon name="alert-triangle" [size]="13" class="shrink-0" />
+              <span>
+                Este producto fue archivado. Puedes elegir otro ingrediente para
+                reemplazarlo.
+              </span>
+            </p>
+          }
         </div>
 
         <!-- Cantidad -->
         <div class="recipe-item__quantity">
-          @let unit = productUnit(row.value.component_product_id);
+          @let unit = productUnit(selectedId);
           <app-input
             label="Cantidad"
             type="number"

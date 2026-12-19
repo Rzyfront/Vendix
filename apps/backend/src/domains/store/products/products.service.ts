@@ -8132,6 +8132,21 @@ export class ProductsService {
     return { slug, sku, barcodeProduct, barcodeVariant };
   }
 
+  /**
+   * Catálogo activo de unidades de medida (`units_of_measure`, global) para
+   * validar `stock_unit` en `create_product`. Devuelve solo los campos
+   * necesarios para resolver el código/nombre y verificar elegibilidad de stock.
+   */
+  async listActiveStockUomsForAgent(): Promise<
+    Array<{ id: number; code: string; name: string; is_stock_eligible: boolean }>
+  > {
+    return this.prisma.units_of_measure.findMany({
+      where: { is_active: true },
+      select: { id: true, code: true, name: true, is_stock_eligible: true },
+      orderBy: [{ dimension: 'asc' }, { factor_to_base: 'asc' }],
+    });
+  }
+
   private async resolvePosScope(
     // B.2 (F-089) — single-flight opcional: `findAll` pasa su promesa de
     // settings para no leer `store_settings` 2 veces por request. Ausente ⇒
