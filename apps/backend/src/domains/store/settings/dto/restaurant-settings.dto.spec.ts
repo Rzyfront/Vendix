@@ -13,7 +13,7 @@ const check = async (payload: unknown) =>
 
 describe('RestaurantSettingsDto.table_search_by_categories (QUI-1321)', () => {
   it('por defecto está apagado en los ajustes de la tienda', () => {
-    expect(getDefaultStoreSettings().restaurant.table_search_by_categories).toBe(false);
+    expect(getDefaultStoreSettings().restaurant?.table_search_by_categories).toBe(false);
   });
 
   it('acepta el flag ausente, en true o en false', async () => {

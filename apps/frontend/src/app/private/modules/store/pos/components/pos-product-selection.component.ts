@@ -286,8 +286,8 @@ export function scannedPriceTierIdOf(product: {
 
         <!-- Barra táctil de categorías (Stitch PSVERSION0001 paso 2).
              Escribe al mismo filtro category_id que el dropdown Filtros.
-             QUI-1315: las que más vende la tienda (máx. 8 + «Todos»), fila
-             compacta visible también en celular. -->
+             QUI-1315: las que más vende la tienda (todas, en fila
+             compacta desplazable, visible también en celular). -->
         @if (topCategoriesStatus() === 'loading' || categoryPills().length > 1) {
           <app-pos-category-pills
             [categories]="categoryPills()"
