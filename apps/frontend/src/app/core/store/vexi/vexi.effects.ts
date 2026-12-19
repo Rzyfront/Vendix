@@ -41,6 +41,8 @@ import {
 import { VexiUiContextService } from '../../services/vexi-ui-context.service';
 import { VexiUiCommandService } from '../../services/vexi-ui-command.service';
 import { VexiVoicePipelineService } from '../../services/vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from '../../services/panel-voice-preferences.service';
+import { autoFallbackNotice } from '../../services/voice-readout.types';
 
 @Injectable()
 export class VexiEffects {
@@ -83,6 +85,7 @@ export class VexiEffects {
   private uiContext = inject(VexiUiContextService);
   private uiCommands = inject(VexiUiCommandService);
   private voice = inject(VexiVoicePipelineService);
+  private panelVoice = inject(PanelVoicePreferencesService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly realtime = inject(VexiRealtimeService);
 
@@ -304,7 +307,7 @@ export class VexiEffects {
               content,
               this.uiContext.build(),
               attachmentIds,
-              speak,
+              speak === true && this.panelVoice.mode() !== 'device',
               skipUserMessage,
               continuation,
             )
@@ -765,10 +768,12 @@ export class VexiEffects {
     speak = false,
     isRetry = false,
   ): Observable<Action> {
+    const voiceMode = speak ? this.panelVoice.mode() : null;
+    const serverSpeak = speak && voiceMode !== 'device';
     // Claims playback for this stream. Frames from a turn the person interrupted
     // are dropped by id — the old EventSource is still open and still emitting
     // audio that was already paid for, and it must not talk over the new question.
-    if (speak) this.voice.startTurn(streamId);
+    if (serverSpeak) this.voice.startTurn(streamId);
 
     return new Observable<Action>((subscriber) => {
       const executedUiIds = new Set<string>();
@@ -781,6 +786,9 @@ export class VexiEffects {
       // duplicate the answer. A turn that dropped before either is inert, so
       // replaying it costs a provider call and nothing else.
       let emittedText = false;
+      let emittedBuffer = '';
+      let receivedAudio = false;
+      let voiceNoticeMessage: string | null = null;
       let reconcileRequired = false;
       let ranTools = false;
 
@@ -801,6 +809,7 @@ export class VexiEffects {
               case 'text':
                 if (chunk.content) {
                   emittedText = true;
+                  emittedBuffer += chunk.content;
                   subscriber.next(
                     VexiActions.receiveStreamChunk({ content: chunk.content }),
                   );
@@ -952,6 +961,8 @@ export class VexiEffects {
                   chunk.audio_base64 !== undefined &&
                   chunk.index !== undefined
                 ) {
+                  receivedAudio = true;
+                  this.panelVoice.resetActiveSource();
                   this.voice.enqueue(streamId, {
                     index: chunk.index,
                     audio_base64: chunk.audio_base64,
@@ -968,8 +979,13 @@ export class VexiEffects {
                 break;
 
               case 'voice_notice':
-                // T14: the answer arrives as text only; say why once.
-                if (chunk.message) this.voice.notice(chunk.message);
+                // T14 / QUI-1298: en modo automático se anuncia el paso a la voz del equipo al cerrar.
+                if (chunk.message) {
+                  voiceNoticeMessage = chunk.message;
+                  if (voiceMode !== 'auto') {
+                    this.voice.notice(chunk.message);
+                  }
+                }
                 break;
 
               case 'done':
@@ -982,7 +998,28 @@ export class VexiEffects {
                 // Before completing: lets the player stop waiting on an index that a
                 // failed synthesis means will never arrive, instead of holding the
                 // remaining segments behind the gap.
-                this.voice.finishTurn(streamId);
+                if (serverSpeak) this.voice.finishTurn(streamId);
+                if (voiceMode === 'device' && emittedBuffer.trim()) {
+                  void this.voice.speakWithDevice(
+                    streamId,
+                    emittedBuffer,
+                    this.panelVoice.snapshot(),
+                  );
+                } else if (
+                  voiceMode === 'auto' &&
+                  !receivedAudio &&
+                  emittedBuffer.trim()
+                ) {
+                  const notice = autoFallbackNotice(voiceNoticeMessage);
+                  if (this.panelVoice.markFallbackToDevice(notice)) {
+                    this.voice.notice(notice);
+                  }
+                  void this.voice.speakWithDevice(
+                    streamId,
+                    emittedBuffer,
+                    this.panelVoice.snapshot(),
+                  );
+                }
                 subscriber.next(
                   reconcileRequired
                     ? VexiActions.streamDropped({

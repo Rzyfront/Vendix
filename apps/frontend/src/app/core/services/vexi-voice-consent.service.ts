@@ -6,6 +6,7 @@ import type { VexiProposal } from '../store/vexi/vexi.actions';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
 import { VexiRealtimeService } from './vexi-realtime.service';
+import { BrowserSpeechService } from './browser-speech.service';
 import {
   VoiceConsentApplied,
   VoiceConsentChallenge,
@@ -36,6 +37,7 @@ export class VexiVoiceConsentService {
   private readonly safety = inject(VexiVoiceSafetyService);
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
+  private readonly browserSpeech = inject(BrowserSpeechService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly base = `${environment.apiUrl}/store/vexi/voice/confirmations`;
   readonly enabled = signal(false);
@@ -327,8 +329,7 @@ export class VexiVoiceConsentService {
     this.generation++;
     this.captureAttempt++;
     this.held = false;
-    if (typeof speechSynthesis !== 'undefined' && this.state() === 'reading')
-      speechSynthesis.cancel();
+    if (this.state() === 'reading') this.browserSpeech.stop();
     const session = this.session;
     this.session = null;
     if (session && close) this.closeSession(session);
@@ -364,31 +365,17 @@ export class VexiVoiceConsentService {
         visible: this.foreground(),
         focused: this.foreground(),
         assistantSilent:
-          typeof speechSynthesis !== 'undefined' && !speechSynthesis.speaking,
+          this.browserSpeech.supported() && !this.browserSpeech.isSpeaking(),
         epoch: this.safety.epoch(),
         expectedEpoch: this.epoch,
       })
     );
   }
-  private read(text: string, generation: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (typeof speechSynthesis === 'undefined') {
-        reject(new Error('No hay lectura audible disponible. Usa Aprobar.'));
-        return;
-      }
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'es-CO';
-      utterance.onend = () => {
-        if (generation === this.generation) resolve();
-        else reject(new Error('Lectura interrumpida.'));
-      };
-      utterance.onerror = () =>
-        reject(
-          new Error('No se pudo leer la acción y el código. Usa Aprobar.'),
-        );
-      speechSynthesis.cancel();
-      speechSynthesis.speak(utterance);
-    });
+  private async read(text: string, generation: number): Promise<void> {
+    await this.browserSpeech.speakConsent(text);
+    if (generation !== this.generation) {
+      throw new Error('Lectura interrumpida.');
+    }
   }
   private clearCapture(): void {
     if (this.timeout) clearTimeout(this.timeout);

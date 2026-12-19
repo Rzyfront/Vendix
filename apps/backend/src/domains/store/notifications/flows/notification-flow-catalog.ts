@@ -1202,6 +1202,21 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando la tienda consume el 80 % o el 100 % del saldo de IA de su plan en el periodo.',
     { keywords: ['ia', 'inteligencia artificial', 'saldo', 'créditos', 'agotado', 'vexi'], new_notice: true },
   ),
+  // QUI-1297 rule 6: the owner is warned at 80 % of the monthly voice minutes
+  // without switching anything on, so this flow starts on (unlike the AI
+  // balance notice above, which shares its notification type).
+  admin(
+    'ai_voice_quota_low',
+    'vendix_account',
+    'Minutos de voz casi agotados',
+    'Cuando la tienda usa el 80 % de los minutos de voz de su plan en el mes. Llega una sola vez al mes a los dueños y administradores.',
+    {
+      keywords: ['voz', 'minutos', 'tope', 'cupo', 'vex', 'vexi', 'cocina', 'kds'],
+      match: [{ type: 'ai_balance_low', variant: 'voice_quota' }],
+      delivery: 'targeted',
+      default_recipients: 'store_admins',
+    },
+  ),
   admin(
     'crm_sms_spend_limit_reached',
     'vendix_account',

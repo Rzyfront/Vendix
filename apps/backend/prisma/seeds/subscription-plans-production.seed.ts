@@ -232,13 +232,10 @@ const CANONICAL_PLANS: CanonicalPlan[] = [
         monthly_jobs_cap: null,
         degradation: 'warn',
       },
-      // Deliberately finite where the rest of the tier is unlimited: realtime
-      // audio bills per minute of open session, so an uncapped enterprise seat
-      // has no ceiling on provider spend. 10h/month is generous; raise it per
-      // contract rather than setting null.
+      // QUI-1297: tope mensual compartido de voz (300 min/mes).
       realtime_voice: {
         enabled: true,
-        monthly_voice_seconds_cap: 36000,
+        monthly_voice_seconds_cap: 18000,
         degradation: 'block',
       },
     },

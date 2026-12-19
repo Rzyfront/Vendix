@@ -487,8 +487,9 @@ describe('notification flow catalog', () => {
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
       // booking states of the customer (feat notif-reservas-cliente).
-      // plus the CRM opportunity assignment notice (QUI-1220).
-      expect(adminFlows).toHaveLength(121);
+      // plus the CRM opportunity assignment notice (QUI-1220) and the 80 %
+      // voice-minutes warning split from the AI balance notice (QUI-1297).
+      expect(adminFlows).toHaveLength(122);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -705,6 +706,9 @@ describe('notification flow catalog', () => {
       'auto_renew_disabled_no_credential', 'auto_renew_charge_failed', 'subscription_reactivated',
       'subscription_suspended', 'crm_sms_spend_limit_reached', 'vexi_task_completed',
       'vexi_task_failed',
+      // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
+      // without the store switching anything on.
+      'ai_voice_quota_low',
     ];
 
     it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp', () => {
@@ -1059,6 +1063,20 @@ describe('notification flow catalog', () => {
       expect(findNotificationFlowByEmission('weekly_report', 'accounting_entry_failures')?.key).toBe(
         'accounting_entry_failures',
       );
+    });
+
+    it('QUI-1297: the 80 % voice warning has its own flow, on without any store override and worded in voice minutes', () => {
+      const flow = findNotificationFlowByEmission('ai_balance_low', 'voice_quota');
+      expect(flow?.key).toBe('ai_voice_quota_low');
+      // The AI balance flow keeps its own switch (it starts off).
+      expect(findNotificationFlowByEmission('ai_balance_low')?.key).toBe('ai_balance_low');
+      for (const settings of [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})]) {
+        const effective = computeEffectiveNotificationFlow(flow!, undefined, settings);
+        expect(effective.enabled).toBe(true);
+        expect(effective.in_app).toBe(true);
+      }
+      expect(`${flow!.name} ${flow!.description}`).toMatch(/voz/i);
+      expect(`${flow!.name} ${flow!.description}`).not.toMatch(/saldo|\$|COP|precio|dinero/i);
     });
 
     it('an unknown or no-emitter type has no flow (the gate applies the new-flow default)', () => {
