@@ -20,7 +20,7 @@ import {
   localPeriodSql,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { refundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
+import { totalRefundedTipCents } from '../../orders/order-flow/utils/refund-tip.util';
 import {
   formatQuantityInSaleUnit,
   resolveSaleUnitCodes,
@@ -2145,7 +2145,8 @@ export class SalesAnalyticsService {
         created_at: true,
         tip_amount: true,
         tip_waiter_id: true,
-        // QUI-1293 — reembolsos completados: su residuo es la propina devuelta.
+        // QUI-1293 / QUI-1300 — reembolsos completados con la misma regla de
+        // atribución que el cálculo y el tiquete (`totalRefundedTipCents`).
         refunds: {
           where: { state: 'completed' },
           select: {
@@ -2153,6 +2154,7 @@ export class SalesAnalyticsService {
             subtotal_refund: true,
             tax_refund: true,
             shipping_refund: true,
+            refund_items: { select: { id: true }, take: 1 },
           },
         },
         users_orders_tip_waiter_idTousers: {
@@ -2182,11 +2184,11 @@ export class SalesAnalyticsService {
     >();
 
     for (const order of orders) {
-      // QUI-1293 — la propina devuelta al cliente ya no es del mesero.
+      // QUI-1293 / QUI-1300 — la propina devuelta al cliente ya no es del mesero.
       const tipCents = Math.round(Number(order.tip_amount) * 100);
-      const refundedTipCents = Math.min(
-        tipCents,
-        (order.refunds ?? []).reduce((sum, r) => sum + refundTipCents(r), 0),
+      const refundedTipCents = totalRefundedTipCents(
+        order.refunds ?? [],
+        order.tip_amount,
       );
       const netTip = (tipCents - refundedTipCents) / 100;
       if (netTip <= 0) continue;

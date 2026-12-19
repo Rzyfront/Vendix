@@ -1275,6 +1275,43 @@
                     }
                   </div>
                 }
+                <!-- QUI-1310: logo de la tienda como «foto de perfil» del
+                     slider. Una sola configuración para todo el bloque. -->
+                <div
+                  formGroupName="profile_logo"
+                  class="mt-2 pt-4 border-t border-gray-200 space-y-3"
+                  data-testid="slider-profile-logo-settings"
+                >
+                  <app-setting-toggle
+                    formControlName="enabled"
+                    label="Mostrar el logo de la tienda en el slider"
+                    description="Aparece como foto de perfil sobre el borde inferior del slider y queda fijo mientras cambian las imágenes. Usa el mismo logo del encabezado de tu tienda."
+                  ></app-setting-toggle>
+                  @if (!hasStoreLogo()) {
+                    <p
+                      class="text-xs font-medium text-amber-600"
+                      data-testid="slider-profile-logo-missing"
+                    >
+                      Sube el logo de tu tienda en Inicio para que aparezca.
+                    </p>
+                  }
+                  @if (sliderProfileLogoEnabled()) {
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <app-selector
+                        label="Forma del logo"
+                        formControlName="shape"
+                        [options]="sliderLogoShapeOptions"
+                        size="md"
+                      ></app-selector>
+                      <app-selector
+                        label="Posición del logo"
+                        formControlName="position"
+                        [options]="sliderLogoPositionOptions"
+                        size="md"
+                      ></app-selector>
+                    </div>
+                  }
+                </div>
               </div>
             }
           </div>

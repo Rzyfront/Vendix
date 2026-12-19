@@ -11,8 +11,25 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import {
+  auditTime,
+  catchError,
+  concatMap,
+  filter,
+  forkJoin,
+  from,
+  interval,
+  map,
+  merge,
+  of,
+  skip,
+  Subscription,
+  tap,
+  toArray,
+} from 'rxjs';
+import {
+  ButtonComponent,
   CardComponent,
   IconComponent,
   SpinnerComponent,
@@ -23,7 +40,12 @@ import {
   ToastService,
   DialogService,
 } from '../../../../../../../shared/components/index';
-import { Table, TableStatus, OpenTableSessionDto } from '../../interfaces';
+import {
+  Table,
+  TableStatus,
+  OpenTableSessionDto,
+  TableSession,
+} from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import {
   AdminTablesLivePayload,
@@ -35,12 +57,58 @@ import { SeatBookingModalComponent } from '../../components/seat-booking-modal/s
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
-import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
-import { KitchenTicket } from '../../../kds/interfaces/kitchen-ticket.interface';
+import {
+  buildDeliveryGroups,
+  DeliveryGroup,
+  DeliveryLine,
+  elapsedLabel,
+} from '../../utils/my-deliveries.util';
+import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
+import { KdsSseService } from '../../../kds/services/kds-sse.service';
+import { KdsEvent } from '../../../kds/interfaces';
+import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 
 type FloorView = 'all' | 'mine' | 'deliveries';
 
 const FLOOR_VIEW_STORAGE_KEY = 'vendix:tables-floor-view/v1';
+
+/**
+ * Ventana de la recarga en vivo de «Mis entregas»: el primer evento la abre y
+ * al cerrarse se relee una vez. Con eventos seguidos se relee cada ventana, no
+ * se espera a que haya silencio (en hora pico podría no haberlo).
+ */
+export const DELIVERIES_LIVE_WINDOW_MS = 1_000;
+
+/** Qué muestra «Mis entregas»: la lista, o su carga, error o vacío. */
+type DeliveriesView = 'list' | 'loading' | 'error' | 'empty';
+
+/** Lee un id numérico de un payload en vivo; `null` si no viene. */
+function liveId(data: unknown, key: string): number | null {
+  if (data == null || typeof data !== 'object') return null;
+  const value = (data as Record<string, unknown>)[key];
+  if (value == null || value === '') return null;
+  const id = Number(value);
+  return Number.isInteger(id) ? id : null;
+}
+
+/** Campos con los que un evento de mesas nombra la cuenta que tocó. */
+const LIVE_SESSION_KEYS = [
+  'session_id',
+  'table_session_id',
+  'source_session_id',
+  'target_session_id',
+] as const;
+
+/**
+ * Eventos del stream de mesas que pueden cambiar lo entregable de mis mesas:
+ * líneas nuevas, cocina, y mesas que se abren, cierran o cambian de lugar.
+ */
+const DELIVERIES_TABLE_EVENTS = new Set<string>([
+  'item_added',
+  'session_opened',
+  'session_closed',
+  'session_moved',
+]);
 
 interface TablesStats {
   total: number;
@@ -63,6 +131,7 @@ interface TablesStats {
   standalone: true,
   imports: [
     CommonModule,
+    ButtonComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
@@ -84,8 +153,10 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly authFacade = inject(AuthFacade);
-  private readonly kitchenTicketsService = inject(KitchenTicketsService);
   private readonly dialogService = inject(DialogService);
+  private readonly kdsSse = inject(KdsSseService);
+  /** Misma fuente del modo de cocina que la pantalla de la mesa. */
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
 
   private readonly floorMap = viewChild(TableFloorMapComponent);
 
@@ -103,38 +174,75 @@ export class TablesFloorPageComponent implements OnInit {
   readonly headerTabs = computed<StickyHeaderTab[]>(() => [
     { id: 'all', label: 'Todas', icon: 'table' },
     { id: 'mine', label: `Mis mesas (${this.myTables().length})`, icon: 'user' },
-    { id: 'deliveries', label: `Mis entregas (${this.deliveries().length})`, icon: 'package' },
+    {
+      id: 'deliveries',
+      // Sin cargar todavía no hay cifra que mostrar (un «0» mentiría).
+      label: this.deliveriesLoaded()
+        ? `Mis entregas (${this.deliveryCount()})`
+        : 'Mis entregas',
+      icon: 'package',
+    },
   ]);
 
   // ── Mis entregas (QUI-1304) ─────────────────────────────────────────
-  readonly kdsTickets = signal<KitchenTicket[]>([]);
+  // Se arma con las sesiones de MIS mesas (el mismo contrato y permisos de la
+  // pantalla de la mesa) y se entrega por línea de la cuenta: el endpoint del
+  // KDS exige ser dueño de la estación y una mesera no lo es.
+  /** Sesiones abiertas de mis mesas, leídas con `getSession`. */
+  readonly deliverySessions = signal<TableSession[]>([]);
   readonly deliveriesLoading = signal(false);
-  readonly deliveriesBusy = signal<number | null>(null);
-  private readonly myTableIds = computed<Set<number>>(
-    () => new Set(this.myTables().map((t) => t.id)),
-  );
-  private readonly myOrderIds = computed<Set<number>>(() => {
+  readonly deliveriesError = signal<string | null>(null);
+  readonly deliveriesLoaded = signal(false);
+  /** Entrega en curso: `all`, `g:<grupo>` o `i:<línea>`. Bloquea las demás. */
+  readonly deliveriesBusy = signal<string | null>(null);
+  /** Reloj del tiempo transcurrido (se refresca cada 30 s y en cada carga). */
+  readonly deliveriesNow = signal(Date.now());
+  private deliveriesRequest: Subscription | null = null;
+  private readonly mySessionIds = computed<Set<number>>(() => {
     const ids = new Set<number>();
     for (const t of this.myTables()) {
-      const oid = (t.active_session as any)?.order_id;
-      if (oid != null) ids.add(Number(oid));
+      if (t.active_session?.id != null) ids.add(t.active_session.id);
     }
     return ids;
   });
-  /** Tickets de cocina/entrega pendientes de mis mesas, el más antiguo primero. */
-  readonly deliveries = computed<KitchenTicket[]>(() => {
-    const tables = this.myTableIds();
-    const orders = this.myOrderIds();
-    return this.kdsTickets()
-      .filter((t) => {
-        if (!(t.status === 'pending' || t.status === 'in_preparation' || t.status === 'ready')) return false;
-        const tId = t.table_id ?? t.table?.id ?? null;
-        const oId = (t as any).order_id ?? (t as any).order?.id ?? null;
-        return (tId != null && tables.has(Number(tId))) || (oId != null && orders.has(Number(oId)));
-      })
-      .sort((a, b) => new Date(a.fired_at).getTime() - new Date(b.fired_at).getTime());
+  /** Solo lo entregable de mis mesas, lo más antiguo primero. */
+  readonly deliveryGroups = computed<DeliveryGroup[]>(() => {
+    const mine = this.mySessionIds();
+    return buildDeliveryGroups(
+      this.deliverySessions().filter((s) => mine.has(s.id)),
+      { physicalKitchen: this.kitchenTicketPrint.isPhysicalKitchen() },
+    );
+  });
+  readonly deliveryCount = computed(() =>
+    this.deliveryGroups().reduce((n, g) => n + g.lines.length, 0),
+  );
+  /** Órdenes de mis mesas: así se reconoce un ticket del KDS como mío. */
+  private readonly myOrderIds = computed<Set<number>>(() => {
+    const ids = new Set<number>();
+    for (const t of this.myTables()) {
+      if (t.active_session?.order_id != null) ids.add(t.active_session.order_id);
+    }
+    return ids;
   });
   readonly isLoading = signal(false);
+  /** El plano no cargó: sin él no se sabe cuáles son mis mesas. */
+  readonly floorFailed = signal(false);
+  /**
+   * Hasta tener el plano y las cuentas de mis mesas no hay vacío que afirmar:
+   * mientras cargan se ve la carga, y si el plano falla, el error con
+   * «Reintentar» (no «No tienes nada listo»).
+   */
+  readonly deliveriesView = computed<DeliveriesView>(() => {
+    if (this.deliveryGroups().length > 0) return 'list';
+    if (this.deliveriesLoading() || this.isLoading()) return 'loading';
+    if (this.floorFailed() || this.deliveriesError()) return 'error';
+    return this.deliveriesLoaded() ? 'empty' : 'loading';
+  });
+  readonly deliveriesErrorText = computed(() =>
+    this.floorFailed()
+      ? 'No se pudo cargar el mapa de mesas.'
+      : this.deliveriesError(),
+  );
   readonly selectedTable = signal<Table | null>(null);
   readonly isOpenModalOpen = signal(false);
   readonly isOpeningSession = signal(false);
@@ -172,7 +280,7 @@ export class TablesFloorPageComponent implements OnInit {
         label: 'Entregar todo',
         variant: 'primary',
         icon: 'check',
-        disabled: this.deliveries().length === 0 || this.deliveriesBusy() != null,
+        disabled: this.deliveryCount() === 0 || this.deliveriesBusy() != null,
       });
     }
     actions.push(
@@ -203,9 +311,46 @@ export class TablesFloorPageComponent implements OnInit {
     };
   });
 
+  constructor() {
+    // «Mis entregas» en vivo: mientras es la vista activa, los eventos de
+    // mesas y del KDS (plato listo, entregado, línea nueva…) de MIS mesas
+    // releen la lista en silencio; los de mesas ajenas no. La ventana junta las
+    // ráfagas (un envío a cocina trae varios) sin esperar a que haya silencio.
+    // `skip(1)`: el valor que ya tenían las señales no es un evento nuevo.
+    merge(
+      toObservable(this.adminTablesSseService.lastEvent).pipe(
+        skip(1),
+        filter(
+          (e) =>
+            e != null &&
+            (e.type.startsWith('kitchen.') || DELIVERIES_TABLE_EVENTS.has(e.type)) &&
+            this.tableEventTouchesMine(e.type, e.data),
+        ),
+      ),
+      toObservable(this.kdsSse.lastEvent).pipe(
+        skip(1),
+        filter(
+          (e) => e != null && e.type.startsWith('ticket.') && this.ticketTouchesMine(e),
+        ),
+      ),
+    )
+      .pipe(
+        filter(() => this.view() === 'deliveries'),
+        auditTime(DELIVERIES_LIVE_WINDOW_MS),
+        // Una entrega en curso ya trae la cuenta actualizada; releer a la vez
+        // podría pintar una foto anterior a esa entrega.
+        filter(() => this.view() === 'deliveries' && this.deliveriesBusy() == null),
+        takeUntilDestroyed(),
+      )
+      .subscribe(() => this.loadDeliveries({ silent: true }));
+  }
+
   ngOnInit(): void {
     this.loadFloor();
-    if (this.view() === 'deliveries') this.loadDeliveries();
+    if (this.view() === 'deliveries') this.connectKitchenStream();
+    interval(30_000)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.deliveriesNow.set(Date.now()));
     // Conectar el SSE staff al entrar a la página. La desconexión
     // ocurre en `DestroyRef.onDestroy` (zoneless-safe; equivalente a
     // ngOnDestroy sin la sobrecarga del ciclo de vida Angular clásico).
@@ -223,9 +368,13 @@ export class TablesFloorPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.isLoading.set(false);
+          this.floorFailed.set(false);
+          // «Mis entregas» depende de cuáles son mis mesas: se carga después.
+          if (this.view() === 'deliveries') this.loadDeliveries();
         },
         error: (err: unknown) => {
           this.isLoading.set(false);
+          this.floorFailed.set(true);
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al cargar el mapa de mesas',
           );
@@ -238,97 +387,170 @@ export class TablesFloorPageComponent implements OnInit {
       this.router.navigate(['/admin/restaurant-ops/tables/manage']);
     } else if (id === 'refresh') {
       this.loadFloor();
-      if (this.view() === 'deliveries') this.loadDeliveries();
     } else if (id === 'deliver-all') {
       void this.deliverAll();
     }
   }
 
   // ── Mis entregas: carga y entrega ────────────────────────────────────
-  loadDeliveries(): void {
-    this.deliveriesLoading.set(true);
-    this.kitchenTicketsService
-      .getSnapshot(720)
+  /**
+   * Lee las cuentas de mis mesas. `silent` (recarga en vivo): no muestra
+   * «Cargando», no avisa con toasts y, si una cuenta no se pudo leer, conserva
+   * la que ya estaba en pantalla.
+   */
+  loadDeliveries(opts: { silent?: boolean } = {}): void {
+    const silent = opts.silent === true;
+    const ids = Array.from(this.mySessionIds());
+    this.deliveriesNow.set(Date.now());
+    this.deliveriesRequest?.unsubscribe();
+    if (ids.length === 0) {
+      this.deliverySessions.set([]);
+      this.deliveriesError.set(null);
+      this.deliveriesLoading.set(false);
+      this.deliveriesLoaded.set(true);
+      return;
+    }
+    if (!silent) this.deliveriesLoading.set(true);
+    const previous = new Map(this.deliverySessions().map((s) => [s.id, s]));
+    this.deliveriesRequest = forkJoin(
+      ids.map((id) =>
+        this.tablesService.getSession(id).pipe(catchError(() => of(null))),
+      ),
+    )
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (snap) => {
-          this.kdsTickets.set(snap.tickets ?? []);
-          this.deliveriesLoading.set(false);
-        },
-        error: () => {
-          this.kdsTickets.set([]);
-          this.deliveriesLoading.set(false);
-        },
+      .subscribe((sessions) => {
+        const loaded = sessions
+          .map((s, i) => s ?? (silent ? previous.get(ids[i]) ?? null : null))
+          .filter((s): s is TableSession => s != null);
+        this.deliverySessions.set(loaded);
+        // También cierra una carga visible que esta recarga haya reemplazado.
+        this.deliveriesLoading.set(false);
+        this.deliveriesLoaded.set(true);
+        if (loaded.length === 0) {
+          this.deliveriesError.set('No se pudieron cargar las entregas de tus mesas.');
+        } else {
+          this.deliveriesError.set(null);
+          if (!silent && loaded.length < ids.length) {
+            this.toastService.warning(
+              'Algunas de tus mesas no se pudieron cargar. Toca «Actualizar» para reintentar.',
+            );
+          }
+        }
       });
   }
 
-  elapsedLabel(t: KitchenTicket): string {
-    const from = new Date(t.fired_at).getTime();
-    if (Number.isNaN(from)) return '';
-    const mins = Math.max(0, Math.floor((Date.now() - from) / 60000));
-    if (mins < 60) return `${mins} min`;
-    const h = Math.floor(mins / 60);
-    return `${h} h ${mins % 60} min`;
+  /** «Reintentar»: si falló el plano, se relee (y con él, las entregas). */
+  retryDeliveries(): void {
+    if (this.floorFailed()) this.loadFloor();
+    else this.loadDeliveries();
   }
 
-  ticketOrderLabel(t: KitchenTicket): string {
-    const anyT = t as unknown as { order_id?: number | null };
-    if (t.order?.order_number) return t.order.order_number;
-    return anyT.order_id != null ? `#${anyT.order_id}` : '';
+  /**
+   * ¿Un evento de mesas puede cambiar mis entregas? Si nombra cuentas y
+   * ninguna es mía, no. Una mesa recién abierta cuenta si la abrí yo. Sin ids,
+   * por las dudas, sí.
+   */
+  private tableEventTouchesMine(type: string, data: unknown): boolean {
+    if (type === 'session_opened') {
+      const openedBy = liveId(data, 'opened_by');
+      return openedBy == null || openedBy === Number(this.authFacade.user()?.id);
+    }
+    const ids = LIVE_SESSION_KEYS.map((key) => liveId(data, key)).filter(
+      (id): id is number => id != null,
+    );
+    if (ids.length === 0) return true;
+    const mine = this.mySessionIds();
+    return ids.some((id) => mine.has(id));
   }
 
-  deliveryItemsLabel(t: KitchenTicket): string {
-    const items = t.items ?? [];
-    if (items.length === 0) return 'Sin ítems';
-    const parts = items.slice(0, 3).map((it: any) => {
-      const name = it.product?.name ?? it.name ?? `#${it.product_id}`;
-      const variant = it.variant_label ? ` (${it.variant_label})` : '';
-      return `${it.quantity ?? 1}× ${name}${variant}`;
-    });
-    if (items.length > 3) parts.push(`+${items.length - 3} más`);
-    return parts.join(', ');
+  /** ¿Un ticket del KDS es de una orden de mis mesas? Sin orden, por las dudas sí. */
+  private ticketTouchesMine(event: KdsEvent): boolean {
+    const orderId = 'ticket' in event ? liveId(event.ticket, 'order_id') : null;
+    return orderId == null || this.myOrderIds().has(orderId);
   }
 
-  deliverOne(t: KitchenTicket): void {
+  elapsed(since: number): string {
+    return elapsedLabel(since, this.deliveriesNow());
+  }
+
+  deliverLine(line: DeliveryLine): void {
     if (this.deliveriesBusy() != null) return;
-    this.deliveriesBusy.set(t.id);
-    this.kitchenTicketsService.markDelivered(t.id).subscribe({
-      next: () => {
-        this.deliveriesBusy.set(null);
-        this.kdsTickets.update((list) => list.map((x) => (x.id === t.id ? { ...x, status: 'delivered' as any } : x)));
-        this.toastService.success('Entrega registrada');
-        this.loadDeliveries();
-      },
-      error: () => {
-        this.deliveriesBusy.set(null);
-        this.toastService.error('No se pudo marcar la entrega');
-      },
-    });
+    this.runDeliveries([line], `i:${line.orderItemId}`);
+  }
+
+  /** «Entregar» de un ticket completo: sus líneas listas, una por una. */
+  deliverGroup(group: DeliveryGroup): void {
+    if (this.deliveriesBusy() != null) return;
+    this.runDeliveries(group.lines, `g:${group.key}`);
   }
 
   async deliverAll(): Promise<void> {
-    const list = this.deliveries();
-    if (list.length === 0 || this.deliveriesBusy() != null) return;
+    const lines = this.deliveryGroups().flatMap((g) => g.lines);
+    if (lines.length === 0 || this.deliveriesBusy() != null) return;
     const ok = await this.dialogService.confirm({
       title: 'Entregar todo',
-      message: `¿Marcar como entregados los ${list.length} tickets pendientes?`,
+      message:
+        lines.length === 1
+          ? '¿Marcar como entregado el ítem listo para entregar?'
+          : `¿Marcar como entregados los ${lines.length} ítems listos para entregar?`,
       confirmText: 'Entregar todo',
       cancelText: 'Cancelar',
       confirmVariant: 'primary',
     });
     if (!ok) return;
-    for (const t of list) {
-      this.deliveriesBusy.set(t.id);
-      await new Promise<void>((resolve) => {
-        this.kitchenTicketsService.markDelivered(t.id).subscribe({
-          next: () => { this.kdsTickets.update((xs) => xs.map((x) => (x.id === t.id ? { ...x, status: 'delivered' as any } : x))); resolve(); },
-          error: () => resolve(),
-        });
+    this.runDeliveries(lines, 'all');
+  }
+
+  /**
+   * Entrega cada línea por la cuenta de su mesa (`markItemDelivered`), en
+   * serie. El backend registra quién y cuándo, y es idempotente: lo que otro
+   * ya entregó no se vuelve a marcar. Cada sesión devuelta reemplaza la local.
+   */
+  private runDeliveries(lines: DeliveryLine[], busyKey: string): void {
+    this.deliveriesBusy.set(busyKey);
+    from(lines)
+      .pipe(
+        concatMap((line) =>
+          this.tablesService.markItemDelivered(line.sessionId, line.orderItemId).pipe(
+            map((session): { session: TableSession | null; error: unknown } => ({
+              session,
+              error: null,
+            })),
+            catchError((error: unknown) => of({ session: null, error })),
+          ),
+        ),
+        tap((r) => {
+          if (r.session) this.applyDeliverySession(r.session);
+        }),
+        toArray(),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((results) => {
+        this.deliveriesBusy.set(null);
+        const failed = results.filter((r) => r.session == null);
+        const done = results.length - failed.length;
+        if (done > 0) {
+          this.toastService.success(
+            done === 1 ? 'Entrega registrada' : `${done} entregas registradas`,
+          );
+        }
+        if (failed.length > 0) {
+          const reason = kitchenMutationErrorText(failed[0].error);
+          this.toastService.error(
+            results.length === 1
+              ? reason
+              : `No se pudieron entregar ${failed.length} ítems: ${reason}`,
+          );
+          // El estado real pudo cambiar (otro mesero, cocina): se relee.
+          this.loadDeliveries();
+        }
       });
-    }
-    this.deliveriesBusy.set(null);
-    this.toastService.success('Entregas registradas');
-    this.loadDeliveries();
+  }
+
+  private applyDeliverySession(session: TableSession): void {
+    this.deliverySessions.update((list) =>
+      list.map((s) => (s.id === session.id ? session : s)),
+    );
   }
 
   onTabChanged(id: string): void {
@@ -336,6 +558,7 @@ export class TablesFloorPageComponent implements OnInit {
     if (view === this.view()) return;
     this.view.set(view);
     if (view === 'deliveries') {
+      this.connectKitchenStream();
       this.loadDeliveries();
     }
     try {
@@ -347,6 +570,15 @@ export class TablesFloorPageComponent implements OnInit {
     afterNextRender(() => this.floorMap()?.refit(), {
       injector: this.injector,
     });
+  }
+
+  /**
+   * El «listo» de cocina viaja por el stream del KDS, no por el de mesas. Se
+   * conecta como en la pantalla de la mesa (idempotente, servicio raíz
+   * compartido con la mesa y las estaciones, que tampoco lo cierran).
+   */
+  private connectKitchenStream(): void {
+    this.kdsSse.connect();
   }
 
   private viewStorageKey(): string {

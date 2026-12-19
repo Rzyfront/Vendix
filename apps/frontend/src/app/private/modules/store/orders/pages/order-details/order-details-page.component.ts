@@ -207,10 +207,12 @@ import {
   AlertBannerComponent,
   DialogService,
   ModalComponent,
+  ReasonChipsComponent,
   ToastService,
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -243,6 +245,7 @@ import {
   type RefundNoteState,
 } from './refund-note-mapping.util';
 import { orderNetTotal } from '../../utils/order-net-total.util';
+import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -1414,6 +1417,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     RouterModule,
     ReactiveFormsModule,
     AlertBannerComponent,
+    ReasonChipsComponent,
     ButtonComponent,
     StoreUserSelectComponent,
     CardComponent,
@@ -1758,14 +1762,28 @@ export class OrderDetailsPageComponent {
     return orderNetTotal(gross, this.orderRefunds());
   });
 
-  /** ¿Queda al menos una línea con saldo reembolsable? Guarda del wizard. */
+  /**
+   * QUI-1300 — propina que falta por devolver (cobrada menos la ya devuelta
+   * en reembolsos completados o en curso). Abre el reembolso solo de propina
+   * aunque todas las líneas ya estén devueltas.
+   */
+  readonly refundTipPending = computed(() =>
+    pendingRefundTip(this.order()?.tip_amount, this.orderRefunds()),
+  );
+
+  /**
+   * ¿Queda saldo reembolsable? Guarda del wizard: al menos una línea con
+   * saldo o propina pendiente por devolver (QUI-1300).
+   */
   readonly hasRefundableBalance = computed(() => {
     const order = this.order();
     if (!order) return false;
     // QUI-1210 S4.2 — also before delivery when the order is fully paid.
     if (!isOrderRefundableNow(order)) return false;
-    return (order.order_items ?? []).some(
-      (item) => this.lineRefundRemaining(item) > 0,
+    return (
+      (order.order_items ?? []).some(
+        (item) => this.lineRefundRemaining(item) > 0,
+      ) || this.refundTipPending() > 0
     );
   });
 
@@ -2038,6 +2056,8 @@ export class OrderDetailsPageComponent {
   resolveRefundContext = signal<RefundRecord | null>(null);
   showReactivateModal = signal(false);
   showRefundModal = signal(false);
+  /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
+  printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
   showDispatchModal = signal(false);
   /** Chooser modal: "con remisión" vs "sin remisión" (single dispatch entry). */
@@ -5310,6 +5330,21 @@ export class OrderDetailsPageComponent {
   readonly cancelRetention = signal<CancelRetentionState | null>(null);
 
   /**
+   * QUI-1308 — texto del motivo de «Cancelar Orden» como signal, para marcar
+   * el motivo rápido que coincide (el `cancelForm` no es reactivo en zoneless).
+   */
+  readonly cancelReasonText = signal('');
+
+  /** QUI-1308 — un motivo rápido llena el campo; sigue siendo editable. */
+  pickCancelReason(reason: string): void {
+    if (this.isProcessingAction()) return;
+    const control = this.cancelForm.get('reason');
+    control?.setValue(reason);
+    control?.markAsDirty();
+    this.cancelReasonText.set(reason);
+  }
+
+  /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
    * template sigue leyendo directo como hoy): procesamiento en vuelo,
    * decisión obligatoria sin elegir o retención del anticipo inválida.
@@ -5334,6 +5369,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     this.cancelForm.reset();
+    this.cancelReasonText.set('');
     this.cancelRetention.set(null);
     this.cancelKitchenDisposition.set('reuse');
     // Liberar is always preselected; the suggestion is only shown as a hint.
@@ -5756,6 +5792,31 @@ export class OrderDetailsPageComponent {
     this.showRefundModal.set(false);
     this.toastService.success('Reembolso procesado exitosamente');
     this.loadData();
+  }
+
+  /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
+  async printRefundTicket(refund: RefundRecord): Promise<void> {
+    if (!this.orderId || this.printingRefundId() !== null) return;
+
+    this.printingRefundId.set(refund.id);
+    try {
+      const ticket = await firstValueFrom(
+        this.ordersService.getRefundTicket(this.orderId, refund.id),
+      );
+      if (!ticket?.html) {
+        this.toastService.error('No se pudo generar el tiquete del reembolso.');
+        return;
+      }
+      await this.documentPrintService.printGatewayHtml(
+        ticket.html,
+        ticket.copies ?? 1,
+      );
+    } catch (err) {
+      console.error('Error printing refund ticket:', err);
+      this.toastService.error('No se pudo imprimir el tiquete del reembolso.');
+    } finally {
+      this.printingRefundId.set(null);
+    }
   }
 
   copyTrackingNumber(): void {
@@ -8238,6 +8299,7 @@ export class OrderDetailsPageComponent {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {

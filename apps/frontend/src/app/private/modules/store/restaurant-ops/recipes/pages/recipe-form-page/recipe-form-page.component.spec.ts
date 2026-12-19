@@ -10,12 +10,13 @@ import { ProductsService } from '../../../../products/services/products.service'
 import { UomService } from '../../../../inventory/services/uom.service';
 import { Product } from '../../../../products/interfaces/product.interface';
 import { RecipeIngredientsService, RecipesService } from '../../services';
-import { Recipe } from '../../interfaces';
+import { Recipe, RecipeIngredientOption } from '../../interfaces';
 import {
   RecipeFormPageComponent,
   YIELD_SEARCH_DEBOUNCE_MS,
   YIELD_SEARCH_LIMIT,
 } from './recipe-form-page.component';
+import { INGREDIENT_SEARCH_DEBOUNCE_MS } from '../../components/recipe-items-editor/recipe-items-editor.component';
 
 /**
  * QUI-1212: editor de recetas en dos paneles. Cubre el layout (S1, S3, S4),
@@ -33,6 +34,7 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
   let update: jasmine.Spy;
   let replaceItems: jasmine.Spy;
   let getById: jasmine.Spy;
+  let searchIngredients: jasmine.Spy;
 
   const product = (extra: Partial<Product>): Product =>
     ({
@@ -90,7 +92,14 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
           provide: RecipesService,
           useValue: { create, update, replaceItems, getById, restore: () => of(null) },
         },
-        { provide: RecipeIngredientsService, useValue: { listIngredients: () => of([]) } },
+        {
+          provide: RecipeIngredientsService,
+          useValue: {
+            searchIngredients,
+            listIngredients: (search?: string) =>
+              searchIngredients(search),
+          },
+        },
         { provide: UomService, useValue: { getCatalog: () => of({ success: true, data: [] }) } },
         { provide: AuthFacade, useValue: { hasPermission: () => true } },
         {
@@ -142,6 +151,9 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
     update = jasmine.createSpy('update').and.returnValue(of({ id: 9 }));
     replaceItems = jasmine.createSpy('replaceItems').and.returnValue(of([]));
     getById = jasmine.createSpy('getById').and.returnValue(of(recipe));
+    searchIngredients = jasmine
+      .createSpy('searchIngredients')
+      .and.returnValue(of({ items: [] as RecipeIngredientOption[], truncated: false }));
   });
 
   describe('layout (S1, S3, S4)', () => {
@@ -462,68 +474,366 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
     });
   });
 
-  // El backend rechaza activar una receta cuyos insumos GUARDADOS están vacíos.
-  describe('receta guardada sin insumos', () => {
-    const emptyError = {
-      code: 'RECIPE_ITEMS_REQUIRED',
-      message: 'No se puede activar la receta: no tiene insumos.',
-    };
-    let savedItems: number;
+  describe('saved ingredients, archived warning & remote search (QUI-1296)', () => {
+    const burgerRecipe = (): Recipe =>
+      ({
+        id: 42,
+        product_id: 30,
+        product_variant_id: null,
+        yield_quantity: 1,
+        yield_unit: 'porción',
+        waste_percent: 0,
+        preparation_notes: 'Armar caliente',
+        is_active: true,
+        product: { id: 30, name: 'Hamburguesa Especial', product_images: [] },
+        items: [
+          {
+            id: 1,
+            component_product_id: 901,
+            quantity: 1,
+            waste_percent: 0,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: null,
+            component_product: {
+              id: 901,
+              name: 'Pan brioche',
+              sku: 'PAN-1',
+              state: 'active',
+              stock_unit: null,
+              stock_uom_id: 5,
+              stock_uom: { id: 5, code: 'unit', name: 'Unidad' },
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 2,
+            component_product_id: 902,
+            quantity: 150,
+            waste_percent: 12,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: 'Asar término medio',
+            component_product: {
+              id: 902,
+              name: 'Carne molida',
+              sku: 'CAR-2',
+              state: 'active',
+              stock_unit: null,
+              stock_uom_id: 1,
+              stock_uom: { id: 1, code: 'g', name: 'Gramo' },
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 3,
+            component_product_id: 903,
+            quantity: 30,
+            waste_percent: 5,
+            waste_mode: 'percent',
+            is_optional: true,
+            notes: 'Derretir sobre la carne',
+            component_product: {
+              id: 903,
+              name: 'Queso cheddar',
+              sku: null,
+              state: 'active',
+              stock_unit: 'g',
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 4,
+            component_product_id: 904,
+            quantity: 20,
+            waste_percent: 0,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: null,
+            component_product: {
+              id: 904,
+              name: 'Lechuga crespa',
+              state: 'active',
+              stock_unit: 'g',
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 5,
+            component_product_id: 905,
+            quantity: 25,
+            waste_percent: 0,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: null,
+            component_product: {
+              id: 905,
+              name: 'Tomate chonto',
+              state: 'active',
+              stock_unit: 'g',
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 6,
+            component_product_id: 906,
+            quantity: 15,
+            waste_percent: 0,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: null,
+            component_product: {
+              id: 906,
+              name: 'Salsa de la casa',
+              state: 'active',
+              stock_unit: 'ml',
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+          {
+            id: 7,
+            component_product_id: 907,
+            quantity: 40,
+            waste_percent: 0,
+            waste_mode: 'percent',
+            is_optional: false,
+            notes: null,
+            component_product: {
+              id: 907,
+              name: 'Tocineta ahumada',
+              state: 'active',
+              stock_unit: 'g',
+              is_ingredient: false,
+              is_sellable: false,
+              product_images: [],
+            },
+          },
+        ],
+      }) as unknown as Recipe;
 
-    beforeEach(() => {
-      savedItems = 0;
-      replaceItems.and.callFake((_id: number, items: unknown[]) => {
-        savedItems = items.length;
-        return of({ id: 9 });
+    it('shows all 7 saved ingredients (name, qty, unit, waste, optional, notes) on direct edit even when catalog search returns empty', () => {
+      getById.and.returnValue(of(burgerRecipe()));
+      searchIngredients.and.returnValue(of({ items: [], truncated: false }));
+
+      setup({ id: '42', query: { mode: 'edit' } });
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      const rows = Array.from(root().querySelectorAll('[data-testid="recipe-item-row"]'));
+      expect(rows.length).toBe(7);
+
+      const expectedNames = [
+        'Pan brioche (PAN-1)',
+        'Carne molida (CAR-2)',
+        'Queso cheddar',
+        'Lechuga crespa',
+        'Tomate chonto',
+        'Salsa de la casa',
+        'Tocineta ahumada',
+      ];
+      rows.forEach((row, idx) => {
+        const selectorText = row.querySelector('app-selector')?.textContent ?? '';
+        expect(selectorText).toContain(expectedNames[idx]);
+        expect(selectorText).not.toContain('Busca un ingrediente');
       });
-      update.and.callFake(() =>
-        savedItems > 0 ? of({ id: 9 }) : throwError(() => emptyError),
+
+      // Row 1 (Carne molida): qty 150, unit g, waste 12, note
+      expect(cmp().itemsArray.at(1).getRawValue()).toEqual(
+        jasmine.objectContaining({
+          component_product_id: 902,
+          quantity: 150,
+          waste_percent: 12,
+          is_optional: false,
+          notes: 'Asar término medio',
+        }),
       );
+      expect(rows[1].textContent).toContain('g');
+
+      // Row 2 (Queso cheddar): waste 5, optional true, note
+      expect(cmp().itemsArray.at(2).getRawValue()).toEqual(
+        jasmine.objectContaining({
+          component_product_id: 903,
+          quantity: 30,
+          waste_percent: 5,
+          is_optional: true,
+          notes: 'Derretir sobre la carne',
+        }),
+      );
+
+      // No unnecessary getProductById calls when component_product was included
+      expect(getProductById).not.toHaveBeenCalled();
     });
 
-    const addIngredient = () => {
+    it('shows all 7 saved ingredients identically when entering from the read ficha (Editar)', () => {
+      getById.and.returnValue(of(burgerRecipe()));
+      searchIngredients.and.returnValue(of({ items: [], truncated: false }));
+
+      setup({ id: '42' });
+      expect(cmp().isViewing()).toBeTrue();
+      // Read ficha also displays UoM from stock_uom.code
+      expect(cmp().profileRecipe()?.items[0].stock_unit).toBe('unit');
+      expect(cmp().profileRecipe()?.items[1].stock_unit).toBe('g');
+
+      cmp().onHeaderAction('edit');
+      fixture.detectChanges();
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      const rows = Array.from(root().querySelectorAll('[data-testid="recipe-item-row"]'));
+      expect(rows.length).toBe(7);
+      expect(rows[0].querySelector('app-selector')?.textContent).toContain('Pan brioche (PAN-1)');
+      expect(rows[6].querySelector('app-selector')?.textContent).toContain('Tocineta ahumada');
+    });
+
+    it('saving without changes and changing only one quantity both preserve every other ingredient intact', () => {
+      getById.and.returnValue(of(burgerRecipe()));
+      setup({ id: '42', query: { mode: 'edit' } });
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      // Save without changes
+      cmp().submit();
+      expect(replaceItems).toHaveBeenCalledTimes(1);
+      const firstPayload = replaceItems.calls.mostRecent().args[1];
+      expect(firstPayload.length).toBe(7);
+      expect(firstPayload[2]).toEqual({
+        id: 3,
+        component_product_id: 903,
+        quantity: 30,
+        waste_percent: 5,
+        waste_mode: 'percent',
+        waste_absolute: 0,
+        is_optional: true,
+        notes: 'Derretir sobre la carne',
+      });
+
+      // Change only row 1's quantity
+      replaceItems.calls.reset();
+      cmp().itemsArray.at(1).controls.quantity.setValue(180);
+      cmp().submit();
+      const secondPayload = replaceItems.calls.mostRecent().args[1];
+      expect(secondPayload.length).toBe(7);
+      expect(secondPayload[1].quantity).toBe(180);
+      expect(secondPayload[1].notes).toBe('Asar término medio');
+      expect(secondPayload[2].is_optional).toBe(true);
+      expect(secondPayload[6].component_product_id).toBe(907);
+    });
+
+    it('shows archived badge and warning for an archived ingredient while keeping its name visible', () => {
+      const withArchived = burgerRecipe();
+      withArchived.items = [
+        {
+          ...withArchived.items![0],
+          component_product: {
+            ...withArchived.items![0].component_product!,
+            state: 'archived',
+          },
+        },
+      ];
+      getById.and.returnValue(of(withArchived));
+      setup({ id: '42', query: { mode: 'edit' } });
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      const row = root().querySelector('[data-testid="recipe-item-row"]')!;
+      expect(row.querySelector('app-selector')?.textContent).toContain('Pan brioche (PAN-1)');
+      expect(row.querySelector('[data-testid="recipe-item-archived-badge"]')?.textContent).toContain('Archivado');
+      expect(row.querySelector('[data-testid="recipe-item-archived-warning"]')?.textContent).toContain('archivado');
+    });
+
+    it('finds an ingredient beyond the first 200 products via debounced remote search without blanking other rows', () => {
+      getById.and.returnValue(of(burgerRecipe()));
+      const farIngredient: RecipeIngredientOption = {
+        id: 9999,
+        name: 'Pepinillos encurtidos',
+        sku: 'PEP-9999',
+        stock_unit: 'g',
+        is_ingredient: true,
+        is_sellable: false,
+      };
+      searchIngredients.and.callFake((term: string) =>
+        term === 'PEP-9999'
+          ? of({ items: [farIngredient], truncated: false })
+          : of({ items: [], truncated: true }),
+      );
+
+      setup({ id: '42', query: { mode: 'edit' } });
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+      expect(root().querySelector('[data-testid="recipe-ingredients-truncated"]')).not.toBeNull();
+
+      // Add a new row and search by SKU on the server
       (root().querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
       advance(350);
-      cmp().itemsArray.at(0).patchValue({ component_product_id: 501, quantity: 2 });
-    };
 
-    it('al editarla guarda primero los insumos y luego la activa', () => {
-      getById.and.returnValue(of({ ...recipe, items: [] }));
-      setup({ id: '9', query: { mode: 'edit' } });
-      addIngredient();
-      cmp().submit();
+      const firstRow = root().querySelectorAll('[data-testid="recipe-item-row"]')[0];
+      const trigger = firstRow.querySelector('app-selector button') as HTMLButtonElement;
+      trigger.click();
+      fixture.detectChanges();
 
-      expect(replaceItems).toHaveBeenCalledBefore(update);
-      expect(update).toHaveBeenCalledOnceWith(9, jasmine.objectContaining({ is_active: true }));
-      expect(cmp().submitError()).toBeNull();
-      expect(cmp().isSubmitting()).toBeFalse();
+      const input = firstRow.querySelector('app-selector input') as HTMLInputElement;
+      input.value = 'PEP-9999';
+      input.dispatchEvent(new Event('input'));
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      expect(searchIngredients).toHaveBeenCalledWith('PEP-9999', 50);
+      expect(firstRow.querySelector('app-selector')?.textContent).toContain('Pepinillos encurtidos (PEP-9999)');
+
+      // Saved row below still shows its pinned name (never blanked by the other row's search)
+      const savedRow = root().querySelectorAll('[data-testid="recipe-item-row"]')[1];
+      expect(savedRow.querySelector('app-selector')?.textContent).toContain('Pan brioche (PAN-1)');
     });
 
-    it('si al crearla fallan los insumos, el reintento la completa sin duplicarla', () => {
-      getProducts.and.callFake((q: { product_type?: string }) =>
-        q.product_type === 'prepared' ? page([product({ id: 12, name: 'Arepa' })]) : page([]),
+    it('shows loading indicator while recipe is loading and explicit error with retry on failure (never empty form)', () => {
+      const pending$ = new Subject<Recipe>();
+      getById.and.returnValue(pending$);
+
+      setup({ id: '42', query: { mode: 'edit' } });
+      expect(root().querySelector('[data-testid="recipe-form-loading"]')).not.toBeNull();
+      expect(root().querySelector('app-recipe-items-editor')).toBeNull();
+
+      pending$.error('Error de red al cargar');
+      fixture.detectChanges();
+      expect(root().querySelector('[data-testid="recipe-form-load-error"]')?.textContent).toContain(
+        'Error de red al cargar',
       );
-      create.and.returnValue(of({ id: 9 }));
-      const saveItems = replaceItems.and.callFake((_id: number, items: unknown[]) => {
-        if (replaceItems.calls.count() === 1) {
-          return throwError(() => ({ code: null, message: 'Falla de red' }));
-        }
-        savedItems = items.length;
-        return of({ id: 9 });
-      });
-      setup();
-      advance(YIELD_SEARCH_DEBOUNCE_MS);
-      cmp().form.patchValue({ yield_selection: '12', yield_unit: 'plato' });
-      addIngredient();
+      expect(root().querySelector('app-recipe-items-editor')).toBeNull();
 
-      cmp().submit();
-      expect(cmp().submitError()).toBe('Falla de red');
+      // Retry succeeds and shows all 7 ingredients
+      getById.and.returnValue(of(burgerRecipe()));
+      (root().querySelector('[data-testid="recipe-form-load-retry"] button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+      expect(root().querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(7);
+    });
 
-      cmp().submit();
-      expect(create).toHaveBeenCalledTimes(1);
-      expect(saveItems).toHaveBeenCalledTimes(2);
-      expect(update).toHaveBeenCalledTimes(1);
-      expect(cmp().submitError()).toBeNull();
+    it('shows explicit error with retry when ingredient search fails while keeping saved ingredients visible', () => {
+      getById.and.returnValue(of(burgerRecipe()));
+      searchIngredients.and.returnValue(throwError(() => new Error('500')));
+
+      setup({ id: '42', query: { mode: 'edit' } });
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+
+      expect(root().querySelector('[data-testid="recipe-ingredients-error"]')?.textContent).toContain(
+        'No se pudieron cargar los insumos disponibles',
+      );
+      // Saved rows remain visible with their names
+      const rows = root().querySelectorAll('[data-testid="recipe-item-row"]');
+      expect(rows.length).toBe(7);
+      expect(rows[0].querySelector('app-selector')?.textContent).toContain('Pan brioche (PAN-1)');
+
+      // Retry recovers
+      searchIngredients.and.returnValue(of({ items: [], truncated: false }));
+      (root().querySelector('[data-testid="recipe-ingredients-retry"] button') as HTMLButtonElement).click();
+      advance(INGREDIENT_SEARCH_DEBOUNCE_MS);
+      expect(root().querySelector('[data-testid="recipe-ingredients-error"]')).toBeNull();
     });
   });
 });

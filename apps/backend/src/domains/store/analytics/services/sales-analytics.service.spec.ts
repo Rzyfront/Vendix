@@ -956,17 +956,17 @@ describe('SalesAnalyticsService', () => {
 
     it('resta lo devuelto y omite la orden cuya propina se devolvió toda', async () => {
       prisma.orders.findMany.mockResolvedValue([
-        // Parcial 50 %: devolvió 5.650 de propina (residuo del reembolso).
+        // Parcial 50 %: devolvió 5.650 de propina (residuo del reembolso con productos).
         tipped(1, 11300, [
-          { amount: 62150, subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0 },
+          { amount: 62150, subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 1 }] },
         ]),
         // Reembolso sin propina: el mesero la conserva entera.
         tipped(2, 1000, [
-          { amount: 5000, subtotal_refund: 5000, tax_refund: 0, shipping_refund: 0 },
+          { amount: 5000, subtotal_refund: 5000, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 2 }] },
         ]),
         // Propina devuelta por completo.
         tipped(3, 2000, [
-          { amount: 12000, subtotal_refund: 10000, tax_refund: 0, shipping_refund: 0 },
+          { amount: 12000, subtotal_refund: 10000, tax_refund: 0, shipping_refund: 0, refund_items: [{ id: 3 }] },
         ]),
       ]);
 
@@ -981,6 +981,25 @@ describe('SalesAnalyticsService', () => {
           }),
         }),
       );
+    });
+
+    it('MINOR-1: un reembolso directo del pago no quita la propina al mesero, pero un reembolso solo de propina sí', async () => {
+      prisma.orders.findMany.mockResolvedValue([
+        // Reembolso directo del pago ($50.000, sin productos y desglose en 0):
+        // supera la propina cobrada ($11.300), así que no se atribuye como propina.
+        tipped(10, 11300, [
+          { amount: 50000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+        ]),
+        // Reembolso solo de propina ($5.000 de $11.300): sí descuenta $5.000.
+        tipped(11, 11300, [
+          { amount: 5000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+        ]),
+      ]);
+
+      const result = await service.getTipsByWaiter(QUERY as any);
+      const row = result.data.find((r) => r.waiter_id === 7)!;
+      expect(row.total_tips).toBe(11300 + 6300);
+      expect(row.tipped_orders_count).toBe(2);
     });
   });
 });

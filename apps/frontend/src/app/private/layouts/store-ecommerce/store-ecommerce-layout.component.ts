@@ -237,7 +237,9 @@ export class StoreEcommerceLayoutComponent {
 
   // Barra única del carrito (móvil, QUI-1227 decisión 11A): URL actual
   // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
-  // carrito usa esta misma barra en vez de un pie propio.
+  // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
+  // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
     '/checkout',
@@ -253,8 +255,6 @@ export class StoreEcommerceLayoutComponent {
     if ((this.cart()?.item_count ?? 0) < 1) return false;
     if (this.table_context.isActive()) return false;
     const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
-    // El detalle de producto ya trae su propia barra sticky de compra.
-    if (path.startsWith('/products/')) return false;
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );

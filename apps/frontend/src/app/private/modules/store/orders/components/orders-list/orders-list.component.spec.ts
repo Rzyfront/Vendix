@@ -46,7 +46,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
         { provide: CurrencyFormatService, useValue: { format: (value: number) => `$ ${value}` } },
         { provide: HttpClient, useValue: { get: () => of({ data: [] }) } },
         { provide: TablesService, useValue: { getFloorMap: () => of([]) } },
-        { provide: AuthFacade, useValue: { isRestaurant: signal(false), isServiceIndustry: signal(false) } },
+        { provide: AuthFacade, useValue: { isRestaurant: signal(false), isServiceIndustry: signal(false), userStore: signal(null) } },
         { provide: ActivatedRoute, useValue: { queryParamMap: NEVER } },
         { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
         { provide: OrdersListSseService, useValue: {
@@ -172,5 +172,52 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const button = cards.queryAll(By.css('.footer-action-btn'))[2];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes'); expect(viewed).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1314 — «Sin pagar»', () => {
+    const filters = () => (component as unknown as { _filters: { pending_balance?: boolean; page?: number } })._filters;
+    const navigatedParams = (): Record<string, unknown> => {
+      const router = TestBed.inject(Router) as unknown as { navigate: jasmine.Spy };
+      return router.navigate.calls.mostRecent().args[1].queryParams;
+    };
+
+    it('el botón filtra por saldo pendiente, vuelve a la página 1 y lo deja en la URL; otro toque lo quita', () => {
+      filters().page = 3;
+      component.togglePendingBalance();
+      expect(component.pendingBalanceFilter()).toBeTrue();
+      expect(filters().pending_balance).toBeTrue();
+      expect(filters().page).toBe(1);
+      expect(component.loadOrders).toHaveBeenCalledTimes(1);
+      expect(navigatedParams()['pending_balance']).toBe('true');
+      expect(component.hasFilters()).toBeTrue();
+
+      component.togglePendingBalance();
+      expect(component.pendingBalanceFilter()).toBeFalse();
+      expect(filters().pending_balance).toBeUndefined();
+      expect(navigatedParams()['pending_balance']).toBeNull();
+      expect(component.hasFilters()).toBeFalse();
+    });
+
+    it('«Limpiar filtros» también lo quita', () => {
+      component.togglePendingBalance();
+      component.clearFilters();
+      expect(component.pendingBalanceFilter()).toBeFalse();
+      expect(filters().pending_balance).toBeUndefined();
+      expect(navigatedParams()['pending_balance']).toBeNull();
+    });
+
+    it('la fila y la tarjeta muestran lo que falta por cobrar, o «—» si no debe nada', () => {
+      const column = component.columns().find((c) => c.key === 'pending_balance');
+      expect(column?.label).toBe('Saldo');
+      expect(column?.transform?.(30000)).toBe('$ 30000');
+      expect(column?.transform?.(0)).toBe('—');
+      expect(column?.cellClass?.(30000)).toContain('text-warning');
+      expect(column?.cellClass?.(0)).not.toContain('text-warning');
+
+      const detail = component.cardConfig().detailKeys?.find((d) => d.key === 'pending_balance');
+      expect(detail?.label).toBe('Saldo');
+      expect(detail?.transform?.(12500)).toBe('$ 12500');
+      expect(detail?.transform?.(null)).toBe('—');
+    });
   });
 });

@@ -96,6 +96,7 @@ interface PinnedSalesFilters {
   date_range?: string;
   table_id?: number;
   dispatchable?: boolean;
+  pending_balance?: boolean;
 }
 
 /**
@@ -184,6 +185,8 @@ export class OrdersListComponent {
   readonly paymentMethods = signal<OrderPaymentMethodOption[]>([]);
   readonly selectedDateRange = signal('');
   readonly dispatchableFilter = signal(false);
+  /** QUI-1314 — botón «Sin pagar»: solo órdenes con saldo por cobrar. */
+  readonly pendingBalanceFilter = signal(false);
   // Carril B - B2: mesa seleccionada (string para empatar con FilterValues;
   // '' = sin filtro, sino el id de la mesa). El numero viaja al backend
   // como table_id en _filters; '' NO viaja porque OrderQueryDto.table_id
@@ -398,6 +401,7 @@ export class OrdersListComponent {
     payment_method_id: undefined,
     date_range: undefined,
     dispatchable: undefined,
+    pending_balance: undefined,
     page: 1,
     limit: 10,
     sort_by: 'created_at',
@@ -614,6 +618,16 @@ export class OrdersListComponent {
         transform: (value: any) => this.currencyService.format(value || 0),
       },
       {
+        // QUI-1314 — lo que falta por cobrar; '—' si no debe nada.
+        key: 'pending_balance',
+        label: 'Saldo',
+        sortable: false,
+        priority: 2,
+        transform: (value: unknown) => this.formatPendingBalance(value),
+        cellClass: (value: unknown) =>
+          Number(value) > 0 ? 'font-semibold text-warning' : 'text-text-secondary',
+      },
+      {
         key: 'created_at',
         label: 'Date',
         sortable: true,
@@ -736,6 +750,12 @@ export class OrdersListComponent {
         infoIconVariant: 'warning',
       });
     }
+    // QUI-1314 — saldo por cobrar también en la tarjeta móvil.
+    detailKeys.push({
+      key: 'pending_balance',
+      label: 'Saldo',
+      transform: (value: unknown) => this.formatPendingBalance(value),
+    });
     detailKeys.push({
       key: 'created_at',
       label: 'Fecha',
@@ -813,6 +833,8 @@ export class OrdersListComponent {
             : undefined,
           dispatchable:
             qp.get('dispatchable') === 'true' ? true : undefined,
+          pending_balance:
+            qp.get('pending_balance') === 'true' ? true : undefined,
           page: qp.get('page') ? Number(qp.get('page')) : 1,
           limit: this._filters.limit ?? 10,
           sort_by: this._filters.sort_by ?? 'created_at',
@@ -858,6 +880,7 @@ export class OrdersListComponent {
             : '',
         );
         this.dispatchableFilter.set(!!this._filters.dispatchable);
+        this.pendingBalanceFilter.set(!!this._filters.pending_balance);
         this.filterValues.set(this.filtersToFilterValues(this._filters));
         if (pinRestored) {
           // El pin restaurado se marca en el round-trip (QUI-744: la key
@@ -878,6 +901,7 @@ export class OrdersListComponent {
             date_range: this._filters.date_range,
             table_id: this._filters.table_id,
             dispatchable: this._filters.dispatchable ?? null,
+            pending_balance: this._filters.pending_balance ?? null,
             page: null,
           });
         } else if (this.isPinned()) {
@@ -1173,9 +1197,16 @@ export class OrdersListComponent {
       this.selectedPaymentMethod() ||
       this.selectedDateRange() ||
       this.dispatchableFilter() ||
+      this.pendingBalanceFilter() ||
       this.selectedTable()
     ),
   );
+
+  /** QUI-1314 — saldo por cobrar de la fila: monto, o '—' si no debe nada. */
+  formatPendingBalance(value: unknown): string {
+    const amount = Number(value) || 0;
+    return amount > 0 ? this.currencyService.format(amount) : '—';
+  }
 
   getEmptyStateTitle(): string {
     return this.hasFilters()
@@ -1273,6 +1304,7 @@ export class OrdersListComponent {
     this.selectedPaymentMethod.set('');
     this.selectedDateRange.set('');
     this.dispatchableFilter.set(false);
+    this.pendingBalanceFilter.set(false);
     this.selectedTable.set('');
     // Reset total: `{}` también suelta el pin (el sync effect del dropdown
     // lo desmarca al copiar la forma vacía).
@@ -1286,6 +1318,7 @@ export class OrdersListComponent {
     this._filters.payment_method_id = undefined;
     this._filters.date_range = undefined;
     this._filters.dispatchable = undefined;
+    this._filters.pending_balance = undefined;
     this._filters.table_id = undefined;
     this._filters.page = 1;
 
@@ -1300,6 +1333,7 @@ export class OrdersListComponent {
       date_range: null,
       table_id: null,
       dispatchable: null,
+      pending_balance: null,
       page: null,
     });
   }
@@ -1323,6 +1357,22 @@ export class OrdersListComponent {
       dispatchable: next || null,
       status: this._filters.status,
     });
+    // Con pin activo, el snapshot fijado sigue al set visible.
+    if (this.isPinned()) this.persistPinnedFilters(true);
+  }
+
+  /**
+   * QUI-1314 — «Sin pagar». A diferencia de «Por enviar» no limpia el estado
+   * del dropdown: el saldo pendiente se combina con cualquier estado (p. ej.
+   * finalizadas con saldo a crédito).
+   */
+  togglePendingBalance(): void {
+    const next = !this.pendingBalanceFilter();
+    this.pendingBalanceFilter.set(next);
+    this._filters.pending_balance = next || undefined;
+    this._filters.page = 1;
+    this.loadOrders();
+    this.updateQuery({ pending_balance: next || null, page: null });
     // Con pin activo, el snapshot fijado sigue al set visible.
     if (this.isPinned()) this.persistPinnedFilters(true);
   }
@@ -1393,6 +1443,7 @@ export class OrdersListComponent {
       if (f.date_range) state.date_range = f.date_range;
       if (f.table_id != null) state.table_id = f.table_id;
       if (f.dispatchable) state.dispatchable = true;
+      if (f.pending_balance) state.pending_balance = true;
       localStorage.setItem(key, JSON.stringify(state));
     } catch {
       // Storage lleno o no disponible: fijar es best-effort, no rompe el filtro.
@@ -1411,7 +1462,8 @@ export class OrdersListComponent {
       has('payment_method_id') ||
       has('date_range') ||
       has('table_id') ||
-      has('dispatchable')
+      has('dispatchable') ||
+      has('pending_balance')
     );
   }
 
@@ -1453,6 +1505,7 @@ export class OrdersListComponent {
       date_range: cleanText(pinned.date_range),
       table_id: cleanId(pinned.table_id),
       dispatchable: pinned.dispatchable === true ? true : undefined,
+      pending_balance: pinned.pending_balance === true ? true : undefined,
       page: 1,
     });
     return true;
@@ -1515,6 +1568,7 @@ export class OrdersListComponent {
                 ? parseFloat(order.grand_total)
                 : order.grand_total,
             net_total: Number(order.net_total ?? order.grand_total) || 0,
+            pending_balance: Number(order.pending_balance) || 0,
             list_state: order.is_partially_refunded
               ? 'partially_refunded'
               : order.state,
@@ -1650,7 +1704,7 @@ export class OrdersListComponent {
    * contra `row.channel`, ambos conscientes de array), la lista está en
    * página 1 con el orden default, y NO hay filtros no-verificables activos
    * (search, payment_status, payment_method, date_range, table,
-   * dispatchable — no se pueden decidir sin re-fetch). En cualquier otro
+   * dispatchable, pending_balance — no se pueden decidir sin re-fetch). En cualquier otro
    * caso se conserva el toast informativo en vez de insertar.
    */
   private matchesLiveOrderFilters(
@@ -1670,7 +1724,8 @@ export class OrdersListComponent {
       f.payment_method_id != null ||
       f.date_range ||
       f.table_id != null ||
-      f.dispatchable
+      f.dispatchable ||
+      f.pending_balance
     ) {
       return false;
     }
@@ -1782,6 +1837,7 @@ export class OrdersListComponent {
           : order.customer_id,
       grand_total: toNum(order.grand_total),
       net_total: toNum(order.net_total ?? order.grand_total),
+      pending_balance: Number(order.pending_balance) || 0,
       list_state: order.is_partially_refunded ? 'partially_refunded' : order.state,
       subtotal_amount: toNum(order.subtotal_amount),
       tax_amount: toNum(order.tax_amount),

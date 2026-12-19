@@ -2363,6 +2363,14 @@ export const ErrorCodes = {
     devMessage:
       'Coupon could not be committed; it may have been consumed by a concurrent charge',
   },
+  // QUI-1307 — la orden de $0 (cupón del 100 %) se cierra sin cobro y su cupón
+  // ya no tiene usos: se bloquea el cierre en vez de regalar otra venta. 409.
+  ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001: {
+    code: 'ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001',
+    httpStatus: 409,
+    devMessage:
+      'El cupón de esta orden ya no tiene usos disponibles. Quítalo de la orden para poder finalizarla.',
+  },
   // CP-POS-CREAR-EDITAR-COBRAR-001 — el servicio detectó que la fila persistida
   // difiere de la respuesta autoritativa. Nunca devolver éxito falso.
   ORD_EDIT_RESPONSE_MISMATCH_001: {
@@ -9596,6 +9604,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'La sesión de mesa está cerrada; no se pueden agregar más items',
+  },
+  // QUI-1313 — la tienda no permite cerrar ni liberar una mesa con saldo por
+  // cobrar (`restaurant.block_close_without_payment`). El mensaje lleva cuánto falta.
+  TABLE_SESSION_UNPAID_BALANCE: {
+    code: 'TABLE_SESSION_UNPAID_BALANCE',
+    httpStatus: 409,
+    devMessage: 'La cuenta de la mesa tiene saldo por cobrar',
   },
   // QUI-1032 — dos meseros guardando la misma nota: la segunda escritura
   // choca contra la versión que leyó y se rechaza en vez de pisar en silencio.

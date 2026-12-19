@@ -25,6 +25,7 @@ import {
   strongestFiscalResponsibility,
 } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
+import { VexChatStore } from '../../state/vex-chat.store';
 import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 import { VEX_COPY } from '../../vex-copy';
 
@@ -288,8 +289,11 @@ interface StepGroup {
 })
 export class VexBatchCardComponent {
   private readonly api = inject(VexApiService);
+  private readonly chatStore = inject(VexChatStore, { optional: true });
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  /** Tracks a batch observed while executing (reload/network drop) so settling triggers continuation once. */
+  private observed_executing = false;
 
   protected readonly copy = VEX_COPY.blocks.write_batch;
 
@@ -388,7 +392,10 @@ export class VexBatchCardComponent {
         next: (batch) => {
           this.apply(batch);
           // Reloaded mid-run: follow it until it settles.
-          if (batch.status === 'executing') this.startPolling();
+          if (batch.status === 'executing') {
+            this.observed_executing = true;
+            this.startPolling();
+          }
         },
         error: () => this.load_error.set(true),
       });
@@ -423,9 +430,14 @@ export class VexBatchCardComponent {
       .approveBatch(id, ids)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ batch }) => {
+        next: ({ batch, replayed }) => {
           this.finish();
           this.apply(batch);
+          if (replayed) {
+            this.informReplayed(batch);
+            return;
+          }
+          this.notifyDecision(batch);
         },
         error: (error: unknown) => {
           this.finish();
@@ -447,9 +459,14 @@ export class VexBatchCardComponent {
       .rejectBatch(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ batch }) => {
+        next: ({ batch, replayed }) => {
           this.busy.set(false);
           this.apply(batch);
+          if (replayed) {
+            this.informReplayed(batch);
+            return;
+          }
+          this.notifyDecision(batch);
         },
         error: (error: unknown) => {
           this.busy.set(false);
@@ -563,7 +580,12 @@ export class VexBatchCardComponent {
           // The approve request failed (network, proxy timeout) while the
           // server keeps running the batch: follow it until it settles, like
           // a reload mid-run does in `load()`.
-          if (batch.status === 'executing') this.startPolling();
+          if (batch.status === 'executing') {
+            this.observed_executing = true;
+            this.startPolling();
+          } else if (TERMINAL_BATCH.includes(batch.status)) {
+            this.notifyDecision(batch);
+          }
         },
       });
   }
@@ -583,9 +605,34 @@ export class VexBatchCardComponent {
           // Never regress a settled card with a late poll response.
           if (batch.status === 'executing' || TERMINAL_BATCH.includes(batch.status)) {
             this.apply(batch);
+            if (this.observed_executing && TERMINAL_BATCH.includes(batch.status)) {
+              this.observed_executing = false;
+              this.notifyDecision(batch);
+            }
           }
         },
         error: () => undefined,
       });
+  }
+
+  private notifyDecision(batch: VexWriteBatch): void {
+    if (!TERMINAL_BATCH.includes(batch.status) || batch.status === 'expired') {
+      return;
+    }
+    this.chatStore?.continueBatchDecision(
+      batch.id,
+      batch.status === 'rejected' ? 'rejected' : 'approved',
+      batch.conversation_id,
+    );
+  }
+
+  private informReplayed(batch: VexWriteBatch): void {
+    if (batch.status === 'expired') {
+      this.toast.warning?.(this.copy.expired);
+    } else if (batch.status === 'rejected') {
+      this.toast.info?.(this.copy.rejected);
+    } else if (batch.summary?.message) {
+      this.toast.info?.(batch.summary.message);
+    }
   }
 }

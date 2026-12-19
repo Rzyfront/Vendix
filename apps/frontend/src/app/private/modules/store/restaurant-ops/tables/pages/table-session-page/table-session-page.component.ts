@@ -11,7 +11,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, interval } from 'rxjs';
+import { finalize, forkJoin, interval, Observable, tap } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -32,6 +32,7 @@ import {
   cancellationTypeForDestination,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
+import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -80,6 +81,8 @@ import { readInsufficientStockItems } from '../../../../../../../core/utils/pars
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+// QUI-1303: «Finalizar orden» tras cerrar una mesa cobrada con todo entregado.
+import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import {
   AddItemsAccountLine,
   AddItemsModalComponent,
@@ -178,6 +181,7 @@ export class TableSessionPageComponent implements OnInit {
   private readonly authFacade = inject(AuthFacade);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
+  private readonly storeOrdersService = inject(StoreOrdersService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -1374,6 +1378,7 @@ export class TableSessionPageComponent implements OnInit {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {
@@ -2075,14 +2080,10 @@ export class TableSessionPageComponent implements OnInit {
         next: () => {
           this.isPaying.set(false);
           this.isPayOpen.set(false);
-          // QUI-704: the table is no longer auto-closed by the POS sale
-          // confirmation — it stays `occupied` until staff explicitly
-          // calls "Cerrar mesa". The toast reflects that the session
-          // is still open after a successful charge.
-          this.toastService.success(
-            'Cobro realizado. La mesa sigue ocupada — ciérrala desde "Cerrar mesa".',
-          );
-          this.router.navigate(['/admin/restaurant-ops/tables']);
+          // QUI-704: the POS sale confirmation does not close the table.
+          // QUI-1303: after the charge the waiter decides (or, with nothing
+          // left to deliver and the bill settled, it closes on its own).
+          this.afterTablePayment(sessionId);
         },
         error: (err: unknown) => {
           this.isPaying.set(false);
@@ -2227,26 +2228,146 @@ export class TableSessionPageComponent implements OnInit {
       })
       .then((confirmed) => {
         if (!confirmed) return;
-        this.isClosing.set(true);
-        this.tablesService
-          .closeSession(id)
+        this.closeSession$(id).subscribe({
+          next: () => this.toastService.success('Mesa cerrada correctamente'),
+          error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+        });
+      });
+  }
+
+  /**
+   * «Cerrar mesa» (`POST table-sessions/:id/close`): el único cierre de la
+   * pantalla, lo usan el botón y el cobro (QUI-1303). Aplica la sesión
+   * devuelta; los mensajes los decide quien llama.
+   */
+  private closeSession$(id: number): Observable<TableSession> {
+    this.isClosing.set(true);
+    return this.tablesService.closeSession(id).pipe(
+      tap((s) => {
+        this.applyServerSession(s);
+        this.seedKitchenStateFromOrder(s);
+        this.loadReassignmentEvidence(s.order_id);
+      }),
+      finalize(() => this.isClosing.set(false)),
+      takeUntilDestroyed(this.destroyRef),
+    );
+  }
+
+  private closeErrorText(err: unknown): string {
+    return typeof err === 'string' ? err : 'Error al cerrar la mesa';
+  }
+
+  // ── Después de cobrar (QUI-1303) ───────────────────────────────────────
+
+  /**
+   * QUI-1303 — después de cobrar desde la mesa se relee la cuenta (el cobro
+   * pudo dejarla saldada o no, y la mesa sigue abierta: QUI-704):
+   *  - saldada y sin nada por entregar → se cierra sola con «Cerrar mesa» y
+   *    la orden se finaliza («Finalizar orden»), sin preguntar;
+   *  - si no → «¿Desea cerrar mesa?» con «No cerrar mesa» / «Sí cerrar mesa».
+   * El cobro ya quedó hecho: nada de esto lo toca ni lo revierte.
+   */
+  private afterTablePayment(sessionId: number): void {
+    this.tablesService
+      .getSession(sessionId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (s) => {
+          this.applyServerSession(s);
+          this.seedKitchenStateFromOrder(s);
+          if (s.closed_at) {
+            this.toastService.success('Cobro realizado');
+            this.leaveToFloor();
+          } else if (s.paid_at && !this.hasPendingDelivery(s)) {
+            this.autoCloseSettledTable(sessionId);
+          } else {
+            this.offerCloseAfterPayment(sessionId);
+          }
+        },
+        // Sin la cuenta fresca no se cierra nada solo: se pregunta.
+        error: () => this.offerCloseAfterPayment(sessionId),
+      });
+  }
+
+  /** ¿Queda alguna línea activa sin entregar al cliente? */
+  private hasPendingDelivery(s: TableSession): boolean {
+    return (s.order?.order_items ?? []).some(
+      (it) =>
+        it.cancelled_at == null &&
+        it.delivered_at == null &&
+        latestKitchenStatus(it) !== 'delivered',
+    );
+  }
+
+  private offerCloseAfterPayment(sessionId: number): void {
+    const name = this.session()?.table?.name;
+    this.dialogService
+      .confirm({
+        title: '¿Desea cerrar mesa?',
+        message: `El cobro se registró. ¿Desea cerrar la mesa${name ? ` «${name}»` : ''}?`,
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+        confirmVariant: 'primary',
+      })
+      .then((confirmed) => {
+        if (!confirmed) {
+          this.toastService.success(
+            'Cobro realizado. La mesa sigue abierta: ciérrala desde «Cerrar mesa».',
+          );
+          this.leaveToFloor();
+          return;
+        }
+        this.closeSession$(sessionId).subscribe({
+          next: () => {
+            this.toastService.success('Cobro realizado y mesa cerrada');
+            this.leaveToFloor();
+          },
+          // La mesa queda abierta en pantalla para que el mesero vea el motivo.
+          error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+        });
+      });
+  }
+
+  /**
+   * Cuenta saldada y todo entregado: «Cerrar mesa» y luego «Finalizar orden»
+   * (el mismo `flow/confirm-delivery` del detalle de la orden, que vuelve a
+   * exigir saldo cero y cocina entregada). Una orden que el cobro ya dejó
+   * finalizada no se toca.
+   */
+  private autoCloseSettledTable(sessionId: number): void {
+    this.closeSession$(sessionId).subscribe({
+      next: (closed) => {
+        const state = closed.order?.state;
+        if (state !== 'processing' && state !== 'delivered') {
+          this.toastService.success('Cobro realizado. Todo estaba entregado: mesa cerrada.');
+          this.leaveToFloor();
+          return;
+        }
+        this.storeOrdersService
+          .flowConfirmDelivery(String(closed.order_id))
           .pipe(takeUntilDestroyed(this.destroyRef))
           .subscribe({
-            next: (s) => {
-              this.isClosing.set(false);
-              this.applyServerSession(s);
-              this.seedKitchenStateFromOrder(s);
-              this.loadReassignmentEvidence(s.order_id);
-              this.toastService.success('Mesa cerrada correctamente');
+            next: () => {
+              this.toastService.success(
+                'Cobro realizado. Todo estaba entregado: mesa cerrada y orden finalizada.',
+              );
+              this.leaveToFloor();
             },
             error: (err: unknown) => {
-              this.isClosing.set(false);
-              this.toastService.error(
-                typeof err === 'string' ? err : 'Error al cerrar la mesa',
+              const reason = (err as { message?: string } | null)?.message;
+              this.toastService.warning(
+                `Mesa cerrada, pero la orden no se pudo finalizar${reason ? `: ${reason}` : '.'} Finalízala desde el detalle de la orden.`,
               );
+              this.leaveToFloor();
             },
           });
-      });
+      },
+      error: (err: unknown) => this.toastService.error(this.closeErrorText(err)),
+    });
+  }
+
+  private leaveToFloor(): void {
+    this.router.navigate(['/admin/restaurant-ops/tables']);
   }
 
   // ── UI helpers ─────────────────────────────────────────────────────────

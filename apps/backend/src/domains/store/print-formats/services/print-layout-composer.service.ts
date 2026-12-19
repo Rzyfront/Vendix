@@ -60,13 +60,30 @@ interface ComposerRefundsSection {
     refunded_on_cancelled_amount?: number;
     nc_covered_amount: number;
     nc_covered_amount_formatted?: string;
+    /** QUI-1300 — desglose acumulado (opcional: ausente en fixtures de paridad). */
+    subtotal_refund?: number;
+    subtotal_refund_formatted?: string;
+    tax_refund?: number;
+    tax_refund_formatted?: string;
+    shipping_refund?: number;
+    shipping_refund_formatted?: string;
+    tip_refund?: number;
+    tip_refund_formatted?: string;
+    order_tip_amount?: number;
+    order_tip_amount_formatted?: string;
   };
   refunds: Array<{
     id: number;
     state: string;
+    state_label?: string;
     amount: number;
     amount_formatted?: string;
     refund_method: string | null;
+    refund_method_label?: string;
+    tip_refund?: number;
+    tip_refund_formatted?: string;
+    date_formatted?: string;
+    processed_by?: string;
     reason: string | null;
   }>;
 }
@@ -1685,7 +1702,10 @@ export class PrintLayoutComposerService {
       | undefined;
     if (!refunds) return '';
     const lines = Array.isArray(refunds.lines) ? refunds.lines : [];
-    if (lines.length === 0) return '';
+    // QUI-1300 — un reembolso solo de propina llega sin líneas pero con su
+    // encabezado: la sección sale sin la tabla de productos.
+    const headers = Array.isArray(refunds.refunds) ? refunds.refunds : [];
+    if (lines.length === 0 && headers.length === 0) return '';
 
     const money = (formatted: unknown, raw: unknown): string =>
       typeof formatted === 'string' && formatted
@@ -1713,31 +1733,111 @@ export class PrintLayoutComposerService {
     const totals = refunds.totals ?? ({} as ComposerRefundsSection['totals']);
     const refundedAmount = Number(totals.refunded_amount || 0);
     const ncCoveredAmount = Number(totals.nc_covered_amount || 0);
-    const grandTotal = Number((data.totals as any)?.grand_total || 0);
+    const dataTotals = (data.totals as any) ?? {};
+    // En órdenes facturadas con propina fuera del total fiscal (`tip_outside_total`),
+    // lo cobrado al cliente es `total_paid` (factura + propina), no `grand_total`.
+    const grandTotal =
+      dataTotals.tip_outside_total && dataTotals.total_paid != null
+        ? Number(dataTotals.total_paid || 0)
+        : Number(dataTotals.grand_total || 0);
     const netTotal =
       grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
 
-    const headers = Array.isArray(refunds.refunds) ? refunds.refunds : [];
     const headerLines = headers
       .map((h) => {
         const reason = h.reason ? ` — ${esc(h.reason)}` : '';
-        return `<div><small class="item-sub" data-element-id="rf_${h.id}" data-section-id="sec_refunds" data-token="custom_variables.refunds.refunds">Reembolso #${esc(h.id)} (${esc(h.state)}): ${esc(money(h.amount_formatted, h.amount))} — ${esc(h.refund_method ?? 'N/A')}${reason}</small></div>`;
+        const hasSpanishMeta =
+          h.state_label != null || h.refund_method_label != null;
+        if (!hasSpanishMeta) {
+          return `<div><small class="item-sub" data-element-id="rf_${h.id}" data-section-id="sec_refunds" data-token="custom_variables.refunds.refunds">Reembolso #${esc(h.id)} (${esc(h.state)}): ${esc(money(h.amount_formatted, h.amount))} — ${esc(h.refund_method ?? 'N/A')}${reason}</small></div>`;
+        }
+        const tipPart =
+          Number(h.tip_refund ?? 0) > 0
+            ? ` · Propina: ${esc(money(h.tip_refund_formatted, h.tip_refund))}`
+            : '';
+        const metaParts = [h.date_formatted, h.processed_by]
+          .filter((part): part is string => !!part)
+          .map((part) => esc(part))
+          .join(' · ');
+        const metaPart = metaParts ? ` · ${metaParts}` : '';
+        return `<div><small class="item-sub" data-element-id="rf_${h.id}" data-section-id="sec_refunds" data-token="custom_variables.refunds.refunds">Reembolso #${esc(h.id)} (${esc(h.state_label ?? h.state)}): ${esc(money(h.amount_formatted, h.amount))} — ${esc(h.refund_method_label ?? h.refund_method ?? 'N/A')}${tipPart}${metaPart}${reason}</small></div>`;
       })
       .join('');
 
-    return `
-      <div class="print-section section-refunds" data-section-id="sec_refunds">
-        <div class="section-label">REEMBOLSOS</div>
-        <table class="print-table">
+    // QUI-1300 — desglose acumulado (solo si el provider lo pobló; omite filas en 0).
+    const hasBreakdownTotals =
+      totals.subtotal_refund != null ||
+      totals.tax_refund != null ||
+      totals.shipping_refund != null ||
+      totals.tip_refund != null ||
+      totals.order_tip_amount != null;
+    const breakdownRows: string[] = [];
+    if (hasBreakdownTotals) {
+      const sub = Number(totals.subtotal_refund || 0);
+      const tax = Number(totals.tax_refund || 0);
+      const ship = Number(totals.shipping_refund || 0);
+      const tip = Number(totals.tip_refund || 0);
+      const orderTip = Number(totals.order_tip_amount || 0);
+      if (sub > 0) {
+        breakdownRows.push(
+          `<tr data-element-id="rf_subtotal" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">` +
+            `<td class="total-label">Productos devueltos:</td>` +
+            `<td class="total-val">${esc(money(totals.subtotal_refund_formatted, sub))}</td>` +
+          `</tr>`,
+        );
+      }
+      if (tax > 0) {
+        breakdownRows.push(
+          `<tr data-element-id="rf_tax" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">` +
+            `<td class="total-label">Impuestos devueltos:</td>` +
+            `<td class="total-val">${esc(money(totals.tax_refund_formatted, tax))}</td>` +
+          `</tr>`,
+        );
+      }
+      if (ship > 0) {
+        breakdownRows.push(
+          `<tr data-element-id="rf_shipping" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">` +
+            `<td class="total-label">Envío devuelto:</td>` +
+            `<td class="total-val">${esc(money(totals.shipping_refund_formatted, ship))}</td>` +
+          `</tr>`,
+        );
+      }
+      if (orderTip > 0 && tip < orderTip) {
+        breakdownRows.push(
+          `<tr data-element-id="rf_tip" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">` +
+            `<td class="total-label">Propina devuelta:</td>` +
+            `<td class="total-val">${esc(money(totals.tip_refund_formatted, tip))} de ${esc(money(totals.order_tip_amount_formatted, orderTip))}</td>` +
+          `</tr>`,
+        );
+      } else if (tip > 0) {
+        breakdownRows.push(
+          `<tr data-element-id="rf_tip" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">` +
+            `<td class="total-label">Propina devuelta:</td>` +
+            `<td class="total-val">${esc(money(totals.tip_refund_formatted, tip))}</td>` +
+          `</tr>`,
+        );
+      }
+    }
+
+    // Con líneas la salida es byte-idéntica a la de siempre (fixtures de paridad).
+    const productsTable =
+      lines.length > 0
+        ? `<table class="print-table">
           <thead>
             <tr><th style="text-align: left;">Producto</th><th style="text-align: center;">Cant. devuelta</th><th style="text-align: right;">Monto</th></tr>
           </thead>
           <tbody>${lineRows}</tbody>
         </table>
-        ${headerLines}
+        `
+        : '';
+
+    return `
+      <div class="print-section section-refunds" data-section-id="sec_refunds">
+        <div class="section-label">REEMBOLSOS</div>
+        ${productsTable}${headerLines}
         <table class="totals-table">
-          <tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Reembolsado:</td>
             <td class="total-val discount">-${esc(money(totals.refunded_amount_formatted, refundedAmount))}</td>
           </tr>

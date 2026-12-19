@@ -50,6 +50,25 @@
             <app-icon slot="icon" name="truck" [size]="16"></app-icon>
             Por enviar
           </app-button>
+
+          <app-button
+            [variant]="pendingBalanceFilter() ? 'primary' : 'outline'"
+            size="md"
+            [iconOnlyMobile]="true"
+            customClasses="!h-10 !w-10 !px-0 !shadow-none sm:!h-11 sm:!w-11 md:!h-11 md:!w-auto md:!px-4"
+            class="shrink-0"
+            [ariaLabel]="pendingBalanceFilter() ? 'Quitar filtro Sin pagar' : 'Filtrar Sin pagar'"
+            [ariaPressed]="pendingBalanceFilter()"
+            [attr.title]="
+              pendingBalanceFilter()
+                ? 'Mostrando solo órdenes con saldo por cobrar — clic para quitar el filtro'
+                : 'Ver solo las órdenes sin pagar o pagadas en parte'
+            "
+            (clicked)="togglePendingBalance()"
+          >
+            <app-icon slot="icon" name="hand-coins" [size]="16"></app-icon>
+            Sin pagar
+          </app-button>
         </div>
       </div>
     </div>

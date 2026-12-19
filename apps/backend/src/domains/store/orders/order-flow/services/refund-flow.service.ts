@@ -82,6 +82,7 @@ import {
   REFUND_ITEMS_NET_SELECT,
   refundedOnCancelledLines,
 } from '../../shared/refund-cancelled-lines.util';
+import { refundTipCents } from '../utils/refund-tip.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -1007,6 +1008,8 @@ export class RefundFlowService {
       include_shipping: dto.include_shipping,
       include_pending_states: true,
       include_tip: dto.include_tip === true,
+      ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
+      ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
     });
   }
 
@@ -1064,17 +1067,31 @@ export class RefundFlowService {
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
-    const calculation = await this.calculationService.calculate({
+    let calculation = await this.calculationService.calculate({
       order_id: orderId,
       items: dto.items,
       include_shipping: dto.include_shipping,
       include_pending_states: true,
       include_tip: dto.include_tip === true,
+      ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
+      ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
     });
+    // QUI-1300 — sin productos, el reembolso solo existe para devolver la
+    // propina que quedó pendiente: sin propina no hay nada que devolver y
+    // nunca se registra un reembolso de $0.
+    if (
+      (calculation.items ?? []).length === 0 &&
+      Math.round(Number(calculation.total_refund) * 100) <= 0
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.REF_VALIDATE_001,
+        'Elige al menos un producto o una propina por devolver.',
+      );
+    }
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
     // resultado sin el campo) es exactamente `total_refund`.
-    const cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
+    let cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
 
     // QUI-1210 S4 — an undelivered retail line never reached the customer:
     // «sin devolución» would drop stock that is still in the store, so it
@@ -1289,19 +1306,40 @@ export class RefundFlowService {
           // check freezes the lines (ORD_INVOICED_LOCKED_001).
           await assertOrderNotInvoiceLocked(tx, orderId);
         }
-        // Re-validate the same request against the pending-aware ceiling.
-        // Throws on breach; the persisted amounts stay the deterministic
-        // outer breakdown (order lines are immutable once sold).
-        await this.calculationService.calculate(
+        // Re-validate the same request against the pending-aware ceiling under
+        // the order row lock (`FOR UPDATE`). QUI-1300: si otro reembolso
+        // concurrente cambió la propina pendiente o el saldo disponible entre
+        // el pre-cálculo y el lock, se rechaza antes de persistir para evitar
+        // devolver de más o entregar un monto distinto al confirmado.
+        const txCalculation = await this.calculationService.calculate(
           {
             order_id: orderId,
             items: dto.items,
             include_shipping: dto.include_shipping,
             include_pending_states: true,
             include_tip: dto.include_tip === true,
+            ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
+            ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
           },
           tx,
         );
+        if (txCalculation) {
+          const preTotalCents = Math.round(Number(calculation.total_refund ?? 0) * 100);
+          const txTotalCents = Math.round(Number(txCalculation.total_refund ?? 0) * 100);
+          const preTipCents = Math.round(Number(calculation.tip_refund ?? 0) * 100);
+          const txTipCents = Math.round(Number(txCalculation.tip_refund ?? 0) * 100);
+          if (txTotalCents !== preTotalCents || txTipCents !== preTipCents) {
+            throw new VendixHttpException(
+              ErrorCodes.REF_VALIDATE_001,
+              'El saldo disponible de la orden cambió mientras se procesaba el reembolso. Vuelve a calcular el resumen e intenta de nuevo.',
+            );
+          }
+          calculation = {
+            ...txCalculation,
+            items: calculation.items,
+          };
+          cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
+        }
 
         // Step 2 (CP-REFUND-FLOW-REDESIGN) — settled legs under the claim.
         // `partially_refunded` belongs to the search: after a first partial
@@ -1717,6 +1755,9 @@ export class RefundFlowService {
               include: {
                 order_items: true,
               },
+            },
+            users: {
+              select: { id: true, first_name: true, last_name: true },
             },
           },
         });
@@ -3346,6 +3387,7 @@ export class RefundFlowService {
         .minus(new Prisma.Decimal(refund.withholding_reversed ?? 0))
         .toDecimalPlaces(2)
         .toNumber();
+      const manualTipAmount = refundTipCents(refund) / 100;
       try {
         this.eventEmitter.emit('refund.completed', {
           refund_id: refundId, order_id: orderId,
@@ -3361,6 +3403,7 @@ export class RefundFlowService {
           refund_method: payoutChannel!,
           effective_channel: effectiveChannel!,
           accounting_delivery: 'manual_durable',
+          ...(manualTipAmount > 0 ? { tip_amount: manualTipAmount } : {}),
         });
       } catch (error) {
         this.logger.error(`Refund #${refundId} cache invalidation event failed: ${error}`);

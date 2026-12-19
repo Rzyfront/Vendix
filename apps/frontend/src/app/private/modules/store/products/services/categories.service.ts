@@ -34,6 +34,13 @@ interface PaginatedApiResponse<T> {
   meta?: PaginationMeta;
 }
 
+/** QUI-1315 — categoría principal (sin montos: solo lo que filtra). */
+export interface TopSellingCategory {
+  id: number;
+  name: string;
+  product_count: number;
+}
+
 export interface CategoryImageUploadResponse {
   key: string;
   url: string;
@@ -72,6 +79,23 @@ export class CategoriesService {
       >(`${this.apiUrl}/store/categories`, { params })
       .pipe(
         map((response) => response.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
+   * QUI-1315 — Categorías principales de la tienda (por ventas de los últimos
+   * 90 días; sin ventas, por número de productos) para los filtros rápidos de
+   * la lista de productos.
+   */
+  getTopSellingCategories(limit: number): Observable<TopSellingCategory[]> {
+    const params = new HttpParams().set('limit', String(limit));
+    return this.http
+      .get<
+        ApiResponse<TopSellingCategory[]>
+      >(`${this.apiUrl}/store/categories/top-selling`, { params })
+      .pipe(
+        map((response) => response.data ?? []),
         catchError(this.handleError),
       );
   }

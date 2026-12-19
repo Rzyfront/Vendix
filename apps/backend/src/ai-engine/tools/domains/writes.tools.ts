@@ -1014,6 +1014,15 @@ export function createProductWriteTools(
     label: string;
     initialStock: number;
     costPrice: number | null;
+    stockUom: { id: number; code: string; name: string } | null;
+  }
+
+  function normalizeUomToken(value: string): string {
+    return value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
   }
 
   async function resolveNewProduct(
@@ -1060,6 +1069,57 @@ export function createProductWriteTools(
         name,
         'product_type solo acepta "physical" (producto físico), "service" (servicio) o "prepared" (plato o preparación).',
       );
+    }
+
+    const isIngredient =
+      typeof args.is_ingredient === 'boolean' ? args.is_ingredient : undefined;
+    if (isIngredient === true && productType === ProductType.SERVICE) {
+      return failure(
+        name,
+        'Un servicio no puede marcarse como insumo de receta.',
+        'Usa product_type "physical" o "prepared" para crear un insumo.',
+      );
+    }
+
+    let stockUom: { id: number; code: string; name: string } | null = null;
+    if (args.stock_unit !== undefined && args.stock_unit !== null) {
+      const rawUnit = cleanString(args.stock_unit);
+      if (!rawUnit) {
+        return failure(
+          name,
+          'stock_unit no puede ir vacío.',
+          'Indica un código válido del catálogo de unidades (ej. "g", "kg", "ml", "L", "unit").',
+        );
+      }
+      const catalog = await productsService.listActiveStockUomsForAgent();
+      const needleLower = rawUnit.toLowerCase();
+      const needleNormalized = normalizeUomToken(rawUnit);
+      const matched =
+        catalog.find((u) => u.code.toLowerCase() === needleLower) ??
+        catalog.find((u) => normalizeUomToken(u.name) === needleNormalized);
+      const eligibleList = catalog
+        .filter((u) => u.is_stock_eligible)
+        .map((u) => `${u.code} (${u.name})`)
+        .join(', ');
+      if (!matched) {
+        return failure(
+          name,
+          `La unidad de medida "${rawUnit}" no existe en el catálogo.`,
+          eligibleList
+            ? `Usa una unidad válida del catálogo: ${eligibleList}.`
+            : 'Usa una unidad válida del catálogo de unidades de medida.',
+        );
+      }
+      if (!matched.is_stock_eligible) {
+        return failure(
+          name,
+          `${matched.name} (${matched.code}) no puede ser la unidad de inventario porque su factor de conversión no es entero.`,
+          eligibleList
+            ? `Usa una unidad exacta del catálogo: ${eligibleList}.`
+            : 'Usa una unidad exacta de inventario (ej. g, ml, unit).',
+        );
+      }
+      stockUom = { id: matched.id, code: matched.code, name: matched.name };
     }
 
     const initialStock = toNumberOrNull(args.initial_stock) ?? 0;
@@ -1143,6 +1203,12 @@ export function createProductWriteTools(
       ...(typeof args.is_sellable === 'boolean' && {
         is_sellable: args.is_sellable,
       }),
+      ...(isIngredient !== undefined && {
+        is_ingredient: isIngredient,
+      }),
+      ...(stockUom && {
+        stock_uom_id: stockUom.id,
+      }),
       ...(typeof args.available_for_ecommerce === 'boolean' && {
         available_for_ecommerce: args.available_for_ecommerce,
       }),
@@ -1162,7 +1228,13 @@ export function createProductWriteTools(
 
     return {
       ok: true,
-      value: { dto: checked.dto, label: name, initialStock, costPrice },
+      value: {
+        dto: checked.dto,
+        label: name,
+        initialStock,
+        costPrice,
+        stockUom,
+      },
     };
   }
 
@@ -1412,7 +1484,7 @@ export function createProductWriteTools(
       domain: 'products',
       requiresConfirmation: true,
       description:
-        'Da de alta un producto o servicio nuevo en el catálogo de la tienda. Pide siempre al usuario el nombre y el precio de venta SIN impuestos; el resto (costo, SKU, código de barras, categoría, marca) es opcional. Puede cargar unas existencias iniciales en la bodega por defecto con initial_stock. Antes de crear, usa find_product para asegurarte de que no exista ya con otro nombre — un catálogo con duplicados rompe los informes. No crea variantes ni asigna impuestos: eso se hace después en el módulo de productos.',
+        'Da de alta un producto o servicio nuevo en el catálogo de la tienda. Pide siempre al usuario el nombre y el precio de venta SIN impuestos; el resto (costo, SKU, código de barras, categoría, marca) es opcional. Si creas un insumo para una receta de restaurante (no se vende al público), márcalo siempre con is_ingredient: true, is_sellable: false, base_price: 0 y su unidad de medida en stock_unit (p. ej. "g", "kg", "ml", "L", "unit", "lb"). Puede cargar unas existencias iniciales en la bodega por defecto con initial_stock. Antes de crear, usa find_product para asegurarte de que no exista ya con otro nombre — un catálogo con duplicados rompe los informes. No crea variantes ni asigna impuestos: eso se hace después en el módulo de productos.',
       parameters: {
         type: 'object',
         properties: {
@@ -1460,7 +1532,17 @@ export function createProductWriteTools(
           is_sellable: {
             type: 'boolean',
             description:
-              'Si se puede vender directamente. false lo marca como insumo interno (restaurantes).',
+              'Si se puede vender directamente al público. Para un insumo de receta que no se vende, envía is_ingredient: true junto con is_sellable: false (y base_price: 0).',
+          },
+          is_ingredient: {
+            type: 'boolean',
+            description:
+              'Si es true, marca el producto como insumo/ingrediente para recetas (restaurantes). Para insumos de receta que no se venden al público, combínalo con is_sellable: false y stock_unit.',
+          },
+          stock_unit: {
+            type: 'string',
+            description:
+              'Código de la unidad de medida de inventario del catálogo (ej. "g", "kg", "lb", "ml", "L", "unit", "mm", "cm", "m"). En insumos para receta inclúyelo siempre; se valida contra el catálogo existente y debe ser elegible para stock.',
           },
           available_for_ecommerce: {
             type: 'boolean',
@@ -1491,7 +1573,7 @@ export function createProductWriteTools(
           );
         }
 
-        const { dto, label, initialStock, costPrice } = resolved.value;
+        const { dto, label, initialStock, costPrice, stockUom } = resolved.value;
         const changes: ToolPreview['changes'] = [
           { field: 'name', label: 'Nombre', from: null, to: dto.name },
           {
@@ -1526,6 +1608,30 @@ export function createProductWriteTools(
           from: null,
           to: dto.product_type,
         });
+        if (dto.is_ingredient !== undefined) {
+          changes.push({
+            field: 'is_ingredient',
+            label: 'Insumo para recetas',
+            from: null,
+            to: dto.is_ingredient ? 'Sí' : 'No',
+          });
+        }
+        if (dto.is_sellable !== undefined) {
+          changes.push({
+            field: 'is_sellable',
+            label: 'Vendible',
+            from: null,
+            to: dto.is_sellable ? 'Sí' : 'No',
+          });
+        }
+        if (stockUom) {
+          changes.push({
+            field: 'stock_uom_id',
+            label: 'Unidad de medida',
+            from: null,
+            to: `${stockUom.name} (${stockUom.code})`,
+          });
+        }
         if (initialStock > 0) {
           changes.push({
             field: 'stock_quantity',
@@ -1536,9 +1642,18 @@ export function createProductWriteTools(
         }
 
         const warnings: string[] = [];
-        if (costPrice !== null && dto.base_price <= costPrice) {
+        if (
+          dto.is_sellable !== false &&
+          costPrice !== null &&
+          dto.base_price <= costPrice
+        ) {
           warnings.push(
             `El precio de venta (${dto.base_price}) no supera al costo (${costPrice}): el producto se vendería a pérdida.`,
+          );
+        }
+        if (dto.is_ingredient === true && !stockUom) {
+          warnings.push(
+            'El insumo se creará sin unidad de medida; indícala en stock_unit (p. ej. "g", "ml", "unit") para que aparezca en las recetas.',
           );
         }
         if (initialStock > 0) {
@@ -1554,7 +1669,9 @@ export function createProductWriteTools(
           message:
             warnings.length > 0
               ? warnings.join(' ')
-              : 'El producto se crea activo y sin impuestos asignados; revisa sus impuestos en el módulo de productos.',
+              : dto.is_ingredient === true && dto.is_sellable === false
+                ? 'El insumo se crea activo para usar en recetas y no se publicará a la venta.'
+                : 'El producto se crea activo y sin impuestos asignados; revisa sus impuestos en el módulo de productos.',
           domain: 'products',
         };
       },
@@ -1577,6 +1694,18 @@ export function createProductWriteTools(
               sku: created?.sku ?? null,
               base_price: resolved.value.dto.base_price,
               product_type: resolved.value.dto.product_type,
+              is_ingredient:
+                created?.is_ingredient ??
+                Boolean(resolved.value.dto.is_ingredient),
+              is_sellable:
+                created?.is_sellable ??
+                (resolved.value.dto.is_sellable ?? true),
+              stock_uom_id:
+                created?.stock_uom_id ??
+                resolved.value.dto.stock_uom_id ??
+                null,
+              stock_unit:
+                resolved.value.stockUom?.code ?? created?.stock_unit ?? null,
               initial_stock: resolved.value.initialStock,
             },
             next_step:

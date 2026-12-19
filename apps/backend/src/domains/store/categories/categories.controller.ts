@@ -22,6 +22,7 @@ import {
   UpdateCategoryDto,
   CategoryQueryDto,
   AssignProductsDto,
+  TopSellingCategoriesQueryDto,
 } from './dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -96,6 +97,25 @@ export class CategoriesController {
     return this.responseService.success(
       result.data || result,
       'Búsqueda de categorías completada',
+    );
+  }
+
+  /**
+   * QUI-1315 — Categorías principales (por ventas; sin ventas, por número de
+   * productos) para los filtros rápidos de la lista de productos. Va antes de
+   * `:id` para que `top-selling` no caiga en `ParseIntPipe`.
+   */
+  @ApiOperation({
+    summary:
+      'Listar las categorías que más venden en la tienda (filtros rápidos de productos)',
+  })
+  @Get('top-selling')
+  @Permissions('store:categories:read')
+  async topSelling(@Query() query: TopSellingCategoriesQueryDto) {
+    const result = await this.categoriesService.getTopSelling(query.limit);
+    return this.responseService.success(
+      result,
+      'Categorías principales obtenidas exitosamente',
     );
   }
 

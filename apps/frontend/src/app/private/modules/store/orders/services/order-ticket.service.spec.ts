@@ -362,4 +362,33 @@ describe('OrderTicketService — neto con reembolsos', () => {
     ]);
     expect(section).toEqual(jasmine.objectContaining({ refunded_total: 30, net_total: 70 }));
   });
+
+  it('MINOR-2: cuenta el reembolso solo de propina en el total reembolsado y el neto, sin contar reembolsos directos del pago', () => {
+    const tipOrder = (items: Partial<OrderItem>[], refunds: Order['refunds']) =>
+      service.toTicketData({
+        id: 8,
+        order_number: 'POS-0008',
+        state: 'finished',
+        grand_total: 124300,
+        tip_amount: 11300,
+        created_at: '2026-08-27T14:15:00.000Z',
+        order_items: items,
+        payments: [],
+        refunds,
+      } as unknown as Order).refunds;
+
+    // Reembolso 1: productos ($113.000) + $5.000 propina; Reembolso 2: solo propina ($6.300).
+    const twoSteps = tipOrder([line(1, 113000, null)], [
+      { state: 'completed', amount: 118000, subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0, refund_items: [{ refund_amount: 113000 }] },
+      { state: 'completed', amount: 6300, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+    ]);
+    expect(twoSteps).toEqual(jasmine.objectContaining({ refunded_total: 124300, net_total: 0 }));
+
+    // Reembolso solo de propina sin productos reembolsados aún; el reembolso directo ($50.000) no se cuenta.
+    const tipOnlyWithDirect = tipOrder([], [
+      { state: 'completed', amount: 5000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+      { state: 'completed', amount: 50000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+    ]);
+    expect(tipOnlyWithDirect).toEqual(jasmine.objectContaining({ refunded_total: 5000, net_total: 119300 }));
+  });
 });

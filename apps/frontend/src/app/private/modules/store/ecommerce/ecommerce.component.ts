@@ -26,7 +26,10 @@ import {
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { selectStoreSettings } from '../../../../core/store/auth/auth.selectors';
+import {
+  selectStoreSettings,
+  selectUserStore,
+} from '../../../../core/store/auth/auth.selectors';
 import { ShippingMethodsService } from '../settings/shipping/services/shipping-methods.service';
 import { EcommerceService } from './services/ecommerce.service';
 import { ProductService } from '../products/services/product.service';
@@ -407,6 +410,30 @@ export class EcommerceComponent {
    * para que el comercio vea y conserve lo que eligió.
    */
   readonly crossSellProductOptions = signal<SelectorOption[]>([]);
+  /** QUI-1310: opciones del logo del slider. */
+  readonly sliderLogoShapeOptions: SelectorOption[] = [
+    { value: 'circle', label: 'Circular' },
+    { value: 'rounded', label: 'Semicuadrada' },
+  ];
+  readonly sliderLogoPositionOptions: SelectorOption[] = [
+    { value: 'left', label: 'Izquierda' },
+    { value: 'right', label: 'Derecha' },
+  ];
+  /** Zoneless: se lee del valor del formulario como señal, no de `.value`. */
+  readonly sliderProfileLogoEnabled = computed(
+    () => this.formValueSignal()?.slider?.profile_logo?.enabled === true,
+  );
+  /** Tienda de la sesión (su `logo_url` es el logo propio de la tienda). */
+  private readonly userStore = this.store.selectSignal(selectUserStore);
+  /**
+   * QUI-1310: hay un logo que el slider puede mostrar: el de Inicio o el
+   * logo propio de la tienda (la tienda en línea usa los dos, nunca el de
+   * Vendix). Sin ninguno, el panel avisa que hay que subirlo.
+   */
+  readonly hasStoreLogo = computed(
+    (): boolean => !!this.logoPreview() || !!this.userStore()?.logo_url,
+  );
+
   readonly sliderActionOptions: Array<{
     value: SliderActionType;
     label: string;
@@ -590,6 +617,13 @@ export class EcommerceComponent {
       slider: this.fb.group({
         enable: [false],
         photos: this.fb.array([]),
+        // QUI-1310: logo de la tienda como foto de perfil del slider.
+        // Apagado por defecto; circular y a la izquierda si se activa.
+        profile_logo: this.fb.group({
+          enabled: [false],
+          shape: ['circle'],
+          position: ['left'],
+        }),
       }),
 
       // Secciones del inicio

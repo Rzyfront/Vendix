@@ -178,6 +178,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'credit_sale.created': doc('Venta a crédito', 'order'),
   'lodging.folio_sale': doc('Venta de hospedaje', 'order'),
   'lodging.folio_sale_settlement': doc('Venta de hospedaje', 'order'),
+  'order.zero_total_sale': doc('Venta sin cobro', 'order'),
   // Pagos
   'payment.received': doc('Pago', 'payment'),
   'payment.voided': doc('Pago anulado', 'payment'),
