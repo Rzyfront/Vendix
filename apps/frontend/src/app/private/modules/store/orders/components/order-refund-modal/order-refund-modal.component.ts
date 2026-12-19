@@ -18,6 +18,7 @@ import { SelectorComponent, SelectorOption } from '../../../../../../shared/comp
 import { StepsLineComponent, StepsLineItem } from '../../../../../../shared/components/steps-line/steps-line.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
+import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import {
   Order,
@@ -34,6 +35,19 @@ import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+/**
+ * QUI-1317 — motivos rápidos del reembolso. Tocar uno llena «Razón del
+ * reembolso», que sigue siendo editable y obligatorio.
+ */
+export const REFUND_REASON_PRESETS: readonly string[] = [
+  'Producto defectuoso',
+  'Pedido equivocado',
+  'Cliente insatisfecho',
+  'Cobro duplicado',
+  'Demora en la entrega',
+  'Otro',
+];
 
 /**
  * QUI-1300 — validación pura del valor escrito en «Otro valor» para la propina.
@@ -119,6 +133,7 @@ interface RefundItemState {
     StepsLineComponent,
     TextareaComponent,
     InputComponent,
+    ReasonChipsComponent,
     CurrencyPipe,
   ],
   template: `
@@ -318,16 +333,25 @@ interface RefundItemState {
             </p>
           }
 
-          <!-- Reason -->
+          <!-- Reason: QUI-1317 — motivos rápidos encima del campo. -->
           @if (refundItems().length > 0 || canRefundTipOnly()) {
-            <app-textarea
-              label="Razón del reembolso"
-              [required]="true"
-              [ngModel]="reason()"
-              (ngModelChange)="reason.set($event)"
-              [rows]="2"
-              placeholder="Describe la razón del reembolso..."
-            ></app-textarea>
+            <div class="space-y-2 min-w-0">
+              <app-reason-chips
+                [reasons]="reasonPresets"
+                [selected]="reason()"
+                [disabled]="isProcessing()"
+                label="Motivos rápidos del reembolso"
+                (picked)="reason.set($event)"
+              />
+              <app-textarea
+                label="Razón del reembolso"
+                [required]="true"
+                [ngModel]="reason()"
+                (ngModelChange)="reason.set($event)"
+                [rows]="2"
+                placeholder="Describe la razón del reembolso..."
+              ></app-textarea>
+            </div>
           }
         }
 
@@ -846,6 +870,7 @@ export class OrderRefundModalComponent {
   // estado vacío explícito del paso 1.
   itemsLoaded = signal(false);
   reason = signal('');
+  readonly reasonPresets = REFUND_REASON_PRESETS;
   notes = '';
   includeShipping = signal(false);
   /** QUI-1300 — modo de propina: 'full' (por defecto), 'amount' o 'none'. */
