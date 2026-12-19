@@ -946,7 +946,12 @@ export class TablesService {
       bookingsByTable.set(b.table_id!, arr);
     }
 
-    return tables.map(({ table_waiters, ...t }): FloorMapTable => {
+    return tables.map((row): FloorMapTable => {
+      // El cliente con scope devuelve `any`: sin este tipo, el resto de la
+      // desestructuración pierde los campos de la mesa.
+      const { table_waiters, ...t } = row as FloorMapTable & {
+        table_waiters?: Array<{ user_id: number }>;
+      };
       const active = activeByTable.get(t.id) ?? null;
       return {
         ...t,
