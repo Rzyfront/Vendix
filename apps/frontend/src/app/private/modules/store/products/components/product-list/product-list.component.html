@@ -39,23 +39,51 @@
           }
 
           <app-options-dropdown class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-            [filters]="visibleFilterConfigs()" [filterValues]="filterValues" [actions]="dropdownActions()" [isLoading]="isLoading()"
+            [filters]="visibleFilterConfigs()" [filterValues]="filterValues()" [actions]="dropdownActions()" [isLoading]="isLoading()"
             (filterChange)="onFilterChange($event)" (clearAllFilters)="clearFilters()"
             (actionClick)="onActionClick($event)"></app-options-dropdown>
         </div>
       </div>
     </div>
 
-    <!-- Pestañas por naturaleza de uso: Venta · Insumos · Uso interno (todas las industrias). -->
-    <div class="px-2 md:px-6 pt-1 md:pt-3">
-      <app-scrollable-tabs
-        size="sm"
-        ariaLabel="Naturaleza del producto"
-        [tabs]="natureTabs()"
-        [activeTab]="activeNature()"
-        (tabChange)="onNatureTabChange($event)"
-      ></app-scrollable-tabs>
-    </div>
+    <!--
+      QUI-1315 — una sola fila desplazable (flechas o dedo), sin padding:
+      naturaleza (Todos · Venta · Insumos · Uso interno) | categorías
+      principales por ventas. La categoría usa el mismo filtro del menú de
+      opciones; su carga o su error nunca tapan la lista.
+    -->
+    <app-scrollable-tabs
+      size="sm"
+      ariaLabel="Filtros rápidos de productos"
+      tabTestIdPrefix="product-filter-"
+      [tabs]="filterTabs()"
+      [activeTab]="activeNature()"
+      [extraActiveTabs]="activeCategoryTabs()"
+      (tabChange)="onFilterTabChange($event)"
+    >
+      @if (topCategoriesStatus() === 'loading') {
+        <span
+          class="flex items-center gap-1 shrink-0 ml-1 pl-1.5 border-l border-border"
+          role="status"
+          aria-label="Cargando categorías"
+          data-testid="top-categories-loading"
+        >
+          <span class="h-6 w-16 rounded-xl bg-muted/15 animate-pulse"></span>
+          <span class="h-6 w-20 rounded-xl bg-muted/15 animate-pulse"></span>
+        </span>
+      } @else if (topCategoriesStatus() === 'error') {
+        <button
+          type="button"
+          class="flex items-center gap-1 shrink-0 ml-1 px-2.5 py-1.5 rounded-xl bg-surface text-[11px] font-medium text-text-secondary hover:text-text-primary whitespace-nowrap border border-border"
+          title="No se pudieron cargar las categorías"
+          data-testid="top-categories-retry"
+          (click)="retryTopCategories.emit()"
+        >
+          <app-icon name="refresh" [size]="12"></app-icon>
+          <span>Reintentar categorías</span>
+        </button>
+      }
+    </app-scrollable-tabs>
 
     <!-- Estado de Carga -->
     @if (isLoading()) {
