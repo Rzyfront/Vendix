@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
@@ -93,6 +93,8 @@ export interface RenderedRefundTicket {
  */
 @Injectable()
 export class RefundTicketService {
+  private readonly logger = new Logger(RefundTicketService.name);
+
   constructor(private readonly prisma: StorePrismaService) {}
 
   async renderRefundTicket(
@@ -108,7 +110,7 @@ export class RefundTicketService {
             id: true,
             name: true,
             legal_name: true,
-            phone: true,
+            // El teléfono de la sede vive en `addresses.phone_number`.
             addresses: { take: 1 },
             organizations: { select: { tax_id: true, legal_name: true } },
           },
@@ -178,6 +180,14 @@ export class RefundTicketService {
         `Reembolso #${refundId} no encontrado en la orden #${orderId}`,
       );
     }
+    // Solo hay comprobante de reembolsos que cuentan en el libro (los mismos
+    // estados que muestran el botón): uno fallido o cancelado no entregó dinero.
+    if (!(REFUND_LEDGER_STATES as string[]).includes(target.state)) {
+      throw new VendixHttpException(
+        ErrorCodes.REF_VALIDATE_001,
+        'Este reembolso no se completó, así que no tiene tiquete.',
+      );
+    }
 
     const tz = await resolveStoreTimezone(this.prisma, order.store_id);
     const { geometry, copies } = await this.resolvePaper(
@@ -239,10 +249,10 @@ export class RefundTicketService {
       (sum, r) => sum + refundTipCents(r),
       0,
     );
+    // Avisa solo si, contando este reembolso y los anteriores, todavía queda
+    // propina de la orden por devolver.
     const partialTipNotice =
-      orderTipCents > 0 &&
-      tipCents < orderTipCents &&
-      priorTipCents < orderTipCents
+      orderTipCents > 0 && priorTipCents + tipCents < orderTipCents
         ? `Propina devuelta: ${formatRefundMoney(tipCents / 100)} de ${formatRefundMoney(orderTipCents / 100)}`
         : null;
 
@@ -303,7 +313,7 @@ export class RefundTicketService {
       store_name: store?.name || 'Vendix',
       store_tax_id: store?.organizations?.tax_id ?? null,
       store_address: storeAddress,
-      store_phone: store?.phone ?? null,
+      store_phone: storeAddr?.phone_number ?? null,
       items,
       subtotal_refund: subtotalCents / 100,
       tax_refund: taxCents / 100,
@@ -403,10 +413,10 @@ export class RefundTicketService {
     try {
       const cfg = await this.prisma.store_print_format_configs.findFirst({
         where: { store_id: storeId, format_type: 'pos_sale_ticket' },
-        select: { custom_overrides: true, print_templates: { select: { definition: true } } },
+        select: { overrides: true, template: { select: { definition: true } } },
       });
-      const basePaper = (cfg?.print_templates?.definition as any)?.paper ?? {};
-      const overPaper = (cfg?.custom_overrides as any)?.paper ?? {};
+      const basePaper = (cfg?.template?.definition as any)?.paper ?? {};
+      const overPaper = (cfg?.overrides as any)?.paper ?? {};
       const merged = { ...basePaper, ...overPaper };
       if (typeof merged.format === 'string' && merged.format) format = merged.format;
       if (typeof merged.width_mm === 'number') width_mm = merged.width_mm;
@@ -417,8 +427,13 @@ export class RefundTicketService {
       if (typeof merged.copies === 'number' && merged.copies >= 1) {
         copies = Math.min(10, Math.trunc(merged.copies));
       }
-    } catch {
-      // Fallback a store_settings si no hay config en el Hub.
+    } catch (error) {
+      // Sin config legible del Hub se cae a store_settings, pero sin ocultarlo.
+      this.logger.warn(
+        `No se pudo leer el papel del Hub de impresión de la tienda ${storeId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
 
     if (!width_mm && format === 'thermal_80') {

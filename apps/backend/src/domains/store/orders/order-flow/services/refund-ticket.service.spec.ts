@@ -4,6 +4,41 @@ import { RefundTicketService } from './refund-ticket.service';
 
 const d = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 
+type DmmfField = { name: string; kind: string; type: string };
+const dmmfModels = new Map<string, Map<string, DmmfField>>(
+  (Prisma.dmmf.datamodel.models as unknown as Array<{ name: string; fields: DmmfField[] }>).map(
+    (m) => [m.name, new Map(m.fields.map((f) => [f.name, f]))],
+  ),
+);
+
+/**
+ * El cliente con scope es `any`: ni tsc ni un mock manual ven un campo
+ * inexistente. Esto recorre `select`/`include` contra el DMMF real, que es lo
+ * que Prisma valida en tiempo de ejecución antes de consultar.
+ */
+function unknownPrismaFields(model: string, args: unknown, path = model): string[] {
+  const fields = dmmfModels.get(model);
+  if (!fields) return [`${path} (modelo desconocido)`];
+  const errors: string[] = [];
+  const shape = (args ?? {}) as Record<string, unknown>;
+  for (const key of ['select', 'include'] as const) {
+    const projection = shape[key] as Record<string, unknown> | undefined;
+    if (!projection) continue;
+    for (const [name, value] of Object.entries(projection)) {
+      if (name === '_count') continue;
+      const field = fields.get(name);
+      if (!field) {
+        errors.push(`${path}.${key}.${name}`);
+        continue;
+      }
+      if (field.kind === 'object' && value && typeof value === 'object') {
+        errors.push(...unknownPrismaFields(field.type, value, `${path}.${name}`));
+      }
+    }
+  }
+  return errors;
+}
+
 describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
   const prisma = {
     orders: { findFirst: jest.fn() },
@@ -36,8 +71,14 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
       id: 10,
       name: 'Café del Parque',
       legal_name: 'Café del Parque S.A.S.',
-      phone: '3001234567',
-      addresses: [{ address_line1: 'Calle 10 # 5-20', address_line2: null, city: 'Bogotá' }],
+      addresses: [
+        {
+          address_line1: 'Calle 10 # 5-20',
+          address_line2: null,
+          city: 'Bogotá',
+          phone_number: '3001234567',
+        },
+      ],
       organizations: { tax_id: '900111222-3', legal_name: 'Café del Parque S.A.S.' },
     },
     order_items: [{ id: 1, quantity: 2 }],
@@ -85,6 +126,24 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     ...over,
   });
 
+  it('cada select/include que el servicio envía a Prisma existe en el esquema (sin 500 en tiempo de ejecución)', async () => {
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [makeRefund()] }));
+
+    await service.renderRefundTicket(9001, 701);
+
+    const mocks: Array<[string, jest.Mock]> = [
+      ['orders', prisma.orders.findFirst],
+      ['accounts_receivable', prisma.accounts_receivable.findMany],
+      ['store_print_format_configs', prisma.store_print_format_configs.findFirst],
+      ['store_settings', prisma.store_settings.findFirst],
+    ];
+    for (const [model, mock] of mocks) {
+      expect(mock).toHaveBeenCalled();
+      const unknown = mock.mock.calls.flatMap(([args]) => unknownPrismaFields(model, args));
+      expect(unknown).toEqual([]);
+    }
+  });
+
   it('reembolso parcial con $5.000 de propina muestra desglose, aviso parcial de propina y lo que queda pagado', async () => {
     prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [makeRefund()] }));
 
@@ -103,6 +162,8 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(result.html).toContain('Reembolso parcial');
     expect(result.html).toContain('#ORD-2026-0100');
     expect(result.html).toContain('Laura Méndez');
+    expect(result.data.store_phone).toBe('3001234567');
+    expect(result.html).toContain('Tel: 3001234567');
     expect(result.html).toContain('Almuerzo Ejecutivo');
     expect(result.html).toContain('Productos');
     expect(result.html).toContain('Propina');
@@ -189,7 +250,10 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(t2.data.tip_refund).toBe(6300);
     expect(t2.data.remaining_paid).toBe(0);
     expect(t2.data.refund_method_label).toBe('Transferencia bancaria');
-    expect(t2.data.partial_tip_notice).toBe('Propina devuelta: $6.300 de $11.300');
+    // Con este reembolso la propina de la orden quedó completa ($5.000 + $6.300):
+    // el segundo tiquete no debe sugerir que faltan $5.000.
+    expect(t2.data.partial_tip_notice).toBeNull();
+    expect(t2.html).not.toContain('Propina devuelta:');
     expect(t2.data.total_refund + t1.data.total_refund).toBe(124300);
   });
 
@@ -302,6 +366,69 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(result.data.paid_amount).toBe(100000);
     expect(result.data.remaining_paid).toBe(38500);
     expect(result.data.refund_method_label).toBe('Pago dividido (medio original)');
+  });
+
+  it('dos reembolsos que aún dejan propina pendiente: el segundo sí avisa la propina devuelta', async () => {
+    const first = makeRefund({ id: 701, amount: d(61500), subtotal_refund: d(56500) });
+    const second = makeRefund({
+      id: 702,
+      amount: d(59500), // 56.500 producto + 3.000 propina → quedan 3.300 por devolver
+      subtotal_refund: d(56500),
+      created_at: new Date('2026-12-18T15:10:00.000Z'),
+      processed_at: new Date('2026-12-18T15:10:00.000Z'),
+    });
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [first, second] }));
+
+    const t2 = await service.renderRefundTicket(9001, 702);
+    expect(t2.data.tip_refund).toBe(3000);
+    expect(t2.data.partial_tip_notice).toBe('Propina devuelta: $3.000 de $11.300');
+  });
+
+  it.each(['failed', 'cancelled', 'requested'])(
+    'un reembolso en estado %s no tiene tiquete: responde REF_VALIDATE_001',
+    async (state) => {
+      prisma.orders.findFirst.mockResolvedValue(
+        makeOrder({ refunds: [makeRefund({ state })] }),
+      );
+
+      await expect(service.renderRefundTicket(9001, 701)).rejects.toMatchObject({
+        errorCode: 'REF_VALIDATE_001',
+      });
+    },
+  );
+
+  it('sin formato en la URL usa el papel de 58 mm guardado en el Hub de impresión', async () => {
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [makeRefund()] }));
+    prisma.store_print_format_configs.findFirst.mockResolvedValue({
+      overrides: { paper: { format: 'thermal_58', copies: 2 } },
+      template: { definition: { paper: { format: 'thermal_80', width_mm: 80 } } },
+    });
+
+    const result = await service.renderRefundTicket(9001, 701);
+
+    expect(prisma.store_print_format_configs.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: { overrides: true, template: { select: { definition: true } } },
+      }),
+    );
+    expect(result.paper_format).toBe('thermal_58');
+    expect(result.geometry.paper_width_mm).toBe(58);
+    expect(result.geometry.content_width_mm).toBeLessThanOrEqual(48);
+    expect(result.copies).toBe(2);
+    expect(result.html).toContain('size: 58mm auto');
+  });
+
+  it('sin override del Hub toma el papel de la plantilla asignada', async () => {
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [makeRefund()] }));
+    prisma.store_print_format_configs.findFirst.mockResolvedValue({
+      overrides: null,
+      template: { definition: { paper: { format: 'thermal_58', width_mm: 58 } } },
+    });
+
+    const result = await service.renderRefundTicket(9001, 701);
+
+    expect(result.paper_format).toBe('thermal_58');
+    expect(result.geometry.paper_width_mm).toBe(58);
   });
 
   it.each([
