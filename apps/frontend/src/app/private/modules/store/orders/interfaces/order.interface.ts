@@ -282,6 +282,9 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    subtotal_refund?: number | string | null;
+    tax_refund?: number | string | null;
+    shipping_refund?: number | string | null;
     refund_items?: { refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];
@@ -1480,6 +1483,7 @@ export interface OrderPaymentMethod {
 
 export type InventoryAction = 'restock' | 'write_off' | 'no_return';
 export type RefundMethod = 'original_payment' | 'cash' | 'bank_transfer' | 'store_credit';
+export type RefundTipMode = 'full' | 'amount' | 'none';
 
 export interface RefundItemRequest {
   order_item_id: number;
@@ -1501,10 +1505,13 @@ export interface CreateRefundRequest {
   items: RefundItemRequest[];
   include_shipping: boolean;
   /**
-   * QUI-1293 — devolver también la propina. Opcional: sin el campo el
-   * backend no la devuelve. La pantalla la envía marcada por defecto.
+   * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores.
    */
   include_tip?: boolean;
+  /** QUI-1300 — modo de devolución de propina: completa, valor o ninguna. */
+  tip_mode?: RefundTipMode;
+  /** QUI-1300 — monto en pesos enteros cuando `tip_mode === 'amount'`. */
+  tip_amount?: number;
   refund_method: RefundMethod;
   reason: string;
   notes?: string;
@@ -1534,10 +1541,16 @@ export interface RefundCalculationResult {
   subtotal_refund: number;
   tax_refund: number;
   shipping_refund: number;
-  /** QUI-1293 — propina que devuelve este reembolso (0 sin casilla). */
+  /** QUI-1293 / QUI-1300 — propina que devuelve este reembolso (0 si `none`). */
   tip_refund?: number;
-  /** QUI-1293 — propina que devolvería con la casilla marcada. */
+  /** QUI-1293 / QUI-1300 — propina máxima devolvible en este reembolso («Completa»). */
   tip_refundable?: number;
+  /** QUI-1300 — propina cobrada en la orden. */
+  tip_total?: number;
+  /** QUI-1300 — propina ya devuelta en reembolsos previos. */
+  tip_already_refunded?: number;
+  /** QUI-1300 — propina pendiente por devolver de la orden. */
+  tip_pending?: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;
@@ -1552,6 +1565,12 @@ export interface RefundCalculationResult {
   cash_refund?: number;
   /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
   withholding_reversal_lines?: WithholdingLine[];
+}
+
+export interface RefundTicketResponse {
+  html: string;
+  copies: number;
+  paper_format: string;
 }
 
 export interface RefundRecord {
