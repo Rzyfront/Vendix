@@ -424,15 +424,18 @@ describe('ProductDetailComponent — caja de compra sobre la barra del carrito (
 
   it('con la barra del carrito abajo, los botones quedan justo encima de ella', async () => {
     await render(84);
-    expect(getComputedStyle(purchaseBox()).position).toBe('sticky');
-    expect(purchaseBox().getBoundingClientRect().bottom).toBeCloseTo(
-      window.innerHeight - 84,
-      0,
-    );
+    const style = getComputedStyle(purchaseBox());
+    expect(style.position).toBe('sticky');
+    // El alto de la barra lo publica el layout y la caja se corre ese tanto.
+    // Se mira el estilo aplicado y no el rectángulo: el alto del iframe de
+    // Karma cambia entre máquinas y el resultado no depende de la app.
+    expect(style.bottom).toBe('84px');
   });
 
   it('sin barra abajo, la caja de compra sigue pegada al borde de la pantalla', async () => {
     await render(0);
-    expect(purchaseBox().getBoundingClientRect().bottom).toBeCloseTo(window.innerHeight, 0);
+    const style = getComputedStyle(purchaseBox());
+    expect(style.position).toBe('sticky');
+    expect(style.bottom).toBe('0px');
   });
 });
