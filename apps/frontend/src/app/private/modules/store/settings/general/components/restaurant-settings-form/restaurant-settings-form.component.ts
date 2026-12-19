@@ -20,6 +20,7 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   qr_scan_behavior?: QrScanBehavior;
   qr_auto_fire?: boolean;
+  tables_auto_fire_on_add?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -403,6 +404,9 @@ export class RestaurantSettingsForm {
     qr_auto_fire: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    tables_auto_fire_on_add: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     // Booleano en UI; se persiste como kitchen_mode 'physical' | 'virtual'.
     kitchen_physical: new FormControl<boolean>(false, {
       nonNullable: true,
@@ -419,6 +423,10 @@ export class RestaurantSettingsForm {
 
   get qrAutoFireControl(): FormControl<boolean> {
     return this.form.get('qr_auto_fire') as FormControl<boolean>;
+  }
+
+  get tablesAutoFireOnAddControl(): FormControl<boolean> {
+    return this.form.get('tables_auto_fire_on_add') as FormControl<boolean>;
   }
 
   get kitchenPhysicalControl(): FormControl<boolean> {

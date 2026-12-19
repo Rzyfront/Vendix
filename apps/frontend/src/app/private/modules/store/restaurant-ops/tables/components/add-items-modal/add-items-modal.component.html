@@ -115,27 +115,14 @@
               (click)="$event.stopPropagation()"
             >
               <span class="variant-picker__label">Variante</span>
-              <div class="variant-picker__options">
-                @for (variant of (row.product_variants ?? []); track variant.id) {
-                  <button
-                    type="button"
-                    class="variant-option"
-                    [class.is-on]="selectedVariantOf(row.id) === variant.id"
-                    [attr.aria-pressed]="selectedVariantOf(row.id) === variant.id"
-                    [attr.title]="variantLabel(variant)"
-                    (click)="selectVariant(row, variant.id)"
-                  >
-                    {{ variantLabel(variant) }} ·
-                    @let vPromo = variantPromoPrice(variant, row);
-                    @if (vPromo !== null) {
-                      <s class="price-regular">{{ variantFinalPrice(variant, row) | currency }}</s>
-                      {{ vPromo | currency }}
-                    } @else {
-                      {{ variantFinalPrice(variant, row) | currency }}
-                    }
-                  </button>
-                }
-              </div>
+              <button
+                type="button"
+                class="variant-option"
+                [class.is-on]="selectedVariantOf(row.id) != null"
+                (click)="openVariantModal(row)"
+              >
+                {{ selectedVariantLabel(row) || 'Elegir variante' }}
+              </button>
             </div>
           }
 
@@ -247,9 +234,27 @@
 
   <!-- Subtotal SIEMPRE visible: vive en el footer, no en el body scrolleable. -->
   <div slot="footer" class="footer-row">
+    @if (detailsOpen() && detailsLines().length) {
+      <ul class="details-lines" data-testid="add-items-details">
+        @for (line of detailsLines(); track line.id) {
+          <li class="details-lines__row">
+            <span>{{ line.qty }} × {{ line.name }}@if (line.variant) { ({{ line.variant }}) }</span>
+            <span>{{ line.total | currency }}</span>
+          </li>
+        }
+      </ul>
+    }
     <div class="total-preview">
       <span>Subtotal estimado ({{ selectedCount() }} seleccionado{{ selectedCount() === 1 ? '' : 's' }}):</span>
       <strong>{{ totalPreview() | currency }}</strong>
+      <button
+        type="button"
+        class="details-toggle"
+        (click)="detailsOpen.set(!detailsOpen())"
+        [attr.aria-expanded]="detailsOpen()"
+      >
+        {{ detailsOpen() ? 'Ocultar detalle' : 'Ver detalle' }}
+      </button>
     </div>
     <div class="footer-actions">
       <app-button variant="outline-danger" size="sm" [fullWidth]="true" (clicked)="onCancel()">Cancelar</app-button>
@@ -276,4 +281,39 @@
     (confirmed)="onOptionsConfirmed($event)"
     (closed)="onOptionSelectorClosed()"
   ></app-pos-option-selector>
+}
+
+@if (variantModalProduct(); as product) {
+  <div class="variant-modal-overlay" data-testid="variant-modal">
+    <div class="variant-modal">
+      <header class="variant-modal__head">
+        <div>
+          <p class="variant-modal__title">{{ product.name }}</p>
+          <p class="variant-modal__hint">Elige una variante</p>
+        </div>
+        <button type="button" class="variant-modal__close" aria-label="Cerrar" (click)="closeVariantModal()">✕</button>
+      </header>
+      <div class="variant-modal__list">
+        @for (variant of (product.product_variants ?? []); track variant.id) {
+          <button
+            type="button"
+            class="variant-modal__option"
+            [class.is-on]="selectedVariantOf(product.id) === variant.id"
+            (click)="chooseVariant(variant.id)"
+          >
+            <span>{{ variantLabel(variant) }}</span>
+            <span>
+              @let vPromo = variantPromoPrice(variant, product);
+              @if (vPromo !== null) {
+                <s class="price-regular">{{ variantFinalPrice(variant, product) | currency }}</s>
+                {{ vPromo | currency }}
+              } @else {
+                {{ variantFinalPrice(variant, product) | currency }}
+              }
+            </span>
+          </button>
+        }
+      </div>
+    </div>
+  </div>
 }

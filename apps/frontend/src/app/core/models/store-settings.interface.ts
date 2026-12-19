@@ -611,6 +611,8 @@ export interface RestaurantSettings {
    * (KDS) without waiter intervention. Default `false`.
    */
   qr_auto_fire?: boolean;
+  /** Enviar a KDS automáticamente lo agregado desde «Agregar a la cuenta» (mesas). */
+  tables_auto_fire_on_add?: boolean;
   /**
    * Kitchen workflow mode. Missing/null resolves to `'virtual'`.
    */

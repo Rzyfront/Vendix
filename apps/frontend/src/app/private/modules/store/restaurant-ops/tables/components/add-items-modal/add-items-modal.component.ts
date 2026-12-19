@@ -525,6 +525,56 @@ export class AddItemsModalComponent {
    * QA variantes: producto cuyo picker parpadea pidiendo variante porque se
    * intento agregar sin elegirla (incluso clickeando el cuerpo de la card).
    */
+
+  // ── QUI-1305: barra de resumen con «Ver detalle» ────────────────────
+  readonly detailsOpen = signal(false);
+  readonly detailsLines = computed(() => {
+    const out: Array<{ id: number; name: string; qty: number; total: number; variant: string | null }> = [];
+    for (const [productId, qty] of this.selectedQty()) {
+      if (qty <= 0) continue;
+      const product = this.productById().get(productId);
+      if (!product) continue;
+      const variantId = this.selectedVariantOf(productId);
+      const variant = (product.product_variants ?? []).find((v: any) => v.id === variantId);
+      out.push({
+        id: productId,
+        name: product.name,
+        qty,
+        total: this.rowDisplayPrice(product) * qty,
+        variant: variant ? this.variantLabel(variant as any) : null,
+      });
+    }
+    return out;
+  });
+
+  // ── QUI-1306: selector de variantes como modal flotante ─────────────
+  readonly variantModalProductId = signal<number | null>(null);
+  readonly variantModalProduct = computed(() => {
+    const id = this.variantModalProductId();
+    return id != null ? (this.productById().get(id) ?? null) : null;
+  });
+
+  selectedVariantLabel(product: AddItemsProductOption): string {
+    const id = this.selectedVariantOf(product.id);
+    if (id == null) return '';
+    const v = (product.product_variants ?? []).find((x: any) => x.id === id);
+    return v ? this.variantLabel(v as any) : '';
+  }
+
+  openVariantModal(product: AddItemsProductOption): void {
+    this.variantModalProductId.set(product.id);
+  }
+
+  closeVariantModal(): void {
+    this.variantModalProductId.set(null);
+  }
+
+  chooseVariant(variantId: number): void {
+    const product = this.variantModalProduct();
+    if (!product) return;
+    this.selectVariant(product, variantId);
+    this.closeVariantModal();
+  }
   readonly variantAlertId = signal<number | null>(null);
   private variantAlertTimer: number | null = null;
 
