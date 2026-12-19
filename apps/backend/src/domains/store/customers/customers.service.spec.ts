@@ -164,6 +164,60 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     });
   });
 
+  /**
+   * QUI-1320 — Como cajero en el POS o en Órdenes, quiero crear un cliente
+   * escribiendo solo su nombre, para no frenar la venta. El cliente queda en
+   * esta tienda y su organización, sin correo, apellido, teléfono ni
+   * documento, y sin buscar duplicados por datos que no vinieron.
+   */
+  describe('create() — QUI-1320 solo con el nombre', () => {
+    it('crea el cliente en la tienda y la organización, con el resto vacío', async () => {
+      const result = await service.create(1, { first_name: 'ana' } as any);
+
+      expect(mockPrismaService.users.create).toHaveBeenCalledTimes(1);
+      const data = mockPrismaService.users.create.mock.calls[0][0].data;
+      expect(data.first_name).toBe('Ana');
+      expect(data.last_name).toBe('');
+      // Ausente (undefined) o null: Prisma guarda NULL en ambos casos.
+      expect(data.email ?? null).toBeNull();
+      expect(data.phone ?? null).toBeNull();
+      expect(data.document_type ?? null).toBeNull();
+      expect(data.document_number ?? null).toBeNull();
+      expect(data.organizations).toEqual({ connect: { id: 100 } });
+      expect(data.store_users.create.store_id).toBe(1);
+      expect(typeof data.username).toBe('string');
+      expect(data.username.length).toBeGreaterThan(0);
+      expect(result.id).toBe(42);
+    });
+
+    it('no busca duplicados por correo ni por documento que no vinieron', async () => {
+      await service.create(1, { first_name: 'Ana', email: '', document_number: '' } as any);
+
+      const lookups = mockPrismaService.users.findFirst.mock.calls.map(
+        ([args]) => JSON.stringify(args?.where ?? {}),
+      );
+      expect(lookups.some((where) => where.includes('"email"'))).toBe(false);
+      expect(lookups.some((where) => where.includes('"document_number"'))).toBe(false);
+      expect(mockPrismaService.users.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('si viene el correo, se sigue validando (duplicado → 409)', async () => {
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({
+        id: 7,
+        first_name: 'Otra',
+        last_name: 'Persona',
+        email: 'ana@test.co',
+        user_roles: [{ id: 1 }],
+        store_users: [{ store_id: 1 }],
+      });
+
+      await expect(
+        service.create(1, { first_name: 'Ana', email: 'ana@test.co' } as any),
+      ).rejects.toMatchObject({ errorCode: 'SYS_CONFLICT_001' });
+      expect(mockPrismaService.users.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('create() — QUI-1217 permisos en la misma transacción', () => {
     const dto = {
       first_name: 'Ana',

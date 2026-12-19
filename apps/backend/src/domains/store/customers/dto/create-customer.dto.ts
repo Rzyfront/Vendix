@@ -47,7 +47,7 @@ export class CreateCustomerDto {
   @ApiPropertyOptional({
     example: 'juan.perez@example.com',
     description:
-      'Correo del cliente. Opcional; si se omite, el sistema genera uno interno único.',
+      'Correo del cliente. Opcional: sin correo el cliente se crea igual (solo el nombre es necesario).',
   })
   @Transform(({ value }) =>
     typeof value === 'string' && value.trim() === '' ? undefined : value,
