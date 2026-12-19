@@ -59,5 +59,18 @@ describe('service-booking-cta.util (QUI-1162)', () => {
         addToCart: 'Añadir',
       });
     });
+
+    it('QUI-1309: en la cuenta de mesa por QR el botón grande dice «Agregar a mi cuenta»', () => {
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: false, outOfStock: false, openTab: true, ...order }),
+      ).toEqual({ buyNow: 'Pagar', addToCart: 'Agregar a mi cuenta' });
+      // Fuera de la tienda en línea, o agotado/agendable, no cambia.
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: false, outOfStock: false, openTab: true }),
+      ).toEqual({ buyNow: 'Comprar ahora', addToCart: 'Añadir' });
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: false, outOfStock: true, openTab: true, ...order }),
+      ).toEqual({ buyNow: 'Agotado', addToCart: 'Agotado' });
+    });
   });
 });

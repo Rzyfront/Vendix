@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Location } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Subject, of, throwError } from 'rxjs';
+import { NEVER, Subject, of, throwError } from 'rxjs';
 
 import { ProductDetailComponent } from './product-detail.component';
 import { CatalogService, ProductDetail } from '../../services/catalog.service';
@@ -86,7 +86,7 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
         { provide: Router, useValue: routerStub },
         { provide: ActivatedRoute, useValue: routeStub },
         { provide: Location, useValue: { back } },
-        { provide: CatalogService, useValue: {} },
+        { provide: CatalogService, useValue: { getProductBySlug: () => NEVER } },
         { provide: CartService, useValue: { addProduct } },
         { provide: EcommerceReviewsService, useValue: {} },
         { provide: PriceResolverService, useValue: {} },
@@ -265,6 +265,52 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
     pending.complete();
     expect(back).toHaveBeenCalledTimes(1);
     expect(component.addingToOrder()).toBeFalse();
+
+    // Ya va de regreso: otro toque antes de salir de la ficha no agrega ni
+    // vuelve otra vez (el botón sigue esperando).
+    component.onAddToOrder(makeProduct());
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(component.orderBusy()).toBeTrue();
+  });
+
+  it('invitado: un doble toque en «Agregar a la orden» agrega una vez y vuelve una vez', () => {
+    addProduct.and.returnValue(undefined);
+
+    component.onPrimaryCta(makeProduct());
+    component.onPrimaryCta(makeProduct());
+
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+    expect(component.orderBusy()).toBeTrue();
+  });
+
+  it('si la ficha se reutiliza para otro producto (atrás a otro detalle), los botones se reactivan', () => {
+    addProduct.and.returnValue(undefined);
+    component.onAddToOrder(makeProduct());
+    expect(component.orderBusy()).toBeTrue();
+
+    component.loadProduct('papas');
+
+    expect(component.orderBusy()).toBeFalse();
+  });
+
+  it('cuenta de mesa por QR: el botón grande dice «Agregar a mi cuenta» y no hay «Pagar»', () => {
+    component.product.set(makeProduct(IN_STOCK));
+    expect(component.showSecondaryCta()).toBeTrue();
+
+    isOpenTab.set(true);
+    isActive.set(true);
+
+    expect(component.primaryCtaLabel()).toBe('Agregar a mi cuenta');
+    expect(component.showSecondaryCta()).toBeFalse();
+
+    // Fuera de la tienda en línea la ficha no cambia.
+    component = create({});
+    component.product.set(makeProduct(IN_STOCK));
+    expect(component.primaryCtaLabel()).toBe('Comprar ahora');
+    expect(component.showSecondaryCta()).toBeTrue();
   });
 
   it('servicio con reserva: va a agendar, como antes', () => {

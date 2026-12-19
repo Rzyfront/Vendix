@@ -526,7 +526,11 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                    carrito). En la página de producto, la landing, servicios y
                    reservas sigue «Comprar ahora» (grande) / «Añadir». -->
               @if (!hideDineInPurchase() && !isPlan()) {
-                <div class="purchase-box" [class.purchase-box--order]="orderFlow">
+                <div
+                  class="purchase-box"
+                  [class.purchase-box--order]="orderFlow"
+                  [class.purchase-box--single]="!showSecondaryCta()"
+                >
                   <div class="buy-now-slot">
                     <app-button
                       variant="primary"
@@ -535,24 +539,26 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                       customClasses="btn-buy-now"
                       data-testid="primary-cta-button"
                       [disabled]="purchaseDisabled()"
-                      [loading]="addingToOrder()"
+                      [loading]="orderBusy()"
                       (clicked)="onPrimaryCta(p)"
                     >
                       {{ primaryCtaLabel() }}
                     </app-button>
                   </div>
 
-                  <app-button
-                    variant="outline"
-                    size="sm"
-                    customClasses="btn-cart"
-                    data-testid="secondary-cta-button"
-                    [disabled]="purchaseDisabled() || addingToOrder()"
-                    (clicked)="onSecondaryCta(p)"
-                  >
-                    <app-icon slot="icon" [name]="secondaryCtaIcon()" [size]="18" />
-                    <span class="btn-cart-label">{{ secondaryCtaLabel() }}</span>
-                  </app-button>
+                  @if (showSecondaryCta()) {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      customClasses="btn-cart"
+                      data-testid="secondary-cta-button"
+                      [disabled]="purchaseDisabled() || orderBusy()"
+                      (clicked)="onSecondaryCta(p)"
+                    >
+                      <app-icon slot="icon" [name]="secondaryCtaIcon()" [size]="18" />
+                      <span class="btn-cart-label">{{ secondaryCtaLabel() }}</span>
+                    </app-button>
+                  }
 
                   <app-button
                     variant="outline"
@@ -1214,6 +1220,13 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           min-width: 40px !important;
           padding: 0 !important;
         }
+      }
+
+      /* QUI-1309: cuenta de mesa por QR (sin «Pagar»): el botón grande y
+         compartir van en la misma fila. */
+      .purchase-box--single .buy-now-slot {
+        order: 1;
+        flex: 1 1 0;
       }
 
       :host ::ng-deep .btn-buy-now {
@@ -1968,8 +1981,26 @@ export class ProductDetailComponent implements OnInit {
    * «Comprar ahora» como botón principal.
    */
   readonly orderFlow = isOrderFlowRoute(this.route.snapshot?.data);
-  /** QUI-1309: «Agregar a la orden» en curso (evita doble agregado y doble regreso). */
+  /** QUI-1309: la petición de «Agregar a la orden» va en camino. */
   readonly addingToOrder = signal(false);
+  /**
+   * QUI-1309: ya se agregó y la ficha está volviendo a la lista. Sin esto, un
+   * doble toque del invitado (carrito local, sin petición) o un toque después
+   * de la respuesta del servidor agregaba otra vez y volvía atrás dos veces.
+   */
+  private readonly leavingToList = signal(false);
+  /** QUI-1309: los botones de compra esperan (agregando o volviendo a la lista). */
+  readonly orderBusy = computed(
+    (): boolean => this.addingToOrder() || this.leavingToList(),
+  );
+  /**
+   * QUI-1309: cuenta de mesa por QR en la tienda en línea. El plato va a la
+   * cuenta de la mesa, así que no se muestra «Pagar»: ahí solo volvía a
+   * agregar el plato y regresaba a la carta.
+   */
+  readonly showSecondaryCta = computed(
+    (): boolean => !(this.orderFlow && this.tableContext.isOpenTab()),
+  );
   /** Sink for `<app-promotion-stack>` outputs (CP-ECOM-PROMO-UX-001 G.1). */
   private readonly promotionsAnalytics = inject(PromotionsAnalyticsService);
 
@@ -2563,6 +2594,7 @@ export class ProductDetailComponent implements OnInit {
       service: this.isService(),
       outOfStock: !this.isOnDemand() && this.displayStock() === 0,
       orderFlow: this.orderFlow,
+      openTab: this.tableContext.isOpenTab(),
     }),
   );
 
@@ -2732,6 +2764,8 @@ export class ProductDetailComponent implements OnInit {
 
   loadProduct(slug: string): void {
     this.currentSlug = slug;
+    // La ficha se reutiliza al volver a otro producto: sus botones se reactivan.
+    this.leavingToList.set(false);
     this.isLoading.set(true);
     this.hasError.set(false);
     this.notFound.set(false);
@@ -3090,7 +3124,7 @@ export class ProductDetailComponent implements OnInit {
    * inicio o catálogo). Un servicio con reserva va a agendar, como antes.
    */
   onAddToOrder(product: ProductDetail): void {
-    if (this.addingToOrder()) return;
+    if (this.orderBusy()) return;
     if (isBookableService(product)) {
       this.onAddToCart(product);
       return;
@@ -3138,6 +3172,7 @@ export class ProductDetailComponent implements OnInit {
    * entradas): se va al inicio de la tienda.
    */
   private goBackToList(): void {
+    this.leavingToList.set(true);
     const nav = this.router.lastSuccessfulNavigation;
     const openedFromStore =
       !!nav?.previousNavigation &&

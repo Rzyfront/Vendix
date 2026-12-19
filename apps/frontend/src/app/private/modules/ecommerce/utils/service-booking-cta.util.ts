@@ -26,6 +26,11 @@ export interface ProductDetailCtaInput {
    * the product page, landing, service and booking apps.
    */
   orderFlow?: boolean;
+  /**
+   * QUI-1309: QR table tab (`open_tab`). In the order flow the large button
+   * says «Agregar a mi cuenta», like the cards; «Pagar» is hidden there.
+   */
+  openTab?: boolean;
 }
 
 export interface ProductDetailCtaLabels {
@@ -41,6 +46,11 @@ export interface ProductDetailCtaLabels {
 export function productDetailCtaLabels(input: ProductDetailCtaInput): ProductDetailCtaLabels {
   if (input.bookableService) return { buyNow: 'Agendar ahora', addToCart: 'Agendar' };
   if (!input.service && input.outOfStock) return { buyNow: 'Agotado', addToCart: 'Agotado' };
-  if (input.orderFlow) return { buyNow: 'Pagar', addToCart: ADD_TO_ORDER_LABEL };
+  if (input.orderFlow) {
+    return {
+      buyNow: 'Pagar',
+      addToCart: input.openTab ? 'Agregar a mi cuenta' : ADD_TO_ORDER_LABEL,
+    };
+  }
   return { buyNow: 'Comprar ahora', addToCart: 'Añadir' };
 }
