@@ -273,7 +273,7 @@
           class="order-summary__detail"
           data-testid="add-items-details-toggle"
           [disabled]="!hasItems()"
-          (click)="detailsOpen.set(!detailsVisible())"
+          (click)="toggleDetails()"
           [attr.aria-expanded]="detailsVisible()"
         >
           {{ detailsVisible() ? 'Ocultar detalle' : 'Ver detalle' }}

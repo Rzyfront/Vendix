@@ -1,4 +1,5 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
@@ -330,6 +331,7 @@ export class AddItemsModalComponent {
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly isOpen = input(false);
   readonly loadingInput = input(false, { alias: 'loading' });
@@ -487,8 +489,12 @@ export class AddItemsModalComponent {
       if (!this.isOpen()) return;
       const viewport = untracked(() => this.readVisualViewport());
       if (!viewport) return;
-      const update = (): void =>
-        this.keyboardInset.set(keyboardInsetPx(window.innerHeight, viewport));
+      const update = (): void => {
+        const inset = keyboardInsetPx(window.innerHeight, viewport);
+        const grew = inset > this.keyboardInset();
+        this.keyboardInset.set(inset);
+        if (grew) this.revealFocusedField();
+      };
       viewport.addEventListener('resize', update);
       viewport.addEventListener('scroll', update);
       untracked(update);
@@ -500,6 +506,37 @@ export class AddItemsModalComponent {
     });
 
     this.destroyRef.onDestroy(() => this.sentinelObserver?.disconnect());
+  }
+
+  /**
+   * QUI-1318 — el pie crece con el teclado y el cuerpo se acorta desde abajo:
+   * el campo enfocado (p. ej. la nota de un plato al final de la lista) puede
+   * quedar detrás del pie. Ya pintado el nuevo relleno, se trae a la vista.
+   */
+  private revealFocusedField(): void {
+    const host = this.hostRef.nativeElement;
+    afterNextRender(
+      () => {
+        const focused = host.ownerDocument.activeElement;
+        if (!(focused instanceof HTMLElement) || !host.contains(focused)) return;
+        if (focused.closest('.order-summary')) return;
+        focused.scrollIntoView({ block: 'nearest' });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /**
+   * QUI-1318 — «Ver detalle». Con el teclado abierto el detalle no se muestra
+   * (no cabe en un iPhone chico): pedirlo cierra el teclado para que aparezca.
+   */
+  toggleDetails(): void {
+    const open = !this.detailsVisible();
+    this.detailsOpen.set(open);
+    if (!open || this.keyboardInset() === 0) return;
+    const host = this.hostRef.nativeElement;
+    const focused = host.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && host.contains(focused)) focused.blur();
   }
 
   /** QUI-1318 — punto único de lectura del viewport (el spec lo sustituye). */
@@ -596,9 +633,16 @@ export class AddItemsModalComponent {
   /** Alto que tapa el teclado; el pie lo suma como relleno inferior. */
   readonly keyboardInset = signal(0);
   readonly keyboardInsetCss = computed(() => `${this.keyboardInset()}px`);
-  /** El detalle se ve solo si se pidió y hay algo que listar. */
+  /**
+   * El detalle se ve solo si se pidió, hay algo que listar y el teclado está
+   * cerrado: con el teclado abierto, detalle + resumen dejaban sin alto al
+   * cuerpo (y al buscador) en un iPhone chico.
+   */
   readonly detailsVisible = computed(
-    () => this.detailsOpen() && this.detailsLines().length > 0,
+    () =>
+      this.detailsOpen() &&
+      this.detailsLines().length > 0 &&
+      this.keyboardInset() === 0,
   );
   /** Cuántos productos distintos lleva la selección, en palabras. */
   readonly itemsLabel = computed(() => {

@@ -246,10 +246,11 @@
    aquí el resumen vive en el pie de `app-modal` (slot="footer"), que ya queda
    fijo abajo y fuera del cuerpo que se desplaza.
 
-   Relleno inferior: el mayor entre el área segura (app instalada en iPhone) y
-   el alto que tapa el teclado (`--add-items-keyboard-inset`, lo mide
-   `keyboardInsetPx` en el TS). Con el teclado abierto el pie sube y el cuerpo,
-   que es el único scroll, cede ese espacio. */
+   Relleno inferior: el alto que tapa el teclado (`--add-items-keyboard-inset`,
+   lo mide `keyboardInsetPx` en el TS). Con el teclado abierto el pie sube y el
+   cuerpo, que es el único scroll, cede ese espacio. El término del área segura
+   hoy vale 0: `index.html` no declara `viewport-fit=cover`. Queda listo para
+   cuando se active (cambio global, fuera de este pie). */
 .order-summary {
   display: flex;
   flex-direction: column;
@@ -379,7 +380,8 @@
 }
 
 /* Celular: «Cancelar» a un tercio y el botón principal a dos tercios, ambos de
-   48 px (alto del botón «Cobrar» del POS). */
+   alto 3rem (`!h-12`); con la escala compacta del panel quedan en el piso
+   táctil de 44 px (`ui-scale.scss`). */
 .order-summary__actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
@@ -740,15 +742,6 @@
     &:hover {
       background: var(--color-surface-hover, rgba(0, 0, 0, 0.04));
     }
-  }
-}
-
-/* QUI-1318 — iOS Safari hace zoom al enfocar un campo de menos de 16 px y no
-   lo deshace al cerrar el teclado: con la página ampliada, el pie fijo del
-   modal quedaba fuera de la vista. Mismo arreglo que `app-inputsearch`. */
-@supports (-webkit-touch-callout: none) {
-  .note-field__input {
-    font-size: max(1rem, var(--fs-base));
   }
 }
 

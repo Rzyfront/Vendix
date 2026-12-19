@@ -525,4 +525,73 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     viewport.dispatchEvent(new Event('resize'));
     expect(fixture.componentInstance.keyboardInset()).toBe(0);
   });
+
+  /** Simula el teclado del celular: `px` de alto tapado abajo (0 = cerrado). */
+  const keyboard = async (px: number): Promise<void> => {
+    viewport.height = window.innerHeight - px;
+    viewport.dispatchEvent(new Event('resize'));
+    await fixture.whenStable();
+  };
+  const searchInput = (host: HTMLElement): HTMLInputElement =>
+    host.querySelector('.search-bar input') as HTMLInputElement;
+
+  it('con el teclado abierto oculta el detalle para no tapar el buscador; al cerrarlo vuelve', async () => {
+    const host = await open();
+    await choose([[pizza, 2]]);
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+
+    await keyboard(300);
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+    expect(text(host, 'add-items-details-toggle')).toBe('Ver detalle');
+
+    await keyboard(0);
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+  });
+
+  it('tocar «Ver detalle» con el teclado abierto cierra el teclado para mostrar el detalle', async () => {
+    const host = await open();
+    await choose([[pizza, 2]]);
+    const input = searchInput(host);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await keyboard(300);
+
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    expect(document.activeElement).not.toBe(input);
+    expect(fixture.componentInstance.detailsOpen()).toBeTrue();
+
+    // iOS baja el teclado al perder el foco: el detalle aparece.
+    await keyboard(0);
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+  });
+
+  it('cuando el teclado agranda el pie, trae a la vista el campo enfocado del cuerpo', async () => {
+    const host = await open();
+    const input = searchInput(host);
+    const reveal = spyOn(input, 'scrollIntoView');
+    input.focus();
+
+    await keyboard(300);
+    expect(reveal).toHaveBeenCalledOnceWith({ block: 'nearest' });
+
+    // Si el teclado se achica, el cuerpo crece: no hace falta desplazar.
+    reveal.calls.reset();
+    await keyboard(250);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('con el foco en el pie no desplaza nada al abrir el teclado', async () => {
+    const host = await open();
+    await choose([[pizza, 1]]);
+    const toggle = byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!;
+    const reveal = spyOn(toggle, 'scrollIntoView');
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+
+    await keyboard(300);
+    expect(reveal).not.toHaveBeenCalled();
+  });
 });
