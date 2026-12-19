@@ -405,6 +405,63 @@ export class ApiCatalogService implements OnApplicationBootstrap {
   }
 
   /**
+   * QUI-1294: read-only list of all catalogued business domains (`store` /
+   * `organization`), excluding internal agent/auth plumbing. Used by the Vex
+   * guardrail so every new module enters its scope automatically at boot.
+   * Grants zero authority — real execution stays gated per-user.
+   */
+  listAllBusinessDomains(): string[] {
+    const excluded = new Set([
+      '',
+      'ai-chat',
+      'ai-agents',
+      'vex',
+      'vexi',
+      'auth',
+      'health',
+    ]);
+    const domains = new Set<string>();
+    for (const entry of this.entries) {
+      if (entry.area !== 'store' && entry.area !== 'organization') continue;
+      if (!entry.domain || excluded.has(entry.domain)) continue;
+      domains.add(entry.domain);
+    }
+    return [...domains].sort();
+  }
+
+  /**
+   * QUI-1294: lightweight catalog snapshot (domain, path, summary) of
+   * store/organization routes for cheap lexical scope checks before the Vex
+   * guardrail cuts a message as `off_topic`.
+   */
+  listBusinessRouteSummaries(): Array<{
+    domain: string;
+    path: string;
+    summary: string;
+  }> {
+    const excluded = new Set([
+      '',
+      'ai-chat',
+      'ai-agents',
+      'vex',
+      'vexi',
+      'auth',
+      'health',
+    ]);
+    const out: Array<{ domain: string; path: string; summary: string }> = [];
+    for (const entry of this.entries) {
+      if (entry.area !== 'store' && entry.area !== 'organization') continue;
+      if (!entry.domain || excluded.has(entry.domain)) continue;
+      out.push({
+        domain: entry.domain,
+        path: entry.path,
+        summary: entry.summary ?? '',
+      });
+    }
+    return out;
+  }
+
+  /**
    * Looks a path up for one specific verb.
    *
    * The verb is mandatory rather than optional: paths collide across methods —

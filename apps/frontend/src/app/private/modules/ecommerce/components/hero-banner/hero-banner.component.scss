@@ -1,3 +1,20 @@
+:host {
+  display: block;
+}
+
+/* QUI-1310: el marco lleva el margen inferior del bloque para que el logo
+   (montado sobre el borde) tenga su espacio sin tapar la sección siguiente. */
+.hero-banner-frame {
+  --hero-logo-size: 4.5rem;
+  --hero-logo-edge: 1rem;
+  position: relative;
+  margin-bottom: 1.25rem;
+
+  &.has-profile-logo {
+    margin-bottom: calc(var(--hero-logo-size) / 2 + 0.75rem);
+  }
+}
+
 .hero-banner {
   position: relative;
   min-height: 160px;
@@ -7,10 +24,68 @@
   justify-content: center;
   overflow: hidden;
   background: var(--color-surface);
-  margin-bottom: 1.25rem;
 
   &.is-clickable {
     cursor: pointer;
+  }
+}
+
+/* Celular: el banner crece lo que entra del logo y el texto/botón suben por
+   encima de él, así nunca quedan tapados. */
+.has-profile-logo .hero-banner {
+  min-height: calc(160px + var(--hero-logo-size) / 2);
+  height: calc(clamp(144px, 43.2vw, 176px) + var(--hero-logo-size) / 2);
+}
+
+.has-profile-logo .hero-content {
+  padding-bottom: calc(var(--hero-logo-size) / 2 + 0.75rem);
+}
+
+/* Logo a la derecha: los indicadores pasan al otro lado. */
+.profile-logo--right .slider-indicators {
+  right: auto;
+  left: 1rem;
+}
+
+/* QUI-1310: «foto de perfil» sobre la portada. Capa por encima del slider,
+   alineada con el texto de los banners y montada a medias sobre el borde
+   inferior. No recibe clics: el toque pasa al banner. */
+.hero-profile-logo {
+  position: absolute;
+  z-index: 4;
+  bottom: 0;
+  left: max(
+    var(--hero-logo-edge),
+    calc((100% - 1400px) / 2 + var(--hero-logo-edge))
+  );
+  width: var(--hero-logo-size);
+  height: var(--hero-logo-size);
+  transform: translateY(50%);
+  overflow: hidden;
+  border-radius: 50%;
+  // Anillo del color de la superficie, como una foto de perfil sobre portada.
+  border: 3px solid var(--color-surface);
+  background: var(--color-surface);
+  box-shadow: 0 12px 28px -16px rgba(15, 23, 42, 0.6);
+  pointer-events: none;
+
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  &.hero-profile-logo--rounded {
+    border-radius: 22%;
+  }
+
+  &.hero-profile-logo--right {
+    left: auto;
+    right: max(
+      var(--hero-logo-edge),
+      calc((100% - 1400px) / 2 + var(--hero-logo-edge))
+    );
   }
 }
 
@@ -124,11 +199,31 @@
 }
 
 @media (min-width: 768px) {
-  .hero-banner {
+  .hero-banner-frame {
+    --hero-logo-size: 7rem;
+    --hero-logo-edge: 2rem;
+    margin-bottom: 2rem;
+
+    &.has-profile-logo {
+      margin-bottom: calc(var(--hero-logo-size) / 2 + 1rem);
+    }
+  }
+
+  .hero-banner,
+  .has-profile-logo .hero-banner {
     min-height: 448px;
     height: 448px;
     align-items: center;
-    margin-bottom: 2rem;
+  }
+
+  /* Computador: el contenido va centrado con 6rem abajo, más que la mitad
+     del logo que entra en el banner; se garantiza igual. */
+  .has-profile-logo .hero-content {
+    padding-bottom: max(6rem, calc(var(--hero-logo-size) / 2 + 1rem));
+  }
+
+  .profile-logo--right .slider-indicators {
+    left: 2rem;
   }
 
   .hero-content {

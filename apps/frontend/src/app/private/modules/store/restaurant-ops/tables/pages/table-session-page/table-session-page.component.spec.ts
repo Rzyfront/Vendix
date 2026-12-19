@@ -14,6 +14,7 @@ import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
 import type { Table, TableSession, TableSessionOrderItem, TableSessionAddItem } from '../../interfaces';
 import type { TablePaymentSubmit } from '../../components/table-payment-modal/table-payment-modal.component';
+import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 
 describe('TableSessionPageComponent waiter delivery', () => {
   let component: TableSessionPageComponent;
@@ -25,6 +26,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let router: jasmine.SpyObj<Router>;
   let floorTables: ReturnType<typeof signal<Table[]>>;
   let settings: ReturnType<typeof signal<unknown>>;
+  let orders: jasmine.SpyObj<StoreOrdersService>;
 
   const item = (id: number, isTakeaway: boolean): TableSessionOrderItem => ({
     id,
@@ -68,7 +70,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   });
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem']);
+    api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem', 'closeSession']);
     api.getFinancialSplit.and.returnValue(of(null));
     settings = signal<unknown>(null);
     floorTables = signal<Table[]>([]);
@@ -79,6 +81,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
+    orders = jasmine.createSpyObj('StoreOrdersService', ['flowConfirmDelivery']);
     await TestBed.configureTestingModule({
       imports: [TableSessionPageComponent],
       providers: [
@@ -96,6 +99,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: DialogService, useValue: dialog },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
         { provide: Router, useValue: router },
+        { provide: StoreOrdersService, useValue: orders },
       ],
     })
       .overrideComponent(TableSessionPageComponent, {
@@ -1012,6 +1016,133 @@ describe('TableSessionPageComponent waiter delivery', () => {
       api.cancelOrderItem.and.returnValue(new Subject<TableSession>().asObservable());
       component.onCancellationConfirmed({ reason: 'Cliente se fue', destination: 'reuse' });
       expect(api.cancelOrderItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('QUI-1303: después de cobrar desde la mesa', () => {
+    const PAID_AT = '2026-12-19T13:00:00Z';
+    const delivered = (id: number): TableSessionOrderItem => ({
+      ...item(id, false),
+      delivered_at: '2026-12-19T12:40:00Z',
+      kitchen_ticket_items: [{ id: id + 100, status: 'delivered', kitchen_ticket_id: 50 }],
+    });
+    const withOrder = (
+      base: TableSession,
+      patch: Partial<TableSession>,
+      state = 'processing',
+    ): TableSession => ({ ...base, ...patch, order: { ...base.order!, state } });
+    // Solo microtareas: un macrotask dispararía la detección de cambios
+    // zoneless (y su ngOnInit con SSE), que este spec nunca ejecuta.
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+
+    beforeEach(() => {
+      api.payTableSession.and.returnValue(of({}));
+      api.getOrderReassignmentEvidence.and.returnValue(of({
+        id: 30, state: 'processing', total_paid: '20000', active_financial_split_id: null,
+        payments: [], invoices: [],
+      }));
+    });
+
+    it('con algo por entregar pregunta «¿Desea cerrar mesa?» y «Sí» usa el mismo cierre de «Cerrar mesa»', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      api.closeSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT, closed_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(true);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).toHaveBeenCalledOnceWith(jasmine.objectContaining({
+        title: '¿Desea cerrar mesa?',
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+      }));
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith('Cobro realizado y mesa cerrada');
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
+    });
+
+    it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(false);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(api.closeSession).not.toHaveBeenCalled();
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith(
+        'Cobro realizado. La mesa sigue abierta: ciérrala desde «Cerrar mesa».',
+      );
+    });
+
+    it('todo entregado y la cuenta saldada: cierra la mesa sola y finaliza la orden, sin preguntar', async () => {
+      const open = session([delivered(1), { ...item(2, false), cancelled_at: '2026-12-19T12:00:00Z' }]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      api.closeSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT, closed_at: PAID_AT })));
+      (orders.flowConfirmDelivery as jasmine.Spy).and.returnValue(of({ id: 30 }));
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(orders.flowConfirmDelivery).toHaveBeenCalledOnceWith('30');
+      expect(toast.success).toHaveBeenCalledWith(
+        'Cobro realizado. Todo estaba entregado: mesa cerrada y orden finalizada.',
+      );
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
+    });
+
+    it('todo entregado pero la cuenta sin saldar (pago por confirmar): pregunta, no cierra sola', async () => {
+      const open = session([delivered(1)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: null }, 'pending_payment')));
+      dialog.confirm.and.resolveTo(false);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(api.closeSession).not.toHaveBeenCalled();
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+    });
+
+    it('si cerrar falla (p. ej. saldo pendiente), muestra el motivo y la mesa queda abierta', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, {})));
+      api.closeSession.and.returnValue(throwError(() => 'No se puede cerrar la mesa: falta cobrar $20.000.'));
+      dialog.confirm.and.resolveTo(true);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(toast.error).toHaveBeenCalledOnceWith('No se puede cerrar la mesa: falta cobrar $20.000.');
+      expect(component.isClosing()).toBeFalse();
+      expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('«Cerrar mesa» sigue igual: confirma, cierra y avisa', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.closeSession.and.returnValue(of(withOrder(open, { closed_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(true);
+
+      component.closeSession();
+      await flush();
+
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(toast.success).toHaveBeenCalledOnceWith('Mesa cerrada correctamente');
+      expect(component.isClosing()).toBeFalse();
+      expect(component.session()?.closed_at).toBe(PAID_AT);
     });
   });
 });

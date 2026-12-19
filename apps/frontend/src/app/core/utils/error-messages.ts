@@ -1459,6 +1459,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta mesa estaba en limpieza. Verifica que esté lista para atender.',
   TABLE_SESSION_CLOSED:
     'La cuenta de esta mesa ya fue cerrada.',
+  // QUI-1313 — el backend manda el texto con el monto; este es el respaldo.
+  TABLE_SESSION_UNPAID_BALANCE:
+    'La cuenta de esta mesa tiene saldo por cobrar. Cóbrala antes de cerrar o liberar la mesa.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:
@@ -1560,6 +1563,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Una promoción cancelada no se puede reactivar. Crea una nueva.',
   ORD_EDIT_COUPON_COMMIT_001:
     'No fue posible registrar el cupón. Revisa la orden.',
+  ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001:
+    'El cupón de esta orden ya no tiene usos disponibles. Quítalo de la orden para poder finalizarla.',
   ORD_EDIT_RESPONSE_MISMATCH_001:
     'La orden se guardó pero no se pudo recargar. Actualiza el detalle.',
   ORD_FLOW_PAYMENT_FAILED_001:

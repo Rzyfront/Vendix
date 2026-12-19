@@ -4,11 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { InputComponent } from '../input/input.component';
+import { ReasonChipsComponent } from '../reason-chips/reason-chips.component';
 
 @Component({
   selector: 'app-prompt-modal',
   standalone: true,
-  imports: [FormsModule, ModalComponent, ButtonComponent, InputComponent],
+  imports: [FormsModule, ModalComponent, ButtonComponent, InputComponent, ReasonChipsComponent],
   templateUrl: './prompt-modal.component.html',
   styleUrl: './prompt-modal.component.scss',
 })
@@ -29,6 +30,11 @@ export class PromptModalComponent implements OnInit {
   readonly helperFor = input<((value: string) => string) | null>(null);
   readonly maxLength = input<number | null>(null);
   readonly confirmVariant = input<'primary' | 'danger'>('primary');
+  /**
+   * QUI-1308 — motivos rápidos sobre el campo: tocar uno lo escribe en el
+   * campo (editable). Vacío = sin pastillas (comportamiento de siempre).
+   */
+  readonly suggestions = input<readonly string[]>([]);
   readonly isOpen = model(true);
 
   readonly confirm = output<string>();
@@ -36,7 +42,7 @@ export class PromptModalComponent implements OnInit {
 
   inputValue = '';
   /** Typed value as a signal, so the live helper follows it (zoneless). */
-  private readonly typedValue = signal('');
+  readonly typedValue = signal('');
   readonly shownHelperText = computed(() => {
     const helperFor = this.helperFor();
     return helperFor ? helperFor(this.typedValue()) : this.helperText();
@@ -53,6 +59,10 @@ export class PromptModalComponent implements OnInit {
   onValueChange(value: string): void {
     this.inputValue = value;
     this.typedValue.set(String(value ?? ''));
+  }
+
+  pickSuggestion(value: string): void {
+    this.onValueChange(value);
   }
 
   onConfirm(): void {

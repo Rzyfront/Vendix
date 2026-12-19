@@ -19,8 +19,11 @@ import {
 } from '../../interfaces';
 import {
   ALL_NATURES_TAB,
+  CATEGORY_TAB_PREFIX,
   PRODUCT_LIST_DEFAULT_FILTER_VALUES,
+  TopCategoriesStatus,
 } from './product-list.constants';
+import { TopSellingCategory } from '../../services/categories.service';
 
 // Import shared components
 import {
@@ -110,6 +113,14 @@ export class ProductListComponent {
    */
   readonly canBulkEdit = input(false);
 
+  /**
+   * QUI-1315 — categorías principales (ya ordenadas por ventas en el backend)
+   * que se muestran como filtros rápidos en la misma fila de la naturaleza.
+   */
+  readonly topCategories = input<ReadonlyArray<Pick<TopSellingCategory, 'id' | 'name'>>>([]);
+  /** Carga de las categorías principales: no bloquea la lista en ningún caso. */
+  readonly topCategoriesStatus = input<TopCategoriesStatus>('ready');
+
   /** Contadores de las pestañas (stats del backend). */
   readonly natureCounts = input<Partial<Record<ProductUsageNature, number>> | null>(null);
 
@@ -137,6 +148,26 @@ export class ProductListComponent {
             : USAGE_NATURE_TAB_LABELS[nature],
       })),
     ];
+  });
+
+  /**
+   * QUI-1315 — una sola fila: naturaleza + categorías principales, separadas
+   * por una línea. El id de cada categoría lleva el prefijo `cat:`.
+   */
+  readonly filterTabs = computed<ScrollableTab[]>(() => [
+    ...this.natureTabs(),
+    ...this.topCategories().map((category, index) => ({
+      id: `${CATEGORY_TAB_PREFIX}${category.id}`,
+      label: category.name,
+      dividerBefore: index === 0,
+      truncate: true,
+    })),
+  ]);
+
+  /** La categoría elegida (en la fila o en el menú) se ve activa en la fila. */
+  readonly activeCategoryTabs = computed<string[]>(() => {
+    const id = this.selectedCategory();
+    return id ? [`${CATEGORY_TAB_PREFIX}${id}`] : [];
   });
 
   /** `usage_nature` del query para la pestaña activa (`undefined` en Todos). */
@@ -178,10 +209,13 @@ export class ProductListComponent {
   readonly downloadCurrentProducts = output<void>();
   readonly sort = output<{ column: string; direction: 'asc' | 'desc' | null }>();
   readonly pageChange = output<number>();
+  /** Reintenta la carga de las categorías principales (QUI-1315). */
+  readonly retryTopCategories = output<void>();
 
   searchTerm = '';
   selectedState = '';
-  selectedCategory = '';
+  /** Signal: la fila de filtros (QUI-1315) la lee para marcar la categoría. */
+  readonly selectedCategory = signal('');
   selectedBrand = '';
   selectedProductType = '';
   readonly selectedImageProduct = signal<Product | null>(null);
@@ -263,7 +297,9 @@ export class ProductListComponent {
   // y el badge del dropdown muestre 1 desde el inicio (eso sustituye al
   // banner que quitamos: el badge avisa al usuario que hay un filtro
   // puesto que oculta los insumos).
-  filterValues: FilterValues = { ...PRODUCT_LIST_DEFAULT_FILTER_VALUES };
+  readonly filterValues = signal<FilterValues>({
+    ...PRODUCT_LIST_DEFAULT_FILTER_VALUES,
+  });
 
   // Dropdown actions for the filter/options dropdown.
   //
@@ -581,9 +617,9 @@ export class ProductListComponent {
   }
 
   onFilterChange(values: FilterValues): void {
-    this.filterValues = values;
+    this.filterValues.set(values);
     this.selectedState = (values['state'] as string) || '';
-    this.selectedCategory = (values['category_id'] as string) || '';
+    this.selectedCategory.set((values['category_id'] as string) || '');
     this.selectedBrand = (values['brand_id'] as string) || '';
     this.selectedProductType = (values['product_type'] as string) || '';
     this.emitQuery();
@@ -599,8 +635,8 @@ export class ProductListComponent {
     if (this.selectedState) {
       query.state = this.selectedState as ProductState;
     }
-    if (this.selectedCategory) {
-      query.category_id = parseInt(this.selectedCategory, 10);
+    if (this.selectedCategory()) {
+      query.category_id = parseInt(this.selectedCategory(), 10);
     }
     if (this.selectedBrand) {
       query.brand_id = parseInt(this.selectedBrand, 10);
@@ -614,7 +650,7 @@ export class ProductListComponent {
       query.usage_nature = nature;
     }
 
-    const lodging = this.filterValues['is_lodging'];
+    const lodging = this.filterValues()['is_lodging'];
     if (lodging === 'only') {
       query.is_lodging = true;
     } else if (lodging === 'exclude') {
@@ -627,19 +663,46 @@ export class ProductListComponent {
   clearFilters(): void {
     this.searchTerm = '';
     this.selectedState = '';
-    this.selectedCategory = '';
+    this.selectedCategory.set('');
     this.selectedBrand = '';
     this.selectedProductType = '';
     // "Limpiar todo" limpia el dropdown pero conserva la pestaña activa.
-    this.filterValues = { ...PRODUCT_LIST_DEFAULT_FILTER_VALUES };
+    this.filterValues.set({ ...PRODUCT_LIST_DEFAULT_FILTER_VALUES });
     this.search.emit('');
     const nature = this.natureQuery();
     this.filter.emit(nature ? { usage_nature: nature } : {});
   }
 
-  onNatureTabChange(tabId: string): void {
-    this.activeNature.set(tabId as ProductUsageNature | typeof ALL_NATURES_TAB);
+  /**
+   * QUI-1315 — un toque en la fila de filtros. Una categoría usa el mismo
+   * filtro `category_id` del menú de opciones (y lo deja marcado allí); tocarla
+   * otra vez la quita. «Todos» quita también la categoría. Venta, Insumos y
+   * Uso interno la conservan: se combinan, igual que la búsqueda.
+   */
+  onFilterTabChange(tabId: string): void {
+    if (tabId.startsWith(CATEGORY_TAB_PREFIX)) {
+      const categoryId = tabId.slice(CATEGORY_TAB_PREFIX.length);
+      this.applyCategory(
+        this.selectedCategory() === categoryId ? '' : categoryId,
+      );
+    } else {
+      if (tabId === ALL_NATURES_TAB) {
+        this.applyCategory('');
+      }
+      this.activeNature.set(
+        tabId as ProductUsageNature | typeof ALL_NATURES_TAB,
+      );
+    }
     this.emitQuery();
+  }
+
+  /** Escribe la categoría en el mismo estado que el menú de opciones. */
+  private applyCategory(categoryId: string): void {
+    this.selectedCategory.set(categoryId);
+    this.filterValues.update((values) => {
+      const { category_id: _previous, ...rest } = values;
+      return categoryId ? { ...rest, category_id: categoryId } : rest;
+    });
   }
 
   onActionClick(action: string): void {
@@ -743,7 +806,7 @@ export class ProductListComponent {
     return !!(
       this.searchTerm ||
       this.selectedState ||
-      this.selectedCategory ||
+      this.selectedCategory() ||
       this.selectedBrand ||
       this.selectedProductType
     );

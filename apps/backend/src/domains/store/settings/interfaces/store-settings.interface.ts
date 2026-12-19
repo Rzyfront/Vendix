@@ -107,6 +107,14 @@ export interface EcommerceSliderPhoto {
   open_in_new_tab?: boolean;
 }
 
+/** QUI-1310 — logo de la tienda como foto de perfil del slider (todo el bloque). */
+export interface EcommerceSliderProfileLogo {
+  /** Ausente o `false` ⇒ no se muestra. */
+  enabled?: boolean;
+  shape?: 'circle' | 'rounded';
+  position?: 'left' | 'right';
+}
+
 export interface EcommerceHomeSectionSettings {
   enabled?: boolean;
   title?: string;
@@ -149,6 +157,7 @@ export interface EcommerceSettings {
   slider?: {
     enable: boolean;
     photos: EcommerceSliderPhoto[];
+    profile_logo?: EcommerceSliderProfileLogo;
   };
   home_sections?: EcommerceHomeSectionsSettings;
   inicio?: {
@@ -1373,6 +1382,11 @@ export interface RestaurantSettings {
    */
   qr_auto_fire: boolean;
   /**
+   * When true, items added from the table session «Agregar a la cuenta» modal
+   * are fired to the KDS automatically on confirm. Default false.
+   */
+  tables_auto_fire_on_add?: boolean;
+  /**
    * Kitchen mode. `virtual` (default; absent/null => virtual) uses the KDS
    * board. `physical`: no KDS screen — the ticket is printed on paper and
    * dishes are marked delivered by hand.
@@ -1390,6 +1404,13 @@ export interface RestaurantSettings {
    * `kitchen-fire/kds-delivery.util.ts`.
    */
   kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
+   * on, closing a table session or freeing its table is rejected while its
+   * order still has a balance to collect. Read via
+   * `tables/utils/table-unpaid-balance.util.ts`.
+   */
+  block_close_without_payment?: boolean;
 }
 
 export type KdsDeliveryMode = 'off' | 'selected' | 'all';

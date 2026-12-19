@@ -165,6 +165,9 @@ describe('OrdersService', () => {
       // vigente, y solo sin ella preguntan por historial de mesa.
       findFirst: jest.fn(),
     },
+    // QUI-1307 — `findOne` pregunta si el borrador de $0 es la cuenta de
+    // una sesión de servicio en curso antes de ofrecer «Finalizar Orden».
+    service_sessions: { findFirst: jest.fn() },
     // `updateOrderItems` lee las reservas de estación de la orden dentro de
     // la tx; sin servicios con estación devuelve `[]`.
     bookings: { findMany: jest.fn().mockResolvedValue([]) },
@@ -669,6 +672,74 @@ describe('OrdersService', () => {
       it('customer_id explícito gana sobre has_customer', async () => {
         await service.findAll({ customer_id: 9, has_customer: false } as any);
         expect(lastWhere().customer_id).toBe(9);
+      });
+    });
+
+    describe('QUI-1314 — «Sin pagar» (pending_balance)', () => {
+      const pendingWhere = {
+        state: { notIn: ['cancelled', 'refunded'] },
+        OR: [
+          { remaining_balance: { gt: 0 } },
+          {
+            grand_total: { gt: 0 },
+            OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
+            payments: {
+              none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
+            },
+          },
+        ],
+      };
+
+      it('pending_balance=true deja solo las órdenes con saldo por cobrar, también en el conteo', async () => {
+        await service.findAll({ pending_balance: true } as any);
+        expect(lastWhere().AND).toEqual([pendingWhere]);
+        expect(mockPrismaService.orders.count).toHaveBeenCalledWith({ where: lastWhere() });
+      });
+
+      it('se combina con la búsqueda, el estado y la factura sin pisarlos', async () => {
+        await service.findAll({
+          pending_balance: true,
+          search: 'ORD-1',
+          status: 'finished',
+          invoice_status: 'invoiced',
+        } as any);
+        expect(lastWhere().state).toBe('finished');
+        expect(lastWhere().OR).toHaveLength(7);
+        expect(lastWhere().AND).toHaveLength(2);
+        expect(lastWhere().AND[1]).toEqual(pendingWhere);
+      });
+
+      it('pending_balance=false u omitido no filtra', async () => {
+        await service.findAll({ pending_balance: false } as any);
+        expect(lastWhere().AND).toBeUndefined();
+      });
+
+      it('cada fila trae lo que falta por cobrar', async () => {
+        mockPrismaService.orders.findMany.mockResolvedValue([
+          // POS sin cobrar: nace con remaining_balance 0.
+          { id: 1, state: 'draft', grand_total: 50_000, remaining_balance: 0, payment_form: '1', payments: [], refunds: [], order_items: [] },
+          // Abono parcial.
+          { id: 2, state: 'finished', grand_total: 80_000, remaining_balance: 30_000, payment_form: '1', payments: [{ state: 'succeeded', amount: 50_000, withheld_amount: 0 }], refunds: [], order_items: [] },
+          // Pagada.
+          { id: 3, state: 'finished', grand_total: 20_000, remaining_balance: 0, payment_form: '1', payments: [{ state: 'succeeded', amount: 20_000, withheld_amount: 0 }], refunds: [], order_items: [] },
+          // Cancelada: nunca debe.
+          { id: 4, state: 'cancelled', grand_total: 20_000, remaining_balance: 20_000, payment_form: '1', payments: [], refunds: [], order_items: [] },
+          // Cupón del 100 %.
+          { id: 5, state: 'draft', grand_total: 0, remaining_balance: 0, payment_form: '1', payments: [], refunds: [], order_items: [] },
+        ]);
+        mockPrismaService.orders.count.mockResolvedValue(5);
+
+        const result = await service.findAll({} as any);
+
+        expect(result.data.map((o: any) => [o.id, o.pending_balance])).toEqual([
+          [1, 50_000],
+          [2, 30_000],
+          [3, 0],
+          [4, 0],
+          [5, 0],
+        ]);
+        // La proyección de pagos sigue sin salir en la respuesta.
+        expect((result.data[1] as any).payments).toBeUndefined();
       });
     });
 
@@ -2083,6 +2154,73 @@ describe('OrdersService', () => {
       const codes = ((order as any).available_actions as Array<{ code: string }>).map((action) => action.code);
       expect(codes).not.toContain('dispatch_order');
       expect(codes).not.toContain('collect_payment');
+    });
+
+    describe('QUI-1307 — borrador de $0 por cupón del 100 %', () => {
+      const zeroDraft = (id: number) => ({
+        id,
+        store_id: 1,
+        state: 'draft',
+        delivery_type: 'direct_delivery',
+        shipping_method_id: null,
+        payment_form: '1',
+        subtotal_amount: 157_000,
+        discount_amount: 157_000,
+        grand_total: 0,
+        payments: [],
+        refunds: [],
+        order_items: [
+          { id: id * 10, item_type: 'direct', delivered_at: new Date('2026-12-18T15:00:00Z'), kitchen_ticket_items: [] },
+        ],
+        order_promotions: [],
+        coupon_uses: [],
+      });
+
+      beforeEach(() => {
+        mockPrismaService.service_sessions.findFirst.mockReset().mockResolvedValue(null);
+      });
+
+      it('ofrece «Finalizar Orden» habilitado y deja «Registrar pago» cerrado', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue(zeroDraft(56));
+
+        const order = await service.findOne(56);
+        const actions = (order as any).available_actions as Array<{ code: string; enabled: boolean }>;
+
+        expect(actions.find((a) => a.code === 'confirm_delivery')).toMatchObject({
+          code: 'confirm_delivery',
+          label_key: 'ORD_ACTION_CONFIRM_DELIVERY',
+          enabled: true,
+        });
+        expect(actions.find((a) => a.code === 'pay')).toMatchObject({ enabled: false });
+      });
+
+      it('la cuenta de una mesa abierta no ofrece «Finalizar Orden»: se cierra desde Mesas', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue(zeroDraft(57));
+        mockPrismaService.table_sessions.findFirst.mockResolvedValue({ id: 7 });
+
+        const order = await service.findOne(57);
+        const codes = ((order as any).available_actions as Array<{ code: string }>).map((a) => a.code);
+
+        expect(codes).not.toContain('confirm_delivery');
+      });
+
+      it('QUI-1314 — el detalle trae el mismo saldo por cobrar que la fila del listado', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...zeroDraft(59), grand_total: 157_000, discount_amount: 0 });
+
+        const order = await service.findOne(59);
+
+        expect((order as any).pending_balance).toBe(157_000);
+      });
+
+      it('una orden con saldo no cambia: sin «Finalizar Orden»', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...zeroDraft(58), grand_total: 157_000, discount_amount: 0 });
+
+        const order = await service.findOne(58);
+        const codes = ((order as any).available_actions as Array<{ code: string }>).map((a) => a.code);
+
+        expect(codes).not.toContain('confirm_delivery');
+        expect(mockPrismaService.service_sessions.findFirst).not.toHaveBeenCalled();
+      });
     });
 
     it('attaches item-level available_actions (deliver/cancel/reverse_delivered/resend) per order item', async () => {

@@ -48,6 +48,12 @@ export interface EcommerceSettings {
   slider?: {
     enable?: boolean;
     photos?: SliderPhoto[];
+    /** QUI-1310: logo de la tienda como foto de perfil del slider (todo el bloque). */
+    profile_logo?: {
+      enabled?: boolean;
+      shape?: 'circle' | 'rounded';
+      position?: 'left' | 'right';
+    };
   };
 
   home_sections?: {

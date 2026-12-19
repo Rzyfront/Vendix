@@ -1729,6 +1729,16 @@ export class RestaurantSettingsDto {
   qr_auto_fire?: boolean;
 
   @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'When true, items added from the table session «Agregar a la cuenta» modal are fired to the KDS automatically.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  tables_auto_fire_on_add?: boolean;
+
+  @ApiProperty({
     enum: ['virtual', 'physical'],
     example: 'virtual',
     required: false,
@@ -1759,6 +1769,16 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsIn(['off', 'selected', 'all'])
   kds_delivery_mode?: 'off' | 'selected' | 'all';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1313 — «No permitir cerrar mesa sin pago». Default false. When true, closing a table session or freeing its table is rejected while its order has a balance to collect.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  block_close_without_payment?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {

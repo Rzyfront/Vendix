@@ -343,6 +343,8 @@ export function canAssignShipping(order: OrderActionSnapshot): OrderActionResult
 /**
  * QUI-1160 — order whose total is exactly $0 (a "Sin costo" service, a 100 %
  * coupon): there is nothing to collect, so it closes without a payment method.
+ * QUI-1307: «Procesar orden completa» and «Finalizar Orden» use it for any
+ * line type (a product with a 100 % coupon too).
  * An unloaded `grand_total` is NOT zero: unknown never unlocks the free path.
  */
 export function isZeroTotalOrder(order: {
@@ -369,9 +371,11 @@ export function isServiceOnlyOrder(order: {
 
 /**
  * QUI-1160 (PR #1683 P2-4) — a $0 order made only of services («Sin costo»
- * services, or a service with a 100 % coupon). Only these take the $0 paths
- * («Procesar completa» without a method, no payment-timeout cancel). A $0
- * order with a product (100 % coupon) keeps its previous behavior.
+ * services, or a service with a 100 % coupon). Only these skip the
+ * payment-timeout cancel (`payment-timeout-cleanup.job.ts`, same rule in SQL).
+ * QUI-1307: closing a $0 order from the order detail («Procesar completa»,
+ * «Finalizar Orden») no longer needs service-only lines — see
+ * {@link isZeroTotalOrder} and {@link isZeroTotalFinishCandidate}.
  */
 export function isZeroTotalServiceOrder(order: {
   grand_total?: Prisma.Decimal | number | string | null;
@@ -399,6 +403,65 @@ export function isValuelessOrder(order: {
     isZeroAmount(order.subtotal_amount) &&
     isZeroAmount(order.discount_amount)
   );
+}
+
+/**
+ * QUI-1307 — states from which a $0 order closes with «Finalizar Orden»
+ * without a payment: the POS draft («Guardar orden») and the created order.
+ * `pending_payment` keeps its own confirm/pay actions.
+ */
+export const ZERO_TOTAL_FINISH_STATES: ReadonlyArray<string> = ['draft', 'created'];
+
+/**
+ * QUI-1307 — a $0 order (100 % coupon, «Sin costo» service) in `draft` or
+ * `created`: there is nothing to collect, so it offers «Finalizar Orden»
+ * (`confirm_delivery`) and `OrderFlowService.confirmDelivery` closes it
+ * without a payment. A home delivery keeps its dispatch flow (same rule as
+ * `confirm_delivery` in `processing`) and an order with no live line has
+ * nothing to finish. An unloaded total is never $0.
+ */
+export function isZeroTotalFinishCandidate(order: {
+  state: string;
+  grand_total?: Prisma.Decimal | number | string | null;
+  delivery_type?: string | null;
+  order_items?: ReadonlyArray<{ cancelled_at?: Date | string | null }> | null;
+}): boolean {
+  if (!ZERO_TOTAL_FINISH_STATES.includes(order.state)) return false;
+  if (order.delivery_type === 'home_delivery') return false;
+  if (!isZeroTotalOrder(order)) return false;
+  return hasLiveOrderLine(order);
+}
+
+/**
+ * QUI-1307 — the order still has a line that was not cancelled. A $0 order
+ * whose lines were all cancelled has nothing to close: neither «Finalizar
+ * Orden» ({@link isZeroTotalFinishCandidate}) nor «Procesar orden completa»
+ * takes the uncharged path, and its coupon use is not recorded. Unloaded
+ * lines count as none: unknown never unlocks the free path.
+ */
+export function hasLiveOrderLine(order: {
+  order_items?: ReadonlyArray<{ cancelled_at?: Date | string | null }> | null;
+}): boolean {
+  return (order.order_items ?? []).some((item) => item.cancelled_at == null);
+}
+
+/**
+ * QUI-1307 — `confirm_delivery` of a $0 order in `draft`/`created` (see
+ * {@link isZeroTotalFinishCandidate}). Same blockers as
+ * {@link canConfirmDelivery}: an active financial split and dishes still in
+ * the kitchen. There is no balance to check: the total is $0.
+ */
+export function canFinishZeroTotalOrder(
+  order: OrderActionSnapshot & { delivery_type?: string | null },
+): OrderActionResult {
+  if (!isZeroTotalFinishCandidate(order)) return { enabled: false };
+  if (isFinancialSplitLocked(order)) {
+    return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  if (order.hasPendingKitchen) {
+    return { enabled: false, reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS' };
+  }
+  return { enabled: true };
 }
 
 function isZeroAmount(

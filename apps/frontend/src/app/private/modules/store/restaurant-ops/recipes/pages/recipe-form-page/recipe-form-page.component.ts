@@ -1078,12 +1078,18 @@ export class RecipeFormPageComponent implements OnInit {
     );
 
     this.isSubmitting.set(true);
-    const upsert$ = wasEditMode
-      ? this.recipesService.update(this.recipeId() as number, base)
-      : this.recipesService.create(createDto as CreateRecipeDto);
-
-    upsert$
-      .pipe(
+    let save$: Observable<unknown>;
+    if (wasEditMode) {
+      // Los insumos van ANTES que el encabezado: el backend rechaza
+      // `is_active: true` mientras la receta guardada no tenga insumos
+      // (RECIPE_ITEMS_REQUIRED). Al revés, una receta creada vacía no se
+      // podía reparar nunca desde este formulario.
+      const id = this.recipeId() as number;
+      save$ = this.recipesService
+        .replaceItems(id, itemsPayload)
+        .pipe(switchMap(() => this.recipesService.update(id, base)));
+    } else {
+      save$ = this.recipesService.create(createDto as CreateRecipeDto).pipe(
         switchMap((recipe) => {
           if (!recipe || recipe.id == null) {
             throw new Error(
@@ -1098,8 +1104,11 @@ export class RecipeFormPageComponent implements OnInit {
           this.isEditMode.set(true);
           return this.recipesService.replaceItems(recipe.id, itemsPayload);
         }),
-        takeUntilDestroyed(this.destroyRef),
-      )
+      );
+    }
+
+    save$
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           clearTimeout(safetyTimer);

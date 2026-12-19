@@ -3,6 +3,7 @@ import { Order, OrderItem } from '../interfaces/order.interface';
 import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
+import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
  * Cashier name printed when the caller does not know who sold the order.
@@ -234,14 +235,15 @@ export class OrderTicketService {
         };
       })
       .filter((line) => line.refunded_qty > 0);
+    const beyondItems = this.refundedBeyondItems(order);
     const refundedTotal =
-      refundLines.reduce((sum, line) => sum + line.refunded_amount, 0) + this.refundedBeyondItems(order);
+      refundLines.reduce((sum, line) => sum + line.refunded_amount, 0) + beyondItems;
     // Lo devuelto de líneas canceladas antes de entregar ya salió de `total`.
     const alreadyOut = (order.order_items || [])
       .filter((item) => !!item.cancelled_at)
       .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0);
     const refunds: TicketRefundsSection | undefined =
-      refundLines.length > 0
+      refundLines.length > 0 || beyondItems > 0
         ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal + alreadyOut }
         : undefined;
 
@@ -306,6 +308,9 @@ export class OrderTicketService {
       (order.refunds || [])
         .filter((refund) => COMMITTED_REFUND_STATES.includes(refund.state))
         .reduce((sum, refund) => {
+          if (isTipOnlyRefundRow(refund, order.tip_amount)) {
+            return sum + cents(refund.amount);
+          }
           const items = refund.refund_items || [];
           if (items.length === 0) return sum;
           const inItems = items.reduce((acc, item) => acc + cents(item.refund_amount), 0);

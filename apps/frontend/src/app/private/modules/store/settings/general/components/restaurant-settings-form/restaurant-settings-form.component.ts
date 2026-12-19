@@ -20,6 +20,9 @@ export interface RestaurantSettings {
   kitchen_mode?: KitchenMode;
   qr_scan_behavior?: QrScanBehavior;
   qr_auto_fire?: boolean;
+  tables_auto_fire_on_add?: boolean;
+  /** QUI-1313 — «No permitir cerrar mesa sin pago». Missing resolves to off. */
+  block_close_without_payment?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -397,10 +400,17 @@ export class RestaurantSettingsForm {
     enable_table_checkout: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    // QUI-1313 — con saldo por cobrar, la mesa no se cierra ni se libera.
+    block_close_without_payment: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     qr_scan_behavior: new FormControl<QrScanBehavior>('menu_only', {
       nonNullable: true,
     }),
     qr_auto_fire: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
+    tables_auto_fire_on_add: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
     // Booleano en UI; se persiste como kitchen_mode 'physical' | 'virtual'.
@@ -413,12 +423,20 @@ export class RestaurantSettingsForm {
     return this.form.get('enable_table_checkout') as FormControl<boolean>;
   }
 
+  get blockCloseWithoutPaymentControl(): FormControl<boolean> {
+    return this.form.get('block_close_without_payment') as FormControl<boolean>;
+  }
+
   get qrScanBehaviorControl(): FormControl<QrScanBehavior> {
     return this.form.get('qr_scan_behavior') as FormControl<QrScanBehavior>;
   }
 
   get qrAutoFireControl(): FormControl<boolean> {
     return this.form.get('qr_auto_fire') as FormControl<boolean>;
+  }
+
+  get tablesAutoFireOnAddControl(): FormControl<boolean> {
+    return this.form.get('tables_auto_fire_on_add') as FormControl<boolean>;
   }
 
   get kitchenPhysicalControl(): FormControl<boolean> {
@@ -433,6 +451,8 @@ export class RestaurantSettingsForm {
           {
             ...current,
             kitchen_physical: current.kitchen_mode === 'physical',
+            block_close_without_payment:
+              current.block_close_without_payment === true,
           },
           { emitEvent: false },
         );

@@ -1044,57 +1044,11 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * turno sigue aplicando: se evalua en `runMutation`, al confirmar.
    */
   startTicket(ticket: KitchenTicket): void {
-    const orderItemIds = (ticket.items ?? [])
-      .map((i) => i.order_item_id)
-      .filter((id): id is number => typeof id === 'number');
-
-    if (orderItemIds.length === 0) {
-      // Sin items no hay receta que confirmar: se avanza directo en vez de abrir un
-      // modal vacio.
-      this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id));
-      return;
-    }
-
-    // Lo que ya venia excluido, indexado por order_item para sembrar el modal.
-    const seed = new Map<number, number[]>();
-    for (const item of ticket.items ?? []) {
-      const ids = (item.exclusions ?? []).map((e) => e.component_product_id);
-      if (ids.length > 0) seed.set(item.order_item_id, ids);
-    }
-
-    this.cookTicketId.set(ticket.id);
-    this.cookSeed.set(seed);
-    this.cookPreview.set(null);
-    this.cookPreviewLoading.set(true);
-    this.cookConfirmOpen.set(true);
-
-    // Verificacion por TICKET: `/preview` filtra por "no consumido todavia" — una
-    // condicion del envio — y al verificar el item ya paso por el fire, asi que el
-    // modal llegaba vacio.
-    this.ticketsService
-      .getTicketVerification(ticket.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (preview) => {
-          this.cookPreview.set(preview);
-          // La exclusion capturada viene EN la respuesta, asi que se siembra desde
-          // ahi en vez de depender de que el payload del ticket la traiga.
-          const seedFromApi = new Map<number, number[]>();
-          for (const it of preview.items ?? []) {
-            const ids = (it as any).excluded_component_ids ?? [];
-            if (ids.length > 0) seedFromApi.set(it.order_item_id, ids);
-          }
-          if (seedFromApi.size > 0) this.cookSeed.set(seedFromApi);
-          this.cookPreviewLoading.set(false);
-        },
-        error: () => {
-          // Si no se pueden leer las recetas NO se avanza a ciegas: el punto del
-          // modal es que nadie cocine sin ver que insumos se van a gastar.
-          this.cookPreviewLoading.set(false);
-          this.cookConfirmOpen.set(false);
-          this.toastService.error('No se pudieron leer las recetas del ticket');
-        },
-      });
+    // HOTFIX 18-dic (Rafael): «Iniciar» cambia el estado al instante, sin abrir
+    // el modal de confirmación de recetas. El gate del servidor sigue igual
+    // (receta activa, turno abierto, etc.). El modal de recetas sigue disponible
+    // para otros flujos que lo usen.
+    this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id));
   }
 
   /** Estado del modal de confirmacion de cocina en el tablero. */

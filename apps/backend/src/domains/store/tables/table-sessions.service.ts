@@ -12,6 +12,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { TablesService } from './tables.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  assertTableSessionSettled,
+  blocksCloseWithoutPayment,
+} from './utils/table-unpaid-balance.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
@@ -187,6 +191,9 @@ export interface TableSessionView {
       // fila de la mesa muestra las dos dimensiones por separado.
       delivered_at: Date | null;
       delivered_by_user_id: number | null;
+      // QUI-1304 — hora en que la línea entró a la cuenta. «Mis entregas»
+      // ordena por antigüedad lo que no pasa por cocina (no tiene ticket).
+      created_at: Date | null;
       // carril D / lina — D2: soft cancel por línea. NO es columna
       // monetaria — fuente de verdad del estado cancelado (`cancelled_at`
       // IS NOT NULL) sin pasar por enum `state`. El comentario ADR-10
@@ -209,6 +216,8 @@ export interface TableSessionView {
           status: string;
           daily_number: number | null;
           fired_at: Date;
+          /** QUI-1304 — estación (KDS) que prepara el ticket: «Cocina», «Barra». */
+          station_name: string | null;
         };
       }>;
     }>;
@@ -1656,6 +1665,14 @@ export class TableSessionsService {
       return session;
     }
 
+    // QUI-1313 — «No permitir cerrar mesa sin pago»: with the store flag on,
+    // a check with a balance to collect is not closed (the message says how
+    // much is missing). Flag off: unchanged. Read-only; nothing is mutated.
+    const settings = await this.settingsService.getSettings();
+    if (blocksCloseWithoutPayment(settings)) {
+      await assertTableSessionSettled(this.prisma, session, 'close');
+    }
+
     await this.prisma.$transaction(async (tx) => {
       await tx.table_sessions.update({
         where: { id: sessionId },
@@ -2639,6 +2656,8 @@ export class TableSessionsService {
                 // solo aplica a los platos preparados.
                 delivered_at: true,
                 delivered_by_user_id: true,
+                // QUI-1304 — antigüedad de la línea para «Mis entregas».
+                created_at: true,
                 // carril D / lina — D2: soft cancel por línea. Estos campos
                 // son la fuente de verdad del estado cancelado (no hay
                 // columna `state` enum). Si NO se proyectan aquí, la guarda
@@ -2665,6 +2684,8 @@ export class TableSessionsService {
                         status: true,
                         daily_number: true,
                         fired_at: true,
+                        // QUI-1304 — nombre de la estación para «Mis entregas».
+                        kds: { select: { name: true } },
                       },
                     },
                   },
@@ -2846,6 +2867,7 @@ export class TableSessionsService {
               is_takeaway: it.is_takeaway,
               delivered_at: it.delivered_at,
               delivered_by_user_id: it.delivered_by_user_id,
+              created_at: it.created_at ?? null,
               // carril D / lina — D2: proyectar el soft cancel. Sin esto la
               // guarda de idempotencia en `cancelOrderItem` ve siempre
               // `undefined` y el frontend pinta el ítem como activo.
@@ -2868,6 +2890,7 @@ export class TableSessionsService {
                   status: kti.kitchen_ticket.status,
                   daily_number: kti.kitchen_ticket.daily_number,
                   fired_at: kti.kitchen_ticket.fired_at,
+                  station_name: kti.kitchen_ticket.kds?.name ?? null,
                 },
               })),
             })),

@@ -287,6 +287,17 @@ interface StagedFile {
         </button>
 
         @if (store.is_agent_typing()) {
+          @if (can_send()) {
+            <button
+              type="button"
+              class="w-10 h-10 shrink-0 rounded-full flex items-center justify-center bg-primary text-on-primary transition-opacity hover:opacity-90 select-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
+              [attr.aria-label]="copy.send"
+              data-testid="vex-composer-send-while-resuming"
+              (click)="send()"
+            >
+              <app-icon name="send" [size]="18"></app-icon>
+            </button>
+          }
           <!-- The ONLY «Detener» for a running answer (the thread no longer
                repeats it): it takes the send button's place. -->
           <button
@@ -471,10 +482,16 @@ export class VexComposerComponent {
       .map((f) => f.attachment_id as string),
   );
 
+  private readonly is_resuming = computed(() =>
+    typeof this.store.is_resuming === 'function'
+      ? this.store.is_resuming()
+      : false,
+  );
+
   readonly can_send = computed(
     () =>
       (this.text().trim().length > 0 || this.ready_ids().length > 0) &&
-      !this.store.is_agent_typing() &&
+      (!this.store.is_agent_typing() || this.is_resuming()) &&
       !this.uploading(),
   );
 
