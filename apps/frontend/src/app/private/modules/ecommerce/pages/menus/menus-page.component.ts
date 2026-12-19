@@ -120,6 +120,50 @@ export class MenusPageComponent implements OnInit {
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
+  /** QUI-1309: el plato se puede agregar desde la tarjeta (mismo criterio que el botón). */
+  canQuickAdd(item: MenuItem): boolean {
+    return (
+      !!item.product &&
+      item.is_available_now &&
+      !item.is_sold_out &&
+      !this.tableContext.hideDineInPurchase()
+    );
+  }
+
+  /** QUI-1309: el detalle se abre con el ojo; un plato agotado no lo ofrece (como antes). */
+  canViewDetail(item: MenuItem): boolean {
+    return !item.is_sold_out && !!item.product?.slug;
+  }
+
+  /** Nombre accesible del botón que cubre la tarjeta. */
+  dishCardLabel(item: MenuItem): string {
+    const name = item.product?.name ?? 'el plato';
+    return this.canQuickAdd(item)
+      ? `${this.quickLabel()}: ${name}`
+      : `Ver detalle de ${name}`;
+  }
+
+  /**
+   * QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar. Si el
+   * plato no se puede agregar (fuera de horario, mesa sin compra en línea),
+   * abre el detalle como antes.
+   */
+  onCardClick(event: Event, item: MenuItem): void {
+    if (this.canQuickAdd(item)) {
+      this.onQuickAdd(event, item);
+      return;
+    }
+    this.onViewDetail(event, item);
+  }
+
+  /** QUI-1309: el ojo abre la vista de detalle completa. */
+  onViewDetail(event: Event, item: MenuItem): void {
+    this.stopCardNav(event);
+    const slug = item.product?.slug;
+    if (!slug || item.is_sold_out) return;
+    this.router.navigate(['/products', slug]);
+  }
+
   /** El plato tiene algo que elegir antes de agregarse. */
   needsSelector(item: MenuItem): boolean {
     return (

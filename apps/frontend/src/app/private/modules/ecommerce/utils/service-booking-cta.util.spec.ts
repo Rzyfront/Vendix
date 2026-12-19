@@ -12,17 +12,17 @@ describe('service-booking-cta.util (QUI-1162)', () => {
   });
 
   describe('productDetailCtaLabels', () => {
-    it('un servicio no agendable se compra como producto: «Comprar ahora» y «Añadir», nunca «Agendar»', () => {
+    it('un servicio no agendable se compra como producto: «Pagar» y «Agregar a la orden», nunca «Agendar»', () => {
       expect(productDetailCtaLabels({ bookableService: false, service: true, outOfStock: false })).toEqual({
-        buyNow: 'Comprar ahora',
-        addToCart: 'Añadir',
+        buyNow: 'Pagar',
+        addToCart: 'Agregar a la orden',
       });
     });
 
     it('un servicio no agendable no se muestra agotado aunque no tenga existencias', () => {
       expect(productDetailCtaLabels({ bookableService: false, service: true, outOfStock: true })).toEqual({
-        buyNow: 'Comprar ahora',
-        addToCart: 'Añadir',
+        buyNow: 'Pagar',
+        addToCart: 'Agregar a la orden',
       });
     });
 
@@ -33,14 +33,14 @@ describe('service-booking-cta.util (QUI-1162)', () => {
       });
     });
 
-    it('un producto físico conserva «Agotado» sin existencias y «Comprar ahora» con ellas', () => {
+    it('un producto físico conserva «Agotado» sin existencias y «Agregar a la orden» / «Pagar» con ellas (QUI-1309)', () => {
       expect(productDetailCtaLabels({ bookableService: false, service: false, outOfStock: true })).toEqual({
         buyNow: 'Agotado',
         addToCart: 'Agotado',
       });
       expect(productDetailCtaLabels({ bookableService: false, service: false, outOfStock: false })).toEqual({
-        buyNow: 'Comprar ahora',
-        addToCart: 'Añadir',
+        buyNow: 'Pagar',
+        addToCart: 'Agregar a la orden',
       });
     });
   });

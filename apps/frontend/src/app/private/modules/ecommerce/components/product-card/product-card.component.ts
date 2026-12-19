@@ -54,7 +54,18 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     ViewFocusDirective,
   ],
   template: `
-    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()" (click)="onCardClick($event)">
+    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()">
+      <!-- QUI-1309: toda la tarjeta es un botón nativo (teclado con Enter y
+           Espacio) que hace lo mismo que la píldora de agregar. Cubre la
+           tarjeta por debajo de los controles, sin anidarlos dentro de él. -->
+      <button
+        type="button"
+        class="card-hit"
+        data-testid="card-hit"
+        [attr.aria-label]="cardActionLabel()"
+        [attr.aria-haspopup]="canQuickAdd() && needsSelector() ? 'dialog' : null"
+        (click)="onCardClick($event)"
+      ></button>
       <div class="product-image">
         @if (product().image_url) {
           <img [src]="product().image_url" [alt]="product().name" loading="lazy">
@@ -250,12 +261,24 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
             <app-next-available-notice [next]="nextInfo" />
           }
         </div>
+        <!-- QUI-1309: ver el detalle es una acción explícita (ojo), porque
+             tocar la tarjeta agrega. -->
+        <button
+          type="button"
+          class="detail-btn"
+          data-testid="view-detail-btn"
+          [attr.aria-label]="'Ver detalle de ' + product().name"
+          title="Ver detalle"
+          (click)="onViewDetail($event)"
+        >
+          <app-icon name="eye" [size]="16"></app-icon>
+        </button>
       </div>
     </article>
 
     <!-- QUI-1290: selector de variantes / presentaciones / adiciones sin salir
-         del catálogo. Fuera del <article> para que sus clics no abran el
-         detalle; solo existe mientras está abierto. -->
+         del catálogo. Fuera del <article> para que sus clics no lleguen a la
+         tarjeta; solo existe mientras está abierto. -->
     @if (selectorOpen()) {
       <app-product-quick-view-modal
         [isOpen]="true"
@@ -316,6 +339,34 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
     .product-card--off {
       opacity: 0.7;
+    }
+
+    /* QUI-1309: botón que cubre la tarjeta. Los controles de la tarjeta
+       (acciones, píldora, contador, ojo, enlaces) quedan por encima. */
+    .card-hit {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      border: 0;
+      border-radius: inherit;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+
+      &:focus-visible {
+        outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.55);
+        outline-offset: -2px;
+      }
+    }
+
+    /* Las etiquetas sobre la imagen no reciben el toque: pasa a la tarjeta. */
+    .stock-badge-pos,
+    .variant-badge {
+      pointer-events: none;
     }
 
     .product-image {
@@ -592,12 +643,47 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     }
 
     .product-info {
+      position: relative;
       padding: 0.82rem 0.85rem 0.9rem;
       flex: 1;
       min-height: 0;
       display: flex;
       flex-direction: column;
       gap: 0.24rem;
+    }
+
+    /* QUI-1309: ojo «Ver detalle», siempre visible (computador y celular),
+       en la esquina inferior derecha; el precio le deja su espacio. */
+    .detail-btn {
+      position: absolute;
+      right: 0.6rem;
+      bottom: 0.65rem;
+      z-index: 2;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--color-text-secondary);
+      background: var(--color-surface);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 999px;
+      cursor: pointer;
+      transition:
+        color 0.15s ease,
+        border-color 0.15s ease,
+        background-color 0.15s ease;
+
+      &:hover {
+        color: var(--color-primary);
+        border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
+      }
+
+      &:focus-visible {
+        outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
+        outline-offset: 2px;
+      }
     }
 
     .product-brand {
@@ -623,6 +709,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     .product-bottom {
       margin-top: auto;
       padding-top: 0.28rem;
+      padding-right: 2.4rem;
       display: flex;
       flex-direction: column;
       align-items: flex-start;
@@ -662,6 +749,8 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       // necesita recortar más de 3 niveles. Inline + primario para que el
       // ojo lo lea como continuación de las pills, no como chrome aparte.
       .tier-more-link {
+        position: relative;
+        z-index: 2;
         font-size: var(--fs-xs);
         font-weight: var(--fw-semibold);
         color: var(--color-primary);
@@ -766,6 +855,17 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         gap: 0.16rem;
       }
 
+      .detail-btn {
+        right: 0.45rem;
+        bottom: 0.5rem;
+        width: 30px;
+        height: 30px;
+      }
+
+      .product-bottom {
+        padding-right: 2.1rem;
+      }
+
       .product-brand {
         font-size: 10px;
       }
@@ -792,7 +892,8 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       .product-image img,
       .quick-cart-btn,
       .quick-cart-label--full,
-      .card-actions {
+      .card-actions,
+      .detail-btn {
         transition: none;
       }
     }
@@ -1097,12 +1198,38 @@ export class ProductCardComponent {
     return finalPrice;
   }
 
+  /**
+   * QUI-1309: la tarjeta se puede agregar desde la lista cuando la píldora
+   * existe (mismo criterio que su `@if`).
+   */
+  canQuickAdd(): boolean {
+    return !this.isUnavailable() && !this.tableContext.hideDineInPurchase();
+  }
+
+  /** Nombre accesible del botón que cubre la tarjeta. */
+  cardActionLabel(): string {
+    const name = this.product().name;
+    return this.canQuickAdd()
+      ? `${this.quickActionLabel()}: ${name}`
+      : `Ver detalle de ${name}`;
+  }
+
+  /**
+   * QUI-1309: tocar la tarjeta hace lo mismo que la píldora (agregar, abrir
+   * el selector o agendar). Si no se puede agregar (agotado, fuera de
+   * horario, mesa sin compra en línea) abre el detalle, como antes.
+   */
   onCardClick(event: Event): void {
-    // Let clicks on buttons/links propagate normally to their handlers
-    const target = event.target as HTMLElement;
-    if (target.closest('button') || target.closest('a')) {
+    if (this.canQuickAdd()) {
+      this.onAddToCart(event);
       return;
     }
+    this.onViewDetail(event);
+  }
+
+  /** QUI-1309: el ojo abre la vista de detalle completa. */
+  onViewDetail(event: Event): void {
+    event.stopPropagation();
     event.preventDefault();
     this.router.navigate(['/products', this.product().slug]);
   }

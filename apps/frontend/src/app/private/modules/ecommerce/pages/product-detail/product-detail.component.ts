@@ -9,7 +9,7 @@ import {
   model,
   effect,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { CommonModule, Location } from '@angular/common';
 import { RouterModule, ActivatedRoute, Router } from '@angular/router';
 import {
   FormsModule,
@@ -18,6 +18,7 @@ import {
   Validators,
 } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 import {
   CatalogService,
   ProductDetail,
@@ -40,6 +41,7 @@ import { EcommerceReviewsService } from '../../services/reviews.service';
 import { TableContextService } from '../../services/table-context.service';
 import { PromotionsAnalyticsService } from '../../services/promotions-analytics.service';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { ProductCarouselComponent } from '../../components/product-carousel';
 import { SpinnerComponent } from '../../../../../shared/components/spinner/spinner.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal';
@@ -517,7 +519,9 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                 <app-plan-public-info [productId]="p.id" [productName]="p.name" [arrivalTime]="p.service_arrival_time" />
               }
 
-              <!-- Purchase Section -->
+              <!-- Purchase Section — QUI-1309: el botón grande agrega a la
+                   orden y vuelve a la lista; el pequeño «Pagar» es la compra
+                   directa de siempre (agrega y va al carrito). -->
               @if (!hideDineInPurchase() && !isPlan()) {
                 <div class="purchase-box">
                   <div class="buy-now-slot">
@@ -526,10 +530,12 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                       size="md"
                       [fullWidth]="true"
                       customClasses="btn-buy-now"
+                      data-testid="add-to-order-button"
                       [disabled]="purchaseDisabled()"
-                      (clicked)="onBuyNow(p)"
+                      [loading]="addingToOrder()"
+                      (clicked)="onAddToOrder(p)"
                     >
-                      {{ ctaLabels().buyNow }}
+                      {{ ctaLabels().addToCart }}
                     </app-button>
                   </div>
 
@@ -537,11 +543,12 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                     variant="outline"
                     size="sm"
                     customClasses="btn-cart"
-                    [disabled]="purchaseDisabled()"
-                    (clicked)="onAddToCart(p)"
+                    data-testid="pay-now-button"
+                    [disabled]="purchaseDisabled() || addingToOrder()"
+                    (clicked)="onBuyNow(p)"
                   >
-                    <app-icon slot="icon" name="shopping-cart" [size]="18" />
-                    <span class="btn-cart-label">{{ ctaLabels().addToCart }}</span>
+                    <app-icon slot="icon" [name]="payIcon()" [size]="18" />
+                    <span class="btn-cart-label">{{ ctaLabels().buyNow }}</span>
                   </app-button>
 
                   <app-button
@@ -1858,16 +1865,15 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           flex: 1 1 auto;
           min-width: 0;
         }
+        /* QUI-1309: el botón pequeño «Pagar» conserva su texto en celular. */
         :host ::ng-deep .purchase-box .btn-cart {
           order: 3;
           flex: 0 0 auto;
-          width: 48px !important;
+          width: auto !important;
           min-width: 48px !important;
           height: 48px !important;
-          padding: 0 !important;
-        }
-        :host ::ng-deep .purchase-box .btn-cart-label {
-          display: none;
+          padding: 0 0.85rem !important;
+          white-space: nowrap;
         }
         :host ::ng-deep .purchase-box .btn-share {
           display: none;
@@ -1939,6 +1945,10 @@ export class ProductDetailComponent implements OnInit {
   private currencyFormat = inject(CurrencyFormatService);
   /** Single source of truth for QR-mode-aware purchase visibility (Step 7). */
   protected readonly tableContext = inject(TableContextService);
+  private readonly location = inject(Location);
+  private readonly toast = inject(ToastService);
+  /** QUI-1309: «Agregar a la orden» en curso (evita doble agregado y doble regreso). */
+  readonly addingToOrder = signal(false);
   /** Sink for `<app-promotion-stack>` outputs (CP-ECOM-PROMO-UX-001 G.1). */
   private readonly promotionsAnalytics = inject(PromotionsAnalyticsService);
 
@@ -3039,6 +3049,71 @@ export class ProductDetailComponent implements OnInit {
     if (result) {
       result.subscribe();
     }
+  }
+
+  /**
+   * QUI-1309 — botón grande «Agregar a la orden»: agrega con lo elegido
+   * (variante, presentación, adiciones, cantidad) por el mismo camino que
+   * «Añadir» y, si quedó agregado, vuelve a la lista de donde vino (carta,
+   * inicio o catálogo). Un servicio con reserva va a agendar, como antes.
+   */
+  onAddToOrder(product: ProductDetail): void {
+    if (this.addingToOrder()) return;
+    if (isBookableService(product)) {
+      this.onAddToCart(product);
+      return;
+    }
+    const result = this.cartService.addProduct(
+      product.id,
+      this.quantity(),
+      this.buildAddOptions(),
+    );
+    if (result) {
+      this.addingToOrder.set(true);
+      result
+        .pipe(
+          takeUntilDestroyed(this.destroyRef),
+          finalize(() => this.addingToOrder.set(false)),
+        )
+        .subscribe({
+          next: (res: { success?: boolean } | null) => {
+            if (this.tableContext.isOpenTab()) {
+              // Mesa: `addProduct` ya avisó; `null` = el servidor rechazó.
+              if (res?.success) this.goBackToList();
+              return;
+            }
+            this.toast.success(`Se agregó ${product.name} a la orden`);
+            this.goBackToList();
+          },
+          // La ruta con sesión no avisa el error: se informa y se queda aquí.
+          error: (err) => this.toast.error(parseApiError(err).userMessage),
+        });
+      return;
+    }
+    // Mesa activa sin cuenta abierta: `addProduct` no agregó nada.
+    if (this.tableContext.isActive()) return;
+    // Invitado: el carrito local ya quedó actualizado.
+    this.toast.success(`Se agregó ${product.name} a la orden`);
+    this.goBackToList();
+  }
+
+  /**
+   * Vuelve a la pantalla anterior de la tienda. Si el detalle se abrió
+   * directo (enlace compartido, recarga), no hay a dónde volver dentro de la
+   * tienda y se va al inicio.
+   */
+  private goBackToList(): void {
+    const state = this.location.getState() as { navigationId?: number } | null;
+    if ((state?.navigationId ?? 1) > 1) {
+      this.location.back();
+      return;
+    }
+    this.router.navigateByUrl('/');
+  }
+
+  /** Ícono del botón pequeño: agenda para servicios con reserva, pago para el resto. */
+  payIcon(): string {
+    return isBookableService(this.product()) ? 'calendar-check' : 'credit-card';
   }
 
   onQuickView(product: EcommerceProduct): void {

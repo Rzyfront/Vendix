@@ -1,3 +1,5 @@
+import { ADD_TO_ORDER_LABEL } from '../services/store-ui.service';
+
 /**
  * QUI-1162 — a service is bookable only with «Requiere reserva previa»
  * (`requires_booking`). Any other service is bought like a product: no date,
@@ -26,9 +28,12 @@ export interface ProductDetailCtaLabels {
   addToCart: string;
 }
 
-/** Labels of the «buy now» and «add to cart» buttons of the product page. */
+/**
+ * Labels of the product page buttons. QUI-1309: the large button adds to the
+ * order (`addToCart`) and the small one pays right away (`buyNow`).
+ */
 export function productDetailCtaLabels(input: ProductDetailCtaInput): ProductDetailCtaLabels {
   if (input.bookableService) return { buyNow: 'Agendar ahora', addToCart: 'Agendar' };
   if (!input.service && input.outOfStock) return { buyNow: 'Agotado', addToCart: 'Agotado' };
-  return { buyNow: 'Comprar ahora', addToCart: 'Añadir' };
+  return { buyNow: 'Pagar', addToCart: ADD_TO_ORDER_LABEL };
 }
