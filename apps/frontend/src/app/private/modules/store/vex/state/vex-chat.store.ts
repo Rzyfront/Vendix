@@ -2443,7 +2443,17 @@ export class VexChatStore {
     stream_id: string,
     adopt_server_id = false,
   ): void {
+    // `closeStream` forgets the continuation in flight; when this stream IS that
+    // continuation it must stay marked as resuming until it settles (QUI-1295).
+    const continuation = this.active_continuation_message;
     this.closeStream();
+    if (
+      continuation?.conversation_id === conversation_id &&
+      continuation.message_id === message_id
+    ) {
+      this.active_continuation_message = continuation;
+      this._is_resuming.set(true);
+    }
     // Continuations adopt the server id of the new row (frame `message_id`)
     // when the backend reports it; otherwise the local id stays.
     let target = message_id;
