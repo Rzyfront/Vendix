@@ -155,10 +155,10 @@ export class RefundTicketService {
               },
             },
             users: {
-              select: { first_name: true, last_name: true, email: true },
+              select: { first_name: true, last_name: true },
             },
             resolvedByUser: {
-              select: { first_name: true, last_name: true, email: true },
+              select: { first_name: true, last_name: true },
             },
           },
         },
@@ -250,10 +250,15 @@ export class RefundTicketService {
       0,
     );
     // Avisa solo si, contando este reembolso y los anteriores, todavía queda
-    // propina de la orden por devolver.
+    // propina de la orden por devolver. Con reembolsos previos de propina dice
+    // también el acumulado, para que el papel no sugiera que solo se devolvió
+    // lo de este reembolso.
+    const accumulatedTipCents = priorTipCents + tipCents;
     const partialTipNotice =
-      orderTipCents > 0 && priorTipCents + tipCents < orderTipCents
-        ? `Propina devuelta: ${formatRefundMoney(tipCents / 100)} de ${formatRefundMoney(orderTipCents / 100)}`
+      orderTipCents > 0 && accumulatedTipCents < orderTipCents
+        ? priorTipCents > 0
+          ? `Propina devuelta: ${formatRefundMoney(tipCents / 100)} en este reembolso; ${formatRefundMoney(accumulatedTipCents / 100)} de ${formatRefundMoney(orderTipCents / 100)} en total`
+          : `Propina devuelta: ${formatRefundMoney(tipCents / 100)} de ${formatRefundMoney(orderTipCents / 100)}`
         : null;
 
     const payments = order.payments ?? [];

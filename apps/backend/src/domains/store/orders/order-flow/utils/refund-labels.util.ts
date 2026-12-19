@@ -48,11 +48,14 @@ export function formatRefundMoney(amount: number): string {
   return `$${rounded.toLocaleString('es-CO')}`;
 }
 
+/**
+ * Nombre de quien hizo el reembolso para el papel del cliente. Sin nombre no
+ * se imprime nada: el correo del empleado nunca sale en un tiquete.
+ */
 export function formatRefundActorName(
   user?: {
     first_name?: string | null;
     last_name?: string | null;
-    email?: string | null;
   } | null,
 ): string | null {
   if (!user) return null;
@@ -60,5 +63,5 @@ export function formatRefundActorName(
     .map((part) => (part ?? '').trim())
     .filter(Boolean)
     .join(' ');
-  return full || user.email?.trim() || null;
+  return full || null;
 }

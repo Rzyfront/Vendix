@@ -515,8 +515,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           created_at: true,
           requested_at: true,
           processed_at: true,
-          users: { select: { first_name: true, last_name: true, email: true } },
-          resolvedByUser: { select: { first_name: true, last_name: true, email: true } },
+          users: { select: { first_name: true, last_name: true } },
+          resolvedByUser: { select: { first_name: true, last_name: true } },
           refund_items: {
             select: {
               id: true,

@@ -381,7 +381,64 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
 
     const t2 = await service.renderRefundTicket(9001, 702);
     expect(t2.data.tip_refund).toBe(3000);
-    expect(t2.data.partial_tip_notice).toBe('Propina devuelta: $3.000 de $11.300');
+    // m3 — con propina devuelta antes, el aviso dice también el acumulado.
+    expect(t2.data.partial_tip_notice).toBe(
+      'Propina devuelta: $3.000 en este reembolso; $8.000 de $11.300 en total',
+    );
+    expect(t2.html).toContain('$8.000 de $11.300 en total');
+  });
+
+  it('reembolso solo de propina (sin productos) imprime la propina que faltaba y deja la orden sin saldo', async () => {
+    const allItems = makeRefund({
+      id: 701,
+      amount: d(118000), // los 2 productos + $5.000 de propina
+      subtotal_refund: d(113000),
+      refund_items: [
+        {
+          id: 11,
+          order_item_id: 1,
+          quantity: 2,
+          refund_amount: d(113000),
+          order_items: { product_name: 'Almuerzo Ejecutivo', variant_sku: 'ALM-1', cancelled_at: null },
+        },
+      ],
+    });
+    const tipOnly = makeRefund({
+      id: 702,
+      amount: d(6300),
+      subtotal_refund: d(0),
+      refund_items: [],
+      created_at: new Date('2026-12-18T15:10:00.000Z'),
+      processed_at: new Date('2026-12-18T15:10:00.000Z'),
+    });
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [allItems, tipOnly] }));
+
+    const t2 = await service.renderRefundTicket(9001, 702);
+    expect(t2.data.items).toEqual([]);
+    expect(t2.data.tip_refund).toBe(6300);
+    expect(t2.data.total_refund).toBe(6300);
+    expect(t2.data.prior_refunded).toBe(118000);
+    expect(t2.data.remaining_paid).toBe(0);
+    expect(t2.data.partial_tip_notice).toBeNull();
+  });
+
+  it('sin nombre del empleado no imprime su correo en el tiquete (m4)', async () => {
+    prisma.orders.findFirst.mockResolvedValue(
+      makeOrder({
+        refunds: [
+          makeRefund({
+            users: { first_name: null, last_name: '  ', email: 'cajero@tienda.co' },
+          }),
+        ],
+      }),
+    );
+
+    const result = await service.renderRefundTicket(9001, 701);
+    expect(result.data.processed_by).toBeNull();
+    expect(result.html).not.toContain('cajero@tienda.co');
+    expect(result.html).not.toContain('Realizado por');
+    const query = prisma.orders.findFirst.mock.calls[0][0];
+    expect(query.include.refunds.include.users.select).not.toHaveProperty('email');
   });
 
   it.each(['failed', 'cancelled', 'requested'])(
