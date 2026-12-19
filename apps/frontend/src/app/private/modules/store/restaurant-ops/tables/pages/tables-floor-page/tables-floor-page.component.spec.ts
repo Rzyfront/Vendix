@@ -18,8 +18,13 @@ import {
   buildDeliveryGroups,
   isDeliverableNow,
 } from '../../utils/my-deliveries.util';
-import { TablesFloorPageComponent } from './tables-floor-page.component';
+import {
+  DELIVERIES_LIVE_DEBOUNCE_MS,
+  TablesFloorPageComponent,
+} from './tables-floor-page.component';
 import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
+import { KdsSseService } from '../../../kds/services/kds-sse.service';
+import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import { DialogService } from '../../../../../../../shared/components';
 
 const USER_ID = 7;
@@ -212,6 +217,36 @@ describe('my-deliveries.util · QUI-1304 (solo lo entregable)', () => {
     );
   });
 
+  it('con cocina física, un plato enviado a cocina aparece aunque nadie lo marque listo', () => {
+    const physical = { physicalKitchen: true };
+    for (const status of ['pending', 'in_preparation', 'ready'] as const) {
+      expect(
+        isDeliverableNow(
+          line(1, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow(status)] }),
+          physical,
+        ),
+      ).withContext(status).toBeTrue();
+    }
+    // Sin enviar a cocina, vencido, entregado o cancelado sigue fuera.
+    expect(isDeliverableNow(line(1, { item_type: 'prepared' }), physical)).toBeFalse();
+    for (const status of ['expired', 'delivered', 'cancelled'] as const) {
+      expect(
+        isDeliverableNow(
+          line(1, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow(status)] }),
+          physical,
+        ),
+      ).withContext(status).toBeFalse();
+    }
+    // La bebida se comporta igual que con cocina virtual.
+    expect(isDeliverableNow(line(2, { item_type: 'physical' }), physical)).toBeTrue();
+    // Mi mesa 2: el plato listo, el en preparación, el pendiente y la bebida.
+    expect(
+      buildDeliveryGroups([MY_SESSION], physical)
+        .flatMap((g) => g.lines.map((l) => l.orderItemId))
+        .sort(),
+    ).toEqual([201, 202, 203, 204]);
+  });
+
   it('sin nada entregable, o con la sesión cerrada, la lista queda vacía', () => {
     expect(
       buildDeliveryGroups([
@@ -234,12 +269,21 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
   let kdsMarkDelivered: jasmine.Spy;
   let toast: { success: jasmine.Spy; error: jasmine.Spy; warning: jasmine.Spy };
   let confirm: jasmine.Spy;
+  // Eventos en vivo: stream de mesas y stream del KDS.
+  const tablesLastEvent = signal<{ type: string; data: Record<string, unknown> } | null>(null);
+  const kdsLastEvent = signal<{ type: string; ts: number } | null>(null);
+  let kdsConnect: jasmine.Spy;
+  const physicalKitchen = signal(false);
 
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
 
   beforeEach(async () => {
     localStorage.clear();
     floorTables.set(FLOOR);
+    tablesLastEvent.set(null);
+    kdsLastEvent.set(null);
+    physicalKitchen.set(false);
+    kdsConnect = jasmine.createSpy('kdsConnect');
     tablesService = {
       floorTables,
       getFloorMap: () => of(floorTables()),
@@ -308,11 +352,13 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
             connectionState: signal('connected'),
             mode: signal('sse'),
             waiterCall: signal(null),
-            lastEvent: signal(null),
+            lastEvent: tablesLastEvent,
             connect: () => undefined,
             disconnect: () => undefined,
           },
         },
+        { provide: KdsSseService, useValue: { lastEvent: kdsLastEvent, connect: kdsConnect } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: physicalKitchen } },
       ],
     })
       // Solo interesa la lógica: los modales traen dependencias propias.
@@ -406,5 +452,95 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
 
     expect(tablesService.markItemDelivered).not.toHaveBeenCalled();
     expect(kdsMarkDelivered).not.toHaveBeenCalled();
+  });
+
+  it('con cocina física, la pestaña cuenta los platos enviados a cocina', async () => {
+    physicalKitchen.set(true);
+    const page = fixture.componentInstance;
+    page.onTabChanged('deliveries');
+    await flush();
+
+    // 201 listo, 202 en preparación, 204 pendiente y la bebida 203.
+    expect(page.headerTabs()[2].label).toBe('Mis entregas (4)');
+  });
+
+  describe('en vivo', () => {
+    /** Cuenta de la mesa 2 tras marcar cocina el plato 202 como listo. */
+    const AFTER_READY = session(20, [
+      ...MY_SESSION.order!.order_items.filter((it) => it.id !== 202),
+      line(202, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('ready')] }),
+    ]);
+
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('en «Mis entregas», una ráfaga de eventos de cocina y mesas relee la lista una sola vez', async () => {
+      const page = fixture.componentInstance;
+      page.onTabChanged('deliveries');
+      await flush();
+      expect(kdsConnect).toHaveBeenCalled();
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+
+      tablesService.getSession.and.returnValue(of(AFTER_READY));
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 1 });
+      TestBed.tick();
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 20 } });
+      TestBed.tick();
+      kdsLastEvent.set({ type: 'ticket.updated', ts: 2 });
+      TestBed.tick();
+
+      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS - 100);
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+
+      jasmine.clock().tick(200);
+      expect(tablesService.getSession).toHaveBeenCalledTimes(2);
+      // Recarga silenciosa: sin «Cargando» ni avisos, y el plato listo aparece.
+      expect(page.deliveriesLoading()).toBeFalse();
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(page.headerTabs()[2].label).toBe('Mis entregas (3)');
+    });
+
+    it('en otra vista, o con eventos que no cambian entregas, no relee', async () => {
+      const page = fixture.componentInstance;
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+
+      // Vista «Todas»: el evento de cocina no dispara lecturas.
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 1 });
+      TestBed.tick();
+      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+      expect(tablesService.getSession).not.toHaveBeenCalled();
+
+      page.onTabChanged('deliveries');
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+
+      // Un llamado al mesero o un snapshot del KDS no cambian lo entregable.
+      tablesLastEvent.set({ type: 'table_call_waiter', data: { table_id: 2 } });
+      TestBed.tick();
+      kdsLastEvent.set({ type: 'snapshot', ts: 2 });
+      TestBed.tick();
+      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la relectura en vivo falla, conserva la lista y no avisa', async () => {
+      const page = fixture.componentInstance;
+      page.onTabChanged('deliveries');
+      await flush();
+      expect(page.headerTabs()[2].label).toBe('Mis entregas (2)');
+
+      tablesService.getSession.and.returnValue(throwError(() => 'sin red'));
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+      tablesLastEvent.set({ type: 'kitchen.ready', data: { session_id: 20 } });
+      TestBed.tick();
+      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+
+      expect(tablesService.getSession).toHaveBeenCalledTimes(2);
+      expect(page.headerTabs()[2].label).toBe('Mis entregas (2)');
+      expect(page.deliveriesError()).toBeNull();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
   });
 });

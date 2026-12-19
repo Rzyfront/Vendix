@@ -1,5 +1,8 @@
 import { TableSession, TableSessionOrderItem } from '../interfaces';
-import { latestKitchenStatus } from '../../kds/utils/order-item-service-state.util';
+import {
+  canDeliverLine,
+  latestKitchenStatus,
+} from '../../kds/utils/order-item-service-state.util';
 
 /**
  * QUI-1304 — «Mis entregas»: lo que el mesero ya puede llevar a sus mesas.
@@ -7,6 +10,8 @@ import { latestKitchenStatus } from '../../kds/utils/order-item-service-state.ut
  * Decisión de Rafael (19-dic): la lista muestra SOLO lo entregable.
  *  - Un plato (preparable) aparece cuando cocina lo marcó «listo».
  *    Pendiente, en preparación, sin enviar o vencido no aparece.
+ *  - Con cocina física no hay KDS que marque «listo»: el plato aparece en
+ *    cuanto se envió a cocina, igual que en la pantalla de la mesa.
  *  - Lo que no se prepara (bebidas, productos directos) aparece desde que
  *    está «Por entregar», tenga o no fila en el KDS.
  * Ya entregado o cancelado nunca aparece. La entrega se hace por la línea de
@@ -44,14 +49,32 @@ export interface DeliveryGroup {
   lines: DeliveryLine[];
 }
 
-/** ¿Se puede entregar esta línea ahora mismo? (ver docblock del archivo). */
-export function isDeliverableNow(item: TableSessionOrderItem): boolean {
-  if (item.cancelled_at != null || item.delivered_at != null) return false;
+export interface DeliverableOptions {
+  /** La tienda opera con cocina física (`restaurant.kitchen_mode === 'physical'`). */
+  physicalKitchen?: boolean;
+}
+
+/**
+ * ¿Se puede entregar esta línea ahora mismo? Es la regla de la pantalla de la
+ * mesa (`canDeliverLine`) con dos precisiones de esta lista:
+ *  - una línea que ya tiene fila en el KDS pasa por cocina aunque no sea un
+ *    plato (como en el backend, `canDeliverItem`);
+ *  - lo vencido (`expired`) no aparece: la lista es «solo listos» y se entrega
+ *    desde la mesa.
+ */
+export function isDeliverableNow(
+  item: TableSessionOrderItem,
+  options: DeliverableOptions = {},
+): boolean {
   const status = latestKitchenStatus(item);
-  if (status === 'ready') return true;
-  // Sin fila de cocina: solo lo que no se prepara se entrega directo.
-  if (status == null) return item.item_type !== 'prepared';
-  return false;
+  if (status === 'expired') return false;
+  return canDeliverLine({
+    delivered: item.delivered_at != null || status === 'delivered',
+    cancelled: item.cancelled_at != null || status === 'cancelled',
+    needsKitchen: status != null || item.item_type === 'prepared',
+    kitchenStatus: status,
+    physicalKitchen: options.physicalKitchen === true,
+  });
 }
 
 function toMs(value: string | Date | null | undefined): number | null {
@@ -74,7 +97,10 @@ function personLabelOf(session: TableSession): string {
  * no pasa por cocina va en un grupo «Directo» por mesa). Orden: lo más antiguo
  * primero, en los grupos y dentro de cada grupo.
  */
-export function buildDeliveryGroups(sessions: readonly TableSession[]): DeliveryGroup[] {
+export function buildDeliveryGroups(
+  sessions: readonly TableSession[],
+  options: DeliverableOptions = {},
+): DeliveryGroup[] {
   const groups = new Map<string, DeliveryGroup>();
   for (const session of sessions) {
     if (session.closed_at) continue;
@@ -82,7 +108,7 @@ export function buildDeliveryGroups(sessions: readonly TableSession[]): Delivery
     const tableName = session.table?.name ?? `Mesa #${session.table_id}`;
     const personLabel = personLabelOf(session);
     for (const item of session.order?.order_items ?? []) {
-      if (!isDeliverableNow(item)) continue;
+      if (!isDeliverableNow(item, options)) continue;
       const row = item.kitchen_ticket_items?.[0] ?? null;
       const ticket = row?.kitchen_ticket ?? null;
       const since = toMs(ticket?.fired_at) ?? toMs(item.created_at) ?? fallbackSince;
