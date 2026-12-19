@@ -138,6 +138,28 @@
       <div class="setting-row">
         <div class="setting-row__copy">
           <p class="setting-row__label">
+            <span>Enviar a cocina al agregar productos</span>
+            <app-badge variant="warning" size="xs" badgeStyle="outline">
+              Avanzado
+            </app-badge>
+          </p>
+          <p class="setting-row__desc">
+            Cuando el mesero agrega productos desde «Agregar a la cuenta» en la
+            sesión de la mesa, se envían directo al KDS al confirmar, sin el paso
+            de «Enviar a cocina». Si lo dejas apagado, los productos quedan en la
+            cuenta hasta que tu equipo los envíe.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="tablesAutoFireOnAddControl"
+          ariaLabel="Enviar a cocina al agregar productos"
+          (changed)="onFieldChange()"
+        ></app-toggle>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
             <span>KDS físico (comandas impresas)</span>
           </p>
           <p class="setting-row__desc">

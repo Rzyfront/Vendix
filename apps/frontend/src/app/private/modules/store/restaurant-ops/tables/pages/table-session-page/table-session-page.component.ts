@@ -1236,6 +1236,8 @@ export class TableSessionPageComponent implements OnInit {
     if (this.hasFinancialSplit()) return;
     const id = this.session()?.id;
     if (!id) return;
+    // QUI-1306: ids actuales para distinguir lo recién agregado si toca auto-enviar.
+    const beforeIds = new Set((this.items() ?? []).map((it) => it.id));
     this.isAddingItems.set(true);
     this.tablesService
       .addItems(id, items)
@@ -1247,6 +1249,25 @@ export class TableSessionPageComponent implements OnInit {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(`${items.length} línea(s) agregada(s)`);
+          // QUI-1306: flag «Enviar a cocina al agregar productos» (Configuración → Mesas).
+          if (this.settingsFacade.settings()?.restaurant?.tables_auto_fire_on_add === true) {
+            const newIds = (this.items() ?? [])
+              .filter((it) => !beforeIds.has(it.id) && this.isPrepared(it) && !this.isItemFired(it))
+              .map((it) => it.id);
+            const order = this.session()?.order;
+            if (newIds.length > 0 && order) {
+              this.kitchenService
+                .fireOrderItems(buildFireOrderItemsPayload(order.id, newIds, []))
+                .pipe(takeUntilDestroyed(this.destroyRef))
+                .subscribe({
+                  next: (res) => {
+                    announceFireResult(res, this.toastService, this.kitchenTicketPrint);
+                    this.loadSession(this.session()?.id ?? order.id, { silent: true });
+                  },
+                  error: () => this.toastService.warning('Se agregaron los productos, pero no se pudieron enviar a cocina'),
+                });
+            }
+          }
         },
         error: (err: unknown) => {
           this.isAddingItems.set(false);

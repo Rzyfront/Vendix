@@ -563,6 +563,7 @@ export function getDefaultStoreSettings(): StoreSettings {
       enable_table_checkout: false,
       qr_scan_behavior: 'menu_only',
       qr_auto_fire: false,
+      tables_auto_fire_on_add: false,
       kitchen_mode: 'virtual',
       kds_voice_enabled: false,
       kds_delivery_mode: 'off',

@@ -1373,6 +1373,11 @@ export interface RestaurantSettings {
    */
   qr_auto_fire: boolean;
   /**
+   * When true, items added from the table session «Agregar a la cuenta» modal
+   * are fired to the KDS automatically on confirm. Default false.
+   */
+  tables_auto_fire_on_add?: boolean;
+  /**
    * Kitchen mode. `virtual` (default; absent/null => virtual) uses the KDS
    * board. `physical`: no KDS screen — the ticket is printed on paper and
    * dishes are marked delivered by hand.
