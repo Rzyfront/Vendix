@@ -407,6 +407,20 @@ export class EcommerceComponent {
    * para que el comercio vea y conserve lo que eligió.
    */
   readonly crossSellProductOptions = signal<SelectorOption[]>([]);
+  /** QUI-1310: opciones del logo del slider. */
+  readonly sliderLogoShapeOptions: SelectorOption[] = [
+    { value: 'circle', label: 'Circular' },
+    { value: 'rounded', label: 'Semicuadrada' },
+  ];
+  readonly sliderLogoPositionOptions: SelectorOption[] = [
+    { value: 'left', label: 'Izquierda' },
+    { value: 'right', label: 'Derecha' },
+  ];
+  /** Zoneless: se lee del valor del formulario como señal, no de `.value`. */
+  readonly sliderProfileLogoEnabled = computed(
+    () => this.formValueSignal()?.slider?.profile_logo?.enabled === true,
+  );
+
   readonly sliderActionOptions: Array<{
     value: SliderActionType;
     label: string;
@@ -590,6 +604,13 @@ export class EcommerceComponent {
       slider: this.fb.group({
         enable: [false],
         photos: this.fb.array([]),
+        // QUI-1310: logo de la tienda como foto de perfil del slider.
+        // Apagado por defecto; circular y a la izquierda si se activa.
+        profile_logo: this.fb.group({
+          enabled: [false],
+          shape: ['circle'],
+          position: ['left'],
+        }),
       }),
 
       // Secciones del inicio

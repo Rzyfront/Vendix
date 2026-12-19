@@ -19,6 +19,7 @@ import {
   EcommerceSettings,
 } from '../settings/interfaces/store-settings.interface';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
+import { normalizeSliderProfileLogo } from './slider-profile-logo.util';
 
 @Injectable()
 export class EcommerceService {
@@ -263,6 +264,14 @@ export class EcommerceService {
           return sanitizedPhoto;
         },
       );
+    }
+
+    // QUI-1310: logo del slider con forma garantizada.
+    if (preparedSettings.slider) {
+      const profileLogo = normalizeSliderProfileLogo(
+        preparedSettings.slider.profile_logo,
+      );
+      if (profileLogo) preparedSettings.slider.profile_logo = profileLogo;
     }
 
     if (preparedSettings.inicio?.logo_url) {

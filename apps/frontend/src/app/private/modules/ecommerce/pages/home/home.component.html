@@ -85,6 +85,8 @@
       @if (show_slider()) {
         <app-hero-banner
           [slides]="slider_slides()"
+          [profileLogo]="slider_profile_logo()"
+          [profileLogoAlt]="store_name()"
         />
       }
     }
