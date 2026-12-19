@@ -144,6 +144,10 @@ import {
 } from './order-flow/order-action-policy.util';
 import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
 import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
+import {
+  computeOrderPendingBalance,
+  pendingBalanceOrderWhere,
+} from './shared/pending-balance.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from './utils/line-destination.loader';
 import { lineConsumesOwnStock } from './utils/resolve-line-destination.util';
@@ -1462,6 +1466,7 @@ export class OrdersService {
       dispatchable,
       invoice_status,
       has_customer,
+      pending_balance,
     } = query;
     const skip = (page - 1) * limit;
 
@@ -1613,6 +1618,16 @@ export class OrdersService {
       ];
     }
 
+    // QUI-1314 — «Sin pagar»: se suma en `AND` para no pisar el `OR` de la
+    // búsqueda ni el `state` de los demás filtros.
+    if (pending_balance) {
+      const current = where.AND;
+      where.AND = [
+        ...(Array.isArray(current) ? current : current ? [current] : []),
+        pendingBalanceOrderWhere(),
+      ];
+    }
+
     const orderBy: Prisma.ordersOrderByWithRelationInput = {};
     if (sort_by) {
       orderBy[sort_by] = sort_order === 'desc' ? 'desc' : 'asc';
@@ -1654,6 +1669,9 @@ export class OrdersService {
             select: {
               state: true,
               transaction_id: true,
+              // QUI-1314 — saldo por cobrar de la fila (`pending_balance`).
+              amount: true,
+              withheld_amount: true,
               store_payment_method: {
                 select: {
                   system_payment_method: {
@@ -1741,6 +1759,8 @@ export class OrdersService {
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
           is_partially_refunded: completedRefundTotal.gt(0) && netTotal.gt(0),
+          // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
+          pending_balance: computeOrderPendingBalance(order),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -2647,6 +2667,9 @@ export class OrdersService {
       account_invoices,
       order_items: orderItemsWithActions,
       cancellation_policy: getOrderCancellationPolicy(order),
+      // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
+      // hidratada en vivo (`getOrderById`) no lo pierde.
+      pending_balance: computeOrderPendingBalance(order),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.

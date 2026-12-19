@@ -675,6 +675,74 @@ describe('OrdersService', () => {
       });
     });
 
+    describe('QUI-1314 — «Sin pagar» (pending_balance)', () => {
+      const pendingWhere = {
+        state: { notIn: ['cancelled', 'refunded'] },
+        OR: [
+          { remaining_balance: { gt: 0 } },
+          {
+            grand_total: { gt: 0 },
+            OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
+            payments: {
+              none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
+            },
+          },
+        ],
+      };
+
+      it('pending_balance=true deja solo las órdenes con saldo por cobrar, también en el conteo', async () => {
+        await service.findAll({ pending_balance: true } as any);
+        expect(lastWhere().AND).toEqual([pendingWhere]);
+        expect(mockPrismaService.orders.count).toHaveBeenCalledWith({ where: lastWhere() });
+      });
+
+      it('se combina con la búsqueda, el estado y la factura sin pisarlos', async () => {
+        await service.findAll({
+          pending_balance: true,
+          search: 'ORD-1',
+          status: 'finished',
+          invoice_status: 'invoiced',
+        } as any);
+        expect(lastWhere().state).toBe('finished');
+        expect(lastWhere().OR).toHaveLength(7);
+        expect(lastWhere().AND).toHaveLength(2);
+        expect(lastWhere().AND[1]).toEqual(pendingWhere);
+      });
+
+      it('pending_balance=false u omitido no filtra', async () => {
+        await service.findAll({ pending_balance: false } as any);
+        expect(lastWhere().AND).toBeUndefined();
+      });
+
+      it('cada fila trae lo que falta por cobrar', async () => {
+        mockPrismaService.orders.findMany.mockResolvedValue([
+          // POS sin cobrar: nace con remaining_balance 0.
+          { id: 1, state: 'draft', grand_total: 50_000, remaining_balance: 0, payment_form: '1', payments: [], refunds: [], order_items: [] },
+          // Abono parcial.
+          { id: 2, state: 'finished', grand_total: 80_000, remaining_balance: 30_000, payment_form: '1', payments: [{ state: 'succeeded', amount: 50_000, withheld_amount: 0 }], refunds: [], order_items: [] },
+          // Pagada.
+          { id: 3, state: 'finished', grand_total: 20_000, remaining_balance: 0, payment_form: '1', payments: [{ state: 'succeeded', amount: 20_000, withheld_amount: 0 }], refunds: [], order_items: [] },
+          // Cancelada: nunca debe.
+          { id: 4, state: 'cancelled', grand_total: 20_000, remaining_balance: 20_000, payment_form: '1', payments: [], refunds: [], order_items: [] },
+          // Cupón del 100 %.
+          { id: 5, state: 'draft', grand_total: 0, remaining_balance: 0, payment_form: '1', payments: [], refunds: [], order_items: [] },
+        ]);
+        mockPrismaService.orders.count.mockResolvedValue(5);
+
+        const result = await service.findAll({} as any);
+
+        expect(result.data.map((o: any) => [o.id, o.pending_balance])).toEqual([
+          [1, 50_000],
+          [2, 30_000],
+          [3, 0],
+          [4, 0],
+          [5, 0],
+        ]);
+        // La proyección de pagos sigue sin salir en la respuesta.
+        expect((result.data[1] as any).payments).toBeUndefined();
+      });
+    });
+
     it('A-bis) NO agrega `payments` cuando payment_status viene undefined', async () => {
       await service.findAll({} as any);
 
@@ -2134,6 +2202,14 @@ describe('OrdersService', () => {
         const codes = ((order as any).available_actions as Array<{ code: string }>).map((a) => a.code);
 
         expect(codes).not.toContain('confirm_delivery');
+      });
+
+      it('QUI-1314 — el detalle trae el mismo saldo por cobrar que la fila del listado', async () => {
+        mockPrismaService.orders.findFirst.mockResolvedValue({ ...zeroDraft(59), grand_total: 157_000, discount_amount: 0 });
+
+        const order = await service.findOne(59);
+
+        expect((order as any).pending_balance).toBe(157_000);
       });
 
       it('una orden con saldo no cambia: sin «Finalizar Orden»', async () => {

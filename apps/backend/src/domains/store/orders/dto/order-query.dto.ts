@@ -151,4 +151,15 @@ export class OrderQueryDto {
   @QueryBoolean()
   @IsBoolean()
   dispatchable?: boolean;
+
+  /**
+   * QUI-1314 — «Sin pagar»: `true` deja solo las órdenes con saldo por cobrar
+   * (sin pagar o pagadas en parte; nunca canceladas ni reembolsadas). Misma
+   * regla que las pendientes por saldo del cierre de caja
+   * (`pendingBalanceOrderWhere`). `false` u omitido no filtra.
+   */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  pending_balance?: boolean;
 }
