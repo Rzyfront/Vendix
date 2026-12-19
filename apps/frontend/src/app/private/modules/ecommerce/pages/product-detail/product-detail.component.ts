@@ -1865,16 +1865,23 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           white-space: nowrap;
         }
 
+        /* QUI-1319: la caja se pega justo encima de la barra fija de abajo
+           (carrito o mesa), que publica su alto real con el área segura del
+           iPhone incluida; sin barra, el área segura la pone esta caja. */
         .purchase-box {
           position: sticky;
-          bottom: 0;
+          bottom: var(--store-bottom-bar-height, 0px);
           z-index: 10;
           flex-wrap: nowrap;
           gap: 0.5rem;
           margin: 0.25rem -0.75rem 0;
           padding: 0.5rem 0.75rem;
+          padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
           background: var(--color-surface);
           box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
+        }
+        :host-context(.ecommerce-layout--bottom-bar) .purchase-box {
+          padding-bottom: 0.5rem;
         }
         .purchase-box .buy-now-slot {
           order: 2;

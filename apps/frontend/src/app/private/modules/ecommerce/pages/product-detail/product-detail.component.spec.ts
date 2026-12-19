@@ -1,5 +1,5 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Location } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { NEVER, Subject, of, throwError } from 'rxjs';
@@ -329,5 +329,110 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
     expect(addProduct).toHaveBeenCalledOnceWith(7, 1, jasmine.any(Object));
     expect(navigate).toHaveBeenCalledOnceWith(['/cart']);
     expect(back).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * QUI-1319 — en celular la barra del carrito también sale en el detalle: la
+ * caja de compra pegada abajo («Agregar a la orden» / «Pagar») se apoya justo
+ * encima de esa barra fija en vez de quedar tapada. Se miden los estilos
+ * reales del detalle con una plantilla mínima: la barra publica su alto en
+ * `--store-bottom-bar-height` desde el layout de la tienda.
+ */
+describe('ProductDetailComponent — caja de compra sobre la barra del carrito (QUI-1319)', () => {
+  const frame = window.frameElement as HTMLElement | null;
+  const frameWidth = frame?.style.width ?? '';
+  let fixture: ComponentFixture<ProductDetailComponent>;
+
+  beforeEach(() => {
+    // 600 px: el detalle ya usa su diseño de celular (≤768 px). Por debajo de
+    // 481 px Karma carga como global la hoja importada desde TypeScript en
+    // `organization/orders/orders-list.component.css` (`* { overflow-x:
+    // hidden !important }`), que apaga cualquier `sticky`; la tienda en línea
+    // no carga ese módulo del panel.
+    if (frame) frame.style.width = '600px';
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: Router, useValue: { lastSuccessfulNavigation: null } },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { data: { orderFlow: true } }, params: NEVER },
+        },
+        { provide: Location, useValue: { back: () => undefined } },
+        {
+          provide: CatalogService,
+          useValue: { getProductBySlug: () => NEVER, getPublicConfig: () => NEVER },
+        },
+        { provide: CartService, useValue: {} },
+        { provide: EcommerceReviewsService, useValue: {} },
+        { provide: PriceResolverService, useValue: {} },
+        { provide: PromotionsAnalyticsService, useValue: {} },
+        {
+          provide: StoreSeoService,
+          useValue: {
+            storeName: signal(null),
+            origin: '',
+            apply: () => undefined,
+            release: () => undefined,
+          },
+        },
+        { provide: TenantFacade, useValue: { domainConfig: signal(null) } },
+        { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP') } },
+        {
+          provide: TableContextService,
+          useValue: {
+            isOpenTab: signal(false),
+            isActive: signal(false),
+            hideDineInPurchase: signal(false),
+          },
+        },
+        { provide: ToastService, useValue: {} },
+      ],
+    });
+    // Ficha larga: la caja de compra queda lejos y se pega abajo al hacer scroll.
+    TestBed.overrideComponent(ProductDetailComponent, {
+      set: {
+        template: `
+          <div>
+            <div style="height: 3000px"></div>
+            <div class="purchase-box purchase-box--order">
+              <button type="button">Agregar a la orden</button>
+              <button type="button">Pagar</button>
+            </div>
+          </div>
+        `,
+      },
+    });
+    fixture = TestBed.createComponent(ProductDetailComponent);
+  });
+
+  afterEach(() => {
+    if (frame) frame.style.width = frameWidth;
+  });
+
+  /** Lo que el layout de la tienda pone cuando hay una barra fija abajo. */
+  const render = async (barHeight: number) => {
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.setProperty('--store-bottom-bar-height', `${barHeight}px`);
+    host.classList.toggle('ecommerce-layout--bottom-bar', barHeight > 0);
+    await fixture.whenStable();
+  };
+
+  const purchaseBox = () =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.purchase-box')!;
+
+  it('con la barra del carrito abajo, los botones quedan justo encima de ella', async () => {
+    await render(84);
+    expect(getComputedStyle(purchaseBox()).position).toBe('sticky');
+    expect(purchaseBox().getBoundingClientRect().bottom).toBeCloseTo(
+      window.innerHeight - 84,
+      0,
+    );
+  });
+
+  it('sin barra abajo, la caja de compra sigue pegada al borde de la pantalla', async () => {
+    await render(0);
+    expect(purchaseBox().getBoundingClientRect().bottom).toBeCloseTo(window.innerHeight, 0);
   });
 });

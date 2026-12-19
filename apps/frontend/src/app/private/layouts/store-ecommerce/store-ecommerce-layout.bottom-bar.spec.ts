@@ -212,6 +212,51 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(footerGap()).toBeLessThan(40);
   });
 
+  // QUI-1319: en celular la barra del carrito sale en todas las vistas donde
+  // se compra, también en el detalle del producto (antes se apagaba en
+  // /products/<slug>).
+  it('con productos en el carrito, la barra sale en inicio, catálogo, búsqueda, carta y detalle del producto', async () => {
+    await render('/');
+    for (const url of [
+      '/',
+      '/catalog',
+      '/productos?search=pan',
+      '/cartas',
+      '/products/hamburguesa',
+      '/catalog/hamburguesa',
+      '/productos/hamburguesa',
+    ]) {
+      await goTo(url);
+      expect(el.querySelectorAll('app-cart-bar').length).withContext(url).toBe(1);
+      expect(bars().length).withContext(url).toBe(1);
+      expect(footerGap()).withContext(url).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('en el carrito hay una sola barra y en el checkout solo la suya', async () => {
+    await render('/cart');
+    expect(el.querySelectorAll('app-cart-bar').length).toBe(1);
+    expect(bars().length).toBe(1);
+    await goTo('/products/hamburguesa');
+    expect(bars().length).toBe(1);
+    await goTo('/checkout');
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(1);
+  });
+
+  it('en el detalle con la mesa (QR) activa manda la barra de la mesa, sin la del carrito', async () => {
+    await render('/products/hamburguesa', 1, true);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(1);
+    expect(bars()[0].classList).toContain('table-banner');
+  });
+
+  it('con el carrito vacío el detalle no muestra la barra', async () => {
+    await render('/products/hamburguesa', 0);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+  });
+
   it('sin barra (carrito vacío) o en escritorio no reserva nada', async () => {
     await render('/catalog', 0);
     const padding = () =>
