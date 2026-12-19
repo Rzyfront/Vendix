@@ -686,4 +686,60 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
       },
     );
   });
+
+  describe('aviso de orden reembolsada por completo en reembolsos sucesivos (MINOR-3)', () => {
+    it('el segundo reembolso que cierra la orden conserva el título «Reembolso parcial» y agrega la nota de cierre', async () => {
+      const first = makeRefund({
+        id: 701,
+        amount: d(61500),
+        subtotal_refund: d(56500),
+        created_at: new Date('2026-12-18T15:00:00.000Z'),
+        processed_at: new Date('2026-12-18T15:00:00.000Z'),
+      });
+      const second = makeRefund({
+        id: 702,
+        amount: d(62800),
+        subtotal_refund: d(56500),
+        created_at: new Date('2026-12-18T15:10:00.000Z'),
+        processed_at: new Date('2026-12-18T15:10:00.000Z'),
+      });
+      prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [first, second] }));
+
+      const t1 = await service.renderRefundTicket(9001, 701);
+      expect(t1.data.completes_order).toBe(false);
+      expect(t1.html).not.toContain('Con este reembolso la orden queda reembolsada por completo');
+
+      const t2 = await service.renderRefundTicket(9001, 702);
+      expect(t2.data.title).toBe('Reembolso parcial');
+      expect(t2.data.remaining_paid).toBe(0);
+      expect(t2.data.completes_order).toBe(true);
+      expect(t2.html).toContain('Con este reembolso la orden queda reembolsada por completo.');
+    });
+
+    it('un reembolso a crédito que agota lo abonado pero deja propina sin devolver NO afirma que la orden quedó reembolsada', async () => {
+      const first = makeRefund({
+        id: 701,
+        amount: d(56500),
+        subtotal_refund: d(56500),
+        created_at: new Date('2026-12-18T15:00:00.000Z'),
+      });
+      const second = makeRefund({
+        id: 702,
+        amount: d(56500),
+        subtotal_refund: d(56500),
+        created_at: new Date('2026-12-18T15:10:00.000Z'),
+      });
+      prisma.orders.findFirst.mockResolvedValue(
+        makeOrder({
+          payments: [{ id: 501, amount: d(113000), withheld_amount: d(0), store_payment_method: { display_name: 'Efectivo' } }],
+          refunds: [first, second],
+        }),
+      );
+
+      const t2 = await service.renderRefundTicket(9001, 702);
+      expect(t2.data.remaining_paid).toBe(0);
+      expect(t2.data.completes_order).toBe(false);
+      expect(t2.html).not.toContain('Con este reembolso la orden queda reembolsada por completo');
+    });
+  });
 });

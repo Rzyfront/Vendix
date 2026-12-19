@@ -282,6 +282,9 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    subtotal_refund?: number | string | null;
+    tax_refund?: number | string | null;
+    shipping_refund?: number | string | null;
     refund_items?: { refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];

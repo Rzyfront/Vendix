@@ -50,6 +50,8 @@ export interface RefundTicketDataModel {
   order_id: number;
   order_number: string;
   is_full_refund: boolean;
+  /** Verdadero cuando es un reembolso parcial que completa la devolución total de la orden. */
+  completes_order: boolean;
   title: 'Reembolso total' | 'Reembolso parcial';
   state: string;
   state_label: string;
@@ -266,6 +268,27 @@ export class RefundTicketService {
     // también el acumulado, para que el papel no sugiera que solo se devolvió
     // lo de este reembolso.
     const accumulatedTipCents = priorTipCents + tipCents;
+
+    const cumQtyByItem = new Map<number, number>();
+    for (const r of [...priorRefunds, target]) {
+      for (const ri of r.refund_items ?? []) {
+        cumQtyByItem.set(
+          ri.order_item_id,
+          (cumQtyByItem.get(ri.order_item_id) ?? 0) + ri.quantity,
+        );
+      }
+    }
+    const allActiveLinesCumCovered =
+      (order.order_items ?? []).length === 0 ||
+      (order.order_items ?? []).every(
+        (oi) => (cumQtyByItem.get(oi.id) ?? 0) >= oi.quantity,
+      );
+    const completesOrder =
+      !isFullRefund &&
+      paidCents > 0 &&
+      remainingPaidCents === 0 &&
+      (orderTipCents === 0 || accumulatedTipCents >= orderTipCents) &&
+      allActiveLinesCumCovered;
     const partialTipNotice =
       orderTipCents > 0 && accumulatedTipCents < orderTipCents
         ? priorTipCents > 0
@@ -321,6 +344,7 @@ export class RefundTicketService {
       order_id: order.id,
       order_number: String(order.order_number),
       is_full_refund: isFullRefund,
+      completes_order: completesOrder,
       title: isFullRefund ? 'Reembolso total' : 'Reembolso parcial',
       state: target.state,
       state_label: formatRefundStateLabel(target.state),
@@ -566,6 +590,10 @@ export class RefundTicketService {
       ? `<div class="notice">${escapeHtml(data.partial_tip_notice)}</div>`
       : '';
 
+    const completedOrderNotice = data.completes_order
+      ? `<div class="notice">Con este reembolso la orden queda reembolsada por completo.</div>`
+      : '';
+
     const partialBalanceSection = !data.is_full_refund
       ? `<div class="sec">` +
         `<div class="sec-title">RESUMEN DE LA ORDEN</div>` +
@@ -575,6 +603,7 @@ export class RefundTicketService {
         moneyRow('Devuelto ahora', data.total_refund) +
         moneyRow('Queda pagado', data.remaining_paid, 'strong-row') +
         `</table>` +
+        completedOrderNotice +
         `</div>`
       : '';
 
