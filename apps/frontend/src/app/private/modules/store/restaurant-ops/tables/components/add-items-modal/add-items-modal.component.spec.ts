@@ -9,10 +9,12 @@ import {
 import {
   AddItemsModalComponent,
   estimatePromotionDiscounts,
+  keyboardInsetPx,
 } from './add-items-modal.component';
 import { ProductsService } from '../../../../products/services/products.service';
 import { TablesService } from '../../services/tables.service';
 import { ToastService } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 // Pinchos de pollo (Pollo Árabe): 30.000 con INC 8 % incluido, promo 30 %.
 const PINCHO_PROMO = {
@@ -372,5 +374,266 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(info).toHaveBeenCalled();
     expect(c.optionSelector()?.product.id).toBe(70);
     expect(c.quantityOf(70)).toBe(0);
+  });
+});
+
+/** QUI-1318 — alto que el teclado del celular tapa debajo de lo visible. */
+describe('keyboardInsetPx (QUI-1318)', () => {
+  it('sin teclado no hay nada tapado', () => {
+    expect(keyboardInsetPx(800, { height: 800, offsetTop: 0, scale: 1 })).toBe(0);
+  });
+
+  it('con el teclado abierto devuelve el alto que tapa abajo', () => {
+    expect(keyboardInsetPx(800, { height: 500, offsetTop: 0, scale: 1 })).toBe(300);
+  });
+
+  it('si Safari desplazó la vista hacia arriba, descuenta lo que quedó arriba', () => {
+    expect(keyboardInsetPx(800, { height: 450, offsetTop: 50, scale: 1 })).toBe(300);
+  });
+
+  it('con zoom de dedos no es teclado: no infla el pie', () => {
+    expect(keyboardInsetPx(800, { height: 400, offsetTop: 100, scale: 2 })).toBe(0);
+  });
+
+  it('una diferencia de redondeo de un píxel o menos se ignora', () => {
+    expect(keyboardInsetPx(800, { height: 799.4, offsetTop: 0, scale: 1 })).toBe(0);
+  });
+});
+
+/** QUI-1318 — el resumen del pie, con la plantilla real del modal. */
+describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
+  class FakeViewport extends EventTarget {
+    height = window.innerHeight;
+    offsetTop = 0;
+    scale = 1;
+  }
+
+  let fixture: ComponentFixture<AddItemsModalComponent>;
+  let viewport: FakeViewport;
+  const pizza: any = { id: 70, name: 'Pizza', final_price: 45000, active_promotion: null };
+  const soda: any = { id: 71, name: 'Gaseosa', final_price: 5000, active_promotion: null };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [AddItemsModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: TablesService, useValue: {} },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct: () => of([]) } },
+        { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { format: (n: number) => `$${n}`, loadCurrency: () => Promise.resolve() },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(AddItemsModalComponent);
+    viewport = new FakeViewport();
+    spyOn<any>(fixture.componentInstance, 'readVisualViewport').and.returnValue(viewport);
+  });
+  afterEach(() => fixture.destroy());
+
+  const open = async (): Promise<HTMLElement> => {
+    fixture.componentRef.setInput('isOpen', true);
+    await fixture.whenStable();
+    return fixture.nativeElement as HTMLElement;
+  };
+  const choose = async (picks: Array<[any, number]>): Promise<void> => {
+    const c = fixture.componentInstance;
+    c.productById.set(new Map(picks.map(([row]) => [row.id, row])));
+    c.selectedQty.set(new Map(picks.map(([row, qty]) => [row.id, qty])));
+    await fixture.whenStable();
+  };
+  const byTestId = <T extends HTMLElement = HTMLElement>(host: HTMLElement, id: string): T | null =>
+    host.querySelector<T>(`[data-testid="${id}"]`);
+  const text = (host: HTMLElement, id: string): string =>
+    (byTestId(host, id)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const submitButton = (host: HTMLElement): HTMLButtonElement =>
+    host.querySelector('[data-testid="add-items-submit"] button') as HTMLButtonElement;
+
+  it('sin selección: subtotal en cero, invita a elegir y no deja agregar', async () => {
+    const host = await open();
+    expect(byTestId(host, 'add-items-summary')).not.toBeNull();
+    expect(text(host, 'add-items-subtotal')).toBe('$0');
+    expect(text(host, 'add-items-items')).toBe('Elige productos de la lista');
+    expect(byTestId(host, 'add-items-count')).toBeNull();
+    expect(text(host, 'add-items-submit')).toBe('Agregar a la mesa');
+    expect(submitButton(host).disabled).toBeTrue();
+    expect(byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.disabled).toBeTrue();
+  });
+
+  it('con selección: cuenta los productos, destaca el subtotal y el botón los envía a la mesa', async () => {
+    const host = await open();
+    const sent: any[] = [];
+    fixture.componentInstance.addItems.subscribe((items) => sent.push(...items));
+    await choose([[pizza, 2], [soda, 1]]);
+
+    expect(text(host, 'add-items-count')).toBe('2');
+    expect(text(host, 'add-items-items')).toBe('2 productos');
+    expect(text(host, 'add-items-subtotal')).toBe('$95000');
+    expect(submitButton(host).disabled).toBeFalse();
+
+    submitButton(host).click();
+    expect(sent).toEqual([
+      { product_id: 70, quantity: 2 },
+      { product_id: 71, quantity: 1 },
+    ]);
+  });
+
+  it('«Ver detalle» despliega las líneas de la selección y se vuelve a plegar', async () => {
+    const host = await open();
+    await choose([[pizza, 2]]);
+    const toggle = byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!;
+    expect(text(host, 'add-items-items')).toBe('1 producto');
+
+    toggle.click();
+    await fixture.whenStable();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const cells = Array.from(
+      byTestId(host, 'add-items-details')!.querySelectorAll('.details-lines__row span'),
+    ).map((cell) => cell.textContent!.trim());
+    expect(cells).toEqual(['2 × Pizza', '$90000']);
+
+    toggle.click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+    expect(toggle.textContent!.trim()).toBe('Ver detalle');
+  });
+
+  it('en una estación de servicio conserva el rótulo corto «Agregar»', async () => {
+    fixture.componentRef.setInput('context', 'station');
+    const host = await open();
+    expect(text(host, 'add-items-submit')).toBe('Agregar');
+  });
+
+  it('con el teclado abierto el pie sube por encima; al cerrar el modal vuelve a cero', async () => {
+    const host = await open();
+    const summary = byTestId(host, 'add-items-summary')!;
+    expect(summary.style.getPropertyValue('--add-items-keyboard-inset')).toBe('0px');
+
+    viewport.height = window.innerHeight - 300;
+    viewport.dispatchEvent(new Event('resize'));
+    await fixture.whenStable();
+    expect(summary.style.getPropertyValue('--add-items-keyboard-inset')).toBe('300px');
+    expect(getComputedStyle(summary).paddingBottom).toBe('300px');
+
+    fixture.componentRef.setInput('isOpen', false);
+    await fixture.whenStable();
+    expect(fixture.componentInstance.keyboardInset()).toBe(0);
+    // Cerrado ya no escucha al viewport.
+    viewport.dispatchEvent(new Event('resize'));
+    expect(fixture.componentInstance.keyboardInset()).toBe(0);
+  });
+
+  /** Simula el teclado del celular: `px` de alto tapado abajo (0 = cerrado). */
+  const keyboard = async (px: number): Promise<void> => {
+    viewport.height = window.innerHeight - px;
+    viewport.dispatchEvent(new Event('resize'));
+    await fixture.whenStable();
+  };
+  const searchInput = (host: HTMLElement): HTMLInputElement =>
+    host.querySelector('.search-bar input') as HTMLInputElement;
+
+  it('con el teclado abierto oculta el detalle para no tapar el buscador; al cerrarlo vuelve', async () => {
+    const host = await open();
+    await choose([[pizza, 2]]);
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+
+    await keyboard(300);
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+    expect(text(host, 'add-items-details-toggle')).toBe('Ver detalle');
+
+    await keyboard(0);
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+  });
+
+  it('tocar «Ver detalle» con el teclado abierto cierra el teclado para mostrar el detalle', async () => {
+    const host = await open();
+    await choose([[pizza, 2]]);
+    const input = searchInput(host);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await keyboard(300);
+
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    expect(document.activeElement).not.toBe(input);
+    expect(fixture.componentInstance.detailsOpen()).toBeTrue();
+
+    // iOS baja el teclado al perder el foco: el detalle aparece.
+    await keyboard(0);
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+  });
+
+  it('cuando el teclado agranda el pie, trae a la vista el campo enfocado del cuerpo', async () => {
+    const host = await open();
+    const input = searchInput(host);
+    const reveal = spyOn(input, 'scrollIntoView');
+    input.focus();
+
+    await keyboard(300);
+    expect(reveal).toHaveBeenCalledOnceWith({ block: 'nearest' });
+
+    // Si el teclado se achica, el cuerpo crece: no hace falta desplazar.
+    reveal.calls.reset();
+    await keyboard(250);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('con el foco en el pie no desplaza nada al abrir el teclado', async () => {
+    const host = await open();
+    await choose([[pizza, 1]]);
+    const toggle = byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!;
+    const reveal = spyOn(toggle, 'scrollIntoView');
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+
+    await keyboard(300);
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it('el resumen vive en el pie del modal, fuera del cuerpo que se desplaza', async () => {
+    const host = await open();
+    const summary = byTestId(host, 'add-items-summary')!;
+    const body = host.querySelector('.search-bar')!.closest('.overflow-y-auto');
+    expect(body).not.toBeNull();
+    expect(body!.contains(summary)).toBeFalse();
+    expect(summary.closest('.overflow-y-auto')).toBeNull();
+
+    // El pie es el hermano que sigue al cuerpo y no se encoge.
+    const footer = summary.parentElement!;
+    expect(footer.previousElementSibling).toBe(body);
+    expect(getComputedStyle(footer).flexShrink).toBe('0');
+  });
+
+  it('con el teclado abierto el pie se compacta y deja alto a la lista; al cerrarlo vuelve completo', async () => {
+    const host = await open();
+    await choose([[pizza, 2], [soda, 1]]);
+    const shown = (el: Element | null): boolean =>
+      !!el && getComputedStyle(el).display !== 'none';
+    const label = host.querySelector('.order-summary__label');
+    const cancel = host.querySelector('.order-summary__cancel');
+    const items = byTestId(host, 'add-items-items');
+    const info = host.querySelector('.order-summary__info') as HTMLElement;
+    const fullHeight = info.getBoundingClientRect().height;
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
+
+    await keyboard(300);
+    // Etiqueta, «N productos» y «Cancelar» (también en la ✕) ceden su alto.
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([false, false, false]);
+    expect(info.getBoundingClientRect().height).toBeLessThan(fullHeight);
+    // Lo esencial sigue a mano: contador, monto, detalle y el botón principal.
+    expect(shown(byTestId(host, 'add-items-count'))).toBeTrue();
+    expect(shown(byTestId(host, 'add-items-subtotal'))).toBeTrue();
+    expect(shown(byTestId(host, 'add-items-details-toggle'))).toBeTrue();
+    expect(shown(submitButton(host))).toBeTrue();
+    expect(submitButton(host).disabled).toBeFalse();
+
+    await keyboard(0);
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
+    expect(info.getBoundingClientRect().height).toBe(fullHeight);
   });
 });

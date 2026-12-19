@@ -232,9 +232,17 @@
     }
   }
 
-  <!-- Subtotal SIEMPRE visible: vive en el footer, no en el body scrolleable. -->
-  <div slot="footer" class="footer-row">
-    @if (detailsOpen() && detailsLines().length) {
+  <!-- QUI-1318 — resumen SIEMPRE visible, con el aspecto del carrito del POS y
+       de la tienda: vive en el pie del modal (fuera del cuerpo que se desplaza)
+       y sube encima del teclado del celular (`--add-items-keyboard-inset`). -->
+  <div
+    slot="footer"
+    class="order-summary"
+    data-testid="add-items-summary"
+    [class.order-summary--compact]="keyboardInset() > 0"
+    [style.--add-items-keyboard-inset]="keyboardInsetCss()"
+  >
+    @if (detailsVisible()) {
       <ul class="details-lines" data-testid="add-items-details">
         @for (line of detailsLines(); track line.id) {
           <li class="details-lines__row">
@@ -244,31 +252,62 @@
         }
       </ul>
     }
-    <div class="total-preview">
-      <span>Subtotal estimado ({{ selectedCount() }} seleccionado{{ selectedCount() === 1 ? '' : 's' }}):</span>
-      <strong>{{ totalPreview() | currency }}</strong>
-      <button
-        type="button"
-        class="details-toggle"
-        (click)="detailsOpen.set(!detailsOpen())"
-        [attr.aria-expanded]="detailsOpen()"
-      >
-        {{ detailsOpen() ? 'Ocultar detalle' : 'Ver detalle' }}
-      </button>
-    </div>
-    <div class="footer-actions">
-      <app-button variant="outline-danger" size="sm" [fullWidth]="true" (clicked)="onCancel()">Cancelar</app-button>
-      <app-button
-        variant="primary"
-        size="sm"
-        [fullWidth]="true"
-        [loading]="loading()"
-        [disabled]="!hasItems() || hasMissingVariant()"
-        (clicked)="onSubmit()"
-      >
-        <app-icon slot="icon" name="plus" [size]="16"></app-icon>
-        Agregar
-      </app-button>
+    <div class="order-summary__bar">
+      <div class="order-summary__info">
+        <span class="order-summary__badge" aria-hidden="true">
+          <app-icon name="shopping-bag" [size]="18"></app-icon>
+          @if (selectedCount() > 0) {
+            <span class="order-summary__count" data-testid="add-items-count">
+              {{ selectedCount() > 99 ? '99+' : selectedCount() }}
+            </span>
+          }
+        </span>
+        <div class="order-summary__totals">
+          <span class="order-summary__label">Subtotal estimado</span>
+          <strong class="order-summary__amount" data-testid="add-items-subtotal">
+            {{ totalPreview() | currency }}
+          </strong>
+          <span class="order-summary__items" data-testid="add-items-items">{{ itemsLabel() }}</span>
+        </div>
+        <button
+          type="button"
+          class="order-summary__detail"
+          data-testid="add-items-details-toggle"
+          [disabled]="!hasItems()"
+          (click)="toggleDetails()"
+          [attr.aria-expanded]="detailsVisible()"
+        >
+          {{ detailsVisible() ? 'Ocultar detalle' : 'Ver detalle' }}
+          <app-icon [name]="detailsVisible() ? 'chevron-down' : 'chevron-up'" [size]="14"></app-icon>
+        </button>
+      </div>
+      <div class="order-summary__actions">
+        <div class="order-summary__cancel">
+          <app-button
+            variant="outline-danger"
+            size="lg"
+            [fullWidth]="true"
+            customClasses="!h-12 sm:!h-[3.25rem]"
+            (clicked)="onCancel()"
+          >
+            Cancelar
+          </app-button>
+        </div>
+        <div class="order-summary__submit" data-testid="add-items-submit">
+          <app-button
+            variant="primary"
+            size="lg"
+            [fullWidth]="true"
+            customClasses="!h-12 sm:!h-[3.25rem]"
+            [loading]="loading()"
+            [disabled]="!hasItems() || hasMissingVariant()"
+            (clicked)="onSubmit()"
+          >
+            <app-icon slot="icon" name="plus" [size]="18"></app-icon>
+            {{ submitLabel() }}
+          </app-button>
+        </div>
+      </div>
     </div>
   </div>
 </app-modal>
