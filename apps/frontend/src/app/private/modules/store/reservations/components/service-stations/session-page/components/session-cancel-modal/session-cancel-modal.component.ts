@@ -12,6 +12,7 @@ import {
   ToastService,
 } from '../../../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../../../shared/pipes/currency/currency.pipe';
+import { SERVICE_CANCEL_REASON_PRESETS } from '../../../../../../../../../shared/constants/cancel-reasons.constant';
 import { extractApiErrorMessage } from '../../../../../../../../../core/utils/api-error-handler';
 import { PaymentMethodsService } from '../../../../../../settings/payments/services/payment-methods.service';
 import { PaymentMethodState } from '../../../../../../settings/payments/interfaces/payment-methods.interface';
@@ -45,6 +46,7 @@ import {
         </p>
 
         <app-reason-chips
+          [reasons]="reasonPresets"
           [selected]="reason()"
           [disabled]="submitting()"
           (picked)="reason.set($event)"
@@ -114,6 +116,9 @@ export class SessionCancelModalComponent {
   readonly depositBalance = input(0);
   /** Fires after the session was cancelled so the page can leave. */
   readonly cancelled = output<void>();
+
+  /** QUI-1308 — motivos rápidos de una atención, no los de restaurante. */
+  readonly reasonPresets = SERVICE_CANCEL_REASON_PRESETS;
 
   readonly actionOptions: SelectorOption[] = [
     { value: 'refund', label: 'Devolver' },

@@ -10,3 +10,15 @@ export const CANCEL_REASON_PRESETS: readonly string[] = [
   'Producto agotado',
   'Demora en la preparación',
 ];
+
+/**
+ * QUI-1308 — motivos rápidos para cancelar una atención de una estación de
+ * servicio (gimnasio, spa, lavadero…): los de restaurante no aplican ahí.
+ */
+export const SERVICE_CANCEL_REASON_PRESETS: readonly string[] = [
+  'Cliente no llegó',
+  'Cliente canceló',
+  'Reprogramada',
+  'Estación no disponible',
+  'Otro',
+];
