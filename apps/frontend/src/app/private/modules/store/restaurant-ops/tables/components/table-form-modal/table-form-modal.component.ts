@@ -231,7 +231,11 @@ export class TableFormModalComponent {
         status: raw.status,
         pos_x: raw.pos_x ?? undefined,
         pos_y: raw.pos_y ?? undefined,
-        waiter_user_ids: raw.waiter_user_ids,
+        // Solo viaja si el usuario tocó los meseros: omitirlo conserva la
+        // asignación guardada, mientras que `[]` la borra.
+        waiter_user_ids: this.form.controls.waiter_user_ids.dirty
+          ? raw.waiter_user_ids
+          : undefined,
       };
       this.internalLoading.set(true);
       this.tablesService
