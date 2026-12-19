@@ -637,4 +637,33 @@ export class OperationalNoticesListener {
       );
     });
   }
+
+  @OnEvent('agent_voice.threshold_reached')
+  async handleVoiceQuotaWarning(event: {
+    store_id: number;
+    threshold: 80;
+    used_seconds: number;
+    cap_seconds: number;
+    period: string;
+  }): Promise<void> {
+    await this.safely('agent_voice.threshold_reached', async () => {
+      const usedMinutes = Math.round(event.used_seconds / 60);
+      const capMinutes = Math.round(event.cap_seconds / 60);
+      await this.notifications.createForStoreAdmins(
+        event.store_id,
+        'ai_balance_low',
+        'Cupo mensual de voz al 80 %',
+        `Tu tienda lleva ${usedMinutes} de ${capMinutes} minutos de voz incluidos este mes. Al llegar al tope, Vex y Vexi siguen respondiendo por escrito y puedes usar la voz de tu equipo.`,
+        {
+          threshold: event.threshold,
+          used_seconds: event.used_seconds,
+          cap_seconds: event.cap_seconds,
+          used_minutes: usedMinutes,
+          cap_minutes: capMinutes,
+          period: event.period,
+          route: '/admin/settings/ai-agents',
+        },
+      );
+    });
+  }
 }

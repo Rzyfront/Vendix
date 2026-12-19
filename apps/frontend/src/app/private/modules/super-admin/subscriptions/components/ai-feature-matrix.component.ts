@@ -249,13 +249,13 @@ export class AiFeatureMatrixComponent {
     },
     {
       key: 'realtime_voice',
-      label: 'Modo voz de los agentes',
+      label: 'Voz del plan (compartida)',
       description:
-        'Habilita hablarle al agente (Vex o Vexi) y que responda en voz: dictado, chat por voz y sesiones de voz en vivo.',
+        'Cupo mensual compartido entre Vex, Vexi y la voz de cocina.',
       capField: 'monthly_voice_seconds_cap',
-      capLabel: 'Segundos de voz al mes',
+      capLabel: 'Minutos de voz al mes',
       capHelp:
-        'Se mide en segundos de sesion, no en sesiones: un turno de push-to-talk dura 5-20 s. 3600 = 1 hora, 7200 = 2 horas. Cero significa ILIMITADO: lo que habilita o corta la funcion es el switch, no el cupo.',
+        'Se guarda en segundos y se configura en minutos (Esencial: 30, Potenciada: 150, Turbo: 300).',
     },
     {
       key: 'vex_agent',
@@ -317,11 +317,25 @@ export class AiFeatureMatrixComponent {
 
   updateCap(feature: FeatureDefinition, value: unknown): void {
     if (!feature.capField) return;
+    if (feature.capField === 'monthly_voice_seconds_cap') {
+      const minutes = this.toNullableNumber(value);
+      this.updateCapField(
+        feature.key,
+        feature.capField,
+        minutes === null ? null : Math.round(minutes * 60),
+      );
+      return;
+    }
     this.updateCapField(feature.key, feature.capField, value);
   }
 
   capValue(feature: FeatureDefinition): any {
-    return feature.capField ? this.config(feature.key)[feature.capField] : null;
+    if (!feature.capField) return null;
+    const raw = this.config(feature.key)[feature.capField];
+    if (feature.capField === 'monthly_voice_seconds_cap' && typeof raw === 'number') {
+      return Math.round((raw / 60) * 100) / 100;
+    }
+    return raw;
   }
 
   updateCapField(

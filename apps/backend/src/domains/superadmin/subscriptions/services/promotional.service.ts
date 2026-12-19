@@ -8,6 +8,7 @@ import {
   PromotionalQueryDto,
 } from '../dto';
 import { legacyFlagsToAIEntitlements } from '../../../store/subscriptions/types/ai-capabilities';
+import { defaultVoiceSecondsForTier } from '../../../store/subscriptions/types/ai-pool';
 import {
   aiCapabilityIdsOfFeatures,
   aiEntitlementRowData,
@@ -53,6 +54,33 @@ export class PromotionalService {
       throw new VendixHttpException(ErrorCodes.SYS_CONFLICT_001);
     }
 
+    const tierVoiceCap = defaultVoiceSecondsForTier(
+      (dto as { ai_tier?: string | null }).ai_tier,
+    );
+    let voiceDefaulted = false;
+    const rawFlags = (dto.ai_feature_flags ?? {}) as Record<string, unknown>;
+    const initialRows = legacyFlagsToAIEntitlements(rawFlags).map((row) => {
+      if (
+        row.capability_key === 'voice_readout' &&
+        row.enabled &&
+        row.cap_value === null
+      ) {
+        voiceDefaulted = true;
+        return { ...row, cap_value: tierVoiceCap };
+      }
+      return row;
+    });
+    const initialFlags = voiceDefaulted
+      ? {
+          ...rawFlags,
+          realtime_voice: {
+            ...((rawFlags['realtime_voice'] as Record<string, unknown>) ?? {}),
+            enabled: true,
+            monthly_voice_seconds_cap: tierVoiceCap,
+          },
+        }
+      : rawFlags;
+
     return this.prisma.subscription_plans.create({
       data: {
         code: dto.code,
@@ -68,12 +96,10 @@ export class PromotionalService {
         suspension_day: dto.suspension_day ?? 14,
         cancellation_day: dto.cancellation_day ?? 45,
         feature_matrix: this.toPlainFeatureMatrix(dto.feature_matrix) as any,
-        ai_feature_flags: (dto.ai_feature_flags ?? {}) as any,
-        // T12: the promo starts with its 11 AI rows (legacy translation).
+        ai_feature_flags: initialFlags as any,
+        // T12 / QUI-1297: the promo starts with its 11 AI rows and the voice cap of its AI tier.
         ai_entitlements: {
-          create: legacyFlagsToAIEntitlements(dto.ai_feature_flags ?? {}).map(
-            aiEntitlementRowData,
-          ),
+          create: initialRows.map(aiEntitlementRowData),
         },
         resellable: false,
         is_promotional: true,

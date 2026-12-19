@@ -794,10 +794,29 @@ export class PlanFormComponent {
       // code es identificador inmutable post-creación
       this.form.controls.code.disable({ emitEvent: false });
       this.loadPlan(id);
+    } else {
+      // QUI-1297: todo plan nuevo arranca con el tope de voz de su nivel de IA.
+      this.applyTierDefaultVoiceCap('esencial');
     }
 
     this.loadOtherPlans();
     this.bindFormRules();
+  }
+
+  private applyTierDefaultVoiceCap(tier: 'esencial' | 'potenciada' | 'turbo'): void {
+    const capByTier: Record<'esencial' | 'potenciada' | 'turbo', number> = {
+      esencial: 1800,
+      potenciada: 9000,
+      turbo: 18000,
+    };
+    const nextCap = capByTier[tier] ?? 1800;
+    this.aiEntitlements.set(
+      completeAIEntitlements(this.aiEntitlements()).map((row) =>
+        row.capability_key === 'voice_readout'
+          ? { ...row, cap_value: nextCap, on_limit: 'block' }
+          : row,
+      ),
+    );
   }
 
   private bindFormRules(): void {
@@ -824,6 +843,14 @@ export class PlanFormComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((isFree) => {
         this.applyFreePlanState(isFree);
+      });
+
+    this.form.controls.ai_tier.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((tier) => {
+        if (!this.isEdit()) {
+          this.applyTierDefaultVoiceCap(tier);
+        }
       });
   }
 

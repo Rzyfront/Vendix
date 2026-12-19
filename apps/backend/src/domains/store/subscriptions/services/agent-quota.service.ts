@@ -5,19 +5,22 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import Redis from 'ioredis';
 import { store_subscription_state_enum } from '@prisma/client';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   AI_AGENT_LABELS,
   AIEntitlement,
   legacyFlagsToAIEntitlements,
 } from '../types/ai-capabilities';
+import { minCapValue } from './ai-entitlements.logic';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 import { AIEntitlementsResolverService } from './ai-entitlements-resolver.service';
 import { aiEntitlementsMode } from './ai-entitlements-mode';
 
-/** The two agents with their own quotas (T14). */
+/** The two agents with voice readout entries (T14 / QUI-1297). */
 export const QUOTA_AGENT_KEYS = ['vex', 'vexi'] as const;
 export type QuotaAgentKey = (typeof QUOTA_AGENT_KEYS)[number];
 
@@ -25,7 +28,7 @@ export function isQuotaAgentKey(value: unknown): value is QuotaAgentKey {
   return value === 'vex' || value === 'vexi';
 }
 
-/** Exact notice when an agent's monthly voice readout runs out (§3.7). */
+/** Exact notice when the store's monthly voice readout runs out (§3.7 / QUI-1297). */
 export const VOICE_QUOTA_EXHAUSTED_MESSAGE =
   'Se acabó la lectura en voz de este mes';
 
@@ -33,23 +36,31 @@ export function voiceNotInPlanMessage(agent: QuotaAgentKey): string {
   return `Tu plan no incluye la lectura en voz de ${AI_AGENT_LABELS[agent]}.`;
 }
 
+export const VOICE_WARNING_THRESHOLD_RATIO = 0.8;
+
 /**
- * Whether an agent may read its answer aloud right now.
+ * Whether an agent may read its answer aloud right now against the store's
+ * SINGLE shared monthly voice pool (Vex + Vexi + KDS).
  *
  * - `ok`: speak; `used`/`cap` in seconds (`cap: null` = no limit).
  * - `disabled`: the plan does not include this agent's voice.
- * - `exhausted`: the monthly seconds ran out — the answer goes out as text with
- *   `VOICE_QUOTA_EXHAUSTED_MESSAGE`. Voice is a cost item: it always stops at
- *   the cap, whatever `on_limit` says (the matrix states it, F4).
+ * - `exhausted`: the monthly seconds ran out — Vex and Vexi answer in text
+ *   with `VOICE_QUOTA_EXHAUSTED_MESSAGE` and the KDS keeps operating.
  * - `unavailable`: the decision could not be computed (database or Redis
- *   down). Callers fail open, as before T14: the chat still reads the answer
- *   aloud and voice confirmations still run, and no plan notice is shown (no
- *   notice is better than a false one). Each generated second is still metered.
+ *   down). Callers fail open, as before T14.
  */
 export interface AgentVoiceDecision {
   status: 'ok' | 'disabled' | 'exhausted' | 'unavailable';
   cap: number | null;
   used: number;
+}
+
+/** Read-only summary of the store's single monthly voice pool (QUI-1297). */
+export interface StoreVoiceUsage {
+  enabled: boolean;
+  used_seconds: number;
+  cap_seconds: number | null;
+  remaining_seconds: number | null;
 }
 
 export type AgentUsageMeterKind = 'messages' | 'tokens' | 'voice_seconds';
@@ -73,48 +84,6 @@ export interface AgentUsageView {
 
 export type AgentUsage = Record<QuotaAgentKey, AgentUsageView>;
 
-interface MeterDefinition {
-  capability: 'agent' | 'model_tokens' | 'voice_readout';
-  kind: AgentUsageMeterKind;
-  label: string;
-  unit: AgentUsageMeter['unit'];
-  period: AgentUsageMeter['period'];
-  /** Redis key holding the raw counter for this meter. */
-  key: (storeId: number, periodKey: string) => string;
-  /** Raw counter → displayed unit. */
-  toUnit?: (raw: number) => number;
-}
-
-/**
- * The counters each meter reads. Only the reading aloud stays per agent:
- * messages and tokens are measured by the store's single AI pool
- * (cuotas-ia-planes R19, R22; `AiPoolService`).
- */
-const METERS: Record<QuotaAgentKey, MeterDefinition[]> = {
-  vex: [
-    {
-      capability: 'voice_readout',
-      kind: 'voice_seconds',
-      label: 'Lectura en voz',
-      unit: 'seconds',
-      period: 'monthly',
-      key: (s, p) => agentCounterKey(s, 'vex', 'voice_ms', p),
-      toUnit: msToSeconds,
-    },
-  ],
-  vexi: [
-    {
-      capability: 'voice_readout',
-      kind: 'voice_seconds',
-      label: 'Lectura en voz',
-      unit: 'seconds',
-      period: 'monthly',
-      key: (s, p) => agentCounterKey(s, 'vexi', 'voice_ms', p),
-      toUnit: msToSeconds,
-    },
-  ],
-};
-
 type AgentCounter = 'voice_ms';
 
 function agentCounterKey(
@@ -124,6 +93,10 @@ function agentCounterKey(
   periodKey: string,
 ): string {
   return `ai:quota:${storeId}:agent:${agent}:${counter}:${periodKey}`;
+}
+
+function voiceAlertKey(storeId: number, periodKey: string): string {
+  return `ai:quota:voice:alert:${storeId}:${periodKey}:80`;
 }
 
 function msToSeconds(ms: number): number {
@@ -141,6 +114,8 @@ const CONSUME_LUA = `
 `;
 
 const MONTHLY_TTL_SECONDS = 40 * 24 * 60 * 60;
+const ANNOUNCED_NOTICES_MAX = 500;
+const FLOW_OFF_MEMO_MS = 60_000;
 
 export interface EffectiveAIEntitlements {
   found: boolean;
@@ -157,7 +132,7 @@ export interface EffectiveAIEntitlements {
  * Rows the gate decides with. `enforce`: the table rows only, and none when
  * they could not be read (fail-closed). `shadow`: the legacy JSON translated by
  * the catalog, except the voice row, which is AND-ed with the per-agent row
- * (it can only restrict) and takes its per-agent cap.
+ * (it can only restrict) and takes its cap (table wins when finite, else legacy).
  */
 function combineEffectiveRows(
   legacyFeatures: unknown,
@@ -182,25 +157,52 @@ function combineEffectiveRows(
 }
 
 /**
- * T14 — per-agent quotas: voice readout seconds, Vexi tokens and the usage
- * bars of each agent.
+ * Single shared voice cap of the store across `vex` and `vexi` (QUI-1297).
+ * Both rows normally hold the exact same cap; if they ever diverge, the
+ * stricter non-null cap of enabled rows wins so a store cannot double-spend.
+ */
+function resolveSharedVoiceCap(
+  rows: readonly AIEntitlement[],
+  preferredRow?: AIEntitlement,
+): number | null {
+  const voiceRows = rows.filter(
+    (r) =>
+      r.capability_key === 'voice_readout' &&
+      isQuotaAgentKey(r.agent_key) &&
+      r.enabled &&
+      r.cap_value !== 0,
+  );
+  let shared: number | null = null;
+  for (const r of voiceRows) {
+    shared = minCapValue(shared, r.cap_value);
+  }
+  return shared ?? preferredRow?.cap_value ?? null;
+}
+
+/**
+ * T14 / QUI-1297 — monthly AI voice quota, shared as ONE pool per store across
+ * Vex, Vexi and the kitchen display (KDS).
  *
- * Decides with the effective entitlement rows of the store:
- * - `enforce` (T20): the `plan_ai_entitlements` rows only.
- * - `shadow` (default): the legacy JSON translated by the catalog, which is
- *   what the gate decides with today. The one exception is the voice row: the
- *   legacy JSON has a single `realtime_voice` switch, so the per-agent row is
- *   AND-ed with it (it can only restrict) and its cap is the per-agent one.
+ * Reads the sum of both existing Redis counters (`vex` + `vexi`) so nothing
+ * already consumed in the current month is lost, compares against one shared
+ * monthly cap, and emits `agent_voice.threshold_reached` once per month when
+ * the store reaches 80 % of its cap.
  */
 @Injectable()
 export class AgentQuotaService {
   private readonly logger = new Logger(AgentQuotaService.name);
+  private readonly announcedNotices = new Map<string, number>();
+  private readonly flowOffMemo = new Map<number, number>();
 
   constructor(
     private readonly resolver: SubscriptionResolverService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     @Optional()
     private readonly entitlementsResolver?: AIEntitlementsResolverService,
+    @Optional()
+    private readonly events?: EventEmitter2,
+    @Optional()
+    private readonly flowPolicy?: NotificationFlowPolicyService,
   ) {}
 
   async checkAgentVoice(
@@ -212,19 +214,19 @@ export class AgentQuotaService {
       const row = effective?.find(
         (r) => r.agent_key === agent && r.capability_key === 'voice_readout',
       );
-      const used = msToSeconds(
-        await this.readCounter(
-          agentCounterKey(storeId, agent, 'voice_ms', this.periodKey('monthly')),
-        ),
+      const used = await this.readStoreVoiceUsedSeconds(
+        storeId,
+        this.periodKey('monthly'),
       );
       // A cap of 0 is "nothing" in the plan, not a month already spent.
       if (!row || !row.enabled || row.cap_value === 0) {
         return { status: 'disabled', cap: row?.cap_value ?? null, used };
       }
-      if (row.cap_value !== null && used >= row.cap_value) {
-        return { status: 'exhausted', cap: row.cap_value, used };
+      const cap = resolveSharedVoiceCap(effective ?? [], row);
+      if (cap !== null && used >= cap) {
+        return { status: 'exhausted', cap, used };
       }
-      return { status: 'ok', cap: row.cap_value, used };
+      return { status: 'ok', cap, used };
     } catch (err) {
       this.logger.warn(
         `checkAgentVoice failed for store=${storeId} agent=${agent}: ${(err as Error).message}`,
@@ -233,46 +235,86 @@ export class AgentQuotaService {
     }
   }
 
-  /** Adds generated audio (milliseconds) to the agent's monthly counter. */
+  /** Adds generated audio (milliseconds) to the store's monthly voice pool. */
   async consumeAgentVoice(
     storeId: number,
     agent: QuotaAgentKey,
     milliseconds: number,
     requestId: string,
   ): Promise<void> {
-    await this.consume(storeId, agent, 'voice_ms', milliseconds, requestId);
+    const incremented = await this.consume(
+      storeId,
+      agent,
+      'voice_ms',
+      milliseconds,
+      requestId,
+    );
+    if (incremented && this.events) {
+      void this.maybeAnnounceVoiceWarning(storeId, this.periodKey('monthly'));
+    }
   }
 
   /**
-   * Messages, tokens and voice of each agent against its effective cap, for
-   * the store's agent settings (N7). `null` when the store has no
-   * subscription. Read-only: never increments.
+   * Read-only summary of the store's single monthly voice pool (used, cap,
+   * remaining, all in seconds; UI formats in minutes). `null` without a sub.
+   */
+  async getStoreVoiceUsage(storeId: number): Promise<StoreVoiceUsage | null> {
+    const effective = await this.effectiveRows(storeId);
+    if (!effective) return null;
+
+    const voiceRows = effective.filter(
+      (r) => r.capability_key === 'voice_readout' && isQuotaAgentKey(r.agent_key),
+    );
+    const enabled = voiceRows.some((r) => r.enabled && r.cap_value !== 0);
+    const cap_seconds = enabled ? resolveSharedVoiceCap(effective) : 0;
+    const used_seconds = await this.readStoreVoiceUsedSeconds(
+      storeId,
+      this.periodKey('monthly'),
+    );
+    const remaining_seconds =
+      cap_seconds === null ? null : Math.max(0, cap_seconds - used_seconds);
+
+    return {
+      enabled,
+      used_seconds,
+      cap_seconds: enabled ? cap_seconds : 0,
+      remaining_seconds,
+    };
+  }
+
+  /**
+   * Store's shared monthly voice readout usage for the agent settings screens
+   * (N7 / QUI-1297). Both agents report the single store pool so the owner
+   * sees one truthful total and remaining balance. `null` without subscription.
    */
   async getAgentUsage(storeId: number): Promise<AgentUsage | null> {
     const effective = await this.effectiveRows(storeId);
     if (!effective) return null;
 
+    const usedSeconds = await this.readStoreVoiceUsedSeconds(
+      storeId,
+      this.periodKey('monthly'),
+    );
+    const sharedCap = resolveSharedVoiceCap(effective);
+
     const usage = {} as AgentUsage;
     for (const agent of QUOTA_AGENT_KEYS) {
-      const meters: AgentUsageMeter[] = [];
-      for (const def of METERS[agent]) {
-        const row = effective.find(
-          (r) => r.agent_key === agent && r.capability_key === def.capability,
-        );
-        const raw = await this.readCounter(
-          def.key(storeId, this.periodKey(def.period)),
-        );
-        meters.push({
-          capability_key: `${agent}.${def.capability}`,
-          kind: def.kind,
-          label: def.label,
-          unit: def.unit,
-          period: def.period,
-          used: def.toUnit ? def.toUnit(raw) : raw,
-          cap: row?.cap_value ?? null,
-          enabled: row?.enabled === true,
-        });
-      }
+      const voiceRow = effective.find(
+        (r) => r.agent_key === agent && r.capability_key === 'voice_readout',
+      );
+      const voiceEnabled = voiceRow?.enabled === true && voiceRow.cap_value !== 0;
+      const meters: AgentUsageMeter[] = [
+        {
+          capability_key: `${agent}.voice_readout`,
+          kind: 'voice_seconds',
+          label: 'Lectura en voz',
+          unit: 'seconds',
+          period: 'monthly',
+          used: usedSeconds,
+          cap: voiceEnabled ? sharedCap : (voiceRow?.cap_value ?? null),
+          enabled: voiceEnabled,
+        },
+      ];
       const agentRow = effective.find(
         (r) => r.agent_key === agent && r.capability_key === 'agent',
       );
@@ -284,10 +326,6 @@ export class AgentQuotaService {
   /**
    * T19 — the entitlement rows the gate decides with right now, so "why is it
    * off" never contradicts what actually happens (see class doc).
-   * - `found`: the store has a subscription record.
-   * - `hasPlan`: `shadow` decides with the legacy JSON, so any subscription
-   *   counts; `enforce` decides with the table, so the table must resolve an
-   *   effective plan (fail-closed when it cannot be read).
    */
   async resolveEffectiveEntitlements(
     storeId: number,
@@ -325,27 +363,115 @@ export class AgentQuotaService {
     return effective.found ? effective.rows : null;
   }
 
+  /**
+   * Sums BOTH existing Redis voice keys (`vex` + `vexi`) for the current UTC
+   * month so nothing consumed before or across agents is ever dropped.
+   */
+  private async readStoreVoiceUsedSeconds(
+    storeId: number,
+    periodKey: string,
+  ): Promise<number> {
+    const [vexMs, vexiMs] = await Promise.all([
+      this.readCounter(agentCounterKey(storeId, 'vex', 'voice_ms', periodKey)),
+      this.readCounter(agentCounterKey(storeId, 'vexi', 'voice_ms', periodKey)),
+    ]);
+    return msToSeconds(vexMs + vexiMs);
+  }
+
+  /**
+   * Emits `agent_voice.threshold_reached` ONCE per store and calendar month
+   * when shared voice consumption reaches 80 % of the monthly cap (QUI-1297).
+   * Fire-and-forget: never throws or slows playback.
+   */
+  private async maybeAnnounceVoiceWarning(
+    storeId: number,
+    periodKey: string,
+  ): Promise<void> {
+    try {
+      const key = voiceAlertKey(storeId, periodKey);
+      const nowMs = Date.now();
+      const memoExpiry = this.announcedNotices.get(key);
+      if (memoExpiry !== undefined && memoExpiry > nowMs) return;
+
+      const effective = await this.effectiveRows(storeId);
+      if (!effective) return;
+      const cap = resolveSharedVoiceCap(effective);
+      if (cap === null || cap <= 0) return;
+
+      const used = await this.readStoreVoiceUsedSeconds(storeId, periodKey);
+      if (used / cap < VOICE_WARNING_THRESHOLD_RATIO) return;
+
+      if (this.flowPolicy && !(await this.balanceFlowEnabled(storeId, nowMs))) {
+        return;
+      }
+
+      const claimed = await this.redis.set(
+        key,
+        '1',
+        'EX',
+        MONTHLY_TTL_SECONDS,
+        'NX',
+      );
+      if (this.announcedNotices.size >= ANNOUNCED_NOTICES_MAX) {
+        this.announcedNotices.clear();
+      }
+      this.announcedNotices.set(key, nowMs + MONTHLY_TTL_SECONDS * 1000);
+      if (claimed !== 'OK') return;
+
+      this.events?.emit('agent_voice.threshold_reached', {
+        store_id: storeId,
+        threshold: 80 as const,
+        used_seconds: used,
+        cap_seconds: cap,
+        period: periodKey,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Voice threshold alert failed store=${storeId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async balanceFlowEnabled(
+    storeId: number,
+    nowMs: number,
+  ): Promise<boolean> {
+    const offUntil = this.flowOffMemo.get(storeId);
+    if (offUntil !== undefined && offUntil > nowMs) return false;
+    const on = (await this.flowPolicy!.resolveFlow(storeId, 'ai_balance_low'))
+      .enabled;
+    if (on) {
+      this.flowOffMemo.delete(storeId);
+    } else {
+      if (this.flowOffMemo.size >= ANNOUNCED_NOTICES_MAX) {
+        this.flowOffMemo.clear();
+      }
+      this.flowOffMemo.set(storeId, nowMs + FLOW_OFF_MEMO_MS);
+    }
+    return on;
+  }
+
   private async consume(
     storeId: number,
     agent: QuotaAgentKey,
     counter: AgentCounter,
     units: number,
     requestId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (typeof requestId !== 'string' || requestId.trim().length === 0) {
       throw new InternalServerErrorException(
         'Agent quota consumption requires a non-empty requestId for atomic dedup.',
       );
     }
-    if (!Number.isInteger(storeId) || storeId <= 0) return;
-    if (!isQuotaAgentKey(agent)) return;
-    if (!Number.isFinite(units) || units <= 0) return;
+    if (!Number.isInteger(storeId) || storeId <= 0) return false;
+    if (!isQuotaAgentKey(agent)) return false;
+    if (!Number.isFinite(units) || units <= 0) return false;
 
     const periodKey = this.periodKey('monthly');
     const key = agentCounterKey(storeId, agent, counter, periodKey);
     const dedupKey = key.replace('ai:quota:', 'ai:quota:dedup:');
     try {
-      await this.redis.eval(
+      const result = await this.redis.eval(
         CONSUME_LUA,
         2,
         key,
@@ -354,11 +480,13 @@ export class AgentQuotaService {
         Math.floor(units),
         MONTHLY_TTL_SECONDS,
       );
+      return Number(result) > 0;
     } catch (err) {
       // Observational counter: a Redis failure must not break the turn.
       this.logger.warn(
         `Agent quota consume failed for store=${storeId} agent=${agent} counter=${counter}: ${(err as Error).message}`,
       );
+      return false;
     }
   }
 

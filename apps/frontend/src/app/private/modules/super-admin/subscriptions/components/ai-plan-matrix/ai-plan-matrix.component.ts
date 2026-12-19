@@ -178,6 +178,43 @@ const ON_LIMIT_OPTIONS: { value: AIOnLimit; label: string }[] = [
         }
       </div>
 
+      <!-- QUI-1297: un único cupo mensual compartido de voz por plan (Vex + Vexi + cocina). -->
+      @if (sharedVoiceCap(); as voice) {
+        <section
+          class="p-4 bg-surface rounded-lg border border-border space-y-3"
+          aria-labelledby="ai-shared-voice-title"
+          data-testid="ai-shared-voice-cap"
+        >
+          <div class="space-y-1">
+            <h3 id="ai-shared-voice-title" class="text-sm font-semibold text-text-primary uppercase tracking-wide">
+              Tope mensual de voz del plan (compartido)
+            </h3>
+            <p class="text-xs text-text-secondary">
+              Un solo cupo por tienda compartido entre Vex, Vexi y la voz de cocina. Se guarda en segundos y se configura en minutos. Al agotarse, Vex y Vexi siguen por escrito y la cocina sigue operando.
+            </p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end max-w-lg">
+            <app-input
+              type="number"
+              label="Minutos de voz al mes"
+              [min]="1"
+              [disabled]="voice.unlimited"
+              [ngModel]="voice.inputValue"
+              (ngModelChange)="setSharedVoiceMinutes($event)"
+              helperText="Esencial: 30 min · Potenciada: 150 min · Turbo: 300 min."
+            ></app-input>
+            <div class="pb-2">
+              <app-toggle
+                label="Sin límite"
+                [checked]="voice.unlimited"
+                ariaLabel="Minutos de voz al mes: sin límite"
+                (toggled)="setSharedVoiceUnlimited($event)"
+              ></app-toggle>
+            </div>
+          </div>
+        </section>
+      }
+
       <section class="rounded-lg border border-border bg-background p-4 space-y-2" aria-labelledby="ai-summary-title">
         <h3 id="ai-summary-title" class="text-sm font-semibold text-text-primary uppercase tracking-wide">
           Resumen del plan
@@ -238,10 +275,26 @@ export class AIPlanMatrixComponent {
     const rows = this.complete();
     const isPending = (row: AIEntitlement) =>
       aiCapabilityId(row.agent_key, row.capability_key) in AI_CAPABILITIES_NOT_YET_ENFORCED;
-    const effective = rows.map((row) =>
-      isPending(row) ? { ...row, enabled: true, cap_value: null } : row,
+    const effective = rows.map((row) => {
+      if (isPending(row)) return { ...row, enabled: true, cap_value: null };
+      // QUI-1297: describe the shared monthly voice cap once below instead of
+      // repeating it on both Vex and Vexi as if they were two separate caps.
+      if (row.capability_key === 'voice_readout' && row.enabled) {
+        return { ...row, cap_value: null };
+      }
+      return row;
+    });
+    const lines = describeAIEntitlements(effective).map((line) =>
+      line.replace(/lectura en voz sin límite/g, 'lectura en voz'),
     );
-    const lines = describeAIEntitlements(effective);
+    const voice = this.sharedVoiceCap();
+    if (voice) {
+      lines.push(
+        voice.unlimited
+          ? 'Voz del plan (compartida entre Vex, Vexi y cocina): sin límite.'
+          : `Voz del plan (compartida entre Vex, Vexi y cocina): ${voice.inputValue} minutos al mes.`,
+      );
+    }
     const ignored = rows
       .filter((row) => isPending(row) && (!row.enabled || row.cap_value === 0))
       .map((row) => findAICapability(row.agent_key, row.capability_key)?.label)
@@ -264,6 +317,9 @@ export class AIPlanMatrixComponent {
         const id = aiCapabilityId(def.agent_key, def.capability_key);
         const row = byId.get(id)!;
         const hasCap = aiCapabilityHasCap(def);
+        // QUI-1297: el cupo de voz es único por plan y se edita en el bloque
+        // compartido inferior, no duplicado en las tarjetas de Vex y Vexi.
+        const isSharedVoiceCap = def.capability_key === 'voice_readout';
         const showSwitch = def.kind !== 'cap';
         const unlimited = row.cap_value === null;
         const zeroOk = aiCapAcceptsZero(def, row.on_limit);
@@ -272,7 +328,7 @@ export class AIPlanMatrixComponent {
           def,
           row,
           showSwitch,
-          showCap: hasCap && (!showSwitch || row.enabled),
+          showCap: !isSharedVoiceCap && hasCap && (!showSwitch || row.enabled),
           locked: agentOff && def.capability_key !== 'agent',
           unlimited,
           inputValue: unlimited ? '' : String(this.toDisplay(def, row.cap_value as number)),
@@ -294,7 +350,55 @@ export class AIPlanMatrixComponent {
     });
   });
 
+  /** QUI-1297: un solo campo de minutos de voz al mes para ambos agentes. */
+  readonly sharedVoiceCap = computed(() => {
+    const rows = this.complete().filter((r) => r.capability_key === 'voice_readout');
+    if (!rows.some((r) => r.enabled)) return null;
+    const enabledRows = rows.filter((r) => r.enabled);
+    const finite = enabledRows
+      .map((r) => r.cap_value)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+    const seconds = finite.length > 0 ? Math.min(...finite) : null;
+    return {
+      unlimited: seconds === null,
+      inputValue:
+        seconds === null ? '' : String(Math.round((seconds / 60) * 100) / 100),
+    };
+  });
+
+  setSharedVoiceMinutes(text: string | number | null): void {
+    const typed = Number(text === null || text === '' ? Number.NaN : text);
+    const seconds = Number.isFinite(typed) ? Math.max(60, Math.round(typed * 60)) : 60;
+    this.patchAllVoice({ cap_value: seconds, on_limit: 'block' });
+  }
+
+  setSharedVoiceUnlimited(unlimited: boolean): void {
+    this.patchAllVoice({
+      cap_value: unlimited ? null : 1800,
+      on_limit: 'block',
+    });
+  }
+
+  private patchAllVoice(change: Partial<AIEntitlement>): void {
+    this.entitlements.set(
+      completeAIEntitlements(this.entitlements()).map((row) =>
+        row.capability_key === 'voice_readout' ? { ...row, ...change } : row,
+      ),
+    );
+  }
+
   setEnabled(id: string, enabled: boolean): void {
+    if (enabled && id.endsWith('.voice_readout')) {
+      const current = this.sharedVoiceCap();
+      const cap =
+        current && !current.unlimited && current.inputValue !== ''
+          ? Math.max(60, Math.round(Number(current.inputValue) * 60))
+          : current?.unlimited
+            ? null
+            : 1800;
+      this.patch(id, { enabled, cap_value: cap, on_limit: 'block' });
+      return;
+    }
     this.patch(id, { enabled });
   }
 

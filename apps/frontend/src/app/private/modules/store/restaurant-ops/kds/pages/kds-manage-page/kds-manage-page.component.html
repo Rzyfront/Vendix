@@ -144,6 +144,20 @@
           puedes elegir la voz gratuita del equipo o la voz Vendix con los minutos
           de tu plan.
         </p>
+        @if (voiceQuotaMeter(); as quota) {
+          <p class="display-hint" data-testid="kds-voice-quota-summary">
+            <strong>Minutos de voz Vendix este mes:</strong>
+            @if (!quota.enabled) {
+              No incluidos en tu plan (puedes usar la voz gratuita de este equipo).
+            } @else if (quota.cap === null) {
+              {{ formatVoiceMinutes(quota.used) }} usados · Sin límite.
+            } @else {
+              {{ formatVoiceMinutes(quota.used) }} usados ·
+              {{ formatVoiceMinutes(voiceQuotaRemaining(quota)) }} disponibles de
+              {{ formatVoiceMinutes(quota.cap) }} (compartidos con Vex y Vexi).
+            }
+          </p>
+        }
         <ul class="display-list">
           <li class="display-row">
             <span class="display-name">Usar voz en el KDS de esta tienda</span>
