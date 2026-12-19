@@ -41,9 +41,11 @@ export function refundedOnCancelledLines(
 
 /**
  * QUI-1300 — reembolso SOLO de propina: sin `refund_items`, con productos,
- * impuestos y envío en cero explícito y un monto mayor que cero, sobre una
- * orden que cobró propina. Se distingue así de las patas de cancelación (que
- * siempre traen subtotal) y de las filas legacy sin desglose.
+ * impuestos y envío en cero explícito y un monto mayor que cero que no supera
+ * la propina cobrada, sobre una orden que cobró propina. Se distingue así de
+ * las patas de cancelación (que siempre traen subtotal), de las filas legacy
+ * sin desglose y del reembolso directo de un pago (columnas en su default 0,
+ * pero por un monto mayor que la propina).
  */
 export function isTipOnlyRefund(
   refund: {
@@ -56,14 +58,17 @@ export function isTipOnlyRefund(
   orderTipAmount: Prisma.Decimal.Value | null | undefined,
 ): boolean {
   if ((refund.refund_items ?? []).length > 0) return false;
-  if (!new Prisma.Decimal(orderTipAmount ?? 0).gt(0)) return false;
+  const orderTip = new Prisma.Decimal(orderTipAmount ?? 0);
+  if (!orderTip.gt(0)) return false;
   const zero = (value: Prisma.Decimal.Value | null | undefined) =>
     value != null && new Prisma.Decimal(value).isZero();
+  const amount = new Prisma.Decimal(refund.amount ?? 0);
   return (
     zero(refund.subtotal_refund) &&
     zero(refund.tax_refund) &&
     zero(refund.shipping_refund) &&
-    new Prisma.Decimal(refund.amount ?? 0).gt(0)
+    amount.gt(0) &&
+    amount.lte(orderTip)
   );
 }
 

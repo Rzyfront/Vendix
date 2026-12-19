@@ -408,6 +408,15 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
         const out = await print(5000, [refundRow(), tipOnlyRow({ id: 87, amount: 900 })]);
         expect(out.totals.refunded_amount).toBe(2500);
       });
+
+      it('QUI-1300 M1: una fila sin ítems ni desglose que supera la propina (reembolso directo del pago) no se imprime como propina', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        const paymentRefund = tipOnlyRow({ id: 88, amount: 60000 });
+        await (new (Provider as any)(makePrisma([refundRow(), paymentRefund])) as any).attachRefundsSection(...ids, model);
+
+        expect(model.custom_variables.refunds.totals.tip_refund ?? 0).toBe(0);
+        expect(model.custom_variables.refunds.totals.refunded_amount).toBe(2500);
+      });
     });
 
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {
