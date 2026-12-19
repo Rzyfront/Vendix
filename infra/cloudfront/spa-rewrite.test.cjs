@@ -48,7 +48,8 @@ const cases = [
   ['/migracion', 'vendix.online', {}, '/marketing/migracion/index.html'],
   // Solo en vendix.online: las tiendas y los dominios propios siguen con la shell neutra.
   ['/pricing', 'tienda-demo.vendix.online', {}, '/index.html'],
-  ['/sectores/restaurantes', 'mesura.beauty', {}, '/index.html'],
+  // SEO-TECH-03: en tiendas, /sectores/restaurantes ya no es ruta conocida: 404 real, no la comercial.
+  ['/sectores/restaurantes', 'mesura.beauty', {}, '/sectores/restaurantes'],
   ['/pricing/', 'vendix.online', {}, '/index.html'],
   // SEO-TECH-02: la portada comercial se sirve prerenderizada, también con UTM (la query no cambia la URI).
   ['/', 'vendix.online', {}, '/marketing/index.html'],
