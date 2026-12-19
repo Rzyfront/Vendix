@@ -32,7 +32,9 @@ export type AgentSpanKind =
   /** A call refused before running (e.g. a reversal of a deletion). */
   | 'tool_denied'
   /** Pre-turn guardrail (`AgentGuardrailService`): verdict, never the text. */
-  | 'guardrail';
+  | 'guardrail'
+  /** QUI-1294: audit whether Vex searched tools before any capability refusal. */
+  | 'agent_refusal_audit';
 
 interface TraceIdentity {
   readonly request_id?: string;
@@ -132,6 +134,7 @@ const KINDS = new Set<AgentSpanKind>([
   'verifier',
   'tool_denied',
   'guardrail',
+  'agent_refusal_audit',
 ]);
 const HASH_KEYS = new Set([
   'catalog_hash',
@@ -191,6 +194,8 @@ const COUNT_KEYS = new Set([
   'classifier_question_count',
   'classifier_answered_count',
   'classifier_unavailable_count',
+  // QUI-1294: discovery tool calls executed before a Vex refusal.
+  'discovery_tool_count',
 ]);
 const BOOLEAN_KEYS = new Set([
   'ui_result_known',
@@ -201,6 +206,10 @@ const BOOLEAN_KEYS = new Set([
   'streaming',
   'full_catalog_fallback',
   'main_skipped',
+  // QUI-1294: audit whether Vex searched tools before saying "no puedo".
+  'refusal_detected',
+  'searched_before_refusal',
+  'refusal_retry_triggered',
 ]);
 const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
   // F10/T60: bytes-based estimate, never provider-observed tokens.
@@ -328,7 +337,9 @@ const ENUM_KEYS: Record<string, ReadonlySet<string>> = {
     'invalid_response',
     'low_confidence',
     'config_error',
+    'tool_match_override',
   ]),
+  guardrail_override: new Set(['tool_match']),
 };
 
 /** Only technical fingerprints/counts are retained; arbitrary metadata is discarded. */

@@ -195,6 +195,13 @@ export interface VexBackendConversation {
   /** Rolling summary of the compacted part of the conversation, when Vex compacted it. */
   summary?: string | null;
   summary_through_message_id?: number | null;
+  /** QUI-1295: decided write batch waiting for Vex's continuation after a reload. */
+  pending_batch_continuation?: {
+    batch_id: string;
+    continuation: 'approved' | 'rejected';
+    /** Another turn still holds it: wait and read the conversation again. */
+    in_flight?: boolean;
+  } | null;
 }
 
 export interface VexBackendMessage {
@@ -584,6 +591,7 @@ export class VexApiService {
     options?: {
       attachmentIds?: string[];
       continuation?: 'approved' | 'rejected' | 'resume';
+      batchId?: string;
       skipUserMessage?: boolean;
       speak?: boolean;
     },
@@ -594,6 +602,9 @@ export class VexApiService {
         {
           content: options?.continuation ? undefined : content,
           continuation: options?.continuation ?? undefined,
+          ...(options?.continuation && options?.batchId
+            ? { batch_id: options.batchId }
+            : {}),
           attachment_ids: options?.attachmentIds?.length
             ? options.attachmentIds
             : undefined,

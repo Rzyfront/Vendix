@@ -134,6 +134,20 @@ import {
   GuardrailDecision,
   GuardrailSurface,
 } from '../../../ai-engine/guardrail/agent-guardrail.service';
+import {
+  DECIDED_BATCH_STATUSES,
+  DecidedBatchRecord,
+  PENDING_BATCH_CONTINUATION_WINDOW_MS,
+  PendingBatchContinuation,
+  buildBatchContextNote,
+  buildBatchContinuationGoal,
+  findUnnarratedDecidedBatch,
+  isDecidedBatchStatus,
+} from './batch-continuation.util';
+import {
+  FIRST_TURN_GREETING_SYSTEM_NOTE,
+  buildFirstTurnGreeting,
+} from './first-turn-greeting';
 
 /**
  * Conversation state key for the tie-breaker reading of the person's reply
@@ -557,7 +571,16 @@ export class AIChatService {
       throw new VendixHttpException(ErrorCodes.AI_CHAT_001);
     }
 
-    return conversation as ConversationWithMessages;
+    const result = conversation as ConversationWithMessages;
+    const pendingBatch = await this.findPendingBatchContinuation(
+      result,
+      context?.user_id,
+    );
+    if (pendingBatch) {
+      result.pending_batch_continuation = pendingBatch;
+    }
+
+    return result;
   }
 
   async listConversations(
@@ -921,6 +944,7 @@ export class AIChatService {
       // Un turno de continuación no lleva texto de la persona.
       content: dto.continuation ? '' : (dto.content ?? ''),
       continuation: dto.continuation,
+      ...(dto.continuation && dto.batch_id ? { batch_id: dto.batch_id } : {}),
       ui_context: dto.ui_context,
       attachment_ids: dto.attachment_ids,
       speak: dto.speak,
@@ -1133,13 +1157,49 @@ export class AIChatService {
     // muda: sin narración y sin continuar con lo que sigue (p. ej. enviar la
     // cotización recién creada). Esos turnos sí corren el loop.
     let continuationPlan: AgentPlan | null = null;
+    let continuationBatch: DecidedBatchRecord | null = null;
+    let claimedBatchId: string | null = null;
     if (intent.continuation) {
-      if (intent.continuation === 'rejected')
+      if (intent.batch_id) {
+        const batch = await this.loadOwnedWriteBatch(
+          conversationId,
+          intent.batch_id,
+          userId,
+        );
+        // Expired, still-proposed, executing or unknown batches never reactivate.
+        if (!batch || !isDecidedBatchStatus(batch.status)) {
+          yield { type: 'done' };
+          return;
+        }
+        // Durable idempotency: already narrated/continued in this conversation.
+        if (this.hasBatchContinuationMessage(conversation.messages, batch.id)) {
+          yield { type: 'done' };
+          return;
+        }
+        // Cross-tab / double-click idempotency: atomic Redis claim.
+        if (typeof this.streamIntents.claimBatchContinuation === 'function') {
+          const won = await this.streamIntents.claimBatchContinuation(
+            conversationId,
+            batch.id,
+            streamId,
+          );
+          if (!won) {
+            yield { type: 'done' };
+            return;
+          }
+          claimedBatchId = batch.id;
+        }
+        continuationBatch = batch;
+      }
+      // Cancelling a write-batch card only rejects that batch: a plan waiting
+      // for approval in the same thread is a separate decision (QUI-1295).
+      if (intent.continuation === 'rejected' && !continuationBatch)
         await this.planState.rejectPendingObjective(conversationId);
       continuationPlan = await this.planState.getActive(conversationId);
       const durableContinuation =
         await this.durableSessions?.canContinue(conversationId);
       if (
+        !continuationBatch &&
         !continuationPlan &&
         !durableContinuation &&
         this.turnAgentKey(conversation) !== VEX_AGENT_KEY
@@ -1152,6 +1212,60 @@ export class AIChatService {
         await this.planState.markCurrentChangeStep(conversationId, 'rejected');
       }
     }
+
+    // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
+    let narratedBatchId: string | null = null;
+    try {
+      yield* this.runValidatedMessageStream(
+        conversationId,
+        streamId,
+        streamStartedAt,
+        turnStartedAt,
+        userId,
+        intent,
+        conversation,
+        continuationPlan,
+        continuationBatch,
+        signal,
+        checkpoint,
+        (batchId) => {
+          narratedBatchId = batchId;
+        },
+      );
+    } finally {
+      // Released whenever the turn did not narrate the batch: it failed before
+      // persisting, or it was cut before the model said or proposed anything.
+      // A reload or a retry must be able to resume it (QUI-1295).
+      if (
+        claimedBatchId &&
+        narratedBatchId !== claimedBatchId &&
+        typeof this.streamIntents.releaseBatchContinuation === 'function'
+      ) {
+        await this.streamIntents.releaseBatchContinuation(
+          conversationId,
+          claimedBatchId,
+          streamId,
+        );
+      }
+    }
+  }
+
+  private async *runValidatedMessageStream(
+    conversationId: number,
+    streamId: string,
+    streamStartedAt: number,
+    turnStartedAt: Date,
+    userId: number | undefined,
+    intent: NonNullable<Awaited<ReturnType<VexiStreamIntentService['consume']>>>,
+    conversation: ConversationWithMessages,
+    continuationPlan: AgentPlan | null,
+    continuationBatch: DecidedBatchRecord | null,
+    signal?: AbortSignal,
+    checkpoint?: (
+      read: () => { objective_id: string; checkpoint: number },
+    ) => void,
+    onAssistantPersisted?: (narratedBatchId: string | null) => void,
+  ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
     // `assistant` NUEVA (nunca se concatena a la que propuso el plan) enlazada a
@@ -1166,6 +1280,14 @@ export class AIChatService {
     // this is the frame the person is waiting on. The writes below cost a few
     // milliseconds each, but they are milliseconds spent in the only window
     // where the user is hearing nothing at all.
+    // QUI-1294: when this first Vex turn will emit the immediate greeting,
+    // skip the generic voice filler so voice mode speaks the greeting once
+    // instead of a filler followed by the greeting.
+    const plannedFirstTurnGreeting = this.planFirstTurnGreeting(
+      this.turnAgentKey(conversation),
+      conversation,
+      intent,
+    );
     let voice: VexiSpeechTurn | null = null;
     const voiceGate = intent.speak
       ? await this.resolveTurnVoice(
@@ -1189,20 +1311,22 @@ export class AIChatService {
         signal?.addEventListener('abort', () => turn.abort(), { once: true });
       }
 
-      // `previous` es lo que hacía falta para que la rotación existiera de
-      // verdad: sin él `pickFiller` recibía undefined, resolvía el índice
-      // anterior en -1 y devolvía SIEMPRE la primera frase del banco. Las otras
-      // trece estaban escritas, sintetizadas y pinneadas en caché, y ninguna se
-      // oía nunca.
-      const previousFiller = this.speech.lastFiller(conversationId);
-      const filler = await voice.filler(previousFiller);
-      if (filler) {
-        // Se recuerda al emitirla, no al cerrar el turno. Un turno cuyo
-        // transporte se cae no llega al cierre, y ese es precisamente el caso en
-        // que el reintento no debe repetir la misma muletilla que la persona ya
-        // escuchó hace dos segundos.
-        this.speech.rememberFiller(conversationId, voice.usedFiller());
-        yield filler;
+      if (!plannedFirstTurnGreeting) {
+        // `previous` es lo que hacía falta para que la rotación existiera de
+        // verdad: sin él `pickFiller` recibía undefined, resolvía el índice
+        // anterior en -1 y devolvía SIEMPRE la primera frase del banco. Las otras
+        // trece estaban escritas, sintetizadas y pinneadas en caché, y ninguna se
+        // oía nunca.
+        const previousFiller = this.speech.lastFiller(conversationId);
+        const filler = await voice.filler(previousFiller);
+        if (filler) {
+          // Se recuerda al emitirla, no al cerrar el turno. Un turno cuyo
+          // transporte se cae no llega al cierre, y ese es precisamente el caso en
+          // que el reintento no debe repetir la misma muletilla que la persona ya
+          // escuchó hace dos segundos.
+          this.speech.rememberFiller(conversationId, voice.usedFiller());
+          yield filler;
+        }
       }
     }
 
@@ -1266,6 +1390,22 @@ export class AIChatService {
           agentKey,
           intent.design_context ? 'design' : intent.speak ? 'voice' : 'text',
         );
+    // QUI-1294: immediate first-turn greeting emitted BEFORE compaction,
+    // snapshot building, durable session open, and the main model call — zero
+    // LLM cost, zero extra plan request, spoken once in voice mode.
+    let emittedGreeting: string | null = null;
+    if (!guardCut && plannedFirstTurnGreeting) {
+      emittedGreeting = plannedFirstTurnGreeting;
+      yield { type: 'text', content: `${emittedGreeting}\n\n` };
+      if (voice) {
+        voice.push(emittedGreeting);
+        const drained =
+          typeof voice.drainOrdered === 'function'
+            ? voice.drainOrdered()
+            : voice.drain();
+        for (const frame of drained) yield frame;
+      }
+    }
     // T22: hilos largos de Vex se resumen antes de armar la ventana; el frame
     // le avisa a la UI («Resumí la conversación anterior»).
     const compaction = guardCut
@@ -1336,6 +1476,10 @@ export class AIChatService {
     // reason this hold-back exists (the confirmation token) — speaking adds a
     // second set of frames with the same constraint.
     let doneChunk: AIStreamChunk | null = null;
+    let handledBatchId: string | null = continuationBatch?.id ?? null;
+    // The turn was cut before the model wrote anything: only the «La respuesta
+    // se detuvo» notice is persisted. Such a row never narrates a batch.
+    let abortedWithoutModelText = false;
 
     if (guardCut) {
       // Same frames as a plain answer: text, spoken when the turn speaks, and
@@ -1351,12 +1495,27 @@ export class AIChatService {
       // off — the same question answered with data over POST and with a shrug
       // over SSE. It now runs the identical loop, narrating each tool call.
       const baseGoal = await this.withBlockSelection(
-        intent.continuation
-          ? CONTINUATION_GOALS[intent.continuation]
-          : intent.content,
+        continuationBatch
+          ? buildBatchContinuationGoal(continuationBatch)
+          : intent.continuation
+            ? CONTINUATION_GOALS[intent.continuation]
+            : intent.content,
         agentKey,
         conversationId,
       );
+      // If the user sent a new message while a recently decided batch had no
+      // reply yet (e.g. wrote while Vex was resuming), fold that real batch
+      // outcome into the turn's system context so Vex sees what was applied
+      // and stamps `continuation_batch_id` once answered.
+      const preemptedBatch =
+        !intent.continuation && agentKey === VEX_AGENT_KEY
+          ? await this.findUnnarratedDecidedBatchForTurn(conversation, userId)
+          : null;
+      if (preemptedBatch) handledBatchId = preemptedBatch.id;
+      const notes: string[] = [];
+      if (preemptedBatch) notes.push(buildBatchContextNote(preemptedBatch));
+      if (emittedGreeting) notes.push(FIRST_TURN_GREETING_SYSTEM_NOTE);
+      const turnSystemNotes = notes.length > 0 ? notes : undefined;
       const goal = intent.design_context?.prompt_context
         ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
         : baseGoal;
@@ -1403,6 +1562,7 @@ export class AIChatService {
           continuation: !!intent.continuation,
           storeMemory,
           humanMessage: intent.content ?? undefined,
+          systemNotes: turnSystemNotes,
         },
       );
       if (durableArgs.durable) {
@@ -1501,6 +1661,7 @@ export class AIChatService {
       if (result.aborted && !fullContent) {
         // Cancelling transport is not rollback. Persist an honest terminal turn
         // even when the durable wrapper suppressed all buffered model prose.
+        abortedWithoutModelText = true;
         fullContent = USER_NOTICES.stopped;
         yield { type: 'text', content: fullContent };
       }
@@ -1641,10 +1802,15 @@ export class AIChatService {
       ? ((doneChunk as AIStreamChunk | null)?.context_budget ??
         this.estimateTurnBudget(conversation, intent.content))
       : undefined;
+    const persistedContent = emittedGreeting
+      ? fullContent
+        ? `${emittedGreeting}\n\n${fullContent}`
+        : emittedGreeting
+      : fullContent;
     const turnBudget = openingBudget
       ? withAnswerRow(
           openingBudget,
-          fullContent,
+          persistedContent,
           toolsUsed.map((tool) => ({
             name: tool.name,
             result: tool.result,
@@ -1653,9 +1819,22 @@ export class AIChatService {
           vexMetadata,
         )
       : undefined;
+    // A cut turn that only carries the «se detuvo» notice did not tell the
+    // person anything about the batch: leave it unmarked so a reload resumes
+    // it. A card, plan or proposal the turn already produced does count.
+    const narratedBatchId =
+      handledBatchId &&
+      !(
+        abortedWithoutModelText &&
+        !vexMetadata &&
+        !pendingProposal &&
+        !pendingContinuation
+      )
+        ? handledBatchId
+        : null;
     let assistantMessage: { id: number } | null = null;
     if (
-      fullContent ||
+      persistedContent ||
       vexMetadata ||
       execution ||
       objective ||
@@ -1670,9 +1849,10 @@ export class AIChatService {
       const metadata = {
         ...{ stream_id: streamId },
         ...(guardCut ? { guardrail: guardrailMark(guardCut) } : {}),
+        ...(emittedGreeting ? { first_turn_greeting: true } : {}),
         ...(pendingProposal ? { pending_confirmation: pendingProposal } : {}),
         ...(pendingContinuation
-          ? { pending_continuation: true, pending_text: fullContent }
+          ? { pending_continuation: true, pending_text: persistedContent }
           : {}),
         ...vexMetadata,
         // T21: lo que el anillo pinta tras recargar y lo que decide la
@@ -1688,12 +1868,13 @@ export class AIChatService {
                 : {}),
             }
           : {}),
+        ...(narratedBatchId ? { continuation_batch_id: narratedBatchId } : {}),
       };
       const created = await this.prisma.ai_messages.create({
         data: {
           conversation_id: conversationId,
           role: 'assistant',
-          content: fullContent,
+          content: persistedContent,
           tokens_used: totalTokens,
           // Costo real que informa el motor en `done`; 0 solo si falta.
           cost_usd: (doneChunk as AIStreamChunk | null)?.cost_usd ?? 0,
@@ -1720,6 +1901,7 @@ export class AIChatService {
         },
       });
       assistantMessage = created;
+      onAssistantPersisted?.(narratedBatchId);
       await this.attachVexTurnBlocks(vexBlockRefs, created.id);
 
       await this.prisma.ai_conversations.update({
@@ -2446,6 +2628,8 @@ export class AIChatService {
        * is appended to `goal`. Only this text is read as «hazlo»/«sí».
        */
       humanMessage?: string;
+      /** Server-owned internal system notes for this turn only (never client-supplied). */
+      systemNotes?: string[];
     } = {},
   ) {
     if (!this.durableSessions)
@@ -2516,6 +2700,9 @@ export class AIChatService {
       // Durable structured facts take precedence; transcript is a bounded secondary window.
       if (session.context)
         messages.unshift({ role: 'system', content: session.context });
+      for (const note of options.systemNotes ?? []) {
+        if (note?.trim()) messages.push({ role: 'system', content: note });
+      }
       const approval = base.plan_approval;
       return {
         durable: session,
@@ -3306,9 +3493,152 @@ export class AIChatService {
       lastAssistant ??= message.id;
       const meta = message.metadata as Record<string, any> | null;
       if (meta?.continuation) continue;
-      if (meta?.plan || meta?.pending_confirmation) return message.id;
+      const hasWriteBatchBlock =
+        Array.isArray(meta?.blocks) &&
+        meta.blocks.some((b: any) => b?.kind === 'write_batch');
+      if (meta?.plan || meta?.pending_confirmation || hasWriteBatchBlock) {
+        return message.id;
+      }
     }
     return lastAssistant;
+  }
+
+  /**
+   * QUI-1294: returns the immediate first-turn greeting for a new Vex
+   * conversation, or `null` on subsequent turns, continuations, design chats,
+   * retries after a prior greeting, or greeting-only messages.
+   */
+  private planFirstTurnGreeting(
+    agentKey: string | null | undefined,
+    conversation: ConversationWithMessages,
+    intent: {
+      content?: string;
+      continuation?: string;
+      design_context?: unknown;
+    },
+  ): string | null {
+    if (agentKey !== VEX_AGENT_KEY) return null;
+    if (intent.continuation || intent.design_context) return null;
+    if (!noRealTurnYet(conversation.messages ?? [])) return null;
+    const alreadyGreeted = (conversation.messages ?? []).some((m) => {
+      const meta = m.metadata as Record<string, unknown> | null | undefined;
+      return meta?.first_turn_greeting === true;
+    });
+    if (alreadyGreeted) return null;
+    return buildFirstTurnGreeting(intent.content, conversation.id);
+  }
+
+  private hasBatchContinuationMessage(
+    messages: ConversationWithMessages['messages'],
+    batchId: string,
+  ): boolean {
+    return messages.some((m) => {
+      if (m.role !== 'assistant') return false;
+      const meta = m.metadata as Record<string, unknown> | null | undefined;
+      return meta?.continuation_batch_id === batchId;
+    });
+  }
+
+  private async loadOwnedWriteBatch(
+    conversationId: number,
+    batchId: string,
+    userId: number | undefined,
+  ): Promise<DecidedBatchRecord | null> {
+    if (!userId) return null;
+    const delegate = (this.prisma as any).ai_agent_write_batches;
+    if (!delegate || typeof delegate.findFirst !== 'function') return null;
+    try {
+      const row = await delegate.findFirst({
+        where: {
+          id: batchId,
+          conversation_id: conversationId,
+          user_id: userId,
+        },
+        select: {
+          id: true,
+          goal: true,
+          status: true,
+          steps: true,
+          summary: true,
+          finished_at: true,
+          part_index: true,
+          part_total: true,
+        },
+      });
+      return row ?? null;
+    } catch (error) {
+      this.logger.warn(
+        `loadOwnedWriteBatch failed (${batchId}): ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
+  private async findUnnarratedDecidedBatchForTurn(
+    conversation: ConversationWithMessages,
+    userId: number | undefined,
+  ): Promise<DecidedBatchRecord | null> {
+    if (!userId) return null;
+    const delegate = (this.prisma as any).ai_agent_write_batches;
+    if (!delegate || typeof delegate.findMany !== 'function') return null;
+    const since = new Date(Date.now() - PENDING_BATCH_CONTINUATION_WINDOW_MS);
+    try {
+      const batches = (await delegate.findMany({
+        where: {
+          conversation_id: conversation.id,
+          user_id: userId,
+          status: { in: [...DECIDED_BATCH_STATUSES] },
+          finished_at: { gte: since },
+        },
+        orderBy: { finished_at: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          goal: true,
+          status: true,
+          steps: true,
+          summary: true,
+          finished_at: true,
+          part_index: true,
+          part_total: true,
+        },
+      })) as DecidedBatchRecord[];
+      if (!Array.isArray(batches) || batches.length === 0) return null;
+      return findUnnarratedDecidedBatch(batches, conversation.messages ?? []);
+    } catch (error) {
+      this.logger.warn(
+        `findUnnarratedDecidedBatchForTurn failed (${conversation.id}): ${(error as Error)?.message}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * QUI-1295: on conversation load (`GET /store/ai-chat/conversations/:id`),
+   * detects a recently decided Vex write batch with no subsequent reply yet
+   * and no active continuation lock from another tab.
+   */
+  private async findPendingBatchContinuation(
+    conversation: ConversationWithMessages,
+    userId: number | undefined,
+  ): Promise<PendingBatchContinuation | null> {
+    if (this.conversationAgentKey(conversation) !== VEX_AGENT_KEY) return null;
+    const pending = await this.findUnnarratedDecidedBatchForTurn(
+      conversation,
+      userId,
+    );
+    if (!pending) return null;
+    const continuation = pending.status === 'rejected' ? 'rejected' : 'approved';
+    if (typeof this.streamIntents.isBatchContinuationClaimed === 'function') {
+      const inFlight = await this.streamIntents.isBatchContinuationClaimed(
+        conversation.id,
+        pending.id,
+      );
+      // Another turn still holds the batch (another tab, or a cut turn still
+      // winding down): the client waits and asks again rather than staying mute.
+      if (inFlight) return { batch_id: pending.id, continuation, in_flight: true };
+    }
+    return { batch_id: pending.id, continuation };
   }
 
   private findPendingProposal(
