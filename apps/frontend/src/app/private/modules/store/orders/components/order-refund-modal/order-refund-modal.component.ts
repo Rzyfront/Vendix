@@ -1301,10 +1301,9 @@ export class OrderRefundModalComponent {
 
   toggleShipping(): void {
     this.includeShipping.update((v) => !v);
-    // Re-fetch preview with updated shipping flag
-    if (!this.isTipInputInvalid()) {
-      this.loadPreview();
-    }
+    // Re-fetch preview with updated shipping flag. Es seguro aun con «Otro
+    // valor» inválido: la cotización omite ese valor (ver `buildPreviewDto`).
+    this.loadPreview();
   }
 
   selectTipMode(mode: RefundTipMode): void {
@@ -1417,6 +1416,20 @@ export class OrderRefundModalComponent {
     };
   }
 
+  /**
+   * QUI-1300 — DTO de la cotización. Con «Otro valor» todavía vacío o
+   * inválido se cotiza sin propina: el servidor rechazaría la petición y el
+   * error ocultaría las opciones de propina. Los topes (`tip_pending`,
+   * `tip_refundable`) llegan igual y la validación en vivo explica el error.
+   */
+  private buildPreviewDto(): CreateRefundRequest {
+    const dto = this.buildDto();
+    if (dto.tip_mode === 'amount' && dto.tip_amount === undefined) {
+      return { ...dto, tip_mode: 'none', include_tip: false };
+    }
+    return dto;
+  }
+
   loadPreview(): void {
     const orderId = this.order()?.id;
     if (!orderId) return;
@@ -1425,8 +1438,16 @@ export class OrderRefundModalComponent {
     // REFUND OVERHAUL — clear any prior error before retrying so the
     // Reintentar button shows a fresh attempt instead of stale text.
     this.previewError.set(null);
+    this.requestPreview(orderId.toString(), this.buildPreviewDto(), true);
+  }
+
+  private requestPreview(
+    orderId: string,
+    dto: CreateRefundRequest,
+    allowTipFallback: boolean,
+  ): void {
     this.ordersService
-      .previewRefund(orderId.toString(), this.buildDto())
+      .previewRefund(orderId, dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -1434,12 +1455,27 @@ export class OrderRefundModalComponent {
           this.isLoadingPreview.set(false);
         },
         error: (err) => {
+          // QUI-1300 — el valor escrito puede dejar de caber tras otro cambio
+          // (p. ej. incluir el envío baja el saldo pagado disponible). Se
+          // cotiza una vez sin propina para que el formulario siga visible y
+          // el campo «Otro valor» muestre el nuevo tope.
+          if (
+            allowTipFallback &&
+            dto.tip_mode === 'amount' &&
+            err?.errorCode === 'REF_VALIDATE_001'
+          ) {
+            this.requestPreview(
+              orderId,
+              { ...dto, tip_mode: 'none', include_tip: false, tip_amount: undefined },
+              false,
+            );
+            return;
+          }
           // REFUND OVERHAUL — capture the backend error so step 3 can
           // render it instead of a blank body. Previously the error was
           // swallowed silently and the operator saw an empty modal.
           this.previewError.set(
-            err?.error?.message ||
-              err?.message ||
+            extractApiErrorMessage(err) ||
               'No se pudo calcular el resumen del reembolso. Intenta de nuevo.',
           );
           this.isLoadingPreview.set(false);
@@ -1451,6 +1487,8 @@ export class OrderRefundModalComponent {
     const orderId = this.order()?.id;
     if (!orderId || !this.canSubmit()) return;
 
+    // Evita una cotización redundante si se confirma dentro del debounce.
+    this.clearPreviewDebounce();
     this.isProcessing.set(true);
     this.submitError.set(null);
     this.ordersService

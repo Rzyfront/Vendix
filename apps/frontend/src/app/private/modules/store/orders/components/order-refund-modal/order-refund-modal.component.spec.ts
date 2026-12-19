@@ -1,24 +1,31 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Subject } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import {
   OrderRefundModalComponent,
   parseCustomTipInput,
 } from './order-refund-modal.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
-import type { Order, RefundRecord } from '../../interfaces/order.interface';
+import type {
+  CreateRefundRequest,
+  Order,
+  RefundCalculationResult,
+  RefundRecord,
+} from '../../interfaces/order.interface';
 
 describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)', () => {
   let fixture: ComponentFixture<OrderRefundModalComponent>;
   let refunds: Subject<RefundRecord[]>;
   let locations: Subject<{ data: { id: number; name: string; code: string; is_default: boolean }[] }>;
   let methods: Subject<{ methods: []; bank_accounts: [] }>;
+  let previewRefund: jasmine.Spy;
 
   beforeEach(async () => {
     refunds = new Subject();
     locations = new Subject();
     methods = new Subject();
+    previewRefund = jasmine.createSpy('previewRefund').and.returnValue(new Subject());
     await TestBed.configureTestingModule({
       imports: [OrderRefundModalComponent],
       providers: [
@@ -26,7 +33,7 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         { provide: StoreOrdersService, useValue: {
           getOrderRefunds: jasmine.createSpy().and.returnValue(refunds),
           getAvailableRefundMethods: jasmine.createSpy().and.returnValue(methods),
-          previewRefund: jasmine.createSpy().and.returnValue(new Subject()),
+          previewRefund,
         } },
         { provide: InventoryService, useValue: {
           getLocations: jasmine.createSpy().and.returnValue(locations),
@@ -169,6 +176,136 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       component.onCustomTipChange('6300');
       expect(component.customTipError()).toBeNull();
       expect(component.canSubmit()).toBeTrue();
+    });
+
+    describe('el paso 3 nunca queda sin salida cuando la cotización rechaza la propina', () => {
+      const quote = (over: Partial<RefundCalculationResult> = {}): RefundCalculationResult => ({
+        items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+        tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
+        tip_refund: 0, tip_refundable: 11300, total_refund: 56500,
+        is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+        ...over,
+      });
+      const tipError = (message: string) =>
+        Object.assign(new Error(message), { errorCode: 'REF_VALIDATE_001' });
+      const sentDto = (call: number): CreateRefundRequest =>
+        previewRefund.calls.argsFor(call)[1] as CreateRefundRequest;
+
+      it('volver al paso 3 con «Otro valor» vacío cotiza sin propina y deja corregir el valor', () => {
+        const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+        component.toggleSelectAll();
+        component.preview.set(quote());
+        component.selectTipMode('amount');
+        component.currentStep.set(1);
+        previewRefund.calls.reset();
+        previewRefund.and.returnValue(of(quote()));
+
+        component.nextStep();
+
+        expect(previewRefund).toHaveBeenCalledTimes(1);
+        expect(sentDto(0)).toEqual(
+          jasmine.objectContaining({ tip_mode: 'none', include_tip: false }),
+        );
+        expect(sentDto(0).tip_amount).toBeUndefined();
+        expect(component.previewError()).toBeNull();
+        expect(component.preview()).not.toBeNull();
+        expect(component.tipMode()).toBe('amount');
+        expect(component.customTipError()).toContain('Escribe el valor');
+        expect(component.canSubmit()).toBeFalse();
+
+        // Se corrige sin cerrar la ventana.
+        component.onCustomTipChange('5000');
+        expect(component.customTipError()).toBeNull();
+        expect(component.canSubmit()).toBeTrue();
+        expect(component['buildDto']()).toEqual(
+          jasmine.objectContaining({ tip_mode: 'amount', tip_amount: 5000 }),
+        );
+      });
+
+      it('incluir el envío con un valor que ya no cabe recotiza sin propina y muestra el nuevo tope en el campo', () => {
+        const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+        component.toggleSelectAll();
+        component.preview.set(quote({ tip_refundable: 10000 }));
+        component.selectTipMode('amount');
+        component.onCustomTipChange('8000');
+        expect(component.customTipError()).toBeNull();
+        previewRefund.calls.reset();
+        previewRefund.and.returnValues(
+          throwError(() =>
+            tipError('La propina a devolver ($8.000) supera el saldo pagado disponible ($2.000).'),
+          ),
+          of(quote({ shipping_refund: 8000, total_refund: 64500, tip_refundable: 2000 })),
+        );
+
+        component.toggleShipping();
+
+        expect(previewRefund).toHaveBeenCalledTimes(2);
+        expect(sentDto(0)).toEqual(
+          jasmine.objectContaining({ include_shipping: true, tip_mode: 'amount', tip_amount: 8000 }),
+        );
+        expect(sentDto(1)).toEqual(
+          jasmine.objectContaining({ include_shipping: true, tip_mode: 'none', include_tip: false }),
+        );
+        expect(sentDto(1).tip_amount).toBeUndefined();
+        expect(component.previewError()).toBeNull();
+        expect(component.isLoadingPreview()).toBeFalse();
+        expect(component.tipRefundable()).toBe(2000);
+        expect(component.customTipError()).toContain('saldo disponible');
+        expect(component.canSubmit()).toBeFalse();
+
+        component.onCustomTipChange('2000');
+        expect(component.customTipError()).toBeNull();
+        expect(component.effectiveTotalRefund()).toBe(66500);
+        expect(component.canSubmit()).toBeTrue();
+      });
+
+      it('un error que no es de propina se muestra con su mensaje y no se reintenta', () => {
+        const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+        component.toggleSelectAll();
+        previewRefund.calls.reset();
+        previewRefund.and.returnValue(
+          throwError(() =>
+            Object.assign(new Error('Orden #42 no encontrada'), {
+              errorCode: 'REF_FIND_001',
+            }),
+          ),
+        );
+
+        component.loadPreview();
+
+        expect(previewRefund).toHaveBeenCalledTimes(1);
+        expect(component.previewError()).toBe('Orden #42 no encontrada');
+        expect(component.isLoadingPreview()).toBeFalse();
+      });
+    });
+
+    it('confirmar dentro del debounce de «Otro valor» no dispara una cotización extra', () => {
+      jasmine.clock().install();
+      try {
+        const component = open(1, { tip_amount: 11300 } as Partial<Order>);
+        component.toggleSelectAll();
+        component.preview.set({
+          items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+          tip_total: 11300, tip_already_refunded: 0, tip_pending: 11300,
+          tip_refund: 11300, tip_refundable: 11300, total_refund: 67800,
+          is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+        });
+        component.reason.set('Producto equivocado');
+        const createRefund = jasmine.createSpy('createRefund').and.returnValue(new Subject());
+        (TestBed.inject(StoreOrdersService) as unknown as { createRefund: jasmine.Spy }).createRefund =
+          createRefund;
+        component.selectTipMode('amount');
+        component.onCustomTipChange('5000');
+        previewRefund.calls.reset();
+
+        component.submitRefund();
+        jasmine.clock().tick(400);
+
+        expect(createRefund).toHaveBeenCalledTimes(1);
+        expect(previewRefund).not.toHaveBeenCalled();
+      } finally {
+        jasmine.clock().uninstall();
+      }
     });
 
     it('sin propina, la sección no aplica y el pedido no envía campos de propina', () => {
