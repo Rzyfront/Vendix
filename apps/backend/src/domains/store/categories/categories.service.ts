@@ -22,7 +22,14 @@ import {
   AssignCategoryProductsResult,
   CategoryAssignPreviewResult,
   CategoryProductIdsResult,
+  TopSellingCategory,
+  TOP_SELLING_CATEGORIES_DEFAULT_LIMIT,
 } from './dto';
+import { Prisma } from '@prisma/client';
+import {
+  COMPLETED_SALE_STATES,
+  sqlStateList,
+} from '../analytics/analytics-metrics.contract';
 import slugify from 'slugify';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { S3Service } from '@common/services/s3.service';
@@ -30,6 +37,10 @@ import { ImageContext } from '@common/config/image-presets';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+
+/** QUI-1315 — ventana de ventas para ordenar las categorías principales. */
+const TOP_SELLING_WINDOW_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class CategoriesService {
@@ -449,6 +460,94 @@ export class CategoriesService {
     });
     const product_ids = rows.map((r) => r.product_id);
     return { product_ids, total: product_ids.length };
+  }
+
+  /**
+   * QUI-1315 — Categorías principales de la tienda para los filtros rápidos de
+   * la lista de productos. Orden: monto vendido en los últimos 90 días
+   * (órdenes completadas, líneas no canceladas), luego unidades, luego número
+   * de productos y nombre; sin ventas manda el número de productos. Una venta
+   * cuenta en cada categoría del producto, igual que el filtro `category_id`
+   * de la lista, que muestra el producto en todas sus categorías. Solo
+   * categorías con algún producto no archivado (un filtro vacío no sirve) y
+   * sin montos en la respuesta: el filtro solo necesita el orden.
+   */
+  async getTopSelling(
+    limit: number = TOP_SELLING_CATEGORIES_DEFAULT_LIMIT,
+  ): Promise<TopSellingCategory[]> {
+    const store_id = RequestContextService.getStoreId();
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+
+    const since = new Date(Date.now() - TOP_SELLING_WINDOW_DAYS * DAY_MS);
+
+    // Las categorías van por el cliente con scope de tienda. El SQL crudo
+    // salta ese scope, así que la tienda va explícita en la orden Y en la
+    // categoría: una categoría de otra tienda nunca suma ventas de esta.
+    const [categories, sales] = await Promise.all([
+      this.prisma.categories.findMany({
+        where: { state: { not: 'archived' } },
+        select: {
+          id: true,
+          name: true,
+          _count: {
+            select: {
+              product_categories: {
+                where: { products: { state: { not: 'archived' } } },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.withoutScope().$queryRaw<
+        Array<{
+          category_id: number;
+          revenue: Prisma.Decimal | number | string | null;
+          units: bigint | number | null;
+        }>
+      >`
+        SELECT
+          pc.category_id,
+          COALESCE(SUM(oi.total_price), 0) AS revenue,
+          COALESCE(SUM(oi.quantity), 0) AS units
+        FROM orders o
+        JOIN order_items oi
+          ON oi.order_id = o.id
+         AND oi.cancelled_at IS NULL
+        JOIN product_categories pc ON pc.product_id = oi.product_id
+        JOIN categories c
+          ON c.id = pc.category_id
+         AND c.store_id = ${store_id}
+        WHERE o.store_id = ${store_id}
+          AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+          AND o.created_at >= ${since}
+        GROUP BY pc.category_id
+      `,
+    ]);
+
+    const salesByCategory = new Map(
+      sales.map((row) => [
+        Number(row.category_id),
+        { revenue: Number(row.revenue ?? 0), units: Number(row.units ?? 0) },
+      ]),
+    );
+
+    return categories
+      .map((category) => ({
+        id: category.id,
+        name: category.name,
+        product_count: category._count?.product_categories ?? 0,
+        ...(salesByCategory.get(category.id) ?? { revenue: 0, units: 0 }),
+      }))
+      .filter((category) => category.product_count > 0)
+      .sort(
+        (a, b) =>
+          b.revenue - a.revenue ||
+          b.units - a.units ||
+          b.product_count - a.product_count ||
+          a.name.localeCompare(b.name, 'es'),
+      )
+      .slice(0, limit)
+      .map(({ id, name, product_count }) => ({ id, name, product_count }));
   }
 
   async uploadCategoryImage(file: Buffer, filename: string) {

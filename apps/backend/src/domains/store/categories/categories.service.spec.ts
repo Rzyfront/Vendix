@@ -17,6 +17,7 @@ import {
   UpdateCategoryDto,
   CategoryQueryDto,
   CategoryState,
+  TopSellingCategoriesQueryDto,
 } from './dto';
 
 // Mock para slugify
@@ -1165,6 +1166,169 @@ describe('CategoriesService', () => {
         VendixHttpException,
       );
       expect(mockPrismaService.products.findMany).not.toHaveBeenCalled();
+    });
+  });
+  /**
+   * QUI-1315 — categorías principales para los filtros rápidos de la lista de
+   * productos: por ventas de la tienda (90 días), y sin ventas por número de
+   * productos.
+   */
+  describe('getTopSelling', () => {
+    const queryRaw = jest.fn();
+
+    const category = (id: number, name: string, products: number) => ({
+      id,
+      name,
+      _count: { product_categories: products },
+    });
+
+    beforeEach(() => {
+      queryRaw.mockReset();
+      (mockPrismaService as any).withoutScope = () => ({ $queryRaw: queryRaw });
+    });
+
+    afterEach(() => {
+      delete (mockPrismaService as any).withoutScope;
+    });
+
+    it('orders by sold amount, then units, then product count, and applies the limit', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([
+        category(1, 'Bebidas', 40),
+        category(2, 'Postres', 3),
+        category(3, 'Snacks', 12),
+        category(4, 'Aseo', 9),
+        category(5, 'Lácteos', 5),
+      ]);
+      queryRaw.mockResolvedValue([
+        { category_id: 2, revenue: '900000.00', units: 30n },
+        { category_id: 3, revenue: '500000.00', units: 10n },
+        { category_id: 5, revenue: '500000.00', units: 25n },
+      ]);
+
+      const result = await service.getTopSelling(4);
+
+      expect(result).toEqual([
+        { id: 2, name: 'Postres', product_count: 3 },
+        { id: 5, name: 'Lácteos', product_count: 5 },
+        { id: 3, name: 'Snacks', product_count: 12 },
+        // Sin ventas: manda el número de productos.
+        { id: 1, name: 'Bebidas', product_count: 40 },
+      ]);
+    });
+
+    it('falls back to product count (then name) when the store has no sales', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([
+        category(1, 'Zapatos', 4),
+        category(2, 'Camisas', 10),
+        category(3, 'Abrigos', 4),
+      ]);
+      queryRaw.mockResolvedValue([]);
+
+      const result = await service.getTopSelling(8);
+
+      expect(result.map((c) => c.id)).toEqual([2, 3, 1]);
+    });
+
+    it('leaves out categories without active products, even with past sales', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([
+        category(1, 'Vacía', 0),
+        category(2, 'Con productos', 2),
+      ]);
+      queryRaw.mockResolvedValue([
+        { category_id: 1, revenue: '100000.00', units: 9n },
+      ]);
+
+      const result = await service.getTopSelling(8);
+
+      expect(result).toEqual([
+        { id: 2, name: 'Con productos', product_count: 2 },
+      ]);
+    });
+
+    it('never returns money or units', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([
+        category(1, 'Bebidas', 4),
+      ]);
+      queryRaw.mockResolvedValue([
+        { category_id: 1, revenue: '100000.00', units: 9n },
+      ]);
+
+      const [row] = await service.getTopSelling(8);
+
+      expect(Object.keys(row).sort()).toEqual(['id', 'name', 'product_count']);
+    });
+
+    it('reads categories through the store-scoped client and counts only active products', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([]);
+      queryRaw.mockResolvedValue([]);
+
+      await service.getTopSelling(8);
+
+      expect(mockPrismaService.categories.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { state: { not: 'archived' } },
+          select: expect.objectContaining({
+            _count: {
+              select: {
+                product_categories: {
+                  where: { products: { state: { not: 'archived' } } },
+                },
+              },
+            },
+          }),
+        }),
+      );
+    });
+
+    it('sums only completed sales of the current store in the last 90 days', async () => {
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(77);
+      mockPrismaService.categories.findMany.mockResolvedValue([]);
+      queryRaw.mockResolvedValue([]);
+      const before = Date.now();
+
+      await service.getTopSelling(8);
+
+      const [strings, ...values] = queryRaw.mock.calls[0];
+      const sql = (strings as string[]).join('?');
+      expect(sql).toContain('o.store_id = ?');
+      expect(sql).toContain('c.store_id = ?');
+      expect(sql).toContain('oi.cancelled_at IS NULL');
+      expect(values.filter((v) => v === 77)).toHaveLength(2);
+      const states = values.find(
+        (v) => v && typeof v === 'object' && 'strings' in v,
+      ) as { strings: string[] };
+      expect(states.strings.join('')).toBe("'delivered', 'finished'");
+      const since = values.find((v) => v instanceof Date) as Date;
+      const days = (before - since.getTime()) / (24 * 60 * 60 * 1000);
+      expect(Math.round(days)).toBe(90);
+    });
+
+    it('throws STORE_CONTEXT_001 without a store in context', async () => {
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(undefined);
+
+      await expect(service.getTopSelling(8)).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'STORE_CONTEXT_001' }),
+      });
+      expect(queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('TopSellingCategoriesQueryDto', () => {
+    const validate = (raw: Record<string, unknown>) => {
+      const dto = plainToInstance(TopSellingCategoriesQueryDto, raw);
+      return { dto, errors: validateSync(dto) };
+    };
+
+    it('defaults to 8 categories', () => {
+      const { dto, errors } = validate({});
+      expect(errors).toHaveLength(0);
+      expect(dto.limit).toBe(8);
+    });
+
+    it('accepts a query-string limit and rejects one out of 1..20', () => {
+      expect(validate({ limit: '5' }).dto.limit).toBe(5);
+      expect(validate({ limit: '0' }).errors).not.toHaveLength(0);
+      expect(validate({ limit: '21' }).errors).not.toHaveLength(0);
     });
   });
 });
