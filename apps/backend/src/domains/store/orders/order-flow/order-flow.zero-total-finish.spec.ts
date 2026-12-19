@@ -406,8 +406,56 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
       expect(t.posInvoice).not.toHaveBeenCalled();
     });
 
-    it('«Finalizar» de una orden de $0 ya entregada no lo repite: lo deja «Procesar orden completa»', async () => {
+    it('«Finalizar» de una orden de $0 sin pagos desde delivered (p. ej. cierre cortado por serial) sí asienta y factura (r3 MINOR-1)', async () => {
       const t = build(couponDraft({ state: 'delivered' }));
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(1);
+      expect(t.saleEvents()[0][1]).toEqual(
+        expect.objectContaining({
+          order_id: 1,
+          subtotal_amount: 157000,
+          discount_amount: 157000,
+        }),
+      );
+      expect(t.posInvoice).toHaveBeenCalledTimes(1);
+      expect(t.posInvoice).toHaveBeenCalledWith(1, 'zero_total_finish');
+    });
+
+    it('si el cierre falla con un error técnico (no VendixHttpException) y queda en processing, el reintento de «Finalizar» asienta y factura (r3 MINOR-1)', async () => {
+      const t = build(couponDraft());
+      const advance = t.updateState.getMockImplementation()!;
+      let failedOnce = false;
+      t.updateState.mockImplementation(async (id: unknown, next: unknown) => {
+        if (next === 'finished' && !failedOnce) {
+          failedOnce = true;
+          throw new Error('Transaction API error: P2028 timeout');
+        }
+        return advance(id, next);
+      });
+
+      await expect(t.service.confirmDelivery(1)).rejects.toThrow('P2028');
+      expect(t.state()).toBe('processing');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(1);
+      expect(t.posInvoice).toHaveBeenCalledTimes(1);
+      expect(t.posInvoice).toHaveBeenCalledWith(1, 'zero_total_finish');
+    });
+
+    it('una orden de $0 ya cobrada en POS (pago de $0 succeeded) que se finaliza desde delivered no repite asiento ni factura', async () => {
+      const t = build(
+        couponDraft({
+          state: 'delivered',
+          payments: [{ state: 'succeeded', amount: '0.00', withheld_amount: '0' }],
+        }),
+      );
 
       await t.service.confirmDelivery(1);
 

@@ -429,6 +429,19 @@ export function isZeroTotalFinishCandidate(order: {
   if (!ZERO_TOTAL_FINISH_STATES.includes(order.state)) return false;
   if (order.delivery_type === 'home_delivery') return false;
   if (!isZeroTotalOrder(order)) return false;
+  return hasLiveOrderLine(order);
+}
+
+/**
+ * QUI-1307 — the order still has a line that was not cancelled. A $0 order
+ * whose lines were all cancelled has nothing to close: neither «Finalizar
+ * Orden» ({@link isZeroTotalFinishCandidate}) nor «Procesar orden completa»
+ * takes the uncharged path, and its coupon use is not recorded. Unloaded
+ * lines count as none: unknown never unlocks the free path.
+ */
+export function hasLiveOrderLine(order: {
+  order_items?: ReadonlyArray<{ cancelled_at?: Date | string | null }> | null;
+}): boolean {
   return (order.order_items ?? []).some((item) => item.cancelled_at == null);
 }
 

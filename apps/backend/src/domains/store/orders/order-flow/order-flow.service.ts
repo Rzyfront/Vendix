@@ -60,6 +60,7 @@ import {
   isValuelessOrder,
   isZeroTotalOrder,
   isZeroTotalFinishCandidate,
+  hasLiveOrderLine,
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-action-policy.util';
@@ -7912,7 +7913,13 @@ export class OrderFlowService {
     });
 
     this.logger.log(`Order #${orderId} delivery confirmed, order finished`);
-    if (zeroTotalFinish) await this.recognizeZeroTotalSale(orderId);
+    // QUI-1307 — toda orden de $0 que se cierra aquí deja el rastro de su
+    // venta sin cobro, no solo la que entra como borrador: un cierre cortado
+    // (serial pendiente en «Procesar orden completa», un error de la base) se
+    // retoma con «Finalizar» desde `processing`/`delivered`.
+    // `recognizeZeroTotalSale` se protege sola (sin valor, reparto, pagos) y
+    // `onZeroTotalSale` no duplica el asiento.
+    if (isZeroTotalOrder(order)) await this.recognizeZeroTotalSale(orderId);
     await this.emitDeliveredOrderInvoiceIfReady(orderId, 'confirm_delivery');
     return updatedOrder;
   }
@@ -11228,11 +11235,14 @@ export class OrderFlowService {
     // QUI-1160: una orden de total $0 no tiene cobro que registrar. Sin esto
     // quedaba varada en `created`: `pay` la da por pagada (0 ≥ 0) y aquí
     // ningún paso la movía. QUI-1307: vale para cualquier línea (un producto
-    // con cupón del 100 % también), no solo para servicios «Sin costo».
+    // con cupón del 100 % también), no solo para servicios «Sin costo», pero
+    // exige una línea viva: una orden con todas sus líneas canceladas no tiene
+    // nada que cerrar ni gasta el cupón (misma regla que «Finalizar Orden»).
     const zeroTotalWithoutPayment =
       !requiresPayment &&
       !hasSuccessfulPayment &&
-      isZeroTotalOrder(order);
+      isZeroTotalOrder(order) &&
+      hasLiveOrderLine(order);
 
     // Recuperacion de ordenes atascadas (mesa con reparto saldado en draft):
     // promover draft->created (idempotente; no re-consume lo consumido al fire)
@@ -11294,8 +11304,17 @@ export class OrderFlowService {
     }
 
     // QUI-1307 — la orden de $0 que se cerró aquí sin cobro deja el mismo
-    // rastro que su cobro POS: asiento de la venta y factura automática.
-    if (zeroTotalAdvance) await this.recognizeZeroTotalSale(orderId);
+    // rastro que su cobro POS: asiento de la venta y factura automática. Si el
+    // paso «finish» corrió, `confirmDelivery` ya lo dejó: no se repite; si se
+    // detuvo antes de cerrar (`confirm_delivery: false`), lo dejará
+    // `confirmDelivery` al finalizar.
+    if (
+      zeroTotalAdvance &&
+      current.state === 'finished' &&
+      !stepsExecuted.includes('finish')
+    ) {
+      await this.recognizeZeroTotalSale(orderId);
+    }
 
     this.eventEmitter.emit('order.fast_tracked', {
       store_id: current.store_id,

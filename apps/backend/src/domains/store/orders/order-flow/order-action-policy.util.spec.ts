@@ -36,6 +36,7 @@ import {
   isServiceOnlyOrder,
   isZeroTotalServiceOrder,
   isZeroTotalFinishCandidate,
+  hasLiveOrderLine,
   canFinishZeroTotalOrder,
 } from './order-action-policy.util';
 import { ErrorCodes } from 'src/common/errors/error-codes';
@@ -1448,6 +1449,25 @@ describe('QUI-1307 — la orden de $0 (cupón del 100 %) se finaliza sin cobro',
       enabled: false,
       reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
     });
+  });
+
+  it('hasLiveOrderLine exige al menos una línea sin cancelar (r3 MINOR-2)', () => {
+    expect(hasLiveOrderLine({ order_items: [{ cancelled_at: null }] })).toBe(true);
+    expect(
+      hasLiveOrderLine({
+        order_items: [
+          { cancelled_at: new Date('2026-12-01T00:00:00Z') },
+          { cancelled_at: null },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      hasLiveOrderLine({
+        order_items: [{ cancelled_at: new Date('2026-12-01T00:00:00Z') }],
+      }),
+    ).toBe(false);
+    expect(hasLiveOrderLine({ order_items: [] })).toBe(false);
+    expect(hasLiveOrderLine({ order_items: undefined })).toBe(false);
   });
 });
 

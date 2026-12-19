@@ -95,6 +95,12 @@ import {
 const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 
 /**
+ * QUI-1307: advisory-lock namespace that serializes the uncharged $0 sale
+ * entry of one order (two devices may finish the same order at once).
+ */
+const ZERO_TOTAL_SALE_LOCK_KEY = 471210;
+
+/**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
  * with the SAME mapping key that credited it in the accrual
  * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
@@ -6476,6 +6482,12 @@ export class AutoEntryService {
    * already has this entry (a retried close never duplicates it), or it has
    * a live invoice (the invoice recognizes the sale, as in the invoiced lane
    * of `payment.received`).
+   *
+   * Two «Finalizar» of the same order at once both reach here: they are
+   * serialized per order with `pg_advisory_xact_lock` (same namespace idea as
+   * `postPayrollAccrual`), and the lookup runs inside the lock, so the second
+   * one sees the first entry instead of booking it again or hitting the
+   * unique source index (a false row on the failures screen).
    */
   async onZeroTotalSale(data: {
     order_id: number;
@@ -6511,55 +6523,83 @@ export class AutoEntryService {
       return null;
     }
 
-    const existing = await this.prisma.withoutScope().accounting_entries.findFirst({
-      where: {
-        organization_id: data.organization_id,
-        source_type,
-        source_id: data.order_id,
-      },
-      select: { id: true },
-    });
-    if (existing) {
-      this.logger.log(
-        `${source_type} #${data.order_id}: ya existe el asiento #${existing.id}; no se duplica.`,
+    // Same single-transaction pattern as `postPayrollAccrual`: hold the
+    // per-order advisory lock, re-check inside the lock, and write the entry
+    // on `tx` so commit releases the lock atomically and never grabs a second
+    // pool connection. Failures still land in `accounting_entry_failures`.
+    const pending: { event?: AutoEntryEventData } = {};
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ZERO_TOTAL_SALE_LOCK_KEY}::integer, ${data.order_id}::integer)`;
+
+          const existing = await tx.accounting_entries.findFirst({
+            where: {
+              organization_id: data.organization_id,
+              source_type,
+              source_id: data.order_id,
+            },
+            select: { id: true },
+          });
+          if (existing) {
+            this.logger.log(
+              `${source_type} #${data.order_id}: ya existe el asiento #${existing.id}; no se duplica.`,
+            );
+            return null;
+          }
+
+          const { has_invoice } = await resolvePaymentInvoiceBranch(
+            { invoices: tx.invoices, withoutScope: () => tx },
+            {
+              order_id: data.order_id,
+              organization_id: data.organization_id,
+            },
+          );
+          if (has_invoice) {
+            this.logger.log(
+              `${source_type} #${data.order_id}: la orden ya tiene factura o venta a crédito; ella reconoce la venta.`,
+            );
+            return null;
+          }
+
+          const lines = await this.resolveDirectSaleLines({
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            order_id: data.order_id,
+            order_ref,
+            subtotal,
+            discount,
+            shipping_amount,
+            tax,
+            tax_breakdown: data.tax_breakdown,
+            source_type,
+            source_id: data.order_id,
+          });
+
+          const event_data: AutoEntryEventData = {
+            source_type,
+            source_id: data.order_id,
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            description: `Venta sin cobro #${data.order_id}${order_ref}`,
+            lines,
+            user_id: data.user_id,
+          };
+          pending.event = event_data;
+          return this.createAutoEntry(event_data, tx);
+        },
+        { timeout: 30000 },
       );
-      return null;
+    } catch (error) {
+      // Same contract as `createAutoEntry`: never lose the entry silently.
+      if (pending.event) {
+        await this.entry_failure_service.recordFailure(
+          pending.event,
+          error as Error,
+        );
+      }
+      throw error;
     }
-
-    const { has_invoice } = await resolvePaymentInvoiceBranch(this.prisma, {
-      order_id: data.order_id,
-      organization_id: data.organization_id,
-    });
-    if (has_invoice) {
-      this.logger.log(
-        `${source_type} #${data.order_id}: la orden ya tiene factura o venta a crédito; ella reconoce la venta.`,
-      );
-      return null;
-    }
-
-    const lines = await this.resolveDirectSaleLines({
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      order_id: data.order_id,
-      order_ref,
-      subtotal,
-      discount,
-      shipping_amount,
-      tax,
-      tax_breakdown: data.tax_breakdown,
-      source_type,
-      source_id: data.order_id,
-    });
-
-    return this.createAutoEntry({
-      source_type,
-      source_id: data.order_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      description: `Venta sin cobro #${data.order_id}${order_ref}`,
-      lines,
-      user_id: data.user_id,
-    });
   }
 
   /**

@@ -13,6 +13,7 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     let state = String(order.state);
     const prisma: any = {
       orders: { findFirst: jest.fn(async () => ({ id: 1, state })) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -314,6 +315,46 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
 
       expect(t.state()).toBe('finished');
     });
+
+    it('si todas las líneas están canceladas no toma el camino de $0 ni consume el cupón (r3 MINOR-2)', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        coupon_id: 9,
+        order_items: [
+          { ...product('physical'), cancelled_at: new Date('2026-12-01T00:00:00Z') },
+        ],
+      });
+      t.prisma.$transaction = jest.fn();
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.ship).not.toHaveBeenCalled();
+      expect(t.deliver).not.toHaveBeenCalled();
+      expect(t.finish).not.toHaveBeenCalled();
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.state()).toBe('created');
+    });
+
+    it('sin líneas tampoco toma el camino de $0 ni consume el cupón (r3 MINOR-2)', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        coupon_id: 9,
+        order_items: [],
+      });
+      t.prisma.$transaction = jest.fn();
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('created');
+    });
   });
 
   /**
@@ -434,6 +475,13 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
 
     it('orden de $0 por cupón: asienta la venta y dispara la factura una sola vez, después de cerrar', async () => {
       const t = build(couponOrder);
+      // Let the real `confirmDelivery` run so we verify the actual handoff:
+      // `confirmDelivery` recognizes the sale once and `fastTrackOrder` does
+      // not repeat it.
+      t.finish.mockRestore();
+      jest
+        .spyOn(t.service as any, 'emitDeliveredOrderInvoiceIfReady')
+        .mockResolvedValue(undefined);
 
       await t.service.fastTrackOrder(1, {} as any);
 
@@ -454,12 +502,54 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
       const saleIndex = t.events.emitAsync.mock.calls.findIndex(
         ([name]) => name === 'order.zero_total_sale',
       );
-      expect(t.finish.mock.invocationCallOrder[0]).toBeLessThan(
+      const finishUpdateIndex = t.updateState.mock.calls.findIndex(
+        ([, next]) => next === 'finished',
+      );
+      expect(t.updateState.mock.invocationCallOrder[finishUpdateIndex]).toBeLessThan(
         t.events.emitAsync.mock.invocationCallOrder[saleIndex],
       );
       expect(t.events.emitAsync.mock.invocationCallOrder[saleIndex]).toBeLessThan(
         t.posInvoice.mock.invocationCallOrder[0],
       );
+    });
+
+    it('si el fast-track se corta en deliverOrder (p. ej. serial pendiente), al finalizar luego desde delivered sí asienta y factura (r3 MINOR-1)', async () => {
+      const t = build(couponOrder);
+      t.finish.mockRestore();
+      jest
+        .spyOn(t.service as any, 'emitDeliveredOrderInvoiceIfReady')
+        .mockResolvedValue(undefined);
+      t.deliver.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001),
+      );
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'SERIAL_REQUIRED_001',
+      });
+      expect(t.state()).toBe('shipped');
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
+
+      // El operador asigna el serial, confirma entrega y finaliza la orden.
+      await t.service.deliverOrder(1, {} as any);
+      await t.service.confirmDelivery(1);
+
+      expect(t.state()).toBe('finished');
+      expect(t.saleEvents()).toHaveLength(1);
+      expect(t.posInvoice).toHaveBeenCalledTimes(1);
+      expect(t.posInvoice).toHaveBeenCalledWith(1, 'zero_total_finish');
+    });
+
+    it('con confirm_delivery: false se detiene en shipped sin asentar ni facturar antes de cerrar', async () => {
+      const t = build(couponOrder);
+
+      await t.service.fastTrackOrder(1, { confirm_delivery: false } as any);
+
+      expect(t.state()).toBe('shipped');
+      expect(t.deliver).not.toHaveBeenCalled();
+      expect(t.finish).not.toHaveBeenCalled();
+      expect(t.saleEvents()).toHaveLength(0);
+      expect(t.posInvoice).not.toHaveBeenCalled();
     });
 
     it('un servicio «Sin costo» se cierra sin asiento ni factura (QUI-1160)', async () => {

@@ -28,24 +28,77 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
   };
 
   const build = (opts: { existing?: { id: number } | null; invoice?: { id: number } | null } = {}) => {
+    const storedEntries: Array<{
+      id: number;
+      organization_id: number;
+      source_type: string;
+      source_id: number;
+    }> = opts.existing
+      ? [
+          {
+            id: opts.existing.id,
+            organization_id: sale.organization_id,
+            source_type: 'order.zero_total_sale',
+            source_id: sale.order_id,
+          },
+        ]
+      : [];
     const entries = {
-      // 1st: is the zero-total sale already booked? 2nd: credit sale lookup.
-      findFirst: jest
-        .fn()
-        .mockResolvedValueOnce(opts.existing ?? null)
-        .mockResolvedValue(null),
+      findFirst: jest.fn(async ({ where }: any = {}) => {
+        if (!where) return null;
+        return (
+          storedEntries.find(
+            (e) =>
+              e.organization_id === where.organization_id &&
+              e.source_type === where.source_type &&
+              e.source_id === where.source_id,
+          ) ?? null
+        );
+      }),
       findMany: jest.fn().mockResolvedValue([]),
     };
+    const invoices = { findFirst: jest.fn().mockResolvedValue(opts.invoice ?? null) };
     const unscoped = {
       accounting_entries: entries,
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       payments: { findMany: jest.fn().mockResolvedValue([]) },
     };
+    // Emulates Postgres `pg_advisory_xact_lock` per (namespace, order_id):
+    // a second concurrent caller waits until the first transaction finishes.
+    const locks = new Map<string, Promise<void>>();
+    const lockCalls: Array<unknown[]> = [];
     const prisma = {
-      invoices: { findFirst: jest.fn().mockResolvedValue(opts.invoice ?? null) },
+      invoices,
       chart_of_accounts: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
       withoutScope: jest.fn().mockReturnValue(unscoped),
+      $transaction: jest.fn(async (cb: (tx: any) => Promise<unknown>) => {
+        let release: (() => void) | null = null;
+        const tx = {
+          accounting_entries: entries,
+          invoices,
+          $executeRaw: jest.fn(
+            async (strings: TemplateStringsArray, ...values: unknown[]) => {
+              lockCalls.push([strings.join('?'), ...values]);
+              const key = values.join(':');
+              const previous = locks.get(key) ?? Promise.resolve();
+              const mine = new Promise<void>((resolve) => {
+                release = resolve;
+              });
+              locks.set(
+                key,
+                previous.then(() => mine),
+              );
+              await previous;
+            },
+          ),
+        };
+        try {
+          return await cb(tx);
+        } finally {
+          (release as (() => void) | null)?.();
+        }
+      }),
     };
     const mapping = {
       resolveForPosting: jest.fn(async (_org: number, key: string) =>
@@ -68,17 +121,32 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
     );
     const create = jest
       .spyOn(service, 'createAutoEntry')
-      .mockResolvedValue({ id: 1 } as any);
-    return { service, create, failures, entries, unscoped };
+      .mockImplementation(async (event: any) => {
+        // Yield so two concurrent callers would race without the advisory lock.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const created = {
+          id: 1 + storedEntries.length,
+          organization_id: event.organization_id,
+          source_type: event.source_type,
+          source_id: event.source_id,
+        };
+        storedEntries.push(created);
+        return created as any;
+      });
+    return { service, create, failures, entries, unscoped, lockCalls, storedEntries };
   };
 
   it('asienta DR descuento / CR ingreso con la orden como origen, sin línea de caja, y cuadra', async () => {
-    const { service, create } = build();
+    const { service, create, lockCalls } = build();
 
     await service.onZeroTotalSale(sale);
 
+    expect(lockCalls).toEqual([
+      [expect.stringContaining('pg_advisory_xact_lock'), 471210, 1],
+    ]);
     expect(create).toHaveBeenCalledTimes(1);
-    const entry = create.mock.calls[0][0] as any;
+    const [entry, tx] = create.mock.calls[0] as [any, any];
+    expect(tx).toBeDefined();
     expect(entry).toEqual(
       expect.objectContaining({
         source_type: 'order.zero_total_sale',
@@ -96,6 +164,62 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
     const debit = lines.reduce((sum: number, l: any) => sum + Number(l.debit_amount), 0);
     const credit = lines.reduce((sum: number, l: any) => sum + Number(l.credit_amount), 0);
     expect(debit).toBe(credit);
+  });
+
+  it('con IVA incluido: DR descuento = CR ingreso + CR IVA por pagar, y cuadra', async () => {
+    const { service, create } = build();
+
+    await service.onZeroTotalSale({
+      ...sale,
+      subtotal_amount: 100000,
+      tax_amount: 19000,
+      discount_amount: 119000,
+      tax_breakdown: [
+        { tax_type: 'vat', tax_amount: 19000, taxable_amount: 100000, tax_rate: 0.19 },
+      ],
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    const lines = (create.mock.calls[0][0] as any).lines.filter(Boolean);
+    expect(lines).toEqual([
+      expect.objectContaining({ account_code: '417505', debit_amount: 119000, credit_amount: 0 }),
+      expect.objectContaining({ account_code: '413595', debit_amount: 0, credit_amount: 100000 }),
+      expect.objectContaining({ account_code: '240802', debit_amount: 0, credit_amount: 19000 }),
+    ]);
+    const debit = lines.reduce((sum: number, l: any) => sum + Number(l.debit_amount), 0);
+    const credit = lines.reduce((sum: number, l: any) => sum + Number(l.credit_amount), 0);
+    expect(debit).toBe(119000);
+    expect(credit).toBe(119000);
+  });
+
+  it('dos «Finalizar» concurrentes sobre la misma orden se serializan y crean un solo asiento (r3 MINOR-3)', async () => {
+    const { service, create, lockCalls, storedEntries } = build();
+
+    const [first, second] = await Promise.all([
+      service.onZeroTotalSale(sale),
+      service.onZeroTotalSale(sale),
+    ]);
+
+    expect(lockCalls).toHaveLength(2);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(storedEntries).toHaveLength(1);
+    expect(first).toEqual(expect.objectContaining({ id: 1 }));
+    expect(second).toBeNull();
+  });
+
+  it('si falla el posteo dentro de la transacción, registra el fallo fuera del rollback y relanza', async () => {
+    const { service, create, failures } = build();
+    const boom = new Error('fiscal period closed');
+    create.mockRejectedValueOnce(boom);
+
+    await expect(service.onZeroTotalSale(sale)).rejects.toThrow('fiscal period closed');
+    expect(failures.recordFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_type: 'order.zero_total_sale',
+        source_id: 1,
+      }),
+      boom,
+    );
   });
 
   it('no duplica: si la orden ya tiene el asiento de la venta sin cobro, no crea otro', async () => {
