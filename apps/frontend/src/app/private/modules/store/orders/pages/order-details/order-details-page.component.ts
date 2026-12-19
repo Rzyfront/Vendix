@@ -107,6 +107,8 @@ import { OrdersService } from '../../services/orders.service';
 // order.status_changed, order.shipping_assigned). Filtramos por
 // `payload.data.order_id` en el cliente.
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
+// QUI-1303: cerrar la mesa tras cobrar desde el detalle de la orden.
+import { TablesService } from '../../../restaurant-ops/tables/services/tables.service';
 import { AddressPayload } from '../../../../../../shared/components';
 import {
   formatDateOnlyUTC,
@@ -3604,6 +3606,7 @@ export class OrderDetailsPageComponent {
   private customersService = inject(CustomersService);
   private http = inject(HttpClient);
   private dialogService = inject(DialogService);
+  private tablesService = inject(TablesService);
   private toastService = inject(ToastService);
   private paymentMethodsService = inject(PaymentMethodsService);
   public shippingMethodsService = inject(ShippingMethodsService);
@@ -4426,6 +4429,9 @@ export class OrderDetailsPageComponent {
           : '';
         this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
         this.loadData();
+        // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
+        // ofrecer cerrarla (después del pago, sin tocar el cobro).
+        this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);
@@ -4456,6 +4462,37 @@ export class OrderDetailsPageComponent {
         this.toastService.error(message);
       },
     });
+  }
+
+  /**
+   * QUI-1303 — después de cobrar desde el detalle de una orden de mesa,
+   * pregunta si se desea cerrar la mesa. Solo si hay sesión de mesa abierta.
+   */
+  private maybeOfferCloseTableAfterPayment(): void {
+    const sessions = this.order()?.table_sessions ?? [];
+    const open = sessions.find((s) => s && !s.closed_at && (s as any).status !== 'closed');
+    if (!open) return;
+    const label = open.table?.name ? ` «${open.table.name}»` : '';
+    this.dialogService
+      .confirm({
+        title: '¿Desea cerrar mesa?',
+        message: `El pago se registró. ¿Desea cerrar la mesa${label}?`,
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+        confirmVariant: 'primary',
+      })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        this.tablesService.closeSession(open.id).subscribe({
+          next: () => {
+            this.toastService.success('Mesa cerrada correctamente');
+            this.loadData();
+          },
+          error: () => {
+            this.toastService.error('No se pudo cerrar la mesa');
+          },
+        });
+      });
   }
 
   openShipModal(): void {
