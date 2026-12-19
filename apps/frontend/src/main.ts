@@ -19,6 +19,14 @@ const marketingEntry =
   typeof document !== 'undefined' &&
   shouldUseMarketingEntry(window.location, document);
 
+// SEO-TECH-02: /pricing y las demás páginas comerciales llegan prerenderizadas con otra
+// raíz; la entrada normal las vuelve a pintar, así que no intenta hidratar ese árbol.
+if (typeof document !== 'undefined' && !marketingEntry) {
+  document
+    .querySelector('app-root[data-marketing-prerender]')
+    ?.setAttribute('ngSkipHydration', '');
+}
+
 // El arranque normal monta un árbol distinto del HTML y silencia NG0505. El
 // comercial hidrata, y ahí un error de hidratación tiene que verse en consola.
 if (typeof window !== 'undefined' && !marketingEntry) {
