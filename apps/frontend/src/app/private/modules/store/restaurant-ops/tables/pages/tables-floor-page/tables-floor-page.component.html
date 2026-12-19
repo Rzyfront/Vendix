@@ -7,11 +7,15 @@
     [showBackButton]="true"
     backRoute="/admin"
     [actions]="headerActions()"
+    [tabs]="headerTabs()"
+    [activeTab]="view()"
+    tabsAriaLabel="Mesas a mostrar"
+    (tabChanged)="onTabChanged($event)"
     (actionClicked)="onHeaderAction($event)"
   />
 
   <div
-    class="stats-container sticky top-[52px] z-20 bg-background md:static md:bg-transparent"
+    class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent"
   >
     <app-stats
       title="Total"
@@ -54,9 +58,18 @@
         <p>Cargando mapa de mesas…</p>
       </div>
     } @else {
-      <div class="p-2 md:p-4">
+      @if (view() === 'mine' && myTables().length === 0) {
+        <div class="my-tables-empty" data-testid="my-tables-empty">
+          <app-icon name="user" [size]="32" />
+          <p>No tienes mesas abiertas. Aquí verás las cuentas que abras tú.</p>
+        </div>
+      }
+      <div
+        class="p-2 md:p-4"
+        [class.hidden]="view() === 'mine' && myTables().length === 0"
+      >
         <app-table-floor-map
-          [tables]="tables()"
+          [tables]="visibleTables()"
           [liveCounts]="liveCounts()"
           [callingTableId]="callingTableId()"
           (tableClicked)="onTableClick($event)"
