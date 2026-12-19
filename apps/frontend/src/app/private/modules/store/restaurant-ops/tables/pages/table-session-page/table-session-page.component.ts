@@ -32,6 +32,7 @@ import {
   cancellationTypeForDestination,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
+import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -1374,6 +1375,7 @@ export class TableSessionPageComponent implements OnInit {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {

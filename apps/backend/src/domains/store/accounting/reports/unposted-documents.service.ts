@@ -47,6 +47,7 @@ const ORDER_SOURCE_TYPES = [
   'credit_sale.created',
   'lodging.folio_sale',
   'lodging.folio_sale_settlement',
+  'order.zero_total_sale',
 ];
 const INVOICE_SOURCE_TYPES = ['invoice.validated', 'lodging.folio_settlement'];
 const PAYMENT_SOURCE_TYPES = [
