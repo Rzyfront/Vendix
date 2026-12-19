@@ -33,9 +33,16 @@ import {
   resolveFiscalQualitiesLine,
 } from '../services/fiscal-issuer-identity';
 import {
+  isTipOnlyRefund,
   refundedBeyondItems,
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
+import { attributeRefundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
+import {
+  formatRefundActorName,
+  formatRefundMethodLabel,
+  formatRefundStateLabel,
+} from '../../orders/order-flow/utils/refund-labels.util';
 
 /** Descargo no fiscal del tiquete POS: texto único real + muestra (ADR-2). */
 const NON_FISCAL_DISCLAIMER = 'Este documento no es factura electrónica de venta.';
@@ -258,7 +265,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // CP-REFUND-FLOW-REDESIGN paso 9: sección Reembolsos/NC referenciada,
     // ADITIVA en `custom_variables` — los totales originales quedan intactos.
     // Nunca lanza: ver el método.
-    await this.attachRefundsSection(storeId, orderId, model);
+    await this.attachRefundsSection(storeId, orderId, model, tz);
     // QUI-979: sección Crédito (total/abonado/saldo + historial + cuotas
     // pendientes), ADITIVA en `custom_variables` con el mismo contrato: sin
     // crédito, el modelo sale byte-idéntico. Nunca lanza: ver el método.
@@ -483,6 +490,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     storeId: number,
     orderId: number,
     model: StandardPrintDataModel,
+    tz: string = DEFAULT_STORE_TIMEZONE,
   ): Promise<void> {
     try {
       // `refunds` está registrado en `StorePrismaService` con scope
@@ -498,10 +506,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           id: true,
           state: true,
           amount: true,
+          subtotal_refund: true,
+          tax_refund: true,
+          shipping_refund: true,
+          withholding_reversed: true,
           refund_method: true,
           reason: true,
+          created_at: true,
           requested_at: true,
           processed_at: true,
+          users: { select: { first_name: true, last_name: true } },
+          resolvedByUser: { select: { first_name: true, last_name: true } },
           refund_items: {
             select: {
               id: true,
@@ -599,8 +614,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         }
       }
       // Refunds sin ítems (patas de cancelación, filas legacy) aportan solo
-      // a nivel orden: sin líneas no hay sección que agregar.
-      if (lines.size === 0) return;
+      // a nivel orden: sin líneas no hay sección que agregar. QUI-1300: un
+      // reembolso solo de propina sí abre la sección aunque no tenga líneas.
+      const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
+      const tipOnly = (r: (typeof refunds)[number]) =>
+        isTipOnlyRefund(r, orderTipAmount);
+      if (lines.size === 0 && !refunds.some(tipOnly)) return;
 
       const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
@@ -625,7 +644,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // Líneas + envío y propina devueltos: lo que de verdad salió.
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
-        refundedBeyondItems(refunds).toNumber(),
+        refundedBeyondItems(refunds, orderTipAmount).toNumber(),
       );
       const ncCoveredAmount = sectionLines.reduce(
         (sum, line) => sum + line.nc_covered_amount,
@@ -633,6 +652,31 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       );
       // Ya salió de `grand_total`: el neto impreso no lo resta otra vez.
       const onCancelledLines = refundedOnCancelledLines(refunds).amount.toNumber();
+      // QUI-1300 — desglose acumulado por concepto: reembolsos con ítems y los
+      // solo de propina, igual que `refundedBeyondItems`, para que la suma
+      // acumulada nunca duplique ni deje fuera la propina devuelta aparte.
+      const itemizedRefunds = refunds.filter(
+        (r) => (r.refund_items ?? []).length > 0 || tipOnly(r),
+      );
+      const hasBreakdown = itemizedRefunds.some(
+        (r: any) =>
+          r.subtotal_refund != null ||
+          r.tax_refund != null ||
+          r.shipping_refund != null,
+      );
+      const sumCents = (fn: (r: any) => number) =>
+        itemizedRefunds.reduce((acc, r) => acc + fn(r), 0);
+      const subtotalRefund =
+        sumCents((r) => Math.round(Number(r.subtotal_refund ?? 0) * 100)) / 100;
+      const taxRefund =
+        sumCents((r) => Math.round(Number(r.tax_refund ?? 0) * 100)) / 100;
+      const shippingRefund =
+        sumCents((r) => Math.round(Number(r.shipping_refund ?? 0) * 100)) / 100;
+      // Propina de cada fila acotada a la que la orden cobró (0 si no cobró):
+      // el encabezado por fila y el acumulado salen de la misma atribución.
+      const tipByRefund = attributeRefundTipCents(itemizedRefunds, orderTipAmount);
+      const tipRefund = sumCents((r) => tipByRefund.get(r) ?? 0) / 100;
+
       model.custom_variables = {
         ...(model.custom_variables ?? {}),
         refunds: {
@@ -646,21 +690,63 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted:
               this.formatOrderMoney(ncCoveredAmount),
+            ...(hasBreakdown
+              ? {
+                  subtotal_refund: subtotalRefund,
+                  subtotal_refund_formatted: this.formatOrderMoney(subtotalRefund),
+                  tax_refund: taxRefund,
+                  tax_refund_formatted: this.formatOrderMoney(taxRefund),
+                  shipping_refund: shippingRefund,
+                  shipping_refund_formatted: this.formatOrderMoney(shippingRefund),
+                  tip_refund: tipRefund,
+                  tip_refund_formatted: this.formatOrderMoney(tipRefund),
+                  ...(orderTipAmount > 0
+                    ? {
+                        order_tip_amount: orderTipAmount,
+                        order_tip_amount_formatted:
+                          this.formatOrderMoney(orderTipAmount),
+                      }
+                    : {}),
+                }
+              : {}),
           },
-          refunds: refunds.map((r) => ({
-            id: r.id,
-            state: r.state,
-            amount: Number(r.amount ?? 0),
-            amount_formatted: this.formatOrderMoney(Number(r.amount ?? 0)),
-            refund_method: r.refund_method,
-            reason: r.reason,
-            requested_at: r.requested_at
-              ? new Date(r.requested_at).toISOString()
-              : null,
-            processed_at: r.processed_at
-              ? new Date(r.processed_at).toISOString()
-              : null,
-          })),
+          refunds: refunds.map((r: any) => {
+            const rowTip = hasBreakdown ? (tipByRefund.get(r) ?? 0) / 100 : 0;
+            const eventDate = r.processed_at ?? r.created_at ?? r.requested_at;
+            const dateFormatted = eventDate
+              ? `${formatStoreDate(new Date(eventDate), tz)} ${formatStoreTime(new Date(eventDate), tz)}`
+              : null;
+            const processedBy =
+              formatRefundActorName(r.users) ??
+              formatRefundActorName(r.resolvedByUser);
+            return {
+              id: r.id,
+              state: r.state,
+              amount: Number(r.amount ?? 0),
+              amount_formatted: this.formatOrderMoney(Number(r.amount ?? 0)),
+              refund_method: r.refund_method,
+              reason: r.reason,
+              requested_at: r.requested_at
+                ? new Date(r.requested_at).toISOString()
+                : null,
+              processed_at: r.processed_at
+                ? new Date(r.processed_at).toISOString()
+                : null,
+              ...(hasBreakdown
+                ? {
+                    state_label: formatRefundStateLabel(r.state),
+                    refund_method_label: formatRefundMethodLabel(r.refund_method),
+                    subtotal_refund: Number(r.subtotal_refund ?? 0),
+                    tax_refund: Number(r.tax_refund ?? 0),
+                    shipping_refund: Number(r.shipping_refund ?? 0),
+                    tip_refund: rowTip,
+                    tip_refund_formatted: this.formatOrderMoney(rowTip),
+                    ...(dateFormatted ? { date_formatted: dateFormatted } : {}),
+                    ...(processedBy ? { processed_by: processedBy } : {}),
+                  }
+                : {}),
+            };
+          }),
         },
       };
     } catch {
