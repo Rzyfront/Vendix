@@ -263,6 +263,17 @@ export class KdsTicketCardComponent {
   });
 
   /**
+   * HOTFIX 18-dic — mesero que abrió la orden (usuario creador), para que la
+   * cocina sepa quién está atendiendo la mesa.
+   */
+  readonly waiterName = computed<string>(() => {
+    const creator = this.ticket()?.order?.users_orders_created_by;
+    const first = creator?.first_name?.trim() ?? '';
+    const last = creator?.last_name?.trim() ?? '';
+    return `${first} ${last}`.trim();
+  });
+
+  /**
    * QUI-887 — nota global de la orden (`orders.notes`): alergias generales,
    * entrega, preparación. Trimmeada; `''` = sin nota y el @if del template
    * no renderiza nada (sin bloque residual ni espacio en blanco).

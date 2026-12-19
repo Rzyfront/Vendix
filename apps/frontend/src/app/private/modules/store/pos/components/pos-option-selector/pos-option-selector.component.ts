@@ -28,7 +28,7 @@ import {
   imports: [IconComponent, CurrencyPipe],
   template: `
     <div
-      class="fixed inset-0 z-50 flex items-center justify-center p-4"
+      class="fixed inset-0 z-[10000] flex items-center justify-center p-4"
       (click)="onBackdropClick($event)"
     >
       <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
@@ -168,7 +168,7 @@ import {
               [disabled]="!!firstMissing()"
               (click)="onConfirm()"
             >
-              Agregar
+              {{ confirmLabel() }}
             </button>
           </div>
         </div>
@@ -212,6 +212,11 @@ export class PosOptionSelectorComponent {
   });
 
   /** First unmet rule ("Elige 1 opción en Cubierta"), or null when valid. */
+  /** HOTFIX 18-dic: deja claro que se puede agregar sin adiciones. */
+  readonly confirmLabel = computed<string>(() =>
+    this.selectedIds().size > 0 ? 'Agregar' : 'Agregar sin adiciones',
+  );
+
   readonly firstMissing = computed<string | null>(() => {
     const ids = this.selectedIds();
     for (const group of this.groups()) {
