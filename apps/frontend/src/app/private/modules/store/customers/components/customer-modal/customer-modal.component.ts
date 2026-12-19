@@ -71,6 +71,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { Observable, of } from 'rxjs';
 import { finalize, switchMap } from 'rxjs/operators';
 import { PriceTierCacheService } from '../../../price-tiers/services';
+import { electronicInvoiceWarning } from '../../../pos/utils/customer-document-requirement.util';
 import {
   customerPriceTierOptions,
   toCustomerPriceTierId,
@@ -283,7 +284,7 @@ function areAddressPayloadsEqual(
                 formControlName="last_name"
                 label="Apellido"
                 placeholder="Ej. Rodríguez"
-                [required]="true"
+                [required]="!nameOnlyRequired()"
                 [error]="getFieldError('last_name')"
                 (blur)="onFieldBlur('last_name')"
                 customWrapperClass="mt-0"
@@ -318,7 +319,7 @@ function areAddressPayloadsEqual(
               label="Teléfono"
               type="tel"
               placeholder="+57 300 000 0000"
-              [required]="!hasWhatsappUsername()"
+              [required]="!hasWhatsappUsername() && !nameOnlyRequired()"
               [error]="getFieldError('phone')"
               (blur)="onFieldBlur('phone')"
               customWrapperClass="mt-0"
@@ -416,7 +417,7 @@ function areAddressPayloadsEqual(
                 label="Correo electrónico"
                 placeholder="cliente@ejemplo.com"
                 type="email"
-                [required]="true"
+                [required]="!nameOnlyRequired()"
                 [error]="getFieldError('email')"
                 (blur)="onFieldBlur('email')"
                 customWrapperClass="mt-0"
@@ -437,7 +438,7 @@ function areAddressPayloadsEqual(
                   formControlName="last_name"
                   label="Apellido"
                   placeholder="Ej. Rodríguez"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   [error]="getFieldError('last_name')"
                   (blur)="onFieldBlur('last_name')"
                   customWrapperClass="mt-0"
@@ -464,7 +465,7 @@ function areAddressPayloadsEqual(
                 <app-selector
                   formControlName="document_type"
                   label="Tipo de documento"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   placeholder="Tipo"
                   [errorText]="getFieldError('document_type')"
                   [options]="documentTypeOptions"
@@ -473,7 +474,7 @@ function areAddressPayloadsEqual(
                 <app-input
                   formControlName="document_number"
                   label="Número de documento"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   [placeholder]="documentNumberPlaceholder()"
                   [error]="getFieldError('document_number')"
                   (blur)="onFieldBlur('document_number')"
@@ -524,6 +525,19 @@ function areAddressPayloadsEqual(
               </app-alert-banner>
             }
 
+            @if (invoiceWarning(); as warning) {
+              <!-- QUI-1320 — no bloquea: con datos incompletos la venta sale a CF. -->
+              <app-alert-banner
+                variant="warning"
+                icon="alert-triangle"
+                tone="token"
+                heading="Datos para factura electrónica"
+                data-testid="customer-modal-invoice-warning"
+              >
+                {{ warning }}
+              </app-alert-banner>
+            }
+
             <!--
               Dirección fiscal + municipio DIAN: obligatoria en modo completo
               (sin municipio la emisión cae en CITY_CODE_REQUIRED). Siempre
@@ -532,7 +546,7 @@ function areAddressPayloadsEqual(
             -->
             <div class="space-y-2">
               <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
-                Dirección fiscal *
+                Dirección fiscal{{ nameOnlyRequired() ? ' (recomendada)' : ' *' }}
               </h4>
               <app-address-form-fields
                 [initialAddress]="existingAddress()"
@@ -718,6 +732,14 @@ export class CustomerModalComponent {
     ),
   );
   readonly customer = input<Customer | null>(null);
+  /**
+   * QUI-1320 — POS y detalle de la orden: solo el nombre (o la razón social)
+   * es obligatorio, también en «Configuración completa»; correo, apellido,
+   * teléfono, documento y dirección son recomendados (se validan si se
+   * escriben) y un aviso explica que sin ellos la factura sale a Consumidor
+   * final. Por defecto `false`: el módulo Clientes conserva sus reglas.
+   */
+  readonly nameOnlyRequired = input(false);
   /**
    * Prellenado para el modo alta (ej. identidad RUES, documento digitado).
    * Sólo se aplica al abrir con `customer === null`; nunca en edición.
@@ -920,6 +942,24 @@ export class CustomerModalComponent {
     });
   });
 
+  /** Foto del formulario (getRawValue) como señal: los computed no leen el form. */
+  private readonly formValues = signal<Record<string, unknown>>({});
+
+  /** QUI-1320 — aviso de factura electrónica en «Configuración completa». */
+  readonly invoiceWarning = computed(() => {
+    if (!this.nameOnlyRequired() || this.mode() !== 'advanced') return null;
+    const v = this.formValues();
+    const text = (key: string) => String(v[key] ?? '').trim();
+    return electronicInvoiceWarning({
+      personType: text('person_type'),
+      firstName: text('first_name'),
+      lastName: text('last_name'),
+      legalName: text('legal_name'),
+      documentType: text('document_type'),
+      documentNumber: text('document_number'),
+    });
+  });
+
   /** QUI-1257: con usuario de WhatsApp el teléfono deja de ser obligatorio. */
   protected readonly hasWhatsappUsername = signal(false);
 
@@ -1008,6 +1048,12 @@ export class CustomerModalComponent {
     const documentNumberValue = toSignal(documentNumberControl.valueChanges, {
       initialValue: documentNumberControl.value as string | null,
     });
+
+    // getRawValue: incluye los controles deshabilitados (tipo NIT bloqueado).
+    this.formValues.set(this.form.getRawValue());
+    this.form.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.formValues.set(this.form.getRawValue()));
 
     // Bridge form.statusChanges -> signal (re-evalúa computed/methods cuando
     // cualquier control cambia de validez).
@@ -1115,10 +1161,13 @@ export class CustomerModalComponent {
       const type = this.selectedDocumentType();
       // Modo completo: el número es obligatorio (la DIAN identifica al
       // adquiriente por tipo + número). En rápido sigue opcional.
-      const advanced = this.mode() === 'advanced';
+      // QUI-1320 — con `nameOnlyRequired` el número nunca es obligatorio: el
+      // tipo no se puede devolver a vacío, y un tipo sin número no viaja
+      // (ver onSubmit). El formato se valida siempre que se escriba.
+      const required = this.mode() === 'advanced' && !this.nameOnlyRequired();
       if (type) {
         ctrl.setValidators([
-          ...(advanced ? [Validators.required] : []),
+          ...(required ? [Validators.required] : []),
           Validators.pattern(type.regex),
           Validators.maxLength(type.maxLength),
         ]);
@@ -1142,7 +1191,9 @@ export class CustomerModalComponent {
       // En modo completo el tipo es obligatorio siempre, haya número o no.
       const hasNumber = !!(documentNumberValue() ?? '').toString().trim();
       const docTypeCtrl = this.form.controls['document_type'];
-      const required = hasNumber || this.mode() === 'advanced';
+      // QUI-1320 — con `nameOnlyRequired` el tipo sólo se exige con número.
+      const required =
+        hasNumber || (this.mode() === 'advanced' && !this.nameOnlyRequired());
       docTypeCtrl.setValidators(required ? [Validators.required] : []);
       docTypeCtrl.updateValueAndValidity({ emitEvent: false });
       this.formStatus.set(this.form.status);
@@ -1285,7 +1336,12 @@ export class CustomerModalComponent {
       legal.clearValidators();
       legal.setValue(null, { emitEvent: false });
       first.setValidators([Validators.required, Validators.minLength(2)]);
-      last.setValidators([Validators.required, Validators.minLength(2)]);
+      // QUI-1320 — con `nameOnlyRequired` el apellido es recomendado.
+      last.setValidators(
+        untracked(() => this.nameOnlyRequired())
+          ? [Validators.minLength(2)]
+          : [Validators.required, Validators.minLength(2)],
+      );
     }
 
     first.updateValueAndValidity({ emitEvent: false });
@@ -1332,7 +1388,7 @@ export class CustomerModalComponent {
    */
   private applyModeValidators(mode: 'quick' | 'advanced'): void {
     const email = this.form.controls['email'];
-    if (mode === 'advanced') {
+    if (mode === 'advanced' && !this.nameOnlyRequired()) {
       email.setValidators([Validators.required, Validators.email]);
     } else {
       email.setValidators([Validators.email]);
@@ -1343,7 +1399,8 @@ export class CustomerModalComponent {
 
   private applyPhoneValidators(mode: 'quick' | 'advanced'): void {
     const phone = this.form.controls['phone'];
-    const required = mode === 'quick' && !this.hasWhatsappUsername();
+    const required =
+      mode === 'quick' && !this.hasWhatsappUsername() && !this.nameOnlyRequired();
     phone.setValidators([
       ...(required ? [Validators.required] : []),
       Validators.minLength(7),
@@ -1374,7 +1431,8 @@ export class CustomerModalComponent {
       if (!control) continue;
       const value = control.value;
       const empty = value === null || value === undefined || String(value).trim() === '';
-      if (control.invalid || empty) control.markAsTouched();
+      // QUI-1320 — con `nameOnlyRequired` un vacío opcional no se pinta en rojo.
+      if (control.invalid || (empty && !this.nameOnlyRequired())) control.markAsTouched();
     }
   }
 
@@ -1574,10 +1632,21 @@ export class CustomerModalComponent {
     // Modo completo: la dirección fiscal con municipio DIAN es obligatoria
     // (sin ella la emisión electrónica falla con CITY_CODE_REQUIRED). El
     // modo rápido no la muestra, así que no la exige.
-    if (isAdvanced && !this.addressValid()) {
+    // QUI-1320 — con `nameOnlyRequired` la dirección es opcional: sólo frena
+    // una dirección empezada y sin completar (vacía, se crea sin dirección).
+    const addressStarted = this.addressFormRef()?.form.dirty ?? false;
+    if (
+      isAdvanced &&
+      !this.addressValid() &&
+      (!this.nameOnlyRequired() || addressStarted)
+    ) {
       this.submitAttempted.set(true);
       this.form.markAllAsTouched();
-      this.toast.error('Completa la dirección fiscal y el municipio DIAN.');
+      this.toast.error(
+        this.nameOnlyRequired()
+          ? 'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.'
+          : 'Completa la dirección fiscal y el municipio DIAN.',
+      );
       return;
     }
 
@@ -1597,7 +1666,12 @@ export class CustomerModalComponent {
     // Modo rápido no expone los campos de documento en el template; si el
     // usuario nunca capturó un número (ni lo arrastró desde modo avanzado),
     // no hay que enviar un `document_type` sin número que lo respalde.
-    if (this.mode() === 'quick' && !data.document_number) {
+    // QUI-1320 — con `nameOnlyRequired` tampoco en modo completo: un tipo sin
+    // número (p. ej. el NIT que pone solo la persona jurídica) no es documento.
+    if (
+      (this.mode() === 'quick' || this.nameOnlyRequired()) &&
+      !data.document_number
+    ) {
       data.document_type = null;
     }
     const customer = this.customer();
@@ -1823,7 +1897,8 @@ export class CustomerModalComponent {
     // Modo completo: la dirección fiscal + municipio DIAN también es
     // obligatoria (la guarda el hijo, no este form), así que Vexi no puede
     // reportar «válido» sin ella.
-    const addressMissing = this.mode() === 'advanced' && !this.addressValid();
+    const addressMissing =
+      this.mode() === 'advanced' && !this.addressValid() && !this.nameOnlyRequired();
     if (addressMissing) {
       validation_errors.push({
         field: 'address',
