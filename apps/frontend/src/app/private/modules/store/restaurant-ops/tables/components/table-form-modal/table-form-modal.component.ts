@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
@@ -164,7 +165,10 @@ export class TableFormModalComponent {
     // cambia de null (alta) a un valor (edición) o viceversa.
     effect(() => {
       this.table();
-      this.syncFromTable();
+      // `syncFromTable` resetea el form y el selector CVA reacciona; dentro del
+      // effect, leer la señal del selector (por `writeValue`) volvería a
+      // dispararlo con meseros asignados. Solo la mesa debe rastrearse.
+      untracked(() => this.syncFromTable());
     });
 
     // In a batch the name is only the base ("Mesa" when empty), so it stops

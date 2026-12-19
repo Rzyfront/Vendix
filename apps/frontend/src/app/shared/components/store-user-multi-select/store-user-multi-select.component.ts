@@ -285,11 +285,16 @@ export class StoreUserMultiSelectComponent
       return;
     }
     // Resolve name/avatar for each incoming id; known users (given by the
-    // caller or already chosen here) skip the lookup.
+    // caller or already chosen here) skip the lookup. The incoming ids are
+    // shown right away (with a provisional name for unknowns) so an `add`
+    // that lands before the names do not drop the rest of the selection.
     const known = new Map(
       [...this.knownUsers(), ...this.selected()].map((user) => [user.id, user]),
     );
     const request = ++this.writeRequest;
+    this.selected.set(
+      ids.map((id) => known.get(id) ?? { id, name: `Usuario #${id}` }),
+    );
     forkJoin(
       ids.map((id) => {
         const user = known.get(id);
@@ -300,10 +305,13 @@ export class StoreUserMultiSelectComponent
       .subscribe((resolved) => {
         // A newer writeValue/selection already replaced this one.
         if (request !== this.writeRequest) return;
-        this.selected.set(
-          resolved.map((user, index) =>
-            user ?? { id: ids[index], name: `Usuario #${ids[index]}` },
-          ),
+        const byId = new Map<number, StoreUserOption>();
+        resolved.forEach((user, index) => {
+          if (user) byId.set(ids[index], user);
+        });
+        if (byId.size === 0) return;
+        this.selected.update((current) =>
+          current.map((user) => byId.get(user.id) ?? user),
         );
       });
   }
@@ -364,7 +372,6 @@ export class StoreUserMultiSelectComponent
   add(user: StoreUserOption): void {
     if (this.isDisabled()) return;
     if (this.selectedIds().includes(user.id)) return;
-    this.writeRequest++;
     this.selected.update((current) => [...current, user]);
     this.query.set('');
     this.isOpen.set(false);
@@ -374,7 +381,6 @@ export class StoreUserMultiSelectComponent
   remove(id: number, event: Event): void {
     event.stopPropagation();
     if (this.isDisabled()) return;
-    this.writeRequest++;
     this.selected.update((current) => current.filter((u) => u.id !== id));
     this.emit();
   }
