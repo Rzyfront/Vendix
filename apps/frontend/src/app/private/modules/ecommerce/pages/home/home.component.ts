@@ -33,6 +33,11 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { StoreSeoService } from '../../services/store-seo';
+import {
+  SliderProfileLogo,
+  resolveSliderProfileLogo,
+  resolveStorefrontLogoUrl,
+} from '../../utils/slider-profile-logo.util';
 
 interface HomeSectionConfig {
   enabled?: boolean;
@@ -176,6 +181,16 @@ export class HomeComponent implements OnInit {
   readonly selectedProductSlug = signal<string | null>(null);
   readonly slider_config = signal<any>(null);
   readonly show_slider = signal(false);
+  /** QUI-1310: logo de la tienda (sin respaldo de Vendix) y su nombre. */
+  readonly store_logo_url = signal<string | null>(null);
+  readonly store_name = signal('');
+  /** QUI-1310: logo como foto de perfil del slider (`null` = no se pinta). */
+  readonly slider_profile_logo = computed<SliderProfileLogo | null>(() =>
+    resolveSliderProfileLogo(
+      this.slider_config()?.profile_logo,
+      this.store_logo_url(),
+    ),
+  );
   readonly slider_slides = computed<any[]>(() => {
     const photos = this.slider_config()?.photos;
     return Array.isArray(photos)
@@ -314,6 +329,13 @@ export class HomeComponent implements OnInit {
           );
 
           this.slider_config.set(ecommerceConfig.slider || null);
+          this.store_logo_url.set(
+            resolveStorefrontLogoUrl(
+              domainConfig,
+              this.tenant_facade.getCurrentTenantConfig()?.branding,
+            ),
+          );
+          this.store_name.set(this.tenant_facade.getCurrentStore()?.name ?? '');
           const inicio = ecommerceConfig.inicio || {};
           const configuredSections = ecommerceConfig.home_sections || {};
           const configuredWelcome = configuredSections.welcome || {};

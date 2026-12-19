@@ -107,6 +107,14 @@ export interface EcommerceSliderPhoto {
   open_in_new_tab?: boolean;
 }
 
+/** QUI-1310 — logo de la tienda como foto de perfil del slider (todo el bloque). */
+export interface EcommerceSliderProfileLogo {
+  /** Ausente o `false` ⇒ no se muestra. */
+  enabled?: boolean;
+  shape?: 'circle' | 'rounded';
+  position?: 'left' | 'right';
+}
+
 export interface EcommerceHomeSectionSettings {
   enabled?: boolean;
   title?: string;
@@ -149,6 +157,7 @@ export interface EcommerceSettings {
   slider?: {
     enable: boolean;
     photos: EcommerceSliderPhoto[];
+    profile_logo?: EcommerceSliderProfileLogo;
   };
   home_sections?: EcommerceHomeSectionsSettings;
   inicio?: {

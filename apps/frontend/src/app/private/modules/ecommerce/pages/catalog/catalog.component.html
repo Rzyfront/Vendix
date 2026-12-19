@@ -201,6 +201,7 @@
             @for (product of products(); track product.id) {
               <app-product-card
                 [product]="product"
+                [add_on_tap]="true"
                 [show_variants]="show_variants()"
                 [show_preparation_time]="show_preparation_time()"
                 [show_shipping_badge]="shipping_badge_enabled()"
