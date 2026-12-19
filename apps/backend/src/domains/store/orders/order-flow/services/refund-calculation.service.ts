@@ -17,7 +17,7 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
-import { refundTipCents } from '../utils/refund-tip.util';
+import { totalRefundedTipCents } from '../utils/refund-tip.util';
 import type { RefundTipMode } from '../dto/create-refund.dto';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
@@ -677,9 +677,9 @@ export class RefundCalculationService {
     //     y que no supere lo pagado por el cliente.
     //   - `none` (o sin campos): $0.
     const tip_total_cents = toCents(new Prisma.Decimal(order.tip_amount ?? 0));
-    const prior_tip_cents = Math.min(
-      tip_total_cents,
-      order.refunds.reduce((sum, r) => sum + refundTipCents(r), 0),
+    const prior_tip_cents = totalRefundedTipCents(
+      order.refunds,
+      order.tip_amount,
     );
     const pending_tip_cents = Math.max(0, tip_total_cents - prior_tip_cents);
     const room_cents =
@@ -855,16 +855,22 @@ export class RefundCalculationService {
         order.refunds.filter((r) => r.state == null || r.state === 'completed'),
       )].map(([id, cov]) => [id, cov.refunded_qty]),
     );
-    // QUI-1293 — con propina, la orden sólo queda reembolsada por completo
-    // si la propina también se devolvió (completada + la de este request).
-    const completed_tip_cents = Math.min(
-      tip_total_cents,
-      order.refunds
-        .filter((r) => r.state == null || r.state === 'completed')
-        .reduce((sum, r) => sum + refundTipCents(r), 0),
+    // QUI-1293 / QUI-1300 — con propina, la orden sólo queda reembolsada por
+    // completo si la propina también se devolvió (completada + la de este
+    // request), usando la misma atribución que el tiquete y el reporte.
+    const completed_tip_cents = totalRefundedTipCents(
+      order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      order.tip_amount,
     );
+    // QUI-1300 — en una orden antes de la entrega, un reembolso previo
+    // completado pudo cancelar todas las líneas originales (`order_items`
+    // llega vacío mientras aún falta devolver propina). Si el libro completado
+    // ya cubrió líneas, la devolución del saldo de propina sí cierra la orden;
+    // la guarda anti-vacío se mantiene cuando no hubo ninguna línea cubierta.
+    const has_covered_lines =
+      order.order_items.length > 0 || completedQtyMap.size > 0;
     const is_full_refund =
-      order.order_items.length > 0 &&
+      has_covered_lines &&
       order.order_items.every(
         (item) =>
           (completedQtyMap.get(item.id) || 0) +

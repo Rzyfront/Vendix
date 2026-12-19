@@ -451,6 +451,140 @@ describe('RefundCalculationService — propina en el reembolso (QUI-1300)', () =
       expect(result.total_refund).toBe(28250 + 6300);
       expect(result.is_full_refund).toBe(false);
     });
+
+    it('MAJOR-1: todas las líneas canceladas en el reembolso 1 + reembolso 2 solo de propina «Completa» deja la orden reembolsada', async () => {
+      // Orden en `processing` ($113.000 productos + $11.300 propina = $124.300).
+      // Reembolso 1 devolvió los 2 productos y $5.000 de propina; canceló todas
+      // las líneas activas (`order_items: []`), dejando `grand_total: 11300`.
+      const preDeliveryTipOnly = buildOrder({
+        state: 'processing',
+        subtotal_amount: d(0),
+        tax_amount: d(0),
+        tip_amount: d(11300),
+        grand_total: d(11300),
+        order_items: [],
+        payments: [{ id: 1, amount: d(124300) }],
+        refunds: [
+          {
+            state: 'completed',
+            amount: d(118000),
+            subtotal_refund: d(113000),
+            tax_refund: d(0),
+            shipping_refund: d(0),
+            withholding_reversed: d(0),
+            refund_items: [
+              { order_item_id: 1, quantity: 1, refund_amount: d(56500), tax_amount: d(0), discount_amount: d(0) },
+              { order_item_id: 2, quantity: 1, refund_amount: d(56500), tax_amount: d(0), discount_amount: d(0) },
+            ],
+          },
+        ],
+      });
+
+      prisma.orders.findFirst.mockResolvedValue(preDeliveryTipOnly);
+      const fullTip = await service.calculate({
+        order_id: 9001,
+        items: [],
+        include_shipping: false,
+        include_pending_states: true,
+        tip_mode: 'full',
+      });
+      expect(fullTip.tip_already_refunded).toBe(5000);
+      expect(fullTip.tip_pending).toBe(6300);
+      expect(fullTip.tip_refund).toBe(6300);
+      expect(fullTip.total_refund).toBe(6300);
+      expect(fullTip.is_full_refund).toBe(true);
+
+      prisma.orders.findFirst.mockResolvedValue(preDeliveryTipOnly);
+      const partialTip = await service.calculate({
+        order_id: 9001,
+        items: [],
+        include_shipping: false,
+        include_pending_states: true,
+        tip_mode: 'amount',
+        tip_amount: 3000,
+      });
+      expect(partialTip.tip_refund).toBe(3000);
+      expect(partialTip.is_full_refund).toBe(false);
+    });
+
+    it('MAJOR-1 guarda anti-vacío: order_items vacío sin líneas completadas NO marca la orden reembolsada', async () => {
+      const noCompletedLines = buildOrder({
+        state: 'processing',
+        subtotal_amount: d(0),
+        tax_amount: d(0),
+        tip_amount: d(11300),
+        grand_total: d(11300),
+        order_items: [],
+        payments: [{ id: 1, amount: d(124300) }],
+        refunds: [
+          {
+            state: 'pending_approval',
+            amount: d(113000),
+            subtotal_refund: d(113000),
+            tax_refund: d(0),
+            shipping_refund: d(0),
+            withholding_reversed: d(0),
+            refund_items: [
+              { order_item_id: 1, quantity: 2, refund_amount: d(113000), tax_amount: d(0), discount_amount: d(0) },
+            ],
+          },
+        ],
+      });
+
+      prisma.orders.findFirst.mockResolvedValue(noCompletedLines);
+      const result = await service.calculate({
+        order_id: 9001,
+        items: [],
+        include_shipping: false,
+        include_pending_states: true,
+        tip_mode: 'full',
+      });
+      expect(result.tip_refund).toBe(11300);
+      expect(result.is_full_refund).toBe(false);
+    });
+  });
+
+  describe('atribución consistente de propina ya devuelta (MINOR-1)', () => {
+    it('un reembolso directo del pago (sin productos ni desglose por encima de la propina) no consume la propina pendiente', async () => {
+      const directPaymentRefund = {
+        state: 'completed',
+        amount: d(50000),
+        subtotal_refund: d(0),
+        tax_refund: d(0),
+        shipping_refund: d(0),
+        withholding_reversed: d(0),
+        refund_items: [],
+      };
+      const result = await run(
+        tippedOrder({ refunds: [directPaymentRefund] }),
+        1,
+        { tip_mode: 'full' },
+      );
+      expect(result.tip_already_refunded).toBe(0);
+      expect(result.tip_pending).toBe(11300);
+      expect(result.tip_refund).toBe(11300);
+      expect(result.total_refund).toBe(56500 + 11300);
+    });
+
+    it('un reembolso previo solo de propina (sin productos, desglose en 0 y monto <= propina) sí descuenta la propina pendiente', async () => {
+      const tipOnlyPrior = {
+        state: 'completed',
+        amount: d(5000),
+        subtotal_refund: d(0),
+        tax_refund: d(0),
+        shipping_refund: d(0),
+        withholding_reversed: d(0),
+        refund_items: [],
+      };
+      const result = await run(
+        tippedOrder({ refunds: [tipOnlyPrior] }),
+        1,
+        { tip_mode: 'full' },
+      );
+      expect(result.tip_already_refunded).toBe(5000);
+      expect(result.tip_pending).toBe(6300);
+      expect(result.tip_refund).toBe(6300);
+    });
   });
 
   it('orden sin propina: mismos montos que antes', async () => {

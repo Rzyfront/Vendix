@@ -61,3 +61,26 @@ export function attributeRefundTipCents<
   }
   return byRow;
 }
+
+/**
+ * QUI-1300 — propina ya devuelta acumulada (centavos) con la misma regla de
+ * atribución que el tiquete y la reimpresión (`attributeRefundTipCents`):
+ * solo cuentan reembolsos por productos o solo de propina, nunca un reembolso
+ * directo del pago (sin productos ni desglose por encima de la propina).
+ */
+export function totalRefundedTipCents(
+  rows: ReadonlyArray<{
+    amount?: MoneyLike;
+    subtotal_refund?: MoneyLike;
+    tax_refund?: MoneyLike;
+    shipping_refund?: MoneyLike;
+    refund_items?: ReadonlyArray<unknown> | null;
+  }>,
+  orderTipAmount: MoneyLike,
+): number {
+  let total = 0;
+  for (const tip of attributeRefundTipCents(rows, orderTipAmount).values()) {
+    total += tip;
+  }
+  return total;
+}

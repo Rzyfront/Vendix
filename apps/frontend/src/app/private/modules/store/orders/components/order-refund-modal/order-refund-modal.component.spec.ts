@@ -441,14 +441,42 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
 
   describe('pendingRefundTip', () => {
     it('resta la propina de los reembolsos completados o en curso, en centavos', () => {
-      const row = (state: string, amount: number | string, subtotal: number | string) =>
-        ({ state, amount, subtotal_refund: subtotal, tax_refund: 0, shipping_refund: 0 });
+      const row = (state: string, amount: number | string, subtotal: number | string) => ({
+        state,
+        amount,
+        subtotal_refund: subtotal,
+        tax_refund: 0,
+        shipping_refund: 0,
+        refund_items: [{ id: 1 }],
+      });
       expect(pendingRefundTip(11300, [])).toBe(11300);
       expect(pendingRefundTip('11300.00', [row('completed', '118000.00', '113000.00')])).toBe(6300);
       expect(pendingRefundTip(11300, [row('completed', 61500, 56500), row('processing', 59500, 56500)])).toBe(3300);
       expect(pendingRefundTip(11300, [row('failed', 67800, 56500), row('cancelled', 67800, 56500)])).toBe(11300);
       expect(pendingRefundTip(11300, [row('completed', 124300, 113000)])).toBe(0);
       expect(pendingRefundTip(null, [row('completed', 118000, 113000)])).toBe(0);
+    });
+
+    it('MINOR-1: ignora reembolsos directos del pago pero sí descuenta reembolsos solo de propina', () => {
+      const directPayment = {
+        state: 'completed',
+        amount: 50000,
+        subtotal_refund: 0,
+        tax_refund: 0,
+        shipping_refund: 0,
+        refund_items: [],
+      };
+      const tipOnly = {
+        state: 'completed',
+        amount: 5000,
+        subtotal_refund: 0,
+        tax_refund: 0,
+        shipping_refund: 0,
+        refund_items: [],
+      };
+      expect(pendingRefundTip(11300, [directPayment])).toBe(11300);
+      expect(pendingRefundTip(11300, [tipOnly])).toBe(6300);
+      expect(pendingRefundTip(11300, [directPayment, tipOnly])).toBe(6300);
     });
   });
 
