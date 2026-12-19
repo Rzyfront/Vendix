@@ -12,6 +12,7 @@ import {
 import { Router, RouterModule } from '@angular/router';
 import { NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 
 import {
   CatalogService,
@@ -269,16 +270,16 @@ export const LOADING_SKELETON_CARDS = 8;
                 }
               </div>
               @if (canViewDetail(dish)) {
-                <button
-                  type="button"
+                <a
                   class="detail-btn"
                   data-testid="dish-view-detail-btn"
+                  [routerLink]="['/products', dish.product?.slug]"
                   [attr.aria-label]="'Ver detalle de ' + (dish.product?.name ?? 'el plato')"
                   title="Ver detalle"
-                  (click)="onViewDetail($event, dish)"
+                  (click)="$event.stopPropagation()"
                 >
                   <app-icon name="eye" [size]="16" />
-                </button>
+                </a>
               }
             </div>
           </article>
@@ -717,6 +718,7 @@ export const LOADING_SKELETON_CARDS = 8;
         background: var(--color-surface);
         border: 1px solid rgba(148, 163, 184, 0.28);
         border-radius: 999px;
+        text-decoration: none;
         cursor: pointer;
         transition:
           color 0.15s ease,
@@ -1007,8 +1009,15 @@ export class MenusShowcaseComponent implements OnInit {
     return ADD_TO_ORDER_LABEL;
   }
 
-  /** En mesa, un plato se está enviando: los demás botones rápidos esperan. */
+  /**
+   * QUI-1309: un agregado de la tienda va en camino; un segundo toque (doble
+   * toque en el celular) no agrega otra vez.
+   */
+  readonly addingToCart = signal(false);
+
+  /** Un plato se está enviando (tienda o mesa): los demás botones rápidos esperan. */
   quickAddBusy(): boolean {
+    if (this.addingToCart()) return true;
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
@@ -1347,7 +1356,8 @@ export class MenusShowcaseComponent implements OnInit {
     }
     const done = () => this.confirmAdded();
     if (result) {
-      result.subscribe({
+      this.addingToCart.set(true);
+      result.pipe(finalize(() => this.addingToCart.set(false))).subscribe({
         next: done,
         error: (err) => this.toastService.error(parseApiError(err).userMessage),
       });

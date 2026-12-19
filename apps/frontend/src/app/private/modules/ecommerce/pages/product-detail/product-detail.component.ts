@@ -73,6 +73,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
 import { isBookedPlan } from '../../../../../shared/utils/plan-quote.util';
 import { isBookableService, productDetailCtaLabels } from '../../utils/service-booking-cta.util';
+import { isOrderFlowRoute } from '../../utils/store-order-flow.util';
 import { StoreSeoService, productPageSeo } from '../../services/store-seo';
 import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-public-info.component';
 
@@ -519,23 +520,25 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                 <app-plan-public-info [productId]="p.id" [productName]="p.name" [arrivalTime]="p.service_arrival_time" />
               }
 
-              <!-- Purchase Section — QUI-1309: el botón grande agrega a la
-                   orden y vuelve a la lista; el pequeño «Pagar» es la compra
-                   directa de siempre (agrega y va al carrito). -->
+              <!-- Purchase Section — QUI-1309: en la tienda en línea el botón
+                   grande agrega a la orden y vuelve a la lista, y el pequeño
+                   «Pagar» es la compra directa de siempre (agrega y va al
+                   carrito). En la página de producto, la landing, servicios y
+                   reservas sigue «Comprar ahora» (grande) / «Añadir». -->
               @if (!hideDineInPurchase() && !isPlan()) {
-                <div class="purchase-box">
+                <div class="purchase-box" [class.purchase-box--order]="orderFlow">
                   <div class="buy-now-slot">
                     <app-button
                       variant="primary"
                       size="md"
                       [fullWidth]="true"
                       customClasses="btn-buy-now"
-                      data-testid="add-to-order-button"
+                      data-testid="primary-cta-button"
                       [disabled]="purchaseDisabled()"
                       [loading]="addingToOrder()"
-                      (clicked)="onAddToOrder(p)"
+                      (clicked)="onPrimaryCta(p)"
                     >
-                      {{ ctaLabels().addToCart }}
+                      {{ primaryCtaLabel() }}
                     </app-button>
                   </div>
 
@@ -543,12 +546,12 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                     variant="outline"
                     size="sm"
                     customClasses="btn-cart"
-                    data-testid="pay-now-button"
+                    data-testid="secondary-cta-button"
                     [disabled]="purchaseDisabled() || addingToOrder()"
-                    (clicked)="onBuyNow(p)"
+                    (clicked)="onSecondaryCta(p)"
                   >
-                    <app-icon slot="icon" [name]="payIcon()" [size]="18" />
-                    <span class="btn-cart-label">{{ ctaLabels().buyNow }}</span>
+                    <app-icon slot="icon" [name]="secondaryCtaIcon()" [size]="18" />
+                    <span class="btn-cart-label">{{ secondaryCtaLabel() }}</span>
                   </app-button>
 
                   <app-button
@@ -1865,15 +1868,26 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           flex: 1 1 auto;
           min-width: 0;
         }
-        /* QUI-1309: el botón pequeño «Pagar» conserva su texto en celular. */
         :host ::ng-deep .purchase-box .btn-cart {
           order: 3;
           flex: 0 0 auto;
-          width: auto !important;
+          width: 48px !important;
           min-width: 48px !important;
           height: 48px !important;
+          padding: 0 !important;
+        }
+        :host ::ng-deep .purchase-box .btn-cart-label {
+          display: none;
+        }
+        /* QUI-1309: en la tienda en línea el botón pequeño «Pagar» conserva
+           su texto en celular. */
+        :host ::ng-deep .purchase-box--order .btn-cart {
+          width: auto !important;
           padding: 0 0.85rem !important;
           white-space: nowrap;
+        }
+        :host ::ng-deep .purchase-box--order .btn-cart-label {
+          display: inline;
         }
         :host ::ng-deep .purchase-box .btn-share {
           display: none;
@@ -1947,6 +1961,13 @@ export class ProductDetailComponent implements OnInit {
   protected readonly tableContext = inject(TableContextService);
   private readonly location = inject(Location);
   private readonly toast = inject(ToastService);
+  /**
+   * QUI-1309: flujo de la tienda en línea («Agregar a la orden» + «Pagar»).
+   * Solo lo activan las rutas de STORE_ECOMMERCE; la página de producto, la
+   * landing, servicios y reservas comparten esta ficha y siguen con
+   * «Comprar ahora» como botón principal.
+   */
+  readonly orderFlow = isOrderFlowRoute(this.route.snapshot?.data);
   /** QUI-1309: «Agregar a la orden» en curso (evita doble agregado y doble regreso). */
   readonly addingToOrder = signal(false);
   /** Sink for `<app-promotion-stack>` outputs (CP-ECOM-PROMO-UX-001 G.1). */
@@ -2541,7 +2562,18 @@ export class ProductDetailComponent implements OnInit {
       bookableService: isBookableService(this.product()),
       service: this.isService(),
       outOfStock: !this.isOnDemand() && this.displayStock() === 0,
+      orderFlow: this.orderFlow,
     }),
+  );
+
+  /** QUI-1309: botón grande: «Agregar a la orden» en la tienda en línea; «Comprar ahora» en las demás. */
+  readonly primaryCtaLabel = computed(() =>
+    this.orderFlow ? this.ctaLabels().addToCart : this.ctaLabels().buyNow,
+  );
+
+  /** QUI-1309: botón pequeño: «Pagar» en la tienda en línea; «Añadir» en las demás. */
+  readonly secondaryCtaLabel = computed(() =>
+    this.orderFlow ? this.ctaLabels().buyNow : this.ctaLabels().addToCart,
   );
 
   /** QUI-1060 F2: plan (se consulta a la tienda, no se compra en línea). Per selected variant, like the server (`isPlanSale`). */
@@ -3098,22 +3130,52 @@ export class ProductDetailComponent implements OnInit {
   }
 
   /**
-   * Vuelve a la pantalla anterior de la tienda. Si el detalle se abrió
-   * directo (enlace compartido, recarga), no hay a dónde volver dentro de la
-   * tienda y se va al inicio.
+   * Vuelve a la pantalla anterior de la tienda. Solo usa «atrás» cuando el
+   * detalle se abrió desde otra pantalla de la tienda (una navegación de la
+   * app que agregó su entrada al historial). Si se entró directo (enlace
+   * compartido, recarga) o se llegó con atrás/adelante del navegador, no se
+   * sabe qué hay antes en el historial (`navigationId` cuenta navegaciones, no
+   * entradas): se va al inicio de la tienda.
    */
   private goBackToList(): void {
-    const state = this.location.getState() as { navigationId?: number } | null;
-    if ((state?.navigationId ?? 1) > 1) {
+    const nav = this.router.lastSuccessfulNavigation;
+    const openedFromStore =
+      !!nav?.previousNavigation &&
+      nav.trigger === 'imperative' &&
+      !nav.extras?.replaceUrl &&
+      !nav.extras?.skipLocationChange;
+    if (openedFromStore) {
       this.location.back();
       return;
     }
     this.router.navigateByUrl('/');
   }
 
-  /** Ícono del botón pequeño: agenda para servicios con reserva, pago para el resto. */
-  payIcon(): string {
+  /**
+   * Ícono del botón pequeño. Tienda en línea («Pagar»): agenda para servicios
+   * con reserva, pago para el resto. Demás superficies («Añadir»): carrito.
+   */
+  secondaryCtaIcon(): string {
+    if (!this.orderFlow) return 'shopping-cart';
     return isBookableService(this.product()) ? 'calendar-check' : 'credit-card';
+  }
+
+  /** QUI-1309: botón grande de la ficha según la superficie. */
+  onPrimaryCta(product: ProductDetail): void {
+    if (this.orderFlow) {
+      this.onAddToOrder(product);
+      return;
+    }
+    this.onBuyNow(product);
+  }
+
+  /** QUI-1309: botón pequeño de la ficha según la superficie. */
+  onSecondaryCta(product: ProductDetail): void {
+    if (this.orderFlow) {
+      this.onBuyNow(product);
+      return;
+    }
+    this.onAddToCart(product);
   }
 
   onQuickView(product: EcommerceProduct): void {

@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { MenusPageComponent } from './menus-page.component';
 import { CatalogService, MenuItem } from '../../services/catalog.service';
@@ -196,7 +196,33 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('QUI-1309: el ojo abre el detalle y no agrega', () => {
+  it('QUI-1309: un doble toque mientras se agrega no agrega dos veces', () => {
+    const pending = new Subject<{ success: boolean }>();
+    addProduct.and.returnValue(pending.asObservable());
+
+    component.onCardClick(new Event('click'), makeItem(1));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(component.quickAddBusy()).toBeTrue();
+
+    pending.next({ success: true });
+    pending.complete();
+    expect(component.quickAddBusy()).toBeFalse();
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+
+    addProduct.and.returnValue(of({ success: true }));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(2);
+  });
+
+  it('QUI-1309: si el agregado falla, el plato vuelve a quedar disponible', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(toastError).toHaveBeenCalled();
+    expect(component.quickAddBusy()).toBeFalse();
+  });
+
+  it('QUI-1309: abrir el detalle (respaldo de la tarjeta) no agrega', () => {
     component.onViewDetail(new Event('click'), makeItem(2));
     expect(navigate).toHaveBeenCalledOnceWith(['/products', 'plato-2']);
     expect(addProduct).not.toHaveBeenCalled();

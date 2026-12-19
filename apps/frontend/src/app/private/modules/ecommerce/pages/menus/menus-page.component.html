@@ -181,18 +181,18 @@
                       }
                     </div>
                     @if (canViewDetail(item)) {
-                      <button
-                        type="button"
+                      <a
                         class="detail-btn"
                         data-testid="dish-view-detail-btn"
+                        [routerLink]="['/products', item.product?.slug]"
                         [attr.aria-label]="
                           'Ver detalle de ' + (item.product?.name ?? 'el plato')
                         "
                         title="Ver detalle"
-                        (click)="onViewDetail($event, item)"
+                        (click)="$event.stopPropagation()"
                       >
                         <app-icon name="eye" [size]="16" />
-                      </button>
+                      </a>
                     }
                   </div>
                 </article>

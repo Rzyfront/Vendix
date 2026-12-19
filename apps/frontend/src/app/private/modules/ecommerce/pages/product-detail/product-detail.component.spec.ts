@@ -26,9 +26,25 @@ function makeProduct(overrides: Partial<ProductDetail> = {}): ProductDetail {
   } as ProductDetail;
 }
 
+/** Navegación que abrió el detalle (lo que importa para «volver»). */
+type OpeningNavigation = {
+  trigger: 'imperative' | 'popstate' | 'hashchange';
+  extras: { replaceUrl?: boolean; skipLocationChange?: boolean };
+  previousNavigation: object | null;
+};
+
+/** Desde otra pantalla de la tienda (inicio → ojo de la tarjeta → detalle). */
+const FROM_STORE: OpeningNavigation = {
+  trigger: 'imperative',
+  extras: {},
+  previousNavigation: {},
+};
+
 /**
- * QUI-1309 — detalle del producto: el botón grande «Agregar a la orden»
- * agrega y vuelve a la lista; el pequeño «Pagar» conserva la compra directa.
+ * QUI-1309 — detalle del producto en la tienda en línea: el botón grande
+ * «Agregar a la orden» agrega y vuelve a la lista; el pequeño «Pagar»
+ * conserva la compra directa. En la página de producto, la landing,
+ * servicios y reservas (misma ficha) sigue «Comprar ahora» como principal.
  */
 describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-1309)', () => {
   let component: ProductDetailComponent;
@@ -36,11 +52,22 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
   let navigate: jasmine.Spy;
   let navigateByUrl: jasmine.Spy;
   let back: jasmine.Spy;
-  let getState: jasmine.Spy;
   let toastSuccess: jasmine.Spy;
   let toastError: jasmine.Spy;
+  let routerStub: {
+    navigate: jasmine.Spy;
+    navigateByUrl: jasmine.Spy;
+    lastSuccessfulNavigation: OpeningNavigation | null;
+  };
   const isOpenTab = signal(false);
   const isActive = signal(false);
+  const routeStub: { snapshot: { data: Record<string, unknown> } } = { snapshot: { data: {} } };
+
+  /** `routeData`: lo que trae la ruta; la tienda en línea marca `orderFlow`. */
+  function create(routeData: Record<string, unknown> = { orderFlow: true }): ProductDetailComponent {
+    routeStub.snapshot.data = routeData;
+    return TestBed.runInInjectionContext(() => new ProductDetailComponent());
+  }
 
   beforeEach(() => {
     isOpenTab.set(false);
@@ -49,17 +76,16 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);
     navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
     back = jasmine.createSpy('back');
-    // Llegó desde la tienda (inicio → detalle).
-    getState = jasmine.createSpy('getState').and.returnValue({ navigationId: 3 });
     toastSuccess = jasmine.createSpy('success');
     toastError = jasmine.createSpy('error');
+    routerStub = { navigate, navigateByUrl, lastSuccessfulNavigation: FROM_STORE };
 
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: Router, useValue: { navigate, navigateByUrl } },
-        { provide: ActivatedRoute, useValue: {} },
-        { provide: Location, useValue: { back, getState } },
+        { provide: Router, useValue: routerStub },
+        { provide: ActivatedRoute, useValue: routeStub },
+        { provide: Location, useValue: { back } },
         { provide: CatalogService, useValue: {} },
         { provide: CartService, useValue: { addProduct } },
         { provide: EcommerceReviewsService, useValue: {} },
@@ -83,11 +109,60 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
         { provide: ToastService, useValue: { success: toastSuccess, error: toastError } },
       ],
     });
-    component = TestBed.runInInjectionContext(() => new ProductDetailComponent());
+    component = create();
   });
 
-  // Las etiquetas («Agregar a la orden» / «Pagar») se prueban en
+  // El detalle de cada etiqueta (servicios, agotado) se prueba en
   // service-booking-cta.util.spec.ts.
+
+  /** Producto con existencias (sin producto cargado la ficha dice «Agotado»). */
+  const IN_STOCK = { available_stock: 5 } as Partial<ProductDetail>;
+
+  it('tienda en línea: el botón grande dice «Agregar a la orden» y el pequeño «Pagar»', () => {
+    component.product.set(makeProduct(IN_STOCK));
+    expect(component.orderFlow).toBeTrue();
+    expect(component.primaryCtaLabel()).toBe('Agregar a la orden');
+    expect(component.secondaryCtaLabel()).toBe('Pagar');
+    expect(component.secondaryCtaIcon()).toBe('credit-card');
+  });
+
+  it('tienda en línea: el botón grande agrega y vuelve; el pequeño paga', () => {
+    component.onPrimaryCta(makeProduct());
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+
+    component.onSecondaryCta(makeProduct());
+    expect(addProduct).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenCalledOnceWith(['/cart']);
+  });
+
+  it('página de producto, landing, servicio o reservas (sin la marca de la tienda): sigue «Comprar ahora» como botón grande', () => {
+    component = create({});
+    component.product.set(makeProduct(IN_STOCK));
+    expect(component.orderFlow).toBeFalse();
+    expect(component.primaryCtaLabel()).toBe('Comprar ahora');
+    expect(component.secondaryCtaLabel()).toBe('Añadir');
+    expect(component.secondaryCtaIcon()).toBe('shopping-cart');
+
+    // Botón grande: agrega y va al carrito, sin volver a la lista.
+    component.onPrimaryCta(makeProduct());
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1, jasmine.any(Object));
+    expect(navigate).toHaveBeenCalledOnceWith(['/cart']);
+    expect(back).not.toHaveBeenCalled();
+    expect(navigateByUrl).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it('fuera de la tienda en línea, el botón pequeño «Añadir» agrega y se queda en la ficha', () => {
+    component = create({});
+    component.onSecondaryCta(makeProduct());
+
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1, jasmine.any(Object));
+    expect(navigate).not.toHaveBeenCalled();
+    expect(back).not.toHaveBeenCalled();
+    expect(navigateByUrl).not.toHaveBeenCalled();
+  });
 
   it('agrega con la cantidad elegida, confirma y vuelve a la lista de donde vino', () => {
     component.quantity.set(2);
@@ -101,7 +176,33 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
   });
 
   it('si se entró directo al detalle (sin pantalla anterior en la tienda), va al inicio', () => {
-    getState.and.returnValue({ navigationId: 1 });
+    routerStub.lastSuccessfulNavigation = { trigger: 'imperative', extras: {}, previousNavigation: null };
+    component.onAddToOrder(makeProduct());
+
+    expect(back).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledOnceWith('/');
+  });
+
+  it('si se llegó al detalle con «atrás» del navegador, va al inicio (no se sabe qué hay antes)', () => {
+    // Enlace compartido → logo (inicio) → atrás: el historial no tiene otra
+    // pantalla de la tienda antes del detalle.
+    routerStub.lastSuccessfulNavigation = {
+      trigger: 'popstate',
+      extras: { replaceUrl: true },
+      previousNavigation: {},
+    };
+    component.onAddToOrder(makeProduct());
+
+    expect(back).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledOnceWith('/');
+  });
+
+  it('si el detalle reemplazó la entrada del historial, va al inicio', () => {
+    routerStub.lastSuccessfulNavigation = {
+      trigger: 'imperative',
+      extras: { replaceUrl: true },
+      previousNavigation: {},
+    };
     component.onAddToOrder(makeProduct());
 
     expect(back).not.toHaveBeenCalled();

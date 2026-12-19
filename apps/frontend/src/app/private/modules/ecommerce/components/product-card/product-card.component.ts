@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterModule, Router } from '@angular/router';
+import { finalize } from 'rxjs';
 import { EcommerceProduct, formatMenuNextAvailable } from '../../services/catalog.service';
 import { formatNextAvailableDetailed } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../next-available-notice';
@@ -54,16 +55,17 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     ViewFocusDirective,
   ],
   template: `
-    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [attr.data-currency]="currencyCode()">
+    <article class="product-card" appViewFocus [class.product-card--off]="product().is_available_now === false" [class.product-card--add-on-tap]="add_on_tap()" [attr.data-currency]="currencyCode()">
       <!-- QUI-1309: toda la tarjeta es un botón nativo (teclado con Enter y
-           Espacio) que hace lo mismo que la píldora de agregar. Cubre la
-           tarjeta por debajo de los controles, sin anidarlos dentro de él. -->
+           Espacio). En la tienda en línea (add_on_tap) hace lo mismo que la
+           píldora de agregar; en las demás superficies abre el detalle, como
+           antes. Cubre la tarjeta por debajo de los controles, sin anidarlos. -->
       <button
         type="button"
         class="card-hit"
         data-testid="card-hit"
         [attr.aria-label]="cardActionLabel()"
-        [attr.aria-haspopup]="canQuickAdd() && needsSelector() ? 'dialog' : null"
+        [attr.aria-haspopup]="tapAdds() && needsSelector() ? 'dialog' : null"
         (click)="onCardClick($event)"
       ></button>
       <div class="product-image">
@@ -261,18 +263,20 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
             <app-next-available-notice [next]="nextInfo" />
           }
         </div>
-        <!-- QUI-1309: ver el detalle es una acción explícita (ojo), porque
-             tocar la tarjeta agrega. -->
-        <button
-          type="button"
-          class="detail-btn"
-          data-testid="view-detail-btn"
-          [attr.aria-label]="'Ver detalle de ' + product().name"
-          title="Ver detalle"
-          (click)="onViewDetail($event)"
-        >
-          <app-icon name="eye" [size]="16"></app-icon>
-        </button>
+        <!-- QUI-1309: en la tienda en línea tocar la tarjeta agrega, así que
+             ver el detalle es una acción explícita: un enlace (ojo). -->
+        @if (add_on_tap()) {
+          <a
+            class="detail-btn"
+            data-testid="view-detail-btn"
+            [routerLink]="['/products', product().slug]"
+            [attr.aria-label]="'Ver detalle de ' + product().name"
+            title="Ver detalle"
+            (click)="$event.stopPropagation()"
+          >
+            <app-icon name="eye" [size]="16"></app-icon>
+          </a>
+        }
       </div>
     </article>
 
@@ -653,7 +657,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     }
 
     /* QUI-1309: ojo «Ver detalle», siempre visible (computador y celular),
-       en la esquina inferior derecha; el precio le deja su espacio. */
+       en la esquina inferior derecha. */
     .detail-btn {
       position: absolute;
       right: 0.6rem;
@@ -669,6 +673,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       background: var(--color-surface);
       border: 1px solid rgba(148, 163, 184, 0.28);
       border-radius: 999px;
+      text-decoration: none;
       cursor: pointer;
       transition:
         color 0.15s ease,
@@ -709,11 +714,15 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     .product-bottom {
       margin-top: auto;
       padding-top: 0.28rem;
-      padding-right: 2.4rem;
       display: flex;
       flex-direction: column;
       align-items: flex-start;
       gap: 0.14rem;
+    }
+
+    /* QUI-1309: el precio le deja su espacio al ojo (solo donde hay ojo). */
+    .product-card--add-on-tap .product-bottom {
+      padding-right: 2.4rem;
     }
 
     .price-from-label {
@@ -862,7 +871,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         height: 30px;
       }
 
-      .product-bottom {
+      .product-card--add-on-tap .product-bottom {
         padding-right: 2.1rem;
       }
 
@@ -913,6 +922,12 @@ export class ProductCardComponent {
    */
   readonly show_preparation_time = input<boolean>(false);
   readonly in_wishlist = input<boolean>(false);
+  /**
+   * QUI-1309: en la tienda en línea, tocar la tarjeta agrega a la orden y el
+   * detalle se abre con el ojo. Apagado por defecto: la landing y la página de
+   * producto conservan la tarjeta que abre el detalle.
+   */
+  readonly add_on_tap = input<boolean>(false);
   readonly add_to_cart = output<EcommerceProduct>();
   readonly toggle_wishlist = output<EcommerceProduct>();
   readonly quick_view = output<EcommerceProduct>();
@@ -938,6 +953,9 @@ export class ProductCardComponent {
 
   /** QUI-1290: selector de variantes/adiciones abierto sobre el catálogo. */
   readonly selectorOpen = signal(false);
+
+  /** QUI-1309: el agregado va en camino; un segundo toque no agrega otra vez. */
+  readonly adding = signal(false);
 
   /**
    * Detailed `next_available` (label + delta + target Date) for the off-schedule
@@ -1206,28 +1224,34 @@ export class ProductCardComponent {
     return !this.isUnavailable() && !this.tableContext.hideDineInPurchase();
   }
 
+  /** QUI-1309: tocar la tarjeta agrega (tienda en línea y producto agregable). */
+  tapAdds(): boolean {
+    return this.add_on_tap() && this.canQuickAdd();
+  }
+
   /** Nombre accesible del botón que cubre la tarjeta. */
   cardActionLabel(): string {
     const name = this.product().name;
-    return this.canQuickAdd()
+    return this.tapAdds()
       ? `${this.quickActionLabel()}: ${name}`
       : `Ver detalle de ${name}`;
   }
 
   /**
-   * QUI-1309: tocar la tarjeta hace lo mismo que la píldora (agregar, abrir
-   * el selector o agendar). Si no se puede agregar (agotado, fuera de
-   * horario, mesa sin compra en línea) abre el detalle, como antes.
+   * QUI-1309: en la tienda en línea, tocar la tarjeta hace lo mismo que la
+   * píldora (agregar, abrir el selector o agendar). En las demás superficies,
+   * o si no se puede agregar (agotado, fuera de horario, mesa sin compra en
+   * línea), abre el detalle, como antes.
    */
   onCardClick(event: Event): void {
-    if (this.canQuickAdd()) {
+    if (this.tapAdds()) {
       this.onAddToCart(event);
       return;
     }
     this.onViewDetail(event);
   }
 
-  /** QUI-1309: el ojo abre la vista de detalle completa. */
+  /** Abre la vista de detalle completa. */
   onViewDetail(event: Event): void {
     event.stopPropagation();
     event.preventDefault();
@@ -1283,6 +1307,7 @@ export class ProductCardComponent {
   onAddToCart(event: Event): void {
     event.stopPropagation();
     event.preventDefault();
+    if (this.adding()) return;
     if (this.product().requires_booking && this.product().product_type === 'service') {
       this.router.navigate(['/book', this.product().id]);
       return;
@@ -1296,10 +1321,16 @@ export class ProductCardComponent {
     // Chokepoint (D3): mesa-vs-cart routing + mesa success/error toast live in
     // `cartService.addProduct`. We keep only the local qty-stepper reset here
     // (the qty signal is component-local, can't live in the service).
-    const result = this.cartService.addProduct(
+    const added = this.cartService.addProduct(
       this.product().id,
       this.qtyToAdd(),
     );
+    // QUI-1309: mientras la petición va en camino, la tarjeta y la píldora no
+    // vuelven a agregar (doble toque en el celular).
+    if (added) this.adding.set(true);
+    const result = added
+      ? added.pipe(finalize(() => this.adding.set(false)))
+      : undefined;
     if (result && this.tableContext.isOpenTab()) {
       // Mesa path: addProduct routes to tableContext.addOrder. We do NOT emit
       // `add_to_cart` upstream — the parent container would otherwise call

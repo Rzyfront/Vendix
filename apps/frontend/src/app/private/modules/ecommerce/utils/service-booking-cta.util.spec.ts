@@ -12,35 +12,51 @@ describe('service-booking-cta.util (QUI-1162)', () => {
   });
 
   describe('productDetailCtaLabels', () => {
-    it('un servicio no agendable se compra como producto: «Pagar» y «Agregar a la orden», nunca «Agendar»', () => {
+    const order = { orderFlow: true };
+
+    it('un servicio no agendable se compra como producto, nunca «Agendar»', () => {
       expect(productDetailCtaLabels({ bookableService: false, service: true, outOfStock: false })).toEqual({
-        buyNow: 'Pagar',
-        addToCart: 'Agregar a la orden',
+        buyNow: 'Comprar ahora',
+        addToCart: 'Añadir',
       });
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: true, outOfStock: false, ...order }),
+      ).toEqual({ buyNow: 'Pagar', addToCart: 'Agregar a la orden' });
     });
 
     it('un servicio no agendable no se muestra agotado aunque no tenga existencias', () => {
       expect(productDetailCtaLabels({ bookableService: false, service: true, outOfStock: true })).toEqual({
-        buyNow: 'Pagar',
-        addToCart: 'Agregar a la orden',
+        buyNow: 'Comprar ahora',
+        addToCart: 'Añadir',
       });
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: true, outOfStock: true, ...order }),
+      ).toEqual({ buyNow: 'Pagar', addToCart: 'Agregar a la orden' });
     });
 
-    it('un servicio agendable sigue diciendo «Agendar ahora» y «Agendar»', () => {
-      expect(productDetailCtaLabels({ bookableService: true, service: true, outOfStock: false })).toEqual({
-        buyNow: 'Agendar ahora',
-        addToCart: 'Agendar',
-      });
+    it('un servicio agendable sigue diciendo «Agendar ahora» y «Agendar» en toda superficie', () => {
+      for (const orderFlow of [false, true]) {
+        expect(
+          productDetailCtaLabels({ bookableService: true, service: true, outOfStock: false, orderFlow }),
+        ).toEqual({ buyNow: 'Agendar ahora', addToCart: 'Agendar' });
+      }
     });
 
-    it('un producto físico conserva «Agotado» sin existencias y «Agregar a la orden» / «Pagar» con ellas (QUI-1309)', () => {
-      expect(productDetailCtaLabels({ bookableService: false, service: false, outOfStock: true })).toEqual({
-        buyNow: 'Agotado',
-        addToCart: 'Agotado',
-      });
+    it('un producto físico sin existencias dice «Agotado» en toda superficie', () => {
+      for (const orderFlow of [false, true]) {
+        expect(
+          productDetailCtaLabels({ bookableService: false, service: false, outOfStock: true, orderFlow }),
+        ).toEqual({ buyNow: 'Agotado', addToCart: 'Agotado' });
+      }
+    });
+
+    it('QUI-1309: en la tienda en línea dice «Agregar a la orden» / «Pagar»; en las demás, «Comprar ahora» / «Añadir»', () => {
+      expect(
+        productDetailCtaLabels({ bookableService: false, service: false, outOfStock: false, ...order }),
+      ).toEqual({ buyNow: 'Pagar', addToCart: 'Agregar a la orden' });
       expect(productDetailCtaLabels({ bookableService: false, service: false, outOfStock: false })).toEqual({
-        buyNow: 'Pagar',
-        addToCart: 'Agregar a la orden',
+        buyNow: 'Comprar ahora',
+        addToCart: 'Añadir',
       });
     });
   });

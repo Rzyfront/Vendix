@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { Router, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 
 import {
   CatalogService,
@@ -115,8 +116,15 @@ export class MenusPageComponent implements OnInit {
     return ADD_TO_ORDER_LABEL;
   }
 
-  /** En mesa, un plato se está enviando: los demás botones rápidos esperan. */
+  /**
+   * QUI-1309: un agregado de la tienda va en camino; un segundo toque (doble
+   * toque en el celular) no agrega otra vez.
+   */
+  readonly addingToCart = signal(false);
+
+  /** Un plato se está enviando (tienda o mesa): los demás botones rápidos esperan. */
   quickAddBusy(): boolean {
+    if (this.addingToCart()) return true;
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
@@ -397,7 +405,8 @@ export class MenusPageComponent implements OnInit {
     }
     const done = () => this.confirmAdded();
     if (result) {
-      result.subscribe({
+      this.addingToCart.set(true);
+      result.pipe(finalize(() => this.addingToCart.set(false))).subscribe({
         next: done,
         error: (err) => this.toastService.error(parseApiError(err).userMessage),
       });

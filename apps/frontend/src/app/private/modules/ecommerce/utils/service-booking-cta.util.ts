@@ -21,6 +21,11 @@ export interface ProductDetailCtaInput {
   service: boolean;
   /** A product without stock that is not sold on demand. */
   outOfStock: boolean;
+  /**
+   * QUI-1309: online store order flow (see `store-order-flow.util`). Off in
+   * the product page, landing, service and booking apps.
+   */
+  orderFlow?: boolean;
 }
 
 export interface ProductDetailCtaLabels {
@@ -29,11 +34,13 @@ export interface ProductDetailCtaLabels {
 }
 
 /**
- * Labels of the product page buttons. QUI-1309: the large button adds to the
- * order (`addToCart`) and the small one pays right away (`buyNow`).
+ * Labels of the product page buttons. QUI-1309: in the online store order
+ * flow the large button adds to the order (`addToCart`) and the small one
+ * pays right away (`buyNow`); elsewhere they keep «Comprar ahora» / «Añadir».
  */
 export function productDetailCtaLabels(input: ProductDetailCtaInput): ProductDetailCtaLabels {
   if (input.bookableService) return { buyNow: 'Agendar ahora', addToCart: 'Agendar' };
   if (!input.service && input.outOfStock) return { buyNow: 'Agotado', addToCart: 'Agotado' };
-  return { buyNow: 'Pagar', addToCart: ADD_TO_ORDER_LABEL };
+  if (input.orderFlow) return { buyNow: 'Pagar', addToCart: ADD_TO_ORDER_LABEL };
+  return { buyNow: 'Comprar ahora', addToCart: 'Añadir' };
 }

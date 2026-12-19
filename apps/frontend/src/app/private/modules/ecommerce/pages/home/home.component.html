@@ -25,6 +25,7 @@
           @for (product of featured_products(); track product.id) {
             <app-product-card
               [product]="product"
+              [add_on_tap]="true"
               [show_preparation_time]="show_preparation_time()"
               [show_shipping_badge]="shipping_badge_enabled()"
               [in_wishlist]="isInWishlist(product.id)"
@@ -167,6 +168,7 @@
               @for (product of featured_products(); track product.id) {
                 <app-product-card
                   [product]="product"
+                  [add_on_tap]="true"
                   [show_preparation_time]="show_preparation_time()"
                   [show_shipping_badge]="shipping_badge_enabled()"
                   [in_wishlist]="isInWishlist(product.id)"

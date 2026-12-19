@@ -488,6 +488,9 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     const eyes = Array.from(el.querySelectorAll('[data-testid="dish-view-detail-btn"]'));
     expect(eyes.length).toBe(2);
     expect(eyes[0].getAttribute('aria-label')).toBe('Ver detalle de Plato 1101');
+    // El ojo es un enlace real (otra pestaña, pulsación larga, rastreable).
+    expect(eyes[0].tagName).toBe('A');
+    expect(eyes[0].getAttribute('href')).toBe('/products/plato-1101');
   });
 
   it('QUI-1309: en la mesa, mientras se envía un plato, el toque en la tarjeta también espera', async () => {
@@ -656,7 +659,33 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('QUI-1309: el ojo abre el detalle y no agrega', () => {
+  it('QUI-1309: un doble toque mientras se agrega no agrega dos veces', () => {
+    const pending = new Subject<{ success: boolean }>();
+    addProduct.and.returnValue(pending.asObservable());
+
+    component.onCardClick(new Event('click'), makeItem(1));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(1);
+    expect(component.quickAddBusy()).toBeTrue();
+
+    pending.next({ success: true });
+    pending.complete();
+    expect(component.quickAddBusy()).toBeFalse();
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+
+    addProduct.and.returnValue(of({ success: true }));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledTimes(2);
+  });
+
+  it('QUI-1309: si el agregado falla, el plato vuelve a quedar disponible', () => {
+    addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
+    component.onCardClick(new Event('click'), makeItem(1));
+    expect(toastError).toHaveBeenCalled();
+    expect(component.quickAddBusy()).toBeFalse();
+  });
+
+  it('QUI-1309: abrir el detalle (respaldo de la tarjeta) no agrega', () => {
     component.onViewDetail(new Event('click'), makeItem(5));
     expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'plato-5']);
     expect(addProduct).not.toHaveBeenCalled();
