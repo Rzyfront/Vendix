@@ -40,8 +40,17 @@ import {
   isDesignChatAppKind,
 } from './vex-design.types';
 
-/** Herramientas permitidas en los turnos del chat de diseño del editor. */
-const DESIGN_TURN_TOOLS: string[] = [...VEX_DESIGN_TOOL_NAMES, FINISH_TURN_TOOL];
+/**
+ * Herramientas permitidas en los turnos del chat de diseño del editor.
+ * QUI-1294: incluye `get_store_settings` (solo lectura, gated por permisos del
+ * usuario) para que Vex pueda consultar el `branding`/colores de la tienda
+ * antes de afirmar que no los conoce.
+ */
+const DESIGN_TURN_TOOLS: string[] = [
+  ...VEX_DESIGN_TOOL_NAMES,
+  'get_store_settings',
+  FINISH_TURN_TOOL,
+];
 
 /**
  * Apps F4 — endpoints del chat lateral de diseño con Vex en el constructor de

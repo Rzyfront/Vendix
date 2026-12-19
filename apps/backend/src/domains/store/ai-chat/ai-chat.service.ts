@@ -144,6 +144,10 @@ import {
   findUnnarratedDecidedBatch,
   isDecidedBatchStatus,
 } from './batch-continuation.util';
+import {
+  FIRST_TURN_GREETING_SYSTEM_NOTE,
+  buildFirstTurnGreeting,
+} from './first-turn-greeting';
 
 /**
  * Conversation state key for the tie-breaker reading of the person's reply
@@ -1270,6 +1274,14 @@ export class AIChatService {
     // this is the frame the person is waiting on. The writes below cost a few
     // milliseconds each, but they are milliseconds spent in the only window
     // where the user is hearing nothing at all.
+    // QUI-1294: when this first Vex turn will emit the immediate greeting,
+    // skip the generic voice filler so voice mode speaks the greeting once
+    // instead of a filler followed by the greeting.
+    const plannedFirstTurnGreeting = this.planFirstTurnGreeting(
+      this.turnAgentKey(conversation),
+      conversation,
+      intent,
+    );
     let voice: VexiSpeechTurn | null = null;
     const voiceGate = intent.speak
       ? await this.resolveTurnVoice(
@@ -1293,20 +1305,22 @@ export class AIChatService {
         signal?.addEventListener('abort', () => turn.abort(), { once: true });
       }
 
-      // `previous` es lo que hacía falta para que la rotación existiera de
-      // verdad: sin él `pickFiller` recibía undefined, resolvía el índice
-      // anterior en -1 y devolvía SIEMPRE la primera frase del banco. Las otras
-      // trece estaban escritas, sintetizadas y pinneadas en caché, y ninguna se
-      // oía nunca.
-      const previousFiller = this.speech.lastFiller(conversationId);
-      const filler = await voice.filler(previousFiller);
-      if (filler) {
-        // Se recuerda al emitirla, no al cerrar el turno. Un turno cuyo
-        // transporte se cae no llega al cierre, y ese es precisamente el caso en
-        // que el reintento no debe repetir la misma muletilla que la persona ya
-        // escuchó hace dos segundos.
-        this.speech.rememberFiller(conversationId, voice.usedFiller());
-        yield filler;
+      if (!plannedFirstTurnGreeting) {
+        // `previous` es lo que hacía falta para que la rotación existiera de
+        // verdad: sin él `pickFiller` recibía undefined, resolvía el índice
+        // anterior en -1 y devolvía SIEMPRE la primera frase del banco. Las otras
+        // trece estaban escritas, sintetizadas y pinneadas en caché, y ninguna se
+        // oía nunca.
+        const previousFiller = this.speech.lastFiller(conversationId);
+        const filler = await voice.filler(previousFiller);
+        if (filler) {
+          // Se recuerda al emitirla, no al cerrar el turno. Un turno cuyo
+          // transporte se cae no llega al cierre, y ese es precisamente el caso en
+          // que el reintento no debe repetir la misma muletilla que la persona ya
+          // escuchó hace dos segundos.
+          this.speech.rememberFiller(conversationId, voice.usedFiller());
+          yield filler;
+        }
       }
     }
 
@@ -1370,6 +1384,22 @@ export class AIChatService {
           agentKey,
           intent.design_context ? 'design' : intent.speak ? 'voice' : 'text',
         );
+    // QUI-1294: immediate first-turn greeting emitted BEFORE compaction,
+    // snapshot building, durable session open, and the main model call — zero
+    // LLM cost, zero extra plan request, spoken once in voice mode.
+    let emittedGreeting: string | null = null;
+    if (!guardCut && plannedFirstTurnGreeting) {
+      emittedGreeting = plannedFirstTurnGreeting;
+      yield { type: 'text', content: `${emittedGreeting}\n\n` };
+      if (voice) {
+        voice.push(emittedGreeting);
+        const drained =
+          typeof voice.drainOrdered === 'function'
+            ? voice.drainOrdered()
+            : voice.drain();
+        for (const frame of drained) yield frame;
+      }
+    }
     // T22: hilos largos de Vex se resumen antes de armar la ventana; el frame
     // le avisa a la UI («Resumí la conversación anterior»).
     const compaction = guardCut
@@ -1473,9 +1503,10 @@ export class AIChatService {
           ? await this.findUnnarratedDecidedBatchForTurn(conversation, userId)
           : null;
       if (preemptedBatch) handledBatchId = preemptedBatch.id;
-      const turnSystemNotes = preemptedBatch
-        ? [buildBatchContextNote(preemptedBatch)]
-        : undefined;
+      const notes: string[] = [];
+      if (preemptedBatch) notes.push(buildBatchContextNote(preemptedBatch));
+      if (emittedGreeting) notes.push(FIRST_TURN_GREETING_SYSTEM_NOTE);
+      const turnSystemNotes = notes.length > 0 ? notes : undefined;
       const goal = intent.design_context?.prompt_context
         ? `${intent.design_context.prompt_context}\n\nSolicitud del dueño:\n${baseGoal}`
         : baseGoal;
@@ -1761,10 +1792,15 @@ export class AIChatService {
       ? ((doneChunk as AIStreamChunk | null)?.context_budget ??
         this.estimateTurnBudget(conversation, intent.content))
       : undefined;
+    const persistedContent = emittedGreeting
+      ? fullContent
+        ? `${emittedGreeting}\n\n${fullContent}`
+        : emittedGreeting
+      : fullContent;
     const turnBudget = openingBudget
       ? withAnswerRow(
           openingBudget,
-          fullContent,
+          persistedContent,
           toolsUsed.map((tool) => ({
             name: tool.name,
             result: tool.result,
@@ -1775,7 +1811,7 @@ export class AIChatService {
       : undefined;
     let assistantMessage: { id: number } | null = null;
     if (
-      fullContent ||
+      persistedContent ||
       vexMetadata ||
       execution ||
       objective ||
@@ -1790,9 +1826,10 @@ export class AIChatService {
       const metadata = {
         ...{ stream_id: streamId },
         ...(guardCut ? { guardrail: guardrailMark(guardCut) } : {}),
+        ...(emittedGreeting ? { first_turn_greeting: true } : {}),
         ...(pendingProposal ? { pending_confirmation: pendingProposal } : {}),
         ...(pendingContinuation
-          ? { pending_continuation: true, pending_text: fullContent }
+          ? { pending_continuation: true, pending_text: persistedContent }
           : {}),
         ...vexMetadata,
         // T21: lo que el anillo pinta tras recargar y lo que decide la
@@ -1814,7 +1851,7 @@ export class AIChatService {
         data: {
           conversation_id: conversationId,
           role: 'assistant',
-          content: fullContent,
+          content: persistedContent,
           tokens_used: totalTokens,
           // Costo real que informa el motor en `done`; 0 solo si falta.
           cost_usd: (doneChunk as AIStreamChunk | null)?.cost_usd ?? 0,
@@ -3441,6 +3478,31 @@ export class AIChatService {
       }
     }
     return lastAssistant;
+  }
+
+  /**
+   * QUI-1294: returns the immediate first-turn greeting for a new Vex
+   * conversation, or `null` on subsequent turns, continuations, design chats,
+   * retries after a prior greeting, or greeting-only messages.
+   */
+  private planFirstTurnGreeting(
+    agentKey: string | null | undefined,
+    conversation: ConversationWithMessages,
+    intent: {
+      content?: string;
+      continuation?: string;
+      design_context?: unknown;
+    },
+  ): string | null {
+    if (agentKey !== VEX_AGENT_KEY) return null;
+    if (intent.continuation || intent.design_context) return null;
+    if (!noRealTurnYet(conversation.messages ?? [])) return null;
+    const alreadyGreeted = (conversation.messages ?? []).some((m) => {
+      const meta = m.metadata as Record<string, unknown> | null | undefined;
+      return meta?.first_turn_greeting === true;
+    });
+    if (alreadyGreeted) return null;
+    return buildFirstTurnGreeting(intent.content, conversation.id);
   }
 
   private hasBatchContinuationMessage(

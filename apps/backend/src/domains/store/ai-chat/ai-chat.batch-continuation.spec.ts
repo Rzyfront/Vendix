@@ -165,7 +165,7 @@ function buildHarness(opts: {
     },
   };
 
-  const runAgentStream = jest.fn(async function* () {
+  const runAgentStream = jest.fn(async function* (_params?: any) {
     if (opts.agentThrows) throw new Error('provider down');
     const text =
       opts.agentText ??
