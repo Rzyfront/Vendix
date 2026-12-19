@@ -20,12 +20,15 @@
     (keydown)="onKeydown($event)"
     (scroll)="onScroll()">
     @for (tab of tabs(); track tab.id) {
+      @if (tab.dividerBefore) {
+        <span class="scrollable-tabs-divider" aria-hidden="true"></span>
+      }
       <button
         #tab_button
         type="button"
         class="scrollable-tab"
-        [class.scrollable-tab--active]="activeTab() === tab.id"
-        [class.scrollable-tab--inactive]="activeTab() !== tab.id"
+        [class.scrollable-tab--active]="isActive(tab.id)"
+        [class.scrollable-tab--inactive]="!isActive(tab.id)"
         [attr.data-tab-id]="tab.id"
         [attr.data-testid]="tabTestIdPrefix() ? tabTestIdPrefix() + tab.id : null"
         [attr.id]="panelId() ? tabElementId(tab.id) : null"
@@ -40,6 +43,8 @@
         <span>{{ tab.label }}</span>
       </button>
     }
+    <!-- Optional trailing content inside the row (e.g. loading / retry). -->
+    <ng-content />
   </nav>
 
   <!-- Right scroll arrow -->

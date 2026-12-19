@@ -1,0 +1,208 @@
+import { CUSTOM_ELEMENTS_SCHEMA, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+
+import { ProductListComponent } from './product-list.component';
+import {
+  ScrollableTabsComponent,
+  IconComponent,
+} from '../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ProductQueryDto } from '../../interfaces';
+import { TOP_CATEGORIES_LIMIT } from './product-list.constants';
+
+// QUI-1315 · Como administrador de la tienda, quiero filtrar la lista de
+// productos con un solo toque por naturaleza (Todos/Venta/Insumos/Uso interno)
+// y por mis categorías principales, para encontrar rápido lo que más vendo.
+describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
+  let fixture: ComponentFixture<ProductListComponent>;
+  let component: ProductListComponent;
+  let root: HTMLElement;
+  let emitted: Partial<ProductQueryDto>[];
+  let searches: string[];
+  let retries: number;
+
+  const TOP = [
+    { id: 7, name: 'Postres' },
+    { id: 3, name: 'Bebidas' },
+  ];
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [ProductListComponent],
+      providers: [
+        { provide: AuthFacade, useValue: { isHospitality: signal(false) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { format: (value: number) => String(value) },
+        },
+      ],
+    })
+      // Solo la fila de filtros se renderiza de verdad: el resto de la
+      // pantalla (tarjeta, buscador, tabla) no es lo que se prueba aquí.
+      .overrideComponent(ProductListComponent, {
+        set: {
+          imports: [ScrollableTabsComponent, IconComponent],
+          schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        },
+      })
+      .compileComponents();
+
+    fixture = TestBed.createComponent(ProductListComponent);
+    component = fixture.componentInstance;
+    root = fixture.nativeElement as HTMLElement;
+    emitted = [];
+    searches = [];
+    retries = 0;
+    component.filter.subscribe((query) => emitted.push(query));
+    component.search.subscribe((term) => searches.push(term));
+    component.retryTopCategories.subscribe(() => retries++);
+    fixture.componentRef.setInput('natureCounts', {
+      sale: 10,
+      supply: 4,
+      internal_use: 1,
+    });
+    fixture.componentRef.setInput('topCategories', TOP);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  });
+
+  const pills = () =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>('button.scrollable-tab'));
+  const pill = (label: string) =>
+    pills().find((b) => b.textContent!.trim().startsWith(label))!;
+  const activeLabels = () =>
+    pills()
+      .filter((b) => b.classList.contains('scrollable-tab--active'))
+      .map((b) => b.textContent!.trim());
+  const tap = (label: string) => {
+    pill(label).click();
+    fixture.detectChanges();
+  };
+  const lastQuery = () => emitted[emitted.length - 1];
+
+  it('pone la fila sin padding, directamente en la tarjeta', () => {
+    const row = root.querySelector('app-scrollable-tabs')!;
+    expect(row.parentElement!.tagName).toBe('APP-CARD');
+    expect(root.querySelector('.md\\:px-6.pt-1')).toBeNull();
+  });
+
+  it('muestra en una sola fila la naturaleza y luego las categorías principales, separadas', () => {
+    expect(pills().map((b) => b.textContent!.trim())).toEqual([
+      'Todos (15)',
+      'Venta (10)',
+      'Insumos (4)',
+      'Uso interno (1)',
+      'Postres',
+      'Bebidas',
+    ]);
+    const dividers = root.querySelectorAll('.scrollable-tabs-divider');
+    expect(dividers.length).toBe(1);
+    expect((dividers[0].nextElementSibling as HTMLElement).textContent!.trim()).toBe(
+      'Postres',
+    );
+    expect(activeLabels()).toEqual(['Venta (10)']);
+  });
+
+  it('tocar una categoría filtra con el mismo category_id del menú y conserva la naturaleza', () => {
+    tap('Postres');
+
+    expect(lastQuery()).toEqual({ category_id: 7, usage_nature: 'sale' });
+    expect(component.filterValues()['category_id']).toBe('7');
+    expect(activeLabels()).toEqual(['Venta (10)', 'Postres']);
+  });
+
+  it('tocar la misma categoría otra vez la quita', () => {
+    tap('Postres');
+    tap('Postres');
+
+    expect(lastQuery()).toEqual({ usage_nature: 'sale' });
+    expect(component.filterValues()['category_id']).toBeUndefined();
+    expect(activeLabels()).toEqual(['Venta (10)']);
+  });
+
+  it('tocar otra categoría la reemplaza (una sola a la vez)', () => {
+    tap('Postres');
+    tap('Bebidas');
+
+    expect(lastQuery()).toEqual({ category_id: 3, usage_nature: 'sale' });
+    expect(activeLabels()).toEqual(['Venta (10)', 'Bebidas']);
+  });
+
+  it('se combina con la naturaleza: cambiar a Insumos conserva la categoría', () => {
+    tap('Postres');
+    tap('Insumos');
+
+    expect(lastQuery()).toEqual({ category_id: 7, usage_nature: 'supply' });
+    expect(activeLabels()).toEqual(['Insumos (4)', 'Postres']);
+  });
+
+  it('«Todos» quita la categoría y la naturaleza', () => {
+    tap('Postres');
+    tap('Todos');
+
+    expect(lastQuery()).toEqual({});
+    expect(component.filterValues()['category_id']).toBeUndefined();
+    expect(activeLabels()).toEqual(['Todos (15)']);
+  });
+
+  it('se combina con la búsqueda: tocar una categoría no borra lo buscado', () => {
+    component.onSearchChange('pan');
+    tap('Bebidas');
+
+    expect(searches).toEqual(['pan']);
+    expect(component.searchTerm).toBe('pan');
+    expect(lastQuery()).toEqual({ category_id: 3, usage_nature: 'sale' });
+  });
+
+  it('la categoría elegida en el menú de opciones se marca en la fila', () => {
+    component.onFilterChange({ category_id: '3' });
+    fixture.detectChanges();
+
+    expect(lastQuery()).toEqual({ category_id: 3, usage_nature: 'sale' });
+    expect(activeLabels()).toEqual(['Venta (10)', 'Bebidas']);
+  });
+
+  it('«Limpiar todo» del menú también quita la categoría de la fila', () => {
+    tap('Postres');
+    component.clearFilters();
+    fixture.detectChanges();
+
+    expect(lastQuery()).toEqual({ usage_nature: 'sale' });
+    expect(activeLabels()).toEqual(['Venta (10)']);
+  });
+
+  it('mientras cargan las categorías, muestra un esqueleto y la naturaleza sigue funcionando', () => {
+    fixture.componentRef.setInput('topCategories', []);
+    fixture.componentRef.setInput('topCategoriesStatus', 'loading');
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="top-categories-loading"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="top-categories-retry"]')).toBeNull();
+    tap('Insumos');
+    expect(lastQuery()).toEqual({ usage_nature: 'supply' });
+  });
+
+  it('si fallan las categorías, ofrece reintentar sin romper la fila ni la lista', () => {
+    fixture.componentRef.setInput('topCategories', []);
+    fixture.componentRef.setInput('topCategoriesStatus', 'error');
+    fixture.componentRef.setInput('products', [
+      { id: 1, name: 'Pan', base_price: 1000, state: 'active' },
+    ]);
+    fixture.detectChanges();
+
+    expect(root.querySelector('[data-testid="top-categories-loading"]')).toBeNull();
+    const retry = root.querySelector<HTMLButtonElement>(
+      '[data-testid="top-categories-retry"]',
+    )!;
+    expect(retry.textContent!.trim()).toBe('Reintentar categorías');
+    retry.click();
+    expect(retries).toBe(1);
+    expect(root.querySelector('app-responsive-data-view')).not.toBeNull();
+    expect(pills().map((b) => b.textContent!.trim())[0]).toBe('Todos (15)');
+  });
+
+  it('pide un número compacto de categorías', () => {
+    expect(TOP_CATEGORIES_LIMIT).toBe(8);
+  });
+});

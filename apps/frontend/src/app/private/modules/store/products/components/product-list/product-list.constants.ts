@@ -32,3 +32,14 @@ export const ALL_NATURES_TAB = 'all' as const;
 export const PRODUCT_LIST_DEFAULT_QUERY = {
   usage_nature: 'sale',
 } as const;
+
+/**
+ * QUI-1315 — filtros rápidos por categoría en la fila de la naturaleza.
+ * Pocas categorías (la fila es compacta) y un prefijo para distinguir su id
+ * del de las pestañas de naturaleza en el mismo `app-scrollable-tabs`.
+ */
+export const TOP_CATEGORIES_LIMIT = 8;
+export const CATEGORY_TAB_PREFIX = 'cat:';
+
+/** Estado de la carga de las categorías principales. */
+export type TopCategoriesStatus = 'loading' | 'ready' | 'error';
