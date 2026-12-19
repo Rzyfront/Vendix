@@ -6,7 +6,6 @@ import {
   MinLength,
   MaxLength,
   Min,
-  Max,
   IsEnum,
   IsBoolean,
   IsIn,
@@ -256,22 +255,20 @@ export interface CategoryProductIdsResult {
 
 /**
  * QUI-1315 — Categorías principales para los filtros rápidos de la lista de
- * productos. Pocas por diseño: la fila es compacta.
+ * productos. Sin `limit` se devuelven todas las de la tienda (la fila tiene
+ * desplazamiento horizontal); con `limit` se recorta como antes.
  */
-export const TOP_SELLING_CATEGORIES_DEFAULT_LIMIT = 8;
-export const TOP_SELLING_CATEGORIES_MAX_LIMIT = 20;
-
 export class TopSellingCategoriesQueryDto {
   @ApiPropertyOptional({
-    example: TOP_SELLING_CATEGORIES_DEFAULT_LIMIT,
-    description: `Cuántas categorías devolver (1 a ${TOP_SELLING_CATEGORIES_MAX_LIMIT})`,
+    example: 8,
+    description:
+      'Cuántas categorías devolver (1 o más). Si se omite: todas las categorías de la tienda con productos no archivados.',
   })
   @IsOptional()
   @Transform(({ value }) => parseInt(value))
   @IsInt()
   @Min(1)
-  @Max(TOP_SELLING_CATEGORIES_MAX_LIMIT)
-  limit?: number = TOP_SELLING_CATEGORIES_DEFAULT_LIMIT;
+  limit?: number;
 }
 
 /** Una categoría principal: sin montos, solo lo que el filtro necesita. */

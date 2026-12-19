@@ -43,7 +43,6 @@ import { ProductListComponent } from './components/product-list/product-list.com
 // el mismo literal en sus archivos, y desincronizarse era trivial.
 import {
   PRODUCT_LIST_DEFAULT_QUERY,
-  TOP_CATEGORIES_LIMIT,
   TopCategoriesStatus,
 } from './components/product-list/product-list.constants';
 import {
@@ -380,7 +379,7 @@ export class ProductsComponent {
   loadTopCategories(): void {
     this.topCategoriesStatus.set('loading');
     this.categoriesService
-      .getTopSellingCategories(TOP_CATEGORIES_LIMIT)
+      .getTopSellingCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (categories) => {

@@ -1228,6 +1228,21 @@ describe('CategoriesService', () => {
       ]);
     });
 
+    it('returns every category of the store when no limit is given (more than 10)', async () => {
+      const twelve = Array.from({ length: 12 }, (_, i) =>
+        category(i + 1, `Cat ${String(i + 1).padStart(2, '0')}`, 12 - i),
+      );
+      mockPrismaService.categories.findMany.mockResolvedValue(twelve);
+      queryRaw.mockResolvedValue([]);
+
+      const result = await service.getTopSelling();
+
+      expect(result).toHaveLength(12);
+      expect(result.map((c) => c.id)).toEqual([
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+      ]);
+    });
+
     it('falls back to product count (then name) when the store has no sales', async () => {
       mockPrismaService.categories.findMany.mockResolvedValue([
         category(1, 'Zapatos', 4),
@@ -1399,16 +1414,17 @@ describe('CategoriesService', () => {
       return { dto, errors: validateSync(dto) };
     };
 
-    it('defaults to 8 categories', () => {
+    it('does not cap when limit is omitted (all categories of the store)', () => {
       const { dto, errors } = validate({});
       expect(errors).toHaveLength(0);
-      expect(dto.limit).toBe(8);
+      expect(dto.limit).toBeUndefined();
     });
 
-    it('accepts a query-string limit and rejects one out of 1..20', () => {
+    it('accepts a query-string limit (no 20 cap) and rejects values below 1', () => {
       expect(validate({ limit: '5' }).dto.limit).toBe(5);
+      expect(validate({ limit: '25' }).errors).toHaveLength(0);
+      expect(validate({ limit: '25' }).dto.limit).toBe(25);
       expect(validate({ limit: '0' }).errors).not.toHaveLength(0);
-      expect(validate({ limit: '21' }).errors).not.toHaveLength(0);
     });
   });
 });

@@ -1122,9 +1122,6 @@ export function scannedPriceTierIdOf(product: {
 export class PosProductSelectionComponent {
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
   private static readonly GRID_PAGE_SIZE = 20;
-  /** QUI-1315 — categorías principales en la barra (además de «Todos»). */
-  private static readonly TOP_CATEGORY_PILLS_LIMIT = 8;
-
   private destroyRef = inject(DestroyRef);
   readonly loading = signal(false);
   readonly searchQuery = signal('');
@@ -1527,9 +1524,7 @@ export class PosProductSelectionComponent {
   private loadTopCategories(): void {
     this.topCategoriesStatus.set('loading');
     this.categoriesService
-      .getTopSellingCategories(
-        PosProductSelectionComponent.TOP_CATEGORY_PILLS_LIMIT,
-      )
+      .getTopSellingCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (top) => {
@@ -1552,7 +1547,6 @@ export class PosProductSelectionComponent {
           all,
           ...this.categories()
             .filter((cat) => cat.id !== '')
-            .slice(0, PosProductSelectionComponent.TOP_CATEGORY_PILLS_LIMIT)
             .map((cat) => ({ id: String(cat.id), name: cat.name })),
         ];
       default:
