@@ -683,6 +683,15 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     return [
+      // QUI-1302 (hotfix 18-dic): acceso directo al detalle de la orden de la
+      // sesión. Solo visible cuando la sesión ya tiene orden.
+      {
+        id: 'view-order',
+        label: 'Ver orden',
+        icon: 'file-text',
+        variant: 'secondary',
+        visible: !!this.session()?.order_id,
+      },
       {
         id: 'close',
         label: 'Cerrar mesa',
@@ -2227,6 +2236,15 @@ export class TableSessionPageComponent implements OnInit {
 
   onHeaderAction(actionId: string): void {
     switch (actionId) {
+      case 'view-order': {
+        const orderId = this.session()?.order_id;
+        if (orderId) {
+          void this.router.navigate(['/admin/orders', orderId], {
+            queryParams: { return_to: this.router.url },
+          });
+        }
+        return;
+      }
       case 'close':
         this.closeSession();
         return;
