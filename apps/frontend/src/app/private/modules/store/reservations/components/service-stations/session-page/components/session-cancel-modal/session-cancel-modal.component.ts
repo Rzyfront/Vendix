@@ -5,6 +5,7 @@ import {
   ButtonComponent,
   InputComponent,
   ModalComponent,
+  ReasonChipsComponent,
   SelectorComponent,
   SelectorOption,
   TextareaComponent,
@@ -28,7 +29,7 @@ import {
 @Component({
   selector: 'app-session-cancel-modal',
   standalone: true,
-  imports: [FormsModule, CurrencyPipe, ButtonComponent, InputComponent, ModalComponent, SelectorComponent, TextareaComponent],
+  imports: [FormsModule, CurrencyPipe, ButtonComponent, InputComponent, ModalComponent, ReasonChipsComponent, SelectorComponent, TextareaComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -49,6 +50,11 @@ import {
           [ngModel]="reason()"
           (ngModelChange)="reason.set($event ?? '')"
           placeholder="Ej. el cliente no llegó"
+        />
+        <app-reason-chips
+          [selected]="reason()"
+          [disabled]="submitting()"
+          (picked)="reason.set($event)"
         />
 
         @if (balance() > 0) {
