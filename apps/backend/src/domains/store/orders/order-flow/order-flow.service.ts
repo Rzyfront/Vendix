@@ -465,6 +465,18 @@ type ReservationGroup = {
 /** Marcador de un `sale` ya compensado y desvinculado de su pago (BL-1). */
 const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
 
+/**
+ * `commitCouponUseForOrder` rechazó porque el cupón ya no tiene usos: agotado
+ * al leerlo, o agotado por otro cobro entre la lectura y el incremento.
+ */
+function isCouponOutOfUses(error: unknown): boolean {
+  if (!(error instanceof VendixHttpException)) return false;
+  if (error.errorCode !== ErrorCodes.ORD_EDIT_COUPON_COMMIT_001.code) return false;
+  const stage = (error.getResponse() as { details?: { stage?: string } })
+    .details?.stage;
+  return stage === 'commit_coupon_exhausted' || stage === 'commit_coupon_race';
+}
+
 @Injectable()
 export class OrderFlowService {
   private readonly logger = new Logger(OrderFlowService.name);
@@ -11308,6 +11320,7 @@ export class OrderFlowService {
     const stuck = await this.getOrder(orderId);
     if (opts.zeroTotalGuards) {
       await this.assertZeroTotalDraftIsFree(stuck);
+      await this.commitCouponUseWithoutPayment(stuck);
     }
     if (stuck.state === 'draft') {
       await this.promoteDraftToCreated(orderId, stuck.store_id);
@@ -11319,6 +11332,39 @@ export class OrderFlowService {
       await this.updateOrderState(orderId, 'processing', {});
       stepsExecuted.push('process');
     }
+  }
+
+  /**
+   * QUI-1307 — la orden de $0 se cierra sin pasar por `flow/pay`, que es donde
+   * se registra el uso del cupón. Se registra aquí, ANTES de cambiar el estado:
+   * un cupón agotado bloquea el cierre (la orden queda como estaba) en vez de
+   * regalar otra venta completa. La fila de la orden se bloquea para que un
+   * doble clic no cuente el uso dos veces; `commitCouponUseForOrder` ya es
+   * idempotente por `(order_id, coupon_id)`.
+   */
+  private async commitCouponUseWithoutPayment(order: {
+    id: number;
+    store_id: number;
+    coupon_id?: number | null;
+  }): Promise<void> {
+    if (!order.coupon_id) return;
+    const afterCommit: Array<() => Promise<void>> = [];
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await lockOrderLifecycle(tx, order.id, order.store_id);
+        await this.commitCouponUseForOrder(order.id, tx, afterCommit);
+      });
+    } catch (error) {
+      if (isCouponOutOfUses(error)) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001,
+          undefined,
+          { coupon_id: order.coupon_id },
+        );
+      }
+      throw error;
+    }
+    for (const run of afterCommit) await run();
   }
 
   private fastTrackIncludes() {

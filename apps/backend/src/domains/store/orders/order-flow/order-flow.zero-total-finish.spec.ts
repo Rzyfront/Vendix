@@ -162,6 +162,139 @@ describe('QUI-1307 — orden de $0 (cupón del 100 %) se finaliza sin cobro', ()
     });
   });
 
+  /**
+   * PR #1981 r1 MAJOR-1 — the $0 close never goes through `flow/pay`, which is
+   * where the coupon use is recorded. Without this the order finished with no
+   * `coupon_uses` row and `current_uses` untouched, so a single-use 100 %
+   * coupon could be applied again and again.
+   */
+  describe('cupón: el cierre sin cobro registra su uso', () => {
+    const COUPON_ID = 9;
+
+    function withCoupon(
+      t: ReturnType<typeof build>,
+      coupon: { current_uses: number; max_uses: number | null },
+    ) {
+      t.prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(t.prisma),
+      );
+      t.prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 1, state: 'draft' }]);
+      t.prisma.orders = {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 1,
+          coupon_id: COUPON_ID,
+          coupon_code: 'GRATIS100',
+          customer_id: null,
+          subtotal_amount: '157000.00',
+          tax_amount: '0.00',
+          discount_amount: '157000.00',
+          store_id: 3,
+          order_items: [
+            { total_price: '157000.00', tax_rate: '0', order_item_taxes: [] },
+          ],
+          order_promotions: [],
+        }),
+      };
+      t.prisma.coupon_uses = {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      };
+      t.prisma.coupons = {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: COUPON_ID, is_active: true, ...coupon }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      return t;
+    }
+
+    it('«Finalizar Orden» guarda la fila en coupon_uses y suma un uso antes de cambiar el estado', async () => {
+      const t = withCoupon(build(couponDraft({ coupon_id: COUPON_ID })), {
+        current_uses: 0,
+        max_uses: 1,
+      });
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.prisma.coupon_uses.create).toHaveBeenCalledTimes(1);
+      expect(t.prisma.coupon_uses.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          coupon_id: COUPON_ID,
+          order_id: 1,
+          discount_applied: 157000,
+        }),
+      });
+      expect(t.prisma.coupons.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: COUPON_ID }),
+          data: { current_uses: { increment: 1 } },
+        }),
+      );
+      // The order row is locked first (double click) and the use is recorded
+      // while the order is still a draft.
+      expect(t.prisma.$queryRaw).toHaveBeenCalled();
+      expect(t.prisma.coupon_uses.create.mock.invocationCallOrder[0]).toBeLessThan(
+        t.promote.mock.invocationCallOrder[0],
+      );
+      expect(t.state()).toBe('finished');
+    });
+
+    it('un cupón agotado bloquea el cierre con un error claro y la orden queda en borrador', async () => {
+      const t = withCoupon(build(couponDraft({ coupon_id: COUPON_ID })), {
+        current_uses: 1,
+        max_uses: 1,
+      });
+
+      await expect(t.service.confirmDelivery(1)).rejects.toMatchObject({
+        errorCode: 'ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001',
+      });
+      expect(t.prisma.coupon_uses.create).not.toHaveBeenCalled();
+      expect(t.prisma.coupons.updateMany).not.toHaveBeenCalled();
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('si otro cobro agota el cupón entre la lectura y el incremento, también bloquea', async () => {
+      const t = withCoupon(build(couponDraft({ coupon_id: COUPON_ID })), {
+        current_uses: 0,
+        max_uses: 1,
+      });
+      t.prisma.coupons.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(t.service.confirmDelivery(1)).rejects.toMatchObject({
+        errorCode: 'ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001',
+      });
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('es idempotente: si el uso ya está registrado no lo vuelve a contar y cierra', async () => {
+      const t = withCoupon(build(couponDraft({ coupon_id: COUPON_ID })), {
+        current_uses: 1,
+        max_uses: 1,
+      });
+      t.prisma.coupon_uses.findFirst.mockResolvedValue({ id: 77 });
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.prisma.coupon_uses.create).not.toHaveBeenCalled();
+      expect(t.prisma.coupons.updateMany).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+
+    it('sin cupón no abre transacción ni toca coupon_uses', async () => {
+      const t = withCoupon(build(couponDraft()), { current_uses: 0, max_uses: 1 });
+
+      await t.service.confirmDelivery(1);
+
+      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.prisma.coupon_uses.create).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+  });
+
   describe('getAvailableActions', () => {
     const finishRow = (actions: Array<{ code: string }>) =>
       actions.find((a) => a.code === 'confirm_delivery');

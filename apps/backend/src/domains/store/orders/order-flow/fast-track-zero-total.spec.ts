@@ -299,6 +299,104 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     });
   });
 
+  /**
+   * PR #1981 r1 MAJOR-1 — «Procesar orden completa» on a $0 order never goes
+   * through `flow/pay`, so it must record the coupon use itself: for product
+   * orders and for the service-only orders that already used this path.
+   */
+  describe('cupón: «Procesar orden completa» de $0 registra su uso', () => {
+    const COUPON_ID = 9;
+
+    function withCoupon(
+      t: ReturnType<typeof build>,
+      coupon: { current_uses: number; max_uses: number | null },
+    ) {
+      t.prisma.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(t.prisma),
+      );
+      t.prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 1, state: 'draft' }]);
+      t.prisma.orders.findFirst = jest.fn().mockResolvedValue({
+        id: 1,
+        coupon_id: COUPON_ID,
+        coupon_code: 'GRATIS100',
+        customer_id: null,
+        subtotal_amount: '80000.00',
+        tax_amount: '0.00',
+        discount_amount: '80000.00',
+        store_id: 3,
+        order_items: [{ total_price: '80000.00', tax_rate: '0', order_item_taxes: [] }],
+        order_promotions: [],
+      });
+      t.prisma.coupon_uses = {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      };
+      t.prisma.coupons = {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: COUPON_ID, is_active: true, ...coupon }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      return t;
+    }
+
+    const zeroTotal = { grand_total: 0, remaining_balance: 0, coupon_id: COUPON_ID };
+
+    it('borrador POS de $0 con productos: registra el uso antes de promover y cierra', async () => {
+      const t = withCoupon(
+        build({
+          ...zeroTotal,
+          state: 'draft',
+          order_items: [{ id: 11, cancelled_at: null, products: { product_type: 'physical' } }],
+        }),
+        { current_uses: 0, max_uses: 1 },
+      );
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.prisma.coupon_uses.create).toHaveBeenCalledTimes(1);
+      expect(t.prisma.coupon_uses.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ coupon_id: COUPON_ID, order_id: 1 }),
+      });
+      expect(t.prisma.coupons.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { current_uses: { increment: 1 } } }),
+      );
+      expect(t.prisma.coupon_uses.create.mock.invocationCallOrder[0]).toBeLessThan(
+        t.promote.mock.invocationCallOrder[0],
+      );
+      expect(t.pay).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+
+    it('orden de $0 solo de servicios (ruta de QUI-1160): también registra el uso', async () => {
+      const t = withCoupon(build({ ...zeroTotal, state: 'created' }), {
+        current_uses: 0,
+        max_uses: null,
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.prisma.coupon_uses.create).toHaveBeenCalledTimes(1);
+      expect(t.state()).toBe('finished');
+    });
+
+    it('un cupón agotado bloquea el cierre y la orden no avanza', async () => {
+      const t = withCoupon(build({ ...zeroTotal, state: 'draft' }), {
+        current_uses: 3,
+        max_uses: 3,
+      });
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001',
+      });
+      expect(t.prisma.coupon_uses.create).not.toHaveBeenCalled();
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.ship).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+  });
+
   it('un total no cargado no se trata como $0', async () => {
     const t = build({ state: 'created', grand_total: null });
 
