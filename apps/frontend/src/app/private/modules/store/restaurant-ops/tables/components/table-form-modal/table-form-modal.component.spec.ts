@@ -129,4 +129,32 @@ describe('TableFormModalComponent — editar mesa con meseros asignados', () => 
       'Mesero 34',
     ]);
   });
+
+  it('resolver los nombres aunque el modal resetee el form dos veces (effect + opened)', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    fixture.componentRef.setInput('table', tableWithWaiters([21, 34]));
+    fixture.detectChanges();
+    // El template real llama syncFromTable() en (opened) además del effect.
+    component.syncFromTable();
+    fixture.detectChanges();
+
+    for (const id of [21, 34]) {
+      const subject = pendingNames.get(id)!;
+      subject.next({ id, name: `Mesero ${id}` });
+      subject.complete();
+    }
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const selector = fixture.debugElement.query(By.directive(StoreUserMultiSelectComponent))
+      .componentInstance as StoreUserMultiSelectComponent;
+    expect(selector.selected().map((u) => u.name)).toEqual([
+      'Mesero 21',
+      'Mesero 34',
+    ]);
+  });
 });

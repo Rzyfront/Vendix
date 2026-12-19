@@ -78,6 +78,41 @@ describe('StoreUserMultiSelectComponent — selección al llegar los nombres', (
     ]);
   });
 
+
+  it('dos writeValue seguidos mientras cargan los nombres igual los resuelven', async () => {
+    const pending = new Map<number, Subject<StoreUserOption>>([
+      [21, new Subject<StoreUserOption>()],
+      [34, new Subject<StoreUserOption>()],
+    ]);
+    lookupSpy.getById.and.callFake((id: number) => {
+      const subject = pending.get(id) ?? new Subject<StoreUserOption>();
+      pending.set(id, subject);
+      return subject.asObservable();
+    });
+
+    // El modal al abrir «Editar» resetea el form dos veces en el mismo tick
+    // (effect por `table()` + `(opened)`); los ids aún no tienen nombres.
+    host.control.setValue([21, 34]);
+    host.control.setValue([21, 34]);
+    fixture.detectChanges();
+    expect(component.selected().map((u) => u.name)).toEqual([
+      'Usuario #21',
+      'Usuario #34',
+    ]);
+
+    for (const [id, subject] of pending) {
+      subject.next(user(id));
+      subject.complete();
+    }
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(component.selected().map((u) => u.name)).toEqual([
+      'Mesero 21',
+      'Mesero 34',
+    ]);
+  });
+
   it('agregar un mesero antes de que resuelvan los nombres conserva a los demás', async () => {
     const pending = new Map<number, Subject<StoreUserOption>>([
       [21, new Subject<StoreUserOption>()],
