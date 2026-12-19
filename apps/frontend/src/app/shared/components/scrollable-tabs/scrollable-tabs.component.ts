@@ -20,6 +20,11 @@ export interface ScrollableTab {
   icon?: string;
   /** Draws a thin divider before this tab, to separate groups in one row. */
   dividerBefore?: boolean;
+  /**
+   * Caps a long label (e.g. a category name) with an ellipsis; the full label
+   * goes to the tooltip (`title`).
+   */
+  truncate?: boolean;
 }
 
 export type ScrollableTabSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -48,8 +53,9 @@ export class ScrollableTabsComponent implements AfterViewInit {
   readonly tabTestIdPrefix = input<string | null>(null);
   /**
    * Ids shown as active besides `activeTab`, for a row that combines two
-   * filters (e.g. product nature + one category). Only the look changes:
-   * keyboard and ARIA tablist logic keep following `activeTab`.
+   * filters (e.g. product nature + one category). Keyboard and ARIA tablist
+   * logic keep following `activeTab`; without `panelId`, `aria-pressed`
+   * announces every active tab.
    */
   readonly extraActiveTabs = input<ReadonlyArray<string>>([]);
 

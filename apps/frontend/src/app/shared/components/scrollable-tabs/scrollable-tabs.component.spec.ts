@@ -57,6 +57,20 @@ describe('ScrollableTabsComponent', () => {
     expect(fixture.componentInstance.active()).toBe('c');
   });
 
+  it('without panelId announces the active tab with aria-pressed (and with panelId keeps aria-selected only)', async () => {
+    const { fixture, buttons } = await setup(null);
+    const pressed = () => buttons().map((b) => b.getAttribute('aria-pressed'));
+    expect(pressed()).toEqual(['true', 'false', 'false']);
+
+    buttons()[2].click();
+    fixture.detectChanges();
+    expect(pressed()).toEqual(['false', 'false', 'true']);
+
+    fixture.componentInstance.panelId.set('panel');
+    fixture.detectChanges();
+    expect(buttons().every((b) => !b.hasAttribute('aria-pressed'))).toBeTrue();
+  });
+
   it('with panelId is a WAI-ARIA tablist with roving tabindex, arrows, Home and End', async () => {
     const { fixture, root, buttons } = await setup('p1');
     expect(root.querySelector('nav')!.getAttribute('role')).toBe('tablist');
@@ -134,6 +148,36 @@ describe('ScrollableTabsComponent as a combined filter row (QUI-1315)', () => {
     fixture.componentInstance.extra.set(['cat:2']);
     fixture.detectChanges();
     expect(activeLabels()).toEqual(['Todos', 'Postres']);
+  });
+
+  it('announces the extraActiveTabs as pressed too', async () => {
+    const { fixture, buttons } = await setup();
+    fixture.componentInstance.extra.set(['cat:2']);
+    fixture.detectChanges();
+    expect(buttons().map((b) => b.getAttribute('aria-pressed'))).toEqual([
+      'true',
+      'false',
+      'true',
+    ]);
+  });
+
+  it('caps a long label with truncate and shows the full label as title', async () => {
+    const { fixture, root } = await setup();
+    const longName = 'Repuestos y accesorios para motocicletas de alto cilindraje';
+    fixture.componentInstance.tabs.set([
+      { id: 'all', label: 'Todos' },
+      { id: 'cat:9', label: longName, truncate: true },
+    ]);
+    fixture.detectChanges();
+    const [all, category] = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('button.scrollable-tab'),
+    );
+    const label = category.querySelector('span') as HTMLElement;
+    expect(category.getAttribute('title')).toBe(longName);
+    expect(label.textContent).toBe(longName);
+    expect(getComputedStyle(label).textOverflow).toBe('ellipsis');
+    expect(label.getBoundingClientRect().width).toBeLessThanOrEqual(12 * 16 + 1);
+    expect(all.hasAttribute('title')).toBeFalse();
   });
 
   it('draws one divider before a tab with dividerBefore, outside the tab buttons', async () => {

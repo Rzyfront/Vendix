@@ -87,6 +87,27 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
     expect(root.querySelector('.md\\:px-6.pt-1')).toBeNull();
   });
 
+  it('corta con «…» el nombre largo de una categoría y lo muestra completo en el title', () => {
+    const longName = 'Repuestos y accesorios para motocicletas de alto cilindraje';
+    fixture.componentRef.setInput('topCategories', [{ id: 9, name: longName }]);
+    fixture.detectChanges();
+    const category = pill('Repuestos');
+    expect(category.getAttribute('title')).toBe(longName);
+    expect(
+      category.querySelector('.scrollable-tab__label--truncate'),
+    ).not.toBeNull();
+    expect(pill('Venta').hasAttribute('title')).toBeFalse();
+  });
+
+  it('la categoría elegida se anuncia como pulsada (aria-pressed)', () => {
+    tap('Postres');
+    expect(pill('Postres').getAttribute('aria-pressed')).toBe('true');
+    expect(pill('Bebidas').getAttribute('aria-pressed')).toBe('false');
+    // La naturaleza activa (Venta) también se anuncia; las demás no.
+    expect(pill('Venta').getAttribute('aria-pressed')).toBe('true');
+    expect(pill('Todos').getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('muestra en una sola fila la naturaleza y luego las categorías principales, separadas', () => {
     expect(pills().map((b) => b.textContent!.trim())).toEqual([
       'Todos (15)',

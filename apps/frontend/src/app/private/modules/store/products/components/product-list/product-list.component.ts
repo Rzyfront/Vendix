@@ -160,6 +160,7 @@ export class ProductListComponent {
       id: `${CATEGORY_TAB_PREFIX}${category.id}`,
       label: category.name,
       dividerBefore: index === 0,
+      truncate: true,
     })),
   ]);
 

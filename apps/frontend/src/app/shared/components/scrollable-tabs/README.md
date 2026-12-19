@@ -35,7 +35,7 @@ tabs: ScrollableTab[] = [
 | ariaLabel | string            | 'Tabs'      | Etiqueta ARIA para accesibilidad     |
 | panelId   | string \| null    | null        | Id del panel que controlan las tabs. Activa el patrón WAI-ARIA de pestañas: roles `tablist`/`tab`, `aria-selected`, `aria-controls`, solo la tab activa en el orden de Tab y flechas (circulares), Inicio y Fin. El panel usa `aria-labelledby` con `tabElementId(activeTab)`. |
 | tabTestIdPrefix | string \| null | null    | `data-testid` de cada tab: prefijo + id |
-| extraActiveTabs | string[]    | []          | Ids que también se ven activos, para una fila que combina dos filtros (p. ej. naturaleza + una categoría en Productos). Solo cambia el aspecto: teclado y ARIA siguen a `activeTab`. |
+| extraActiveTabs | string[]    | []          | Ids que también se ven activos, para una fila que combina dos filtros (p. ej. naturaleza + una categoría en Productos). Teclado y roles de `tablist` siguen a `activeTab`; sin `panelId`, `aria-pressed` anuncia cada tab activa. |
 
 ## Outputs
 
@@ -51,6 +51,7 @@ interface ScrollableTab {
   label: string;
   icon?: string; // Nombre del icono de Lucide
   dividerBefore?: boolean; // Línea fina antes de la tab: separa grupos en la misma fila
+  truncate?: boolean; // Corta una etiqueta larga con «…» (máx. 12rem); el nombre completo va en el title
 }
 
 type ScrollableTabSize = "xs" | "sm" | "md" | "lg";
@@ -58,6 +59,7 @@ type ScrollableTabSize = "xs" | "sm" | "md" | "lg";
 
 ## Importante
 
+- Sin `panelId`, cada botón lleva `aria-pressed` (`true` si está activo, incluidas las de `extraActiveTabs`): el lector de pantalla anuncia qué filtro está puesto.
 - Las flechas de scroll se muestran/ocultan automáticamente segun el overflow (via `ResizeObserver`, y un `MutationObserver` para tabs que llegan o cambian después del primer render).
 - El contenido proyectado (`<ng-content>`) va al final de la fila, dentro del scroll: sirve para un esqueleto de carga o un botón de reintento.
 - Al cambiar `activeTab`, se hace auto-scroll para traer la tab activa a la vista (`scrollIntoView`).

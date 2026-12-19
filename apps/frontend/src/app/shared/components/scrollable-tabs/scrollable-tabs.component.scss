@@ -103,6 +103,14 @@
   }
 }
 
+// Long labels (tab.truncate): ellipsis, full text in the button title.
+.scrollable-tab__label--truncate {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 // ── Size variants ───────────────────────────
 
 // XS
