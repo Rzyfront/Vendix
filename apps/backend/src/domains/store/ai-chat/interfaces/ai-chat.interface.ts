@@ -30,6 +30,8 @@ export interface ConversationWithMessages {
   pending_batch_continuation?: {
     batch_id: string;
     continuation: 'approved' | 'rejected';
+    /** Another turn still holds the batch: the client waits and asks again. */
+    in_flight?: boolean;
   } | null;
 }
 

@@ -701,5 +701,149 @@ describe('VexChatStore', () => {
       const msgs = store.active_conversation()!.messages;
       expect(msgs.some((m) => m.role === 'user' && m.content === 'Ponle doble queso por favor')).toBeTrue();
     });
+
+    it('a card decided while Vex is still writing waits for that turn and then resumes (MAJOR-1)', async () => {
+      await open('1');
+      store.sendMessage('Crea los insumos y la receta');
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      // The card is approved before Vex finished the proposing turn.
+      store.continueBatchDecision('b-mid', 'approved', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(store.is_agent_typing()).toBeTrue();
+
+      api.streams[0].next({ type: 'text', content: 'Aprueba la tarjeta y sigo con la receta.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-mid');
+      expect(api.intents[1].options?.continuation).toBe('approved');
+      expect(store.is_resuming()).toBeTrue();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.some((m) => m.content === 'Aprueba la tarjeta y sigo con la receta.')).toBeTrue();
+    });
+
+    it("a card resolved while the person's message is still being sent never cancels that message (MAJOR-1)", async () => {
+      await open('1');
+      // Same tick: the person's intent is not created yet when the card settles.
+      store.sendMessage('¿Ya quedó?');
+      store.continueBatchDecision('b-poll', 'approved', 1);
+      await settle();
+
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].content).toBe('¿Ya quedó?');
+      expect(api.streams.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Sí, ya quedó.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-poll');
+    });
+
+    it('two cards decided during one continuation run one after the other, each once (MAJOR-1)', async () => {
+      await open('1');
+      store.continueBatchDecision('b-part-1', 'approved', 1);
+      await settle();
+      store.continueBatchDecision('b-part-2', 'rejected', 1);
+      store.continueBatchDecision('b-part-2', 'rejected', 1);
+      await settle();
+      expect(api.intents.length).toBe(1);
+
+      api.streams[0].next({ type: 'text', content: 'Parte 1 lista.' });
+      api.streams[0].next({ type: 'done' });
+      api.streams[0].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+      expect(api.intents[1].options?.batchId).toBe('b-part-2');
+      expect(api.intents[1].options?.continuation).toBe('rejected');
+
+      api.streams[1].next({ type: 'text', content: 'No apliqué la parte 2.' });
+      api.streams[1].next({ type: 'done' });
+      api.streams[1].complete();
+      await settle();
+      expect(api.intents.length).toBe(2);
+    });
+
+    it('reload while another turn still holds the batch: shows Vex working, asks again and resumes once it is free (BLOCKER-1)', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-cut',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      expect(api.intents.length).toBe(0);
+      expect(store.is_agent_typing()).toBeTrue();
+      expect(store.is_resuming()).toBeTrue();
+      const waiting = store.active_conversation()!.messages;
+      expect(waiting[waiting.length - 1].streaming).toBeTrue();
+
+      // Still held at the first read: keeps waiting.
+      const reads = api.detailCalls.length;
+      jasmine.clock().tick(1500);
+      await settle();
+      expect(api.detailCalls.length).toBe(reads + 1);
+      expect(api.intents.length).toBe(0);
+
+      // The cut turn released the batch: the next read resumes it.
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-cut',
+        continuation: 'approved',
+      };
+      jasmine.clock().tick(2500);
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].options?.batchId).toBe('b-cut');
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs.filter((m) => m.role === 'agent' && m.streaming).length).toBe(1);
+    });
+
+    it('reload while another tab answers the batch: shows that answer and does not resume twice (BLOCKER-1)', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-tab',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      expect(store.is_resuming()).toBeTrue();
+
+      api.rows[0].pending_batch_continuation = null;
+      api.rows[0].messages = [
+        ...(api.rows[0].messages ?? []),
+        message(13, 'assistant', 'Listo, ahora te propongo la receta.'),
+      ];
+      jasmine.clock().tick(1500);
+      await settle();
+
+      expect(api.intents.length).toBe(0);
+      expect(store.is_agent_typing()).toBeFalse();
+      expect(store.is_resuming()).toBeFalse();
+      const msgs = store.active_conversation()!.messages;
+      expect(msgs[msgs.length - 1].content).toBe('Listo, ahora te propongo la receta.');
+      expect(msgs.some((m) => m.streaming)).toBeFalse();
+    });
+
+    it('writing while waiting for a held batch stops the wait and sends the message', async () => {
+      api.rows[0].pending_batch_continuation = {
+        batch_id: 'b-wait',
+        continuation: 'approved',
+        in_flight: true,
+      };
+      await open('1');
+      store.sendMessage('Mientras tanto, ¿cuánto vendí hoy?');
+      await settle();
+      expect(api.intents.length).toBe(1);
+      expect(api.intents[0].content).toBe('Mientras tanto, ¿cuánto vendí hoy?');
+
+      const reads = api.detailCalls.length;
+      jasmine.clock().tick(20_000);
+      await settle();
+      expect(api.detailCalls.length).toBe(reads);
+    });
   });
 });

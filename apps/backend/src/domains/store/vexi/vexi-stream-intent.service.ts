@@ -79,6 +79,9 @@ const TURN_TTL_SECONDS = 600;
 /** Vigencia del lock idempotente de continuación de un lote (evita doble respuesta entre pestañas). */
 const BATCH_CONTINUATION_TTL_SECONDS = 300;
 
+/** Ceiling of the in-process fallback used only while Redis is unreachable. */
+const LOCAL_BATCH_CLAIMS_MAX = 500;
+
 const RELEASE_IF_OWNER_LUA = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
@@ -101,7 +104,11 @@ return 0
  */
 @Injectable()
 export class VexiStreamIntentService {
-  private readonly localBatchClaims = new Map<string, string>();
+  /** Fallback claims while Redis is down; same TTL as the Redis key, bounded. */
+  private readonly localBatchClaims = new Map<
+    string,
+    { streamId: string; expiresAt: number }
+  >();
 
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
 
@@ -198,8 +205,16 @@ export class VexiStreamIntentService {
       );
       return result === 'OK';
     } catch {
-      if (this.localBatchClaims.has(key)) return false;
-      this.localBatchClaims.set(key, streamId);
+      if (this.localBatchClaim(key)) return false;
+      if (this.localBatchClaims.size >= LOCAL_BATCH_CLAIMS_MAX) {
+        // Oldest first (Map keeps insertion order).
+        const oldest = this.localBatchClaims.keys().next().value;
+        if (oldest !== undefined) this.localBatchClaims.delete(oldest);
+      }
+      this.localBatchClaims.set(key, {
+        streamId,
+        expiresAt: Date.now() + BATCH_CONTINUATION_TTL_SECONDS * 1000,
+      });
       return true;
     }
   }
@@ -212,14 +227,15 @@ export class VexiStreamIntentService {
     try {
       return (await this.redis.get(key)) !== null;
     } catch {
-      return this.localBatchClaims.has(key);
+      return this.localBatchClaim(key) !== null;
     }
   }
 
   /**
    * Releases the batch continuation claim only if `streamId` still owns it
-   * (called when a turn fails/aborts before persisting its response so a
-   * reload or retry can still resume it).
+   * (called when a turn ends without narrating the batch — it failed, or it
+   * was cut before the model said anything — so a reload or retry can still
+   * resume it).
    */
   async releaseBatchContinuation(
     conversationId: number,
@@ -230,10 +246,23 @@ export class VexiStreamIntentService {
     try {
       await this.redis.eval(RELEASE_IF_OWNER_LUA, 1, key, streamId);
     } catch {
-      if (this.localBatchClaims.get(key) === streamId) {
+      if (this.localBatchClaim(key)?.streamId === streamId) {
         this.localBatchClaims.delete(key);
       }
     }
+  }
+
+  /** Live local fallback claim for `key`, dropping it once expired. */
+  private localBatchClaim(
+    key: string,
+  ): { streamId: string; expiresAt: number } | null {
+    const claim = this.localBatchClaims.get(key);
+    if (!claim) return null;
+    if (claim.expiresAt <= Date.now()) {
+      this.localBatchClaims.delete(key);
+      return null;
+    }
+    return claim;
   }
 
   private batchContinuationKey(conversationId: number, batchId: string): string {

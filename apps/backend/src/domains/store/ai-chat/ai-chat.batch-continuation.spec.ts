@@ -81,6 +81,11 @@ function buildHarness(opts: {
   messages?: any[];
   agentText?: string;
   agentThrows?: boolean;
+  /**
+   * Simulates the client disconnecting mid-turn: the controller aborts the
+   * signal and the loop returns `aborted` before (or after) any model text.
+   */
+  agentAbort?: { controller: AbortController; afterText?: string };
 } = {}) {
   const redis = makeFakeRedis();
   const streamIntents = new VexiStreamIntentService(redis as any);
@@ -165,8 +170,23 @@ function buildHarness(opts: {
     },
   };
 
+  // Only the first turn is cut; a later resume runs normally.
+  let pendingAbort = opts.agentAbort ?? null;
   const runAgentStream = jest.fn(async function* (_params?: any) {
     if (opts.agentThrows) throw new Error('provider down');
+    if (pendingAbort) {
+      const abort = pendingAbort;
+      pendingAbort = null;
+      if (abort.afterText) {
+        yield { type: 'text', content: abort.afterText };
+      }
+      abort.controller.abort();
+      return {
+        tools_used: [],
+        content: abort.afterText ?? '',
+        aborted: true,
+      };
+    }
     const text =
       opts.agentText ??
       'Listo, los insumos quedaron creados. Ahora te propongo la receta de la hamburguesa.';
@@ -174,6 +194,15 @@ function buildHarness(opts: {
     yield { type: 'done', usage: { totalTokens: 42 } };
     return { tools_used: [], content: text };
   });
+
+  const planState: any = {
+    getActive: jest.fn().mockResolvedValue(null),
+    get: jest.fn().mockResolvedValue(null),
+    rejectPendingObjective: jest.fn(),
+    markCurrentChangeStep: jest.fn(),
+    createHook: jest.fn().mockReturnValue({ snapshot: jest.fn().mockResolvedValue(null) }),
+    setStepHashes: jest.fn(),
+  };
 
   const durableSessions: any = {
     canContinue: jest.fn().mockResolvedValue(false),
@@ -199,14 +228,7 @@ function buildHarness(opts: {
     streamIntents,
     { registerTurn: jest.fn(), releaseTurn: jest.fn() } as any,
     { openTurn: jest.fn(), lastFiller: jest.fn(), rememberFiller: jest.fn() } as any,
-    {
-      getActive: jest.fn().mockResolvedValue(null),
-      get: jest.fn().mockResolvedValue(null),
-      rejectPendingObjective: jest.fn(),
-      markCurrentChangeStep: jest.fn(),
-      createHook: jest.fn().mockReturnValue({ snapshot: jest.fn().mockResolvedValue(null) }),
-      setStepHashes: jest.fn(),
-    } as any,
+    planState,
     { canUseAIFeature: jest.fn().mockResolvedValue({ allowed: true, mode: 'allow' }) } as any,
     { isEnforce: () => false } as any,
     { listByConversation: jest.fn().mockResolvedValue([]), attachToMessage: jest.fn() } as any,
@@ -234,6 +256,7 @@ function buildHarness(opts: {
     streamIntents,
     runAgentStream,
     createdMessages,
+    planState,
     runInCtx,
   };
 }
@@ -310,6 +333,18 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       expect(goal).toContain('NO vuelvas a mostrar la misma tarjeta');
     });
 
+    it('a card that is one part of a split proposal says which part it is and not to re-propose the others', () => {
+      const goal = buildBatchContinuationGoal(
+        makeBatch({ part_index: 1, part_total: 2 }),
+      );
+      expect(goal).toContain('Esta tarjeta es la parte 1 de 2 de la misma petición');
+      expect(goal).toContain('NO vuelvas a proponer los cambios de las otras partes');
+      expect(
+        buildBatchContextNote(makeBatch({ part_index: 2, part_total: 2 })),
+      ).toContain('la parte 2 de 2');
+      expect(buildBatchContinuationGoal(makeBatch())).not.toContain('parte 1 de 1');
+    });
+
     it('unknown_effect asks for review and forbids retrying', () => {
       const goal = buildBatchContinuationGoal(
         makeBatch({
@@ -351,6 +386,17 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
         },
       ];
       expect(findUnnarratedDecidedBatch([batch], msgs)).toBeNull();
+    });
+
+    it('a later user or assistant row WITHOUT continuation_batch_id does not mark the batch as narrated', () => {
+      // The turn that proposed the card (or one still running when the card
+      // was decided) is saved after `finished_at` but told Vex nothing.
+      const batch = makeBatch({ finished_at: new Date(Date.now() - 5_000) });
+      const msgs = [
+        { role: 'assistant', created_at: new Date(Date.now() - 2_000), metadata: {} },
+        { role: 'user', created_at: new Date(Date.now() - 1_000), metadata: null },
+      ];
+      expect(findUnnarratedDecidedBatch([batch], msgs)?.id).toBe(BATCH_UUID);
     });
 
     it('returns null when batch finished outside the reload window (does not revive old threads)', () => {
@@ -447,7 +493,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
-    it('getConversation exposes pending_batch_continuation on reload right after approve, and clears once continued or locked', async () => {
+    it('getConversation exposes pending_batch_continuation on reload right after approve, reports it in flight while locked, and clears once continued', async () => {
       const h = buildHarness();
       await h.runInCtx(async () => {
         const convBefore = await h.service.getConversation(445);
@@ -456,10 +502,16 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
           continuation: 'approved',
         });
 
-        // While another tab holds the Redis claim, reload does not offer a duplicate continuation.
+        // While another turn holds the Redis claim, reload does not launch a
+        // duplicate: it reports the continuation as in flight so the client
+        // waits and asks again instead of staying mute.
         await h.streamIntents.claimBatchContinuation(445, BATCH_UUID, 'tab-1');
         const convWhileLocked = await h.service.getConversation(445);
-        expect(convWhileLocked.pending_batch_continuation).toBeUndefined();
+        expect(convWhileLocked.pending_batch_continuation).toEqual({
+          batch_id: BATCH_UUID,
+          continuation: 'approved',
+          in_flight: true,
+        });
 
         await h.streamIntents.releaseBatchContinuation(445, BATCH_UUID, 'tab-1');
         const s1 = await h.service.createStreamIntent(445, {
@@ -491,6 +543,180 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
         const assistantRow = h.createdMessages.find((m) => m.role === 'assistant');
         expect(assistantRow.metadata.continuation_batch_id).toBe(BATCH_UUID);
       });
+    });
+
+    it('a continuation cut by the client (signal) before any model text stays unnarrated: lock released and reload offers it again', async () => {
+      const controller = new AbortController();
+      const h = buildHarness({ agentAbort: { controller } });
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          batch_id: BATCH_UUID,
+          skip_user_message: true,
+        });
+        const frames = await drain(
+          h.service.sendMessageStream(445, streamId, controller.signal),
+        );
+        expect(controller.signal.aborted).toBe(true);
+        expect(frames[frames.length - 1].type).toBe('done');
+        // The honest «se detuvo» notice is still saved…
+        const stopped = h.createdMessages.find((m) => m.role === 'assistant');
+        expect(stopped.content).toContain('La respuesta se detuvo');
+        // …but it does not narrate the batch, and the lock is free again.
+        expect(stopped.metadata.continuation_batch_id).toBeUndefined();
+        expect(
+          await h.streamIntents.isBatchContinuationClaimed(445, BATCH_UUID),
+        ).toBe(false);
+
+        const reloaded = await h.service.getConversation(445);
+        expect(reloaded.pending_batch_continuation).toEqual({
+          batch_id: BATCH_UUID,
+          continuation: 'approved',
+        });
+
+        // The resume after the reload runs Vex and narrates it once.
+        const resumeId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          batch_id: BATCH_UUID,
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, resumeId));
+        expect(h.runAgentStream).toHaveBeenCalledTimes(2);
+        const narrated = h.createdMessages.filter(
+          (m) => m.metadata?.continuation_batch_id === BATCH_UUID,
+        );
+        expect(narrated).toHaveLength(1);
+        expect(
+          (await h.service.getConversation(445)).pending_batch_continuation,
+        ).toBeUndefined();
+      });
+    });
+
+    it('a continuation cut AFTER the model already wrote text keeps the batch narrated (no second answer on reload)', async () => {
+      const controller = new AbortController();
+      const h = buildHarness({
+        agentAbort: { controller, afterText: 'Listo, los 7 insumos quedaron creados.' },
+      });
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          batch_id: BATCH_UUID,
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, streamId, controller.signal));
+        const row = h.createdMessages.find((m) => m.role === 'assistant');
+        expect(row.metadata.continuation_batch_id).toBe(BATCH_UUID);
+        expect(
+          (await h.service.getConversation(445)).pending_batch_continuation,
+        ).toBeUndefined();
+      });
+    });
+
+    it('the turn that proposed the card, saved after the decision, does not hide the pending continuation (MAJOR-1)', async () => {
+      const finishedAt = new Date(Date.now() - 10_000);
+      const h = buildHarness({
+        batch: makeBatch({ finished_at: finishedAt }),
+        messages: [
+          {
+            id: 10,
+            role: 'user',
+            content: 'Crea los insumos y luego la receta',
+            created_at: new Date(Date.now() - 60_000),
+            metadata: null,
+          },
+          {
+            // Proposing turn persisted after the person already approved.
+            id: 11,
+            role: 'assistant',
+            content: 'Aprueba esta tarjeta y sigo con la receta.',
+            created_at: new Date(Date.now() - 2_000),
+            metadata: {
+              blocks: [{ block_id: 'blk-1', kind: 'write_batch', version: 1 }],
+            },
+          },
+        ],
+      });
+      await h.runInCtx(async () => {
+        const conv = await h.service.getConversation(445);
+        expect(conv.pending_batch_continuation).toEqual({
+          batch_id: BATCH_UUID,
+          continuation: 'approved',
+        });
+      });
+    });
+
+    it('loads the batch only from this conversation and this user (ownership filter in the query)', async () => {
+      const h = buildHarness();
+      await h.runInCtx(async () => {
+        await h.service.getConversation(445);
+        expect(h.prisma.ai_agent_write_batches.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ conversation_id: 445, user_id: 9 }),
+          }),
+        );
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          batch_id: BATCH_UUID,
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, streamId));
+        expect(h.prisma.ai_agent_write_batches.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { id: BATCH_UUID, conversation_id: 445, user_id: 9 },
+            select: expect.objectContaining({ part_index: true, part_total: true }),
+          }),
+        );
+      });
+    });
+
+    it('cancelling a batch card does not reject a plan waiting for approval in the same thread (MINOR-1)', async () => {
+      const h = buildHarness({ batch: makeBatch({ status: 'rejected', summary: null }) });
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'rejected',
+          batch_id: BATCH_UUID,
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, streamId));
+        expect(h.runAgentStream).toHaveBeenCalledTimes(1);
+        expect(h.runAgentStream.mock.calls[0][0].goal).toContain(
+          'canceló la tarjeta de cambios',
+        );
+        expect(h.planState.rejectPendingObjective).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('VexiStreamIntentService local fallback while Redis is down (MINOR-5)', () => {
+    function downRedis() {
+      const fail = jest.fn(async () => {
+        throw new Error('redis down');
+      });
+      return { set: fail, get: fail, eval: fail, del: fail, getdel: fail };
+    }
+
+    afterEach(() => jest.useRealTimers());
+
+    it('claims once, refuses a duplicate, and frees the claim when its TTL passes', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-19T12:00:00Z') });
+      const intents = new VexiStreamIntentService(downRedis() as any);
+      expect(await intents.claimBatchContinuation(445, BATCH_UUID, 's1')).toBe(true);
+      expect(await intents.claimBatchContinuation(445, BATCH_UUID, 's2')).toBe(false);
+      expect(await intents.isBatchContinuationClaimed(445, BATCH_UUID)).toBe(true);
+
+      jest.setSystemTime(new Date('2026-12-19T12:05:01Z'));
+      expect(await intents.isBatchContinuationClaimed(445, BATCH_UUID)).toBe(false);
+      expect(await intents.claimBatchContinuation(445, BATCH_UUID, 's3')).toBe(true);
+    });
+
+    it('keeps at most 500 local claims, dropping the oldest', async () => {
+      const intents = new VexiStreamIntentService(downRedis() as any);
+      for (let i = 0; i < 501; i++) {
+        await intents.claimBatchContinuation(i, BATCH_UUID, `s${i}`);
+      }
+      expect((intents as any).localBatchClaims.size).toBe(500);
+      expect(await intents.isBatchContinuationClaimed(0, BATCH_UUID)).toBe(false);
+      expect(await intents.isBatchContinuationClaimed(500, BATCH_UUID)).toBe(true);
     });
   });
 });

@@ -1191,7 +1191,9 @@ export class AIChatService {
         }
         continuationBatch = batch;
       }
-      if (intent.continuation === 'rejected')
+      // Cancelling a write-batch card only rejects that batch: a plan waiting
+      // for approval in the same thread is a separate decision (QUI-1295).
+      if (intent.continuation === 'rejected' && !continuationBatch)
         await this.planState.rejectPendingObjective(conversationId);
       continuationPlan = await this.planState.getActive(conversationId);
       const durableContinuation =
@@ -1211,7 +1213,8 @@ export class AIChatService {
       }
     }
 
-    let persistedAssistantId: number | null = null;
+    // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
+    let narratedBatchId: string | null = null;
     try {
       yield* this.runValidatedMessageStream(
         conversationId,
@@ -1225,14 +1228,17 @@ export class AIChatService {
         continuationBatch,
         signal,
         checkpoint,
-        (id) => {
-          persistedAssistantId = id;
+        (batchId) => {
+          narratedBatchId = batchId;
         },
       );
     } finally {
+      // Released whenever the turn did not narrate the batch: it failed before
+      // persisting, or it was cut before the model said or proposed anything.
+      // A reload or a retry must be able to resume it (QUI-1295).
       if (
         claimedBatchId &&
-        persistedAssistantId === null &&
+        narratedBatchId !== claimedBatchId &&
         typeof this.streamIntents.releaseBatchContinuation === 'function'
       ) {
         await this.streamIntents.releaseBatchContinuation(
@@ -1258,7 +1264,7 @@ export class AIChatService {
     checkpoint?: (
       read: () => { objective_id: string; checkpoint: number },
     ) => void,
-    onAssistantPersisted?: (id: number) => void,
+    onAssistantPersisted?: (narratedBatchId: string | null) => void,
   ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
@@ -1471,6 +1477,9 @@ export class AIChatService {
     // second set of frames with the same constraint.
     let doneChunk: AIStreamChunk | null = null;
     let handledBatchId: string | null = continuationBatch?.id ?? null;
+    // The turn was cut before the model wrote anything: only the «La respuesta
+    // se detuvo» notice is persisted. Such a row never narrates a batch.
+    let abortedWithoutModelText = false;
 
     if (guardCut) {
       // Same frames as a plain answer: text, spoken when the turn speaks, and
@@ -1652,6 +1661,7 @@ export class AIChatService {
       if (result.aborted && !fullContent) {
         // Cancelling transport is not rollback. Persist an honest terminal turn
         // even when the durable wrapper suppressed all buffered model prose.
+        abortedWithoutModelText = true;
         fullContent = USER_NOTICES.stopped;
         yield { type: 'text', content: fullContent };
       }
@@ -1809,6 +1819,19 @@ export class AIChatService {
           vexMetadata,
         )
       : undefined;
+    // A cut turn that only carries the «se detuvo» notice did not tell the
+    // person anything about the batch: leave it unmarked so a reload resumes
+    // it. A card, plan or proposal the turn already produced does count.
+    const narratedBatchId =
+      handledBatchId &&
+      !(
+        abortedWithoutModelText &&
+        !vexMetadata &&
+        !pendingProposal &&
+        !pendingContinuation
+      )
+        ? handledBatchId
+        : null;
     let assistantMessage: { id: number } | null = null;
     if (
       persistedContent ||
@@ -1845,7 +1868,7 @@ export class AIChatService {
                 : {}),
             }
           : {}),
-        ...(handledBatchId ? { continuation_batch_id: handledBatchId } : {}),
+        ...(narratedBatchId ? { continuation_batch_id: narratedBatchId } : {}),
       };
       const created = await this.prisma.ai_messages.create({
         data: {
@@ -1878,7 +1901,7 @@ export class AIChatService {
         },
       });
       assistantMessage = created;
-      onAssistantPersisted?.(created.id);
+      onAssistantPersisted?.(narratedBatchId);
       await this.attachVexTurnBlocks(vexBlockRefs, created.id);
 
       await this.prisma.ai_conversations.update({
@@ -3538,6 +3561,8 @@ export class AIChatService {
           steps: true,
           summary: true,
           finished_at: true,
+          part_index: true,
+          part_total: true,
         },
       });
       return row ?? null;
@@ -3574,6 +3599,8 @@ export class AIChatService {
           steps: true,
           summary: true,
           finished_at: true,
+          part_index: true,
+          part_total: true,
         },
       })) as DecidedBatchRecord[];
       if (!Array.isArray(batches) || batches.length === 0) return null;
@@ -3601,17 +3628,17 @@ export class AIChatService {
       userId,
     );
     if (!pending) return null;
+    const continuation = pending.status === 'rejected' ? 'rejected' : 'approved';
     if (typeof this.streamIntents.isBatchContinuationClaimed === 'function') {
       const inFlight = await this.streamIntents.isBatchContinuationClaimed(
         conversation.id,
         pending.id,
       );
-      if (inFlight) return null;
+      // Another turn still holds the batch (another tab, or a cut turn still
+      // winding down): the client waits and asks again rather than staying mute.
+      if (inFlight) return { batch_id: pending.id, continuation, in_flight: true };
     }
-    return {
-      batch_id: pending.id,
-      continuation: pending.status === 'rejected' ? 'rejected' : 'approved',
-    };
+    return { batch_id: pending.id, continuation };
   }
 
   private findPendingProposal(

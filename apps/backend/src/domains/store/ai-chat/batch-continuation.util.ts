@@ -27,11 +27,20 @@ export interface DecidedBatchRecord {
   steps: unknown;
   summary: unknown;
   finished_at: Date | null;
+  /** 1-based part of a proposal split in several cards (more than 25 steps). */
+  part_index?: number | null;
+  part_total?: number | null;
 }
 
 export interface PendingBatchContinuation {
   batch_id: string;
   continuation: 'approved' | 'rejected';
+  /**
+   * A continuation turn for this batch still holds its lock (running in another
+   * tab, or a cut turn still winding down on the server). The client waits and
+   * asks again instead of launching a second one.
+   */
+  in_flight?: boolean;
 }
 
 function asStepRecords(raw: unknown): WriteBatchStepRecord[] {
@@ -76,6 +85,13 @@ function formatBatchOutcomeDetails(batch: DecidedBatchRecord): string {
   const steps = asStepRecords(batch.steps);
   const summary = asSummary(batch.summary);
   const lines: string[] = [`Lote: "${batch.goal}".`];
+  const partTotal = Number(batch.part_total ?? 1);
+  if (Number.isInteger(partTotal) && partTotal > 1) {
+    const partIndex = Number(batch.part_index ?? 1);
+    lines.push(
+      `Esta tarjeta es la parte ${partIndex} de ${partTotal} de la misma petición; las otras partes tienen su propia tarjeta y su propia decisión. NO vuelvas a proponer los cambios de las otras partes ni des por hecho lo que todavía no se ha aprobado.`,
+    );
+  }
   if (summary?.message) lines.push(`Resumen: ${summary.message}`);
   if (steps.length > 0) {
     lines.push('Detalle por paso:');
@@ -169,9 +185,13 @@ export function isDecidedBatchStatus(status: string): boolean {
 }
 
 /**
- * Finds the most recent decided batch within `windowMs` that has neither an
- * assistant reply linked via `metadata.continuation_batch_id` nor any
- * conversational (`user`/`assistant`) message created after `batch.finished_at`.
+ * Finds the most recent decided batch within `windowMs` that no message marks
+ * as narrated through `metadata.continuation_batch_id` (its continuation turn,
+ * or a person's turn that carried the batch outcome as a system note).
+ *
+ * Timestamps never decide it: the turn that proposed the card, or a turn that
+ * was running when the card was decided, ends after `finished_at` without
+ * having told Vex anything about the decision.
  */
 export function findUnnarratedDecidedBatch<T extends DecidedBatchRecord>(
   batches: ReadonlyArray<T>,
@@ -184,7 +204,6 @@ export function findUnnarratedDecidedBatch<T extends DecidedBatchRecord>(
   windowMs = PENDING_BATCH_CONTINUATION_WINDOW_MS,
 ): T | null {
   const continuedIds = new Set<string>();
-  let latestConversationalAt = 0;
 
   for (const msg of messages) {
     const meta =
@@ -193,12 +212,6 @@ export function findUnnarratedDecidedBatch<T extends DecidedBatchRecord>(
         : null;
     if (typeof meta?.continuation_batch_id === 'string' && meta.continuation_batch_id) {
       continuedIds.add(meta.continuation_batch_id);
-    }
-    if (msg.role === 'user' || msg.role === 'assistant') {
-      const ts = new Date(msg.created_at).getTime();
-      if (Number.isFinite(ts) && ts > latestConversationalAt) {
-        latestConversationalAt = ts;
-      }
     }
   }
 
@@ -209,7 +222,6 @@ export function findUnnarratedDecidedBatch<T extends DecidedBatchRecord>(
     const finishedAt = new Date(batch.finished_at).getTime();
     if (!Number.isFinite(finishedAt)) continue;
     if (nowMs - finishedAt > windowMs) continue;
-    if (latestConversationalAt > finishedAt) continue;
     return batch;
   }
 

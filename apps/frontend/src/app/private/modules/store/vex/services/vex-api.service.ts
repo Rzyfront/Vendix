@@ -199,6 +199,8 @@ export interface VexBackendConversation {
   pending_batch_continuation?: {
     batch_id: string;
     continuation: 'approved' | 'rejected';
+    /** Another turn still holds it: wait and read the conversation again. */
+    in_flight?: boolean;
   } | null;
 }
 
