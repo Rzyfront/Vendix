@@ -44,6 +44,9 @@ interface Announcement {
   phrase: string;
 }
 
+/** Cómo terminó una lectura con la voz del equipo. */
+type DeviceOutcome = 'spoken' | 'blocked' | 'failed';
+
 /** Una frase que no llegó en este tiempo se salta; las demás siguen. */
 const REQUEST_TIMEOUT_MS = 15_000;
 /** Frases guardadas en esta pantalla, para no volver a pedirlas. */
@@ -271,7 +274,10 @@ export class KdsVoiceService {
         const item = this.takeNext();
         if (!item) break;
         this.current = item;
-        await this.say(item.phrase, () => this.current === item);
+        const blocked = await this.say(item.phrase, () => this.current === item);
+        // Sin un toque en la pantalla el aviso vuelve a la fila: la próxima
+        // vuelta lo retiene con los demás hasta el toque.
+        if (blocked && this.current === item) this.queue.unshift(item);
       }
     } finally {
       this.current = null;
@@ -308,19 +314,20 @@ export class KdsVoiceService {
   /**
    * Reproduce una frase según el modo configurado. Nunca lanza.
    * `isCurrent` descarta la frase que envejeció mientras llegaba.
+   * Devuelve `true` cuando la voz del equipo no pudo sonar por falta de un
+   * toque en la pantalla y el aviso debe retenerse.
    */
-  private async say(phrase: string, isCurrent: () => boolean = () => true): Promise<void> {
+  private async say(phrase: string, isCurrent: () => boolean = () => true): Promise<boolean> {
     const mode = this.preferences.mode();
 
     if (mode === 'device' || (mode === 'auto' && this.autoFallbackActive)) {
       this._activeSource.set('device');
-      await this.sayWithDevice(phrase, isCurrent, mode === 'device');
-      return;
+      return (await this.sayWithDevice(phrase, isCurrent, mode === 'device')) === 'blocked';
     }
 
     try {
       const audio = this.phrases.get(phrase) ?? (await this.request(phrase));
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       this._activeSource.set('vendix');
       this._notice.set(null);
       // Los sonidos de notificación callan solo mientras la voz suena: si la
@@ -331,14 +338,17 @@ export class KdsVoiceService {
       } finally {
         this.sounds.holdForVoice(false);
       }
+      return false;
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       const body = error instanceof HttpErrorResponse ? error.error : null;
       const code: string = body?.error_code ?? '';
 
       if (mode === 'auto' && code !== 'KDS_VOICE_DISABLED') {
-        await this.fallbackToDevice(phrase, code, isCurrent);
-        return;
+        const outcome = await this.fallbackToDevice(phrase, code, isCurrent);
+        // Solo se retiene si los siguientes avisos ya van por la voz del
+        // equipo; si no, volvería a pedirse a Vendix sin fin.
+        return outcome === 'blocked' && this.autoFallbackActive;
       }
 
       if (STOP_CODES.has(code)) this.queue = [];
@@ -346,6 +356,7 @@ export class KdsVoiceService {
         kind: 'problem',
         message: ERROR_MESSAGES[STOP_CODES.has(code) ? code : 'KDS_VOICE_UNAVAILABLE'],
       });
+      return false;
     }
   }
 
@@ -357,7 +368,7 @@ export class KdsVoiceService {
     phrase: string,
     code: string,
     isCurrent: () => boolean,
-  ): Promise<void> {
+  ): Promise<DeviceOutcome> {
     if (AUTO_PERSISTENT_FALLBACK_CODES.has(code)) {
       this.autoFallbackActive = true;
     }
@@ -370,18 +381,19 @@ export class KdsVoiceService {
           ? 'Tu plan no incluye voz Vendix; anunciando con la voz de este equipo.'
           : 'No se pudo usar la voz Vendix; anunciando con la voz de este equipo.';
 
-    const spoken = await this.sayWithDevice(phrase, isCurrent, false);
-    if (spoken && isCurrent()) {
+    const outcome = await this.sayWithDevice(phrase, isCurrent, false);
+    if (outcome === 'spoken' && isCurrent()) {
       this._notice.set({ kind: 'info', message: fallbackMessage });
     }
+    return outcome;
   }
 
   private async sayWithDevice(
     phrase: string,
     isCurrent: () => boolean,
     clearNoticeOnSuccess: boolean,
-  ): Promise<boolean> {
-    if (!isCurrent()) return false;
+  ): Promise<DeviceOutcome> {
+    if (!isCurrent()) return 'failed';
     this.sounds.holdForVoice(true);
     try {
       const result = await this.browserSpeech.speak(phrase, {
@@ -389,10 +401,17 @@ export class KdsVoiceService {
         rate: this.preferences.rate(),
         volume: this.preferences.volume() / 100,
       });
-      if (!isCurrent()) return false;
+      if (!isCurrent()) return 'failed';
       if (result.ok) {
         if (clearNoticeOnSuccess) this._notice.set(null);
-        return true;
+        return 'spoken';
+      }
+      if (result.reason === 'blocked') {
+        // Sin un toque en la pantalla (Chrome `not-allowed`, iPad): igual que
+        // la voz Vendix bloqueada.
+        this._notice.set(BLOCKED_NOTICE);
+        this.waitForTouch();
+        return 'blocked';
       }
       if (result.reason === 'no_spanish_voice') {
         this.queue = [];
@@ -406,7 +425,7 @@ export class KdsVoiceService {
           message: 'No se pudo reproducir la voz de este equipo. El tablero sigue funcionando.',
         });
       }
-      return false;
+      return 'failed';
     } finally {
       this.sounds.holdForVoice(false);
     }
@@ -434,36 +453,62 @@ export class KdsVoiceService {
    */
   private async ensureSound(): Promise<boolean> {
     const mode = this.preferences.mode();
-    if (mode === 'device' || (mode === 'auto' && this.autoFallbackActive)) {
-      if (!this.browserSpeech.supported()) {
-        this._notice.set({ kind: 'problem', message: UNSUPPORTED_BROWSER_SPEECH_MESSAGE });
-        return false;
-      }
-      if (this.browserSpeech.voicesLoaded() && !this.browserSpeech.hasSpanishVoices()) {
-        this._notice.set({ kind: 'problem', message: NO_SPANISH_VOICE_MESSAGE });
-        return false;
-      }
-      return true;
-    }
+    if (this.usesDeviceRoute()) return this.ensureDeviceSound();
 
     if (!this.player.isSupported()) {
       if (mode === 'auto' && this.browserSpeech.supported()) {
         this.autoFallbackActive = true;
         this._activeSource.set('device');
-        return true;
+        return this.ensureDeviceSound();
       }
       this._notice.set(UNSUPPORTED_NOTICE);
       return false;
     }
     const ready = await this.player.unlock();
+    // El modo pudo pasar a la voz del equipo mientras se desbloqueaba el audio
+    // de Vendix: manda la voz del equipo, no este resultado viejo.
+    if (this.usesDeviceRoute()) return this.ensureDeviceSound();
     if (ready) {
-      if (this._notice()?.kind === 'blocked') this._notice.set(null);
-      this.stopWaitingForTouch?.();
+      this.soundUnblocked();
       return true;
     }
     this._notice.set(BLOCKED_NOTICE);
     this.waitForTouch();
     return false;
+  }
+
+  /** Los avisos salen ahora por la voz del equipo (modo equipo o respaldo automático). */
+  private usesDeviceRoute(): boolean {
+    const mode = this.preferences.mode();
+    return mode === 'device' || (mode === 'auto' && this.autoFallbackActive);
+  }
+
+  /**
+   * Voz del equipo: además de soporte y voces en español, necesita que la
+   * página haya recibido un toque (Chrome lo exige; iPad calla sin avisar).
+   * Sin él, se trata como el sonido bloqueado de la voz Vendix.
+   */
+  private ensureDeviceSound(): boolean {
+    if (!this.browserSpeech.supported()) {
+      this._notice.set({ kind: 'problem', message: UNSUPPORTED_BROWSER_SPEECH_MESSAGE });
+      return false;
+    }
+    if (this.browserSpeech.voicesLoaded() && !this.browserSpeech.hasSpanishVoices()) {
+      this._notice.set({ kind: 'problem', message: NO_SPANISH_VOICE_MESSAGE });
+      return false;
+    }
+    if (this.browserSpeech.needsUserGesture()) {
+      this._notice.set(BLOCKED_NOTICE);
+      this.waitForTouch();
+      return false;
+    }
+    this.soundUnblocked();
+    return true;
+  }
+
+  private soundUnblocked(): void {
+    if (this._notice()?.kind === 'blocked') this._notice.set(null);
+    this.stopWaitingForTouch?.();
   }
 
   private waitForTouch(): void {

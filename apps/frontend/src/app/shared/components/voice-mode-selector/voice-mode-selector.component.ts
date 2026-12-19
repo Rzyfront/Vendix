@@ -110,8 +110,9 @@ import {
                 [value]="effectiveVoiceURI()"
                 (change)="onVoiceSelect($event)"
               >
+                <!-- Cada opción se marca sola: el value del select se aplica antes de crear las opciones. -->
                 @for (v of browserSpeech.voices(); track v.voiceURI) {
-                  <option [value]="v.voiceURI">
+                  <option [value]="v.voiceURI" [selected]="v.voiceURI === effectiveVoiceURI()">
                     {{ v.name }} ({{ v.lang }}){{ v.localService ? '' : ' · Requiere internet' }}
                   </option>
                 }

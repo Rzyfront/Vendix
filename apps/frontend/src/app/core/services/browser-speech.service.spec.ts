@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { computed, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   BrowserSpeechService,
@@ -68,6 +68,8 @@ describe('BrowserSpeechService (QUI-1298)', () => {
     let originalUtterance: typeof SpeechSynthesisUtterance | undefined;
     let listeners: Map<string, Set<() => void>>;
     let fakeVoices: SpeechSynthesisVoice[];
+    /** `navigator.userActivation` de la página: el navegador headless nunca recibió un toque. */
+    let activation: { hasBeenActive: boolean };
     let spokenUtterances: Array<{
       text: string;
       lang: string;
@@ -89,6 +91,11 @@ describe('BrowserSpeechService (QUI-1298)', () => {
     };
 
     beforeEach(() => {
+      activation = { hasBeenActive: true };
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        get: () => activation,
+      });
       originalSynth = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
       originalUtterance = (window as unknown as { SpeechSynthesisUtterance?: typeof SpeechSynthesisUtterance }).SpeechSynthesisUtterance;
       class FakeUtterance {
@@ -140,6 +147,7 @@ describe('BrowserSpeechService (QUI-1298)', () => {
     });
 
     afterEach(() => {
+      delete (navigator as unknown as { userActivation?: unknown }).userActivation;
       if (originalSynth) {
         Object.defineProperty(window, 'speechSynthesis', originalSynth);
       }
@@ -208,6 +216,80 @@ describe('BrowserSpeechService (QUI-1298)', () => {
       expect(res).toEqual({ ok: false, reason: 'cancelled' });
       expect(fakeSynth.cancel).toHaveBeenCalled();
       expect(service.speaking()).toBeFalse();
+    });
+
+    it('resolveVoice se puede leer dentro de un computed: no escribe signals (NG0600)', () => {
+      const service = TestBed.inject(BrowserSpeechService);
+      // Chrome carga las voces después de crear el servicio.
+      fakeVoices = [makeVoice('Soledad', 'es-CO', true)];
+      const chosen = TestBed.runInInjectionContext(() =>
+        computed(() => service.resolveVoice(null)?.name ?? null),
+      );
+
+      expect(() => chosen()).not.toThrow();
+      expect(chosen()).toBe('Soledad');
+    });
+
+    describe('sonido bloqueado por el navegador (sin un toque en la página)', () => {
+      /** Lecturas con sonido, sin el enunciado silencioso de `unlock()`. */
+      const audible = () => spokenUtterances.filter((u) => u.volume > 0);
+
+      beforeEach(() => {
+        fakeVoices = [makeVoice('Soledad', 'es-CO', true)];
+      });
+
+      it('página recién abierta sin toques: devuelve blocked sin intentar, y tras unlock() lee', async () => {
+        activation.hasBeenActive = false;
+        const service = TestBed.inject(BrowserSpeechService);
+        service.refreshVoices(true);
+
+        expect(service.needsUserGesture()).toBeTrue();
+        expect(await service.speak('Nuevo pedido para Andrea')).toEqual({ ok: false, reason: 'blocked' });
+        expect(fakeSynth.speak).not.toHaveBeenCalled();
+
+        service.unlock();
+        expect(service.needsUserGesture()).toBeFalse();
+        expect((await service.speak('Nuevo pedido para Andrea')).ok).toBeTrue();
+        expect(audible().map((u) => u.text)).toEqual(['Nuevo pedido para Andrea']);
+      });
+
+      it('Chrome responde not-allowed: devuelve blocked y no vuelve a intentar hasta un unlock()', async () => {
+        fakeSynth.speak.and.callFake((u: (typeof spokenUtterances)[number]) => {
+          spokenUtterances.push(u);
+          if (u.volume === 0) return;
+          queueMicrotask(() => u.onerror?.({ error: 'not-allowed' } as SpeechSynthesisErrorEvent));
+        });
+        const service = TestBed.inject(BrowserSpeechService);
+        service.refreshVoices(true);
+
+        expect(await service.speak('Pedido listo: la sopa de la mesa 4')).toEqual({ ok: false, reason: 'blocked' });
+        expect(service.needsUserGesture()).toBeTrue();
+        expect(await service.speak('Pedido listo: la sopa de la mesa 4')).toEqual({ ok: false, reason: 'blocked' });
+        expect(audible().length).toBe(1);
+
+        service.unlock();
+        expect(service.needsUserGesture()).toBeFalse();
+      });
+
+      it('iPad: una frase que nunca empezó, sin desbloqueo previo, cuenta como bloqueada y no como leída', async () => {
+        jasmine.clock().install();
+        try {
+          fakeSynth.speak.and.callFake((u: (typeof spokenUtterances)[number]) => {
+            spokenUtterances.push(u); // iOS sin toque: ni onstart, ni onend, ni onerror
+          });
+          const service = TestBed.inject(BrowserSpeechService);
+          service.refreshVoices(true);
+
+          const pending = service.speak('Nuevo pedido para la mesa 4');
+          for (let i = 0; i < 10; i++) await Promise.resolve();
+          jasmine.clock().tick(60_000);
+
+          expect(await pending).toEqual({ ok: false, reason: 'blocked' });
+          expect(service.needsUserGesture()).toBeTrue();
+        } finally {
+          jasmine.clock().uninstall();
+        }
+      });
     });
   });
 });

@@ -23,12 +23,21 @@ export interface BrowserSpeakOptions {
   stripMarkdown?: boolean;
 }
 
+/**
+ * `blocked`: el navegador no deja hablar hasta que la persona toque la página
+ * (Chrome responde `not-allowed`; iPad/iOS calla sin avisar). Se resuelve con
+ * un toque que llame a `unlock()`.
+ */
 export type BrowserSpeakFailureReason =
   | 'unsupported'
   | 'no_spanish_voice'
   | 'empty'
+  | 'blocked'
   | 'cancelled'
   | 'error';
+
+/** Resultado de leer un fragmento. */
+type ChunkOutcome = 'ok' | 'blocked' | 'error';
 
 export type BrowserSpeakResult =
   | { ok: true; voice: BrowserVoiceOption }
@@ -171,6 +180,8 @@ export class BrowserSpeechService {
 
   private generation = 0;
   private unlocked = false;
+  /** El navegador ya rechazó una lectura por falta de toque; solo `unlock()` lo limpia. */
+  private blockedUntilGesture = false;
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private activeResolve: (() => void) | null = null;
@@ -220,9 +231,12 @@ export class BrowserSpeechService {
     return sorted;
   }
 
-  /** Busca una voz por `voiceURI` o devuelve la recomendada en español. */
+  /**
+   * Busca una voz por `voiceURI` o devuelve la recomendada en español.
+   * No escribe signals: se lee dentro de `computed` (NG0600).
+   */
   resolveVoice(voiceURI?: string | null): BrowserVoiceOption | null {
-    const list = this._voices().length ? this._voices() : this.refreshVoices();
+    const list = this._voices().length ? this._voices() : this.readSpanishVoices();
     if (!list.length) return null;
     if (voiceURI) {
       const exact = list.find((v) => v.voiceURI === voiceURI);
@@ -238,6 +252,7 @@ export class BrowserSpeechService {
   unlock(): void {
     const synth = this.getSynth();
     if (!synth || !this._supported()) return;
+    this.blockedUntilGesture = false;
     try {
       if (synth.paused) synth.resume();
       if (!this.unlocked && !synth.speaking) {
@@ -250,6 +265,16 @@ export class BrowserSpeechService {
     } catch {
       // No crítico: algunos navegadores restringen el utterance vacío.
     }
+  }
+
+  /**
+   * `true` cuando la voz del equipo no puede sonar hasta que la persona toque
+   * la pantalla: el navegador ya rechazó una lectura, o la página todavía no
+   * recibió ningún toque desde que se abrió y nadie llamó a `unlock()`.
+   */
+  needsUserGesture(): boolean {
+    if (this.blockedUntilGesture) return true;
+    return !this.unlocked && !this.pageWasActivated();
   }
 
   /** ¿Está hablando ahora mismo (propio o nativo)? */
@@ -275,6 +300,7 @@ export class BrowserSpeechService {
 
     const voice = await this.waitForVoice(options.voiceURI);
     if (!voice) return { ok: false, reason: 'no_spanish_voice' };
+    if (this.needsUserGesture()) return { ok: false, reason: 'blocked' };
 
     this.stop();
     const myGen = ++this.generation;
@@ -289,12 +315,12 @@ export class BrowserSpeechService {
         if (myGen !== this.generation) {
           return { ok: false, reason: 'cancelled' };
         }
-        const ok = await this.speakChunk(chunk, voice, rate, volume, myGen);
+        const outcome = await this.speakChunk(chunk, voice, rate, volume, myGen);
         if (myGen !== this.generation) {
           return { ok: false, reason: 'cancelled' };
         }
-        if (!ok) {
-          return { ok: false, reason: 'error' };
+        if (outcome !== 'ok') {
+          return { ok: false, reason: outcome };
         }
       }
       return { ok: true, voice };
@@ -328,11 +354,11 @@ export class BrowserSpeechService {
         if (myGen !== this.generation) {
           throw new Error('Lectura interrumpida.');
         }
-        const ok = await this.speakChunk(chunk, voice, 1, 1, myGen, 'es-CO');
+        const outcome = await this.speakChunk(chunk, voice, 1, 1, myGen, 'es-CO');
         if (myGen !== this.generation) {
           throw new Error('Lectura interrumpida.');
         }
-        if (!ok) {
+        if (outcome !== 'ok') {
           throw new Error('No se pudo leer la acción y el código. Usa Aprobar.');
         }
       }
@@ -396,24 +422,26 @@ export class BrowserSpeechService {
     volume: number,
     gen: number,
     fallbackLang = 'es-CO',
-  ): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
+  ): Promise<ChunkOutcome> {
+    return new Promise<ChunkOutcome>((resolve) => {
       const synth = this.getSynth();
       if (!synth) {
-        resolve(false);
+        resolve('error');
         return;
       }
 
       let settled = false;
-      const finish = (ok: boolean) => {
+      let started = false;
+      const finish = (outcome: ChunkOutcome) => {
         if (settled) return;
         settled = true;
         this.clearActiveTimer();
         if (this.activeResolve === onStop) this.activeResolve = null;
-        resolve(ok);
+        if (outcome === 'blocked') this.markBlocked();
+        resolve(outcome);
       };
 
-      const onStop = () => finish(false);
+      const onStop = () => finish('error');
       this.activeResolve = onStop;
 
       const utterance = new SpeechSynthesisUtterance(text);
@@ -438,18 +466,19 @@ export class BrowserSpeechService {
         } catch {
           // noop
         }
-        // El guardián evita que la fila se trabe si el navegador no dispara `onend`.
-        finish(true);
+        // El guardián evita que la fila se trabe si el navegador no dispara
+        // `onend`. Una frase que ni empezó sin ningún desbloqueo es el iPad
+        // callado por falta de toque, no una lectura terminada.
+        finish(started || this.unlocked ? 'ok' : 'blocked');
       }, watchdogMs);
 
-      utterance.onend = () => finish(gen === this.generation);
+      utterance.onstart = () => {
+        started = true;
+      };
+      utterance.onend = () => finish(gen === this.generation ? 'ok' : 'error');
       utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-        const err = event?.error;
-        if (err === 'canceled' || err === 'interrupted') {
-          finish(false);
-          return;
-        }
-        finish(false);
+        // Chrome sin un toque previo en la página.
+        finish(event?.error === 'not-allowed' ? 'blocked' : 'error');
       };
 
       try {
@@ -458,9 +487,34 @@ export class BrowserSpeechService {
         // En algunos Chrome de escritorio la síntesis nace pausada tras cancelar.
         if (synth.paused) synth.resume();
       } catch {
-        finish(false);
+        finish('error');
       }
     });
+  }
+
+  /** Hasta el próximo `unlock()` (un toque), no se intenta hablar. */
+  private markBlocked(): void {
+    this.blockedUntilGesture = true;
+    this.unlocked = false;
+  }
+
+  /**
+   * `false` mientras la página no reciba ningún toque desde que se abrió
+   * (`navigator.userActivation`). Sin esa API no se puede saber: se intenta y
+   * decide la respuesta del navegador.
+   */
+  private pageWasActivated(): boolean {
+    if (typeof navigator === 'undefined') return true;
+    const activation = (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } })
+      .userActivation;
+    return activation?.hasBeenActive !== false;
+  }
+
+  /** Voces en español del navegador, ordenadas, sin tocar los signals. */
+  private readSpanishVoices(): BrowserVoiceOption[] {
+    const synth = this.getSynth();
+    if (!synth || typeof synth.getVoices !== 'function') return [];
+    return sortSpanishVoices(synth.getVoices() ?? []);
   }
 
   private clearActiveTimer(): void {
