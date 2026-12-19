@@ -1076,6 +1076,18 @@ export class RefundFlowService {
       ...(dto.tip_mode !== undefined ? { tip_mode: dto.tip_mode } : {}),
       ...(dto.tip_amount !== undefined ? { tip_amount: dto.tip_amount } : {}),
     });
+    // QUI-1300 — sin productos, el reembolso solo existe para devolver la
+    // propina que quedó pendiente: sin propina no hay nada que devolver y
+    // nunca se registra un reembolso de $0.
+    if (
+      (calculation.items ?? []).length === 0 &&
+      Math.round(Number(calculation.total_refund) * 100) <= 0
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.REF_VALIDATE_001,
+        'Elige al menos un producto o una propina por devolver.',
+      );
+    }
     // QUI-576 (P0-2, regla A) — dinero que sale por el canal: el valor
     // devuelto menos la retención sufrida reversada. Sin retención (o un
     // resultado sin el campo) es exactamente `total_refund`.

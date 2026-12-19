@@ -1702,7 +1702,10 @@ export class PrintLayoutComposerService {
       | undefined;
     if (!refunds) return '';
     const lines = Array.isArray(refunds.lines) ? refunds.lines : [];
-    if (lines.length === 0) return '';
+    // QUI-1300 — un reembolso solo de propina llega sin líneas pero con su
+    // encabezado: la sección sale sin la tabla de productos.
+    const headers = Array.isArray(refunds.refunds) ? refunds.refunds : [];
+    if (lines.length === 0 && headers.length === 0) return '';
 
     const money = (formatted: unknown, raw: unknown): string =>
       typeof formatted === 'string' && formatted
@@ -1741,7 +1744,6 @@ export class PrintLayoutComposerService {
       grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
 
-    const headers = Array.isArray(refunds.refunds) ? refunds.refunds : [];
     const headerLines = headers
       .map((h) => {
         const reason = h.reason ? ` — ${esc(h.reason)}` : '';
@@ -1818,16 +1820,22 @@ export class PrintLayoutComposerService {
       }
     }
 
-    return `
-      <div class="print-section section-refunds" data-section-id="sec_refunds">
-        <div class="section-label">REEMBOLSOS</div>
-        <table class="print-table">
+    // Con líneas la salida es byte-idéntica a la de siempre (fixtures de paridad).
+    const productsTable =
+      lines.length > 0
+        ? `<table class="print-table">
           <thead>
             <tr><th style="text-align: left;">Producto</th><th style="text-align: center;">Cant. devuelta</th><th style="text-align: right;">Monto</th></tr>
           </thead>
           <tbody>${lineRows}</tbody>
         </table>
-        ${headerLines}
+        `
+        : '';
+
+    return `
+      <div class="print-section section-refunds" data-section-id="sec_refunds">
+        <div class="section-label">REEMBOLSOS</div>
+        ${productsTable}${headerLines}
         <table class="totals-table">
           ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Reembolsado:</td>

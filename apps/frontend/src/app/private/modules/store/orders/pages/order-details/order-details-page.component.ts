@@ -241,6 +241,7 @@ import {
   type RefundNoteState,
 } from './refund-note-mapping.util';
 import { orderNetTotal } from '../../utils/order-net-total.util';
+import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -1756,14 +1757,28 @@ export class OrderDetailsPageComponent {
     return orderNetTotal(gross, this.orderRefunds());
   });
 
-  /** ¿Queda al menos una línea con saldo reembolsable? Guarda del wizard. */
+  /**
+   * QUI-1300 — propina que falta por devolver (cobrada menos la ya devuelta
+   * en reembolsos completados o en curso). Abre el reembolso solo de propina
+   * aunque todas las líneas ya estén devueltas.
+   */
+  readonly refundTipPending = computed(() =>
+    pendingRefundTip(this.order()?.tip_amount, this.orderRefunds()),
+  );
+
+  /**
+   * ¿Queda saldo reembolsable? Guarda del wizard: al menos una línea con
+   * saldo o propina pendiente por devolver (QUI-1300).
+   */
   readonly hasRefundableBalance = computed(() => {
     const order = this.order();
     if (!order) return false;
     // QUI-1210 S4.2 — also before delivery when the order is fully paid.
     if (!isOrderRefundableNow(order)) return false;
-    return (order.order_items ?? []).some(
-      (item) => this.lineRefundRemaining(item) > 0,
+    return (
+      (order.order_items ?? []).some(
+        (item) => this.lineRefundRemaining(item) > 0,
+      ) || this.refundTipPending() > 0
     );
   });
 

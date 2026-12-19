@@ -196,6 +196,51 @@ describe('RefundCalculationService — propina en el reembolso (QUI-1300)', () =
     expect(second.is_full_refund).toBe(true);
   });
 
+  describe('reembolso solo de propina después de devolver todos los productos (M1)', () => {
+    // Primer reembolso: los dos productos ($113.000) con «Otro valor» de $5.000.
+    const allItemsWithPartialTip = priorRefund(118000, 113000, {
+      refund_items: [{ order_item_id: 1, quantity: 2, refund_amount: d(113000) }],
+    });
+    const tipOnly = (opts: { tip_mode?: RefundTipMode; tip_amount?: number }) => {
+      prisma.orders.findFirst.mockResolvedValue(
+        tippedOrder({ refunds: [allItemsWithPartialTip] }),
+      );
+      return service.calculate({
+        order_id: 9001,
+        items: [],
+        include_shipping: false,
+        include_pending_states: true,
+        ...opts,
+      });
+    };
+
+    it('sin productos y con «Completa» devuelve los $6.300 que faltan y la orden queda reembolsada', async () => {
+      const result = await tipOnly({ tip_mode: 'full' });
+      expect(result.items).toEqual([]);
+      expect(result.subtotal_refund).toBe(0);
+      expect(result.tax_refund).toBe(0);
+      expect(result.tip_already_refunded).toBe(5000);
+      expect(result.tip_pending).toBe(6300);
+      expect(result.tip_refund).toBe(6300);
+      expect(result.total_refund).toBe(6300);
+      expect(result.cash_refund).toBe(6300);
+      expect(result.is_full_refund).toBe(true);
+    });
+
+    it('sin productos y con «Otro valor» de $3.000 devuelve $3.000 y la orden todavía no queda reembolsada', async () => {
+      const result = await tipOnly({ tip_mode: 'amount', tip_amount: 3000 });
+      expect(result.tip_refund).toBe(3000);
+      expect(result.total_refund).toBe(3000);
+      expect(result.is_full_refund).toBe(false);
+    });
+
+    it('sin productos rechaza pedir más de los $6.300 pendientes', async () => {
+      await expect(tipOnly({ tip_mode: 'amount', tip_amount: 6301 })).rejects.toThrow(
+        /supera la propina pendiente/,
+      );
+    });
+  });
+
   it('«Completa» cierra al centavo un remanente legado con centavos sin dejar residuo', async () => {
     // Reembolso anterior hecho antes de QUI-1300 con propina proporcional de $5.650,50
     const second = await run(

@@ -33,6 +33,7 @@ import {
   resolveFiscalQualitiesLine,
 } from '../services/fiscal-issuer-identity';
 import {
+  isTipOnlyRefund,
   refundedBeyondItems,
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
@@ -613,8 +614,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         }
       }
       // Refunds sin ítems (patas de cancelación, filas legacy) aportan solo
-      // a nivel orden: sin líneas no hay sección que agregar.
-      if (lines.size === 0) return;
+      // a nivel orden: sin líneas no hay sección que agregar. QUI-1300: un
+      // reembolso solo de propina sí abre la sección aunque no tenga líneas.
+      const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
+      const tipOnly = (r: (typeof refunds)[number]) =>
+        isTipOnlyRefund(r, orderTipAmount);
+      if (lines.size === 0 && !refunds.some(tipOnly)) return;
 
       const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
@@ -639,7 +644,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // Líneas + envío y propina devueltos: lo que de verdad salió.
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
-        refundedBeyondItems(refunds).toNumber(),
+        refundedBeyondItems(refunds, orderTipAmount).toNumber(),
       );
       const ncCoveredAmount = sectionLines.reduce(
         (sum, line) => sum + line.nc_covered_amount,
@@ -647,9 +652,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       );
       // Ya salió de `grand_total`: el neto impreso no lo resta otra vez.
       const onCancelledLines = refundedOnCancelledLines(refunds).amount.toNumber();
-      // QUI-1300 — desglose acumulado por concepto (solo reembolsos con ítems,
-      // igual que `refundedBeyondItems`, para que la suma acumulada nunca duplique).
-      const itemizedRefunds = refunds.filter((r) => (r.refund_items ?? []).length > 0);
+      // QUI-1300 — desglose acumulado por concepto: reembolsos con ítems y los
+      // solo de propina, igual que `refundedBeyondItems`, para que la suma
+      // acumulada nunca duplique ni deje fuera la propina devuelta aparte.
+      const itemizedRefunds = refunds.filter(
+        (r) => (r.refund_items ?? []).length > 0 || tipOnly(r),
+      );
       const hasBreakdown = itemizedRefunds.some(
         (r: any) =>
           r.subtotal_refund != null ||
@@ -665,7 +673,6 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       const shippingRefund =
         sumCents((r) => Math.round(Number(r.shipping_refund ?? 0) * 100)) / 100;
       const tipRefund = sumCents((r) => refundTipCents(r)) / 100;
-      const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
 
       model.custom_variables = {
         ...(model.custom_variables ?? {}),

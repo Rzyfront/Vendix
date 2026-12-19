@@ -350,6 +350,64 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
 
         expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain('>$0<');
       });
+
+      const tipOnlyRow = (over: any = {}) =>
+        refundRow({
+          id: 86,
+          amount: 6300,
+          subtotal_refund: 0,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_items: [],
+          ...over,
+        });
+
+      it('QUI-1300 M1: el reembolso solo de propina entra al acumulado — "Propina devuelta: $11.300" y Neto $0', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        const allItems = refundRow({
+          id: 85,
+          amount: 118000,
+          subtotal_refund: 113000,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_items: [refundLine({ id: 1, order_item_id: 11, quantity: 2, refund_amount: 113000 })],
+        });
+        await (new (Provider as any)(makePrisma([allItems, tipOnlyRow()])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        expect(model.custom_variables.refunds.totals).toMatchObject({
+          subtotal_refund: 113000,
+          tip_refund: 11300,
+          refunded_amount: 124300,
+        });
+        const tipRow = html.slice(html.indexOf('data-element-id="rf_tip"')).split('</tr>')[0];
+        expect(tipRow).toContain(money(11300));
+        expect(tipRow).not.toContain(' de ');
+        expect(html).toContain('Reembolso #86 (Completado)');
+        expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain('>$0<');
+      });
+
+      it('QUI-1300 M1: solo propina sin productos devueltos imprime la sección sin tabla de productos', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        await (new (Provider as any)(makePrisma([tipOnlyRow({ amount: 5000 })])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        expect(model.custom_variables.refunds.lines).toEqual([]);
+        expect(model.custom_variables.refunds.totals).toMatchObject({ tip_refund: 5000, refunded_amount: 5000 });
+        expect(html).toContain('REEMBOLSOS');
+        expect(html).not.toContain('Cant. devuelta');
+        expect(html).toContain(`$${money(5000)} de $${money(11300)}`);
+        expect(html.slice(html.indexOf('data-element-id="rf_net"'))).toContain(money(119300));
+      });
+
+      it('QUI-1300 M1: una fila sin ítems en una orden sin propina sigue sin contar (no es solo de propina)', async () => {
+        const out = await print(5000, [refundRow(), tipOnlyRow({ id: 87, amount: 900 })]);
+        expect(out.totals.refunded_amount).toBe(2500);
+      });
     });
 
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {
