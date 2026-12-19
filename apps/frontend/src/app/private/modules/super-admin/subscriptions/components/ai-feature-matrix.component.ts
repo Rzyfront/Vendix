@@ -255,7 +255,7 @@ export class AiFeatureMatrixComponent {
       capField: 'monthly_voice_seconds_cap',
       capLabel: 'Minutos de voz al mes',
       capHelp:
-        'Se guarda en segundos y se configura en minutos (Esencial: 30, Potenciada: 150, Turbo: 300).',
+        'Se guarda en segundos y se configura en minutos (Esencial: 30, Potenciada: 150, Turbo: 300). Cero o vacío significa SIN LÍMITE.',
     },
     {
       key: 'vex_agent',
