@@ -339,7 +339,7 @@ export function formatStoreContext(
   if (!ctx) {
     return [
       'CONTEXTO DE LA TIENDA:',
-      '- (no se pudo leer la configuración de la tienda; si piden "los colores de mi tienda", dilo y no inventes colores)',
+      '- (no se pudo leer la configuración de la tienda; si piden "los colores de mi tienda", consulta primero `get_store_settings` con sections: ["branding"] y, si tampoco hay colores configurados, dilo y no inventes colores)',
     ];
   }
   const { branding } = ctx;
