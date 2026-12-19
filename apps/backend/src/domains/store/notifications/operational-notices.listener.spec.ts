@@ -5,7 +5,10 @@ describe('OperationalNoticesListener', () => {
     const flow_policy = {
       resolveEmission: jest.fn(async (_store: number, type: string) => ({ flow_key: type, enabled: !off.includes(type) })),
     };
-    const notifications = { createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }) };
+    const notifications = {
+      createAndBroadcast: jest.fn().mockResolvedValue({ id: 1 }),
+      createForStoreAdmins: jest.fn().mockResolvedValue({ id: 2 }),
+    };
     const prisma: any = {
       inventory_locations: { findFirst: jest.fn().mockResolvedValue({ name: 'Bodega Norte' }) },
       cash_register_sessions: {
@@ -294,6 +297,27 @@ describe('OperationalNoticesListener', () => {
     await n.listener.handleAiBalanceLow({ store_id: 3, threshold: 100, tokens_used: 50, tokens_cap: 50 });
     expect(call(n, 0).slice(1, 3)).toEqual(['ai_balance_low', 'Saldo de IA bajo']);
     expect(call(n, 1)[2]).toBe('Saldo de IA agotado');
+  });
+
+  it('agent_voice.threshold_reached -> avisa a dueños/administradores al 80 % sin hablar de dinero (QUI-1297)', async () => {
+    const n = make();
+    await n.listener.handleVoiceQuotaWarning({
+      store_id: 3,
+      threshold: 80,
+      used_seconds: 1440,
+      cap_seconds: 1800,
+      period: '202612',
+    });
+    expect(n.notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
+    const [storeId, type, title, body, data] =
+      n.notifications.createForStoreAdmins.mock.calls[0];
+    expect(storeId).toBe(3);
+    expect(type).toBe('ai_balance_low');
+    // Its own flow (on by default), not the AI balance flow that starts off.
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'voice_quota' }));
+    expect(title).toContain('80 %');
+    expect(body).toContain('24 de 30 minutos');
+    expect(body).not.toMatch(/\$|COP|USD|precio|costo|dinero/i);
   });
 
   it('never throws when the hub or a lookup fails', async () => {

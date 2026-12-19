@@ -16,6 +16,9 @@ import { StoreSettings } from '../../../../../core/models/store-settings.interfa
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { AgentStatusService, AgentStatusView } from './agent-status.service';
 import { AgentUsageMetersComponent } from './agent-usage-meters.component';
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
+import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
 type VexSwitch = 'enabled' | 'floating_avatar';
 
@@ -41,6 +44,7 @@ type VexSwitch = 'enabled' | 'floating_avatar';
     SettingToggleComponent,
     IconComponent,
     AgentUsageMetersComponent,
+    VoiceModeSelectorComponent,
   ],
   template: `
     <app-card
@@ -165,6 +169,40 @@ type VexSwitch = 'enabled' | 'floating_avatar';
         </div>
       </div>
 
+      <section
+        class="mt-6 rounded-lg border border-[var(--color-border)] bg-surface p-4 sm:p-5 space-y-3"
+        aria-labelledby="panel-voice-settings-title"
+        data-testid="panel-voice-settings-section"
+      >
+        <div>
+          <h3
+            id="panel-voice-settings-title"
+            class="text-base font-semibold text-[var(--color-text-primary)]"
+          >
+            Voz de lectura en este equipo
+          </h3>
+          <p class="text-sm text-[var(--color-text-secondary)] mt-1">
+            Aplica a tu lectura de Vex y Vexi en este navegador (no cambia el dictado
+            ni a Vexi en tu tienda en línea).
+          </p>
+        </div>
+        <app-voice-mode-selector
+          ariaLabel="Modo de voz de lectura para Vex y Vexi en este equipo"
+          [mode]="panelVoice.mode()"
+          [voiceURI]="panelVoice.voiceURI()"
+          [rate]="panelVoice.rate()"
+          [volume]="panelVoice.volume()"
+          [testing]="panelVoiceTest.testing()"
+          [activeSource]="panelVoice.activeSource()"
+          [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
+          (modeChange)="panelVoice.setMode($event)"
+          (voiceURIChange)="panelVoice.setVoiceURI($event)"
+          (rateChange)="panelVoice.setRate($event)"
+          (volumeChange)="panelVoice.setVolume($event)"
+          (testRequested)="panelVoiceTest.test(enabled() ? 'vex' : 'vexi')"
+        />
+      </section>
+
       <app-agent-usage-meters agent="vex" />
     </app-card>
   `,
@@ -176,6 +214,8 @@ export class VexSettingsComponent {
   private readonly subscriptionAccess = inject(SubscriptionAccessService);
   private readonly toast = inject(ToastService);
   private readonly statusService = inject(AgentStatusService);
+  readonly panelVoice = inject(PanelVoicePreferencesService);
+  readonly panelVoiceTest = inject(PanelVoiceTestService);
 
   /** Plan gate, read-only here. Fails closed until the matrix hydrates. */
   readonly canUseVex = this.subscriptionAccess.canUseAI('vex_agent');

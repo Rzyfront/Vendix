@@ -16,6 +16,10 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { map } from 'rxjs';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
+import { ModalComponent } from '../../../../shared/components/modal/modal.component';
+import { VoiceModeSelectorComponent } from '../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
+import { PanelVoicePreferencesService } from '../../../../core/services/panel-voice-preferences.service';
+import { PanelVoiceTestService } from '../../../../core/services/panel-voice-test.service';
 import { VexChatsSidebarComponent } from './components/vex-chats-sidebar/vex-chats-sidebar.component';
 import { VexLogSidebarComponent } from './components/vex-log-sidebar/vex-log-sidebar.component';
 import { VexComposerComponent } from './components/vex-composer/vex-composer.component';
@@ -52,6 +56,8 @@ function isDesktop(): boolean {
     RouterLink,
     ButtonComponent,
     IconComponent,
+    ModalComponent,
+    VoiceModeSelectorComponent,
     VexChatsSidebarComponent,
     VexLogSidebarComponent,
     VexComposerComponent,
@@ -165,6 +171,15 @@ function isDesktop(): boolean {
             variant="ghost"
             size="md"
             customClasses="!w-10 !h-10 !px-0 !rounded-full text-text-secondary"
+            ariaLabel="Elegir voz de lectura"
+            (clicked)="voice_settings_open.set(true)"
+          >
+            <app-icon slot="icon" name="volume-2" [size]="20"></app-icon>
+          </app-button>
+          <app-button
+            variant="ghost"
+            size="md"
+            customClasses="!w-10 !h-10 !px-0 !rounded-full text-text-secondary"
             [ariaLabel]="helpCopy.open_aria"
             (clicked)="help_open.set(true)"
           >
@@ -244,6 +259,38 @@ function isDesktop(): boolean {
     </div>
     <vendix-vex-media-dock />
     <vendix-vex-help [(isOpen)]="help_open" (tourRequested)="tour_open.set(true)" />
+    <app-modal
+      [isOpen]="voice_settings_open()"
+      size="md"
+      [dialog]="true"
+      title="Voz de lectura en este equipo"
+      [showCloseButton]="true"
+      (cancel)="voice_settings_open.set(false)"
+    >
+      <app-icon slot="header" name="volume-2" [size]="20" class="text-primary" />
+      <p class="text-sm text-text-secondary mb-4">
+        Elige cómo quieres escuchar las respuestas de Vex y Vexi en este navegador.
+        Esta preferencia es tuya y se guarda solo en este equipo.
+      </p>
+      <app-voice-mode-selector
+        ariaLabel="Modo de voz de lectura en Vex"
+        [mode]="panelVoice.mode()"
+        [voiceURI]="panelVoice.voiceURI()"
+        [rate]="panelVoice.rate()"
+        [volume]="panelVoice.volume()"
+        [testing]="panelVoiceTest.testing()"
+        [activeSource]="panelVoice.activeSource()"
+        [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
+        (modeChange)="panelVoice.setMode($event)"
+        (voiceURIChange)="panelVoice.setVoiceURI($event)"
+        (rateChange)="panelVoice.setRate($event)"
+        (volumeChange)="panelVoice.setVolume($event)"
+        (testRequested)="panelVoiceTest.test('vex')"
+      />
+      <app-button slot="footer" variant="primary" (clicked)="voice_settings_open.set(false)">
+        Listo
+      </app-button>
+    </app-modal>
     <app-tour-modal [(isOpen)]="tour_open" [tourConfig]="tourConfig"></app-tour-modal>
   `,
 })
@@ -255,6 +302,10 @@ export class VexPageComponent {
   protected readonly copy = VEX_COPY.page;
   protected readonly helpCopy = VEX_COPY.help;
   protected readonly tourConfig = VEX_TOUR_CONFIG;
+  protected readonly panelVoice = inject(PanelVoicePreferencesService);
+  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
+  /** Selector de voz de lectura de Vex/Vexi en este equipo (QUI-1298). */
+  readonly voice_settings_open = signal(false);
   /** «¿Cómo funciona Vex?» */
   readonly help_open = signal(false);
   /** Guided tour: opens by itself only on the first visit. */
