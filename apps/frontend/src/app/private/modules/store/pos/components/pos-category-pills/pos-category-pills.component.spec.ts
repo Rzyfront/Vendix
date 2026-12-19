@@ -60,13 +60,37 @@ describe('PosCategoryPillsComponent (QUI-1315)', () => {
     expect(host.picked).toEqual(['3']);
   });
 
-  it('tocar la categoría ya elegida no vuelve a filtrar', async () => {
+  it('tocar otra vez la categoría elegida la quita (vuelve a «Todos»), como en Productos', async () => {
     const { fixture, pills, host } = await setup();
     host.selectedId.set('7');
     fixture.detectChanges();
     expect(pills()[1].getAttribute('aria-selected')).toBe('true');
     pills()[1].click();
+    expect(host.picked).toEqual(['']);
+  });
+
+  it('tocar «Todos» cuando ya está elegido no vuelve a filtrar', async () => {
+    const { pills, host } = await setup();
+    pills()[0].click();
     expect(host.picked).toEqual([]);
+  });
+
+  it('corta los nombres largos con «…» y muestra el nombre completo al pasar el cursor', async () => {
+    const { fixture, host, pills } = await setup();
+    const longName =
+      'Repuestos y accesorios para motocicletas de alto cilindraje';
+    host.categories.set([
+      { id: '', name: 'Todos' },
+      { id: '5', name: longName },
+    ]);
+    fixture.detectChanges();
+    const pill = pills()[1];
+    const name = pill.querySelector('[data-testid="pill-name"]') as HTMLElement;
+    expect(pill.getAttribute('title')).toBe(longName);
+    expect(name.className).toContain('truncate');
+    expect(name.className).toContain('max-w-[12rem]');
+    expect(name.getBoundingClientRect().width).toBeLessThanOrEqual(12 * 16 + 1);
+    expect(pills()[0].getAttribute('title')).toBeNull();
   });
 
   it('es compacta: píldoras de poca altura en una sola fila desplazable', async () => {

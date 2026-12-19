@@ -105,7 +105,9 @@ describe('PosProductSelectionComponent — categorías principales (QUI-1315)', 
     expect(c.selectedCategory().id).toBe('40');
   });
 
-  it('«Todos» quita la categoría del filtro', () => {
+  // La barra emite '' tanto al tocar «Todos» como al tocar otra vez la
+  // categoría elegida (ver pos-category-pills.component.spec.ts).
+  it('«Todos» (o tocar otra vez la categoría elegida) quita la categoría del filtro', () => {
     const c = build(() => of([{ id: 2, name: 'Bebidas', product_count: 9 }]));
     c.loadTopCategories();
     c.onCategoryPillSelected('2');

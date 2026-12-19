@@ -1566,7 +1566,7 @@ export class PosProductSelectionComponent {
    * categoría principal puede quedar fuera de esas 10). Sin id o sin
    * coincidencia → «Todos».
    */
-  private findCategory(categoryId: string): any {
+  private findCategory(categoryId: string): PosCategoryPill {
     if (!categoryId) return this.categories()[0];
     return (
       this.categories().find((c) => c.id === categoryId) ??

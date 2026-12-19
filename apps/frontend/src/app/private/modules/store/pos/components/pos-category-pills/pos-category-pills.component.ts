@@ -30,7 +30,8 @@ export interface PosCategoryPill {
  *
  * QUI-1315 — fila compacta (píldoras de ~26px, flechas de 24px) visible
  * también en celular; el padre la llena con las categorías que más vende la
- * tienda. `loading` reserva la fila con marcadores mientras llegan.
+ * tienda. `loading` reserva la fila con marcadores mientras llegan. Tocar
+ * la categoría elegida la quita, y los nombres largos se cortan con «…».
  */
 @Component({
   selector: 'app-pos-category-pills',
@@ -72,14 +73,22 @@ export interface PosCategoryPill {
             role="tab"
             [attr.aria-selected]="isSelected(cat)"
             [attr.aria-label]="pillLabel(cat)"
+            [attr.title]="cat.id === '' ? null : cat.name"
             (click)="selectCategory(cat.id)"
             [class]="
               isSelected(cat) ? selectedPillClass : unselectedPillClass
             "
           >
-            {{ cat.name }}
             @if (cat.id === '') {
+              {{ cat.name }}
               <span class="font-normal" [class.text-white/80]="isSelected(cat)" [class.text-slate-400]="!isSelected(cat)">({{ totalCount() }})</span>
+            } @else {
+              <!-- Nombres largos: se cortan con «…»; el title muestra el completo. -->
+              <span
+                data-testid="pill-name"
+                class="inline-block max-w-[12rem] truncate align-bottom"
+                >{{ cat.name }}</span
+              >
             }
           </button>
         }
@@ -219,9 +228,17 @@ export class PosCategoryPillsComponent {
       : `Filtrar por ${cat.name}`;
   }
 
+  /**
+   * Emite la categoría tocada. Tocar otra vez la ya elegida la quita (emite
+   * `''` = «Todos»), igual que en la lista de Productos. Tocar «Todos» ya
+   * elegido no hace nada.
+   */
   selectCategory(id: string): void {
-    if (id !== (this.selectedId() ?? '')) {
+    const selected = this.selectedId() ?? '';
+    if (id !== selected) {
       this.categorySelected.emit(id);
+    } else if (id !== '') {
+      this.categorySelected.emit('');
     }
   }
 
