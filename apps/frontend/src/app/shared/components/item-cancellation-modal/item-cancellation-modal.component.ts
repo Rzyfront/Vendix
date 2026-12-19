@@ -2,6 +2,7 @@ import { Component, computed, effect, input, model, output, signal } from '@angu
 
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
+import { ReasonChipsComponent } from '../reason-chips/reason-chips.component';
 import { CurrencyPipe } from '../../pipes/currency/currency.pipe';
 import type {
   ItemCancellationDestination,
@@ -29,7 +30,7 @@ export interface ItemCancellationSubmit {
 @Component({
   selector: 'app-item-cancellation-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent, CurrencyPipe],
+  imports: [ModalComponent, ButtonComponent, CurrencyPipe, ReasonChipsComponent],
   templateUrl: './item-cancellation-modal.component.html',
 })
 export class ItemCancellationModalComponent {

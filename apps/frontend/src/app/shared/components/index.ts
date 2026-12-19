@@ -29,6 +29,7 @@ export type {
   ScannedHabilitationEnvironment,
 } from './dian-habilitation-scanner/interfaces/habilitation-scan-result.interface';
 export { PromptModalComponent } from './prompt-modal/prompt-modal.component';
+export { ReasonChipsComponent } from './reason-chips/reason-chips.component';
 export {
   ProductProfileComponent,
   ProductProfileModalComponent,

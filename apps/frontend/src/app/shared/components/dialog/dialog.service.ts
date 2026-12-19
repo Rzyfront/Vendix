@@ -47,6 +47,8 @@ export interface PromptData {
   /** Optional max length of the field. */
   maxLength?: number;
   confirmVariant?: 'primary' | 'danger';
+  /** QUI-1308 — motivos rápidos sobre el campo; tocar uno lo escribe (editable). */
+  suggestions?: readonly string[];
 }
 
 /**
@@ -194,6 +196,7 @@ export class DialogService {
       this.setInput(componentRef, 'helperFor', data.helperFor);
       this.setInput(componentRef, 'maxLength', data.maxLength);
       this.setInput(componentRef, 'confirmVariant', data.confirmVariant);
+      this.setInput(componentRef, 'suggestions', data.suggestions);
       this.setInput(componentRef, 'size', config.size);
       this.setInput(componentRef, 'showCloseButton', config.showCloseButton);
       this.setInput(componentRef, 'customClasses', config.customClasses);

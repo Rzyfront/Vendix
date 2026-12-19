@@ -233,6 +233,11 @@ export interface Order {
   net_total?: number;
   completed_refund_amount?: number;
   is_partially_refunded?: boolean;
+  /**
+   * QUI-1314 — lo que falta por cobrar (0 si está paga o anulada). Lo calcula
+   * el backend con la misma regla del filtro «Sin pagar».
+   */
+  pending_balance?: number;
   /** Presentation-only badge derived from state + completed refund coverage. */
   list_state?: OrderState | 'partially_refunded';
   /**
@@ -994,6 +999,13 @@ export interface OrderQuery {
    * de la lista y por el contador del dashboard.
    */
   dispatchable?: boolean;
+
+  /**
+   * QUI-1314 — «Sin pagar»: solo órdenes con saldo por cobrar (sin pagar o
+   * pagadas en parte; nunca canceladas ni reembolsadas). Misma regla que las
+   * pendientes por saldo del cierre de caja.
+   */
+  pending_balance?: boolean;
 
   // Ordenamiento
   sort?: string; // Format: 'field:direction' e.g., 'created_at:desc'

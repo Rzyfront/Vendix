@@ -207,10 +207,12 @@ import {
   AlertBannerComponent,
   DialogService,
   ModalComponent,
+  ReasonChipsComponent,
   ToastService,
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -1415,6 +1417,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     RouterModule,
     ReactiveFormsModule,
     AlertBannerComponent,
+    ReasonChipsComponent,
     ButtonComponent,
     StoreUserSelectComponent,
     CardComponent,
@@ -5327,6 +5330,21 @@ export class OrderDetailsPageComponent {
   readonly cancelRetention = signal<CancelRetentionState | null>(null);
 
   /**
+   * QUI-1308 — texto del motivo de «Cancelar Orden» como signal, para marcar
+   * el motivo rápido que coincide (el `cancelForm` no es reactivo en zoneless).
+   */
+  readonly cancelReasonText = signal('');
+
+  /** QUI-1308 — un motivo rápido llena el campo; sigue siendo editable. */
+  pickCancelReason(reason: string): void {
+    if (this.isProcessingAction()) return;
+    const control = this.cancelForm.get('reason');
+    control?.setValue(reason);
+    control?.markAsDirty();
+    this.cancelReasonText.set(reason);
+  }
+
+  /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
    * template sigue leyendo directo como hoy): procesamiento en vuelo,
    * decisión obligatoria sin elegir o retención del anticipo inválida.
@@ -5351,6 +5369,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     this.cancelForm.reset();
+    this.cancelReasonText.set('');
     this.cancelRetention.set(null);
     this.cancelKitchenDisposition.set('reuse');
     // Liberar is always preselected; the suggestion is only shown as a hint.
@@ -8280,6 +8299,7 @@ export class OrderDetailsPageComponent {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {

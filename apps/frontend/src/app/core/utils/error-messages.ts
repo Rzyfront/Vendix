@@ -1563,6 +1563,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Una promoción cancelada no se puede reactivar. Crea una nueva.',
   ORD_EDIT_COUPON_COMMIT_001:
     'No fue posible registrar el cupón. Revisa la orden.',
+  ORD_ZERO_TOTAL_COUPON_EXHAUSTED_001:
+    'El cupón de esta orden ya no tiene usos disponibles. Quítalo de la orden para poder finalizarla.',
   ORD_EDIT_RESPONSE_MISMATCH_001:
     'La orden se guardó pero no se pudo recargar. Actualiza el detalle.',
   ORD_FLOW_PAYMENT_FAILED_001:
