@@ -44,17 +44,17 @@ import {
           La atención se cancela y no se cobra. Esta acción no se puede deshacer.
         </p>
 
+        <app-reason-chips
+          [selected]="reason()"
+          [disabled]="submitting()"
+          (picked)="reason.set($event)"
+        />
         <app-textarea
           label="Motivo (opcional)"
           [rows]="2"
           [ngModel]="reason()"
           (ngModelChange)="reason.set($event ?? '')"
           placeholder="Ej. el cliente no llegó"
-        />
-        <app-reason-chips
-          [selected]="reason()"
-          [disabled]="submitting()"
-          (picked)="reason.set($event)"
         />
 
         @if (balance() > 0) {
