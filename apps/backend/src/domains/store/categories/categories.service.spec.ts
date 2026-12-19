@@ -1,4 +1,5 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Test, TestingModule } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
@@ -67,6 +68,15 @@ describe('CategoriesService', () => {
 
   const mockEventEmitter = { emit: jest.fn() };
 
+  // In-memory stand-in for the Redis cache (emptied before every test).
+  const cacheStore = new Map<string, unknown>();
+  const mockCache = {
+    get: jest.fn(async (key: string) => cacheStore.get(key)),
+    set: jest.fn(async (key: string, value: unknown) => {
+      cacheStore.set(key, value);
+    }),
+  };
+
   const mockAccessValidationService = {
     validateStoreAccess: jest.fn(),
   };
@@ -104,10 +114,12 @@ describe('CategoriesService', () => {
           useValue: mockAccessValidationService,
         },
         { provide: EventEmitter2, useValue: mockEventEmitter },
+        { provide: CACHE_MANAGER, useValue: mockCache },
       ],
     }).compile();
 
     service = module.get<CategoriesService>(CategoriesService);
+    cacheStore.clear();
     prismaService = module.get<StorePrismaService>(StorePrismaService);
     accessValidationService = module.get<AccessValidationService>(
       AccessValidationService,
@@ -1310,6 +1322,74 @@ describe('CategoriesService', () => {
         response: expect.objectContaining({ error_code: 'STORE_CONTEXT_001' }),
       });
       expect(queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('reuses the store sales for 5 minutes but reads categories live', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValueOnce([
+        category(1, 'Bebidas', 4),
+        category(2, 'Postres', 2),
+      ]);
+      queryRaw.mockResolvedValue([
+        { category_id: 2, revenue: '90000.00', units: 3n },
+      ]);
+
+      await service.getTopSelling(8);
+
+      expect(mockCache.set).toHaveBeenCalledWith(
+        'categories:top-selling:sales:v1:1',
+        [{ category_id: 2, revenue: 90000, units: 3 }],
+        5 * 60 * 1000,
+      );
+
+      // Rename within the window: the sales are reused, the name is fresh.
+      mockPrismaService.categories.findMany.mockResolvedValueOnce([
+        category(1, 'Bebidas', 4),
+        category(2, 'Postres y dulces', 2),
+      ]);
+
+      const second = await service.getTopSelling(8);
+
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.categories.findMany).toHaveBeenCalledTimes(2);
+      expect(second).toEqual([
+        { id: 2, name: 'Postres y dulces', product_count: 2 },
+        { id: 1, name: 'Bebidas', product_count: 4 },
+      ]);
+    });
+
+    it('keeps the cached sales of each store apart', async () => {
+      mockPrismaService.categories.findMany.mockResolvedValue([]);
+      queryRaw.mockResolvedValue([]);
+
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(1);
+      await service.getTopSelling(8);
+      jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(2);
+      await service.getTopSelling(8);
+
+      expect(queryRaw).toHaveBeenCalledTimes(2);
+      expect(queryRaw.mock.calls[1].slice(1)).toEqual(
+        expect.arrayContaining([2]),
+      );
+      expect(mockCache.set.mock.calls.map(([key]) => key)).toEqual([
+        'categories:top-selling:sales:v1:1',
+        'categories:top-selling:sales:v1:2',
+      ]);
+    });
+
+    it('still answers when the cache is down', async () => {
+      mockCache.get.mockRejectedValueOnce(new Error('redis down'));
+      mockCache.set.mockRejectedValueOnce(new Error('redis down'));
+      mockPrismaService.categories.findMany.mockResolvedValue([
+        category(1, 'Bebidas', 4),
+        category(2, 'Postres', 2),
+      ]);
+      queryRaw.mockResolvedValue([
+        { category_id: 2, revenue: '90000.00', units: 3n },
+      ]);
+
+      const result = await service.getTopSelling(8);
+
+      expect(result.map((c) => c.id)).toEqual([2, 1]);
     });
   });
 

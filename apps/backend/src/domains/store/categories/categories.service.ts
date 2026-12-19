@@ -5,11 +5,15 @@ import {
   PRODUCT_CATEGORY_ACCOUNT_RULE,
 } from '../accounting/shared/entity-account-code';
 import {
+  Inject,
   Injectable,
+  Logger,
   NotFoundException,
   InternalServerErrorException,
   ForbiddenException,
 } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AccessValidationService } from '@common/services/access-validation.service';
@@ -41,15 +45,34 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 /** QUI-1315 — ventana de ventas para ordenar las categorías principales. */
 const TOP_SELLING_WINDOW_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * QUI-1315 — la suma de ventas por categoría se guarda 5 min por tienda: la
+ * piden la lista de Productos y el POS en cada carga, y el orden no cambia de
+ * un minuto a otro. Solo se guardan números (id, monto, unidades); nombres y
+ * conteos se leen en vivo, así que renombrar o archivar se ve de inmediato.
+ */
+const TOP_SELLING_SALES_CACHE_TTL_MS = 5 * 60 * 1000;
+const topSellingSalesCacheKey = (store_id: number) =>
+  `categories:top-selling:sales:v1:${store_id}`;
+
+/** Ventas de 90 días de una categoría (solo para ordenar; nunca se exponen). */
+interface CategorySales {
+  category_id: number;
+  revenue: number;
+  units: number;
+}
 
 @Injectable()
 export class CategoriesService {
+  private readonly logger = new Logger(CategoriesService.name);
+
   constructor(
     private prisma: StorePrismaService,
     private accessValidation: AccessValidationService,
     private s3Service: S3Service,
     private s3PathHelper: S3PathHelper,
     private eventEmitter: EventEmitter2,
+    @Inject(CACHE_MANAGER) private readonly cache: Cache,
   ) {}
 
   async create(createCategoryDto: CreateCategoryDto, user: any) {
@@ -478,11 +501,8 @@ export class CategoriesService {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
 
-    const since = new Date(Date.now() - TOP_SELLING_WINDOW_DAYS * DAY_MS);
-
-    // Las categorías van por el cliente con scope de tienda. El SQL crudo
-    // salta ese scope, así que la tienda va explícita en la orden Y en la
-    // categoría: una categoría de otra tienda nunca suma ventas de esta.
+    // Las categorías van por el cliente con scope de tienda. Las ventas salen
+    // de SQL crudo (ver `loadCategorySales`), con la tienda explícita.
     const [categories, sales] = await Promise.all([
       this.prisma.categories.findMany({
         where: { state: { not: 'archived' } },
@@ -498,36 +518,13 @@ export class CategoriesService {
           },
         },
       }),
-      this.prisma.withoutScope().$queryRaw<
-        Array<{
-          category_id: number;
-          revenue: Prisma.Decimal | number | string | null;
-          units: bigint | number | null;
-        }>
-      >`
-        SELECT
-          pc.category_id,
-          COALESCE(SUM(oi.total_price), 0) AS revenue,
-          COALESCE(SUM(oi.quantity), 0) AS units
-        FROM orders o
-        JOIN order_items oi
-          ON oi.order_id = o.id
-         AND oi.cancelled_at IS NULL
-        JOIN product_categories pc ON pc.product_id = oi.product_id
-        JOIN categories c
-          ON c.id = pc.category_id
-         AND c.store_id = ${store_id}
-        WHERE o.store_id = ${store_id}
-          AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
-          AND o.created_at >= ${since}
-        GROUP BY pc.category_id
-      `,
+      this.loadCategorySales(store_id),
     ]);
 
     const salesByCategory = new Map(
-      sales.map((row) => [
-        Number(row.category_id),
-        { revenue: Number(row.revenue ?? 0), units: Number(row.units ?? 0) },
+      sales.map(({ category_id, revenue, units }) => [
+        category_id,
+        { revenue, units },
       ]),
     );
 
@@ -548,6 +545,67 @@ export class CategoriesService {
       )
       .slice(0, limit)
       .map(({ id, name, product_count }) => ({ id, name, product_count }));
+  }
+
+  /**
+   * QUI-1315 — ventas de 90 días por categoría de la tienda, con caché corta
+   * por tienda (`TOP_SELLING_SALES_CACHE_TTL_MS`). El SQL crudo salta el
+   * scope, así que la tienda va explícita en la orden Y en la categoría: una
+   * categoría de otra tienda nunca suma ventas de esta. Si la caché falla se
+   * calcula igual (nunca bloquea los filtros).
+   */
+  private async loadCategorySales(store_id: number): Promise<CategorySales[]> {
+    const cacheKey = topSellingSalesCacheKey(store_id);
+    try {
+      const cached = await this.cache.get<CategorySales[]>(cacheKey);
+      if (Array.isArray(cached)) return cached;
+    } catch {
+      // Sin caché: se calcula abajo.
+    }
+
+    const since = new Date(Date.now() - TOP_SELLING_WINDOW_DAYS * DAY_MS);
+    const rows = await this.prisma.withoutScope().$queryRaw<
+      Array<{
+        category_id: number;
+        revenue: Prisma.Decimal | number | string | null;
+        units: bigint | number | null;
+      }>
+    >`
+      SELECT
+        pc.category_id,
+        COALESCE(SUM(oi.total_price), 0) AS revenue,
+        COALESCE(SUM(oi.quantity), 0) AS units
+      FROM orders o
+      JOIN order_items oi
+        ON oi.order_id = o.id
+       AND oi.cancelled_at IS NULL
+      JOIN product_categories pc ON pc.product_id = oi.product_id
+      JOIN categories c
+        ON c.id = pc.category_id
+       AND c.store_id = ${store_id}
+      WHERE o.store_id = ${store_id}
+        AND o.state IN (${sqlStateList(COMPLETED_SALE_STATES)})
+        AND o.created_at >= ${since}
+      GROUP BY pc.category_id
+    `;
+
+    // Números simples: Decimal y bigint no se guardan bien en la caché.
+    const sales: CategorySales[] = rows.map((row) => ({
+      category_id: Number(row.category_id),
+      revenue: Number(row.revenue ?? 0),
+      units: Number(row.units ?? 0),
+    }));
+
+    try {
+      await this.cache.set(cacheKey, sales, TOP_SELLING_SALES_CACHE_TTL_MS);
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo guardar en caché las ventas por categoría (${cacheKey}): ${
+          (error as Error)?.message ?? error
+        }`,
+      );
+    }
+    return sales;
   }
 
   async uploadCategoryImage(file: Buffer, filename: string) {
