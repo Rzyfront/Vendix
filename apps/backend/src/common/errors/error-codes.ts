@@ -9597,6 +9597,13 @@ export const ErrorCodes = {
     devMessage:
       'La sesión de mesa está cerrada; no se pueden agregar más items',
   },
+  // QUI-1313 — la tienda no permite cerrar ni liberar una mesa con saldo por
+  // cobrar (`restaurant.block_close_without_payment`). El mensaje lleva cuánto falta.
+  TABLE_SESSION_UNPAID_BALANCE: {
+    code: 'TABLE_SESSION_UNPAID_BALANCE',
+    httpStatus: 409,
+    devMessage: 'La cuenta de la mesa tiene saldo por cobrar',
+  },
   // QUI-1032 — dos meseros guardando la misma nota: la segunda escritura
   // choca contra la versión que leyó y se rechaza en vez de pisar en silencio.
   TABLE_SESSION_NOTES_CONFLICT: {

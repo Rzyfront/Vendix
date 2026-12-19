@@ -2205,6 +2205,81 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
       expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
     });
+
+    // ─── QUI-1313 — «No permitir cerrar mesa sin pago» ───────────────────
+    describe('QUI-1313: flag «No permitir cerrar mesa sin pago»', () => {
+      const unpaidOrder = {
+        state: 'created',
+        grand_total: 20000,
+        remaining_balance: null,
+        payment_form: '1',
+        payments: [],
+      };
+      const flag = (on: boolean) =>
+        settingsService.getSettings.mockResolvedValue({
+          pos: { allow_anonymous_sales: true },
+          restaurant: { block_close_without_payment: on },
+        });
+
+      beforeEach(() => {
+        prismaMock.table_sessions.update.mockResolvedValue({});
+        prismaMock.tables.update.mockResolvedValue({});
+      });
+
+      it('con el flag activo y saldo por cobrar NO cierra y dice cuánto falta', async () => {
+        flag(true);
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+          mockSession(),
+        );
+        prismaMock.orders.findFirst.mockResolvedValue(unpaidOrder);
+
+        const err = await service.closeSession(77).catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(VendixHttpException);
+        const response = (err as VendixHttpException).getResponse() as {
+          error_code: string;
+          message: string;
+        };
+        expect(response.error_code).toBe(
+          ErrorCodes.TABLE_SESSION_UNPAID_BALANCE.code,
+        );
+        expect(response.message).toContain('falta cobrar $20.000');
+        expect((err as VendixHttpException).getStatus()).toBe(409);
+        // Nada se escribió: ni la sesión ni la mesa.
+        expect(prismaMock.table_sessions.update).not.toHaveBeenCalled();
+        expect(prismaMock.tables.update).not.toHaveBeenCalled();
+      });
+
+      it('con el flag activo y la cuenta pagada cierra como hoy', async () => {
+        flag(true);
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+          mockSession(),
+        );
+        prismaMock.orders.findFirst.mockResolvedValue({
+          ...unpaidOrder,
+          state: 'processing',
+          payments: [{ state: 'succeeded', amount: 20000, withheld_amount: 0 }],
+        });
+
+        await service.closeSession(77);
+
+        expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
+        expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+      });
+
+      it('con el flag apagado cierra aunque haya saldo, sin leer la orden', async () => {
+        flag(false);
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+          mockSession(),
+        );
+        prismaMock.orders.findFirst.mockResolvedValue(unpaidOrder);
+
+        await service.closeSession(77);
+
+        expect(prismaMock.orders.findFirst).not.toHaveBeenCalled();
+        expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('transferSession (cambio de mesa)', () => {

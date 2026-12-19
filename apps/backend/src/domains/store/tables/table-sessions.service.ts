@@ -12,6 +12,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { TablesService } from './tables.service';
 import { SettingsService } from '../settings/settings.service';
+import {
+  assertTableSessionSettled,
+  blocksCloseWithoutPayment,
+} from './utils/table-unpaid-balance.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
@@ -1659,6 +1663,14 @@ export class TableSessionsService {
     if (session.closed_at) {
       // Idempotent — return the existing closed session.
       return session;
+    }
+
+    // QUI-1313 — «No permitir cerrar mesa sin pago»: with the store flag on,
+    // a check with a balance to collect is not closed (the message says how
+    // much is missing). Flag off: unchanged. Read-only; nothing is mutated.
+    const settings = await this.settingsService.getSettings();
+    if (blocksCloseWithoutPayment(settings)) {
+      await assertTableSessionSettled(this.prisma, session, 'close');
     }
 
     await this.prisma.$transaction(async (tx) => {

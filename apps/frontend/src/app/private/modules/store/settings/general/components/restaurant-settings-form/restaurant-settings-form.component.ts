@@ -21,6 +21,8 @@ export interface RestaurantSettings {
   qr_scan_behavior?: QrScanBehavior;
   qr_auto_fire?: boolean;
   tables_auto_fire_on_add?: boolean;
+  /** QUI-1313 — «No permitir cerrar mesa sin pago». Missing resolves to off. */
+  block_close_without_payment?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -398,6 +400,10 @@ export class RestaurantSettingsForm {
     enable_table_checkout: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    // QUI-1313 — con saldo por cobrar, la mesa no se cierra ni se libera.
+    block_close_without_payment: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     qr_scan_behavior: new FormControl<QrScanBehavior>('menu_only', {
       nonNullable: true,
     }),
@@ -415,6 +421,10 @@ export class RestaurantSettingsForm {
 
   get enableTableCheckoutControl(): FormControl<boolean> {
     return this.form.get('enable_table_checkout') as FormControl<boolean>;
+  }
+
+  get blockCloseWithoutPaymentControl(): FormControl<boolean> {
+    return this.form.get('block_close_without_payment') as FormControl<boolean>;
   }
 
   get qrScanBehaviorControl(): FormControl<QrScanBehavior> {
@@ -441,6 +451,8 @@ export class RestaurantSettingsForm {
           {
             ...current,
             kitchen_physical: current.kitchen_mode === 'physical',
+            block_close_without_payment:
+              current.block_close_without_payment === true,
           },
           { emitEvent: false },
         );

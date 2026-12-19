@@ -1395,6 +1395,13 @@ export interface RestaurantSettings {
    * `kitchen-fire/kds-delivery.util.ts`.
    */
   kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
+   * on, closing a table session or freeing its table is rejected while its
+   * order still has a balance to collect. Read via
+   * `tables/utils/table-unpaid-balance.util.ts`.
+   */
+  block_close_without_payment?: boolean;
 }
 
 export type KdsDeliveryMode = 'off' | 'selected' | 'all';
