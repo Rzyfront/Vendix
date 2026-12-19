@@ -1953,7 +1953,8 @@ export class VexiPanelComponent {
     this.micPromptPending.set(false);
 
     if (next) {
-      void this.voice.warm();
+      // «Voz de este equipo» never plays Vendix audio: warming would only spend minutes.
+      if (this.panelVoice.mode() !== 'device') void this.voice.warm();
     } else {
       this.voice.interrupt();
       this.composer().nativeElement.focus();
