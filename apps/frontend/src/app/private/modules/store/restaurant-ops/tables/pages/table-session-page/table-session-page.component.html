@@ -884,6 +884,7 @@
     [isOpen]="isAddItemsOpen()"
     [loading]="isAddingItems()"
     [accountLines]="accountLines()"
+    [searchByCategories]="searchByCategoriesEnabled()"
     (isOpenChange)="isAddItemsOpen.set($event)"
     (addItems)="onAddItems($event)"
   />

@@ -312,6 +312,12 @@ export interface ProductCategory {
   image_url?: string | null;
   is_featured?: boolean;
   state?: CategoryState;
+  /**
+   * Cuántos productos (no archivados) tiene la categoría. `GET /store/categories`
+   * lo devuelve en cada fila (QUI-1321 lo usa para la lista de categorías del
+   * modal de agregar productos a la cuenta).
+   */
+  product_count?: number;
   /** Cuenta de ingreso propia (subcuenta clase 4); null = mapeo por defecto. */
   account_code?: string | null;
   store_id?: number | null;

@@ -53,3 +53,47 @@ describe('RestaurantSettingsForm · No permitir cerrar mesa sin pago', () => {
     expect(emitted[0].kitchen_mode).toBe('virtual');
   });
 });
+
+/** QUI-1321 — Configuración › Mesas › «Buscar productos por categorías». */
+describe('RestaurantSettingsForm · Buscar productos por categorías', () => {
+  function build(settings: RestaurantSettings) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        provideMockStore({ initialState: {} }),
+      ],
+    });
+    const fixture = TestBed.createComponent(RestaurantSettingsForm);
+    fixture.componentRef.setInput('settings', settings);
+    const emitted: RestaurantSettings[] = [];
+    fixture.componentInstance.settingsChange.subscribe((v) => emitted.push(v));
+    fixture.detectChanges();
+    return { fixture, component: fixture.componentInstance, emitted };
+  }
+
+  it('muestra el interruptor en «Mesas», apagado cuando la tienda no lo tiene', () => {
+    const { fixture, component } = build({ enable_table_checkout: false });
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Buscar productos por categorías');
+    expect(component.tableSearchByCategoriesControl.value).toBeFalse();
+  });
+
+  it('refleja el valor guardado y lo envía al cambiarlo', () => {
+    const { component, emitted } = build({
+      enable_table_checkout: false,
+      table_search_by_categories: true,
+    });
+    expect(component.tableSearchByCategoriesControl.value).toBeTrue();
+
+    component.tableSearchByCategoriesControl.setValue(false);
+    component.onFieldChange();
+
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].table_search_by_categories).toBeFalse();
+    // Las demás claves siguen viajando como hoy.
+    expect(emitted[0].enable_table_checkout).toBeFalse();
+    expect(emitted[0].block_close_without_payment).toBeFalse();
+  });
+});
