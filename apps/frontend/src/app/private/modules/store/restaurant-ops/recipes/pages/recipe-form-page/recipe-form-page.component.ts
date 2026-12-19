@@ -164,6 +164,7 @@ export class RecipeFormPageComponent implements OnInit {
   readonly conflictingRecipeId = signal<number | null>(null);
   readonly isReactivating = signal(false);
   readonly isLoadingRecipe = signal(false);
+  readonly loadError = signal<string | null>(null);
   /**
    * Modo lectura de una receta existente (pedido de Rafael, 2026-10-29).
    * Al abrir una receta desde la lista se muestra la ficha compacta; los
@@ -227,7 +228,10 @@ export class RecipeFormPageComponent implements OnInit {
         name: item.component_product?.name ?? `Producto #${item.component_product_id}`,
         sku: item.component_product?.sku ?? null,
         quantity: item.quantity,
-        stock_unit: item.component_product?.stock_unit ?? null,
+        stock_unit:
+          item.component_product?.stock_unit ||
+          item.component_product?.stock_uom?.code ||
+          null,
         waste_percent: item.waste_percent,
         notes: item.notes ?? null,
         product_images: item.component_product?.product_images ?? [],
@@ -384,7 +388,10 @@ export class RecipeFormPageComponent implements OnInit {
           : []),
       ];
     }
-    const invalid = this.formStatus() !== 'VALID' || this.isLoadingRecipe();
+    const invalid =
+      this.formStatus() !== 'VALID' ||
+      this.isLoadingRecipe() ||
+      this.loadError() != null;
     return [
       {
         id: 'cancel',
@@ -794,6 +801,7 @@ export class RecipeFormPageComponent implements OnInit {
   private loadRecipe(id: number | null): void {
     if (id == null) return;
     this.isLoadingRecipe.set(true);
+    this.loadError.set(null);
     this.recipesService
       .getById(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -854,11 +862,15 @@ export class RecipeFormPageComponent implements OnInit {
         },
         error: (err: unknown) => {
           const msg = typeof err === 'string' ? err : 'No se pudo cargar la receta';
+          this.loadError.set(msg);
           this.toastService.error(msg);
           this.isLoadingRecipe.set(false);
-          this.router.navigate(['/admin/restaurant-ops/recipes']);
         },
       });
+  }
+
+  retryLoadRecipe(): void {
+    this.loadRecipe(this.recipeId());
   }
 
   // -------------------------------------------------------- Form actions
