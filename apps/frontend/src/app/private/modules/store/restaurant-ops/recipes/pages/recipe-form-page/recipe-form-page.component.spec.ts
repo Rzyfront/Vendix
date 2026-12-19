@@ -461,4 +461,69 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       ]);
     });
   });
+
+  // El backend rechaza activar una receta cuyos insumos GUARDADOS están vacíos.
+  describe('receta guardada sin insumos', () => {
+    const emptyError = {
+      code: 'RECIPE_ITEMS_REQUIRED',
+      message: 'No se puede activar la receta: no tiene insumos.',
+    };
+    let savedItems: number;
+
+    beforeEach(() => {
+      savedItems = 0;
+      replaceItems.and.callFake((_id: number, items: unknown[]) => {
+        savedItems = items.length;
+        return of({ id: 9 });
+      });
+      update.and.callFake(() =>
+        savedItems > 0 ? of({ id: 9 }) : throwError(() => emptyError),
+      );
+    });
+
+    const addIngredient = () => {
+      (root().querySelector('[data-testid="recipe-add-item"] button') as HTMLButtonElement).click();
+      advance(350);
+      cmp().itemsArray.at(0).patchValue({ component_product_id: 501, quantity: 2 });
+    };
+
+    it('al editarla guarda primero los insumos y luego la activa', () => {
+      getById.and.returnValue(of({ ...recipe, items: [] }));
+      setup({ id: '9', query: { mode: 'edit' } });
+      addIngredient();
+      cmp().submit();
+
+      expect(replaceItems).toHaveBeenCalledBefore(update);
+      expect(update).toHaveBeenCalledOnceWith(9, jasmine.objectContaining({ is_active: true }));
+      expect(cmp().submitError()).toBeNull();
+      expect(cmp().isSubmitting()).toBeFalse();
+    });
+
+    it('si al crearla fallan los insumos, el reintento la completa sin duplicarla', () => {
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([product({ id: 12, name: 'Arepa' })]) : page([]),
+      );
+      create.and.returnValue(of({ id: 9 }));
+      const saveItems = replaceItems.and.callFake((_id: number, items: unknown[]) => {
+        if (replaceItems.calls.count() === 1) {
+          return throwError(() => ({ code: null, message: 'Falla de red' }));
+        }
+        savedItems = items.length;
+        return of({ id: 9 });
+      });
+      setup();
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      cmp().form.patchValue({ yield_selection: '12', yield_unit: 'plato' });
+      addIngredient();
+
+      cmp().submit();
+      expect(cmp().submitError()).toBe('Falla de red');
+
+      cmp().submit();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(saveItems).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(cmp().submitError()).toBeNull();
+    });
+  });
 });
