@@ -203,3 +203,69 @@ describe('HomeComponent · plantilla con bloques diferidos (QUI-1291)', () => {
     expect(count(host, 'app-menus-showcase')).toBe(1);
   });
 });
+
+/**
+ * QUI-1310 · el inicio arma el logo del slider con la configuración de la
+ * tienda en línea (`slider.profile_logo`) y el logo de la tienda.
+ */
+describe('HomeComponent · logo del slider (QUI-1310)', () => {
+  function create(domainConfig: unknown, tenantBranding: unknown = null): HomeComponent {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        { provide: CatalogService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: CartService, useValue: {} },
+        { provide: WishlistService, useValue: { wishlist$: of(null) } },
+        { provide: StoreUiService, useValue: {} },
+        { provide: TableContextService, useValue: {} },
+        {
+          provide: StoreSeoService,
+          useValue: { listingPage: () => null, apply: () => {}, release: () => {} },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            domainConfig$: of(domainConfig),
+            getCurrentTenantConfig: () => ({ branding: tenantBranding }),
+            getCurrentStore: () => ({ name: 'Pizzería Sol' }),
+          },
+        },
+        { provide: AuthFacade, useValue: { isAuthenticated$: of(false) } },
+        { provide: ToastService, useValue: {} },
+      ],
+    });
+    TestBed.overrideTemplate(HomeComponent, '');
+    const home = TestBed.createComponent(HomeComponent).componentInstance;
+    home.loadPublicConfig();
+    return home;
+  }
+
+  const withSlider = (profile_logo: unknown) => ({
+    store_logo_url: 'https://cdn.test/logo.png',
+    customConfig: {
+      ecommerce: {
+        slider: { enable: true, photos: [{ url: 'https://cdn.test/1.jpg' }], profile_logo },
+      },
+    },
+  });
+
+  it('apagado por defecto: sin profile_logo no hay logo', () => {
+    expect(create(withSlider(undefined)).slider_profile_logo()).toBeNull();
+  });
+
+  it('activo: usa el logo de la tienda con la forma y posición configuradas', () => {
+    const home = create(withSlider({ enabled: true, shape: 'rounded', position: 'right' }));
+    expect(home.slider_profile_logo()).toEqual({
+      url: 'https://cdn.test/logo.png',
+      shape: 'rounded',
+      position: 'right',
+    });
+    expect(home.store_name()).toBe('Pizzería Sol');
+  });
+
+  it('activo pero la tienda no tiene logo: no pinta nada (nunca el de Vendix)', () => {
+    const config = withSlider({ enabled: true });
+    config.store_logo_url = '';
+    expect(create(config).slider_profile_logo()).toBeNull();
+  });
+});

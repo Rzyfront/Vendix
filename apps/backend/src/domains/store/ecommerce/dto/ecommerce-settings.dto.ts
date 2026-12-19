@@ -218,6 +218,38 @@ export class SliderPhotoDto {
 }
 
 /**
+ * QUI-1310 — logo de la tienda como "foto de perfil" del slider. Una sola
+ * configuración para todo el bloque (no por banner). Ausente ⇒ apagado.
+ */
+export class EcommerceSliderProfileLogoDto {
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Show the store logo over the bottom edge of the slider',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'circle',
+    enum: ['circle', 'rounded'],
+    description: 'Logo shape: circle or rounded square',
+  })
+  @IsOptional()
+  @IsIn(['circle', 'rounded'])
+  shape?: 'circle' | 'rounded';
+
+  @ApiPropertyOptional({
+    example: 'left',
+    enum: ['left', 'right'],
+    description: 'Logo position: left or right',
+  })
+  @IsOptional()
+  @IsIn(['left', 'right'])
+  position?: 'left' | 'right';
+}
+
+/**
  * DTO para la configuración del slider
  */
 export class EcommerceSliderDto {
@@ -232,6 +264,15 @@ export class EcommerceSliderDto {
   @ValidateNested({ each: true })
   @Type(() => SliderPhotoDto)
   photos?: SliderPhotoDto[];
+
+  @ApiPropertyOptional({
+    description: 'Store logo shown as a profile picture over the slider',
+    type: EcommerceSliderProfileLogoDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EcommerceSliderProfileLogoDto)
+  profile_logo?: EcommerceSliderProfileLogoDto;
 }
 
 export class EcommerceHomeSectionDto {
