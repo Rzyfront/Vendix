@@ -20,6 +20,10 @@ import { filter, map, switchMap } from 'rxjs/operators';
 
 import { VexiRealtimeService } from '../../../../../core/services/vexi-realtime.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
+import { PanelMessageReadoutService } from '../../../../../core/services/panel-message-readout.service';
+import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { PLAN_CATALOG_ROUTE } from '../../../../../core/services/menu-filter.service';
 import {
@@ -188,7 +192,14 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
 @Component({
   selector: 'app-vex-design-chat-panel',
   standalone: true,
-  imports: [IconComponent, ButtonComponent, AiTopupModalComponent, VexDesignAiMeterComponent, VexDesignNoBalanceComponent],
+  imports: [
+    IconComponent,
+    ButtonComponent,
+    AiTopupModalComponent,
+    VexDesignAiMeterComponent,
+    VexDesignNoBalanceComponent,
+    VoiceModeSelectorComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(keydown.escape)': 'onEscape($event)',
@@ -234,6 +245,19 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
           <button
             type="button"
             class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-background)] hover:text-[var(--color-text-primary)]"
+            [class.bg-[var(--color-background)]]="voiceSettingsOpen()"
+            [class.text-[var(--color-primary)]]="voiceSettingsOpen()"
+            [attr.aria-expanded]="voiceSettingsOpen()"
+            aria-label="Configurar voz de lectura"
+            title="Voz de lectura en este equipo"
+            (click)="voiceSettingsOpen.set(!voiceSettingsOpen())"
+            data-testid="vex-design-voice-settings-toggle"
+          >
+            <app-icon name="volume-2" [size]="15" />
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-background)] hover:text-[var(--color-text-primary)]"
             aria-label="Cerrar chat de diseño"
             (click)="close.emit()"
             data-testid="vex-design-close"
@@ -242,6 +266,29 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
           </button>
         </div>
       </header>
+
+      @if (voiceSettingsOpen()) {
+        <div
+          class="max-h-[55%] overflow-y-auto border-b border-[var(--color-border)] bg-[var(--color-background)] px-3 py-3"
+          data-testid="vex-design-voice-settings"
+        >
+          <app-voice-mode-selector
+            ariaLabel="Modo de voz de lectura en el editor de diseño"
+            [mode]="panelVoice.mode()"
+            [voiceURI]="panelVoice.voiceURI()"
+            [rate]="panelVoice.rate()"
+            [volume]="panelVoice.volume()"
+            [testing]="panelVoiceTest.testing()"
+            [activeSource]="panelVoice.activeSource()"
+            [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
+            (modeChange)="panelVoice.setMode($event)"
+            (voiceURIChange)="panelVoice.setVoiceURI($event)"
+            (rateChange)="panelVoice.setRate($event)"
+            (volumeChange)="panelVoice.setVolume($event)"
+            (testRequested)="panelVoiceTest.test('vex')"
+          />
+        </div>
+      }
 
       <!-- Cupo de IA de la tienda (el mismo pool de todas las funciones de IA) -->
       @if (aiBalance(); as balance) {
@@ -677,6 +724,9 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private readonly injector = inject(Injector);
   private readonly vexPresence = inject(VexPanelPresenceService);
   readonly pipeline = inject(VexiVoicePipelineService);
+  protected readonly panelVoice = inject(PanelVoicePreferencesService);
+  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
+  private readonly messageReadout = inject(PanelMessageReadoutService);
   private readonly router = inject(Router);
 
   /** Page kind for Apps; opaque for another transport (WhatsApp templates: `new` or the id). */
@@ -739,6 +789,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   // --- Voz (S6) ---
   /** Mismo consentimiento que el Vex principal: sin capacidad de voz no hay micrófono. */
   readonly voiceEnabled = signal(false);
+  readonly voiceSettingsOpen = signal(false);
   readonly voiceNotice = signal<string | null>(null);
   private voiceHeld = false;
   /** Este chat dictó o está dictando: sus errores de voz sí se muestran. */
@@ -1379,44 +1430,27 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
 
     this.stopListening();
     const requestId = this.listenRequestId;
-    this.loadingAudioMessageId.set(msg.id);
-    void firstValueFrom(this.vexApi.synthesizeSpeech(text))
-      .then(({ segments, complete }) => {
-        if (requestId !== this.listenRequestId) return;
-        if (!segments.length) {
-          this.voiceNotice.set(
-            complete
-              ? 'Este mensaje no tiene texto para reproducir en voz alta.'
-              : 'No se pudo generar el audio de este mensaje. Intenta de nuevo.',
-          );
-          return;
-        }
-        if (!complete) {
-          this.voiceNotice.set(
-            'Parte del audio no se pudo generar. Vuelve a tocar «Escuchar» para oírlo completo.',
-          );
-        }
-        const turnId = `${DESIGN_TURN_PREFIX}${msg.id}:${Date.now()}`;
+    void this.messageReadout.readMessage({
+      turnPrefix: DESIGN_TURN_PREFIX,
+      messageId: msg.id,
+      text,
+      isCurrent: () => requestId === this.listenRequestId,
+      synthesize: () => this.vexApi.synthesizeSpeech(text),
+      onStartTurn: (turnId) => {
         this.activeAudioMessage.set({ turnId, messageId: msg.id });
-        this.pipeline.startTurn(turnId);
-        [...segments]
-          .sort((a, b) => a.index - b.index)
-          .forEach((segment, idx) => {
-            this.pipeline.enqueue(turnId, {
-              index: idx,
-              audio_base64: segment.audio_base64,
-              content_type: segment.content_type || 'audio/mpeg',
-            });
-          });
-        this.pipeline.finishTurn(turnId);
-      })
-      .catch((error) => {
-        if (requestId !== this.listenRequestId) return;
-        this.voiceNotice.set(parseApiError(error).userMessage || 'No se pudo reproducir el audio.');
-      })
-      .finally(() => {
-        if (requestId === this.listenRequestId) this.loadingAudioMessageId.set(null);
-      });
+      },
+      onLoadingChange: (loading) => {
+        this.loadingAudioMessageId.set(loading ? msg.id : null);
+      },
+      onNotice: (notice) => {
+        this.voiceNotice.set(notice);
+      },
+      onError: (error) => {
+        this.voiceNotice.set(
+          parseApiError(error).userMessage || 'No se pudo reproducir el audio.',
+        );
+      },
+    });
   }
 
   private finalizeAssistantMessage(messageId: string, summaries: string[]): void {

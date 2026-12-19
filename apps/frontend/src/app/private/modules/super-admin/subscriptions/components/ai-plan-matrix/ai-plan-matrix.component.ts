@@ -199,6 +199,7 @@ const ON_LIMIT_OPTIONS: { value: AIOnLimit; label: string }[] = [
               label="Minutos de voz al mes"
               [min]="1"
               [disabled]="voice.unlimited"
+              [error]="sharedVoiceError() || undefined"
               [ngModel]="voice.inputValue"
               (ngModelChange)="setSharedVoiceMinutes($event)"
               helperText="Esencial: 30 min · Potenciada: 150 min · Turbo: 300 min."
@@ -254,11 +255,16 @@ export class AIPlanMatrixComponent {
   readonly otherPlans = input<AIPlanMatrixPlanOption[]>([]);
   /** Emitted after the confirmation: the parent loads that plan and sets the rows. */
   readonly copyFromPlan = output<string>();
+  /** Emitted when the shared voice minutes input is left empty or below 1 minute. */
+  readonly sharedVoiceInvalidChange = output<boolean>();
 
   readonly onLimitOptions = ON_LIMIT_OPTIONS;
   readonly engineLines = AI_ENGINE_CONFIG_LINES;
   readonly pendingCopy = signal<AIPlanMatrixPlanOption | null>(null);
   readonly copyPickerValue = signal<string | null>(null);
+  /** Borrador crudo del campo de minutos cuando está vacío o inválido (no pisa el cupo con 60 s). */
+  readonly sharedVoiceDraft = signal<string | null>(null);
+  readonly sharedVoiceError = signal<string | null>(null);
 
   readonly planOptions = computed(() =>
     this.otherPlans().map((plan) => ({ value: plan.id, label: plan.name })),
@@ -359,24 +365,50 @@ export class AIPlanMatrixComponent {
       .map((r) => r.cap_value)
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
     const seconds = finite.length > 0 ? Math.min(...finite) : null;
+    const draft = this.sharedVoiceDraft();
     return {
       unlimited: seconds === null,
       inputValue:
-        seconds === null ? '' : String(Math.round((seconds / 60) * 100) / 100),
+        draft !== null
+          ? draft
+          : seconds === null
+            ? ''
+            : String(Math.round((seconds / 60) * 100) / 100),
     };
   });
 
   setSharedVoiceMinutes(text: string | number | null): void {
-    const typed = Number(text === null || text === '' ? Number.NaN : text);
-    const seconds = Number.isFinite(typed) ? Math.max(60, Math.round(typed * 60)) : 60;
+    const raw = text === null || text === undefined ? '' : String(text).trim();
+    if (!raw) {
+      this.sharedVoiceDraft.set('');
+      this.sharedVoiceError.set('Ingresa al menos 1 minuto o activa «Sin límite».');
+      this.sharedVoiceInvalidChange.emit(true);
+      return;
+    }
+    const typed = Number(raw);
+    if (!Number.isFinite(typed) || typed < 1) {
+      this.sharedVoiceDraft.set(raw);
+      this.sharedVoiceError.set('El mínimo es 1 minuto al mes (o activa «Sin límite»).');
+      this.sharedVoiceInvalidChange.emit(true);
+      return;
+    }
+    this.clearSharedVoiceDraft();
+    const seconds = Math.round(typed * 60);
     this.patchAllVoice({ cap_value: seconds, on_limit: 'block' });
   }
 
   setSharedVoiceUnlimited(unlimited: boolean): void {
+    this.clearSharedVoiceDraft();
     this.patchAllVoice({
       cap_value: unlimited ? null : 1800,
       on_limit: 'block',
     });
+  }
+
+  private clearSharedVoiceDraft(): void {
+    this.sharedVoiceDraft.set(null);
+    this.sharedVoiceError.set(null);
+    this.sharedVoiceInvalidChange.emit(false);
   }
 
   private patchAllVoice(change: Partial<AIEntitlement>): void {

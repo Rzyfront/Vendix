@@ -285,7 +285,7 @@ function isDesktop(): boolean {
         (voiceURIChange)="panelVoice.setVoiceURI($event)"
         (rateChange)="panelVoice.setRate($event)"
         (volumeChange)="panelVoice.setVolume($event)"
-        (testRequested)="panelVoiceTest.test()"
+        (testRequested)="panelVoiceTest.test('vex')"
       />
       <app-button slot="footer" variant="primary" (clicked)="voice_settings_open.set(false)">
         Listo

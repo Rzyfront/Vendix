@@ -85,7 +85,11 @@ import {
   withAnswerRow,
 } from '../../../ai-engine/context/agent-context-budget';
 import { randomUUID } from 'node:crypto';
-import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import {
+  VendixHttpException,
+  ErrorCodes,
+  type ErrorCodeEntry,
+} from '../../../common/errors';
 import {
   AIMessage,
   AIMessageContentPart,
@@ -2180,6 +2184,84 @@ export class AIChatService {
         );
     };
     return { speak: true, agentKey, meter };
+  }
+
+  /**
+   * QUI-1298 (M3): síntesis bajo demanda de Vexi (ej. «Probar voz» desde el
+   * panel) con el mismo alcance de permisos que el chat (`store/ai-chat`): no
+   * exige `@Roles(OWNER, ADMIN)` ni `VexEnabledGuard`, pero aplica el mismo
+   * cupo compartido y la misma medición del agente `vexi`.
+   */
+  async synthesizeVexiSpeech(text: string): Promise<{
+    segments: Array<{
+      index: number;
+      audio_base64: string;
+      content_type: string;
+    }>;
+    complete: boolean;
+  }> {
+    if (!this.speech) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_PROVIDER_002,
+        'La síntesis de voz no está disponible en este momento.',
+      );
+    }
+    const storeId = RequestContextService.getContext()?.store_id;
+    await this.assertVexiSpeechAllowed(storeId);
+    const { frames: segments, complete } = await this.speech.synthesizeText(
+      text,
+      { agentKey: 'vexi', meter: this.vexiSpeechMeter(storeId) },
+    );
+    return { segments, complete };
+  }
+
+  private async assertVexiSpeechAllowed(storeId?: number): Promise<void> {
+    if (!this.agentQuota || !storeId) return;
+    let status: string;
+    try {
+      status = (await this.agentQuota.checkAgentVoice(storeId, 'vexi')).status;
+    } catch (err) {
+      this.logger.warn(
+        `AGENT_VOICE_CHECK failed (ai-chat/speech) store=${storeId}: ${(err as Error).message}`,
+      );
+      return;
+    }
+    if (status === 'exhausted') {
+      const entry: ErrorCodeEntry = {
+        code: 'voice_quota_exhausted',
+        httpStatus: 429,
+        devMessage: VOICE_QUOTA_EXHAUSTED_MESSAGE,
+      };
+      throw new VendixHttpException(entry);
+    }
+    if (status === 'disabled') {
+      const entry: ErrorCodeEntry = {
+        code: 'voice_not_in_plan',
+        httpStatus: 403,
+        devMessage: voiceNotInPlanMessage('vexi'),
+      };
+      throw new VendixHttpException(entry);
+    }
+  }
+
+  private vexiSpeechMeter(storeId?: number): VoiceMeter | undefined {
+    if (!this.agentQuota || !storeId) return undefined;
+    const quota = this.agentQuota;
+    const base = `chat-speech-${randomUUID()}:speech-tts`;
+    return (seconds, index) => {
+      void quota
+        .consumeAgentVoice(
+          storeId,
+          'vexi',
+          Math.round(seconds * 1000),
+          `${base}:${index}`,
+        )
+        .catch((err: unknown) =>
+          this.logger.warn(
+            `AGENT_VOICE_METER failed (ai-chat/speech) store=${storeId}: ${(err as Error).message}`,
+          ),
+        );
+    };
   }
 
   /**

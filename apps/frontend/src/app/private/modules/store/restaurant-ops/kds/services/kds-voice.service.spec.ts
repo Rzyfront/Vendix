@@ -24,6 +24,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
     voicesLoaded: ReturnType<typeof signal<boolean>>;
     hasSpanishVoices: ReturnType<typeof signal<boolean>>;
     needsUserGesture: jasmine.Spy;
+    isSpeaking: jasmine.Spy;
     unlock: jasmine.Spy;
     speak: jasmine.Spy;
     stop: jasmine.Spy;
@@ -52,6 +53,18 @@ describe('KdsVoiceService (QUI-1272)', () => {
       available: voice.available(),
       ...over,
     });
+
+  const deviceOk = {
+    ok: true,
+    voice: {
+      voiceURI: 'Soledad::es-CO',
+      name: 'Soledad',
+      lang: 'es-CO',
+      localService: true,
+      isLatinSpanish: true,
+      voice: {} as SpeechSynthesisVoice,
+    },
+  };
 
   /** Deja correr las promesas encadenadas de la fila. */
   const settle = async () => {
@@ -94,6 +107,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       voicesLoaded: signal(true),
       hasSpanishVoices: signal(true),
       needsUserGesture: jasmine.createSpy('needsUserGesture').and.returnValue(false),
+      isSpeaking: jasmine.createSpy('isSpeaking').and.returnValue(false),
       unlock: jasmine.createSpy('unlock'),
       speak: jasmine.createSpy('speak').and.resolveTo({
         ok: true,
@@ -522,17 +536,6 @@ describe('KdsVoiceService (QUI-1272)', () => {
     });
 
     describe('voz del equipo con el sonido bloqueado por el navegador (sin un toque)', () => {
-      const deviceOk = {
-        ok: true,
-        voice: {
-          voiceURI: 'Soledad::es-CO',
-          name: 'Soledad',
-          lang: 'es-CO',
-          localService: true,
-          isLatinSpanish: true,
-          voice: {} as SpeechSynthesisVoice,
-        },
-      };
       const spokenPhrases = () => browserSpeech.speak.calls.allArgs().map((args) => args[0]);
       const touch = async () => {
         browserSpeech.needsUserGesture.and.returnValue(false);
@@ -604,6 +607,51 @@ describe('KdsVoiceService (QUI-1272)', () => {
       expect(browserSpeech.speak.calls.argsFor(0)[0]).toBe('Nuevo pedido para la mesa 1');
       expect(player.play).not.toHaveBeenCalled();
       expect(voice.activeSource()).toBe('device');
+    });
+
+    it('m5: si otro módulo cancela la voz del equipo a mitad de una frase, la cocina reencola y no la pierde', async () => {
+      voice.setMode('device');
+      let attempts = 0;
+      browserSpeech.speak.and.callFake(async () => {
+        attempts++;
+        return attempts === 1 ? { ok: false, reason: 'cancelled' } : deviceOk;
+      });
+
+      observe([ticket(1)]);
+      await settle();
+
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(2);
+      expect(browserSpeech.speak.calls.argsFor(0)[0]).toBe('Nuevo pedido para la mesa 1');
+      expect(browserSpeech.speak.calls.argsFor(1)[0]).toBe('Nuevo pedido para la mesa 1');
+    });
+
+    it('m5: en automático, ante fallo pasajero de Vendix y voz del equipo bloqueada, retiene la frase y la dice tras el toque sin volver a llamar a Vendix', async () => {
+      voice.setMode('auto');
+      browserSpeech.speak.and.callFake(async () => {
+        if (browserSpeech.speak.calls.count() === 1) {
+          browserSpeech.needsUserGesture.and.returnValue(true);
+          return { ok: false, reason: 'blocked' };
+        }
+        return deviceOk;
+      });
+
+      observe([ticket(1)]);
+      await settle();
+      http
+        .expectOne((r) => r.url.endsWith('/store/kds/voice'))
+        .flush(null, { status: 500, statusText: 'x' });
+      await settle();
+
+      expect(voice.notice()?.kind).toBe('blocked');
+
+      // Al tocar la pantalla, se desbloquea y anuncia la frase retenida con voz del equipo (sin pedir /store/kds/voice).
+      browserSpeech.needsUserGesture.and.returnValue(false);
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await settle();
+
+      http.expectNone((r) => r.url.endsWith('/store/kds/voice'));
+      expect(browserSpeech.speak).toHaveBeenCalledTimes(2);
+      expect(browserSpeech.speak.calls.argsFor(1)[0]).toBe('Nuevo pedido para la mesa 1');
     });
   });
 });

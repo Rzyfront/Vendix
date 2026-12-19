@@ -8,9 +8,11 @@ import {
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { PanelMessageReadoutService } from '../../../../../core/services/panel-message-readout.service';
 import { autoFallbackNotice } from '../../../../../core/services/voice-readout.types';
 import {
   VoiceConsentApplied,
+  VoiceConsentReceipt,
   voiceReceiptWasApplied,
 } from '../../../../../core/services/vexi-voice-consent.model';
 import {
@@ -390,6 +392,7 @@ export class VexChatStore {
   private readonly api = inject(VexApiService);
   private readonly voice = inject(VexiVoicePipelineService);
   private readonly panelVoice = inject(PanelVoicePreferencesService);
+  private readonly messageReadout = inject(PanelMessageReadoutService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly objectiveApi = inject(VexiApiService);
   private readonly toast = inject(ToastService);
@@ -573,96 +576,53 @@ export class VexChatStore {
 
     this.stopAudio();
     const requestId = this.listen_request_id;
-    const voiceMode = this.panelVoice.mode();
-
-    // QUI-1298: en modo «este equipo» se lee localmente sin llamar al servidor.
-    if (voiceMode === 'device') {
-      const turnId = `listen-device-${message.id}-${requestId}`;
-      this._active_audio_message.set({ turnId, messageId: message.id });
-      this._spoken_message_id.set(message.id);
-      void this.voice.speakWithDevice?.(turnId, text, this.panelVoice.snapshot());
-      return;
-    }
-
     const cacheKey = this.audioCacheKey(message.id, text);
     const cached = this.audio_cache.get(cacheKey);
     if (cached?.length) {
       // Refresh LRU position.
       this.audio_cache.delete(cacheKey);
       this.audio_cache.set(cacheKey, cached);
-      this.panelVoice.resetActiveSource();
-      this.playMessageSegments(message.id, cached);
-      return;
     }
 
-    this._loading_audio_message_id.set(message.id);
-    void firstValueFrom(this.api.synthesizeSpeech(text))
-      .then(({ segments, complete }) => {
-        if (requestId !== this.listen_request_id) return;
-        if (!segments.length) {
-          if (voiceMode === 'auto') {
-            this.fallbackMessageToDevice(
-              message.id,
-              requestId,
-              text,
-              'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.',
-            );
-            return;
-          }
-          this.toast.warning?.(
-            complete
-              ? 'Este mensaje no tiene texto para reproducir en voz alta.'
-              : 'No se pudo generar el audio de este mensaje. Intenta de nuevo.',
-          );
-          return;
-        }
-        // Only a complete synthesis is the message's audio. A fragment plays
-        // once and the next click synthesizes again from the full text.
-        if (complete) {
-          this.cacheMessageAudio(cacheKey, segments);
+    void this.messageReadout.readMessage({
+      turnPrefix: 'vex-msg:',
+      messageId: message.id,
+      text,
+      isCurrent: () => requestId === this.listen_request_id,
+      cachedSegments: cached,
+      synthesize: () => this.api.synthesizeSpeech(text),
+      onStartTurn: (turnId) => {
+        this._active_audio_message.set({ turnId, messageId: message.id });
+        // Presence highlights (and offers «Detener» on) the message that sounds.
+        this._spoken_message_id.set(message.id);
+      },
+      onLoadingChange: (loading) => {
+        this._loading_audio_message_id.set(loading ? message.id : null);
+      },
+      onCacheSegments: (segments) => {
+        this.cacheMessageAudio(
+          cacheKey,
+          segments.map((s) => ({
+            index: s.index,
+            audio_base64: s.audio_base64,
+            content_type: s.content_type || 'audio/mpeg',
+          })),
+        );
+      },
+      onNotice: (notice, level) => {
+        if (level === 'info') {
+          this.toast.info?.(notice);
         } else {
-          this.toast.warning?.(
-            'Parte del audio no se pudo generar. Vuelve a tocar «Escuchar» para oírlo completo.',
-          );
+          this.toast.warning?.(notice);
         }
-        this.panelVoice.resetActiveSource();
-        this.playMessageSegments(message.id, segments);
-      })
-      .catch((error) => {
-        if (requestId !== this.listen_request_id) return;
-        if (voiceMode === 'auto') {
-          this.fallbackMessageToDevice(
-            message.id,
-            requestId,
-            text,
-            'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.',
-          );
-          return;
-        }
+      },
+      onError: (error) => {
         this.toast.error(
           extractApiErrorMessage(error),
           'No se pudo reproducir el audio',
         );
-      })
-      .finally(() => {
-        if (requestId === this.listen_request_id) {
-          this._loading_audio_message_id.set(null);
-        }
-      });
-  }
-
-  private fallbackMessageToDevice(
-    messageId: string,
-    requestId: number,
-    text: string,
-    notice: string,
-  ): void {
-    const turnId = `listen-auto-device-${messageId}-${requestId}`;
-    this.panelVoice.markFallbackToDevice(notice);
-    this._active_audio_message.set({ turnId, messageId });
-    this._spoken_message_id.set(messageId);
-    this.toast.info?.(notice);
-    void this.voice.speakWithDevice?.(turnId, text, this.panelVoice.snapshot());
+      },
+    });
   }
 
   newConversation(): void {
@@ -873,21 +833,8 @@ export class VexChatStore {
           : conversation,
       ),
     );
-    if (
-      applied &&
-      this._active_id() === conversation_id &&
-      result.receipt.audio_base64
-    ) {
-      const id = `voice-receipt-${Date.now()}`;
-      this.voice.startTurn(id);
-      // The receipt just appended above is the message this audio reads.
-      this._spoken_message_id.set(this.lastAgentMessageId(conversation_id));
-      this.voice.enqueue(id, {
-        index: 0,
-        audio_base64: result.receipt.audio_base64,
-        content_type: result.receipt.content_type || 'audio/mpeg',
-      });
-      this.voice.finishTurn(id);
+    if (applied && this._active_id() === conversation_id) {
+      this.speakVoiceReceipt(conversation_id, text, result.receipt);
     }
     if (this.active_objective()?.id && this._active_id() === conversation_id)
       this.refreshObjective(this.active_objective()!.id);
@@ -914,25 +861,56 @@ export class VexChatStore {
           : conversation,
       ),
     );
-    if (
-      applied &&
-      this._active_id() === conversation_id &&
-      result.receipt.audio_base64
-    ) {
-      const id = `voice-receipt-${Date.now()}`;
-      this.voice.startTurn(id);
-      // The receipt just appended above is the message this audio reads.
-      this._spoken_message_id.set(this.lastAgentMessageId(conversation_id));
-      this.voice.enqueue(id, {
-        index: 0,
-        audio_base64: result.receipt.audio_base64,
-        content_type: result.receipt.content_type || 'audio/mpeg',
-      });
-      this.voice.finishTurn(id);
+    if (applied && this._active_id() === conversation_id) {
+      this.speakVoiceReceipt(conversation_id, text, result.receipt);
     }
     const objective = this.active_objective();
     if (objective && this._active_id() === conversation_id)
       this.refreshObjective(objective.id);
+  }
+
+  private speakVoiceReceipt(
+    conversationId: string,
+    text: string,
+    receipt: VoiceConsentReceipt,
+  ): void {
+    const mode = this.panelVoice.mode();
+    if (receipt.audio_base64 && mode !== 'device') {
+      this.panelVoice.resetActiveSource();
+      const id = `voice-receipt-${Date.now()}`;
+      this.voice.startTurn(id);
+      // The receipt just appended above is the message this audio reads.
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      this.voice.enqueue(id, {
+        index: 0,
+        audio_base64: receipt.audio_base64,
+        content_type: receipt.content_type || 'audio/mpeg',
+      });
+      this.voice.finishTurn(id);
+      return;
+    }
+
+    if (mode === 'device') {
+      const id = `voice-receipt-device-${Date.now()}`;
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      void this.voice.speakWithDevice?.(id, text, this.panelVoice.snapshot());
+      return;
+    }
+
+    if (mode === 'auto') {
+      const notice = autoFallbackNotice(receipt.voice_notice?.message);
+      if (this.panelVoice.markFallbackToDevice(notice)) {
+        this.toast.info?.(notice);
+      }
+      const id = `voice-receipt-auto-device-${Date.now()}`;
+      this._spoken_message_id.set(this.lastAgentMessageId(conversationId));
+      void this.voice.speakWithDevice?.(id, text, this.panelVoice.snapshot());
+      return;
+    }
+
+    if (receipt.voice_notice?.message) {
+      this.toast.info?.(receipt.voice_notice.message);
+    }
   }
 
   sendMessage(content: string, attachment_ids: string[] = []): void {
@@ -2560,26 +2538,6 @@ export class VexChatStore {
       if (oldest === undefined) break;
       this.audio_cache.delete(oldest);
     }
-  }
-
-  private playMessageSegments(
-    messageId: string,
-    segments: VexSpeechSegment[],
-  ): void {
-    const turnId = `vex-msg:${messageId}:${Date.now()}`;
-    this._active_audio_message.set({ turnId, messageId });
-    // Presence highlights (and offers «Detener» on) the message that sounds.
-    this._spoken_message_id.set(messageId);
-    this.voice.startTurn?.(turnId);
-    const ordered = [...segments].sort((a, b) => a.index - b.index);
-    ordered.forEach((segment, idx) => {
-      this.voice.enqueue?.(turnId, {
-        index: idx,
-        audio_base64: segment.audio_base64,
-        content_type: segment.content_type || 'audio/mpeg',
-      });
-    });
-    this.voice.finishTurn?.(turnId);
   }
 
   private findMessageContent(

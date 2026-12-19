@@ -277,4 +277,90 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
       expect(service.updatePlan).not.toHaveBeenCalled();
     });
   });
+
+  describe('QUI-1297 (m2 + m3): tope mensual de voz en edición y validación de campo vacío', () => {
+    const voiceCapOf = (cmp: PlanFormComponent) =>
+      cmp
+        .aiEntitlements()
+        .filter((r) => r.capability_key === 'voice_readout')
+        .map((r) => r.cap_value);
+
+    it('m2: vaciar «Minutos de voz al mes» no pisa el tope con 60 s (1 min) y bloquea guardar', async () => {
+      const cmp = setup(
+        '7',
+        stored({
+          ai_tier: 'potenciada',
+          ai_entitlements: [
+            { agent_key: 'vex', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vex', capability_key: 'voice_readout', enabled: true, cap_value: 9000, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'agent', enabled: true, cap_value: null, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'voice_readout', enabled: true, cap_value: 9000, on_limit: 'block' },
+          ],
+        }),
+      );
+      const toast = TestBed.inject(ToastService) as unknown as { error: jasmine.Spy };
+      cmp.activeTab.set('ai-matrix');
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const input = fixture.nativeElement.querySelector(
+        '[data-testid="ai-shared-voice-cap"] input[type="number"]',
+      ) as HTMLInputElement;
+      expect(input).not.toBeNull();
+      input.value = '';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      expect(voiceCapOf(cmp)).toEqual([9000, 9000]);
+      expect(cmp.sharedVoiceInvalid()).toBeTrue();
+
+      cmp.onSubmit();
+      expect(service.updatePlan).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalled();
+    });
+
+    it('m3: cambiar ai_tier en edición actualiza el tope si coincidía con el del nivel anterior', () => {
+      const cmp = setup(
+        '7',
+        stored({
+          plan_type: 'promotional',
+          is_promotional: true,
+          ai_tier: 'esencial',
+          ai_entitlements: [
+            { agent_key: 'vex', capability_key: 'voice_readout', enabled: true, cap_value: 1800, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'voice_readout', enabled: true, cap_value: 1800, on_limit: 'block' },
+          ],
+        }),
+      );
+
+      cmp.form.controls.ai_tier.setValue('potenciada');
+
+      expect(cmp.pendingTierVoiceChange()).toBeNull();
+      expect(voiceCapOf(cmp)).toEqual([9000, 9000]);
+    });
+
+    it('m3: cambiar ai_tier en edición propone confirmación si el tope actual era personalizado', () => {
+      const cmp = setup(
+        '7',
+        stored({
+          ai_tier: 'esencial',
+          ai_entitlements: [
+            { agent_key: 'vex', capability_key: 'voice_readout', enabled: true, cap_value: 3600, on_limit: 'block' },
+            { agent_key: 'vexi', capability_key: 'voice_readout', enabled: true, cap_value: 3600, on_limit: 'block' },
+          ],
+        }),
+      );
+
+      cmp.form.controls.ai_tier.setValue('turbo');
+
+      expect(cmp.pendingTierVoiceChange()).toEqual(
+        jasmine.objectContaining({ tier: 'turbo', nextMinutes: 300, currentMinutes: 60 }),
+      );
+      expect(voiceCapOf(cmp)).toEqual([3600, 3600]);
+
+      cmp.confirmTierVoiceCapChange();
+      expect(cmp.pendingTierVoiceChange()).toBeNull();
+      expect(voiceCapOf(cmp)).toEqual([18000, 18000]);
+    });
+  });
 });

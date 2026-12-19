@@ -7,6 +7,7 @@ import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
 import { VexiRealtimeService } from './vexi-realtime.service';
 import { BrowserSpeechService } from './browser-speech.service';
+import { PanelVoicePreferencesService } from './panel-voice-preferences.service';
 import {
   VoiceConsentApplied,
   VoiceConsentChallenge,
@@ -38,6 +39,7 @@ export class VexiVoiceConsentService {
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
   private readonly browserSpeech = inject(BrowserSpeechService);
+  private readonly panelVoice = inject(PanelVoicePreferencesService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly base = `${environment.apiUrl}/store/vexi/voice/confirmations`;
   readonly enabled = signal(false);
@@ -292,7 +294,10 @@ export class VexiVoiceConsentService {
         reconnected: false,
       }),
     );
-    form.append('speak', 'true');
+    // QUI-1298: «Voz de este equipo» nunca pide audio Vendix al servidor ni gasta minutos.
+    if (this.panelVoice.mode() !== 'device') {
+      form.append('speak', 'true');
+    }
     this.state.set('submitting');
     this.message.set('Validando el consentimiento. No repitas la operación.');
     try {

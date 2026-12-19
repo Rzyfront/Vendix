@@ -499,19 +499,22 @@ export class VexiEffects {
           );
         }
 
+        // QUI-1298: «Voz de este equipo» nunca pide audio al servidor ni descuenta minutos.
+        const serverSpeak = speak === true && this.panelVoice.mode() !== 'device';
+
         const apply =
           proposal.voiceContext?.session_id &&
           proposal.voiceContext?.proposal_id
             ? this.chatApi.applyDisplayedVoiceProposal(
                 proposal.voiceContext,
-                speak,
+                serverSpeak,
               )
             : this.chatApi.applyConfirmation(
                 proposal.tool,
                 proposal.arguments,
                 proposal.confirmationToken,
                 conversationId ?? undefined,
-                speak,
+                serverSpeak,
               );
         return apply.pipe(
           map((result) =>
@@ -535,6 +538,7 @@ export class VexiEffects {
                 ? result.audio_base64
                 : undefined,
               contentType: result.content_type,
+              voiceNotice: result.voice_notice?.message,
               planActive:
                 voiceReceiptWasApplied(result) && proposal.planActive === true,
               speak,
@@ -734,23 +738,51 @@ export class VexiEffects {
     () =>
       this.actions$.pipe(
         ofType(VexiActions.confirmProposalSuccess),
-        map(({ audioBase64, contentType }) => {
-          if (!audioBase64) return;
+        map(({ audioBase64, contentType, summary, speak, receiptApplied, voiceNotice }) => {
+          const mode = this.panelVoice.mode();
 
-          // Namespaced so it can never collide with a stream id: those are UUIDs
-          // minted by the server, and a collision would make the player drop this
-          // audio as belonging to an interrupted turn.
-          const turnId = `confirm-${Date.now()}`;
-          this.voice.startTurn(turnId);
-          this.voice.enqueue(turnId, {
-            index: 0,
-            audio_base64: audioBase64,
-            content_type: contentType ?? 'audio/mpeg',
-          });
-          // Immediately: a single segment turn has nothing more coming, and
-          // without this the player would hold it waiting for an index 1 that
-          // never arrives.
-          this.voice.finishTurn(turnId);
+          if (audioBase64 && mode !== 'device') {
+            this.panelVoice.resetActiveSource();
+            // Namespaced so it can never collide with a stream id: those are UUIDs
+            // minted by the server, and a collision would make the player drop this
+            // audio as belonging to an interrupted turn.
+            const turnId = `confirm-${Date.now()}`;
+            this.voice.startTurn(turnId);
+            this.voice.enqueue(turnId, {
+              index: 0,
+              audio_base64: audioBase64,
+              content_type: contentType ?? 'audio/mpeg',
+            });
+            // Immediately: a single segment turn has nothing more coming, and
+            // without this the player would hold it waiting for an index 1 that
+            // never arrives.
+            this.voice.finishTurn(turnId);
+            return;
+          }
+
+          if (!speak || receiptApplied === false) return;
+
+          const ackText = (summary ?? '').trim() || 'Listo, apliqué el cambio.';
+          if (mode === 'device') {
+            void this.voice.speakWithDevice(
+              `confirm-device-${Date.now()}`,
+              ackText,
+              this.panelVoice.snapshot(),
+            );
+            return;
+          }
+
+          if (mode === 'auto') {
+            const notice = autoFallbackNotice(voiceNotice);
+            if (this.panelVoice.markFallbackToDevice(notice)) {
+              this.voice.notice(notice);
+            }
+            void this.voice.speakWithDevice(
+              `confirm-auto-device-${Date.now()}`,
+              ackText,
+              this.panelVoice.snapshot(),
+            );
+          }
         }),
       ),
     { dispatch: false },

@@ -232,10 +232,11 @@ const CANONICAL_PLANS: CanonicalPlan[] = [
         monthly_jobs_cap: null,
         degradation: 'warn',
       },
-      // QUI-1297: tope mensual compartido de voz (300 min/mes).
+      // QUI-1297: tope mensual compartido de voz para el nivel por defecto (Esencial: 30 min/mes).
+      // Este seed no declara `ai_tier`, así que coherente con la migración 20270419100000.
       realtime_voice: {
         enabled: true,
-        monthly_voice_seconds_cap: 18000,
+        monthly_voice_seconds_cap: 1800,
         degradation: 'block',
       },
     },

@@ -42,10 +42,19 @@ interface Announcement {
   kind: KdsVoiceKind;
   ticketId: number | null;
   phrase: string;
+  /** En `auto`, un aviso que ya falló en Vendix y quedó retenido sale por equipo al retomar. */
+  forceDevice?: boolean;
+  /** Reintentos hechos tras un `cancelled` disparado por otro consumidor del navegador. */
+  cancelRetries?: number;
 }
 
 /** Cómo terminó una lectura con la voz del equipo. */
-type DeviceOutcome = 'spoken' | 'blocked' | 'failed';
+type DeviceOutcome = 'spoken' | 'blocked' | 'cancelled' | 'failed';
+type SayOutcome = 'done' | 'blocked' | 'blocked_device' | 'cancelled';
+
+/** Máximo de reintentos si otro módulo detiene `BrowserSpeechService` a mitad de una frase. */
+const MAX_CANCEL_RETRIES = 2;
+const CANCEL_RETRY_DELAY_MS = 300;
 
 /** Una frase que no llegó en este tiempo se salta; las demás siguen. */
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -115,6 +124,7 @@ export class KdsVoiceService {
   private stationId: number | null = null;
   private versionAtEntry = 0;
   private stopWaitingForTouch: (() => void) | null = null;
+  private retryCancelTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * Interruptor de la tienda («la tienda quiere voz en su KDS»). Independiente
@@ -202,7 +212,9 @@ export class KdsVoiceService {
     this._notice.set(null);
     this.browserSpeech.unlock();
     try {
-      if (await this.ensureSound()) await this.say(TEST_PHRASE);
+      if (await this.ensureSound()) {
+        await this.say({ kind: 'new', ticketId: null, phrase: TEST_PHRASE });
+      }
     } finally {
       this._testing.set(false);
     }
@@ -274,10 +286,36 @@ export class KdsVoiceService {
         const item = this.takeNext();
         if (!item) break;
         this.current = item;
-        const blocked = await this.say(item.phrase, () => this.current === item);
+        const outcome = await this.say(item, () => this.current === item);
         // Sin un toque en la pantalla el aviso vuelve a la fila: la próxima
         // vuelta lo retiene con los demás hasta el toque.
-        if (blocked && this.current === item) this.queue.unshift(item);
+        if (outcome === 'blocked' && this.current === item) {
+          this.queue.unshift(item);
+        } else if (outcome === 'blocked_device' && this.current === item) {
+          // Modo `auto` tras fallo pasajero de Vendix y sonido bloqueado: se
+          // retiene para salir por la voz del equipo en cuanto haya un toque,
+          // sin volver a pedir Vendix en bucle.
+          this.queue.unshift({ ...item, forceDevice: true });
+          this.held = true;
+          this.queue = this.stillTrue().slice(-MAX_HELD);
+          break;
+        } else if (
+          outcome === 'cancelled' &&
+          this.current === item &&
+          (item.cancelRetries ?? 0) < MAX_CANCEL_RETRIES
+        ) {
+          // Otro consumidor (ej. Vexi) detuvo `BrowserSpeechService`: se
+          // reencola este aviso para no perderlo.
+          const retried: Announcement = {
+            ...item,
+            cancelRetries: (item.cancelRetries ?? 0) + 1,
+          };
+          this.queue.unshift(retried);
+          if (this.browserSpeech.isSpeaking?.()) {
+            this.scheduleCancelRetry();
+            break;
+          }
+        }
       }
     } finally {
       this.current = null;
@@ -314,20 +352,33 @@ export class KdsVoiceService {
   /**
    * Reproduce una frase según el modo configurado. Nunca lanza.
    * `isCurrent` descarta la frase que envejeció mientras llegaba.
-   * Devuelve `true` cuando la voz del equipo no pudo sonar por falta de un
-   * toque en la pantalla y el aviso debe retenerse.
    */
-  private async say(phrase: string, isCurrent: () => boolean = () => true): Promise<boolean> {
+  private async say(
+    item: Announcement,
+    isCurrent: () => boolean = () => true,
+  ): Promise<SayOutcome> {
+    const phrase = item.phrase;
     const mode = this.preferences.mode();
 
-    if (mode === 'device' || (mode === 'auto' && this.autoFallbackActive)) {
+    if (
+      item.forceDevice ||
+      mode === 'device' ||
+      (mode === 'auto' && this.autoFallbackActive)
+    ) {
       this._activeSource.set('device');
-      return (await this.sayWithDevice(phrase, isCurrent, mode === 'device')) === 'blocked';
+      const outcome = await this.sayWithDevice(
+        phrase,
+        isCurrent,
+        mode === 'device',
+      );
+      if (outcome === 'blocked') return 'blocked';
+      if (outcome === 'cancelled') return 'cancelled';
+      return 'done';
     }
 
     try {
       const audio = this.phrases.get(phrase) ?? (await this.request(phrase));
-      if (!isCurrent()) return false;
+      if (!isCurrent()) return 'done';
       this._activeSource.set('vendix');
       this._notice.set(null);
       // Los sonidos de notificación callan solo mientras la voz suena: si la
@@ -338,17 +389,22 @@ export class KdsVoiceService {
       } finally {
         this.sounds.holdForVoice(false);
       }
-      return false;
+      return 'done';
     } catch (error) {
-      if (!isCurrent()) return false;
+      if (!isCurrent()) return 'done';
       const body = error instanceof HttpErrorResponse ? error.error : null;
       const code: string = body?.error_code ?? '';
 
       if (mode === 'auto' && code !== 'KDS_VOICE_DISABLED') {
         const outcome = await this.fallbackToDevice(phrase, code, isCurrent);
-        // Solo se retiene si los siguientes avisos ya van por la voz del
-        // equipo; si no, volvería a pedirse a Vendix sin fin.
-        return outcome === 'blocked' && this.autoFallbackActive;
+        if (outcome === 'blocked') {
+          return this.autoFallbackActive ? 'blocked' : 'blocked_device';
+        }
+        if (outcome === 'cancelled') {
+          item.forceDevice = true;
+          return 'cancelled';
+        }
+        return 'done';
       }
 
       if (STOP_CODES.has(code)) this.queue = [];
@@ -356,7 +412,7 @@ export class KdsVoiceService {
         kind: 'problem',
         message: ERROR_MESSAGES[STOP_CODES.has(code) ? code : 'KDS_VOICE_UNAVAILABLE'],
       });
-      return false;
+      return 'done';
     }
   }
 
@@ -413,13 +469,16 @@ export class KdsVoiceService {
         this.waitForTouch();
         return 'blocked';
       }
+      if (result.reason === 'cancelled') {
+        return 'cancelled';
+      }
       if (result.reason === 'no_spanish_voice') {
         this.queue = [];
         this._notice.set({ kind: 'problem', message: NO_SPANISH_VOICE_MESSAGE });
       } else if (result.reason === 'unsupported') {
         this.queue = [];
         this._notice.set({ kind: 'problem', message: UNSUPPORTED_BROWSER_SPEECH_MESSAGE });
-      } else if (result.reason !== 'cancelled' && result.reason !== 'empty') {
+      } else if (result.reason !== 'empty') {
         this._notice.set({
           kind: 'problem',
           message: 'No se pudo reproducir la voz de este equipo. El tablero sigue funcionando.',
@@ -524,7 +583,23 @@ export class KdsVoiceService {
     };
   }
 
+  private scheduleCancelRetry(): void {
+    this.clearCancelRetry();
+    this.retryCancelTimer = setTimeout(() => {
+      this.retryCancelTimer = null;
+      void this.speakQueue();
+    }, CANCEL_RETRY_DELAY_MS);
+  }
+
+  private clearCancelRetry(): void {
+    if (this.retryCancelTimer !== null) {
+      clearTimeout(this.retryCancelTimer);
+      this.retryCancelTimer = null;
+    }
+  }
+
   private dropQueue(): void {
+    this.clearCancelRetry();
     this.queue = [];
     this.current = null;
     this.held = false;

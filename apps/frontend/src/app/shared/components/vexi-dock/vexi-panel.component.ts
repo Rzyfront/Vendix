@@ -220,7 +220,7 @@ const SUGGESTIONS: readonly string[] = [
             (voiceURIChange)="panelVoice.setVoiceURI($event)"
             (rateChange)="panelVoice.setRate($event)"
             (volumeChange)="panelVoice.setVolume($event)"
-            (testRequested)="panelVoiceTest.test()"
+            (testRequested)="panelVoiceTest.test('vexi')"
           />
         </div>
       }
