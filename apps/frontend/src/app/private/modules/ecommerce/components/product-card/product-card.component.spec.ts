@@ -425,6 +425,37 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     expect(router.navigate).toHaveBeenCalledWith(['/products', 'hamburguesa']);
   });
 
+  it('QUI-1309: cuenta de mesa por QR: tocar la tarjeta abre el detalle y no envía el plato; la píldora sí lo agrega', async () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    const el = await render(makeProduct());
+    expect(cardHit(el).getAttribute('aria-label')).toBe('Ver detalle de Hamburguesa');
+
+    cardHit(el).click();
+
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'hamburguesa']);
+
+    // Agregar sigue siendo explícito con «Agregar a mi cuenta».
+    quickBtn(el)!.click();
+    await fixture.whenStable();
+    expect(addProduct).toHaveBeenCalledOnceWith(7, 1);
+  });
+
+  it('QUI-1309: cuenta de mesa por QR con adiciones: la tarjeta abre el detalle, no el selector', async () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    hasOptions.and.returnValue(true);
+    const el = await render(makeProduct());
+    expect(cardHit(el).getAttribute('aria-haspopup')).toBeNull();
+
+    cardHit(el).click();
+
+    expect(fixture.componentInstance.selectorOpen()).toBeFalse();
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'hamburguesa']);
+  });
+
   it('producto agotado: no hay botón para agregar', async () => {
     const el = await render(makeProduct({ is_available: false, available_stock: 0 }));
     expect(quickBtn(el)).toBeNull();

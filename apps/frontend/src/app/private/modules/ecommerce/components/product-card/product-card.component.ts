@@ -1224,9 +1224,18 @@ export class ProductCardComponent {
     return !this.isUnavailable() && !this.tableContext.hideDineInPurchase();
   }
 
-  /** QUI-1309: tocar la tarjeta agrega (tienda en línea y producto agregable). */
+  /**
+   * QUI-1309: tocar la tarjeta agrega (tienda en línea y producto agregable).
+   * En la cuenta de mesa por QR no: ahí agregar envía el plato a la cuenta (y a
+   * cocina) sin que el comensal pueda quitarlo, así que el toque abre el
+   * detalle y agregar sigue siendo el botón «Agregar a mi cuenta».
+   */
   tapAdds(): boolean {
-    return this.add_on_tap() && this.canQuickAdd();
+    return (
+      this.add_on_tap() &&
+      this.canQuickAdd() &&
+      !this.tableContext.isOpenTab()
+    );
   }
 
   /** Nombre accesible del botón que cubre la tarjeta. */
@@ -1240,8 +1249,8 @@ export class ProductCardComponent {
   /**
    * QUI-1309: en la tienda en línea, tocar la tarjeta hace lo mismo que la
    * píldora (agregar, abrir el selector o agendar). En las demás superficies,
-   * o si no se puede agregar (agotado, fuera de horario, mesa sin compra en
-   * línea), abre el detalle, como antes.
+   * en la cuenta de mesa por QR o si no se puede agregar (agotado, fuera de
+   * horario, mesa sin compra en línea), abre el detalle, como antes.
    */
   onCardClick(event: Event): void {
     if (this.tapAdds()) {

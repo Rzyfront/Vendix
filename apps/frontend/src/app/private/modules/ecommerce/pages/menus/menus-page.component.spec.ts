@@ -247,6 +247,30 @@ describe('MenusPageComponent — botón «Agregar» de los platos (QUI-1290)', (
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('QUI-1309: cuenta de mesa por QR: la tarjeta abre el detalle y no envía el plato; el botón sí lo agrega', () => {
+    isOpenTab.set(true);
+    isActive.set(true);
+    const simple = makeItem(1);
+    expect(component.canQuickAdd(simple)).toBeFalse();
+    expect(component.dishCardLabel(simple)).toBe('Ver detalle de Plato 1');
+
+    component.onCardClick(new Event('click'), simple);
+    expect(navigate).toHaveBeenCalledOnceWith(['/products', 'plato-1']);
+    expect(addProduct).not.toHaveBeenCalled();
+
+    // Con algo por elegir, la tarjeta tampoco abre el selector: va al detalle.
+    hasOptions.and.returnValue(true);
+    component.onCardClick(new Event('click'), makeItem(2));
+    expect(component.selectorSlug()).toBeNull();
+    expect(navigate).toHaveBeenCalledWith(['/products', 'plato-2']);
+    expect(addProduct).not.toHaveBeenCalled();
+
+    // Agregar sigue siendo explícito con «Agregar a mi cuenta».
+    hasOptions.and.returnValue(false);
+    component.onQuickAdd(new Event('click'), simple);
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
+  });
+
   it('tras agregar desde el selector: lo cierra y confirma (en la mesa avisa el carrito)', () => {
     component.selectorSlug.set('plato-2');
     component.onSelectorAdded();

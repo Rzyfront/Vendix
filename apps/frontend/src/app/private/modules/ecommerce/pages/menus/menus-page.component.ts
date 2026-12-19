@@ -128,13 +128,19 @@ export class MenusPageComponent implements OnInit {
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
-  /** QUI-1309: el plato se puede agregar desde la tarjeta (mismo criterio que el botón). */
+  /**
+   * QUI-1309: tocar la tarjeta agrega el plato (mismo criterio que el botón).
+   * En la cuenta de mesa por QR no: ahí agregar envía el plato a la cuenta (y
+   * a cocina) sin que el comensal pueda quitarlo, así que el toque abre el
+   * detalle y agregar sigue siendo el botón «Agregar a mi cuenta».
+   */
   canQuickAdd(item: MenuItem): boolean {
     return (
       !!item.product &&
       item.is_available_now &&
       !item.is_sold_out &&
-      !this.tableContext.hideDineInPurchase()
+      !this.tableContext.hideDineInPurchase() &&
+      !this.tableContext.isOpenTab()
     );
   }
 
@@ -152,9 +158,9 @@ export class MenusPageComponent implements OnInit {
   }
 
   /**
-   * QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar. Si el
-   * plato no se puede agregar (fuera de horario, mesa sin compra en línea),
-   * abre el detalle como antes.
+   * QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar. En la
+   * cuenta de mesa por QR, o si el plato no se puede agregar (fuera de
+   * horario, mesa sin compra en línea), abre el detalle como antes.
    */
   onCardClick(event: Event, item: MenuItem): void {
     if (this.canQuickAdd(item)) {
