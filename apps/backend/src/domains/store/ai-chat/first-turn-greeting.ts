@@ -20,12 +20,68 @@ const LEADING_SCAFFOLD_RE =
 const MAX_TOPIC_CHARS = 58;
 const MAX_TOPIC_WORDS = 8;
 
-const GREETING_VARIANTS_WITH_TOPIC: ReadonlyArray<(topic: string) => string> = [
-  (t) => `¡Hola! Ya reviso lo de ${t}.`,
-  (t) => `¡Hola! Dame un momento, ya reviso lo de ${t}.`,
-  (t) => `¡Hola! Enseguida reviso lo de ${t}.`,
-  (t) => `¡Hola! Ya mismo reviso lo de ${t}.`,
+/**
+ * Action verbs (imperative or infinitive, written without accents) that open a
+ * request: «hazme», «crear», «créame». The greeting names the topic, not the
+ * order, so they are dropped from the front of the hint.
+ */
+const LEADING_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'haz', 'hagame', 'hacer', 'crea', 'crear', 'agrega', 'agregar', 'anade',
+  'anadir', 'registra', 'registrar', 'prepara', 'preparar', 'arma', 'armar',
+  'genera', 'generar', 'configura', 'configurar', 'cambia', 'cambiar',
+  'actualiza', 'actualizar', 'pon', 'poner', 'programa', 'programar', 'envia',
+  'enviar', 'manda', 'mandar', 'busca', 'buscar', 'revisa', 'revisar', 'sube',
+  'subir', 'carga', 'cargar', 'edita', 'editar', 'modifica', 'modificar',
+  'elimina', 'eliminar', 'borra', 'borrar', 'da', 'dar', 'ver', 'saber',
+  'encontrar',
+]);
+const VERB_CLITIC_RE = /(?:me|nos|le|les|lo|la|los|las)$/;
+
+/**
+ * Words that never close a noun phrase: dropped from the end after cutting.
+ * Needs a space before it (`\b` would split «categoría» before its last «a»).
+ */
+const TRAILING_FUNCTION_WORD_RE =
+  /\s+(?:de|del|la|el|los|las|lo|un|una|unos|unas|y|e|o|u|para|por|con|sin|en|a|al|que|su|sus|mi|mis|tu|tus|este|esta|estos|estas|ese|esa|esos|esas)$/i;
+
+const INDEFINITE_TO_DEFINITE: Readonly<Record<string, string>> = {
+  un: 'el',
+  una: 'la',
+  unos: 'los',
+  unas: 'las',
+};
+
+const GREETING_VARIANTS_WITH_TOPIC: ReadonlyArray<(about: string) => string> = [
+  (a) => `¡Hola! Ya reviso lo ${a}.`,
+  (a) => `¡Hola! Dame un momento, ya reviso lo ${a}.`,
+  (a) => `¡Hola! Enseguida reviso lo ${a}.`,
+  (a) => `¡Hola! Ya mismo reviso lo ${a}.`,
 ];
+
+function withoutAccents(word: string): string {
+  return word.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function isActionVerb(word: string): boolean {
+  const base = withoutAccents(word);
+  if (LEADING_ACTION_VERBS.has(base)) return true;
+  const stem = base.replace(VERB_CLITIC_RE, '');
+  return stem !== base && LEADING_ACTION_VERBS.has(stem);
+}
+
+/**
+ * «crear la receta…» → «la receta…», «hazme un recordatorio…» → «el
+ * recordatorio…». Only when a noun phrase follows: «programa de puntos» is a
+ * noun (left as is), and a lone verb leaves no topic at all.
+ */
+function dropLeadingActionVerb(text: string): string {
+  const [first, second, ...rest] = text.split(' ');
+  if (!first || !isActionVerb(first)) return text;
+  if (!second) return '';
+  if (/^(?:de|del|con|para|por|en|a|al|sin|que)$/i.test(second)) return text;
+  const definite = INDEFINITE_TO_DEFINITE[second.toLowerCase()];
+  return [definite ?? second, ...rest].join(' ');
+}
 
 const GREETING_VARIANTS_GENERIC: readonly string[] = [
   '¡Hola! Ya reviso lo que necesitas.',
@@ -93,6 +149,7 @@ export function extractSafeTopicHint(raw: string | null | undefined): string | n
     .replace(/^(?:lo\s+de|sobre|acerca\s+de|d[oó]nde\s+(?:encuentro|est[aá]n?|veo|quedan?))\s+/i, '')
     .trim();
   cleaned = cleaned.replace(/^[¿¡]+/, '').replace(/[?!.,;:]+$/, '').trim();
+  cleaned = dropLeadingActionVerb(cleaned).trim();
 
   if (cleaned.length < 3) return null;
 
@@ -101,8 +158,13 @@ export function extractSafeTopicHint(raw: string | null | undefined): string | n
   if (phrase.length > MAX_TOPIC_CHARS) {
     phrase = phrase.slice(0, MAX_TOPIC_CHARS).replace(/\s+\S*$/, '').trim();
   }
-  // Drop dangling prepositions/articles at the end after truncation.
-  phrase = phrase.replace(/\b(?:de|del|la|el|los|las|un|una|y|o|para|por|con|en|a|que)$/i, '').trim();
+  // Drop dangling articles, prepositions, conjunctions and possessives at the
+  // end after truncation («… hamburguesa y sus» → «… hamburguesa»).
+  let previous = '';
+  while (previous !== phrase) {
+    previous = phrase;
+    phrase = phrase.replace(TRAILING_FUNCTION_WORD_RE, '').trim();
+  }
   if (phrase.length < 3) return null;
 
   // Lowercase leading character unless it's an acronym (e.g. DIAN, POS, IVA, WhatsApp).
@@ -126,5 +188,7 @@ export function buildFirstTurnGreeting(
   if (!topic) {
     return GREETING_VARIANTS_GENERIC[index];
   }
-  return GREETING_VARIANTS_WITH_TOPIC[index](topic);
+  // «lo de el recordatorio» → «lo del recordatorio».
+  const about = /^el\s/.test(topic) ? `del ${topic.slice(3)}` : `de ${topic}`;
+  return GREETING_VARIANTS_WITH_TOPIC[index](about);
 }

@@ -435,6 +435,8 @@ describe('QUI-1294 · Vex dynamic guardrail scope & permanent module benchmark',
     expect(systemMsg).toContain('recetas, insumos, ingredientes');
     expect(systemMsg).toContain('plantillas de WhatsApp');
     expect(systemMsg).toContain('recordatorios, tareas');
+    // The module rule rides on Vex's scope only, never on the shared template.
+    expect(systemMsg).toContain('dónde encontrar algo en Vendix es "in_scope"');
   });
 
   it('does NOT widen Vexi (storefront public chat) scope or apply Vex tool-match override', async () => {
@@ -453,6 +455,9 @@ describe('QUI-1294 · Vex dynamic guardrail scope & permanent module benchmark',
     const systemMsg = aiEngineRun.mock.calls[0][2][0].content as string;
     expect(systemMsg).not.toContain('Módulos y capacidades activos en Vendix');
     expect(systemMsg).not.toContain('nómina');
+    // Vexi's classifier never receives Vex's module rule (MINOR-4).
+    expect(systemMsg).not.toContain('dónde encontrar algo en Vendix es "in_scope"');
+    expect(systemMsg).not.toContain('recetas/insumos');
   });
 
   it('composeVexDynamicScope excludes plumbing domains and deduplicates labels', () => {

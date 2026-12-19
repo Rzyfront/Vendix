@@ -193,6 +193,15 @@ function humanizeDomain(domain: string): string {
  * complement. Any newly shipped module enters automatically without manual
  * edits.
  */
+/**
+ * Classifier rule for Vex only, appended to its scope (never to the shared
+ * classifier templates, so Vexi's storefront filter stays as configured).
+ * The modules named here are examples; the maintained list is the live
+ * catalog line composed by `composeVexDynamicScope`.
+ */
+export const VEX_CLASSIFIER_SCOPE_RULE =
+  'Cualquier pregunta o pedido sobre módulos de la tienda, configuración, plantillas (WhatsApp, correo, impresión), recetas/insumos, cocina, cartas, recordatorios, tareas, bitácora, agenda/citas, duración de servicios, membresías, flujos o dónde encontrar algo en Vendix es "in_scope" (incluso si trae errores de escritura o dictado de voz, como "servidora" por "servicio" o "durabilidad" por "duración").';
+
 export function composeVexDynamicScope(
   superadminScope: string,
   catalogDomains: readonly string[],
