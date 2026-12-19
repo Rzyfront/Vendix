@@ -19,7 +19,7 @@ import {
   EcommerceSettings,
 } from '../settings/interfaces/store-settings.interface';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
-import { normalizeSliderProfileLogo } from './slider-profile-logo.util';
+import { sanitizeSliderProfileLogo } from './slider-profile-logo.util';
 
 @Injectable()
 export class EcommerceService {
@@ -266,12 +266,10 @@ export class EcommerceService {
       );
     }
 
-    // QUI-1310: logo del slider con forma garantizada.
+    // QUI-1310: logo del slider con forma garantizada (un valor que no es
+    // objeto no se guarda).
     if (preparedSettings.slider) {
-      const profileLogo = normalizeSliderProfileLogo(
-        preparedSettings.slider.profile_logo,
-      );
-      if (profileLogo) preparedSettings.slider.profile_logo = profileLogo;
+      sanitizeSliderProfileLogo(preparedSettings.slider);
     }
 
     if (preparedSettings.inicio?.logo_url) {
