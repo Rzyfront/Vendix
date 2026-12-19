@@ -54,9 +54,10 @@ export class PromotionalService {
       throw new VendixHttpException(ErrorCodes.SYS_CONFLICT_001);
     }
 
-    const tierVoiceCap = defaultVoiceSecondsForTier(
-      (dto as { ai_tier?: string | null }).ai_tier,
-    );
+    // A promotional plan is created without `ai_tier` (column default
+    // `esencial`), so its voice cap is the Esencial one. Changing the tier of
+    // a plan later does not move its voice cap: the super admin sets it.
+    const tierVoiceCap = defaultVoiceSecondsForTier(null);
     let voiceDefaulted = false;
     const rawFlags = (dto.ai_feature_flags ?? {}) as Record<string, unknown>;
     const initialRows = legacyFlagsToAIEntitlements(rawFlags).map((row) => {
