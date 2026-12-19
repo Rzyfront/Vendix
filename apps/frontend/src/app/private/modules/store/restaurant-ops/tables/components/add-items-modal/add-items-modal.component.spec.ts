@@ -594,4 +594,46 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     await keyboard(300);
     expect(reveal).not.toHaveBeenCalled();
   });
+
+  it('el resumen vive en el pie del modal, fuera del cuerpo que se desplaza', async () => {
+    const host = await open();
+    const summary = byTestId(host, 'add-items-summary')!;
+    const body = host.querySelector('.search-bar')!.closest('.overflow-y-auto');
+    expect(body).not.toBeNull();
+    expect(body!.contains(summary)).toBeFalse();
+    expect(summary.closest('.overflow-y-auto')).toBeNull();
+
+    // El pie es el hermano que sigue al cuerpo y no se encoge.
+    const footer = summary.parentElement!;
+    expect(footer.previousElementSibling).toBe(body);
+    expect(getComputedStyle(footer).flexShrink).toBe('0');
+  });
+
+  it('con el teclado abierto el pie se compacta y deja alto a la lista; al cerrarlo vuelve completo', async () => {
+    const host = await open();
+    await choose([[pizza, 2], [soda, 1]]);
+    const shown = (el: Element | null): boolean =>
+      !!el && getComputedStyle(el).display !== 'none';
+    const label = host.querySelector('.order-summary__label');
+    const cancel = host.querySelector('.order-summary__cancel');
+    const items = byTestId(host, 'add-items-items');
+    const info = host.querySelector('.order-summary__info') as HTMLElement;
+    const fullHeight = info.getBoundingClientRect().height;
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
+
+    await keyboard(300);
+    // Etiqueta, «N productos» y «Cancelar» (también en la ✕) ceden su alto.
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([false, false, false]);
+    expect(info.getBoundingClientRect().height).toBeLessThan(fullHeight);
+    // Lo esencial sigue a mano: contador, monto, detalle y el botón principal.
+    expect(shown(byTestId(host, 'add-items-count'))).toBeTrue();
+    expect(shown(byTestId(host, 'add-items-subtotal'))).toBeTrue();
+    expect(shown(byTestId(host, 'add-items-details-toggle'))).toBeTrue();
+    expect(shown(submitButton(host))).toBeTrue();
+    expect(submitButton(host).disabled).toBeFalse();
+
+    await keyboard(0);
+    expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
+    expect(info.getBoundingClientRect().height).toBe(fullHeight);
+  });
 });

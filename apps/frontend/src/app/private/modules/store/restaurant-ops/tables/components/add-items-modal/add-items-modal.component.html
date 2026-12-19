@@ -239,6 +239,7 @@
     slot="footer"
     class="order-summary"
     data-testid="add-items-summary"
+    [class.order-summary--compact]="keyboardInset() > 0"
     [style.--add-items-keyboard-inset]="keyboardInsetCss()"
   >
     @if (detailsVisible()) {

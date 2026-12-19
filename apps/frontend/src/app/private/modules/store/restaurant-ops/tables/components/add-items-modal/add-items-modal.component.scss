@@ -423,6 +423,37 @@
   }
 }
 
+/* Teclado abierto (`keyboardInset() > 0`): el pie se queda con lo esencial
+   (contador, monto, «Ver detalle» y el botón principal) para dejarle alto al
+   buscador y a la lista en un iPhone chico. La etiqueta y «N productos» repiten
+   el contador; «Cancelar» sigue en la ✕ del encabezado. */
+.order-summary--compact {
+  .order-summary__bar {
+    gap: 0.5rem;
+  }
+
+  .order-summary__label,
+  .order-summary__items,
+  .order-summary__cancel {
+    display: none;
+  }
+
+  .order-summary__badge {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+
+  .order-summary__actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1024px) {
+  .order-summary--compact .order-summary__actions {
+    grid-template-columns: 16rem;
+  }
+}
+
 /* iPhone SE y Android angostos: el monto conserva su ancho. */
 @media (max-width: 380px) {
   .order-summary__info {
