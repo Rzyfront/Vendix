@@ -1047,6 +1047,7 @@ jobs:
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
           --include='**/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts'
           --include='**/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts'
