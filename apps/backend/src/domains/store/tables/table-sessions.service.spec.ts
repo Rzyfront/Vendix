@@ -3039,6 +3039,42 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledTimes(1);
     });
 
+    it('QUI-1304: findOne proyecta la estación del ticket y la hora de la línea para «Mis entregas»', async () => {
+      const createdAt = new Date('2026-12-19T12:05:00.000Z');
+      const firedAt = new Date('2026-12-19T12:10:00.000Z');
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+        findOneRow({
+          created_at: createdAt,
+          kitchen_ticket_items: [
+            {
+              id: 1,
+              status: 'ready',
+              kitchen_ticket_id: 51,
+              is_delivery_only: false,
+              kitchen_ticket: {
+                id: 51,
+                status: 'ready',
+                daily_number: 3,
+                fired_at: firedAt,
+                kds: { name: 'Barra' },
+              },
+            },
+          ],
+        }),
+      );
+
+      const item = ((await service.findOne(83)).order as any).order_items[0];
+
+      expect(item.created_at).toEqual(createdAt);
+      expect(item.kitchen_ticket_items[0].kitchen_ticket).toEqual({
+        id: 51,
+        status: 'ready',
+        daily_number: 3,
+        fired_at: firedAt,
+        station_name: 'Barra',
+      });
+    });
+
     it('findOne deja waiter en null cuando la sesión no tiene opener', async () => {
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
         ...findOneRow(),

@@ -1,14 +1,23 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../../shared/components/index';
-import { Table } from '../../interfaces';
+import {
+  KitchenTicketItemRef,
+  Table,
+  TableSession,
+  TableSessionOrderItem,
+} from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { TablesService } from '../../services/tables.service';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
+import {
+  buildDeliveryGroups,
+  isDeliverableNow,
+} from '../../utils/my-deliveries.util';
 import { TablesFloorPageComponent } from './tables-floor-page.component';
 import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
 import { DialogService } from '../../../../../../../shared/components';
@@ -46,6 +55,90 @@ function table(id: number, openedBy?: number | null): Table {
 // 1 libre, 2 mía, 3 de otro mesero, 4 abierta por el cliente desde el QR.
 const FLOOR = [table(1), table(2, USER_ID), table(3, 99), table(4, null)];
 
+// ── Fixtures de «Mis entregas» (QUI-1304) ────────────────────────────────
+function kitchenRow(
+  status: KitchenTicketItemRef['status'],
+  opts: { ticketId?: number; firedAt?: string; deliveryOnly?: boolean; station?: string } = {},
+): KitchenTicketItemRef {
+  const ticketId = opts.ticketId ?? 51;
+  return {
+    id: ticketId * 10,
+    status,
+    kitchen_ticket_id: ticketId,
+    is_delivery_only: opts.deliveryOnly ?? false,
+    kitchen_ticket: {
+      id: ticketId,
+      status,
+      daily_number: ticketId - 49,
+      fired_at: opts.firedAt ?? '2026-12-19T12:10:00.000Z',
+      station_name: opts.station ?? 'Cocina',
+    },
+  };
+}
+
+function line(id: number, patch: Partial<TableSessionOrderItem> = {}): TableSessionOrderItem {
+  return {
+    id,
+    product_id: id,
+    product_variant_id: null,
+    variant_label: null,
+    product_name: `Producto ${id}`,
+    quantity: 1,
+    unit_price: 1000,
+    total_price: 1000,
+    inventory_consumed_at_fire: false,
+    is_takeaway: false,
+    delivered_at: null,
+    delivered_by_user_id: null,
+    cancelled_at: null,
+    cancellation_reason: null,
+    cancellation_type: null,
+    item_type: 'physical',
+    kitchen_ticket_items: [],
+    created_at: '2026-12-19T11:00:00.000Z',
+    ...patch,
+  };
+}
+
+function session(
+  id: number,
+  items: TableSessionOrderItem[],
+  patch: Partial<TableSession> = {},
+): TableSession {
+  return {
+    id,
+    store_id: 1,
+    table_id: id / 10,
+    order_id: id * 10,
+    opened_by: USER_ID,
+    opened_at: '2026-12-19T10:00:00.000Z',
+    closed_at: null,
+    guest_count: 2,
+    table: { id: id / 10, name: `Mesa ${id / 10}`, zone: null, status: 'occupied' },
+    order: {
+      id: id * 10,
+      state: 'draft',
+      grand_total: 0,
+      subtotal_amount: 0,
+      tax_amount: 0,
+      discount_amount: 0,
+      customer: null,
+      customer_alias: null,
+      order_items: items,
+    },
+    ...patch,
+  };
+}
+
+/** Cuenta de mi mesa 2 (sesión 20): dos cosas entregables y tres que no. */
+const MY_SESSION = session(20, [
+  line(201, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('ready')] }),
+  line(202, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('in_preparation')] }),
+  line(203, { item_type: 'physical', created_at: '2026-12-19T12:05:00.000Z' }),
+  line(204, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('pending', { ticketId: 52 })] }),
+  line(205, { delivered_at: '2026-12-19T12:20:00.000Z' }),
+]);
+
 describe('tablesOpenedBy', () => {
   it('deja solo las mesas que abrió el usuario', () => {
     expect(tablesOpenedBy(FLOOR, USER_ID).map((t) => t.id)).toEqual([2]);
@@ -57,26 +150,157 @@ describe('tablesOpenedBy', () => {
   });
 });
 
-describe('TablesFloorPageComponent · Mis mesas', () => {
+describe('my-deliveries.util · QUI-1304 (solo lo entregable)', () => {
+  it('un plato listo en cocina se puede entregar', () => {
+    expect(
+      isDeliverableNow(line(1, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('ready')] })),
+    ).toBeTrue();
+  });
+
+  it('un plato pendiente, en preparación, vencido o sin enviar NO aparece', () => {
+    for (const status of ['pending', 'in_preparation', 'expired'] as const) {
+      expect(
+        isDeliverableNow(line(1, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow(status)] })),
+      ).withContext(status).toBeFalse();
+    }
+    expect(isDeliverableNow(line(1, { item_type: 'prepared', kitchen_ticket_items: [] }))).toBeFalse();
+  });
+
+  it('una bebida aparece desde que está «por entregar», con o sin fila en el KDS', () => {
+    expect(isDeliverableNow(line(2, { item_type: 'physical' }))).toBeTrue();
+    expect(
+      isDeliverableNow(
+        line(2, { item_type: 'physical', kitchen_ticket_items: [kitchenRow('ready', { deliveryOnly: true })] }),
+      ),
+    ).toBeTrue();
+  });
+
+  it('lo ya entregado o cancelado nunca se ofrece otra vez', () => {
+    expect(isDeliverableNow(line(3, { delivered_at: '2026-12-19T12:30:00.000Z' }))).toBeFalse();
+    expect(
+      isDeliverableNow(line(3, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('delivered')] })),
+    ).toBeFalse();
+    expect(isDeliverableNow(line(3, { cancelled_at: '2026-12-19T12:30:00.000Z' }))).toBeFalse();
+  });
+
+  it('agrupa por ticket con mesa, persona, estación e ítems, lo más antiguo primero', () => {
+    const withExtras = session(10, [
+      line(11, {
+        item_type: 'prepared',
+        variant_label: 'Grande',
+        notes: 'sin cebolla',
+        order_item_options: [{ option_id: 1, group_name: 'Salsas', option_name: 'Ajo', note: null }],
+        kitchen_ticket_items: [kitchenRow('ready', { station: 'Barra' })],
+      }),
+    ]);
+    withExtras.order!.customer_alias = 'Ana';
+
+    const groups = buildDeliveryGroups([MY_SESSION, withExtras]);
+
+    // 203 (12:05, sin cocina) antes que los tickets disparados a las 12:10.
+    expect(groups.map((g) => g.key)).toEqual(['20:direct', '10:51', '20:51']);
+    expect(groups[0]).toEqual(
+      jasmine.objectContaining({ tableName: 'Mesa 2', station: 'Directo', ticketNumber: null }),
+    );
+    expect(groups[0].lines.map((l) => l.orderItemId)).toEqual([203]);
+    expect(groups[2].lines.map((l) => l.orderItemId)).toEqual([201]);
+    expect(groups[1]).toEqual(
+      jasmine.objectContaining({ tableName: 'Mesa 1', personLabel: 'Ana', station: 'Barra', ticketNumber: 2 }),
+    );
+    expect(groups[1].lines[0]).toEqual(
+      jasmine.objectContaining({ variantLabel: 'Grande', notes: 'sin cebolla', addons: ['Ajo'] }),
+    );
+  });
+
+  it('sin nada entregable, o con la sesión cerrada, la lista queda vacía', () => {
+    expect(
+      buildDeliveryGroups([
+        session(30, [line(1, { item_type: 'prepared', kitchen_ticket_items: [kitchenRow('pending')] })]),
+      ]),
+    ).toEqual([]);
+    expect(buildDeliveryGroups([session(40, [line(1)], { closed_at: '2026-12-19T13:00:00.000Z' })])).toEqual([]);
+  });
+});
+
+describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
   let fixture: ComponentFixture<TablesFloorPageComponent>;
   const floorTables = signal<Table[]>([]);
+  let tablesService: {
+    floorTables: typeof floorTables;
+    getFloorMap: () => Observable<Table[]>;
+    getSession: jasmine.Spy;
+    markItemDelivered: jasmine.Spy;
+  };
+  let kdsMarkDelivered: jasmine.Spy;
+  let toast: { success: jasmine.Spy; error: jasmine.Spy; warning: jasmine.Spy };
+  let confirm: jasmine.Spy;
+
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
 
   beforeEach(async () => {
     localStorage.clear();
     floorTables.set(FLOOR);
+    tablesService = {
+      floorTables,
+      getFloorMap: () => of(floorTables()),
+      getSession: jasmine.createSpy('getSession').and.callFake(() => of(MY_SESSION)),
+      markItemDelivered: jasmine
+        .createSpy('markItemDelivered')
+        .and.callFake((_sessionId: number, itemId: number) =>
+          of({
+            ...MY_SESSION,
+            order: {
+              ...MY_SESSION.order!,
+              order_items: MY_SESSION.order!.order_items.map((it) =>
+                it.id === itemId ? { ...it, delivered_at: '2026-12-19T12:30:00.000Z' } : it,
+              ),
+            },
+          }),
+        ),
+    };
+    // El endpoint del KDS rechaza a una mesera que no es dueña de la estación.
+    kdsMarkDelivered = jasmine
+      .createSpy('kdsMarkDelivered')
+      .and.returnValue(throwError(() => ({ code: 'KDS_STATION_LOCKED' })));
+    toast = {
+      success: jasmine.createSpy('success'),
+      error: jasmine.createSpy('error'),
+      warning: jasmine.createSpy('warning'),
+    };
+    confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(true));
     await TestBed.configureTestingModule({
       imports: [TablesFloorPageComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: AuthFacade, useValue: { user: signal({ id: USER_ID }) } },
-        { provide: ToastService, useValue: { success: () => undefined, error: () => undefined } },
-        { provide: KitchenTicketsService, useValue: { getSnapshot: () => of({ tickets: [], total: 0, server_ts: 0, window_minutes: 720 }), markDelivered: () => of({}) } },
-        { provide: DialogService, useValue: { confirm: () => Promise.resolve(false) } },
+        // Mesera sin privilegios de administración (como la del reporte).
+        { provide: AuthFacade, useValue: { user: signal({ id: USER_ID, roles: ['waiter'] }) } },
+        { provide: ToastService, useValue: toast },
         {
-          provide: TablesService,
-          useValue: { floorTables, getFloorMap: () => of(floorTables()) },
+          provide: KitchenTicketsService,
+          useValue: {
+            getSnapshot: () =>
+              of({
+                tickets: [
+                  {
+                    id: 51,
+                    store_id: 1,
+                    order_id: 200,
+                    table_id: 2,
+                    status: 'ready',
+                    fired_at: '2026-12-19T12:10:00.000Z',
+                    items: [],
+                  },
+                ],
+                total: 1,
+                server_ts: 0,
+                window_minutes: 720,
+              }),
+            markDelivered: kdsMarkDelivered,
+          },
         },
+        { provide: DialogService, useValue: { confirm } },
+        { provide: TablesService, useValue: tablesService },
         {
           provide: AdminTablesSseService,
           useValue: {
@@ -91,7 +315,7 @@ describe('TablesFloorPageComponent · Mis mesas', () => {
         },
       ],
     })
-      // Solo interesa el filtro: los modales traen dependencias propias.
+      // Solo interesa la lógica: los modales traen dependencias propias.
       .overrideComponent(TablesFloorPageComponent, {
         set: { template: '', imports: [] },
       })
@@ -106,7 +330,7 @@ describe('TablesFloorPageComponent · Mis mesas', () => {
     expect(page.headerTabs().map((t) => t.label)).toEqual([
       'Todas',
       'Mis mesas (1)',
-      'Mis entregas (0)',
+      'Mis entregas',
     ]);
   });
 
@@ -123,5 +347,64 @@ describe('TablesFloorPageComponent · Mis mesas', () => {
     fixture.componentInstance.onTabChanged('mine');
     const again = TestBed.createComponent(TablesFloorPageComponent);
     expect(again.componentInstance.view()).toBe('mine');
+  });
+
+  it('«Mis entregas» lee solo las cuentas de mis mesas y cuenta lo entregable', async () => {
+    const page = fixture.componentInstance;
+    page.onTabChanged('deliveries');
+    await flush();
+
+    expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+    expect(tablesService.getSession).toHaveBeenCalledWith(20);
+    expect(page.headerTabs()[2].label).toBe('Mis entregas (2)');
+  });
+
+  it('una mesera no administradora entrega todo por la cuenta de la mesa, nunca por el KDS', async () => {
+    const page = fixture.componentInstance;
+    page.onTabChanged('deliveries');
+    await flush();
+
+    page.onHeaderAction('deliver-all');
+    await flush();
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(kdsMarkDelivered).not.toHaveBeenCalled();
+    // Solo lo entregable: la bebida (203) y el plato listo (201), lo más antiguo primero.
+    expect(tablesService.markItemDelivered.calls.allArgs()).toEqual([
+      [20, 203],
+      [20, 201],
+    ]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalledWith('2 entregas registradas');
+  });
+
+  it('si el backend rechaza la entrega, muestra su motivo y no un error genérico', async () => {
+    tablesService.markItemDelivered.and.returnValue(
+      throwError(() => 'Hamburguesa aún está en preparación en cocina'),
+    );
+    const page = fixture.componentInstance;
+    page.onTabChanged('deliveries');
+    await flush();
+
+    page.onHeaderAction('deliver-all');
+    await flush();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'No se pudieron entregar 2 ítems: Hamburguesa aún está en preparación en cocina',
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('«Entregar todo» no hace nada si se cancela la confirmación', async () => {
+    confirm.and.returnValue(Promise.resolve(false));
+    const page = fixture.componentInstance;
+    page.onTabChanged('deliveries');
+    await flush();
+
+    page.onHeaderAction('deliver-all');
+    await flush();
+
+    expect(tablesService.markItemDelivered).not.toHaveBeenCalled();
+    expect(kdsMarkDelivered).not.toHaveBeenCalled();
   });
 });
