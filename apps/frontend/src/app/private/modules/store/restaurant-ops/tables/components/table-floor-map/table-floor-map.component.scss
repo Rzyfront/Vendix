@@ -184,6 +184,14 @@
 
 .occupancy .cap-sep { opacity: 0.45; margin: 0 1px; }
 
+// QUI-1316 — alias o cliente de la cuenta: primera línea, en el color del texto.
+.meta.account {
+  font-weight: 600;
+  color: var(--color-text-primary, #111827);
+
+  app-icon { color: var(--color-text-primary, #111827); }
+}
+
 .cell-footer {
   display: flex;
   align-items: center;
