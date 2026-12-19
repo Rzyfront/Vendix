@@ -24,7 +24,7 @@ import {
   refundedBeyondItems,
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
-import { refundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
+import { attributeRefundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
 import {
   formatRefundActorName,
   formatRefundMethodLabel,
@@ -387,7 +387,10 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         sumCents((r) => Math.round(Number(r.tax_refund ?? 0) * 100)) / 100;
       const shippingRefund =
         sumCents((r) => Math.round(Number(r.shipping_refund ?? 0) * 100)) / 100;
-      const tipRefund = sumCents((r) => refundTipCents(r)) / 100;
+      // Propina de cada fila acotada a la que la orden cobró (0 si no cobró):
+      // el encabezado por fila y el acumulado salen de la misma atribución.
+      const tipByRefund = attributeRefundTipCents(itemizedRefunds, orderTipAmount);
+      const tipRefund = sumCents((r) => tipByRefund.get(r) ?? 0) / 100;
 
       model.custom_variables = {
         ...(model.custom_variables ?? {}),
@@ -421,7 +424,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
               : {}),
           },
           refunds: refunds.map((r: any) => {
-            const rowTip = hasBreakdown ? refundTipCents(r) / 100 : 0;
+            const rowTip = hasBreakdown ? (tipByRefund.get(r) ?? 0) / 100 : 0;
             const eventDate = r.processed_at ?? r.created_at ?? r.requested_at;
             const dateFormatted = eventDate
               ? `${formatStoreDate(new Date(eventDate), tz)} ${formatStoreTime(new Date(eventDate), tz)}`

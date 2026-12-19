@@ -528,4 +528,68 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
       expect(result.html).toContain('SuperProductoConNombreInquebrantableMuyLargoParaRollo58mmSinEspacios');
     },
   );
+
+  it('un reembolso directo del pago en una orden sin propina no imprime «Propina»: sale como «Sin desglose» y suma exacto (MINOR-1)', async () => {
+    prisma.orders.findFirst.mockResolvedValue(
+      makeOrder({
+        tip_amount: d(0),
+        grand_total: d(113000),
+        payments: [{ id: 501, amount: d(113000), withheld_amount: d(0), store_payment_method: { display_name: 'Tarjeta' } }],
+        refunds: [
+          makeRefund({
+            amount: d(60000),
+            subtotal_refund: d(0),
+            tax_refund: d(0),
+            shipping_refund: d(0),
+            refund_method: 'original_payment',
+            refund_items: [],
+          }),
+        ],
+      }),
+    );
+
+    const result = await service.renderRefundTicket(9001, 701);
+
+    expect(result.data.tip_refund).toBe(0);
+    expect(result.data.unitemized_refund).toBe(60000);
+    expect(result.data.partial_tip_notice).toBeNull();
+    expect(result.html).not.toContain('Propina');
+    expect(result.html).toContain('>Sin desglose<');
+    const sum =
+      result.data.subtotal_refund +
+      result.data.tax_refund +
+      result.data.shipping_refund +
+      result.data.tip_refund +
+      result.data.unitemized_refund;
+    expect(sum).toBe(result.data.total_refund);
+  });
+
+  it('la propina de la fila nunca pasa de la que la orden cobró, contando los reembolsos anteriores (MINOR-1)', async () => {
+    const first = makeRefund({
+      id: 701,
+      amount: d(64300),
+      subtotal_refund: d(56500),
+      created_at: new Date('2026-12-18T15:00:00.000Z'),
+    });
+    // Fila sin desglose (columnas en 0) por más de lo que queda de propina.
+    const second = makeRefund({
+      id: 702,
+      amount: d(9000),
+      subtotal_refund: d(0),
+      tax_refund: d(0),
+      shipping_refund: d(0),
+      refund_items: [],
+      created_at: new Date('2026-12-18T16:00:00.000Z'),
+    });
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [first, second] }));
+
+    const t1 = await service.renderRefundTicket(9001, 701);
+    const t2 = await service.renderRefundTicket(9001, 702);
+
+    expect(t1.data.tip_refund).toBe(7800);
+    expect(t2.data.tip_refund).toBe(3500);
+    expect(t2.data.unitemized_refund).toBe(5500);
+    expect(t1.data.tip_refund + t2.data.tip_refund).toBe(11300);
+    expect(t2.data.partial_tip_notice).toBeNull();
+  });
 });

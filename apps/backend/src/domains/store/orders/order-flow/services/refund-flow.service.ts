@@ -1757,7 +1757,7 @@ export class RefundFlowService {
               },
             },
             users: {
-              select: { id: true, first_name: true, last_name: true, email: true },
+              select: { id: true, first_name: true, last_name: true },
             },
           },
         });

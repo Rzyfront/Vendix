@@ -417,6 +417,55 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
         expect(model.custom_variables.refunds.totals.tip_refund ?? 0).toBe(0);
         expect(model.custom_variables.refunds.totals.refunded_amount).toBe(2500);
       });
+
+      it('QUI-1300 MINOR-1: en una orden sin propina ninguna fila sin desglose se imprime con «Propina» en su encabezado', async () => {
+        const model: any = { totals: { grand_total: 113000 }, custom_variables: {} };
+        const withBreakdown = refundRow({
+          id: 90,
+          amount: 2500,
+          subtotal_refund: 2500,
+          tax_refund: 0,
+          shipping_refund: 0,
+        });
+        // Fila antigua con productos pero sin columnas de desglose.
+        const legacy = refundRow({ id: 91, amount: 4000, refund_items: [refundLine({ id: 302, refund_amount: 4000 })] });
+        // Reembolso directo del pago: sin productos y columnas en 0.
+        const paymentRefund = tipOnlyRow({ id: 92, amount: 60000 });
+        await (new (Provider as any)(makePrisma([withBreakdown, legacy, paymentRefund])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        const rows = model.custom_variables.refunds.refunds;
+        expect(rows.map((r: any) => r.tip_refund)).toEqual([0, 0, 0]);
+        expect(model.custom_variables.refunds.totals.tip_refund).toBe(0);
+        expect(html).toContain('Reembolso #92 (Completado)');
+        expect(html).not.toContain('Propina');
+      });
+
+      it('QUI-1300 MINOR-1: la propina por fila se acota a la que la orden cobró y el acumulado es la suma de las filas', async () => {
+        const model: any = { totals: { grand_total: 124300, tip_amount: 11300 }, custom_variables: {} };
+        const first = refundRow({
+          id: 93,
+          amount: 64300,
+          subtotal_refund: 56500,
+          tax_refund: 0,
+          shipping_refund: 0,
+          refund_items: [refundLine({ id: 1, order_item_id: 11, quantity: 1, refund_amount: 56500 })],
+        });
+        // Fila antigua con productos y sin desglose: todo su monto queda como residuo.
+        const legacy = refundRow({ id: 94, amount: 56500, refund_items: [refundLine({ id: 2, order_item_id: 11, quantity: 1, refund_amount: 56500 })] });
+        await (new (Provider as any)(makePrisma([first, legacy])) as any).attachRefundsSection(...ids, model);
+        const html = (new PrintLayoutComposerService({
+          escapeHtml: (v: unknown) => String(v ?? ''),
+        } as any) as any).renderRefundsSection(model);
+
+        const rows = model.custom_variables.refunds.refunds;
+        expect(rows.map((r: any) => r.tip_refund)).toEqual([7800, 3500]);
+        expect(model.custom_variables.refunds.totals.tip_refund).toBe(11300);
+        expect(html).toContain(`Propina: $${money(3500)}`);
+        expect(html).not.toContain(`Propina: $${money(56500)}`);
+      });
     });
 
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {

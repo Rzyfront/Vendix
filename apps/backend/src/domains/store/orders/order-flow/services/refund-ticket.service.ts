@@ -12,7 +12,10 @@ import {
   resolvePrintGeometry,
   type PrintGeometry,
 } from '../../../print-formats/lib/print-geometry';
-import { refundTipCents } from '../utils/refund-tip.util';
+import {
+  attributeRefundTipCents,
+  refundTipCents,
+} from '../utils/refund-tip.util';
 import {
   formatRefundActorName,
   formatRefundMethodLabel,
@@ -62,6 +65,8 @@ export interface RefundTicketDataModel {
   tax_refund: number;
   shipping_refund: number;
   tip_refund: number;
+  /** Residuo sin desglose (reembolso directo del pago o fila antigua). */
+  unitemized_refund: number;
   order_tip_amount: number;
   partial_tip_notice: string | null;
   total_refund: number;
@@ -200,12 +205,18 @@ export class RefundTicketService {
     const ledgerRefunds = refunds.filter((r) =>
       (REFUND_LEDGER_STATES as string[]).includes(r.state),
     );
-    const targetTime = (target.created_at ?? target.requested_at ?? new Date(0)).getTime();
-    const priorRefunds = ledgerRefunds.filter((r) => {
-      if (r.id === target.id) return false;
-      const rTime = (r.created_at ?? r.requested_at ?? new Date(0)).getTime();
-      return rTime < targetTime || (rTime === targetTime && r.id < target.id);
-    });
+    const timeOf = (r: (typeof refunds)[number]) =>
+      (r.created_at ?? r.requested_at ?? new Date(0)).getTime();
+    const chronological = [...ledgerRefunds].sort(
+      (a, b) => timeOf(a) - timeOf(b) || a.id - b.id,
+    );
+    const priorRefunds = chronological.slice(
+      0,
+      chronological.findIndex((r) => r.id === target.id),
+    );
+    // Propina de cada fila acotada a la que la orden cobró (0 si no cobró):
+    // un reembolso directo del pago no se imprime como propina.
+    const tipByRefund = attributeRefundTipCents(chronological, order.tip_amount);
 
     const priorRefundedCents = priorRefunds.reduce(
       (sum, r) => sum + toCents(r.amount),
@@ -216,7 +227,8 @@ export class RefundTicketService {
     const subtotalCents = toCents(target.subtotal_refund);
     const taxCents = toCents(target.tax_refund);
     const shippingCents = toCents(target.shipping_refund);
-    const tipCents = refundTipCents(target);
+    const tipCents = tipByRefund.get(target) ?? 0;
+    const unitemizedCents = Math.max(0, refundTipCents(target) - tipCents);
     const withholdingCents = toCents(target.withholding_reversed);
     const cashOutCents = Math.max(0, amountCents - withholdingCents);
 
@@ -246,7 +258,7 @@ export class RefundTicketService {
       allActiveLinesCovered;
 
     const priorTipCents = priorRefunds.reduce(
-      (sum, r) => sum + refundTipCents(r),
+      (sum, r) => sum + (tipByRefund.get(r) ?? 0),
       0,
     );
     // Avisa solo si, contando este reembolso y los anteriores, todavía queda
@@ -324,6 +336,7 @@ export class RefundTicketService {
       tax_refund: taxCents / 100,
       shipping_refund: shippingCents / 100,
       tip_refund: tipCents / 100,
+      unitemized_refund: unitemizedCents / 100,
       order_tip_amount: orderTipCents / 100,
       partial_tip_notice: partialTipNotice,
       total_refund: amountCents / 100,
@@ -532,6 +545,9 @@ export class RefundTicketService {
     }
     if (data.tip_refund > 0) {
       breakdownRows.push(moneyRow('Propina', data.tip_refund));
+    }
+    if (data.unitemized_refund > 0) {
+      breakdownRows.push(moneyRow('Sin desglose', data.unitemized_refund));
     }
 
     const withholdingRows =
