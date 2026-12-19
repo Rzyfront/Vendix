@@ -3,9 +3,16 @@ import {
   AIEntitlement,
   legacyFlagsToAIEntitlements,
 } from '../types/ai-capabilities';
+import { getNotificationFlow } from '../../notifications/flows/notification-flow-catalog';
+import {
+  computeEffectiveNotificationFlow,
+  notificationFlowSettingsSnapshot,
+} from '../../notifications/flows/notification-flow-policy.service';
+import { getDefaultStoreSettings } from '../../settings/defaults/default-store-settings';
 import {
   AgentQuotaService,
   VOICE_QUOTA_EXHAUSTED_MESSAGE,
+  VOICE_WARNING_FLOW_KEY,
   voiceNotInPlanMessage,
 } from './agent-quota.service';
 
@@ -309,6 +316,60 @@ describe('AgentQuotaService (T14)', () => {
           cap_seconds: 1800,
         }),
       );
+    });
+
+    describe('QUI-1297: aviso del 80 % con la política de flujos de la tienda', () => {
+      /** Política real calculada desde el catálogo, con los overrides que tenga la tienda. */
+      const flowPolicyWith = (overrides: Record<string, { enabled: boolean }>) => ({
+        resolveFlow: jest.fn(async (_storeId: number, flowKey: string) =>
+          computeEffectiveNotificationFlow(
+            getNotificationFlow(flowKey)!,
+            overrides[flowKey] as never,
+            notificationFlowSettingsSnapshot(getDefaultStoreSettings()),
+          ),
+        ),
+      });
+
+      const reachEightyPercent = async (policy: { resolveFlow: jest.Mock }) => {
+        const withPolicy = new AgentQuotaService(
+          resolver as never,
+          redis as never,
+          entitlements as never,
+          events as never,
+          policy as never,
+        );
+        entitlements.resolveForStore.mockResolvedValue({
+          found: true,
+          rows: rowsWith({
+            'vex.voice_readout': { enabled: true, cap_value: 1800 },
+            'vexi.voice_readout': { enabled: true, cap_value: 1800 },
+          }),
+        });
+        redisStore[`ai:quota:${STORE}:agent:vex:voice_ms:${month()}`] = '1000000';
+        redisStore[`ai:quota:${STORE}:agent:vexi:voice_ms:${month()}`] = '440000';
+        await withPolicy.consumeAgentVoice(STORE, 'vex', 5000, 'req-flow-1');
+        await new Promise((r) => setImmediate(r));
+        await withPolicy.consumeAgentVoice(STORE, 'vexi', 5000, 'req-flow-2');
+        await new Promise((r) => setImmediate(r));
+      };
+
+      it('sin override de la tienda se emite una vez al mes (el saldo de IA apagado no lo calla)', async () => {
+        const policy = flowPolicyWith({});
+        await reachEightyPercent(policy);
+
+        expect(policy.resolveFlow).toHaveBeenCalledWith(STORE, VOICE_WARNING_FLOW_KEY);
+        expect(policy.resolveFlow).not.toHaveBeenCalledWith(STORE, 'ai_balance_low');
+        expect(events.emit).toHaveBeenCalledTimes(1);
+        expect(events.emit).toHaveBeenCalledWith(
+          'agent_voice.threshold_reached',
+          expect.objectContaining({ store_id: STORE, threshold: 80 }),
+        );
+      });
+
+      it('la tienda que apagó el aviso de voz no lo recibe', async () => {
+        await reachEightyPercent(flowPolicyWith({ [VOICE_WARNING_FLOW_KEY]: { enabled: false } }));
+        expect(events.emit).not.toHaveBeenCalled();
+      });
     });
   });
 

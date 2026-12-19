@@ -116,6 +116,8 @@ const CONSUME_LUA = `
 const MONTHLY_TTL_SECONDS = 40 * 24 * 60 * 60;
 const ANNOUNCED_NOTICES_MAX = 500;
 const FLOW_OFF_MEMO_MS = 60_000;
+/** Flow of the 80 % voice warning (QUI-1297), on without any store override. */
+export const VOICE_WARNING_FLOW_KEY = 'ai_voice_quota_low';
 
 export interface EffectiveAIEntitlements {
   found: boolean;
@@ -132,7 +134,7 @@ export interface EffectiveAIEntitlements {
  * Rows the gate decides with. `enforce`: the table rows only, and none when
  * they could not be read (fail-closed). `shadow`: the legacy JSON translated by
  * the catalog, except the voice row, which is AND-ed with the per-agent row
- * (it can only restrict) and takes its cap (table wins when finite, else legacy).
+ * (it can only restrict) and always takes the table cap, NULL included.
  */
 function combineEffectiveRows(
   legacyFeatures: unknown,
@@ -401,7 +403,7 @@ export class AgentQuotaService {
       const used = await this.readStoreVoiceUsedSeconds(storeId, periodKey);
       if (used / cap < VOICE_WARNING_THRESHOLD_RATIO) return;
 
-      if (this.flowPolicy && !(await this.balanceFlowEnabled(storeId, nowMs))) {
+      if (this.flowPolicy && !(await this.voiceWarningFlowEnabled(storeId, nowMs))) {
         return;
       }
 
@@ -432,14 +434,19 @@ export class AgentQuotaService {
     }
   }
 
-  private async balanceFlowEnabled(
+  /**
+   * The voice warning has its own flow (`ai_voice_quota_low`), on by default:
+   * the AI balance flow starts off and would leave the owner without notice.
+   */
+  private async voiceWarningFlowEnabled(
     storeId: number,
     nowMs: number,
   ): Promise<boolean> {
     const offUntil = this.flowOffMemo.get(storeId);
     if (offUntil !== undefined && offUntil > nowMs) return false;
-    const on = (await this.flowPolicy!.resolveFlow(storeId, 'ai_balance_low'))
-      .enabled;
+    const on = (
+      await this.flowPolicy!.resolveFlow(storeId, VOICE_WARNING_FLOW_KEY)
+    ).enabled;
     if (on) {
       this.flowOffMemo.delete(storeId);
     } else {

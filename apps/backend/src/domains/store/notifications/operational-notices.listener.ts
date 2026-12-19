@@ -649,12 +649,15 @@ export class OperationalNoticesListener {
     await this.safely('agent_voice.threshold_reached', async () => {
       const usedMinutes = Math.round(event.used_seconds / 60);
       const capMinutes = Math.round(event.cap_seconds / 60);
+      // Own flow (`ai_voice_quota_low`, on by default): the AI balance flow
+      // that shares this type starts off and would silence the warning.
       await this.notifications.createForStoreAdmins(
         event.store_id,
         'ai_balance_low',
         'Cupo mensual de voz al 80 %',
         `Tu tienda lleva ${usedMinutes} de ${capMinutes} minutos de voz incluidos este mes. Al llegar al tope, Vex y Vexi siguen respondiendo por escrito y puedes usar la voz de tu equipo.`,
         {
+          flow_variant: 'voice_quota',
           threshold: event.threshold,
           used_seconds: event.used_seconds,
           cap_seconds: event.cap_seconds,

@@ -309,10 +309,12 @@ describe('OperationalNoticesListener', () => {
       period: '202612',
     });
     expect(n.notifications.createForStoreAdmins).toHaveBeenCalledTimes(1);
-    const [storeId, type, title, body] =
+    const [storeId, type, title, body, data] =
       n.notifications.createForStoreAdmins.mock.calls[0];
     expect(storeId).toBe(3);
     expect(type).toBe('ai_balance_low');
+    // Its own flow (on by default), not the AI balance flow that starts off.
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'voice_quota' }));
     expect(title).toContain('80 %');
     expect(body).toContain('24 de 30 minutos');
     expect(body).not.toMatch(/\$|COP|USD|precio|costo|dinero/i);
