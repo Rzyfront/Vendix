@@ -81,6 +81,17 @@ export function activeVoiceSourceLabel(source: ActiveVoiceSource): string {
 }
 
 /**
+ * Aviso del modo automático al pasar a la voz de este equipo. `reason` es el
+ * aviso de voz del servidor (puede venir con punto final): nunca sale «..».
+ */
+export function autoFallbackNotice(reason?: string | null): string {
+  const cause = (reason ?? '').trim().replace(/[.\s]+$/, '');
+  return cause
+    ? `${cause}. Leyendo con la voz de este equipo.`
+    : 'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.';
+}
+
+/**
  * Limpia markdown básico antes de pasarlo a `speechSynthesis` (respuestas de
  * Vex y Vexi), para no leer asteriscos, bloques de código ni URLs crudas.
  */

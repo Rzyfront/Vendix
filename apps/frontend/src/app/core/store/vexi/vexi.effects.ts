@@ -42,6 +42,7 @@ import { VexiUiContextService } from '../../services/vexi-ui-context.service';
 import { VexiUiCommandService } from '../../services/vexi-ui-command.service';
 import { VexiVoicePipelineService } from '../../services/vexi-voice-pipeline.service';
 import { PanelVoicePreferencesService } from '../../services/panel-voice-preferences.service';
+import { autoFallbackNotice } from '../../services/voice-readout.types';
 
 @Injectable()
 export class VexiEffects {
@@ -1009,11 +1010,10 @@ export class VexiEffects {
                   !receivedAudio &&
                   emittedBuffer.trim()
                 ) {
-                  const notice = voiceNoticeMessage
-                    ? `${voiceNoticeMessage}. Leyendo con la voz de este equipo.`
-                    : 'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.';
-                  this.panelVoice.markFallbackToDevice(notice);
-                  this.voice.notice(notice);
+                  const notice = autoFallbackNotice(voiceNoticeMessage);
+                  if (this.panelVoice.markFallbackToDevice(notice)) {
+                    this.voice.notice(notice);
+                  }
                   void this.voice.speakWithDevice(
                     streamId,
                     emittedBuffer,

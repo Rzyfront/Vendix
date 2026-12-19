@@ -8,6 +8,7 @@ import {
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { autoFallbackNotice } from '../../../../../core/services/voice-readout.types';
 import {
   VoiceConsentApplied,
   voiceReceiptWasApplied,
@@ -2466,11 +2467,10 @@ export class VexChatStore {
               liveAudioSegments.length === 0 &&
               finalText
             ) {
-              const notice = voiceNoticeMessage
-                ? `${voiceNoticeMessage}. Leyendo con la voz de este equipo.`
-                : 'No se pudo usar la voz Vendix; leyendo con la voz de este equipo.';
-              this.panelVoice.markFallbackToDevice(notice);
-              this.voice.notice(notice);
+              const notice = autoFallbackNotice(voiceNoticeMessage);
+              if (this.panelVoice.markFallbackToDevice(notice)) {
+                this.voice.notice(notice);
+              }
               this._active_audio_message.set({
                 turnId: stream_id,
                 messageId: target,

@@ -91,10 +91,16 @@ export class PanelVoicePreferencesService {
     this.persist();
   }
 
-  /** Registra que en modo automático se pasó a la voz de este equipo. */
-  markFallbackToDevice(notice: string): void {
+  /**
+   * Registra que en modo automático se pasó a la voz de este equipo.
+   * Devuelve `false` si ese mismo aviso ya se dio desde el último cambio de
+   * voz: quien lo llama no lo repite en cada turno.
+   */
+  markFallbackToDevice(notice: string): boolean {
+    const isNew = this._activeSource() !== 'device' || this._fallbackNotice() !== notice;
     this._activeSource.set('device');
     this._fallbackNotice.set(notice);
+    return isNew;
   }
 
   /** Restablece la fuente activa según el modo elegido. */
