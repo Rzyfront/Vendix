@@ -32,6 +32,8 @@ export interface FloorMapTable {
   pos_y: number | null;
   created_at: Date | null;
   updated_at: Date | null;
+  /** Ids de los meseros asignados a la mesa (pivote `table_waiters`). */
+  waiter_user_ids: number[];
   active_session: {
     id: number;
     order_id: number;
@@ -107,6 +109,25 @@ function normalizeBulkPrefix(raw: string | undefined): string {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Trae con cada mesa los ids de sus meseros asignados. */
+const TABLE_WAITERS_INCLUDE = {
+  table_waiters: {
+    select: { user_id: true },
+    orderBy: { id: 'asc' },
+  },
+} satisfies Prisma.tablesInclude;
+
+/**
+ * Ids del pivote para exponerlos como `waiter_user_ids`, el mismo campo que
+ * recibe el guardado. Sin él, el formulario de la mesa abre sin meseros y al
+ * guardar borra los que ya estaban.
+ */
+function toWaiterUserIds(
+  waiters: Array<{ user_id: number }> | null | undefined,
+): number[] {
+  return (waiters ?? []).map((tw) => tw.user_id);
 }
 
 /** Respuesta de `GET /store/tables/:id/qr`. */
@@ -522,12 +543,16 @@ export class TablesService {
         skip,
         take: limit,
         orderBy: [{ zone: 'asc' }, { name: 'asc' }],
+        include: TABLE_WAITERS_INCLUDE,
       }),
       this.prisma.tables.count({ where }),
     ]);
 
     return {
-      data,
+      data: data.map(({ table_waiters, ...table }) => ({
+        ...table,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
+      })),
       meta: {
         total,
         page,
@@ -539,8 +564,11 @@ export class TablesService {
 
   async findOne(id: number) {
     const table = await this.getById(id);
-    const active_session = await this.getActiveSession(id);
-    return { ...table, active_session };
+    const [active_session, waiter_user_ids] = await Promise.all([
+      this.getActiveSession(id),
+      this.getAssignedWaiterUserIds(id),
+    ]);
+    return { ...table, waiter_user_ids, active_session };
   }
 
   // --------------------------------------------------------------- QR por mesa
@@ -864,6 +892,7 @@ export class TablesService {
     // floor). Operators with >500 tables can add a `?zone=` filter later.
     const tables = await this.prisma.tables.findMany({
       orderBy: [{ zone: 'asc' }, { name: 'asc' }],
+      include: TABLE_WAITERS_INCLUDE,
     });
 
     if (tables.length === 0) {
@@ -917,10 +946,16 @@ export class TablesService {
       bookingsByTable.set(b.table_id!, arr);
     }
 
-    return tables.map((t): FloorMapTable => {
+    return tables.map((row): FloorMapTable => {
+      // El cliente con scope devuelve `any`: sin este tipo, el resto de la
+      // desestructuración pierde los campos de la mesa.
+      const { table_waiters, ...t } = row as FloorMapTable & {
+        table_waiters?: Array<{ user_id: number }>;
+      };
       const active = activeByTable.get(t.id) ?? null;
       return {
         ...t,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
         active_session: active
           ? {
               id: active.id,
