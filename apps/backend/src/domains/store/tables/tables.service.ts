@@ -120,18 +120,14 @@ const TABLE_WAITERS_INCLUDE = {
 } satisfies Prisma.tablesInclude;
 
 /**
- * Expone el pivote como `waiter_user_ids`, el mismo campo que recibe el
- * guardado. Sin él, el formulario de la mesa abre sin meseros y al guardar
- * borra los que ya estaban.
+ * Ids del pivote para exponerlos como `waiter_user_ids`, el mismo campo que
+ * recibe el guardado. Sin él, el formulario de la mesa abre sin meseros y al
+ * guardar borra los que ya estaban.
  */
-function withWaiterUserIds<
-  T extends { table_waiters?: Array<{ user_id: number }> },
->(table: T): Omit<T, 'table_waiters'> & { waiter_user_ids: number[] } {
-  const { table_waiters, ...rest } = table;
-  return {
-    ...rest,
-    waiter_user_ids: (table_waiters ?? []).map((tw) => tw.user_id),
-  };
+function toWaiterUserIds(
+  waiters: Array<{ user_id: number }> | null | undefined,
+): number[] {
+  return (waiters ?? []).map((tw) => tw.user_id);
 }
 
 /** Respuesta de `GET /store/tables/:id/qr`. */
@@ -553,7 +549,10 @@ export class TablesService {
     ]);
 
     return {
-      data: data.map(withWaiterUserIds),
+      data: data.map(({ table_waiters, ...table }) => ({
+        ...table,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
+      })),
       meta: {
         total,
         page,
@@ -947,10 +946,11 @@ export class TablesService {
       bookingsByTable.set(b.table_id!, arr);
     }
 
-    return tables.map((t): FloorMapTable => {
+    return tables.map(({ table_waiters, ...t }): FloorMapTable => {
       const active = activeByTable.get(t.id) ?? null;
       return {
-        ...withWaiterUserIds(t),
+        ...t,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
         active_session: active
           ? {
               id: active.id,
