@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, of, Subject, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../../shared/components/index';
@@ -19,7 +19,7 @@ import {
   isDeliverableNow,
 } from '../../utils/my-deliveries.util';
 import {
-  DELIVERIES_LIVE_DEBOUNCE_MS,
+  DELIVERIES_LIVE_WINDOW_MS,
   TablesFloorPageComponent,
 } from './tables-floor-page.component';
 import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
@@ -271,7 +271,11 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
   let confirm: jasmine.Spy;
   // Eventos en vivo: stream de mesas y stream del KDS.
   const tablesLastEvent = signal<{ type: string; data: Record<string, unknown> } | null>(null);
-  const kdsLastEvent = signal<{ type: string; ts: number } | null>(null);
+  const kdsLastEvent = signal<{
+    type: string;
+    ts: number;
+    ticket?: { id: number; order_id: number };
+  } | null>(null);
   let kdsConnect: jasmine.Spy;
   const physicalKitchen = signal(false);
 
@@ -490,7 +494,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       kdsLastEvent.set({ type: 'ticket.updated', ts: 2 });
       TestBed.tick();
 
-      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS - 100);
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS - 100);
       expect(tablesService.getSession).toHaveBeenCalledTimes(1);
 
       jasmine.clock().tick(200);
@@ -509,7 +513,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       // Vista «Todas»: el evento de cocina no dispara lecturas.
       kdsLastEvent.set({ type: 'ticket.ready', ts: 1 });
       TestBed.tick();
-      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
       expect(tablesService.getSession).not.toHaveBeenCalled();
 
       page.onTabChanged('deliveries');
@@ -520,7 +524,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       TestBed.tick();
       kdsLastEvent.set({ type: 'snapshot', ts: 2 });
       TestBed.tick();
-      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
       expect(tablesService.getSession).toHaveBeenCalledTimes(1);
     });
 
@@ -535,12 +539,107 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
       tablesLastEvent.set({ type: 'kitchen.ready', data: { session_id: 20 } });
       TestBed.tick();
-      jasmine.clock().tick(DELIVERIES_LIVE_DEBOUNCE_MS + 100);
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
 
       expect(tablesService.getSession).toHaveBeenCalledTimes(2);
       expect(page.headerTabs()[2].label).toBe('Mis entregas (2)');
       expect(page.deliveriesError()).toBeNull();
       expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('solo los eventos de mis mesas releen: los de la mesa de otro mesero no', async () => {
+      const page = fixture.componentInstance;
+      page.onTabChanged('deliveries');
+      await flush();
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+      const settle = () => {
+        TestBed.tick();
+        jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
+      };
+
+      // Mesa 3 (sesión 30, orden 300) es de otro mesero: nada se relee.
+      tablesLastEvent.set({ type: 'item_added', data: { table_session_id: 30 } });
+      settle();
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 1, ticket: { id: 61, order_id: 300 } });
+      settle();
+      tablesLastEvent.set({ type: 'session_closed', data: { table_session_id: 30 } });
+      settle();
+      tablesLastEvent.set({ type: 'session_opened', data: { session_id: 50, opened_by: 99 } });
+      settle();
+      expect(tablesService.getSession).toHaveBeenCalledTimes(1);
+
+      // El plato listo de MI mesa 2 (orden 200) sí relee.
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 2, ticket: { id: 51, order_id: 200 } });
+      settle();
+      expect(tablesService.getSession).toHaveBeenCalledTimes(2);
+
+      // Una mesa que abrí yo también.
+      tablesLastEvent.set({ type: 'session_opened', data: { session_id: 50, opened_by: USER_ID } });
+      settle();
+      expect(tablesService.getSession).toHaveBeenCalledTimes(3);
+    });
+
+    it('con eventos seguidos relee en cada ventana, sin esperar a que haya silencio', async () => {
+      const page = fixture.componentInstance;
+      page.onTabChanged('deliveries');
+      await flush();
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-19T12:40:00.000Z'));
+
+      // Hora pico: un evento de mi mesa cada 0,6 s.
+      kdsLastEvent.set({ type: 'ticket.started', ts: 1, ticket: { id: 51, order_id: 200 } });
+      TestBed.tick();
+      jasmine.clock().tick(600);
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 2, ticket: { id: 51, order_id: 200 } });
+      TestBed.tick();
+      jasmine.clock().tick(600);
+
+      // A los 1,2 s ya se releyó una vez, aunque los eventos no pararon.
+      expect(tablesService.getSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('mientras carga el plano (vista guardada «Mis entregas»)', () => {
+    let floor$: Subject<Table[]>;
+    let page: TablesFloorPageComponent;
+
+    beforeEach(async () => {
+      localStorage.setItem(`vendix:tables-floor-view/v1:${USER_ID}`, 'deliveries');
+      floor$ = new Subject<Table[]>();
+      tablesService.getFloorMap = () => floor$;
+      const again = TestBed.createComponent(TablesFloorPageComponent);
+      page = again.componentInstance;
+      await again.whenStable();
+    });
+
+    it('muestra la carga y no «No tienes nada listo» antes de tener el plano', () => {
+      expect(page.view()).toBe('deliveries');
+      expect(page.deliveriesView()).toBe('loading');
+      expect(tablesService.getSession).not.toHaveBeenCalled();
+    });
+
+    it('si el plano falla, muestra el error con «Reintentar», que relee el plano y las entregas', async () => {
+      floor$.error('sin red');
+      expect(page.deliveriesView()).toBe('error');
+      expect(page.deliveriesErrorText()).toBe('No se pudo cargar el mapa de mesas.');
+
+      tablesService.getFloorMap = () => of(floorTables());
+      page.retryDeliveries();
+      await flush();
+
+      expect(tablesService.getSession).toHaveBeenCalledWith(20);
+      expect(page.deliveriesView()).toBe('list');
+      expect(page.headerTabs()[2].label).toBe('Mis entregas (2)');
+    });
+
+    it('con el plano cargado y nada entregable, el vacío es real', async () => {
+      tablesService.getSession.and.returnValue(of(session(20, [])));
+      floor$.next(floorTables());
+      await flush();
+
+      expect(page.deliveriesView()).toBe('empty');
     });
   });
 });

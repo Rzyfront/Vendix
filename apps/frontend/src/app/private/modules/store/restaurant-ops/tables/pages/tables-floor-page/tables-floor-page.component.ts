@@ -13,9 +13,9 @@ import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import {
+  auditTime,
   catchError,
   concatMap,
-  debounceTime,
   filter,
   forkJoin,
   from,
@@ -65,14 +65,39 @@ import {
 } from '../../utils/my-deliveries.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
 import { KdsSseService } from '../../../kds/services/kds-sse.service';
+import { KdsEvent } from '../../../kds/interfaces';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 
 type FloorView = 'all' | 'mine' | 'deliveries';
 
 const FLOOR_VIEW_STORAGE_KEY = 'vendix:tables-floor-view/v1';
 
-/** Espera tras el último evento en vivo antes de releer «Mis entregas». */
-export const DELIVERIES_LIVE_DEBOUNCE_MS = 1_000;
+/**
+ * Ventana de la recarga en vivo de «Mis entregas»: el primer evento la abre y
+ * al cerrarse se relee una vez. Con eventos seguidos se relee cada ventana, no
+ * se espera a que haya silencio (en hora pico podría no haberlo).
+ */
+export const DELIVERIES_LIVE_WINDOW_MS = 1_000;
+
+/** Qué muestra «Mis entregas»: la lista, o su carga, error o vacío. */
+type DeliveriesView = 'list' | 'loading' | 'error' | 'empty';
+
+/** Lee un id numérico de un payload en vivo; `null` si no viene. */
+function liveId(data: unknown, key: string): number | null {
+  if (data == null || typeof data !== 'object') return null;
+  const value = (data as Record<string, unknown>)[key];
+  if (value == null || value === '') return null;
+  const id = Number(value);
+  return Number.isInteger(id) ? id : null;
+}
+
+/** Campos con los que un evento de mesas nombra la cuenta que tocó. */
+const LIVE_SESSION_KEYS = [
+  'session_id',
+  'table_session_id',
+  'source_session_id',
+  'target_session_id',
+] as const;
 
 /**
  * Eventos del stream de mesas que pueden cambiar lo entregable de mis mesas:
@@ -191,7 +216,33 @@ export class TablesFloorPageComponent implements OnInit {
   readonly deliveryCount = computed(() =>
     this.deliveryGroups().reduce((n, g) => n + g.lines.length, 0),
   );
+  /** Órdenes de mis mesas: así se reconoce un ticket del KDS como mío. */
+  private readonly myOrderIds = computed<Set<number>>(() => {
+    const ids = new Set<number>();
+    for (const t of this.myTables()) {
+      if (t.active_session?.order_id != null) ids.add(t.active_session.order_id);
+    }
+    return ids;
+  });
   readonly isLoading = signal(false);
+  /** El plano no cargó: sin él no se sabe cuáles son mis mesas. */
+  readonly floorFailed = signal(false);
+  /**
+   * Hasta tener el plano y las cuentas de mis mesas no hay vacío que afirmar:
+   * mientras cargan se ve la carga, y si el plano falla, el error con
+   * «Reintentar» (no «No tienes nada listo»).
+   */
+  readonly deliveriesView = computed<DeliveriesView>(() => {
+    if (this.deliveryGroups().length > 0) return 'list';
+    if (this.deliveriesLoading() || this.isLoading()) return 'loading';
+    if (this.floorFailed() || this.deliveriesError()) return 'error';
+    return this.deliveriesLoaded() ? 'empty' : 'loading';
+  });
+  readonly deliveriesErrorText = computed(() =>
+    this.floorFailed()
+      ? 'No se pudo cargar el mapa de mesas.'
+      : this.deliveriesError(),
+  );
   readonly selectedTable = signal<Table | null>(null);
   readonly isOpenModalOpen = signal(false);
   readonly isOpeningSession = signal(false);
@@ -262,8 +313,9 @@ export class TablesFloorPageComponent implements OnInit {
 
   constructor() {
     // «Mis entregas» en vivo: mientras es la vista activa, los eventos de
-    // mesas y del KDS (plato listo, entregado, línea nueva…) releen la lista en
-    // silencio. El debounce junta las ráfagas (un envío a cocina trae varios).
+    // mesas y del KDS (plato listo, entregado, línea nueva…) de MIS mesas
+    // releen la lista en silencio; los de mesas ajenas no. La ventana junta las
+    // ráfagas (un envío a cocina trae varios) sin esperar a que haya silencio.
     // `skip(1)`: el valor que ya tenían las señales no es un evento nuevo.
     merge(
       toObservable(this.adminTablesSseService.lastEvent).pipe(
@@ -271,17 +323,20 @@ export class TablesFloorPageComponent implements OnInit {
         filter(
           (e) =>
             e != null &&
-            (e.type.startsWith('kitchen.') || DELIVERIES_TABLE_EVENTS.has(e.type)),
+            (e.type.startsWith('kitchen.') || DELIVERIES_TABLE_EVENTS.has(e.type)) &&
+            this.tableEventTouchesMine(e.type, e.data),
         ),
       ),
       toObservable(this.kdsSse.lastEvent).pipe(
         skip(1),
-        filter((e) => e != null && e.type.startsWith('ticket.')),
+        filter(
+          (e) => e != null && e.type.startsWith('ticket.') && this.ticketTouchesMine(e),
+        ),
       ),
     )
       .pipe(
         filter(() => this.view() === 'deliveries'),
-        debounceTime(DELIVERIES_LIVE_DEBOUNCE_MS),
+        auditTime(DELIVERIES_LIVE_WINDOW_MS),
         // Una entrega en curso ya trae la cuenta actualizada; releer a la vez
         // podría pintar una foto anterior a esa entrega.
         filter(() => this.view() === 'deliveries' && this.deliveriesBusy() == null),
@@ -313,11 +368,13 @@ export class TablesFloorPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.isLoading.set(false);
+          this.floorFailed.set(false);
           // «Mis entregas» depende de cuáles son mis mesas: se carga después.
           if (this.view() === 'deliveries') this.loadDeliveries();
         },
         error: (err: unknown) => {
           this.isLoading.set(false);
+          this.floorFailed.set(true);
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al cargar el mapa de mesas',
           );
@@ -380,6 +437,36 @@ export class TablesFloorPageComponent implements OnInit {
           }
         }
       });
+  }
+
+  /** «Reintentar»: si falló el plano, se relee (y con él, las entregas). */
+  retryDeliveries(): void {
+    if (this.floorFailed()) this.loadFloor();
+    else this.loadDeliveries();
+  }
+
+  /**
+   * ¿Un evento de mesas puede cambiar mis entregas? Si nombra cuentas y
+   * ninguna es mía, no. Una mesa recién abierta cuenta si la abrí yo. Sin ids,
+   * por las dudas, sí.
+   */
+  private tableEventTouchesMine(type: string, data: unknown): boolean {
+    if (type === 'session_opened') {
+      const openedBy = liveId(data, 'opened_by');
+      return openedBy == null || openedBy === Number(this.authFacade.user()?.id);
+    }
+    const ids = LIVE_SESSION_KEYS.map((key) => liveId(data, key)).filter(
+      (id): id is number => id != null,
+    );
+    if (ids.length === 0) return true;
+    const mine = this.mySessionIds();
+    return ids.some((id) => mine.has(id));
+  }
+
+  /** ¿Un ticket del KDS es de una orden de mis mesas? Sin orden, por las dudas sí. */
+  private ticketTouchesMine(event: KdsEvent): boolean {
+    const orderId = 'ticket' in event ? liveId(event.ticket, 'order_id') : null;
+    return orderId == null || this.myOrderIds().has(orderId);
   }
 
   elapsed(since: number): string {
