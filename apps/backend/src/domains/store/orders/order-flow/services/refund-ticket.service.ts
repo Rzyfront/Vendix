@@ -504,8 +504,14 @@ export class RefundTicketService {
     const isNarrow = geo.content_width_mm <= 52;
     const baseFontPx = isNarrow ? 10 : 12;
     const titleFontPx = isNarrow ? 13 : 15;
-    const totalFontPx = isNarrow ? 12 : 14;
+    // Monoespaciada ≈ 0,6 em por carácter: con estos anchos un monto de 13
+    // caracteres («$1.234.567,89») cabe en su columna en 48 y 72 mm, también
+    // en la fila del total. Si algo no cabe, parte línea: nunca se corta.
+    const totalFontPx = isNarrow ? 10.5 : 14;
     const subFontPx = isNarrow ? 9 : 11;
+    const col = isNarrow
+      ? { qty: 14, prod: 42, amt: 44, lbl: 52, totalAmt: 48 }
+      : { qty: 14, prod: 46, amt: 40, lbl: 55, totalAmt: 45 };
     const { top, right, bottom, left } = geo.margins;
 
     const moneyRow = (label: string, amount: number, cls = ''): string =>
@@ -535,7 +541,7 @@ export class RefundTicketService {
 
     const breakdownRows: string[] = [];
     if (data.subtotal_refund > 0) {
-      breakdownRows.push(moneyRow('Productos', data.subtotal_refund));
+      breakdownRows.push(moneyRow('Productos (sin impuestos)', data.subtotal_refund));
     }
     if (data.tax_refund > 0) {
       breakdownRows.push(moneyRow('Impuestos', data.tax_refund));
@@ -617,11 +623,11 @@ export class RefundTicketService {
   table { width: 100%; table-layout: fixed; border-collapse: collapse; }
   th, td { vertical-align: top; padding: 2px 0; overflow-wrap: anywhere; word-break: break-word; }
   th { font-size: ${subFontPx}px; border-bottom: 1px solid #000; text-align: left; }
-  .items .qty { width: 16%; text-align: left; padding-right: 4px; }
-  .items .prod { width: 52%; text-align: left; padding-right: 4px; }
-  .items .amt { width: 32%; text-align: right; white-space: nowrap; }
-  .totals .lbl { width: 60%; text-align: left; padding-right: 4px; }
-  .totals .amt { width: 40%; text-align: right; white-space: nowrap; }
+  .items .qty { width: ${col.qty}%; text-align: left; padding-right: 4px; }
+  .items .prod { width: ${col.prod}%; text-align: left; padding-right: 4px; }
+  .items .amt { width: ${col.amt}%; text-align: right; }
+  .totals .lbl { width: ${col.lbl}%; text-align: left; padding-right: 4px; }
+  .totals .amt { width: ${col.totalAmt}%; text-align: right; }
   .total-row td {
     font-weight: bold;
     font-size: ${totalFontPx}px;

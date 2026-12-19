@@ -592,4 +592,98 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(t1.data.tip_refund + t2.data.tip_refund).toBe(11300);
     expect(t2.data.partial_tip_notice).toBeNull();
   });
+
+  it('rotula el valor de los productos como «Productos (sin impuestos)» (MINOR-5)', async () => {
+    prisma.orders.findFirst.mockResolvedValue(makeOrder({ refunds: [makeRefund()] }));
+
+    const result = await service.renderRefundTicket(9001, 701);
+
+    expect(result.html).toContain('>Productos (sin impuestos)<');
+  });
+
+  describe('montos largos: ningún valor se corta (MAJOR-1)', () => {
+    // Monoespaciada: cada carácter mide ≈ 0,6 em; 1 px CSS = 25,4/96 mm.
+    const PX_MM = 25.4 / 96;
+    const charMm = (fontPx: number) => fontPx * 0.6 * PX_MM;
+    const cssNumber = (html: string, re: RegExp) => {
+      const match = html.match(re);
+      if (!match) throw new Error(`regla CSS no encontrada: ${re}`);
+      return Number(match[1]);
+    };
+    /** Caracteres que caben en una línea de la columna. */
+    const budget = (contentMm: number, pct: number, fontPx: number, padPx = 0) =>
+      Math.floor((contentMm * (pct / 100) - padPx * PX_MM) / charMm(fontPx));
+    const longName = 'SuperProductoConNombreInquebrantableMuyLargoParaRollo58mmSinEspacios';
+
+    it.each(['thermal_58', 'thermal_80'] as const)(
+      '%s: «$24.999,99», «$1.234.567,89» y el total caben en su columna; el nombre largo parte línea',
+      async (format) => {
+        prisma.orders.findFirst.mockResolvedValue(
+          makeOrder({
+            grand_total: d(2500000),
+            order_items: [
+              { id: 1, quantity: 1 },
+              { id: 2, quantity: 1 },
+            ],
+            payments: [{ id: 501, amount: d(2500000), withheld_amount: d(0), store_payment_method: { display_name: 'Efectivo' } }],
+            refunds: [
+              makeRefund({
+                amount: d(1270867.88),
+                subtotal_refund: d(1058460.41),
+                tax_refund: d(201107.47),
+                shipping_refund: d(0),
+                refund_items: [
+                  { id: 11, order_item_id: 1, quantity: 1, refund_amount: d(24999.99), order_items: { product_name: longName, cancelled_at: null } },
+                  { id: 12, order_item_id: 2, quantity: 1, refund_amount: d(1234567.89), order_items: { product_name: 'Combo', cancelled_at: null } },
+                ],
+              }),
+            ],
+          }),
+        );
+
+        const { html, geometry } = await service.renderRefundTicket(9001, 701, format);
+        const content = geometry.content_width_mm;
+        const baseFont = cssNumber(html, /\.vx-print-root \{[^}]*?font-size: ([\d.]+)px/);
+        const totalFont = cssNumber(html, /\.total-row td \{[^}]*?font-size: ([\d.]+)px/);
+        const pct = (rule: string) => cssNumber(html, new RegExp(`\\.${rule} \\{ width: ([\\d.]+)%`));
+        const qtyBudget = budget(content, pct('items \\.qty'), baseFont, 4);
+        const prodBudget = budget(content, pct('items \\.prod'), baseFont, 4);
+        const itemAmtBudget = budget(content, pct('items \\.amt'), baseFont);
+        const totalsAmtBudget = budget(content, pct('totals \\.amt'), baseFont);
+        const totalRowAmtBudget = budget(content, pct('totals \\.amt'), totalFont);
+        const totalRowLblBudget = budget(content, pct('totals \\.lbl'), totalFont, 4);
+
+        // Si algo no cabe, parte línea: nunca se desborda fuera del papel.
+        expect(html).not.toContain('nowrap');
+        expect(html).not.toContain('overflow: hidden');
+
+        const itemsTable = html.match(/<table class="items">([\s\S]*?)<\/table>/)![1];
+        const itemAmounts = [...itemsTable.matchAll(/<td class="amt">([^<]*)<\/td>/g)].map((m) => m[1]);
+        expect(itemAmounts).toEqual(['$24.999,99', '$1.234.567,89']);
+        for (const amount of itemAmounts) {
+          expect(amount.length).toBeLessThanOrEqual(itemAmtBudget);
+        }
+        expect('1x'.length).toBeLessThanOrEqual(qtyBudget);
+        // El nombre largo no cabe en una línea: se reparte en varias, completo.
+        expect(prodBudget).toBeGreaterThanOrEqual(10);
+        expect(longName.length).toBeGreaterThan(prodBudget);
+        expect(itemsTable).toContain(longName);
+
+        const rows = [...html.matchAll(/<table class="totals">([\s\S]*?)<\/table>/g)].flatMap((t) =>
+          [...t[1].matchAll(/<tr(?: class="([^"]*)")?>([\s\S]*?)<\/tr>/g)].map((r) => ({
+            cls: r[1] ?? '',
+            amount: r[2].match(/<td class="amt">([^<]*)<\/td>/)![1],
+          })),
+        );
+        expect(rows.map((r) => r.amount)).toEqual(
+          expect.arrayContaining(['$1.270.867,88', '$2.500.000', '$1.229.132,12']),
+        );
+        for (const row of rows) {
+          const limit = row.cls.includes('total-row') ? totalRowAmtBudget : totalsAmtBudget;
+          expect(row.amount.length).toBeLessThanOrEqual(limit);
+        }
+        expect('Total devuelto'.length).toBeLessThanOrEqual(totalRowLblBudget);
+      },
+    );
+  });
 });
