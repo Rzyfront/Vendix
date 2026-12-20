@@ -1276,7 +1276,7 @@ export class TableSessionPageComponent implements OnInit {
         error: (err: unknown) => {
           this.isAddingItems.set(false);
           this.toastService.error(
-            this.describeAddOrPayError(err, 'Error al agregar items'),
+            this.describeAddOrPayError(err, 'Error al agregar productos'),
           );
         },
       });
