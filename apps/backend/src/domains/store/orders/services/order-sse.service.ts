@@ -27,6 +27,10 @@ import {
  *   - `order.production_status_changed` — reenvía `production_order.updated`
  *     (crear, iniciar, completar, cancelar, reiniciar o editar una orden de
  *     producción ligada a una venta) para que el chip del detalle se refresque
+ *   - `order.list_updated`      — cambió el saldo (pago o abono) o el despacho
+ *     de la orden sin cambiar su estado: el listado relee sus filtros «Sin
+ *     pagar» y «Para enviar». Solo ids y motivo, sin montos. Es un tipo propio
+ *     y no `order.payment_updated` porque ese llega al comensal/invitado.
  *
  * Eventos futuros (encargados a otros carriles, no se agregan aquí):
  *   - `order.paid`            — vivirá en `payments.service.ts` (carril lina)
@@ -39,7 +43,20 @@ export type OrderSseKind =
   | 'order.status_changed'
   | 'order.shipping_assigned'
   | 'order.payment_updated'
-  | 'order.production_status_changed';
+  | 'order.production_status_changed'
+  | 'order.list_updated';
+
+/**
+ * QUI-1328 — `orders.dispatch_fulfillment` se recalculó (remisión confirmada,
+ * entregada, anulada o facturada). Evento interno: aquí se reenvía al SSE.
+ */
+export const ORDER_DISPATCH_UPDATED_EVENT = 'order.dispatch_updated';
+
+/** Lo mínimo que traen los eventos internos que mueven una fila del listado. */
+interface OrderListUpdatePayload {
+  store_id?: number | null;
+  order_id?: number | null;
+}
 
 @Injectable()
 export class OrderSseService {
@@ -77,6 +94,38 @@ export class OrderSseService {
       created_at: new Date().toISOString(),
     };
     this.sse.push(store_id, payload);
+  }
+
+  @OnEvent('payment.received')
+  @OnEvent('installment_payment.received')
+  @OnEvent('order.paid')
+  onOrderBalanceChanged(payload: OrderListUpdatePayload): void {
+    this.pushListUpdated(payload, 'payment');
+  }
+
+  @OnEvent(ORDER_DISPATCH_UPDATED_EVENT)
+  onOrderDispatchUpdated(payload: OrderListUpdatePayload): void {
+    this.pushListUpdated(payload, 'dispatch');
+  }
+
+  /** Best-effort: un fallo del bus nunca rompe el pago ni el despacho. */
+  private pushListUpdated(
+    payload: OrderListUpdatePayload | null | undefined,
+    reason: 'payment' | 'dispatch',
+  ): void {
+    const storeId = Number(payload?.store_id);
+    const orderId = Number(payload?.order_id);
+    // Pagos sin orden (reservas, mensualidades) no mueven el listado.
+    if (!storeId || !orderId) return;
+    try {
+      this.pushOrderEvent(storeId, orderId, 'order.list_updated', { reason });
+    } catch (error) {
+      this.logger.warn(
+        `order.list_updated SSE failed for order #${orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /**

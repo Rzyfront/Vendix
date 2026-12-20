@@ -39,6 +39,48 @@ describe('OrderSseService', () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  describe('order.list_updated (QUI-1328, saldo y despacho en el listado)', () => {
+    it('un pago o abono avisa solo a la tienda de la orden, sin montos', () => {
+      service.onOrderBalanceChanged({
+        store_id: 27,
+        order_id: 914,
+        amount: 5000,
+      } as never);
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(
+        27,
+        expect.objectContaining({
+          type: 'order.list_updated',
+          data: { order_id: 914, kind: 'order.list_updated', reason: 'payment' },
+        }),
+      );
+    });
+
+    it('un cambio de despacho también avisa', () => {
+      service.onOrderDispatchUpdated({ store_id: 27, order_id: 914 });
+
+      expect(push.mock.calls[0][1].data).toEqual({
+        order_id: 914,
+        kind: 'order.list_updated',
+        reason: 'dispatch',
+      });
+    });
+
+    it('un pago sin orden o sin tienda no publica, y un fallo del bus no se propaga', () => {
+      service.onOrderBalanceChanged({ store_id: 27, order_id: null });
+      service.onOrderBalanceChanged({ order_id: 914 });
+      expect(push).not.toHaveBeenCalled();
+
+      push.mockImplementation(() => {
+        throw new Error('bus down');
+      });
+      expect(() =>
+        service.onOrderBalanceChanged({ store_id: 27, order_id: 914 }),
+      ).not.toThrow();
+    });
+  });
+
   describe('order.production_status_changed (chip del detalle de orden)', () => {
     const base = {
       type: 'production_order.updated' as const,
