@@ -34,6 +34,7 @@ import {
   formatAddonQuantity,
   scaleRecipeComponentQty,
 } from '../../utils/kds-addon.util';
+import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -145,6 +146,8 @@ export class KdsTicketDetailModalComponent {
   readonly deliverClicked = output<KitchenTicket>();
   /** QUI-1278 — «Entregar» de UNA línea «Por entregar». */
   readonly deliverItemClicked = output<KitchenTicketItem>();
+  /** QUI-1327 — toque en un plato: marcarlo listo o desmarcarlo. */
+  readonly toggleItemClicked = output<KitchenTicketItem>();
   readonly cancelClicked = output<KitchenTicket>();
   /**
    * Reversa al paso anterior — disponible SOLO en este modal (nunca en
@@ -333,6 +336,23 @@ export class KdsTicketDetailModalComponent {
       status !== 'expired' &&
       status !== 'delivered'
     );
+  }
+
+  /** QUI-1327 — «N de M listos». */
+  readonly dishProgress = computed(() => dishProgress(this.ticketDisplay()));
+  readonly isDishDone = isDishDone;
+
+  itemStatusLabel(item: KitchenTicketItem): string {
+    return KitchenTicketsService.statusLabel(item.status);
+  }
+
+  canToggleItem(item: KitchenTicketItem): boolean {
+    return canToggleDish(this.ticketDisplay(), item);
+  }
+
+  onToggleItem(item: KitchenTicketItem): void {
+    if (this.isMutating() || !this.canToggleItem(item)) return;
+    this.toggleItemClicked.emit(item);
   }
 
   onDeliverItem(item: KitchenTicketItem): void {

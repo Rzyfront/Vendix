@@ -4,6 +4,7 @@
 
 - Subject `kitchen:{store_id}` (mismo patrón que `notifications:{store_id}`). `KdsSseService` frontend envuelve `EventSource` con backoff 1 s → 30 s, recibe `snapshot` al conectar (últimos `windowMinutes`) y mezcla eventos en un signal.
 - Estados ticket/ítem: `pending → in_preparation → ready → delivered` (+ `cancelled`). Eventos `ticket.created|started|ready|delivered|cancelled`, emitidos por el servidor tras commit.
+- Plato por plato (QUI-1327): `POST ticket-items/:id/ready` y `/undo-ready`. En un ticket `pending` lo inicia con `startPreparation`; con el último plato vivo llama a `markReady`; desmarcar en un ticket `ready` lo devuelve a `in_preparation` (`ticket.reverted`). Las líneas `is_delivery_only` no cuentan. Regla de UI: `kds/utils/kds-item-progress.util.ts`.
 - Estaciones: módulo `apps/backend/src/domains/store/kds/`; cascada `skip_kds` → `products.kds_id` → KDS por defecto de la tienda.
 - Board: `apps/frontend/src/app/private/modules/store/restaurant-ops/kds/` (4 columnas; reusar `app-sticky-header`, `app-stats`, `app-card`, `app-button`, `app-badge`, `app-icon`, `app-toast`, `app-spinner`).
 

@@ -70,3 +70,33 @@
   font-style: italic;
   color: #78716c;
 }
+
+// QUI-1327 — marcar un plato como listo: mínimo 48px, a todo el ancho.
+.kds-detail-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 3rem;
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 0.5rem;
+  background: var(--color-surface, #ffffff);
+  color: var(--color-text-primary, #111827);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+
+  &.is-done {
+    border-color: var(--color-success, #16a34a);
+    color: var(--color-success, #16a34a);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}

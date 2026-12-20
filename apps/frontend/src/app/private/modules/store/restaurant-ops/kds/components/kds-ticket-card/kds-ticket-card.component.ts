@@ -15,6 +15,7 @@ import { TableNotePillComponent } from '../../../../../../../shared/components/t
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import { smallestPrepMinutes } from '../../utils/kds-urgency.util';
+import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
@@ -153,6 +154,8 @@ export class KdsTicketCardComponent {
   readonly deliverClicked = output<KitchenTicket>();
   /** QUI-1278 — «Entregar» de UNA línea «Por entregar» (un toque). */
   readonly deliverItemClicked = output<KitchenTicketItem>();
+  /** QUI-1327 — toque en un plato: marcarlo listo o desmarcarlo. */
+  readonly toggleItemClicked = output<KitchenTicketItem>();
   readonly cancelClicked = output<KitchenTicket>();
   /**
    * Emitted from the per-dish "Crear receta" CTA shown on items without an
@@ -346,6 +349,7 @@ export class KdsTicketCardComponent {
    */
   itemUrgency(item: KitchenTicketItem): 'none' | 'warning' | 'danger' {
     if (this.isTerminal(this.ticket().status) || item.is_delivery_only) return 'none';
+    if (isDishDone(item)) return 'none';
     const prep = this.itemPrepMinutes(item);
     const elapsed = this.elapsedSeconds();
     if (elapsed >= (prep + 5) * 60) return 'danger';
@@ -363,6 +367,19 @@ export class KdsTicketCardComponent {
       status !== 'expired' &&
       status !== 'delivered'
     );
+  }
+
+  /** QUI-1327 — «N de M listos». */
+  readonly dishProgress = computed(() => dishProgress(this.ticket()));
+  readonly isDishDone = isDishDone;
+
+  canToggleItem(item: KitchenTicketItem): boolean {
+    return canToggleDish(this.ticket(), item);
+  }
+
+  onToggleItem(item: KitchenTicketItem): void {
+    if (this.isMutating() || !this.canToggleItem(item)) return;
+    this.toggleItemClicked.emit(item);
   }
 
   onDeliverItem(item: KitchenTicketItem): void {

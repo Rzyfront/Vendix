@@ -1272,6 +1272,13 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     );
   }
 
+  /** QUI-1327 — toca un plato: queda listo; si ya lo estaba, se desmarca. */
+  toggleTicketItem(item: KitchenTicketItem): void {
+    this.runMutation(item.kitchen_ticket_id, () =>
+      this.ticketsService.setItemReady(item.id, item.status !== 'ready'),
+    );
+  }
+
   cancelTicket(ticket: KitchenTicket): void {
     if (ticket.status !== 'pending') {
       this.cancelDispositionTicket.set(ticket);
