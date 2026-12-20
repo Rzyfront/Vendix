@@ -9,7 +9,6 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ProductQueryDto } from '../../interfaces';
-import { TOP_CATEGORIES_LIMIT } from './product-list.constants';
 
 // QUI-1315 · Como administrador de la tienda, quiero filtrar la lista de
 // productos con un solo toque por naturaleza (Todos/Venta/Insumos/Uso interno)
@@ -221,9 +220,5 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
     expect(retries).toBe(1);
     expect(root.querySelector('app-responsive-data-view')).not.toBeNull();
     expect(pills().map((b) => b.textContent!.trim())[0]).toBe('Todos (15)');
-  });
-
-  it('pide un número compacto de categorías', () => {
-    expect(TOP_CATEGORIES_LIMIT).toBe(8);
   });
 });

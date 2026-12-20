@@ -72,12 +72,10 @@ export async function seedSubscriptionPlans(
       monthly_jobs_cap: 5000,
       degradation: 'warn',
     },
-    // 2h/month of open realtime session. Metered in seconds because
-    // push-to-talk turns are short; `degradation: 'block'` because audio
-    // is orders of magnitude costlier than text and must hard-stop.
+    // QUI-1297: 30 min/mes (nivel Esencial), compartido entre Vex, Vexi y cocina.
     realtime_voice: {
       enabled: true,
-      monthly_voice_seconds_cap: 7200,
+      monthly_voice_seconds_cap: 1800,
       degradation: 'block',
     },
     // Vex agent turn budget. Trial-only: the canonical production plans in

@@ -1779,6 +1779,16 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsBoolean()
   block_close_without_payment?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1321 — «Buscar productos por categorías» en el modal de agregar productos de las mesas. Default false: el modal busca y lista productos como siempre. Cuando true, al abrir el modal (sin texto en el buscador) se ve la lista de categorías de la tienda; al tocar una categoría se listan sus productos y al agregar uno se sigue en los productos de esa categoría; la flecha atrás de la cabecera devuelve a la lista de categorías. Escribir en el buscador sigue buscando productos por texto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  table_search_by_categories?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {

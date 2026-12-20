@@ -39,12 +39,17 @@ import type {
 import { KDS_VOICE_KINDS, type KdsVoiceKind } from '../../utils/kds-voice-phrases.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  SubscriptionAccessService,
+  type AgentUsageMeter,
+} from '../../../../../../../core/services/subscription-access.service';
 import type {
   KdsDeliveryMode,
   RestaurantSettings,
 } from '../../../../../../../core/models/store-settings.interface';
 import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
+import { VoiceModeSelectorComponent } from '../../../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
 /**
  * Gestión de estaciones de KDS y sus turnos — QUI-651.
@@ -78,6 +83,7 @@ import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interfac
     ModalComponent,
     SpinnerComponent,
     ToggleComponent,
+    VoiceModeSelectorComponent,
   ],
   templateUrl: './kds-manage-page.component.html',
   styleUrl: './kds-manage-page.component.scss',
@@ -180,9 +186,12 @@ export class KdsManagePageComponent implements OnInit {
   private readonly authFacade = inject(AuthFacade);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly storeSettingsService = inject(StoreSettingsService);
+  private readonly subscriptionAccess = inject(SubscriptionAccessService);
   readonly voice = inject(KdsVoiceService);
   readonly voicePreferences = inject(KdsVoicePreferencesService);
   readonly voiceKinds = KDS_VOICE_KINDS;
+  /** QUI-1297: minutos de voz del plan (compartido entre Vex, Vexi y cocina). */
+  readonly voiceQuotaMeter = signal<AgentUsageMeter | null>(null);
 
   readonly isVirtualKitchen = computed(
     () => this.storeSettings.settings()?.restaurant?.kitchen_mode !== 'physical',
@@ -265,12 +274,39 @@ export class KdsManagePageComponent implements OnInit {
       });
   }
 
-  setVoiceVolume(event: Event): void {
-    this.voicePreferences.setVolume(Number((event.target as HTMLInputElement).value));
+  setVoiceVolume(volume: number): void {
+    this.voicePreferences.setVolume(volume);
   }
 
   ngOnInit(): void {
     this.reload();
+    void this.loadVoiceQuota();
+  }
+
+  private async loadVoiceQuota(): Promise<void> {
+    try {
+      const report = await this.subscriptionAccess.getAiUsageReport();
+      const meter =
+        report?.agent_usage?.vexi?.meters?.find((m) => m.kind === 'voice_seconds') ??
+        report?.agent_usage?.vex?.meters?.find((m) => m.kind === 'voice_seconds') ??
+        null;
+      this.voiceQuotaMeter.set(meter);
+    } catch {
+      this.voiceQuotaMeter.set(null);
+    }
+  }
+
+  formatVoiceMinutes(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '0 min';
+    const minutes = seconds / 60;
+    if (minutes < 1) return 'menos de 1 min';
+    const shown = minutes < 10 ? Math.round(minutes * 10) / 10 : Math.round(minutes);
+    return `${shown.toLocaleString('es-CO', { maximumFractionDigits: 1 })} min`;
+  }
+
+  voiceQuotaRemaining(meter: AgentUsageMeter): number {
+    if (meter.cap === null) return 0;
+    return Math.max(0, meter.cap - meter.used);
   }
 
   reload(): void {

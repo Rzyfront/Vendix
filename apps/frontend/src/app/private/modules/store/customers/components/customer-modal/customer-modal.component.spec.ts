@@ -72,11 +72,13 @@ describe('CustomerModalComponent', () => {
     opts: {
       customer?: Customer | null;
       initialValues?: Partial<CreateCustomerRequest> | null;
+      nameOnlyRequired?: boolean;
     } = {},
   ) => {
     fixture = TestBed.createComponent(CustomerModalComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('customer', opts.customer ?? null);
+    if (opts.nameOnlyRequired) fixture.componentRef.setInput('nameOnlyRequired', true);
     fixture.componentRef.setInput('initialValues', opts.initialValues ?? null);
     fixture.componentRef.setInput('isOpen', true);
     await settle();
@@ -186,6 +188,140 @@ describe('CustomerModalComponent', () => {
       component.form.patchValue({ email: '', phone: '' });
       expect(component.form.controls['email'].valid).toBeTrue();
       expect(component.form.controls['phone'].hasError('required')).toBeTrue();
+    });
+  });
+
+  /**
+   * QUI-1320 — Como cajero en el POS o en el detalle de una orden, quiero que
+   * la creación completa (Tipo de persona…) pida solo el nombre, con el
+   * documento opcional, para crear el cliente aunque no quiera dar más datos.
+   * El módulo Clientes (sin `nameOnlyRequired`) conserva sus reglas.
+   */
+  describe('QUI-1320 · solo el nombre es obligatorio (POS y Órdenes)', () => {
+    const warning = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="customer-modal-invoice-warning"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim() ?? null;
+    const watchSave = () => {
+      const saved: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saved.push(data));
+      return saved;
+    };
+
+    it('modo rápido: crea solo con el nombre (sin apellido ni teléfono)', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.form.patchValue({ first_name: 'Ana' });
+      await settle();
+
+      expect(component.quickFormInvalid()).toBeFalse();
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].first_name).toBe('Ana');
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('configuración completa: documento, correo, apellido y dirección opcionales', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+
+      const invalid = Object.entries(component.form.controls)
+        .filter(([, c]) => c.invalid)
+        .map(([name]) => name);
+      expect(invalid).toEqual([]);
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('elegir el tipo sin número no bloquea y el tipo no viaja', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
+      await settle();
+
+      expect(component.form.controls['document_number'].valid).toBeTrue();
+      component.onSubmit();
+
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('lo que se escribe se sigue validando (correo y formato del documento)', async () => {
+      await open({ nameOnlyRequired: true });
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', email: 'no-es-correo', document_type: 'CC' });
+      await settle();
+      component.form.patchValue({ document_number: '12' });
+      await settle();
+
+      expect(component.form.controls['email'].hasError('email')).toBeTrue();
+      expect(component.form.controls['document_number'].hasError('pattern')).toBeTrue();
+    });
+
+    it('sin nombre no guarda', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: '' });
+      await settle();
+
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(component.form.controls['first_name'].hasError('required')).toBeTrue();
+    });
+
+    it('una dirección empezada y sin completar frena el guardado', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+      const addressForm = { dirty: true };
+      spyOn(component as unknown as { addressFormRef: () => unknown }, 'addressFormRef')
+        .and.returnValue({ form: addressForm });
+      component.addressValid.set(false);
+
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(toast.error).toHaveBeenCalledWith(
+        'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.',
+      );
+    });
+
+    it('avisa que sin documento y apellido la factura sale a Consumidor final (CF)', async () => {
+      await open({ nameOnlyRequired: true });
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+
+      expect(warning()).toContain('faltan el número de documento y el apellido');
+      expect(warning()).toContain('Consumidor final (CF)');
+
+      component.form.patchValue({ last_name: 'Pérez', document_type: 'CC' });
+      await settle();
+      component.form.patchValue({ document_number: '1020304050' });
+      await settle();
+      expect(warning()).toBeNull();
+    });
+
+    it('sin `nameOnlyRequired` (módulo Clientes) no hay aviso y el documento sigue obligatorio', async () => {
+      await open();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
+      await settle();
+
+      expect(warning()).toBeNull();
+      expect(component.form.controls['document_number'].hasError('required')).toBeTrue();
+      expect(component.form.controls['last_name'].hasError('required')).toBeTrue();
     });
   });
 

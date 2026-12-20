@@ -27,7 +27,6 @@ import {
   CategoryAssignPreviewResult,
   CategoryProductIdsResult,
   TopSellingCategory,
-  TOP_SELLING_CATEGORIES_DEFAULT_LIMIT,
 } from './dto';
 import { Prisma } from '@prisma/client';
 import {
@@ -494,10 +493,10 @@ export class CategoriesService {
    * de la lista, que muestra el producto en todas sus categorías. Solo
    * categorías con algún producto no archivado (un filtro vacío no sirve) y
    * sin montos en la respuesta: el filtro solo necesita el orden.
+   * Sin `limit` devuelve todas las categorías de la tienda (lo que piden
+   * Productos y POS, cuya fila tiene desplazamiento); con `limit` recorta.
    */
-  async getTopSelling(
-    limit: number = TOP_SELLING_CATEGORIES_DEFAULT_LIMIT,
-  ): Promise<TopSellingCategory[]> {
+  async getTopSelling(limit?: number): Promise<TopSellingCategory[]> {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
 
@@ -528,7 +527,7 @@ export class CategoriesService {
       ]),
     );
 
-    return categories
+    const ordered = categories
       .map((category) => ({
         id: category.id,
         name: category.name,
@@ -542,9 +541,15 @@ export class CategoriesService {
           b.units - a.units ||
           b.product_count - a.product_count ||
           a.name.localeCompare(b.name, 'es'),
-      )
-      .slice(0, limit)
-      .map(({ id, name, product_count }) => ({ id, name, product_count }));
+      );
+    // Sin `limit` (lo que piden Productos y POS) van todas las categorías de
+    // la tienda; con `limit` se sigue recortando como antes.
+    const visible = limit === undefined ? ordered : ordered.slice(0, limit);
+    return visible.map(({ id, name, product_count }) => ({
+      id,
+      name,
+      product_count,
+    }));
   }
 
   /**

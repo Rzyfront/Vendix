@@ -206,6 +206,51 @@ describe('SubscriptionResolverService', () => {
     expect(resolved.features.tool_agents?.enabled).toBe(true);
   });
 
+  it('QUI-1297: partner override restricts and promo overlay raises monthly_voice_seconds_cap', async () => {
+    const appliedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+      makeSubscription({
+        plan: {
+          code: 'esencial',
+          ai_feature_flags: {
+            realtime_voice: {
+              enabled: true,
+              monthly_voice_seconds_cap: 1800,
+              degradation: 'block',
+            },
+          },
+          updated_at: new Date('2026-04-20T00:00:00Z'),
+        },
+        partner_override: {
+          organization_id: 9,
+          updated_at: new Date('2026-04-20T00:00:00Z'),
+          feature_overrides: {
+            realtime_voice: {
+              enabled: true,
+              monthly_voice_seconds_cap: 1200,
+            },
+          },
+          base_plan: {},
+        },
+        promotional_applied_at: appliedAt,
+        promotional_plan: {
+          ai_feature_flags: {
+            realtime_voice: {
+              enabled: true,
+              monthly_voice_seconds_cap: 9000,
+            },
+          },
+          promo_rules: { duration_days: 30 },
+          updated_at: new Date('2026-04-20T00:00:00Z'),
+        },
+      }),
+    );
+    const resolved = await service.resolveSubscription(10);
+    expect(resolved.features.realtime_voice?.monthly_voice_seconds_cap).toBe(
+      9000,
+    );
+  });
+
   it('tools_allowed is inert: neither partner override nor promo merge it (N4)', async () => {
     prismaMock.store_subscriptions.findUnique.mockResolvedValue(
       makeSubscriptionWithTools(['orders'], {

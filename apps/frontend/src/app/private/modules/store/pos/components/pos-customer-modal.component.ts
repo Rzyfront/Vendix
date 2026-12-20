@@ -7,8 +7,7 @@ import {
   effect,
   DestroyRef,
   signal,
-  computed,
-  untracked } from '@angular/core';
+  computed } from '@angular/core';
 import { NgClass, NgTemplateOutlet } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -63,6 +62,7 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import {
   customerDocumentHint,
   customerDocumentRequirement,
+  electronicInvoiceWarning,
 } from '../utils/customer-document-requirement.util';
 import { CustomerModalComponent } from '../../customers/components/customer-modal/customer-modal.component';
 import { translateCustomerError } from '../../customers/utils/customer-error.translator';
@@ -386,6 +386,8 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                  cashier could reach «Crear cliente nuevo» and the save would
                  PATCH the edited record with another person's data. -->
             <form [formGroup]="customerForm" class="space-y-4">
+              <!-- QUI-1320 — solo el nombre (o la razón social) es obligatorio;
+                   lo demás es recomendado y se valida si se escribe. -->
               <!-- Email -->
               <app-input
                 formControlName="email"
@@ -393,7 +395,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 placeholder="cliente@ejemplo.com"
                 type="email"
                 [size]="'md'"
-                [required]="!customer()"
+                helperText="Recomendado: ahí le llega la factura electrónica."
                 [error]="getFieldError('email')"
                 (blur)="onFieldBlur('email')"
                 >
@@ -421,7 +423,6 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                     placeholder="Pérez"
                     type="text"
                     [size]="'md'"
-                    [required]="!customer()"
                     [error]="getFieldError('lastName')"
                     (blur)="onFieldBlur('lastName')"
                     >
@@ -447,8 +448,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 placeholder="+54 9 11 1234-5678"
                 type="tel"
                 [size]="'md'"
-                [required]="!customer()"
-                helperText="El número de teléfono debe tener 10 dígitos (sin prefijo de país)."
+                helperText="Opcional. Si lo escribes, 10 dígitos (sin prefijo de país)."
                 [error]="getFieldError('phone')"
                 (blur)="onFieldBlur('phone')"
                 >
@@ -471,7 +471,6 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   [placeholder]="documentNumberPlaceholder()"
                   type="text"
                   [size]="'md'"
-                  [required]="documentRequirement().numberRequired"
                   [helperText]="documentNumberHint()"
                   [error]="getFieldError('documentNumber')"
                   (blur)="onFieldBlur('documentNumber')"
@@ -517,6 +516,18 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   Esta ficha es persona jurídica pero su tipo de documento no
                   es NIT. Corrige el tipo de documento antes de guardar; de lo
                   contrario el guardado será rechazado.
+                </app-alert-banner>
+              }
+              @if (invoiceWarning(); as warning) {
+                <!-- QUI-1320 — no bloquea: con datos incompletos la venta sale a CF. -->
+                <app-alert-banner
+                  variant="warning"
+                  icon="alert-triangle"
+                  tone="token"
+                  heading="Datos para factura electrónica"
+                  data-testid="pos-customer-invoice-warning"
+                >
+                  {{ warning }}
                 </app-alert-banner>
               }
               <!-- Información fiscal -->
@@ -705,11 +716,26 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
           </div>
         }
     
-      <!-- Modal Footer -->
-      @if (currentStep() === 'create') {
-        <div
-          class="flex justify-between items-center p-6 border-t border-[var(--color-border)] bg-[var(--color-surface)]"
+      <!-- QUI-1320 — acciones en el pie fijo de app-modal: siempre visibles
+           (celular y computador) aunque el formulario haga scroll. -->
+      <div
+        slot="footer"
+        class="flex flex-wrap items-center justify-end gap-3"
+        data-testid="pos-customer-modal-footer"
+      >
+        @if (currentStep() === 'search' && canUseFinalConsumer() && !customer()) {
+          <app-button
+            variant="outline-secondary"
+            customClasses="sm:mr-auto"
+            ariaLabel="Quitar el cliente y dejar la orden a nombre de Consumidor final"
+            (clicked)="onUseFinalConsumer()"
+            data-testid="pos-customer-modal-final-consumer"
           >
+            <app-icon name="user-x" [size]="16" slot="icon"></app-icon>
+            Cambiar a consumidor final
+          </app-button>
+        }
+        @if (currentStep() === 'create') {
           <app-button variant="secondary" size="md" (clicked)="onCancel()">
             Cancelar
           </app-button>
@@ -725,14 +751,16 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
             <!-- QUI-1255 (adenda 18:30): editar no puede decir «Crear»: el cajero duda si duplica la ficha. -->
             {{ customer() ? 'Guardar cambios' : 'Crear cliente' }}
           </app-button>
-        </div>
-      }
+        }
+      </div>
     </app-modal>
 
     <!-- Creación completa (canónica): razón social + datos fiscales DIAN -->
+    <!-- QUI-1320 — mismas facilidades que el alta rápida: solo el nombre es obligatorio. -->
     <app-customer-modal
       [isOpen]="showFullCreate()"
       [customer]="null"
+      [nameOnlyRequired]="true"
       [loading]="fullCreateLoading()"
       (closed)="onFullCreateClosed()"
       (save)="onFullCreateSave($event)"
@@ -758,6 +786,13 @@ export class PosCustomerModalComponent {
   readonly customer = input<PosCustomer | null>(null);
   readonly openInQueueMode = input<boolean>(false);
   readonly queueEnabled = input<boolean>(false);
+  /**
+   * QUI-1320 — detalle de la orden: ofrece «Cambiar a consumidor final» en el
+   * paso de búsqueda (la orden ya tiene un cliente). El POS no lo usa.
+   */
+  readonly canUseFinalConsumer = input<boolean>(false);
+  /** Emitido al pulsar «Cambiar a consumidor final». */
+  readonly useFinalConsumer = output<void>();
   readonly isOpenChange = output<boolean>();
   readonly closed = output<void>();
   readonly customerSelected = output<PosCustomer>();
@@ -942,7 +977,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
   private readonly documentTypeCode = signal<string>('');
   /**
    * cod-auto-invoicing S4 — el documento nunca es obligatorio por sí solo:
-   * sólo se exige el par (número ⇒ tipo, tipo ⇒ número).
+   * un número exige su tipo. QUI-1320: el número ya no se exige al elegir el
+   * tipo (el selector no vuelve a vacío y el cajero quedaba atrapado); un tipo
+   * sin número no viaja (ver onSave) y el aviso de factura lo señala.
    */
   readonly documentRequirement = computed(() =>
     customerDocumentRequirement(this.documentTypeCode(), this.documentNumberValue()),
@@ -957,16 +994,51 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
     const number = this.documentNumberValue().trim();
     return number !== '' && number !== CONSUMIDOR_FINAL_DOCUMENT;
   });
-  /** Con emisión automática encendida se avisa que sin documento sale a Consumidor final. */
-  readonly documentHint = computed(() =>
-    customerDocumentHint(
-      Boolean(this.settingsFacade.settings()?.invoicing?.pos?.auto_emit ?? false),
-    ),
+  /** Emisión automática de factura electrónica en el POS. */
+  private readonly autoEmit = computed(() =>
+    Boolean(this.settingsFacade.settings()?.invoicing?.pos?.auto_emit ?? false),
   );
+  /** Con emisión automática encendida se avisa que sin documento sale a Consumidor final. */
+  readonly documentHint = computed(() => customerDocumentHint(this.autoEmit()));
+
+  /** Foto del formulario (getRawValue) como señal: los computed no leen el form. */
+  private readonly formSnapshot = signal<Record<string, unknown>>({});
+
+  /**
+   * QUI-1320 — aviso de factura electrónica. Aplica cuando la tienda emite
+   * sola en el POS o cuando el cajero empezó a llenar datos fiscales
+   * (documento, tipo de persona o régimen); si faltan datos, dice cuáles y
+   * que la venta sale a Consumidor final. Nunca bloquea el guardado.
+   */
+  readonly invoiceWarning = computed(() => {
+    const v = this.formSnapshot();
+    const text = (key: string) => String(v[key] ?? '').trim();
+    const applies =
+      this.autoEmit() ||
+      !!text('documentNumber') ||
+      !!text('documentType') ||
+      !!text('personType') ||
+      !!text('taxRegime');
+    if (!applies) return null;
+    return electronicInvoiceWarning({
+      personType: text('personType'),
+      firstName: text('firstName'),
+      lastName: text('lastName'),
+      legalName: text('legalName'),
+      documentType: text('documentType'),
+      documentNumber: text('documentNumber'),
+    });
+  });
 
   constructor() {
     this.customerForm = this.createCustomerForm();
     this.setupSearchSubscription();
+
+    // getRawValue: incluye el tipo de documento bloqueado (disabled) en NIT.
+    this.formSnapshot.set(this.customerForm.getRawValue());
+    this.customerForm.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.formSnapshot.set(this.customerForm.getRawValue()));
 
     // Bridge document_type valueChanges -> signal (Zoneless-safe reactive read).
     const documentTypeControl = this.customerForm.controls['documentType'];
@@ -1000,12 +1072,12 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
     });
 
     // Validadores dinámicos del número de documento según el tipo elegido.
+    // QUI-1320: el número es opcional; el formato se valida si se escribe.
     effect(() => {
       const ctrl = this.customerForm.controls['documentNumber'];
       const type = this.selectedDocumentType();
       if (type) {
         ctrl.setValidators([
-          Validators.required,
           Validators.pattern(type.regex),
           Validators.maxLength(type.maxLength),
         ]);
@@ -1088,9 +1160,7 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
 
     // If customer is provided, populate form for editing
     effect(() => {
-      const editing = !!this.customer();
-      this.applyEditModeValidators(editing);
-      if (editing) {
+      if (this.customer()) {
         this.populateFormForEdit();
         this.currentStep.set('create');
       }
@@ -1104,40 +1174,17 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
   }
 
   /**
-   * QUI-1085 — editing a record created elsewhere (no email, phone or last
-   * name) must not force the cashier to invent data: in edit mode those
-   * fields are optional (format rules still apply when filled). The backend
-   * treats an empty email as "unchanged". Creating keeps the POS rules.
+   * QUI-1320 — crear y editar comparten reglas: solo el nombre (o la razón
+   * social) es obligatorio. Correo, apellido y teléfono son recomendados y se
+   * validan sólo si se escriben (QUI-1085 ya lo hacía al editar). El backend
+   * trata un correo vacío como «sin correo» al crear y «sin cambio» al editar.
    */
-  private applyEditModeValidators(editing: boolean): void {
-    const { email, lastName, phone } = this.customerForm.controls;
-    email.setValidators(
-      editing ? [Validators.email] : [Validators.required, Validators.email],
-    );
-    // Natural only: JURIDICA clears name validators (applyPersonTypeValidators).
-    if (untracked(() => this.personTypeValue()) !== 'JURIDICA') {
-      lastName.setValidators(
-        editing
-          ? [Validators.minLength(2)]
-          : [Validators.required, Validators.minLength(2)],
-      );
-    }
-    phone.setValidators(
-      editing
-        ? [Validators.pattern(/^\d{10}$/)]
-        : [Validators.required, Validators.pattern(/^\d{10}$/)],
-    );
-    email.updateValueAndValidity({ emitEvent: false });
-    lastName.updateValueAndValidity({ emitEvent: false });
-    phone.updateValueAndValidity({ emitEvent: false });
-  }
-
   private createCustomerForm(): FormGroup {
     return this.fb.group({
-      email: ['', [Validators.required, Validators.email]],
+      email: ['', [Validators.email]],
       firstName: ['', [Validators.required, Validators.minLength(2)]],
-      lastName: ['', [Validators.required, Validators.minLength(2)]],
-      phone: ['', [Validators.required, Validators.pattern(/^\d{10}$/)]],
+      lastName: ['', [Validators.minLength(2)]],
+      phone: ['', [Validators.pattern(/^\d{10}$/)]],
       documentType: [''],
       documentNumber: [''],
       // Requeridos sólo con documento propio: ver `taxDataRequired`.
@@ -1173,12 +1220,8 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
       legal.clearValidators();
       legal.setValue(null, { emitEvent: false });
       first.setValidators([Validators.required, Validators.minLength(2)]);
-      // QUI-1085 — editing may keep a record without last name.
-      last.setValidators(
-        untracked(() => this.customer())
-          ? [Validators.minLength(2)]
-          : [Validators.required, Validators.minLength(2)],
-      );
+      // QUI-1320 — el apellido es recomendado, nunca obligatorio.
+      last.setValidators([Validators.minLength(2)]);
     }
 
     first.updateValueAndValidity({ emitEvent: false });
@@ -1433,6 +1476,12 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
     this.isOpenChange.emit(false);
   }
 
+  /** QUI-1320 — detalle de la orden: devolverla a Consumidor final. */
+  onUseFinalConsumer(): void {
+    this.useFinalConsumer.emit();
+    this.onModalClosed();
+  }
+
   onSave(): void {
     if (!this.customerForm.valid) {
       this.markFormGroupTouched();
@@ -1457,7 +1506,8 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
         : undefined;
 
     const customerData: CreatePosCustomerRequest = {
-      email: formData.email,
+      // QUI-1320 — vacío viaja ausente: el cliente se crea sin correo.
+      email: String(formData.email ?? '').trim() || undefined,
       // Jurídica: first_name vacío satisface el tipado no-opcional Y la
       // regla backend JuridicaNameRule (exige legal_name, prohíbe
       // first/last_name). Ver apps/backend/.../juridica-name.validator.ts.
@@ -1469,7 +1519,9 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — switchMap searc
         : formData.lastName || (this.customer() ? '' : undefined),
       legal_name: isJuridica ? formData.legalName || undefined : undefined,
       phone: formData.phone || undefined,
-      document_type: documentType,
+      // QUI-1320 — un tipo sin número (p. ej. el NIT que pone solo la persona
+      // jurídica) no viaja: sin número el cliente no tiene documento.
+      document_type: documentNumber ? documentType : undefined,
       document_number: documentNumber,
       verification_digit: verificationDigit,
       // Mapeo camelCase (form) -> snake_case (request backend).

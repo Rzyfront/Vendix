@@ -16,8 +16,9 @@ const cases = [
   ['/precios', 'vendix.online', { utm_source: { value: 'x' } }, '301 https://vendix.online/pricing?utm_source=x'],
   ['/pricing', 'www.vendix.online', { a: { value: '1', multiValue: [{ value: '1' }, { value: '2' }] } }, '301 https://vendix.online/pricing?a=1&a=2'],
   ['/main-ABC.js', 'www.vendix.online', {}, '301 https://vendix.online/main-ABC.js'],
-  ['/precios', 'tienda-demo.vendix.online', {}, '/index.html'],
-  ['/precios', 'midominio.com', {}, '/index.html'],
+  // SEO-TECH-03 encendido en tiendas: /precios no es ruta de la tienda → 404 real.
+  ['/precios', 'tienda-demo.vendix.online', {}, '/precios'],
+  ['/precios', 'midominio.com', {}, '/precios'],
   ['/legal/privacidad', 'vendix.online', {}, '/index.html'],
   ['/catalog/aceite-1.5l', 'tienda-demo.vendix.online', {}, '/index.html'],
   ['/main-ABC.js', 'vendix.online', {}, '/main-ABC.js'],
@@ -39,7 +40,16 @@ const cases = [
   ['/blog', 'vendix.online', {}, '/blog'],
   ['/pricingx', 'vendix.online', {}, '/pricingx'],
   ['/administrador', 'vendix.online', {}, '/administrador'],
-  ['/pricing', 'vendix.online', { utm_source: { value: 'ig' } }, '/index.html'],
+  // SEO-TECH-02 (16-dic): /pricing y las 4 páginas comerciales también salen prerenderizadas (la query no cambia la URI).
+  ['/pricing', 'vendix.online', { utm_source: { value: 'ig' } }, '/marketing/pricing/index.html'],
+  ['/soluciones/software-pos', 'vendix.online', {}, '/marketing/soluciones/software-pos/index.html'],
+  ['/sectores/restaurantes', 'vendix.online', {}, '/marketing/sectores/restaurantes/index.html'],
+  ['/implementacion', 'vendix.online', {}, '/marketing/implementacion/index.html'],
+  ['/migracion', 'vendix.online', {}, '/marketing/migracion/index.html'],
+  // Solo en vendix.online: las tiendas y los dominios propios siguen con la shell neutra.
+  ['/pricing', 'tienda-demo.vendix.online', {}, '/index.html'],
+  // SEO-TECH-03: en tiendas, /sectores/restaurantes ya no es ruta conocida: 404 real, no la comercial.
+  ['/sectores/restaurantes', 'mesura.beauty', {}, '/sectores/restaurantes'],
   ['/pricing/', 'vendix.online', {}, '/index.html'],
   // SEO-TECH-02: la portada comercial se sirve prerenderizada, también con UTM (la query no cambia la URI).
   ['/', 'vendix.online', {}, '/marketing/index.html'],
@@ -64,9 +74,9 @@ const cases = [
   // SEO-TECH-04 arriba: ayuda, PQR, auth y paneles reciben la shell con noindex en el HTML.
   // Los prefijos de tienda siguen reescribiéndose en cualquier host (enlaces con token).
   ['/pedido/0b6f5c1e', 'vendix.online', {}, '/index.html'],
-  // En tiendas no cambia nada: Angular decide.
-  ['/ruta-que-no-existe-seo-smoke', 'tienda-demo.vendix.online', {}, '/index.html'],
-  ['/ruta-que-no-existe-seo-smoke', 'mesura.beauty', {}, '/index.html'],
+  // En tiendas, con SEO-TECH-03 encendido, la ruta desconocida tampoco se reescribe (404 real).
+  ['/ruta-que-no-existe-seo-smoke', 'tienda-demo.vendix.online', {}, '/ruta-que-no-existe-seo-smoke'],
+  ['/ruta-que-no-existe-seo-smoke', 'mesura.beauty', {}, '/ruta-que-no-existe-seo-smoke'],
 ];
 
 for (const [uri, host, qs, expected] of cases) {
@@ -104,6 +114,8 @@ for (const [uri, host] of [['/auth/app.js', 'vendix.online'], ['/cart/logo.png',
 // Solo GET/HEAD; un POST sigue con la shell de siempre. www sigue redirigiendo antes.
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEAD'))), '/noindex/index.html');
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'POST'))), '/index.html');
+assert.strictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'HEAD'))), '/marketing/pricing/index.html');
+assert.notStrictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'POST'))), '/marketing/pricing/index.html');
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
 
@@ -111,7 +123,7 @@ console.log('ok SEO-TECH-04 noindex en el HTML servido');
 assert.ok(Buffer.byteLength(src) <= 10240, `spa-rewrite.js pesa ${Buffer.byteLength(src)} bytes (máximo 10240)`);
 console.log(`ok tamaño ${Buffer.byteLength(src)} / 10240 bytes`);
 
-// SEO-TECH-03 en tiendas: apagado (como sale), una ruta desconocida sigue en /index.html (arriba).
+// SEO-TECH-03 en tiendas: encendido (decisión de Rafa); una ruta desconocida no se reescribe (arriba).
 // Encendido: la ruta desconocida no se reescribe (S3 → 404 con index.html de cuerpo) y las de la app sí.
 assert.ok(/var STORE_UNKNOWN_404 = (true|false);/.test(src), 'STORE_UNKNOWN_404 debe ser true o false literal');
 const handlerOn = new Function(`${src.replace(/var STORE_UNKNOWN_404 = (true|false);/, 'var STORE_UNKNOWN_404 = true;')}; return handler;`)();
@@ -129,5 +141,5 @@ for (const host of STORE_HOSTS) {
 // vendix.online no cambia con el interruptor.
 assert.strictEqual(on('/ruta-que-no-existe-seo-smoke', 'vendix.online'), '/ruta-que-no-existe-seo-smoke');
 assert.strictEqual(on('/', 'vendix.online'), '/marketing/index.html');
-assert.strictEqual(on('/pricing', 'vendix.online'), '/index.html');
+assert.strictEqual(on('/pricing', 'vendix.online'), '/marketing/pricing/index.html');
 console.log('ok SEO-TECH-03 rutas desconocidas en tiendas (interruptor)');

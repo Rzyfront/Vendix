@@ -3,7 +3,9 @@ import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
   holderCurrentData,
+  isCfOverridable,
   isGuestCheckoutOrder,
+  isUnidentifiedHolder,
 } from './order-acquirer-holder.util';
 
 const user = (over: Record<string, unknown> = {}) => ({
@@ -254,6 +256,29 @@ describe('order-acquirer-holder util', () => {
       });
       expect(h.issue?.message).toContain('Juan');
       expect(h.issue?.message).toContain('número de documento');
+    });
+
+    /**
+     * QUI-1320 — un cliente creado en el POS o en Órdenes solo con el nombre
+     * (sin apellido ni documento, como lo guarda `CustomersService.create`)
+     * es un comprador no identificado: su venta pagada se factura a
+     * Consumidor final sin preguntar y sin error de la DIAN.
+     */
+    it('QUI-1320: cliente solo con el nombre → Consumidor final, comprador no identificado', () => {
+      const h = evaluateOrderHolder({
+        users: user({
+          first_name: 'Ana',
+          last_name: '',
+          document_type: null,
+          document_number: null,
+        }),
+        invoice_data_requests: [],
+      });
+      expect(h.rail).toBe('final_consumer');
+      expect(h.document_number).toBe('222222222222');
+      expect(h.issue?.code).toBe('missing_document_number');
+      expect(isUnidentifiedHolder(h.issue)).toBe(true);
+      expect(isCfOverridable(h.issue)).toBe(true);
     });
 
     it('customer missing both: reports both fields, document number code first', () => {

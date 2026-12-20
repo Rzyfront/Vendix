@@ -23,6 +23,11 @@ export interface RestaurantSettings {
   tables_auto_fire_on_add?: boolean;
   /** QUI-1313 — «No permitir cerrar mesa sin pago». Missing resolves to off. */
   block_close_without_payment?: boolean;
+  /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de las mesas. Missing resolves to off (busca por productos).
+   */
+  table_search_by_categories?: boolean;
 }
 
 interface QrScanBehaviorOption {
@@ -404,6 +409,10 @@ export class RestaurantSettingsForm {
     block_close_without_payment: new FormControl<boolean>(false, {
       nonNullable: true,
     }),
+    // QUI-1321 — el modal «Agregar a la cuenta» abre en la lista de categorías.
+    table_search_by_categories: new FormControl<boolean>(false, {
+      nonNullable: true,
+    }),
     qr_scan_behavior: new FormControl<QrScanBehavior>('menu_only', {
       nonNullable: true,
     }),
@@ -425,6 +434,10 @@ export class RestaurantSettingsForm {
 
   get blockCloseWithoutPaymentControl(): FormControl<boolean> {
     return this.form.get('block_close_without_payment') as FormControl<boolean>;
+  }
+
+  get tableSearchByCategoriesControl(): FormControl<boolean> {
+    return this.form.get('table_search_by_categories') as FormControl<boolean>;
   }
 
   get qrScanBehaviorControl(): FormControl<QrScanBehavior> {
@@ -453,6 +466,8 @@ export class RestaurantSettingsForm {
             kitchen_physical: current.kitchen_mode === 'physical',
             block_close_without_payment:
               current.block_close_without_payment === true,
+            table_search_by_categories:
+              current.table_search_by_categories === true,
           },
           { emitEvent: false },
         );

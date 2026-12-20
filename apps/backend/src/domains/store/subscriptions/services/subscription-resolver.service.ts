@@ -423,6 +423,7 @@ export class SubscriptionResolverService {
         'indexed_docs_cap',
         'monthly_jobs_cap',
         'monthly_tool_calls_cap',
+        'monthly_voice_seconds_cap',
       ];
       for (const f of capFields) {
         const bv = b[f];
@@ -486,6 +487,7 @@ export class SubscriptionResolverService {
         'indexed_docs_cap',
         'monthly_jobs_cap',
         'monthly_tool_calls_cap',
+        'monthly_voice_seconds_cap',
       ];
       for (const f of capFields) {
         const bv = b![f];

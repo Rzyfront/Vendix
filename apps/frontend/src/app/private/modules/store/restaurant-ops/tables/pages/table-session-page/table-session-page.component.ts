@@ -534,6 +534,15 @@ export class TableSessionPageComponent implements OnInit {
     () => this.settingsFacade.settings()?.restaurant?.enable_table_checkout === true,
   );
 
+  /**
+   * QUI-1321 — «Buscar productos por categorías»: ajuste de la tienda
+   * (`restaurant.table_search_by_categories`). Apagado/ausente => el modal de
+   * agregar productos busca y lista productos como siempre.
+   */
+  readonly searchByCategoriesEnabled = computed(
+    () => this.settingsFacade.settings()?.restaurant?.table_search_by_categories === true,
+  );
+
   /** Normalized table name avoiding duplicate "Mesa Mesa X" */
   readonly tableName = computed(() => {
     const raw = this.session()?.table?.name;

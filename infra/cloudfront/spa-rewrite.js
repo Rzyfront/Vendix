@@ -122,6 +122,9 @@ function isMarketingAppRoute(uri) {
 // apps/frontend/scripts/marketing-host-selector.cjs.
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
+// SEO-TECH-02: prerenderizadas en /marketing<ruta>/index.html (lista: prerender-routes.marketing.txt).
+var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1 };
+
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
 // <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
 // deploy-s3.yml como /noindex/index.html). Así el noindex no depende de que el
@@ -189,11 +192,11 @@ function isNoindexRoute(host, uri) {
   return matchesPrefix(uri, host === MARKETING_HOST ? MARKETING_NOINDEX_PREFIXES : STORE_NOINDEX_PREFIXES);
 }
 
-// SEO-TECH-03 (decisión de Rafa): en tiendas, ruta sin extensión cuyo 1.er
-// segmento no es de la app → sin reescribir: S3 da 404 con index.html de
-// cuerpo. Apagado: STORE_UNKNOWN_404 = false deja todo como hoy. La lista la
-// vigila store-routes-drift.test.cjs contra las rutas de Angular.
-var STORE_UNKNOWN_404 = false;
+// SEO-TECH-03: en tiendas (todo host que no sea vendix.online), ruta sin
+// extensión cuyo 1.er segmento no es de la app → sin reescribir: S3 da 404
+// con index.html de cuerpo. Volver atrás: false (todo a /index.html). La
+// lista la vigila store-routes-drift.test.cjs.
+var STORE_UNKNOWN_404 = true;
 var STORE_SEGMENTS = {
   'account': 1, 'book': 1, 'calificar-estadia': 1, 'cart': 1, 'cartas': 1,
   'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fila': 1,
@@ -245,6 +248,10 @@ function handler(event) {
 
   if (host === MARKETING_HOST && uri === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     request.uri = MARKETING_ROOT_OBJECT;
+    return request;
+  }
+  if (host === MARKETING_HOST && MARKETING_PRERENDERED[uri] && (request.method === 'GET' || request.method === 'HEAD')) {
+    request.uri = '/marketing' + uri + '/index.html';
     return request;
   }
 

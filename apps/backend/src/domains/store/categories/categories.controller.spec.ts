@@ -604,6 +604,18 @@ describe('CategoriesController', () => {
       expect(result).toEqual({ success: true, data: top });
     });
 
+    it('passes no limit when the query omits it, so every category is returned', async () => {
+      const top = [{ id: 2, name: 'Postres', product_count: 3 }];
+      mockCategoriesService.getTopSelling.mockResolvedValue(top);
+      mockResponseService.success.mockReturnValue({ success: true, data: top });
+
+      await controller.topSelling({});
+
+      expect(mockCategoriesService.getTopSelling).toHaveBeenCalledWith(
+        undefined,
+      );
+    });
+
     it('is registered before `:id`, so `top-selling` never reaches ParseIntPipe', () => {
       const methods = Object.getOwnPropertyNames(CategoriesController.prototype);
       expect(methods.indexOf('topSelling')).toBeGreaterThan(-1);
