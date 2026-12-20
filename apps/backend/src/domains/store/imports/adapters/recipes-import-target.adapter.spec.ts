@@ -621,6 +621,7 @@ describeTwoStores('RecipesImportTargetAdapter · Postgres (two stores)', () => {
             row_number: 1,
             action: 'update',
             existing_id: recipeId,
+            issues: [],
             data: {
               items: [
                 { component_product_id: cheese, quantity: 2 },

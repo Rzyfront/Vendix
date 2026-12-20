@@ -351,7 +351,7 @@ describe('ServicesImportTargetAdapter (service plans)', () => {
     const prepared = (
       row: number,
       data: Record<string, unknown>,
-    ): BulkPreparedRow => ({ row_number: row, action: 'create', data });
+    ): BulkPreparedRow => ({ row_number: row, action: 'create', data, issues: [] });
     const planResults = await writer.applyPage(
       { handler_meta: { service_kind: 'plan' } } as never,
       [
@@ -594,6 +594,7 @@ describeTwoStores('ServicesImportTargetAdapter · Postgres (two stores)', () => 
     row_number: row,
     action: existingId ? 'update' : 'create',
     ...(existingId ? { existing_id: existingId } : {}),
+    issues: [],
     data: {
       departure: { departure_date: '2027-03-01', capacity: 10 },
       ...data,

@@ -94,7 +94,7 @@ function makeRows(tableId: bigint, prefix: string, count: number, startId: numbe
     errors: [],
     warnings: [],
     diffs: [],
-  }));
+  })) as unknown as ImportStagingRow[];
 }
 
 function memoryHandler(
@@ -236,7 +236,7 @@ class MemoryApplyStore {
         this.nextItemId += 1n;
         return id;
       }),
-      insertEffects: jest.fn(async () => undefined),
+      insertEffects: jest.fn(async () => undefined as never),
       addCounters: jest.fn(async (_db, storeId, runId, delta: ImportApplyCountersDelta) => {
         const r = findRun(storeId, runId);
         if (!r) return;

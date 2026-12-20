@@ -674,7 +674,7 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
         { id: run.id, public_id: run.public_id, confirmed_revision: 0 },
         'continue',
       );
-      expect(requestApprovals.mock.calls[0][1]).toMatchObject({ decisions: expect.any(Object) });
+      expect((requestApprovals.mock.calls as unknown[][])[0][1]).toMatchObject({ decisions: expect.any(Object) });
     });
   });
 

@@ -56,7 +56,7 @@ describe('ImportAiLaneDispatcher', () => {
   let runs: Row[];
   let queue: { add: jest.Mock; getJob: jest.Mock };
   let dispatcher: ImportAiLaneDispatcher;
-  const inRequest = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(ctx, fn);
+  const inRequest = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(ctx as never, fn);
 
   beforeEach(() => {
     runs = [runRow()];

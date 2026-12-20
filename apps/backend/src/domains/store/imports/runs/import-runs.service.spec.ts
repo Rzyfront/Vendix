@@ -204,7 +204,7 @@ describe('ImportRunsService', () => {
       limits as any,
       audit as any,
       redis as any,
-      { afterMove: jest.fn(async (m: ImportRunMove) => void moves.push(m)) },
+      { afterMove: jest.fn(async (m: ImportRunMove) => void moves.push(m)) } as never,
     );
   });
 

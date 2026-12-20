@@ -14,6 +14,8 @@ import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contra
  */
 
 type Row = Record<string, any>;
+/** A stored row: the columns the services under test read by name. */
+type StoredRow = Row & { id: any; store_id: any; context: any };
 
 const same = (a: unknown, b: unknown): boolean => {
   if (a === null || a === undefined) return b === null || b === undefined;
@@ -95,7 +97,7 @@ const DEFAULTS: Record<string, () => Row> = {
 };
 
 export class MemoryDb {
-  readonly tables: Record<string, Row[]> = {
+  readonly tables: Record<string, StoredRow[]> = {
     import_runs: [],
     import_sources: [],
     import_tables: [],
@@ -118,23 +120,23 @@ export class MemoryDb {
   /** Fiscal accounting entity of each store (`FiscalScopeService.findFiscalAccountingEntityId`). */
   readonly accountingEntities = new Map<number, number>();
   private seq = 0;
-  private readonly index = new Map<string, Map<string, Row>>();
+  private readonly index = new Map<string, Map<string, StoredRow>>();
 
   nextId(model: string): number | bigint {
     this.seq += 1;
     return SEQ_BIGINT.has(model) ? BigInt(this.seq) : this.seq;
   }
 
-  insert(model: string, data: Row): Row {
+  insert(model: string, data: Row): StoredRow {
     const now = new Date();
-    const row = { ...(DEFAULTS[model]?.() ?? {}), created_at: now, updated_at: now, ...clone(data) };
+    const row = { ...(DEFAULTS[model]?.() ?? {}), created_at: now, updated_at: now, ...clone(data) } as Row as StoredRow;
     if (row.id === undefined) row.id = this.nextId(model);
     this.tables[model].push(row);
     this.indexOf(model).set(String(row.id), row);
     return row;
   }
 
-  private indexOf(model: string): Map<string, Row> {
+  private indexOf(model: string): Map<string, StoredRow> {
     let map = this.index.get(model);
     if (!map) {
       map = new Map();
@@ -144,14 +146,14 @@ export class MemoryDb {
   }
 
   /** Rows matching `where`; a scalar `id` goes through the index. */
-  rows(model: string, where?: Row): Row[] {
+  rows(model: string, where?: Row): StoredRow[] {
     const id = where?.id;
     if (id !== undefined && id !== null && (typeof id !== 'object')) {
       const row = this.indexOf(model).get(String(id));
       return row && matches(row, where) ? [row] : [];
     }
     if (id && typeof id === 'object' && Array.isArray((id as Row).in)) {
-      const out: Row[] = [];
+      const out: StoredRow[] = [];
       for (const k of (id as Row).in as unknown[]) {
         const row = this.indexOf(model).get(String(k));
         if (row && matches(row, where)) out.push(row);

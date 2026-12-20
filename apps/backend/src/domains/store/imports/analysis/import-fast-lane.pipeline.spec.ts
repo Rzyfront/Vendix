@@ -125,7 +125,7 @@ function harness(
     ...over,
   });
   const analyze = (over?: Partial<ImportAnalysisContext>) =>
-    RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 }, () =>
+    RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 } as never, () =>
       pipeline.analyze(ctx(over)),
     );
   return { analyze, updates, wheres, s3, pages, plan, pool, reports };
@@ -197,7 +197,7 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
       'imports/3/7/p/pages/33-3.txt',
     ]);
     expect(keys.some((k: string) => k.endsWith('.jpg'))).toBe(false);
-    const body = h.s3.putObjectEncrypted.mock.calls[0][1] as Buffer;
+    const body = (h.s3.putObjectEncrypted.mock.calls as unknown[][])[0][1] as Buffer;
     expect(body.toString('utf8')).toBe('texto nativo de la página');
   });
 

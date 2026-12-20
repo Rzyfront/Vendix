@@ -189,7 +189,7 @@ function setup(
   const documents = {
     openPdf: jest.fn(async () => ({ close: jest.fn(async () => undefined), page_count: 500 })),
     prepareForAi: jest.fn(async (_file: unknown, o: { pageRange: { from: number; to: number } }) => {
-      const pages = [];
+      const pages: Record<string, unknown>[] = [];
       for (let n = o.pageRange.from; n <= o.pageRange.to; n++) {
         pages.push({
           page_number: n,
@@ -360,11 +360,11 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(result).toEqual({ outcome: 'read' });
       const keys = h.tables().map((t) => t.table_key).sort();
       expect(keys).toEqual(['ai-p1', 'ai-p2', 'ai-p3', 'ai-p4']);
-      const p3 = h.tables().find((t) => t.table_key === 'ai-p3');
+      const p3 = h.tables().find((t) => t.table_key === 'ai-p3')!;
       expect(p3.column_map.map((c: { header: string }) => c.header)).toEqual(['Producto', 'Precio']);
       expect(h.rows(11).map((r) => r.row_ref).sort()).toEqual(['11:p1:f1', '11:p2:f1', '11:p3:f1', '11:p4:f1']);
-      expect(h.rows(11).find((r) => r.row_ref === '11:p3:f1').raw.cells).toEqual(['Producto pág 3', '12.500']);
-      const header = h.tables().find((t) => t.table_key === 'ai-p1').document_header;
+      expect(h.rows(11).find((r) => r.row_ref === '11:p3:f1')!.raw.cells).toEqual(['Producto pág 3', '12.500']);
+      const header = h.tables().find((t) => t.table_key === 'ai-p1')!.document_header;
       expect(header).toEqual([{ key: 'NIT', value: '900123456-1', row_ref: '11:p1:f1' }]);
       expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([
         [[1, 2], 'saved'],
@@ -884,7 +884,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       const controller = new AbortController();
       h.sleep.mockImplementationOnce(() => {
         controller.abort();
-        return new Promise<void>(() => undefined);
+        return new Promise<undefined>(() => undefined);
       });
       expect(await h.reader.read({ ...h.ctx(), signal: controller.signal })).toEqual({ outcome: 'paused' });
       expect(h.calls).toHaveLength(1);
@@ -1058,7 +1058,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         ['Frijol', '2.000'],
       ]);
       expect(tableRows(h, 'ai-p1-t2').map((r) => r.raw.cells)).toEqual([['Central', '4']]);
-      const t2 = h.tables().find((t) => t.table_key === 'ai-p1-t2');
+      const t2 = h.tables().find((t) => t.table_key === 'ai-p1-t2')!;
       expect(t2.column_map.map((c: { header: string }) => c.header)).toEqual(['Bodega', 'Cantidad']);
       // Every row_ref of the page stays unique across its tables.
       expect(new Set(h.rows(21).map((r) => r.row_ref)).size).toBe(3);

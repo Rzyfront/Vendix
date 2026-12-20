@@ -138,7 +138,7 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
 
   it('stock is high impact (D13), exact undo, page atomicity, after products', () => {
     for (const movement of target.movements) {
-      expect(target.impact(movement)).toBe('high');
+      expect((target as { impact(m: string): string }).impact(movement)).toBe('high');
     }
     expect(target.movements).toEqual(['initial_stock', 'stock_count', 'stock_adjustment']);
     expect(target.undo).toBe('exact');

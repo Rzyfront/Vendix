@@ -338,7 +338,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
     expect(view.status).toBe('ready');
     const table = view.tables.find((t) => t.table_id === tableId.toString())!;
-    expect(table.columns.find((c) => c.column === '4')?.movement).toBe('initial_stock');
+    expect((table as any).columns.find((c: any) => c.column === '4')?.movement).toBe('initial_stock');
     expect(table.movement).toBe('upsert');
     expect(view.can_confirm).toBe(true);
   });
@@ -960,7 +960,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     const w = build();
     const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
     const first = await asUser(AUTHOR, () => w.lifecycle.extend(run.public_id));
-    expect(new Date(first.expires_at).getTime()).toBeGreaterThan(run.expires_at.getTime());
+    expect(new Date(first.expires_at).getTime()).toBeGreaterThan(run.expires_at!.getTime());
     expect(fresh(w, run).context.draft.manual_extension_used).toBe(true);
     await expectHttp(asUser(AUTHOR, () => w.lifecycle.extend(run.public_id)), 409, 'IMPORT_RUN_STATE_CONFLICT');
     const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
@@ -1460,7 +1460,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     };
     const a = await analyzed(w, AUTHOR, [['110505', 'Caja']], accountTable);
     expect(rowsOf(w, a.tableId)[0]).toMatchObject({ existing_id: null, action: 'create' });
-    const b = await analyzed(w, AUTHOR_B, [['110505', 'Caja']], accountTable);
+    const b = await analyzed(w, AUTHOR_B as typeof AUTHOR, [['110505', 'Caja']], accountTable);
     expect(rowsOf(w, b.tableId)[0]).toMatchObject({ existing_id: 88, action: 'update' });
   });
 

@@ -1017,7 +1017,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
         table_id: w.run.table_id,
         row_ref: rows[0].row_ref,
         entity: 'expenses',
-        entity_id: head.entity_id,
+        entity_id: head.entity_id!,
         action: 'created',
         movement: 'create',
         undo_mode: 'exact',

@@ -18,6 +18,8 @@ import { RequestContextService } from '@common/context/request-context.service';
  */
 
 type Row = Record<string, any>;
+/** A stored row: the columns the services under test read by name. */
+type StoredRow = Row & { id: any; store_id: any };
 
 const NULLS = new Set<unknown>([Prisma.AnyNull, Prisma.DbNull, Prisma.JsonNull]);
 const isNullish = (v: unknown): boolean => v === null || v === undefined || NULLS.has(v);
@@ -70,8 +72,8 @@ export class MemoryImportDb {
   /** Throws on the next `deleteMany` of this table (a lost race / DB error). */
   failNext: Record<string, Error | undefined> = {};
 
-  insert(table: string, row: Row): Row {
-    const full = { id: row.id ?? this.seq++, ...row };
+  insert(table: string, row: Row): StoredRow {
+    const full = { id: row.id ?? this.seq++, ...row } as StoredRow;
     this.tables[table].push(full);
     return full;
   }

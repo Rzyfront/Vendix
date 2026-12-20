@@ -149,6 +149,7 @@ describe('ImportAnalyzeProcessor', () => {
       { add: jest.fn(), getJob: jest.fn() } as any,
       {} as any,
       { log: jest.fn() } as any,
+      undefined as any,
     );
     // Clean static fallback, as on a freshly started worker.
     (RequestContextService as any).currentContext = undefined;
