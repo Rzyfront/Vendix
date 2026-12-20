@@ -99,21 +99,45 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
     expect(args.select.payments.where).toEqual({
       state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
     });
+    expect(args.select.refunds).toEqual({ select: { state: true, amount: true } });
   });
 
   it('is pending while a partial payment leaves balance', async () => {
-    const { service } = build(openOrder([{ amount: '20000.00', withheld_amount: '0' }]));
+    const { service } = build(openOrder([{ state: 'succeeded', amount: '20000.00', withheld_amount: '0' }]));
     await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
   });
 
   it('is not pending once the settled payments cover the total', async () => {
-    const { service } = build(openOrder([{ amount: '58000.00', withheld_amount: '0' }], { state: 'finished' }));
+    const { service } = build(openOrder([{ state: 'succeeded', amount: '58000.00', withheld_amount: '0' }], { state: 'finished' }));
     await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
   });
 
   it('counts the withholding the customer practiced as paid', async () => {
-    const { service } = build(openOrder([{ amount: '56550.00', withheld_amount: '1450.00' }]));
+    const { service } = build(openOrder([{ state: 'succeeded', amount: '56550.00', withheld_amount: '1450.00' }]));
     await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+
+  // Regla canónica `isOrderFullyPaid`: el reembolso `completed` descuenta lo
+  // adeudado; uno pendiente o fallido no movió dinero y no cuenta.
+  it('is not pending when a completed refund closes the balance (total 100, paid 60, refund 40)', async () => {
+    const { service } = build(
+      openOrder([{ state: 'partially_refunded', amount: '60.00', withheld_amount: '0' }], {
+        state: 'finished',
+        grand_total: '100.00',
+        refunds: [{ state: 'completed', amount: '40.00' }],
+      }),
+    );
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+
+  it('stays pending when the refund that would close the balance is not completed', async () => {
+    const { service } = build(
+      openOrder([{ state: 'succeeded', amount: '60.00', withheld_amount: '0' }], {
+        grand_total: '100.00',
+        refunds: [{ state: 'processing', amount: '40.00' }],
+      }),
+    );
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
   });
 
   it('never marks a credit sale, a cancelled or refunded order, or a missing order', async () => {

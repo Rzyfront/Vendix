@@ -1,4 +1,4 @@
-import { IsEnum, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsBoolean, IsEnum, IsNotEmpty, IsOptional } from 'class-validator';
 
 /**
  * Categoría de documento POS que el caller pide imprimir.
@@ -24,6 +24,16 @@ export class ResolvePrintDocumentDto {
   @IsOptional()
   @IsEnum(['html', 'pdf'])
   engine?: 'html' | 'pdf' = 'html';
+
+  /**
+   * QUI-1324 — pide calcular `payment_pending` (una lectura extra de la orden
+   * y sus pagos). Solo lo manda «Imprimir ticket»; la impresión masiva y la
+   * auto-impresión post-venta no lo necesitan y no pagan esa consulta.
+   * Ausente o `false` = `payment_pending: false`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  include_payment_status?: boolean;
 }
 
 export class ResolvedPrintDocumentDto {
@@ -58,8 +68,9 @@ export class ResolvedPrintDocumentDto {
    * QUI-1324 — TRUE cuando el destino es el tiquete POS de una orden que
    * todavía no está pagada (sin crédito, ni cancelada ni reembolsada). El
    * botón «Imprimir ticket» (detalle de la orden, POS y mesa) rotula ese
-   * tiquete con un «Pre-cuenta» pequeño. Ausente/false = cuenta pagada o
-   * destino FE: el tiquete sale como siempre.
+   * tiquete con un «Pre-cuenta» pequeño. Ausente/false = cuenta pagada,
+   * destino FE o el caller no pidió `include_payment_status`: el tiquete sale
+   * como siempre.
    */
   payment_pending?: boolean;
 }

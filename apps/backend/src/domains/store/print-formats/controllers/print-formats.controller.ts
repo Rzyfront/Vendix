@@ -272,8 +272,10 @@ export class PrintFormatsController {
           });
 
     // QUI-1324 — sólo el tiquete POS de una orden puede ser pre-cuenta; la FE
-    // nunca se rotula.
+    // nunca se rotula. La lectura del pago solo corre si el caller la pide
+    // («Imprimir ticket»): la masiva y la auto-impresión no la pagan.
     const paymentPending =
+      dto.include_payment_status === true &&
       dto.document_type !== ResolveDocumentTypeEnum.POS_INVOICE &&
       target.formatType === ('pos_sale_ticket' as print_format_type_enum)
         ? await this.fiscalGate.isOrderPaymentPending(storeId, dto.document_id)

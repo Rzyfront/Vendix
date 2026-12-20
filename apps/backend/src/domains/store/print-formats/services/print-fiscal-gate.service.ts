@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { payments_state_enum, print_format_type_enum } from '@prisma/client';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../lib/printable-order-invoice';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
-import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
+import { isOrderFullyPaid } from '../../payments/services/payment-validator.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { FiscalProductionReadinessService } from '../../../store/invoicing/providers/fiscal-production-readiness.service';
@@ -187,10 +187,12 @@ export class PrintFiscalGateService {
    * QUI-1324 — ¿la orden todavía no está pagada? Decide si el tiquete POS sale
    * rotulado «Pre-cuenta».
    *
-   * Pagado = Σ (`amount + withheld_amount`) de los pagos liquidados
-   * (`SETTLED_PAYMENT_STATES`) cubre `grand_total` (tolerancia de 1 centavo).
-   * Se lee de las filas de pago y no de `orders.total_paid`, que las órdenes
-   * anteriores a su sincronización no tienen al día.
+   * Pagado = la regla canónica `isOrderFullyPaid` (la misma del cobro POS):
+   * Σ (`amount + withheld_amount`) de los pagos liquidados
+   * (`SETTLED_PAYMENT_STATES`) cubre `grand_total` menos los reembolsos
+   * `completed`, en Decimal exacto. Se lee de las filas de pago y no de
+   * `orders.total_paid`, que las órdenes anteriores a su sincronización no
+   * tienen al día.
    *
    * Nunca es pre-cuenta: la venta a crédito (`payment_form = '2'`, su tiquete
    * lleva la sección Crédito), la orden cancelada o reembolsada, ni una orden
@@ -207,8 +209,9 @@ export class PrintFiscalGateService {
           grand_total: true,
           payments: {
             where: { state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] } },
-            select: { amount: true, withheld_amount: true, gateway_response: true },
+            select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
           },
+          refunds: { select: { state: true, amount: true } },
         },
       });
       if (
@@ -218,12 +221,7 @@ export class PrintFiscalGateService {
       ) {
         return false;
       }
-      const totalCents = Math.round(Number(order.grand_total ?? 0) * 100);
-      const paidCents = (order.payments ?? []).reduce(
-        (sum, payment) => sum + Math.round(settledPaymentAmount(payment) * 100),
-        0,
-      );
-      return totalCents - paidCents > 1;
+      return !isOrderFullyPaid(order);
     } catch (err) {
       this.logger.warn(
         `PrintFiscalGate: no se pudo leer el pago de la orden ${orderId} (${(err as Error)?.message ?? err}); se imprime sin rótulo de pre-cuenta.`,
