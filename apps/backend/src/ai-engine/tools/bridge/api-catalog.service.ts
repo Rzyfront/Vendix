@@ -263,6 +263,9 @@ export class ApiCatalogService implements OnApplicationBootstrap {
           .filter(Boolean)
           .join('/');
 
+        // Importador universal: oculto para Vex/Vexi hasta la entrega B1 (D21).
+        if (/^store\/imports(\/|$)/.test(fullPath)) continue;
+
         // Permissions can sit on the handler or on the controller; the guard
         // reads both, so the catalog has to as well or it would advertise
         // endpoints as open that are not.
