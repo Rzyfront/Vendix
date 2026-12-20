@@ -69,9 +69,16 @@ type RestaurantHalf = 'tables' | 'orders';
             <h2 class="flex items-center gap-1.5 text-sm font-bold text-text-primary">
               <app-icon name="utensils" [size]="14" class="text-primary" /> Mesas
             </h2>
+            <p
+              class="min-w-0 flex-1 truncate text-xs text-text-secondary tabular-nums"
+              [attr.title]="floor()?.statsLabel()"
+              data-testid="my-restaurant-tables-stats"
+            >
+              {{ floor()?.statsLabel() }}
+            </p>
             <a
               routerLink="/admin/restaurant-ops/tables"
-              class="inline-flex items-center gap-1 text-xs font-medium text-text-secondary hover:text-primary"
+              class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-text-secondary hover:text-primary"
             >
               Abrir módulo <app-icon name="external-link" [size]="12" />
             </a>
@@ -93,7 +100,7 @@ type RestaurantHalf = 'tables' | 'orders';
             </h2>
             <a
               routerLink="/admin/orders/sales"
-              class="inline-flex items-center gap-1 text-xs font-medium text-text-secondary hover:text-primary"
+              class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-text-secondary hover:text-primary"
             >
               Abrir módulo <app-icon name="external-link" [size]="12" />
             </a>
@@ -118,7 +125,7 @@ type RestaurantHalf = 'tables' | 'orders';
           30rem,
           calc(100dvh - var(--admin-header-h, 4.5rem) - 4rem)
         );
-        --floor-map-height: calc(var(--my-restaurant-h) - 8.5rem);
+        --floor-map-height: calc(var(--my-restaurant-h) - 7.25rem);
         display: flex;
         flex-direction: column;
         height: var(--my-restaurant-h);
@@ -131,7 +138,7 @@ export class MyRestaurantComponent {
   private readonly auth = inject(AuthFacade);
   private readonly router = inject(Router);
 
-  private readonly floor = viewChild(TablesFloorPageComponent);
+  readonly floor = viewChild(TablesFloorPageComponent);
 
   private readonly sections = computed(() =>
     this.panels.visibleSectionIds('my_restaurant'),

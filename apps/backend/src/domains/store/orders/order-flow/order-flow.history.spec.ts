@@ -1844,7 +1844,10 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     await service.applyDispatchCodPayment(input(300));
 
     expect(prismaMock.order_installments.update).not.toHaveBeenCalled();
-    expect(eventEmitter.emit).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+      'installment_payment.received',
+      expect.anything(),
+    );
   });
 
   it('reintento con la misma llave: NO-OP, sin doble abono ni segundo evento', async () => {
@@ -2025,7 +2028,10 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: { total_paid: 100, remaining_balance: 200 } }),
     );
-    expect(eventEmitter.emit).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+      'installment_payment.received',
+      expect.anything(),
+    );
   });
 
   it('allocateCreditPaymentToInstallments: respeta installment_id primero y el resto en orden', async () => {

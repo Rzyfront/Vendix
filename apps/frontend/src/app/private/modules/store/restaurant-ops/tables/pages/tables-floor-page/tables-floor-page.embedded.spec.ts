@@ -109,6 +109,14 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       Array.from(el().querySelectorAll('[data-action-id]')).map((b) => b.getAttribute('aria-label')),
     ).toEqual(['Gestionar mesas', 'Refrescar']);
     expect(el().querySelector('app-table-floor-map')).not.toBeNull();
+    // Mismo alto y radio que los botones de la barra de Órdenes, a su lado.
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    for (const button of Array.from(el().querySelectorAll('[data-action-id]'))) {
+      const style = getComputedStyle(button);
+      expect(parseFloat(style.height)).toBeGreaterThanOrEqual(2.25 * rem - 0.1);
+      expect(style.width).toBe(style.height);
+      expect(parseFloat(style.borderTopLeftRadius)).toBeCloseTo(0.75 * rem, 1);
+    }
   });
 
   it('en su ruta normal conserva cabecera y tarjetas', async () => {
@@ -122,7 +130,8 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
 
   it('una mesa que se abre en otro equipo se ve ocupada sin recargar; al salir cierra los streams', async () => {
     await create(true);
-    expect(el().textContent).toContain('2 disponibles · 0 ocupadas');
+    const label = fixture.componentInstance.statsLabel;
+    expect(label()).toBe('2 disponibles · 0 ocupadas');
     expect(EventSourceStub.instances.length).toBe(1);
     const stream = EventSourceStub.instances[0];
     stream.onopen?.();
@@ -132,7 +141,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       data: JSON.stringify({ type: 'session_opened', data: { session_id: 10, table_id: 1 } }),
     });
     await fixture.whenStable();
-    expect(el().textContent).toContain('1 disponibles · 1 ocupadas');
+    expect(label()).toBe('1 disponibles · 1 ocupadas');
 
     fixture.destroy();
     expect(stream.close).toHaveBeenCalledTimes(1);
@@ -176,9 +185,15 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       expect(reads).toBe(2);
     });
 
-    it('al reconectar (snapshot) recupera lo que pasó durante el corte', () => {
+    it('al reconectar recupera lo que pasó en el corte, en cualquier pestaña', () => {
+      // El primer snapshot llega al entrar: el plano ya se está leyendo.
       send('snapshot', { sessions: [] });
-      expect(reads).toBe(1);
+      expect(reads).toBe(0);
+      for (const [i, view] of (['occupied', 'all', 'mine'] as const).entries()) {
+        fixture.componentInstance.view.set(view);
+        send('snapshot', { sessions: [] });
+        expect(reads).toBe(i + 1);
+      }
     });
   });
 });

@@ -60,7 +60,8 @@
       top: 0;
       z-index: var(--z-base);
       transition: background-color var(--transition-fast) ease;
-      padding: var(--control-padding);
+      // `--table-cell-padding` (opcional): relleno de celda a cualquier ancho.
+      padding: var(--table-cell-padding, var(--control-padding));
 
       // Glass: el `background-color: var(--color-background)` de arriba es opaco
       // a propósito (el th es sticky y debe tapar las filas que pasan por
@@ -134,7 +135,7 @@
 
       // Celdas de datos
       td {
-        padding: var(--control-padding);
+        padding: var(--table-cell-padding, var(--control-padding));
         vertical-align: middle;
         border-bottom: var(--border-width) solid var(--color-border);
         transition: all var(--transition-fast) ease;
@@ -1024,7 +1025,7 @@
 
       thead th,
       tbody td {
-        padding: 8px 12px;
+        padding: var(--table-cell-padding, 8px 12px);
       }
 
       .status-badge {
@@ -1060,7 +1061,7 @@
 
       thead th,
       tbody td {
-        padding: 6px 8px;
+        padding: var(--table-cell-padding, 6px 8px);
       }
 
       .status-badge {

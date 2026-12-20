@@ -27,7 +27,7 @@ import {
  *   - `order.production_status_changed` — reenvía `production_order.updated`
  *     (crear, iniciar, completar, cancelar, reiniciar o editar una orden de
  *     producción ligada a una venta) para que el chip del detalle se refresque
- *   - `order.list_updated`      — cambió el saldo (pago o abono), el despacho o
+ *   - `order.list_updated`      — cambió el saldo (pago, abono o devolución), el despacho o
  *     los productos de la orden (total) sin cambiar su estado: el listado relee
  *     sus filtros «Sin pagar» y «Para enviar», y Mesas sus cuentas ocupadas.
  *     Solo ids y motivo, sin montos. Es un tipo propio y no
@@ -58,6 +58,13 @@ export const ORDER_DISPATCH_UPDATED_EVENT = 'order.dispatch_updated';
  * guardado. Evento interno post-commit: aquí se reenvía al SSE.
  */
 export const ORDER_ITEMS_CHANGED_EVENT = 'order.items_changed';
+
+/**
+ * QUI-1328 — bajó el saldo de una orden por un recaudo de despacho que no emite
+ * `payment.received` (ese asiento ya lo cubre la caja). Evento interno
+ * post-commit: aquí se reenvía al SSE.
+ */
+export const ORDER_BALANCE_CHANGED_EVENT = 'order.balance_changed';
 
 /** Lo mínimo que traen los eventos internos que mueven una fila del listado. */
 interface OrderListUpdatePayload {
@@ -106,6 +113,8 @@ export class OrderSseService {
   @OnEvent('payment.received')
   @OnEvent('installment_payment.received')
   @OnEvent('order.paid')
+  @OnEvent('refund.completed')
+  @OnEvent(ORDER_BALANCE_CHANGED_EVENT)
   onOrderBalanceChanged(payload: OrderListUpdatePayload): void {
     this.pushListUpdated(payload, 'payment');
   }

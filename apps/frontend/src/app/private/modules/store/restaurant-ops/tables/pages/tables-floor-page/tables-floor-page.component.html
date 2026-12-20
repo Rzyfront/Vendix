@@ -1,8 +1,9 @@
 <div [class]="embedded() ? 'flex h-full min-h-0 flex-col' : 'w-full overflow-x-hidden'">
   @if (embedded()) {
-    <div class="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" data-testid="tables-embedded-toolbar">
+    <div class="flex shrink-0 items-center gap-1.5 border-b border-border px-2 py-1.5" data-testid="tables-embedded-toolbar">
+      <!-- Sin el relleno global de `nav`: la barra mide lo mismo que la de Órdenes. -->
       <app-scrollable-tabs
-        class="min-w-0 flex-1"
+        class="min-w-0 flex-1 [--color-background:var(--color-surface)] [&_nav]:p-0.5 lg:[&_.scroll-arrow]:!min-h-0"
         size="sm"
         ariaLabel="Mesas a mostrar"
         [tabs]="headerTabs()"
@@ -12,7 +13,7 @@
       @for (action of headerActions(); track action.id) {
         <button
           type="button"
-          class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-secondary transition-colors hover:border-primary/25 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 sm:min-h-8 sm:min-w-8"
+          class="inline-flex size-[max(2.25rem,var(--ui-touch-min,0px))] shrink-0 items-center justify-center rounded-[0.75rem] border border-border bg-surface text-text-secondary transition-colors hover:border-primary/25 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
           [disabled]="!!action.disabled"
           [attr.aria-label]="action.label"
           [attr.title]="action.label"
@@ -23,9 +24,6 @@
         </button>
       }
     </div>
-    <p class="shrink-0 truncate px-3 py-1 text-xs text-text-secondary tabular-nums">
-      {{ stats().available }} disponibles · {{ stats().occupied }} ocupadas · {{ stats().reserved + stats().cleaning }} reservadas o en limpieza
-    </p>
   } @else {
   <app-sticky-header
     title="Mapa de mesas"

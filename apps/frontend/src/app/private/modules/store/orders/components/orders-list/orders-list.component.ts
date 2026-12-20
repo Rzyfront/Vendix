@@ -1,11 +1,12 @@
 import {Component,
   DestroyRef,
+  ElementRef,
   InjectionToken,
   inject,
   input,
   output,
   signal,
-  computed, effect } from '@angular/core';
+  computed, effect, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
@@ -601,9 +602,10 @@ export class OrdersListComponent {
     const base: TableColumn[] = [
       { key: 'order_number', label: 'Order ID', sortable: true, priority: 1 },
       {
+        // Dato calculado, no columna de `orders`: el backend no puede ordenarlo.
         key: 'customer_name',
         label: 'Customer',
-        sortable: true,
+        sortable: false,
         priority: 2,
       },
       {
@@ -709,7 +711,8 @@ export class OrdersListComponent {
       order_number: { label: 'Orden', cellClass: () => 'whitespace-nowrap' },
       customer_name: {
         label: 'Cliente',
-        width: '100%', // `app-table` lo pinta como la clase w-[100%].
+        sortable: false,
+        grow: true,
         cellClass: () => 'w-20 !min-w-full truncate',
       },
       mesa: {
@@ -723,7 +726,7 @@ export class OrdersListComponent {
         label: 'Saldo',
         align: 'right',
         cellClass: (value: unknown) =>
-          `${money} ${Number(value) > 0 ? 'font-semibold text-warning' : 'text-text-secondary'}`,
+          `${money} ${Number(value) > 0 ? 'font-semibold !text-amber-700' : '!text-text-secondary'}`,
       },
     };
     const byKey = new Map(this.columns().map((column) => [column.key, column]));
@@ -732,6 +735,12 @@ export class OrdersListComponent {
       return column ? [{ ...column, ...overrides[key], priority: 1 }] : [];
     });
   });
+
+  /** QUI-1328 — tabla incrustada (en la ruta normal va dentro de otro componente). */
+  private readonly embeddedTable = viewChild(TableComponent);
+  private readonly embeddedTableHost = viewChild(TableComponent, { read: ElementRef });
+  /** Orden elegido en los títulos; `null` = lo más reciente primero. */
+  private readonly columnSort = signal<{ column: string; direction: 'asc' | 'desc' } | null>(null);
 
   /** QUI-1328 — chip activo; las dos opciones son excluyentes. */
   readonly quickFilter = computed<OrdersQuickFilter>(() =>
@@ -749,7 +758,7 @@ export class OrdersListComponent {
   ];
 
   readonly viewAction: TableAction = {
-    label: 'View Details',
+    label: 'Ver detalle',
     icon: 'eye',
     action: (order: Order) => this.viewOrderDetails(order),
     variant: 'secondary',
@@ -996,6 +1005,15 @@ export class OrdersListComponent {
 
         this.loadOrders();
       });
+
+    // QUI-1328 — la tabla muestra siempre el orden que se está pidiendo, también
+    // tras «Limpiar» o si se volvió a montar (p. ej. después de un vacío).
+    effect(() => {
+      const table = this.embeddedTable();
+      const sort = this.columnSort();
+      table?.sortColumn.set(sort?.column ?? null);
+      table?.sortDirection.set(sort?.direction ?? null);
+    });
 
     // Bug 2 (Fase K): react to parent-triggered reload requests.
     effect(() => {
@@ -1438,6 +1456,7 @@ export class OrdersListComponent {
     this._filters.pending_balance = undefined;
     this._filters.table_id = undefined;
     this._filters.page = 1;
+    this.setColumnSort(null);
 
     this.loadOrders();
     // Limpiar TODOS los params de filtro de la URL. `null` los elimina.
@@ -1669,7 +1688,13 @@ export class OrdersListComponent {
     const silent = opts.silent === true;
     const generation = ++this.listLoadGeneration;
     if (silent) this.liveReloadInFlight = true;
-    else this.loading.set(true);
+    else {
+      this.loading.set(true);
+      // Filtro, orden o página nuevos se leen desde arriba; en vivo no se mueve.
+      this.embeddedTableHost()
+        ?.nativeElement.querySelector('.table-container')
+        ?.scrollTo?.({ top: 0 });
+    }
 
     this.ordersService
       .getOrders(this._filters)
@@ -1682,6 +1707,11 @@ export class OrdersListComponent {
           const paginatedData = response.data || response;
 
           const rawOrders = paginatedData.data || paginatedData || [];
+          // El backend puede responder 200 con `{ success: false }`.
+          if (!Array.isArray(rawOrders)) {
+            this.failLoad(response, silent);
+            return;
+          }
 
           // Normalize numeric strings to numbers
           const normalizedOrders = rawOrders.map((order: any) => {
@@ -1774,18 +1804,21 @@ export class OrdersListComponent {
         },
         error: (error: any) => {
           if (this.isStaleLoad(generation, silent)) return;
-          // Relectura en vivo: queda lo que ya se veía y el próximo evento reintenta.
-          if (silent) {
-            this.flushLiveReload();
-            return;
-          }
-          console.error('Error loading orders:', error);
-          this.toastService.error('Failed to load orders. Please try again.');
-          this.loading.set(false);
-          this.pumpKitchenHydration();
-          this.flushLiveReload();
+          this.failLoad(error, silent);
         },
       });
+  }
+
+  /** Carga fallida: queda lo que ya se veía y el listado sigue usable. */
+  private failLoad(error: unknown, silent: boolean): void {
+    // Relectura en vivo: sin avisos, el próximo evento reintenta.
+    if (!silent) {
+      console.error('Error loading orders:', error);
+      this.toastService.error('No se pudieron cargar las órdenes. Intenta de nuevo.');
+      this.loading.set(false);
+      this.pumpKitchenHydration();
+    }
+    this.flushLiveReload();
   }
 
   /**
@@ -2078,11 +2111,18 @@ export class OrdersListComponent {
   }
 
   onSort(event: { column: string; direction: 'asc' | 'desc' | null }): void {
-    if (event.direction) {
-      this._filters.sort_by = event.column === 'list_state' ? 'state' : event.column;
-      this._filters.sort_order = event.direction;
-      this.loadOrders();
-    }
+    this.setColumnSort(
+      event.direction ? { column: event.column, direction: event.direction } : null,
+    );
+    this.loadOrders();
+  }
+
+  /** Orden del listado; `null` vuelve a lo más reciente primero. */
+  private setColumnSort(sort: { column: string; direction: 'asc' | 'desc' } | null): void {
+    this.columnSort.set(sort);
+    this._filters.sort_by =
+      sort?.column === 'list_state' ? 'state' : (sort?.column ?? 'created_at');
+    this._filters.sort_order = sort?.direction ?? 'desc';
   }
 
   // Actions

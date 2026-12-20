@@ -57,6 +57,16 @@ describe('OrderSseService', () => {
       );
     });
 
+    it('devoluciones y recaudos de despacho están suscritos al mismo aviso', () => {
+      const events = Reflect.getMetadata(
+        'EVENT_LISTENER_METADATA',
+        OrderSseService.prototype.onOrderBalanceChanged,
+      ) as Array<{ event: string }>;
+      expect(events.map((e) => e.event)).toEqual(
+        expect.arrayContaining(['payment.received', 'refund.completed', 'order.balance_changed']),
+      );
+    });
+
     it('un cambio de despacho también avisa', () => {
       service.onOrderDispatchUpdated({ store_id: 27, order_id: 914 });
 

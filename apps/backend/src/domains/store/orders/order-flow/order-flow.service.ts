@@ -70,6 +70,7 @@ import {
   resolveOrderDeliverySync,
 } from './order-delivery-sync.util';
 import {
+  ORDER_BALANCE_CHANGED_EVENT,
   ORDER_ITEMS_CHANGED_EVENT,
   OrderSseService,
 } from '../services/order-sse.service';
@@ -8487,6 +8488,15 @@ export class OrderFlowService {
               ),
             }
           : {}),
+      });
+    }
+
+    // QUI-1328 — de contado nadie más avisa que bajó el saldo: el listado de
+    // órdenes lo relee. A crédito ya salió `installment_payment.received`.
+    if (!isCreditOrder) {
+      this.eventEmitter?.emit?.(ORDER_BALANCE_CHANGED_EVENT, {
+        store_id: input.storeId,
+        order_id: order.id,
       });
     }
 

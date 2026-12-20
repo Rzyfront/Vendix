@@ -237,6 +237,11 @@ export class AdminTablesSseService {
   readonly hasSnapshot = signal<boolean>(false);
   readonly lastEventAt = signal<Date | null>(null);
   /**
+   * QUI-1328 — snapshots recibidos. El stream manda uno al conectar: desde el
+   * segundo de una misma visita, hubo un corte y lo leído antes puede ser viejo.
+   */
+  readonly snapshotCount = signal(0);
+  /**
    * Último llamado al mesero (`table_call_waiter`) con su `table_id`.
    * Lo consume el floor-map para el destello dorado de 1s. Null hasta
    * el primer llamado; si el evento no trae `table_id` se ignora.
@@ -413,6 +418,7 @@ export class AdminTablesSseService {
    */
   private applyEvent(event: AdminTablesEvent): void {
     if (event.type === 'snapshot') {
+      this.snapshotCount.update((n) => n + 1);
       this.applySnapshot(event.data);
       return;
     }

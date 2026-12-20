@@ -281,6 +281,74 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     expect(component.orders().map((o) => o.id)).toEqual([4]);
   });
 
+  describe('orden por título', () => {
+    const header = (label: string): HTMLElement =>
+      Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('thead th')).find(
+        (th) => th.textContent?.trim() === label,
+      )!;
+    const tap = (label: string): void => {
+      header(label).click();
+      TestBed.tick();
+    };
+    const sort = (): unknown[] => [lastQuery().sort_by, lastQuery().sort_order];
+
+    it('«Cliente» no ordena: no pide nada ni deja la lista cargando', () => {
+      expect(header('Cliente').classList).not.toContain('sortable-header');
+      tap('Cliente');
+      expect(getOrders).toHaveBeenCalledTimes(1);
+      expect(component.loading()).toBeFalse();
+    });
+
+    it('«Estado» pasa por ascendente, descendente y de vuelta a lo más reciente', () => {
+      const table = fixture.nativeElement.querySelector('app-table');
+      tap('Estado');
+      expect(sort()).toEqual(['state', 'asc']);
+      tap('Estado');
+      expect(sort()).toEqual(['state', 'desc']);
+      tap('Estado');
+      expect(sort()).toEqual(['created_at', 'desc']);
+      expect(fixture.nativeElement.querySelector('app-table')).toBe(table);
+    });
+
+    it('«Limpiar» también quita el orden, en la consulta y en la tabla', () => {
+      tap('Orden');
+      tap('Orden');
+      expect(sort()).toEqual(['order_number', 'desc']);
+      component.clearFilters();
+      TestBed.tick();
+      expect(sort()).toEqual(['created_at', 'desc']);
+      tap('Orden');
+      expect(sort()).toEqual(['order_number', 'asc']);
+    });
+
+    it('si la lista quedó vacía y vuelve, la tabla retoma el orden pedido', () => {
+      tap('Orden');
+      getOrders.and.callFake(() => page([]));
+      component.setQuickFilter('unpaid');
+      TestBed.tick();
+      expect(fixture.nativeElement.querySelector('app-table')).toBeNull();
+      getOrders.and.callFake(() => page([row(1)]));
+      component.setQuickFilter('all');
+      TestBed.tick();
+      expect(sort()).toEqual(['order_number', 'asc']);
+      tap('Orden');
+      expect(sort()).toEqual(['order_number', 'desc']);
+    });
+  });
+
+  it('un rechazo del backend (200 con success:false) avisa y no bloquea la lista', () => {
+    spyOn(console, 'error');
+    getOrders.and.returnValue(of({ success: false, message: 'error' }));
+    component.setQuickFilter('unpaid');
+    expect(component.loading()).toBeFalse();
+    expect(toast.error).toHaveBeenCalledOnceWith(
+      'No se pudieron cargar las órdenes. Intenta de nuevo.',
+    );
+    getOrders.and.callFake(() => page([row(6)]));
+    component.setQuickFilter('all');
+    expect(component.orders().map((o) => o.id)).toEqual([6]);
+  });
+
   it('si la relectura falla conserva lo visible, sin avisos', () => {
     getOrders.and.returnValue(throwError(() => new Error('offline')));
     liveEvent();
@@ -352,8 +420,12 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
         format: (v: number) => string;
       };
       currency.format = () => '$1.250.000';
-      // 398 px: una mitad de «Mi restaurante» con la ventana en 1024 px.
-      Object.assign(el().style, { width: '398px', height: '420px' });
+      // 398 px: una mitad de «Mi restaurante» con la ventana en 1024 px. Fijo en
+      // pantalla: `app-table` pinta sus filas al ser visible (`@defer (on
+      // viewport)`) y en la corrida completa queda bajo lo que dejan otros specs.
+      Object.assign(el().style, {
+        position: 'fixed', top: '0', left: '0', width: '398px', height: '420px',
+      });
       TestBed.tick();
       for (let i = 0; i < 60 && cells(1).length === 0; i++) {
         await new Promise((done) => requestAnimationFrame(done));
@@ -381,6 +453,27 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       expect(client.textContent?.trim()).toBe(LONG_NAME);
       expect(client.scrollWidth).toBeGreaterThan(client.clientWidth);
       expect(getComputedStyle(client).textOverflow).toBe('ellipsis');
+    });
+
+    it('el saldo pendiente se resalta y las celdas son compactas a cualquier ancho', () => {
+      const color = (cell: Element): string => getComputedStyle(cell).color;
+      expect(color(cells(6)[0])).not.toBe(color(cells(5)[0]));
+      // Relleno de 0.375rem × 0.5rem también por debajo de 768 px.
+      const td = getComputedStyle(cells(1)[0].closest('td')!);
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      expect(parseFloat(td.paddingTop)).toBeCloseTo(0.375 * rem, 1);
+      expect(parseFloat(td.paddingLeft)).toBeCloseTo(0.5 * rem, 1);
+    });
+
+    it('ordenar vuelve arriba sin quitar las filas de la pantalla', () => {
+      const scroller = el().querySelector<HTMLElement>('.table-container')!;
+      scroller.scrollTop = 300;
+      getOrders.and.returnValue(new Subject<unknown>());
+      el().querySelector<HTMLElement>('thead th')!.click();
+      TestBed.tick();
+      expect(scroller.isConnected).toBeTrue();
+      expect(scroller.scrollTop).toBe(0);
+      expect(cells(1).length).toBe(20);
     });
 
     it('un solo contenedor se desplaza en los dos ejes y los títulos quedan fijos', () => {
@@ -415,7 +508,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     });
 
     it('en tablet el panel de Filtros se ancla a la derecha y no se sale', () => {
-      Object.assign(el().style, { position: 'fixed', right: '0', top: '0' });
+      Object.assign(el().style, { left: 'auto', right: '0' });
       spyOnProperty(window, 'innerWidth', 'get').and.returnValue(800);
       el().querySelector<HTMLElement>('.filters-trigger')!.click();
       TestBed.tick();

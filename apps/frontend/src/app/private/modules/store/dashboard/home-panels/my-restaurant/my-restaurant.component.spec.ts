@@ -1,5 +1,6 @@
 import {
   Component,
+  forwardRef,
   inject,
   input,
   output,
@@ -17,9 +18,19 @@ import { TablesFloorPageComponent } from '../../../restaurant-ops/tables/pages/t
 import { HomePanelService } from '../home-panel.service';
 import { MyRestaurantComponent } from './my-restaurant.component';
 
-@Component({ selector: 'app-tables-floor-page', standalone: true, template: 'mesas' })
+@Component({
+  selector: 'app-tables-floor-page',
+  standalone: true,
+  template: 'mesas',
+  // La vista lo busca por la clase real (`viewChild`).
+  providers: [
+    { provide: TablesFloorPageComponent, useExisting: forwardRef(() => FloorStubComponent) },
+  ],
+})
 class FloorStubComponent {
   readonly embedded = input(false);
+  readonly statsLabel = signal('3 disponibles · 2 ocupadas');
+  readonly refitFloor = jasmine.createSpy('refitFloor');
 }
 
 @Component({ selector: 'app-orders-list', standalone: true, template: 'ordenes' })
@@ -84,6 +95,13 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
     expect(child(OrdersStubComponent).embedded).toBeTrue();
     expect(child(OrdersStubComponent).canCreateKitchenFire()).toBeTrue();
     expect(child(OrdersStubComponent).canBulkOperations()).toBeFalse();
+  });
+
+  it('los totales de mesas van en la fila del título, que sigue viva', async () => {
+    expect(q('tables-stats')!.textContent?.trim()).toBe('3 disponibles · 2 ocupadas');
+    child(FloorStubComponent).statsLabel.set('2 disponibles · 3 ocupadas');
+    await fixture.whenStable();
+    expect(q('tables-stats')!.textContent?.trim()).toBe('2 disponibles · 3 ocupadas');
   });
 
   it('la barra de pestañas solo se ve por debajo de 1024 px (display calculado)', () => {

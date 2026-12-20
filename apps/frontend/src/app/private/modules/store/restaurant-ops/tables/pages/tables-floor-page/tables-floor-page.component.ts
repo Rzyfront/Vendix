@@ -369,6 +369,16 @@ export class TablesFloorPageComponent implements OnInit {
     };
   });
 
+  /** QUI-1328 — totales en una línea para la vista que la incrusta. */
+  readonly statsLabel = computed(() => {
+    const { available, occupied, reserved, cleaning } = this.stats();
+    const blocked = reserved + cleaning;
+    return (
+      `${available} disponibles · ${occupied} ocupadas` +
+      (blocked > 0 ? ` · ${blocked} reservadas o en limpieza` : '')
+    );
+  });
+
   constructor() {
     // «Mis entregas» en vivo: mientras es la vista activa, los eventos de
     // mesas y del KDS (plato listo, entregado, línea nueva…) de MIS mesas
@@ -411,9 +421,7 @@ export class TablesFloorPageComponent implements OnInit {
           (e) =>
             e != null &&
             (e.type.startsWith('kitchen.') ||
-              OCCUPIED_TABLE_EVENTS.has(e.type) ||
-              // Sin sondeo, al reconectar se recupera lo que pasó en el corte.
-              (e.type === 'snapshot' && this.embedded())),
+              OCCUPIED_TABLE_EVENTS.has(e.type)),
         ),
       ),
       toObservable(this.kdsSse.lastEvent).pipe(
@@ -428,9 +436,20 @@ export class TablesFloorPageComponent implements OnInit {
       filter(() => this.view() === 'occupied'),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
     );
-    merge(occupiedLive$, this.refreshOccupied$)
+    // Incrustada, al reconectar se recupera lo que pasó en el corte, en
+    // cualquier pestaña: estados del plano, conteos y cuentas.
+    const snapshotsBefore = this.adminTablesSseService.snapshotCount();
+    const reconnected$ = toObservable(this.adminTablesSseService.snapshotCount).pipe(
+      filter((count) => this.embedded() && count > snapshotsBefore + 1),
+    );
+    merge(
+      merge(occupiedLive$, this.refreshOccupied$).pipe(
+        filter(() => this.view() === 'occupied'),
+      ),
+      reconnected$,
+    )
       .pipe(
-        filter(() => this.view() === 'occupied' && !this.isLoading()),
+        filter(() => !this.isLoading()),
         switchMap(() =>
           this.tablesService.getFloorMap().pipe(
             tap(() => this.floorFailed.set(false)),
@@ -439,7 +458,12 @@ export class TablesFloorPageComponent implements OnInit {
         ),
         takeUntilDestroyed(),
       )
-      .subscribe();
+      .subscribe(() => {
+        // Solo se llega aquí en «Mis entregas» tras una reconexión.
+        if (this.view() === 'deliveries' && this.deliveriesBusy() == null) {
+          this.loadDeliveries({ silent: true });
+        }
+      });
   }
 
   ngOnInit(): void {
