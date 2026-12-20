@@ -407,6 +407,8 @@ export class SchedulingAgendaPageComponent {
       view: this.view,
       pickedAnchor: this.pickedAnchor,
     });
+    // En celular la caja de búsqueda solo se pinta abierta: una búsqueda recordada debe verse.
+    this.mobileSearchOpen.set(!!this.search());
     // «Mostrar canceladas» ya se guarda por usuario: manda esa preferencia.
     this.filterValues.update((values) => {
       const next: FilterValues = { ...values };

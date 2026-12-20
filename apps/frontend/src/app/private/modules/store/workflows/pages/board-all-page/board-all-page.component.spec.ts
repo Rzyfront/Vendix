@@ -146,4 +146,19 @@ describe('BoardAllPageComponent', () => {
     expect(api.getBoard.calls.allArgs()).toEqual([[{ definition_id: 1, overdue: true }]]);
     expect(fixture.componentInstance.definition()).toBe('1');
   });
+
+  it('vuelve a «Todos» si el flujo o la sede recordados ya no están entre las opciones', async () => {
+    await render();
+    fixture.componentInstance.onDefinition('1');
+    fixture.componentInstance.onLocation('1');
+    await render();
+    fixture.destroy();
+    api.getBoard.calls.reset();
+    api.getFilters.and.returnValue(of({ definitions: [], roles: [{ id: 2, name: 'manager' }], locations: [] }));
+    fixture = TestBed.createComponent(BoardAllPageComponent);
+    await render();
+    expect(fixture.componentInstance.definition()).toBe('all');
+    expect(fixture.componentInstance.location()).toBe('all');
+    expect(api.getBoard.calls.mostRecent().args).toEqual([{}]);
+  });
 });

@@ -528,4 +528,19 @@ describe('Agenda en el Panel principal', () => {
     expect(api.getCalendar.calls.mostRecent().args[0]).toEqual(before);
     expect(before).toEqual(jasmine.objectContaining({ types: ['booking'], search: 'ana' }));
   });
+
+  it('en celular la búsqueda recordada vuelve con su caja abierta', () => {
+    setup(SOURCES, true);
+    const first = TestBed.createComponent(SchedulingAgendaPageComponent);
+    first.detectChanges();
+    expect(first.componentInstance.mobileSearchOpen()).toBeFalse();
+    first.componentInstance.onSearch('ana');
+    first.detectChanges();
+    first.destroy();
+
+    const back = TestBed.createComponent(SchedulingAgendaPageComponent);
+    back.detectChanges();
+    expect(back.componentInstance.search()).toBe('ana');
+    expect(back.componentInstance.mobileSearchOpen()).toBeTrue();
+  });
 });

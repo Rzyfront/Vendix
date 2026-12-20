@@ -212,6 +212,7 @@ export class BoardAllPageComponent implements OnInit {
             toOptions('Todos los roles', f.roles.map((r) => ({ ...r, name: roleName(r.name) }))),
           );
           this.locationOptions.set(toOptions('Todas las sedes', f.locations));
+          this.dropStaleFilters();
         },
         // Only the filter options: the board below reports its own load error.
         error: () => undefined,
@@ -222,6 +223,28 @@ export class BoardAllPageComponent implements OnInit {
       .changes()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.load(true));
+  }
+
+  /**
+   * Un filtro recordado del Panel principal puede apuntar a un flujo, rol o
+   * sede que ya no llega en las opciones (p. ej. desactivado): vuelve a «Todos»
+   * para no dejar el selector en blanco con el filtro aplicado.
+   */
+  private dropStaleFilters(): void {
+    const pairs = [
+      [this.definition, this.definitionOptions()],
+      [this.role, this.roleOptions()],
+      [this.location, this.locationOptions()],
+    ] as const;
+    let changed = false;
+    for (const [value, options] of pairs) {
+      if (value() !== ALL_OPTION && !options.some((o) => o.value === value())) {
+        value.set(ALL_OPTION);
+        changed = true;
+      }
+    }
+    // Si el tablero ya se pidió con el filtro viejo, se vuelve a pedir.
+    if (changed && this.requestSeq > 0) this.load();
   }
 
   onDefinition(value: unknown): void {
