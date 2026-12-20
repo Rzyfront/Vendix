@@ -1,0 +1,102 @@
+import { NgClass } from '@angular/common';
+import { Component, computed, input, output, signal, viewChild } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { interval } from 'rxjs';
+import {
+  BadgeComponent,
+  ButtonComponent,
+  EmptyStateComponent,
+  IconComponent,
+  InputsearchComponent,
+  SpinnerComponent,
+} from '../../../../../../../shared/components/index';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { Table } from '../../interfaces';
+import { formatClockDuration } from '../../../../reservations/components/service-stations/station-clock.util';
+import {
+  buildOccupiedCards,
+  groupOccupiedCardsByZone,
+  OCCUPIED_STATUS_META,
+  OccupiedStatus,
+  occupiedStatusFilters,
+  searchOccupiedCards,
+} from '../../utils/occupied-tables.util';
+
+/**
+ * QUI-1326 — «Ocupadas»: las mesas con cuenta abierta en tarjetas, con el
+ * lenguaje visual de Servicios › Estaciones (filtros por estado, secciones por zona y
+ * tarjetas con «Ver cuenta» y engranaje).
+ */
+@Component({
+  selector: 'app-occupied-tables-board',
+  standalone: true,
+  imports: [
+    NgClass,
+    BadgeComponent,
+    ButtonComponent,
+    CurrencyPipe,
+    EmptyStateComponent,
+    IconComponent,
+    InputsearchComponent,
+    SpinnerComponent,
+  ],
+  templateUrl: './occupied-tables-board.component.html',
+})
+export class OccupiedTablesBoardComponent {
+  readonly tables = input.required<Table[]>();
+  readonly loading = input(false);
+  readonly failed = input(false);
+
+  /** Abrir la cuenta: tocar la tarjeta o «Ver cuenta». */
+  readonly tableClicked = output<Table>();
+  /** Engranaje: opciones rápidas de la mesa. */
+  readonly tableOptions = output<Table>();
+  readonly retry = output<void>();
+
+  /** Un solo reloj por segundo para los cronómetros de todas las tarjetas. */
+  private readonly now = signal(Date.now());
+
+  private readonly searchBox = viewChild(InputsearchComponent);
+
+  readonly search = signal('');
+  readonly statusFilter = signal<OccupiedStatus | 'all'>('all');
+  readonly statusMeta = OCCUPIED_STATUS_META;
+
+  readonly cards = computed(() => buildOccupiedCards(this.tables()));
+  private readonly foundCards = computed(() =>
+    searchOccupiedCards(this.cards(), this.search()),
+  );
+  readonly filters = computed(() =>
+    occupiedStatusFilters(this.foundCards(), this.statusFilter()),
+  );
+  readonly visibleCards = computed(() => {
+    const status = this.statusFilter();
+    return status === 'all'
+      ? this.foundCards()
+      : this.foundCards().filter((card) => card.status === status);
+  });
+
+  readonly groups = computed(() => groupOccupiedCardsByZone(this.visibleCards()));
+
+  constructor() {
+    interval(1000)
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.now.set(Date.now()));
+  }
+
+  elapsed(openedAt: number): string {
+    return formatClockDuration(this.now() - openedAt);
+  }
+
+  /** Teclado sobre la tarjeta; sin `preventDefault`, Espacio desplaza la página. */
+  openFromKeyboard(event: Event, table: Table): void {
+    event.preventDefault();
+    this.tableClicked.emit(table);
+  }
+
+  clearFilters(): void {
+    this.statusFilter.set('all');
+    this.search.set('');
+    this.searchBox()?.setValue('');
+  }
+}
