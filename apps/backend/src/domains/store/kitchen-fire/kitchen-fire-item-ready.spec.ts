@@ -81,6 +81,7 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     );
     return {
       service,
+      prisma,
       state,
       sessions,
       emitter,
@@ -184,6 +185,63 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       expect(await code(item.service.markTicketItemReady(1))).toBe(expected);
       expect(await code(build(status, [ready]).service.markTicketItemReady(1))).toBe(expected);
     }
+  });
+
+  it.each([
+    ['cancelado al marcarlo', 'markTicketItemReady', 'in_preparation', 'cancelled'],
+    ['entregado al desmarcarlo', 'unmarkTicketItemReady', 'ready', 'delivered'],
+  ] as const)('no revive un plato %s desde otra pantalla', async (_label, action, before, after) => {
+    const t = build('in_preparation', [
+      { id: 1, status: before },
+      { id: 2, status: 'in_preparation' },
+    ]);
+    // La otra pantalla commitea entre la lectura bajo lock y el UPDATE.
+    const write = t.prisma.kitchen_ticket_items.updateMany.getMockImplementation();
+    t.prisma.kitchen_ticket_items.updateMany.mockImplementationOnce((args: any) => {
+      t.state.items[0].status = after;
+      return write(args);
+    });
+
+    const err = await t.service[action](1).catch((e: any) => e);
+    expect(err.errorCode).toBe('KITCHEN_TICKET_ITEM_CHANGED');
+    expect(err.getStatus()).toBe(409);
+    expect(t.statuses()).toEqual([after, 'in_preparation']);
+    expect(t.events()).toEqual([]);
+  });
+
+  it('cancelar desde la orden el último plato sin terminar deja listo el ticket por el camino de «Listo»', async () => {
+    const t = build('in_preparation', [
+      { id: 1, status: 'ready' },
+      { id: 2, status: 'cancelled' },
+    ]);
+    await t.service.emitTicketUpdatedEvent(40);
+    expect(t.state.status).toBe('ready');
+    expect(t.events()).toEqual(['ticket.ready']);
+    expect(t.emitter.emit).toHaveBeenCalledWith(
+      'kitchen.ticket_ready',
+      expect.objectContaining({ ticket_id: 40 }),
+    );
+  });
+
+  it('con otro plato en preparación, o sin ninguno listo, solo avisa el cambio', async () => {
+    for (const other of ['in_preparation', 'delivered']) {
+      const t = build('in_preparation', [
+        { id: 1, status: other === 'delivered' ? 'cancelled' : 'ready' },
+        { id: 2, status: other },
+      ]);
+      await t.service.emitTicketUpdatedEvent(40);
+      expect(t.state.status).toBe('in_preparation');
+      expect(t.events()).toEqual(['ticket.updated']);
+    }
+  });
+
+  it('devolver a preparación un ticket listo no revive el plato ya entregado', async () => {
+    const t = build('ready', [
+      { id: 1, status: 'delivered' },
+      { id: 2, status: 'ready' },
+    ]);
+    await t.service.revertTicket(40);
+    expect(t.statuses()).toEqual(['delivered', 'in_preparation']);
   });
 
   it('volver a pendiente un ticket en preparación no revive el plato que el mesero ya entregó', async () => {

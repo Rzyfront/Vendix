@@ -110,7 +110,7 @@
             class="kds-card__toggle"
             [attr.aria-pressed]="isDishDone(item)"
             [attr.title]="isDishDone(item) ? 'Desmarcar plato' : 'Marcar plato como listo'"
-            [disabled]="isMutating()"
+            [disabled]="isItemBusy(item)"
             (click)="$event.stopPropagation(); onToggleItem(item)"
             (keydown)="$event.stopPropagation()"
             data-testid="kds-item-toggle"

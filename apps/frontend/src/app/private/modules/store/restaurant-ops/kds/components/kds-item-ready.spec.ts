@@ -105,10 +105,18 @@ describe('KDS — plato por plato', () => {
     expect(toggled).toEqual([1, 2]);
     expect(opened).not.toHaveBeenCalled();
 
-    fixture.componentRef.setInput('isMutating', true);
+    // Una marca en vuelo bloquea solo su plato.
+    fixture.componentRef.setInput('mutatingItemIds', new Set([2]));
     fixture.detectChanges();
     all(el, 'kds-item-toggle')[1].click();
     expect(toggled).toEqual([1, 2]);
+    all(el, 'kds-item-toggle')[0].click();
+    expect(toggled).toEqual([1, 2, 1]);
+
+    fixture.componentRef.setInput('isMutating', true);
+    fixture.detectChanges();
+    all(el, 'kds-item-toggle')[0].click();
+    expect(toggled).toEqual([1, 2, 1]);
   });
 
   it('tarjeta: pendiente se puede marcar salvo que falte una receta; cerrado, nunca', () => {
@@ -122,6 +130,17 @@ describe('KDS — plato por plato', () => {
     for (const status of ['delivered', 'cancelled', 'expired'] as const) {
       expect(count(ticket([dish(1, { status: 'ready' })], status))).toBe(0);
     }
+  });
+
+  it('ticket listo: la tarjeta no desmarca, el detalle sí', () => {
+    const ready = ticket([dish(1, { status: 'ready' }), dish(2, { status: 'ready' })], 'ready');
+    const card = render(KdsTicketCardComponent, ready).fixture;
+    expect(all(card.nativeElement, 'kds-item-toggle').length).toBe(0);
+
+    const { fixture, toggled } = render(KdsTicketDetailModalComponent, ready);
+    all(document, 'kds-detail-item-toggle')[0].click();
+    expect(toggled).toEqual([1]);
+    fixture.destroy();
   });
 
   it('detalle: mismo contador y botón por plato', () => {

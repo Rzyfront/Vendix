@@ -145,6 +145,8 @@ export class KdsTicketCardComponent {
   readonly cancelDisabledReason =
     'Solo un encargado puede cancelar tickets de cocina';
   readonly isMutating = input<boolean>(false);
+  /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
+  readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
   readonly showDelivered = input<boolean>(true);
   /** Shared millisecond clock pushed down by the board's single ticker. */
   readonly now = input<number>(Date.now());
@@ -373,12 +375,20 @@ export class KdsTicketCardComponent {
   readonly dishProgress = computed(() => dishProgress(this.ticket()));
   readonly isDishDone = isDishDone;
 
+  /**
+   * En «Listo» la tarjeta no desmarca: devolvería todo el ticket a preparación.
+   * Esa reversa vive solo en el modal de detalle, con confirmación.
+   */
   canToggleItem(item: KitchenTicketItem): boolean {
-    return canToggleDish(this.ticket(), item);
+    return this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item);
+  }
+
+  isItemBusy(item: KitchenTicketItem): boolean {
+    return this.isMutating() || this.mutatingItemIds().has(item.id);
   }
 
   onToggleItem(item: KitchenTicketItem): void {
-    if (this.isMutating() || !this.canToggleItem(item)) return;
+    if (this.isItemBusy(item) || !this.canToggleItem(item)) return;
     this.toggleItemClicked.emit(item);
   }
 

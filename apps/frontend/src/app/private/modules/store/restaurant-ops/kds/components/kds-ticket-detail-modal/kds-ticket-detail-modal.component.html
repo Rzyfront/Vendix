@@ -140,7 +140,7 @@
                 [class.is-done]="isDishDone(item)"
                 [attr.aria-pressed]="isDishDone(item)"
                 [attr.aria-label]="(item.product?.name || 'Plato') + ': marcar como listo'"
-                [disabled]="isMutating()"
+                [disabled]="isItemBusy(item)"
                 (click)="onToggleItem(item)"
                 data-testid="kds-detail-item-toggle"
               >

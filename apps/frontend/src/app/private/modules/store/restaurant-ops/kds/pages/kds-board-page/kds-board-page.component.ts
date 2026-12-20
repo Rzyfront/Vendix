@@ -14,7 +14,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router } from '@angular/router';
-import { catchError, filter } from 'rxjs/operators';
+import { catchError, filter, finalize } from 'rxjs/operators';
 import { forkJoin, of } from 'rxjs';
 import {
   DialogService,
@@ -289,6 +289,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   /** Track which ticket ids are mid-mutation so cards can disable buttons. */
   readonly mutatingIds = signal<Set<number>>(new Set());
+  /** QUI-1327 — platos con una marca en vuelo (no bloquean a sus hermanos). */
+  readonly mutatingItemIds = signal<ReadonlySet<number>>(new Set<number>());
 
   /**
    * Baseline por ticket capturado al iniciar la mutación. El spinner se
@@ -1274,9 +1276,61 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   /** QUI-1327 — toca un plato: queda listo; si ya lo estaba, se desmarca. */
   toggleTicketItem(item: KitchenTicketItem): void {
-    this.runMutation(item.kitchen_ticket_id, () =>
-      this.ticketsService.setItemReady(item.id, item.status !== 'ready'),
-    );
+    const ticketId = item.kitchen_ticket_id;
+    const status = this.tickets().find((t) => t.id === ticketId)?.status;
+    const ready = item.status !== 'ready';
+    const request = () => this.ticketsService.setItemReady(item.id, ready);
+    // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
+    // el ticket entero para no iniciarlo dos veces.
+    if (status === 'pending') {
+      this.runMutation(ticketId, request);
+      return;
+    }
+    if (ready || status !== 'ready') {
+      this.runItemMutation(item, request);
+      return;
+    }
+    this.dialogService
+      .confirm({
+        title: 'Desmarcar plato',
+        message: `El ticket #${ticketId} ya está listo. Si desmarcas este plato, todo el ticket vuelve a preparación.`,
+        confirmText: 'Desmarcar plato',
+        cancelText: 'Volver',
+        confirmVariant: 'primary',
+      })
+      .then((confirmed) => {
+        if (confirmed) this.runItemMutation(item, request);
+      });
+  }
+
+  /** QUI-1327 — como `runMutation`, pero bloquea solo el plato tocado. */
+  private runItemMutation(
+    item: KitchenTicketItem,
+    obsFactory: () => import('rxjs').Observable<KitchenTicket>,
+  ): void {
+    if (!this.stationsService.canManageTickets()) {
+      this.sessionGateOpen.set(true);
+      return;
+    }
+    if (this.mutatingItemIds().has(item.id)) return;
+    this.mutatingItemIds.update((ids) => new Set(ids).add(item.id));
+    obsFactory()
+      .pipe(
+        finalize(() =>
+          this.mutatingItemIds.update(
+            (ids) => new Set([...ids].filter((id) => id !== item.id)),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (confirmedTicket) => {
+          if (confirmedTicket?.id === item.kitchen_ticket_id) {
+            this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
+          }
+        },
+        error: (err: unknown) => this.onMutationError(err),
+      });
   }
 
   cancelTicket(ticket: KitchenTicket): void {
