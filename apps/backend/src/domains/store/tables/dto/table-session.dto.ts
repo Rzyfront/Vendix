@@ -5,6 +5,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   MaxLength,
@@ -223,6 +224,31 @@ export class ReassignTableSessionDto {
   @Type(() => Number)
   @Min(1)
   target_table_id!: number;
+}
+
+/**
+ * Hotfix «asignar mesa desde el detalle de la orden»: pasa una orden abierta
+ * (cualquier canal) a consumo en el local sobre una mesa disponible.
+ * `expected_shipping_cost` es el envío que la persona vio en la
+ * confirmación: si cambió entretanto, el servidor responde 409 en vez de
+ * quitar un monto distinto al mostrado.
+ */
+export class AssignOrderToTableDto {
+  @IsInt()
+  @Type(() => Number)
+  @Min(1)
+  order_id!: number;
+
+  @IsInt()
+  @Type(() => Number)
+  @Min(1)
+  target_table_id!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expected_shipping_cost?: number;
 }
 
 /**
