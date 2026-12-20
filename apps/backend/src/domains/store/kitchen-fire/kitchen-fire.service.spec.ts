@@ -242,6 +242,7 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
   it('item cancellation leaves a shared ticket active until its sibling leaves', async () => {
     const { service } = harness('pending');
     const tx: any = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
       kitchen_ticket_items: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         count: jest.fn().mockResolvedValue(1),
@@ -249,10 +250,68 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
       kitchen_tickets: { update: jest.fn() },
     };
     await expect(service.cancelTicketItemInTx(tx, 55, 77)).resolves.toBe('updated');
+    // QUI-1327 — orden de locks ticket → ítem, igual que marcar un plato.
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.kitchen_ticket_items.updateMany.mock.invocationCallOrder[0],
+    );
     expect(tx.kitchen_tickets.update).not.toHaveBeenCalled();
     expect(tx.kitchen_ticket_items.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { kitchen_ticket_id: 55, order_item_id: 77, status: 'pending' },
     }));
+  });
+
+  describe('QUI-1327 — ticket con A entregado y B vivo', () => {
+    const A = 77;
+    const B = 78;
+    /** `late`: el mesero entrega A después de la lectura inicial del ticket. */
+    const withDelivered = (status: 'pending' | 'in_preparation', late = false) => {
+      const h = harness(status);
+      h.prisma.kitchen_tickets.findFirst.mockResolvedValue({
+        id: 55, order_id: 100, store_id: 1, kds_id: 2, status,
+        items: [
+          { id: 501, order_item_id: A, status: late ? status : 'delivered' },
+          { id: 502, order_item_id: B, status },
+        ],
+      });
+      h.tx.kitchen_ticket_items.findMany.mockImplementation(async ({ where }: any) =>
+        where.status === 'delivered' ? [{ id: 501 }] : [],
+      );
+      const leaf = { organization_id: 3, product_variant_id: null, unit_cost: 5 };
+      const consumed: Record<number, any> = {
+        [A]: { ...leaf, product_id: 400, quantity_change: -2, total_cost: 10 },
+        [B]: { ...leaf, product_id: 401, quantity_change: -3, total_cost: 15 },
+      };
+      h.tx.inventory_transactions.findMany.mockImplementation(
+        async ({ where }: any) => [consumed[where.order_item_id]],
+      );
+      h.tx.order_items.findMany.mockImplementation(async ({ where }: any) =>
+        where.id.in.map((id: number) => ({ id })),
+      );
+      return h;
+    };
+
+    it.each([
+      ['in_preparation', 'reuse', false],
+      ['pending', undefined, false],
+      ['in_preparation', 'reuse', true],
+    ] as const)('cancelar desde %s (%s, entrega tardía: %s) devuelve solo los insumos de B', async (status, disposition, late) => {
+      const { service, stock, tx, accounting, orderSync } = withDelivered(status, late);
+      await service.cancelTicket(55, disposition);
+
+      expect(stock.updateStock.mock.calls.map(([p]: any) => [p.product_id, p.quantity_change])).toEqual([[401, 3]]);
+      expect(tx.audit_logs.create).toHaveBeenCalledTimes(1);
+      expect(accounting.onPreparedDishDisposition.mock.calls.map(([e]: any) => [e.order_item_id, e.total_cost])).toEqual([[B, 15]]);
+      expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+        tx, expect.objectContaining({ orderItemIds: [B] }),
+      );
+    });
+
+    it('a merma tampoco reclasifica el costo de A', async () => {
+      const { service, stock, accounting } = withDelivered('in_preparation');
+      await service.cancelTicket(55, 'waste');
+      expect(stock.updateStock).not.toHaveBeenCalled();
+      expect(accounting.onPreparedDishDisposition.mock.calls.map(([e]: any) => e.order_item_id)).toEqual([B]);
+    });
   });
 
   it('H2 — cancelling a remake ticket refunds only its own consumption, not the original ticket\'s', async () => {
@@ -2737,6 +2796,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
           inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
           kitchen_ticket_items: {
             updateMany: jest.fn().mockResolvedValue({}),
+            findMany: jest.fn().mockResolvedValue([]),
           },
           order_items: { findMany: jest.fn().mockResolvedValue([]) },
         }),

@@ -44,6 +44,8 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   POST /api/store/kitchen-fire/tickets/:id/ready
  *   POST /api/store/kitchen-fire/tickets/:id/delivered
  *   POST /api/store/kitchen-fire/tickets/:id/cancel
+ *   POST /api/store/kitchen-fire/ticket-items/:id/ready
+ *   POST /api/store/kitchen-fire/ticket-items/:id/undo-ready
  *
  * Permission policy:
  *   - POST /           → store:kitchen_fire:create
@@ -369,6 +371,25 @@ export class KitchenFireController {
   async deliverTicketItem(@Param('id', ParseIntPipe) id: number) {
     const ticket = await this.kitchenFireService.deliverTicketItem(id);
     return this.responseService.success(ticket, 'Producto entregado');
+  }
+
+  /**
+   * QUI-1327 — marca UN plato como listo. Con el último, el ticket pasa a
+   * listo igual que con `tickets/:id/ready`.
+   */
+  @Post('ticket-items/:id/ready')
+  @Permissions('store:kitchen_fire:update')
+  async readyTicketItem(@Param('id', ParseIntPipe) id: number) {
+    const ticket = await this.kitchenFireService.markTicketItemReady(id);
+    return this.responseService.success(ticket, 'Plato listo');
+  }
+
+  /** QUI-1327 — desmarca un plato marcado por error. */
+  @Post('ticket-items/:id/undo-ready')
+  @Permissions('store:kitchen_fire:update')
+  async undoReadyTicketItem(@Param('id', ParseIntPipe) id: number) {
+    const ticket = await this.kitchenFireService.unmarkTicketItemReady(id);
+    return this.responseService.success(ticket, 'Plato de nuevo en preparación');
   }
 
   @Post('tickets/:id/cancel')

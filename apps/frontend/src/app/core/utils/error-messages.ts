@@ -1410,6 +1410,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El ticket ya está en preparación.',
   KITCHEN_TICKET_ALREADY_READY:
     'El ticket ya está listo para entregar.',
+  KITCHEN_TICKET_ITEM_CHANGED:
+    'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
   KITCHEN_TICKET_NO_RECIPE:

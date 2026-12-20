@@ -85,61 +85,41 @@
     </div>
   }
 
+  <!-- QUI-1327 — avance plato por plato. -->
+  @if (dishProgress(); as p) {
+    <p class="kds-card__progress" [class.is-complete]="p.done === p.total" data-testid="kds-card-progress">
+      <app-icon name="circle-check" [size]="12" /> {{ p.done }} de {{ p.total }} listos
+    </p>
+  }
+
   <!-- Items -->
   <ul class="kds-card__items">
     @for (item of ticket().items; track trackByItemId($index, item)) {
       <li
         class="kds-card__item"
         [class.kds-card__item--no-recipe]="!itemHasRecipe(item)"
+        [class.kds-card__item--done]="isDishDone(item)"
+        [class.kds-card__item--cancelled]="item.status === 'cancelled'"
       >
-        <div class="kds-card__item-line">
-          <span class="kds-card__qty">×{{ item.quantity }}</span>
-          <span class="kds-card__name">
-            {{ item.product?.name || ('Producto #' + item.product_id) }}
-          </span>
-          <!-- El rótulo de empaque respeta el plato individual en mesa y la orden en mostrador/envío. -->
-          @if (itemDeliveryBadge(item); as label) {
-            <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
-              <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
-            </app-badge>
-          }
-          <!-- QUI-1278 — línea que no se prepara: «Por entregar» / «Entregado». -->
-          @if (item.is_delivery_only) {
-            @if (item.status === 'delivered') {
-              <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
-                <app-icon name="check-circle" [size]="10" /> Entregado
-              </app-badge>
-            } @else {
-              <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
-                <app-icon name="package-check" [size]="10" /> Por entregar
-              </app-badge>
-            }
-          } @else if (!itemHasRecipe(item)) {
-            <app-badge variant="warning" size="xs" title="Este plato no tiene receta activa">
-              <app-icon name="alert-triangle" [size]="10" /> Sin receta
-            </app-badge>
-          } @else if (itemUrgency(item) === 'danger') {
-            <app-badge variant="error" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min superado'">
-              <app-icon name="alert-triangle" [size]="10" /> Vencido
-            </app-badge>
-          } @else if (itemUrgency(item) === 'warning') {
-            <app-badge variant="warning" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min'">
-              <app-icon name="clock" [size]="10" /> Demorado
-            </app-badge>
-          }
-        </div>
-        <!--
-          CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante va como SUB-LÍNEA propia
-          bajo el nombre, NUNCA concatenada (el name es flex:1 sin wrap: "Pollo —
-          Picante" + 2 badges cortaría el nombre o empujaría la urgencia fuera de
-          vista). Mismo patrón que .kds-card__notes, fuera del flex row. El
-          <span class="sr-only"> evita que un lector de pantalla oiga "Pollo…
-          Picante" indistinguible de un segundo plato.
-        -->
-        @if (item.variant_label) {
-          <p class="kds-card__variant">
-            <span class="sr-only">Variante: </span>{{ item.variant_label }}
-          </p>
+        <!-- QUI-1327 — el renglón del plato es un botón grande: tocarlo lo
+             marca listo (o lo desmarca). Si no aplica, es texto como antes y
+             el toque abre el detalle. -->
+        @if (canToggleItem(item)) {
+          <button
+            type="button"
+            class="kds-card__toggle"
+            [attr.aria-pressed]="isDishDone(item)"
+            [attr.title]="isDishDone(item) ? 'Desmarcar plato' : 'Marcar plato como listo'"
+            [disabled]="isItemBusy(item)"
+            (click)="$event.stopPropagation(); onToggleItem(item)"
+            (keydown)="$event.stopPropagation()"
+            data-testid="kds-item-toggle"
+          >
+            <app-icon [name]="isDishDone(item) ? 'circle-check' : 'circle'" [size]="22" class="kds-card__check" />
+            <ng-container [ngTemplateOutlet]="dish" [ngTemplateOutletContext]="{ $implicit: item }" />
+          </button>
+        } @else {
+          <ng-container [ngTemplateOutlet]="dish" [ngTemplateOutletContext]="{ $implicit: item }" />
         }
         @if (canDeliverItem(item)) {
           <div class="kds-card__item-cta" (click)="$event.stopPropagation()">
@@ -321,3 +301,58 @@
     }
   </footer>
 </div>
+
+<!-- Renglón del plato: cantidad, nombre, rótulos y variante. -->
+<ng-template #dish let-item>
+  <div class="kds-card__dish">
+    <div class="kds-card__item-line">
+      <span class="kds-card__qty">×{{ item.quantity }}</span>
+      <span class="kds-card__name">
+        {{ item.product?.name || ('Producto #' + item.product_id) }}
+      </span>
+      <!-- El rótulo de empaque respeta el plato individual en mesa y la orden en mostrador/envío. -->
+      @if (itemDeliveryBadge(item); as label) {
+        <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
+          <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
+        </app-badge>
+      }
+      <!-- QUI-1278 — línea que no se prepara: «Por entregar» / «Entregado». -->
+      @if (item.is_delivery_only) {
+        @if (item.status === 'delivered') {
+          <app-badge variant="success" size="xs" data-testid="kds-item-delivered">
+            <app-icon name="check-circle" [size]="10" /> Entregado
+          </app-badge>
+        } @else {
+          <app-badge variant="info" size="xs" data-testid="kds-item-to-deliver">
+            <app-icon name="package-check" [size]="10" /> Por entregar
+          </app-badge>
+        }
+      } @else if (!itemHasRecipe(item)) {
+        <app-badge variant="warning" size="xs" title="Este plato no tiene receta activa">
+          <app-icon name="alert-triangle" [size]="10" /> Sin receta
+        </app-badge>
+      } @else if (itemUrgency(item) === 'danger') {
+        <app-badge variant="error" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min superado'">
+          <app-icon name="alert-triangle" [size]="10" /> Vencido
+        </app-badge>
+      } @else if (itemUrgency(item) === 'warning') {
+        <app-badge variant="warning" size="xs" [attr.title]="'Tiempo objetivo ' + itemPrepMinutes(item) + ' min'">
+          <app-icon name="clock" [size]="10" /> Demorado
+        </app-badge>
+      }
+    </div>
+    <!--
+      CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante va como SUB-LÍNEA propia
+      bajo el nombre, NUNCA concatenada (el name es flex:1 sin wrap: "Pollo —
+      Picante" + 2 badges cortaría el nombre o empujaría la urgencia fuera de
+      vista). Mismo patrón que .kds-card__notes, fuera del flex row. El
+      <span class="sr-only"> evita que un lector de pantalla oiga "Pollo…
+      Picante" indistinguible de un segundo plato.
+    -->
+    @if (item.variant_label) {
+      <p class="kds-card__variant">
+        <span class="sr-only">Variante: </span>{{ item.variant_label }}
+      </p>
+    }
+  </div>
+</ng-template>
