@@ -10,15 +10,25 @@ import {
   untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ButtonComponent,
   IconComponent,
+  InputsearchComponent,
   ModalComponent,
   SpinnerComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
-import { Table, TableSession, TableStatus, TransferResult } from '../../interfaces';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  AssignOrderToTableResult,
+  OrderTableAssignmentPreview,
+  Table,
+  TableSession,
+  TableStatus,
+  TransferResult,
+} from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 
 /**
@@ -37,6 +47,12 @@ import { TablesService } from '../../services/tables.service';
  *  - en reassign, solo `available` se habilita, `occupied` se excluye,
  *    y `reserved`/`cleaning` se marcan sin poder seleccionarse;
  *  - el mensaje previo anticipa swap (destino ocupado) o traslado.
+ *
+ * Modo `assign` (hotfix «asignar mesa desde el detalle de la orden»): la
+ * orden puede venir de cualquier canal y no tener mesa (`table` = mesa
+ * actual o null). Mismas reglas de selección que `reassign`, con buscador,
+ * y el resumen de dinero que devuelve el backend (quitar envío / no cambia
+ * el total / bloqueo) antes de confirmar. Emite `assigned`.
  */
 @Component({
   selector: 'app-transfer-table-modal',
@@ -47,6 +63,9 @@ import { TablesService } from '../../services/tables.service';
     ButtonComponent,
     IconComponent,
     SpinnerComponent,
+    InputsearchComponent,
+    FormsModule,
+    CurrencyPipe,
   ],
   templateUrl: './transfer-table-modal.component.html',
   styleUrl: './transfer-table-modal.component.scss',
@@ -59,12 +78,20 @@ export class TransferTableModalComponent {
   readonly isOpen = input(false);
   readonly table = input<Table | null>(null);
   readonly tables = input<Table[]>([]);
-  readonly mode = input<'transfer' | 'reassign'>('transfer');
+  readonly mode = input<'transfer' | 'reassign' | 'assign'>('transfer');
   readonly orderId = input<number | null>(null);
 
   readonly isOpenChange = output<boolean>();
   readonly confirmed = output<TransferResult>();
   readonly reassigned = output<TableSession>();
+  readonly assigned = output<AssignOrderToTableResult>();
+
+  /** Modo `assign`: filtro del buscador (nombre o zona). */
+  readonly search = signal('');
+  /** Modo `assign`: decisión de dinero del backend para la confirmación. */
+  readonly assignPreview = signal<OrderTableAssignmentPreview | null>(null);
+  readonly isLoadingPreview = signal(false);
+  readonly previewError = signal<string | null>(null);
 
   readonly selectedId = signal<number | null>(null);
   readonly isConfirming = signal(false);
@@ -90,11 +117,30 @@ export class TransferTableModalComponent {
   );
 
   /** Reassignment never swaps accounts: occupied destinations are omitted. */
-  readonly visibleTables = computed<Table[]>(() =>
-    this.mode() === 'reassign'
-      ? this.allTables().filter((t) => !t.active_session && this.statusOf(t) !== 'occupied')
-      : this.allTables(),
-  );
+  readonly visibleTables = computed<Table[]>(() => {
+    if (this.mode() === 'transfer') return this.allTables();
+    const free = this.allTables().filter(
+      (t) => !t.active_session && this.statusOf(t) !== 'occupied',
+    );
+    if (this.mode() !== 'assign') return free;
+    const q = this.normalize(this.search());
+    if (!q) return free;
+    return free.filter((t) =>
+      this.normalize(`${t.name} ${t.zone ?? ''}`).includes(q),
+    );
+  });
+
+  /** Modo `assign`: plan permitido (null mientras carga o si se bloquea). */
+  readonly assignPlan = computed(() => {
+    const plan = this.assignPreview()?.plan;
+    return plan && plan.allowed ? plan : null;
+  });
+
+  /** Modo `assign`: mensaje de bloqueo del backend (pagos/factura con envío). */
+  readonly assignBlockMessage = computed(() => {
+    const plan = this.assignPreview()?.plan;
+    return plan && !plan.allowed ? plan.message : null;
+  });
 
   readonly source = computed(() => this.table());
 
@@ -113,19 +159,32 @@ export class TransferTableModalComponent {
   readonly isTargetValid = computed(() => {
     const s = this.source();
     const t = this.target();
-    if (!s || !t) return false;
+    if (!t) return false;
+    if (this.mode() === 'assign') {
+      return this.orderId() != null && this.assignPlan() != null && this.isSelectable(t);
+    }
+    if (!s) return false;
     if (this.mode() === 'reassign' && this.orderId() == null) return false;
     return this.isSelectable(t);
   });
 
   readonly canConfirm = computed(
     () =>
-      this.isTargetValid() && !this.isConfirming() && !this.isLoadingTables(),
+      this.isTargetValid() &&
+      !this.isConfirming() &&
+      !this.isLoadingTables() &&
+      !this.isLoadingPreview(),
   );
 
   readonly previewMessage = computed(() => {
     const s = this.source();
     const t = this.target();
+    if (this.mode() === 'assign') {
+      if (!t || !this.isTargetValid()) return '';
+      return s
+        ? `La orden pasará de ${s.name} a ${t.name}; ${s.name} queda en limpieza.`
+        : `La orden quedará en ${t.name} como consumo en el local.`;
+    }
     if (!s || !t || !this.isTargetValid()) return '';
     if (this.mode() === 'reassign') {
       return `La orden volverá a ${t.name} con una sesión nueva; el cierre anterior se conserva.`;
@@ -137,15 +196,23 @@ export class TransferTableModalComponent {
 
   readonly title = computed(() => {
     const s = this.source();
+    if (this.mode() === 'assign') {
+      return s ? `Cambiar mesa — ${s.name}` : 'Asignar mesa';
+    }
     if (this.mode() === 'reassign') {
       return s ? `Devolver orden a una mesa — ${s.name}` : 'Devolver orden a una mesa';
     }
     return s ? `Cambiar de mesa — ${s.name}` : 'Cambiar de mesa';
   });
 
-  readonly subtitle = computed(() => this.mode() === 'reassign'
-    ? 'Elige una mesa disponible. Las reservadas y las que están en limpieza no se pueden usar.'
-    : 'Elige la mesa destino. Si está ocupada, ambas cuentas se intercambian.');
+  readonly subtitle = computed(() => {
+    if (this.mode() === 'assign') {
+      return 'La orden pasa a consumo en el local en la mesa que elijas. Solo se listan mesas sin cuenta abierta.';
+    }
+    return this.mode() === 'reassign'
+      ? 'Elige una mesa disponible. Las reservadas y las que están en limpieza no se pueden usar.'
+      : 'Elige la mesa destino. Si está ocupada, ambas cuentas se intercambian.';
+  });
 
   constructor() {
     /*
@@ -170,7 +237,11 @@ export class TransferTableModalComponent {
         // patrón que quick-status-modal con `selectedStatus`).
         this.selectedId.set(null);
         this.isConfirming.set(false);
+        this.search.set('');
+        this.assignPreview.set(null);
+        this.previewError.set(null);
         if (!open) return;
+        if (this.mode() === 'assign') this.loadAssignPreview();
         // Cada apertura invalida la lista cacheada: el modal vive montado
         // fuera de un `@if`, así que sin esto la primera carga quedaba
         // congelada de por vida y la vista previa prometía un traslado
@@ -219,6 +290,42 @@ export class TransferTableModalComponent {
       });
   }
 
+  /**
+   * Modo `assign`: pide al backend la decisión de dinero (una vez por
+   * apertura). La escritura la re-evalúa bajo lock; si el envío cambió
+   * entretanto, responde 409 gracias a `expected_shipping_cost`.
+   */
+  private loadAssignPreview(): void {
+    const orderId = this.orderId();
+    if (orderId == null) return;
+    this.isLoadingPreview.set(true);
+    this.tablesService
+      .previewOrderTableAssignment(orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (preview) => {
+          this.assignPreview.set(preview);
+          this.isLoadingPreview.set(false);
+        },
+        error: (err: unknown) => {
+          this.isLoadingPreview.set(false);
+          this.previewError.set(
+            typeof err === 'string'
+              ? err
+              : 'No se pudo revisar la orden. Cierra y vuelve a abrir para reintentar.',
+          );
+        },
+      });
+  }
+
+  private normalize(value: string): string {
+    return value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
   close(): void {
     this.isOpenChange.emit(false);
   }
@@ -245,7 +352,7 @@ export class TransferTableModalComponent {
   }
 
   destinationHint(t: Table): string {
-    if (this.mode() === 'reassign') {
+    if (this.mode() !== 'transfer') {
       if (this.statusOf(t) === 'reserved') return 'Reservada — elige una mesa disponible';
       if (this.statusOf(t) === 'cleaning') return 'En limpieza — márcala disponible primero';
     }
@@ -254,7 +361,7 @@ export class TransferTableModalComponent {
 
   /** Transfer may swap with occupied; reassignment requires availability. */
   isSelectable(t: Table): boolean {
-    if (this.mode() === 'reassign') {
+    if (this.mode() !== 'transfer') {
       return this.statusOf(t) === 'available' && !t.active_session;
     }
     return !this.isOrigin(t) && !this.isReserved(t);
@@ -297,6 +404,10 @@ export class TransferTableModalComponent {
   confirm(): void {
     const s = this.source();
     const t = this.target();
+    if (this.mode() === 'assign') {
+      this.confirmAssign(t);
+      return;
+    }
     if (!s || !t || !this.isTargetValid() || this.isConfirming()) return;
     this.isConfirming.set(true);
     if (this.mode() === 'reassign') {
@@ -336,6 +447,31 @@ export class TransferTableModalComponent {
           this.isConfirming.set(false);
           this.toastService.error(
             typeof err === 'string' ? err : 'No se pudo cambiar la mesa',
+          );
+        },
+      });
+  }
+
+  private confirmAssign(t: Table | null): void {
+    const orderId = this.orderId();
+    const plan = this.assignPlan();
+    if (!t || orderId == null || !plan || !this.isTargetValid() || this.isConfirming()) {
+      return;
+    }
+    this.isConfirming.set(true);
+    this.tablesService
+      .assignOrderToTable(orderId, t.id, plan.shipping_cost)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.isConfirming.set(false);
+          this.assigned.emit(result);
+          this.close();
+        },
+        error: (err: unknown) => {
+          this.isConfirming.set(false);
+          this.toastService.error(
+            typeof err === 'string' ? err : 'No se pudo asignar la mesa a la orden',
           );
         },
       });

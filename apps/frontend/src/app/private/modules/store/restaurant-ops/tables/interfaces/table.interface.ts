@@ -779,6 +779,49 @@ export interface TableOrderReassignmentEvidence {
   invoices: Array<{ status: string }>;
 }
 
+/**
+ * Hotfix «asignar mesa desde el detalle de la orden». Misma decisión que
+ * aplica el backend (`planOrderTableAssignment`): quitar el envío y
+ * recalcular el total, solo cambiar método y mesa, o bloquear.
+ */
+export type OrderTableAssignmentPlan =
+  | {
+      allowed: true;
+      remove_shipping: boolean;
+      clear_shipping_address: boolean;
+      shipping_cost: number;
+      current_grand_total: number;
+      new_grand_total: number;
+      new_remaining_balance: number | null;
+    }
+  | {
+      allowed: false;
+      reason: string;
+      message: string;
+      shipping_cost: number;
+      current_grand_total: number;
+    };
+
+export interface OrderTableAssignmentPreview {
+  order_id: number;
+  delivery_type: string | null;
+  current_table: { id: number; name: string | null } | null;
+  plan: OrderTableAssignmentPlan;
+}
+
+export interface AssignOrderToTableDto {
+  order_id: number;
+  target_table_id: number;
+  expected_shipping_cost?: number;
+}
+
+export interface AssignOrderToTableResult {
+  mode: 'opened' | 'moved' | 'unchanged';
+  order_id: number;
+  table_session: TableSession;
+  plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
+}
+
 export type TransferMode = 'transfer' | 'swap';
 
 /**

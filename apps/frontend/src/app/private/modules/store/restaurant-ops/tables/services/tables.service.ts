@@ -39,6 +39,9 @@ import {
   TransferTableSessionDto,
   ReassignTableSessionDto,
   TableOrderReassignmentEvidence,
+  OrderTableAssignmentPreview,
+  AssignOrderToTableDto,
+  AssignOrderToTableResult,
 } from '../interfaces';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 
@@ -548,6 +551,52 @@ export class TablesService {
           catchError(() => of(session)),
         )),
         catchError(this.handleReassignmentError),
+      );
+  }
+
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — resumen de la
+   * confirmación (qué pasa con el envío y el total, o por qué no se puede).
+   */
+  previewOrderTableAssignment(orderId: number): Observable<OrderTableAssignmentPreview> {
+    return this.http
+      .get<ApiResponse<OrderTableAssignmentPreview>>(
+        `${this.apiUrl}/store/table-sessions/assign-order/${orderId}/preview`,
+      )
+      .pipe(map((res) => res.data), catchError(this.handleError));
+  }
+
+  /**
+   * Pasa la orden a consumo en el local sobre la mesa elegida. El backend
+   * re-evalúa el dinero bajo lock; `expectedShippingCost` es el envío que
+   * se mostró en la confirmación (si cambió, responde 409).
+   */
+  assignOrderToTable(
+    orderId: number,
+    targetTableId: number,
+    expectedShippingCost?: number,
+  ): Observable<AssignOrderToTableResult> {
+    const dto: AssignOrderToTableDto = {
+      order_id: orderId,
+      target_table_id: targetTableId,
+      ...(expectedShippingCost != null
+        ? { expected_shipping_cost: expectedShippingCost }
+        : {}),
+    };
+    return this.http
+      .post<ApiResponse<AssignOrderToTableResult>>(
+        `${this.apiUrl}/store/table-sessions/assign-order`,
+        dto,
+      )
+      .pipe(
+        map((res) => res.data),
+        switchMap((result) => this.getFloorMap().pipe(
+          map(() => result),
+          // La asignación ya quedó guardada: un fallo al refrescar el plano
+          // no es un fallo de escritura (el SSE actualiza a los demás).
+          catchError(() => of(result)),
+        )),
+        catchError(this.handleError),
       );
   }
 
