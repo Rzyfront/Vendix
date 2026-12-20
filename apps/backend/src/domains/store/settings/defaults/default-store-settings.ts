@@ -569,6 +569,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       kds_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,
+      // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue
+      // listando y buscando productos como hoy (sin vista de categorías).
+      table_search_by_categories: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

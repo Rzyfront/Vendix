@@ -669,6 +669,35 @@ describe('legacy features folded into the Vexi agent (T12)', () => {
     expect(flags.conversations).toEqual({ enabled: true });
     expect(flags.tool_agents).toEqual({ enabled: true });
   });
+
+  it('QUI-1297: new plans fill NULL voice_readout caps with the tier default (esencial=1800, potenciada=9000, turbo=18000)', async () => {
+    const prisma: any = {
+      subscription_plans: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
+      },
+    };
+    const service = new PlansService(prisma);
+
+    await service.create({
+      code: 'emp-pro',
+      name: 'Empresarial Pro',
+      base_price: 199000,
+      ai_tier: 'potenciada',
+      ai_feature_flags: {
+        ...LEGACY_FLAGS,
+        realtime_voice: { enabled: true },
+      },
+    } as any);
+
+    const created = prisma.subscription_plans.create.mock.calls[0][0].data;
+    const rows = byId(created.ai_entitlements.create);
+    expect(rows['vex.voice_readout'].cap_value).toBe(BigInt(9000));
+    expect(rows['vexi.voice_readout'].cap_value).toBe(BigInt(9000));
+    expect(
+      (created.ai_feature_flags as any).realtime_voice.monthly_voice_seconds_cap,
+    ).toBe(9000);
+  });
 });
 
 describe('PromotionalService — AI rows (T12)', () => {

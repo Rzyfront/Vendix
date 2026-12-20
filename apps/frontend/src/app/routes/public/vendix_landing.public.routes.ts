@@ -161,3 +161,22 @@ export const vendixLandingPublicRoutes: Routes = [
   },
   ...pricingRoutes,
 ];
+
+/**
+ * SEO-TECH-02: páginas comerciales que el build marketing-preview prerenderiza además de
+ * la portada (apps/frontend/prerender-routes.marketing.txt). CloudFront las sirve desde
+ * marketing/<ruta>/index.html solo en vendix.online (infra/cloudfront/spa-rewrite.js).
+ */
+export const MARKETING_PRERENDERED_PATHS: readonly string[] = [
+  'pricing',
+  'soluciones/software-pos',
+  'sectores/restaurantes',
+  'implementacion',
+  'migracion',
+];
+
+/** Las mismas rutas de la app para esas páginas (componentes reales y sus interruptores). */
+export const marketingPrerenderedRoutes: Routes = vendixLandingPublicRoutes.filter(
+  (route) => typeof route.path === 'string' && MARKETING_PRERENDERED_PATHS.includes(route.path),
+);
+

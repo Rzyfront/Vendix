@@ -931,6 +931,15 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(labels()).toContain('Dividir cuenta');
       expect(component.financialSplitAccountCount()).toBeNull();
     });
+
+    it('QUI-1321: passes the table_search_by_categories flag to the add-items modal (off by default)', () => {
+      settings.set(null);
+      expect(component.searchByCategoriesEnabled()).toBeFalse();
+      settings.set({ restaurant: { table_search_by_categories: false } });
+      expect(component.searchByCategoriesEnabled()).toBeFalse();
+      settings.set({ restaurant: { table_search_by_categories: true } });
+      expect(component.searchByCategoriesEnabled()).toBeTrue();
+    });
   });
 
   /**

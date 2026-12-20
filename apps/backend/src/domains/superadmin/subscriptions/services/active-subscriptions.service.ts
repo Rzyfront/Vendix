@@ -1,12 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  AgentQuotaService,
+  type StoreVoiceUsage,
+} from '../../../store/subscriptions/services/agent-quota.service';
 import { SubscriptionQueryDto } from '../dto';
 
 @Injectable()
 export class ActiveSubscriptionsService {
-  constructor(private readonly prisma: GlobalPrismaService) {}
+  constructor(
+    private readonly prisma: GlobalPrismaService,
+    @Optional() private readonly agentQuota?: AgentQuotaService,
+  ) {}
 
   async findAll(query: SubscriptionQueryDto) {
     const {
@@ -130,6 +137,15 @@ export class ActiveSubscriptionsService {
       throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
     }
 
-    return sub;
+    let voice_usage: StoreVoiceUsage | null = null;
+    if (this.agentQuota && sub.store_id) {
+      try {
+        voice_usage = await this.agentQuota.getStoreVoiceUsage(sub.store_id);
+      } catch {
+        voice_usage = null;
+      }
+    }
+
+    return voice_usage ? { ...sub, voice_usage } : sub;
   }
 }

@@ -37,7 +37,7 @@ describe('PosProductSelectionComponent — categorías principales (QUI-1315)', 
     return c;
   }
 
-  it('pide 8 categorías principales y las muestra en el orden de ventas, tras «Todos»', () => {
+  it('pide todas las categorías principales (sin límite) y las muestra en el orden de ventas, tras «Todos»', () => {
     const c = build(() =>
       of([
         { id: 40, name: 'Pollo', product_count: 3 },
@@ -45,7 +45,7 @@ describe('PosProductSelectionComponent — categorías principales (QUI-1315)', 
       ]),
     );
     c.loadTopCategories();
-    expect(c.categoriesService.getTopSellingCategories).toHaveBeenCalledWith(8);
+    expect(c.categoriesService.getTopSellingCategories).toHaveBeenCalledWith();
     expect(c.topCategoriesStatus()).toBe('ready');
     expect(c.categoryPills()).toEqual([
       { id: '', name: 'Todos' },
@@ -60,7 +60,22 @@ describe('PosProductSelectionComponent — categorías principales (QUI-1315)', 
     expect(c.categoryPills()).toEqual([{ id: '', name: 'Todos' }]);
   });
 
-  it('si fallan, la barra sigue con las categorías de la tienda en su orden normal (máximo 8)', () => {
+  it('muestra las 12 categorías principales cuando la tienda tiene más de 10', () => {
+    const top = Array.from({ length: 12 }, (_, i) => ({
+      id: i + 1,
+      name: `Cat ${i + 1}`,
+      product_count: 12 - i,
+    }));
+    const c = build(() => of(top));
+    c.loadTopCategories();
+    expect(c.categoriesService.getTopSellingCategories).toHaveBeenCalledWith();
+    const pills = c.categoryPills();
+    expect(pills.length).toBe(13);
+    expect(pills[0]).toEqual({ id: '', name: 'Todos' });
+    expect(pills[12]).toEqual({ id: '12', name: 'Cat 12' });
+  });
+
+  it('si fallan, la barra sigue con todas las categorías de la tienda en su orden normal', () => {
     const many = Array.from({ length: 12 }, (_, i) => ({
       id: String(i + 1),
       name: `Cat ${i + 1}`,
@@ -71,10 +86,10 @@ describe('PosProductSelectionComponent — categorías principales (QUI-1315)', 
     c.loadTopCategories();
     expect(c.topCategoriesStatus()).toBe('error');
     const pills = c.categoryPills();
-    expect(pills.length).toBe(9);
+    expect(pills.length).toBe(13);
     expect(pills[0]).toEqual({ id: '', name: 'Todos' });
     expect(pills.slice(1).map((p: { id: string }) => p.id)).toEqual([
-      '1', '2', '3', '4', '5', '6', '7', '8',
+      '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12',
     ]);
   });
 

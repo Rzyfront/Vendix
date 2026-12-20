@@ -94,5 +94,27 @@ describe('ActiveSubscriptionsService', () => {
       expect(err).toBeTruthy();
       expect(err instanceof VendixHttpException).toBe(true);
     });
+
+    it('QUI-1297: attaches store shared voice_usage when AgentQuotaService is available', async () => {
+      const sub = subFixture({ store_id: 42, invoices: [] });
+      prisma.store_subscriptions.findUnique.mockResolvedValue(sub);
+      const voiceUsage = {
+        enabled: true,
+        used_seconds: 600,
+        cap_seconds: 1800,
+        remaining_seconds: 1200,
+      };
+      const agentQuota = {
+        getStoreVoiceUsage: jest.fn().mockResolvedValue(voiceUsage),
+      };
+      const withQuota = new ActiveSubscriptionsService(
+        prisma,
+        agentQuota as any,
+      );
+
+      const result = await withQuota.findOne(1);
+      expect(agentQuota.getStoreVoiceUsage).toHaveBeenCalledWith(42);
+      expect(result).toEqual({ ...sub, voice_usage: voiceUsage });
+    });
   });
 });

@@ -67,7 +67,8 @@ export interface PosCustomer {
 }
 
 export interface CreatePosCustomerRequest {
-  email: string;
+  /** QUI-1320 — optional: a customer can be created with only the name. */
+  email?: string;
   first_name: string;
   last_name?: string;
   phone?: string;

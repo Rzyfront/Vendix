@@ -16,9 +16,9 @@ const dish = (name: string, quantity = 1, over: object = {}) => ({
 
 const ticket = (over: object = {}): KitchenTicket =>
   ({
-    id: 1,
+    id: 99999,
     status: 'pending',
-    daily_number: 12,
+    daily_number: 4,
     business_date: `${DAY}T00:00:00.000Z`,
     fired_at: new Date(T0).toISOString(),
     updated_at: new Date(T0).toISOString(),
@@ -27,110 +27,328 @@ const ticket = (over: object = {}): KitchenTicket =>
     ...over,
   }) as unknown as KitchenTicket;
 
-describe('frases de la voz del KDS (QUI-1272)', () => {
-  it('un ticket nuevo dice qué pasó, la mesa y los platos', () => {
-    const t = ticket({ items: [dish('Hamburguesa', 2), dish('Limonada')] });
-    expect(ticketPhrase('new', t)).toBe('Nuevo, mesa 4: dos hamburguesas y una limonada');
-  });
-
-  it('QUI-1278: un ticket de puras entregas se anuncia como «Por entregar»', () => {
-    const t = ticket({
-      status: 'ready',
-      items: [dish('Agua', 2, { is_delivery_only: true, status: 'ready' })],
+describe('frases naturales de la voz del KDS (QUI-1299)', () => {
+  const andreaTicket = (over: object = {}) =>
+    ticket({
+      table: null,
+      order: { users: { first_name: 'Andrea', last_name: 'López' } },
+      items: [dish('Hamburguesa BBQ')],
+      ...over,
     });
-    expect(ticketPhrase('new', t)).toBe('Por entregar, mesa 4: dos aguas');
+
+  const tableTicket = (over: object = {}) =>
+    ticket({
+      table: { id: 4, name: 'Mesa 4' },
+      order: null,
+      items: [dish('Hamburguesa BBQ')],
+      ...over,
+    });
+
+  const numberTicket = (over: object = {}) =>
+    ticket({
+      table: null,
+      order: null,
+      daily_number: 4,
+      items: [dish('Hamburguesa BBQ')],
+      ...over,
+    });
+
+  describe('tabla completa de momentos (nombre, mesa y sin nombre ni mesa)', () => {
+    it('Entra (new)', () => {
+      expect(ticketPhrase('new', andreaTicket())).toBe(
+        'Nuevo pedido para Andrea: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('new', tableTicket())).toBe(
+        'Nuevo pedido para la mesa 4: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('new', numberTicket())).toBe(
+        'Nuevo pedido número 4: una hamburguesa BBQ',
+      );
+    });
+
+    it('En preparación (preparing)', () => {
+      expect(ticketPhrase('preparing', andreaTicket())).toBe(
+        'En preparación, la hamburguesa BBQ de Andrea',
+      );
+      expect(ticketPhrase('preparing', tableTicket())).toBe(
+        'En preparación, la hamburguesa BBQ de la mesa 4',
+      );
+      expect(ticketPhrase('preparing', numberTicket())).toBe(
+        'En preparación, la hamburguesa BBQ del pedido 4',
+      );
+    });
+
+    it('Listo (ready)', () => {
+      expect(ticketPhrase('ready', andreaTicket())).toBe(
+        'Pedido listo: la hamburguesa BBQ de Andrea',
+      );
+      expect(ticketPhrase('ready', tableTicket())).toBe(
+        'Pedido listo: la hamburguesa BBQ de la mesa 4',
+      );
+      expect(ticketPhrase('ready', numberTicket())).toBe(
+        'Pedido 4 listo: una hamburguesa BBQ',
+      );
+    });
+
+    it('Entregado (delivered)', () => {
+      expect(ticketPhrase('delivered', andreaTicket())).toBe('Entregado el pedido de Andrea');
+      expect(ticketPhrase('delivered', tableTicket())).toBe('Entregado el pedido de la mesa 4');
+      expect(ticketPhrase('delivered', numberTicket())).toBe('Entregado el pedido 4');
+    });
+
+    it('Demorado (delayed)', () => {
+      expect(ticketPhrase('delayed', andreaTicket())).toBe(
+        'Está demorado el pedido de Andrea: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('delayed', tableTicket())).toBe(
+        'Está demorado el pedido de la mesa 4: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('delayed', numberTicket())).toBe(
+        'Está demorado el pedido 4: una hamburguesa BBQ',
+      );
+    });
+
+    it('Cancelado (cancelled) — incluso cuando sus líneas ya vienen canceladas', () => {
+      const cancelledItem = dish('Hamburguesa BBQ', 1, { status: 'cancelled' });
+      expect(ticketPhrase('cancelled', andreaTicket({ items: [cancelledItem] }))).toBe(
+        'Se canceló el pedido de Andrea: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('cancelled', tableTicket({ items: [cancelledItem] }))).toBe(
+        'Se canceló el pedido de la mesa 4: una hamburguesa BBQ',
+      );
+      expect(ticketPhrase('cancelled', numberTicket({ items: [cancelledItem] }))).toBe(
+        'Se canceló el pedido 4: una hamburguesa BBQ',
+      );
+    });
+
+    it('Devuelto a un paso anterior (reverted)', () => {
+      expect(ticketPhrase('reverted', andreaTicket({ status: 'in_preparation' }))).toBe(
+        'El pedido de Andrea volvió a preparación',
+      );
+      expect(ticketPhrase('reverted', tableTicket({ status: 'in_preparation' }))).toBe(
+        'El pedido de la mesa 4 volvió a preparación',
+      );
+      expect(ticketPhrase('reverted', numberTicket({ status: 'in_preparation' }))).toBe(
+        'El pedido 4 volvió a preparación',
+      );
+      expect(ticketPhrase('reverted', tableTicket({ status: 'pending' }))).toBe(
+        'El pedido de la mesa 4 volvió a pendiente',
+      );
+    });
+
+    it('Por entregar (bebidas / delivery-only)', () => {
+      const waters = [dish('Agua', 2, { is_delivery_only: true, status: 'ready' })];
+      expect(ticketPhrase('new', andreaTicket({ status: 'ready', items: waters }))).toBe(
+        'Para entregar a Andrea: dos aguas',
+      );
+      expect(ticketPhrase('new', tableTicket({ status: 'ready', items: waters }))).toBe(
+        'Para entregar en la mesa 4: dos aguas',
+      );
+      expect(ticketPhrase('new', numberTicket({ status: 'ready', items: waters }))).toBe(
+        'Para entregar, pedido 4: dos aguas',
+      );
+    });
+
+    it('Vencidos al cierre (expired)', () => {
+      expect(expiredPhrase(3)).toBe('Quedaron tres pedidos vencidos');
+      expect(expiredPhrase(1)).toBe('Quedó un pedido vencido');
+      expect(expiredPhrase(25)).toBe('Quedaron 25 pedidos vencidos');
+      expect(expiredPhrase(0)).toBe('Quedaron pedidos vencidos');
+    });
   });
 
-  it('QUI-1278: un ticket mixto separa lo que se prepara de lo que se entrega', () => {
-    const t = ticket({
+  it('ticket mixto separa lo que se prepara de lo que se entrega', () => {
+    const t = tableTicket({
       items: [
-        dish('Hamburguesa'),
+        dish('Hamburguesa BBQ'),
         dish('Gaseosa', 1, { is_delivery_only: true, status: 'ready' }),
       ],
     });
     expect(ticketPhrase('new', t)).toBe(
-      'Nuevo, mesa 4: una hamburguesa. Por entregar: una gaseosa',
+      'Nuevo pedido para la mesa 4: una hamburguesa BBQ. Para entregar: una gaseosa',
     );
   });
 
-  it('los demás estados no repiten los platos', () => {
-    const t = ticket({ items: [dish('Hamburguesa', 2)] });
-    expect(ticketPhrase('preparing', t)).toBe('Preparando, mesa 4');
-    expect(ticketPhrase('ready', t)).toBe('Listo, mesa 4');
-    expect(ticketPhrase('delivered', t)).toBe('Entregado, mesa 4');
-    expect(ticketPhrase('cancelled', t)).toBe('Cancelado, mesa 4');
-    expect(ticketPhrase('delayed', t)).toBe('Demorado, mesa 4');
-    expect(ticketPhrase('reverted', t)).toBe('De vuelta a pendiente, mesa 4');
-  });
-
-  it('con cinco platos dice tres y «y dos más»', () => {
+  it('con cinco platos dice tres y termina con «y dos más»', () => {
     const items = ['Sopa', 'Arroz', 'Café', 'Jugo', 'Flan'].map((n) => dish(n));
-    expect(ticketPhrase('new', ticket({ items }))).toBe(
-      'Nuevo, mesa 4: una sopa, un arroz, un café y dos más',
+    expect(ticketPhrase('new', tableTicket({ items }))).toBe(
+      'Nuevo pedido para la mesa 4: una sopa, un arroz, un café y dos más',
     );
-    expect(ticketPhrase('new', ticket({ items: items.slice(0, 4) }))).toContain('y uno más');
+    expect(ticketPhrase('new', tableTicket({ items: items.slice(0, 4) }))).toContain('y uno más');
   });
 
-  it('suma el mismo plato de dos líneas y omite el cancelado', () => {
-    const items = [dish('Limón'), dish('Limón'), dish('Sopa', 1, { status: 'cancelled' })];
-    expect(ticketPhrase('new', ticket({ items }))).toBe('Nuevo, mesa 4: dos limones');
-  });
+  it('dice la variante y distingue dos variantes del mismo plato', () => {
+    const singleVariant = tableTicket({
+      items: [dish('Hamburguesa BBQ', 1, { variant_label: 'Doble' })],
+    });
+    expect(ticketPhrase('new', singleVariant)).toBe(
+      'Nuevo pedido para la mesa 4: una hamburguesa BBQ doble',
+    );
+    expect(ticketPhrase('ready', singleVariant)).toBe(
+      'Pedido listo: la hamburguesa BBQ doble de la mesa 4',
+    );
 
-  it('un plato que ya está en plural no lleva «un» ni «una»', () => {
-    const items = [dish('Papas fritas'), dish('Tacos al pastor', 2), dish('Carne asada')];
-    expect(ticketPhrase('new', ticket({ items }))).toBe(
-      'Nuevo, mesa 4: papas fritas, dos tacos al pastor y una carne asada',
+    const twoVariants = andreaTicket({
+      items: [
+        dish('Hamburguesa BBQ', 1, { variant_label: 'Doble' }),
+        dish('Hamburguesa BBQ', 1, { variant_label: 'Sencilla' }),
+      ],
+    });
+    expect(ticketPhrase('new', twoVariants)).toBe(
+      'Nuevo pedido para Andrea: una hamburguesa BBQ doble y una hamburguesa BBQ sencilla',
     );
   });
 
-  it('sin mesa: estación de servicio, luego cliente, luego número corto', () => {
-    const owner = (order: object | null, over: object = {}) =>
-      ticketPhrase('ready', ticket({ table: null, order, ...over })).replace('Listo, ', '');
-    expect(owner({ service_session: { id: 1, station: { id: 1, name: 'Billar 2' } } })).toBe(
-      'estación Billar 2',
+  it('suma el mismo plato con la misma variante en dos líneas y omite el cancelado en avisos activos', () => {
+    const items = [
+      dish('Limón', 1, { notes: 'sin azúcar' }),
+      dish('Limón', 1),
+      dish('Sopa', 1, { status: 'cancelled' }),
+    ];
+    expect(ticketPhrase('new', tableTicket({ items }))).toBe(
+      'Nuevo pedido para la mesa 4: dos limones',
     );
-    expect(owner({ users: { first_name: 'Ana María', last_name: 'Pérez' } })).toBe('Ana');
-    expect(owner({ customer_alias: 'El Mono' })).toBe('El Mono');
-    expect(owner(null)).toBe('pedido 12');
-    expect(owner({ users: { first_name: 'Consumidor', last_name: 'Final' } })).toBe('pedido 12');
   });
 
-  it('del apodo no dice apellido, teléfono ni correo', () => {
+  it('género, plural y artículos suenan correctos («dos limonadas», «unos tacos», «una sopa», «los tacos», «la sopa»)', () => {
+    expect(
+      ticketPhrase(
+        'new',
+        andreaTicket({
+          items: [dish('Limonada', 2), dish('Tacos', 1), dish('Sopa', 1)],
+        }),
+      ),
+    ).toBe('Nuevo pedido para Andrea: dos limonadas, unos tacos y una sopa');
+
+    expect(
+      ticketPhrase(
+        'preparing',
+        andreaTicket({
+          items: [dish('Tacos', 1), dish('Sopa', 1)],
+        }),
+      ),
+    ).toBe('En preparación, los tacos y la sopa de Andrea');
+
+    expect(
+      ticketPhrase(
+        'new',
+        tableTicket({
+          items: [dish('Papas fritas', 1), dish('Tacos al pastor', 2), dish('Carne asada', 1)],
+        }),
+      ),
+    ).toBe('Nuevo pedido para la mesa 4: unas papas fritas, dos tacos al pastor y una carne asada');
+
+    expect(
+      ticketPhrase(
+        'new',
+        tableTicket({ items: [dish('Agua', 1)] }),
+      ),
+    ).toBe('Nuevo pedido para la mesa 4: un agua');
+
+    expect(
+      ticketPhrase(
+        'ready',
+        tableTicket({ items: [dish('Agua', 1)] }),
+      ),
+    ).toBe('Pedido listo: el agua de la mesa 4');
+  });
+
+  it('las notas y las adiciones no se leen', () => {
+    const t = andreaTicket({
+      order: {
+        users: { first_name: 'Andrea', last_name: 'Gómez' },
+        notes: 'sin cebolla por alergia',
+        table_note: 'cumpleaños',
+      },
+      items: [
+        dish('Hamburguesa', 1, {
+          notes: 'término medio',
+          addons: [{ id: 1, name: 'Tocineta extra', quantity: 1 }],
+        }),
+      ],
+    });
+    const phrase = ticketPhrase('new', t);
+    expect(phrase).toBe('Nuevo pedido para Andrea: una hamburguesa');
+    expect(phrase).not.toContain('cebolla');
+    expect(phrase).not.toContain('término');
+    expect(phrase).not.toContain('Tocineta');
+  });
+
+  it('privacidad: solo primer nombre o apodo; nunca apellido, teléfono ni correo', () => {
     const say = (customer_alias: string) =>
-      ticketPhrase('ready', ticket({ table: null, order: { customer_alias } }));
-    expect(say('Juan Pérez 3001234567')).toBe('Listo, Juan');
-    expect(say('3001234567')).toBe('Listo, pedido 12');
-    expect(say('ana@correo.com')).toBe('Listo, pedido 12');
-    expect(say('Sr. Gómez')).toBe('Listo, pedido 12');
-    expect(say('Don Carlos Ruiz')).toBe('Listo, Don Carlos');
+      ticketPhrase('delivered', ticket({ table: null, daily_number: 12, order: { customer_alias } }));
+    expect(say('Juan Pérez 3001234567')).toBe('Entregado el pedido de Juan');
+    expect(say('3001234567')).toBe('Entregado el pedido 12');
+    expect(say('ana@correo.com')).toBe('Entregado el pedido 12');
+    expect(say('Sr. Gómez')).toBe('Entregado el pedido 12');
+    expect(say('Don Carlos Ruiz')).toBe('Entregado el pedido de Don Carlos');
+    expect(say('El Mono')).toBe('Entregado el pedido de El Mono');
   });
 
   it('un cliente escrito en MAYÚSCULAS se dice como nombre, no deletreado', () => {
     const say = (first_name: string) =>
-      ticketPhrase('ready', ticket({ table: null, order: { users: { first_name } } }));
-    expect(say('MARÍA PÉREZ')).toBe('Listo, María');
-    expect(say('ANA')).toBe('Listo, Ana');
-    expect(say('DON JOSÉ')).toBe('Listo, Don José');
-    expect(say('JJ')).toBe('Listo, JJ');
+      ticketPhrase('delivered', ticket({ table: null, order: { users: { first_name } } }));
+    expect(say('MARÍA PÉREZ')).toBe('Entregado el pedido de María');
+    expect(say('ANA')).toBe('Entregado el pedido de Ana');
+    expect(say('DON JOSÉ')).toBe('Entregado el pedido de Don José');
+    expect(say('JJ')).toBe('Entregado el pedido de JJ');
   });
 
-  it('con mesa y cliente dice solo la mesa', () => {
-    const t = ticket({ order: { customer_alias: 'Ana' } });
-    expect(ticketPhrase('ready', t)).toBe('Listo, mesa 4');
-    expect(ticketPhrase('ready', ticket({ table: { id: 1, name: '7' } }))).toBe('Listo, mesa 7');
+  it('sin mesa: estación de servicio, luego cliente, luego número diario', () => {
+    const station = ticket({
+      table: null,
+      order: { service_session: { id: 1, station: { id: 1, name: 'Billar 2' } } },
+      items: [dish('Cerveza', 2)],
+    });
+    expect(ticketPhrase('new', station)).toBe(
+      'Nuevo pedido para la estación Billar 2: dos cervezas',
+    );
+    expect(ticketPhrase('ready', station)).toBe(
+      'Pedido listo: las dos cervezas de la estación Billar 2',
+    );
+
+    const generic = ticket({
+      table: null,
+      daily_number: 12,
+      order: { users: { first_name: 'Consumidor', last_name: 'Final' } },
+      items: [dish('Sopa')],
+    });
+    expect(ticketPhrase('new', generic)).toBe('Nuevo pedido número 12: una sopa');
   });
 
-  it('nunca pasa del tope que acepta el servidor', () => {
+  it('con mesa y cliente dice solo la mesa, y normaliza números de mesa', () => {
+    expect(ticketPhrase('delivered', ticket({ order: { customer_alias: 'Ana' } }))).toBe(
+      'Entregado el pedido de la mesa 4',
+    );
+    expect(ticketPhrase('delivered', ticket({ table: { id: 1, name: '7' } }))).toBe(
+      'Entregado el pedido de la mesa 7',
+    );
+  });
+
+  it('nunca dice «undefined», ni el id interno, ni una frase a medias si falta un dato', () => {
+    const bare = ticket({
+      id: 48291,
+      daily_number: null,
+      table: null,
+      order: null,
+      items: [],
+    });
+    for (const kind of ['new', 'preparing', 'ready', 'delivered', 'delayed', 'cancelled', 'reverted'] as const) {
+      const phrase = ticketPhrase(kind, bare);
+      expect(phrase).not.toContain('undefined');
+      expect(phrase).not.toContain('null');
+      expect(phrase).not.toContain('48291');
+      expect(phrase).not.toMatch(/[:,\s]$/);
+      expect(phrase.length).toBeGreaterThan(5);
+    }
+  });
+
+  it('nunca pasa del tope del servidor y corta sin partir palabras', () => {
     const items = ['a', 'b', 'c', 'd'].map((x) => dish(`${x} ${'Plato larguísimo '.repeat(20)}`, 12.5));
     const phrase = ticketPhrase('new', ticket({ table: { id: 1, name: 'Mesa '.repeat(40) }, items }));
     expect(phrase.length).toBeLessThanOrEqual(KDS_PHRASE_MAX_LENGTH);
+    expect(phrase).not.toMatch(/[,:;]$/);
     expect(phrase).toContain('y uno más');
-  });
-
-  it('los vencidos van en una sola frase', () => {
-    expect(expiredPhrase(3)).toBe('Tres tickets vencidos');
-    expect(expiredPhrase(1)).toBe('Un ticket vencido');
-    expect(expiredPhrase(25)).toBe('25 tickets vencidos');
   });
 });
 

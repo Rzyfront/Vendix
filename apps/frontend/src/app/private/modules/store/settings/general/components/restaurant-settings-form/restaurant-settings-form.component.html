@@ -181,6 +181,27 @@
       <div class="setting-row">
         <div class="setting-row__copy">
           <p class="setting-row__label">
+            <span>Buscar productos por categorías</span>
+          </p>
+          <p class="setting-row__desc">
+            Al agregar productos a la cuenta de una mesa, el modal abre con la
+            lista de categorías de la tienda: tocas una categoría y ves sus
+            productos, donde puedes seguir agregando. Una flecha en la
+            cabecera te devuelve a la lista de categorías. Escribir en el
+            buscador sigue buscando productos por texto. Si lo dejas apagado, el
+            modal busca y lista productos como siempre.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="tableSearchByCategoriesControl"
+          ariaLabel="Buscar productos por categorías"
+          (changed)="onFieldChange()"
+        ></app-toggle>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
             <span>KDS físico (comandas impresas)</span>
           </p>
           <p class="setting-row__desc">

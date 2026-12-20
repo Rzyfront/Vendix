@@ -125,12 +125,22 @@ jobs:
             s3://${{ env.S3_BUCKET }}/marketing/index.html \
             --cache-control "public,max-age=0,must-revalidate" \
             --content-type "text/html"
-          else
-            echo "::warning::HTML comercial no generado; /marketing/index.html usa la shell neutra del build actual."
-            aws s3 cp apps/frontend/dist/vendix/browser/index.html \
-              s3://${{ env.S3_BUCKET }}/marketing/index.html \
+          # SEO-TECH-02: /pricing y las 4 páginas comerciales (spa-rewrite.js → marketing/<ruta>/index.html).
+          # La lista sale de prerender-routes.marketing.txt (sin la portada).
+          for page in $(grep -v '^/$' apps/frontend/prerender-routes.marketing.txt | sed 's#^/##'); do
+            aws s3 cp "apps/frontend/dist/marketing-preview/browser/$page/index.html" \
+              "s3://${{ env.S3_BUCKET }}/marketing/$page/index.html" \
               --cache-control "public,max-age=0,must-revalidate" \
-            --content-type "text/html"
+              --content-type "text/html"
+          done
+          else
+            echo "::warning::HTML comercial no generado; la portada y las páginas comerciales usan la shell neutra del build actual."
+            for key in marketing/index.html $(grep -v '^/$' apps/frontend/prerender-routes.marketing.txt | sed 's#^/\(.*\)#marketing/\1/index.html#'); do
+              aws s3 cp apps/frontend/dist/vendix/browser/index.html \
+                "s3://${{ env.S3_BUCKET }}/$key" \
+                --cache-control "public,max-age=0,must-revalidate" \
+                --content-type "text/html"
+            done
           fi
 
       - name: Invalidate CloudFront cache
@@ -159,6 +169,8 @@ jobs:
         if: steps.spa_rewrite.outputs.changed == 'true'
         env:
           DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+          # SEO-TECH-03: también una tienda real (rutas de la app en 200; inexistente en 404 con el interruptor encendido).
+          VERIFY_STORE_HOST: vendix-pit-and-grill-shop.vendix.online
         run: |
           export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
           if infra/cloudfront/apply-spa-rewrite.sh verify-pages; then exit 0; fi

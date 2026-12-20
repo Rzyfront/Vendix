@@ -321,25 +321,17 @@ import {
   OrderCompleteModalComponent,
   OrderCompletionSubmission,
 } from '../../components/order-complete-modal.component';
-// Paso 5: reutiliza el modal canónico de clientes (quick/advanced,
-// NATURAL/JURIDICA) para capturar el nuevo titular de la orden.
-import { CustomerModalComponent } from '../../../customers/components/customer-modal/customer-modal.component';
+// QUI-1320: el cambio de titular usa el mismo modal de elegir o crear
+// cliente del POS (solo el nombre es obligatorio).
+import { PosCustomerModalComponent } from '../../../pos/components/pos-customer-modal.component';
 import { PosCustomerTierModalComponent } from '../../../pos/components/pos-customer-tier-modal.component';
 import {
   CustomerTierPrompt,
   followUpRestorePrompt,
 } from '../../../pos/utils/customer-tier-prompt.util';
 import { orderCustomerTierPrompt } from '../../utils/order-customer-tier-prompt.util';
-import { ChangeTitularSearchModalComponent } from '../../components/change-titular-search-modal/change-titular-search-modal.component';
-import {
-  CustomersService,
-  ResolveCustomerRequest,
-  ResolveCustomerResult,
-} from '../../../customers/services/customers.service';
-import {
-  CreateCustomerRequest,
-  Customer,
-} from '../../../customers/models/customer.model';
+import { CustomersService } from '../../../customers/services/customers.service';
+import { Customer } from '../../../customers/models/customer.model';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   VexiUiHost,
@@ -1440,8 +1432,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     PosCustomerTierModalComponent,
     OrderRefundModalComponent,
     OrderCompleteModalComponent,
-    CustomerModalComponent,
-    ChangeTitularSearchModalComponent,
+    PosCustomerModalComponent,
     InvoiceDetailComponent,
     InvoiceStatusCardComponent,
     SpinnerComponent,
@@ -2116,29 +2107,14 @@ export class OrderDetailsPageComponent {
    * modo editar. `null` en modo crear.
    */
   editingInitialAddress = signal<AddressPayload | null>(null);
-  /**
-   * Paso 5 — cambio de titular: visibilidad del `app-customer-modal`
-   * (siempre en modo crear → arranca en quick, con advanced disponible) y
-   * bandera de guardado (lookup/resolve + PATCH en vuelo).
-   */
-  showChangeCustomerModal = signal(false);
+  /** Cambio de titular: PATCH en vuelo. */
   changingCustomer = signal(false);
   /**
-   * Buscar-primero: el botón "Cambiar cliente" abre este modal de búsqueda
-   * (clientes existentes) en vez del `app-customer-modal` directo. Desde ahí
-   * el operador elige un existente o salta al flujo crear actual.
+   * QUI-1320 — «Cambiar cliente» abre el modal de elegir o crear cliente del
+   * POS (`app-pos-customer-modal`): buscar, crear solo con el nombre (o la
+   * creación completa con dirección) o volver a Consumidor final.
    */
   showTitularSearchModal = signal(false);
-  /** Prellenado (RUES / documento digitado) para el alta de titular. */
-  changeCustomerInitialValues = signal<Partial<CreateCustomerRequest> | null>(
-    null,
-  );
-  /**
-   * Dirección capturada en el modal (`addressData`, solo crear-mode). Se
-   * persiste contra el cliente resuelto antes del PATCH titular; se limpia
-   * en cada intento para no reutilizar una sesión anterior.
-   */
-  private pendingChangeCustomerAddress = signal<AddressPayload | null>(null);
 
   // Processing state
   isProcessingAction = signal(false);
@@ -6959,7 +6935,6 @@ export class OrderDetailsPageComponent {
       await this.notifyTitularLocked('ORD_TITULAR_INVOICED_001');
       return;
     }
-    this.pendingChangeCustomerAddress.set(null);
     this.showTitularSearchModal.set(true);
   }
 
@@ -7067,27 +7042,14 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * "Crear cliente nuevo" desde el buscar-primero: conserva el flujo actual
-   * (lookup → resolve → PATCH en `onChangeCustomerSave`).
-   */
-  onTitularSearchCreateNew(
-    prefill?: Partial<CreateCustomerRequest> | void,
-  ): void {
-    this.changeCustomerInitialValues.set(
-      (prefill as Partial<CreateCustomerRequest> | undefined) ?? null,
-    );
-    this.showTitularSearchModal.set(false);
-    this.pendingChangeCustomerAddress.set(null);
-    this.showChangeCustomerModal.set(true);
-  }
-
-  /**
-   * Titular existente elegido en el buscar-primero: PATCH directo
+   * Titular elegido o recién creado en el modal del POS: PATCH directo
    * (`updateOrderCustomer` ya envía `customer_alias: null`) → toast → refresh.
+   * El cliente nuevo ya quedó guardado (con su dirección, si la escribió) por
+   * el propio modal, en esta tienda.
    */
-  onTitularSearchSelected(customer: Customer): void {
+  onTitularSearchSelected(customer: Pick<Customer, 'id'>): void {
     const id = this.order()?.id;
-    if (!id) return;
+    if (!id || !customer.id) return;
     const previousCustomerId = this.order()?.customer_id ?? null;
     this.showTitularSearchModal.set(false);
     this.changingCustomer.set(true);
@@ -7131,112 +7093,6 @@ export class OrderDetailsPageComponent {
           this.offerCustomerTier(previousCustomerId, null);
         },
         error: (error: unknown) => this.handleChangeCustomerError(error),
-      });
-  }
-
-  closeChangeCustomer(): void {
-    this.showChangeCustomerModal.set(false);
-    this.changeCustomerInitialValues.set(null);
-    this.pendingChangeCustomerAddress.set(null);
-  }
-
-  /** Guarda la dirección del modal para persistirla tras el resolve. */
-  onChangeCustomerAddress(payload: AddressPayload): void {
-    this.pendingChangeCustomerAddress.set(payload);
-  }
-
-  /**
-   * Guarda el nuevo titular: `GET lookup` por documento (vía rápida sin
-   * escrituras) → `POST resolve` (encuentra o crea) → `PATCH` titular →
-   * `refreshOrder`. En error, toast + modal abierto para corregir.
-   */
-  onChangeCustomerSave(data: CreateCustomerRequest): void {
-    const id = this.order()?.id;
-    if (!id) return;
-    const previousCustomerId = this.order()?.customer_id ?? null;
-    this.changingCustomer.set(true);
-    const doc = data.document_number?.trim();
-    const lookup$ = doc
-      ? this.customersService.lookupByDocument(
-          doc,
-          data.document_type ?? undefined,
-        )
-      : of(null);
-
-    lookup$
-      .pipe(
-        switchMap((found) =>
-          found
-            ? of({
-                customer: found,
-                was_created: false,
-                was_updated: false,
-                matched_by: 'document',
-                document_conflict: false,
-              } as ResolveCustomerResult)
-            : this.customersService.resolveCustomer(
-                data as ResolveCustomerRequest,
-              ),
-        ),
-        switchMap((resolved) =>
-          this.ordersService
-            .updateOrderCustomer(String(id), resolved.customer.id)
-            .pipe(
-              switchMap((order) => {
-                this.persistChangeCustomerAddress(resolved.customer.id);
-                return of({ order, customerId: resolved.customer.id });
-              }),
-            ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.changingCustomer.set(false)),
-      )
-      .subscribe({
-        next: ({ customerId }) => {
-          this.toastService.success('Titular de la orden actualizado');
-          this.showChangeCustomerModal.set(false);
-          this.changeCustomerInitialValues.set(null);
-          this.pendingChangeCustomerAddress.set(null);
-          this.refreshOrder();
-          this.offerCustomerTier(previousCustomerId, customerId);
-        },
-        error: (error: unknown) => this.handleChangeCustomerError(error),
-      });
-  }
-
-  /**
-   * Persiste la dirección capturada en el modal contra el cliente resuelto
-   * (`POST /store/addresses`). Best-effort y no bloqueante: el titular ya
-   * quedó asignado; un fallo aquí solo avisa por toast.
-   */
-  private persistChangeCustomerAddress(customerId: number): void {
-    const addr = this.pendingChangeCustomerAddress();
-    this.pendingChangeCustomerAddress.set(null);
-    if (!addr?.address_line1 || !addr.city) return;
-    this.customersService
-      .createCustomerAddress({
-        address_line_1: addr.address_line1,
-        address_line_2: addr.address_line2 ?? undefined,
-        city: addr.city,
-        state: addr.state_province ?? '',
-        country: addr.country_code ?? '',
-        postal_code: addr.postal_code ?? undefined,
-        municipality_code: addr.municipality_code ?? undefined,
-        type: 'shipping',
-        is_primary: true,
-        customer_id: customerId,
-        ...(addr.latitude != null ? { latitude: String(addr.latitude) } : {}),
-        ...(addr.longitude != null
-          ? { longitude: String(addr.longitude) }
-          : {}),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        error: () => {
-          this.toastService.warning(
-            'Titular actualizado, pero no se pudo guardar su dirección.',
-          );
-        },
       });
   }
 

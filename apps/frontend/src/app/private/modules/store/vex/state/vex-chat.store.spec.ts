@@ -1,7 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
+import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import { VexiApiService } from '../../../../../core/services/vexi-api.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
@@ -114,6 +116,15 @@ class FakeVexApi {
     return subject.asObservable();
   }
 
+  synthesizeSpeech: jasmine.Spy = jasmine
+    .createSpy('synthesizeSpeech')
+    .and.returnValue(
+      of({
+        segments: [{ index: 0, audio_base64: 'QUJD', content_type: 'audio/mpeg' }],
+        complete: true,
+      }),
+    );
+
   userRows(conversation_id: number): string[] {
     return (this.rows.find((r) => r.id === conversation_id)?.messages ?? [])
       .filter((m) => m.role === 'user')
@@ -160,10 +171,20 @@ async function settle(): Promise<void> {
 describe('VexChatStore', () => {
   let api: FakeVexApi;
   let store: VexChatStore;
+  let panelVoice: PanelVoicePreferencesService;
   let spoken_streams: string[];
+  let device_spoken: string[];
+  let toast_info: string[];
 
   beforeEach(async () => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(PanelVoicePreferencesService.STORAGE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
     spoken_streams = [];
+    device_spoken = [];
+    toast_info = [];
     jasmine.clock().install();
     api = new FakeVexApi();
     api.rows = [
@@ -184,10 +205,15 @@ describe('VexChatStore', () => {
         {
           provide: VexiVoicePipelineService,
           useValue: {
+            primeAudio: () => undefined,
             interrupt: () => undefined,
             startTurn: (stream_id: string) => spoken_streams.push(stream_id),
             finishTurn: () => undefined,
             enqueue: () => undefined,
+            speakWithDevice: (_turnId: string, text: string) => {
+              device_spoken.push(text);
+              return Promise.resolve({ ok: true });
+            },
           },
         },
         {
@@ -200,18 +226,24 @@ describe('VexChatStore', () => {
           useValue: {
             error: () => undefined,
             success: () => undefined,
-            info: () => undefined,
+            info: (msg: string) => toast_info.push(msg),
             warning: () => undefined,
           },
         },
       ],
     });
     store = TestBed.inject(VexChatStore);
+    panelVoice = TestBed.inject(PanelVoicePreferencesService);
     await settle();
   });
 
   afterEach(() => {
     jasmine.clock().uninstall();
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(PanelVoicePreferencesService.STORAGE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
   });
 
   async function search(term: string): Promise<void> {
@@ -844,6 +876,63 @@ describe('VexChatStore', () => {
       jasmine.clock().tick(20_000);
       await settle();
       expect(api.detailCalls.length).toBe(reads);
+    });
+  });
+
+  describe('QUI-1298: voz de lectura, respaldo único y acuses (M1 + m1)', () => {
+    it('en automático con cupo agotado, «Escuchar» avisa una sola vez con el motivo del cupo', async () => {
+      await open('1');
+      panelVoice.setMode('auto');
+      const quotaError = new HttpErrorResponse({
+        status: 429,
+        error: {
+          error_code: 'voice_quota_exhausted',
+          message: 'Se acabó la lectura en voz de este mes',
+        },
+      });
+      api.synthesizeSpeech.and.returnValue(throwError(() => quotaError));
+
+      const msg1 = store.active_conversation()!.messages[1];
+      store.toggleListenMessage(msg1);
+      await settle();
+
+      store.toggleListenMessage({
+        id: 'm-second',
+        role: 'agent',
+        content: 'Segundo mensaje de prueba.',
+        created_at: new Date(),
+      });
+      await settle();
+
+      expect(device_spoken).toEqual([
+        'Vendiste 42 pedidos.',
+        'Segundo mensaje de prueba.',
+      ]);
+      expect(toast_info).toEqual([
+        'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      ]);
+    });
+
+    it('en modo «Voz de este equipo», acceptRealtimeVoiceReceipt lee el acuse con speakWithDevice', async () => {
+      await open('1');
+      panelVoice.setMode('device');
+
+      store.acceptRealtimeVoiceReceipt({
+        context: {
+          conversation_id: 1,
+          agent_key: 'vex',
+          channel: 'realtime',
+        },
+        confirmationToken: 'tok-rt',
+        receipt: {
+          tool: 'update_product_price',
+          output: '{}',
+          summary: 'Subí el precio del café a $5.000.',
+        },
+      });
+
+      expect(spoken_streams).toEqual([]);
+      expect(device_spoken).toEqual(['Subí el precio del café a $5.000.']);
     });
   });
 });

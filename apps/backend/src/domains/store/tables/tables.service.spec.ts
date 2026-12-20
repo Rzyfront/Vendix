@@ -209,6 +209,44 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
     });
   });
 
+  describe('meseros asignados en las lecturas', () => {
+    const row = {
+      id: 7,
+      store_id: STORE_ID,
+      name: 'Mesa 7',
+      status: 'available',
+      table_waiters: [{ user_id: 21 }, { user_id: 34 }],
+    };
+
+    it('findAll devuelve waiter_user_ids de cada mesa', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([row]);
+      const { data } = await service.findAll({} as any);
+      expect(prismaMock.tables.findMany.mock.calls[0][0].include).toHaveProperty(
+        'table_waiters',
+      );
+      expect(data[0].waiter_user_ids).toEqual([21, 34]);
+      expect(data[0]).not.toHaveProperty('table_waiters');
+    });
+
+    it('findOne devuelve waiter_user_ids', async () => {
+      prismaMock.tables.findFirst.mockResolvedValue(row);
+      prismaMock.table_sessions.findFirst.mockResolvedValueOnce(null);
+      const table = await service.findOne(7);
+      expect(table.waiter_user_ids).toEqual([21, 34]);
+    });
+
+    it('floorMap devuelve waiter_user_ids de cada mesa', async () => {
+      prismaMock.tables.findMany.mockResolvedValueOnce([row]);
+      prismaMock.table_sessions.findMany.mockResolvedValueOnce([]);
+      const [table] = await service.floorMap();
+      expect(prismaMock.tables.findMany.mock.calls[0][0].include).toHaveProperty(
+        'table_waiters',
+      );
+      expect(table.waiter_user_ids).toEqual([21, 34]);
+      expect(table).not.toHaveProperty('table_waiters');
+    });
+  });
+
   describe('remove', () => {
     it('rejects when sessions exist (audit trail protection)', async () => {
       prismaMock.tables.findFirst.mockResolvedValueOnce({ id: 1 });

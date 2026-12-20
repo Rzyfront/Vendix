@@ -57,6 +57,71 @@ export const AI_POOL_TIER_MONTHLY_TOKENS: Record<AiPoolTier, number> = {
   turbo: 500_000_000,
 };
 
+/**
+ * QUI-1297 — tope mensual compartido de voz generada con IA (segundos por mes)
+ * según el nivel de IA del plan: Esencial 30 min, Potenciada 150 min, Turbo 300 min.
+ * Igual sin importar si el ciclo de cobro es mensual, trimestral o anual.
+ */
+export const AI_VOICE_TIER_MONTHLY_SECONDS: Record<AiPoolTier, number> = {
+  esencial: 1_800,
+  potenciada: 9_000,
+  turbo: 18_000,
+};
+
+export function defaultVoiceSecondsForTier(
+  tier: string | null | undefined,
+): number {
+  return AI_VOICE_TIER_MONTHLY_SECONDS[
+    isAiPoolTier(tier) ? tier : AI_POOL_DEFAULT_TIER
+  ];
+}
+
+/**
+ * Resolves the effective monthly voice cap in seconds of a plan from its
+ * entitlements, legacy `ai_feature_flags` or tier default. `0` = not included.
+ */
+export function voiceMonthlySecondsFromPlan(plan: {
+  is_api_plan?: unknown;
+  ai_tier?: string | null;
+  ai_feature_flags?: unknown;
+  ai_entitlements?: ReadonlyArray<{
+    capability_key: string;
+    enabled: boolean;
+    cap_value: bigint | number | null;
+  }> | null;
+}): number | null {
+  if (plan?.is_api_plan === true) return 0;
+  const voiceRows = (plan.ai_entitlements ?? []).filter(
+    (r) => r.capability_key === 'voice_readout',
+  );
+  if (voiceRows.length > 0) {
+    const enabled = voiceRows.filter(
+      (r) => r.enabled && (r.cap_value === null || Number(r.cap_value) !== 0),
+    );
+    if (enabled.length === 0) return 0;
+    const finite = enabled
+      .map((r) => (r.cap_value === null ? null : Number(r.cap_value)))
+      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+    return finite.length > 0 ? Math.min(...finite) : null;
+  }
+  const rt = (plan.ai_feature_flags as Record<string, any> | null)
+    ?.realtime_voice;
+  if (rt && typeof rt === 'object') {
+    if (rt.enabled === false) return 0;
+    const cap = Number(rt.monthly_voice_seconds_cap);
+    if (Number.isFinite(cap) && cap > 0) return Math.floor(cap);
+  }
+  return defaultVoiceSecondsForTier(plan.ai_tier);
+}
+
+export function voiceMonthlyMinutesFromPlan(
+  plan: Parameters<typeof voiceMonthlySecondsFromPlan>[0],
+): number | null {
+  const seconds = voiceMonthlySecondsFromPlan(plan);
+  if (seconds === null) return null;
+  return Math.round(seconds / 60);
+}
+
 /** Week = 35 % of the month, 5 h = 10 % of the month (R4). */
 export const AI_POOL_WEEKLY_PERCENT = 35;
 export const AI_POOL_WINDOW_PERCENT = 10;

@@ -468,6 +468,12 @@ export const SECTOR_GUIDES: Readonly<Record<string, SectorGuide>> = {
       'Revisión semanal de turnos y movimientos.',
       'Existencias mínimas definidas para los productos clave.',
     ],
+    video: {
+      youtubeId: 'Q4kgSLkL-9o',
+      title: 'Cómo evitar robos en tu negocio: 5 controles que sí funcionan',
+      caption:
+        'Grabado en la tienda de demostración de Vendix con datos de prueba: usuario propio, caja por turno, conteos, ajustes con motivo y reportes.',
+    },
   },
   'del-cuaderno-al-sistema': {
     title: 'Del cuaderno al sistema: cómo empezar sin enredarte',
