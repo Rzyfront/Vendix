@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { TableSessionPageComponent } from './table-session-page.component';
@@ -88,7 +88,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: PosPreCuentaPrintService, useValue: jasmine.createSpyObj('PosPreCuentaPrintService', ['print']) },
+        { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: kitchen },
         { provide: KdsSseService, useValue: kdsSse },
@@ -1152,6 +1152,43 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.success).toHaveBeenCalledOnceWith('Mesa cerrada correctamente');
       expect(component.isClosing()).toBeFalse();
       expect(component.session()?.closed_at).toBe(PAID_AT);
+    });
+  });
+
+  // QUI-1324 — «Imprimir ticket» de la mesa = el del detalle de la orden.
+  describe('Imprimir ticket (QUI-1324)', () => {
+    let posTicket: jasmine.SpyObj<PosTicketService>;
+    beforeEach(() => {
+      posTicket = TestBed.inject(PosTicketService) as jasmine.SpyObj<PosTicketService>;
+    });
+
+    it('imprime la orden de la mesa por el mismo camino que el detalle de la orden', async () => {
+      posTicket.printOrderTicket.and.resolveTo({ documents: 1, pages: 1, copies: 1, format: 'thermal_80' } as never);
+      component.session.set(session([item(1, false)]));
+
+      expect(component.canPrintTicket()).toBeTrue();
+      await component.printTicket();
+
+      expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(30);
+      expect(component.ticketPrinting()).toBeFalse();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('si el gateway falla avisa y libera el botón', async () => {
+      posTicket.printOrderTicket.and.rejectWith(new Error('gateway caído'));
+      component.session.set(session([item(1, false)]));
+
+      await component.printTicket();
+
+      expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
+      expect(component.ticketPrinting()).toBeFalse();
+    });
+
+    it('no ofrece el botón en una mesa cerrada ni sin líneas activas', () => {
+      component.session.set({ ...session([item(1, false)]), closed_at: '2026-09-23T12:10:00Z' });
+      expect(component.canPrintTicket()).toBeFalse();
+      component.session.set(session([]));
+      expect(component.canPrintTicket()).toBeFalse();
     });
   });
 });

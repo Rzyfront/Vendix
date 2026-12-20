@@ -7,7 +7,7 @@ import {
   StorePrintFormatDetail,
 } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DocumentPrintService, PRINT_IFRAME_SANDBOX } from './document-print.service';
+import { DocumentPrintService, PRE_BILL_NOTICE_HTML, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
@@ -338,6 +338,112 @@ describe('DocumentPrintService Print Formats gates', () => {
     expect(sentHtml.match(/<p>Invoice<\/p>/g)?.length).toBe(3);
     expect(sentHtml).toContain('<style>p{color:blue}</style>');
     expect((service as any).sendToPrinter).toHaveBeenCalledTimes(1);
+  });
+
+  // QUI-1324 — «Imprimir ticket»: una cuenta sin pagar sale con «Pre-cuenta»
+  // pequeño; pagada, a crédito o FE, sale como siempre.
+  describe('Imprimir ticket — Pre-cuenta (QUI-1324)', () => {
+    const ticketHtml = '<html><head></head><body><p>Ticket</p></body></html>';
+    const printTicket = async (
+      target: Record<string, unknown>,
+      withMarkPreBill = true,
+    ): Promise<string> => {
+      gateway.resolveDocument.and.returnValue(of({ ...resolved('pos_sale_ticket'), ...target }) as any);
+      gateway.renderDocument.and.returnValue(of({ html: ticketHtml, copies: 1 } as any));
+      await service.resolveAndPrint({
+        documentType: 'pos_order',
+        documentId: 81,
+        trigger: 'explicit',
+        ...(withMarkPreBill ? { markPreBill: true } : {}),
+      });
+      return (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+    };
+
+    it('cuenta sin pagar: el tiquete POS lleva «Pre-cuenta» pequeño al inicio', async () => {
+      const sent = await printTicket({ payment_pending: true });
+      expect(sent).toContain(PRE_BILL_NOTICE_HTML);
+      expect(sent).toContain('font-size:10px');
+      expect(sent.indexOf('Pre-cuenta')).toBeLessThan(sent.indexOf('<p>Ticket</p>'));
+    });
+
+    it('cuenta pagada: sin «Pre-cuenta»', async () => {
+      const sent = await printTicket({ payment_pending: false });
+      expect(sent).not.toContain('Pre-cuenta');
+      expect(sent).toContain('<p>Ticket</p>');
+    });
+
+    it('backend anterior sin payment_pending: sin «Pre-cuenta»', async () => {
+      const sent = await printTicket({});
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('con FE imprime la FE sin rótulo aunque llegue payment_pending', async () => {
+      gateway.resolveDocument.and.returnValue(
+        of({ ...resolved('pos_electronic_invoice'), payment_pending: true }) as any,
+      );
+      gateway.renderDocument.and.returnValue(of({ html: '<html><head></head><body><p>FE</p></body></html>', copies: 1 } as any));
+      await service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true });
+      const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+      expect(gateway.renderDocument).toHaveBeenCalledWith('pos_electronic_invoice', 81, 'html');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('tienda con FE y cuenta sin pagar: «Pre-cuenta» y además el recuadro de copia informativa', async () => {
+      const sent = await printTicket({ payment_pending: true, reason: 'fe_pending_emission', requires_invoice_emission: true });
+      expect(sent).toContain(PRE_BILL_NOTICE_HTML);
+      expect(sent).toContain('COPIA INFORMATIVA — NO ES FACTURA ELECTRÓNICA');
+      expect(sent.indexOf('Pre-cuenta')).toBeLessThan(sent.indexOf('COPIA INFORMATIVA'));
+      expect(sent.indexOf('COPIA INFORMATIVA')).toBeLessThan(sent.indexOf('<p>Ticket</p>'));
+    });
+
+    it('no regresión: tienda con FE y cuenta pagada conserva el recuadro de copia informativa', async () => {
+      const sent = await printTicket({ payment_pending: false, reason: 'fe_pending_emission', requires_invoice_emission: true });
+      expect(sent).toContain('COPIA INFORMATIVA — NO ES FACTURA ELECTRÓNICA');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('no regresión: sin markPreBill (post-venta, masiva) el tiquete sale sin rótulo', async () => {
+      const sent = await printTicket({ payment_pending: true }, false);
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    // QUI-1324 c3 — el backend solo consulta el pago si se pide.
+    it('con markPreBill pide include_payment_status al resolver', async () => {
+      await printTicket({ payment_pending: true });
+      expect(gateway.resolveDocument).toHaveBeenCalledOnceWith('pos_order', 81, 'html', {
+        includePaymentStatus: true,
+      });
+    });
+
+    it('sin markPreBill (post-venta, masiva) no pide el estado del pago', async () => {
+      await printTicket({}, false);
+      expect(gateway.resolveDocument).toHaveBeenCalledOnceWith('pos_order', 81, 'html');
+    });
+
+    it('backend anterior que rechaza include_payment_status (400): reintenta sin él e imprime sin rótulo', async () => {
+      gateway.resolveDocument.and.returnValues(
+        throwError(() => new HttpErrorResponse({ status: 400 })) as any,
+        of(resolved('pos_sale_ticket')) as any,
+      );
+      gateway.renderDocument.and.returnValue(of({ html: ticketHtml, copies: 1 } as any));
+      await service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true });
+      const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+      expect(gateway.resolveDocument.calls.allArgs()).toEqual([
+        ['pos_order', 81, 'html', { includePaymentStatus: true }],
+        ['pos_order', 81, 'html'],
+      ]);
+      expect(sent).toContain('<p>Ticket</p>');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('otro error al resolver con el flag no se reintenta: se eleva', async () => {
+      gateway.resolveDocument.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })) as any);
+      await expectAsync(
+        service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true }),
+      ).toBeRejected();
+      expect(gateway.resolveDocument).toHaveBeenCalledTimes(1);
+      expect((service as any).sendToPrinter).not.toHaveBeenCalled();
+    });
   });
 
   it('applies requested copies to a full gateway HTML document, and leaves no-body HTML alone for one copy', async () => {

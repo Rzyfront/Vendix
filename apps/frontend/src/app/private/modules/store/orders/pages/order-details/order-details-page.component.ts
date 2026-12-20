@@ -340,7 +340,6 @@ import {
 } from '../../../../../../core/services/vexi-ui-host.registry';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
 import { OrderTicketService } from '../../services/order-ticket.service';
-import { TicketData } from '../../../pos/models/ticket.model';
 import { InvoicingService } from '../../../invoicing/services/invoicing.service';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
@@ -5890,15 +5889,18 @@ export class OrderDetailsPageComponent {
    * fiscal de la tienda, no la presencia póstuma de `electronicInvoice`
    * que el switch legacy miraba. Si el gateway falla, el error se eleva
    * al caller — no más fallback silencioso al emisor local.
+   *
+   * QUI-1324 — `printOrderTicket` es ese mismo `resolveAndPrint` (lo que hacía
+   * `printTicketsBatch` con un solo tiquete) y es el que usan «Imprimir
+   * ticket» del POS y de la mesa: mismo papel para la misma orden. Si la
+   * cuenta todavía no está pagada, el tiquete POS lleva «Pre-cuenta» pequeño.
    */
   async printOrder(): Promise<void> {
     const orderData = this.order();
     if (!orderData) return;
 
     try {
-      await this.ticketService.printTicketsBatch([
-        this.buildTicketData(orderData),
-      ]);
+      await this.ticketService.printOrderTicket(orderData.id);
     } catch (err) {
       console.error('Error generating ticket:', err);
       this.toastService.error('Error al generar el ticket');
@@ -6113,24 +6115,6 @@ export class OrderDetailsPageComponent {
       items,
       ...(courierName ? { courierName } : {}),
     };
-  }
-
-  /**
-   * Adapter over `OrderTicketService.toTicketData`, kept so `printOrder()` calls
-   * one local name.
-   *
-   * The cashier is resolved here and not by the service: on this page the
-   * operator printing IS the seller, so the current user is the right name. The
-   * service must not assume that — in bulk printing the same call would stamp
-   * the printer operator onto orders sold by someone else.
-   */
-  private buildTicketData(orderData: Order): TicketData {
-    const user = this.authFacade.getCurrentUser();
-    const cashier = user ? `${user.first_name} ${user.last_name}` : undefined;
-    return this.orderTicketService.toTicketData(orderData, {
-      cashier,
-      timeZone: this.settingsFacade.timezone(),
-    });
   }
 
   // ── Bug 4: order → dispatch note → route traceability ──────

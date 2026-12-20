@@ -315,7 +315,7 @@
         <!-- ── Items (Main Area) ────────────────────────────────────── -->
         <div class="lg:col-span-8 items-column">
           <app-card [responsivePadding]="true" [showHeader]="true">
-            <!-- Card header: title + "Agregar items" -->
+            <!-- Card header: title + "Agregar producto" -->
             <div slot="header" class="items-card-header">
               <div class="header-title-group">
                 <h3 class="items-card-title">Comanda</h3>
@@ -333,14 +333,17 @@
                     Imprimir comanda
                   </app-button>
                 }
-                @if (canPrintPreCuenta()) {
+                @if (canPrintTicket()) {
                   <app-button
                     variant="outline"
                     size="sm"
-                    (clicked)="printPreCuenta()"
+                    [disabled]="ticketPrinting()"
+                    [loading]="ticketPrinting()"
+                    ariaLabel="Imprimir ticket"
+                    (clicked)="printTicket()"
                   >
                     <app-icon slot="icon" name="printer" [size]="14"></app-icon>
-                    Pre-cuenta
+                    Imprimir ticket
                   </app-button>
                 }
                 <app-button
@@ -352,7 +355,7 @@
                   (clicked)="openAddItems()"
                 >
                   <app-icon slot="icon" name="plus" [size]="14"></app-icon>
-                  Agregar items
+                  Agregar producto
                 </app-button>
               </div>
             </div>
@@ -364,7 +367,7 @@
                 </div>
                 <p class="empty-title">Aún no hay platos en la cuenta</p>
                 <p class="empty-sub">
-                  Agrega items para empezar a tomar el pedido de esta mesa.
+                  Agrega productos para empezar a tomar el pedido de esta mesa.
                 </p>
                 @if (!isClosed() && !hasFinancialSplit()) {
                   <app-button variant="primary" size="md" (clicked)="openAddItems()">
