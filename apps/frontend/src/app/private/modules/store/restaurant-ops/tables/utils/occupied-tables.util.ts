@@ -16,18 +16,20 @@ export type OccupiedStatus =
 export interface OccupiedStatusMeta {
   label: string;
   variant: BadgeVariant;
+  /** Punto de color del filtro y del chip. */
+  dot: string;
   /** Borde de la tarjeta, como los estados de las estaciones. */
   border: string;
 }
 
 export const OCCUPIED_STATUS_META: Record<OccupiedStatus, OccupiedStatusMeta> = {
-  ordering: { label: 'Pidiendo', variant: 'primary', border: 'border-primary/25 hover:border-primary' },
-  in_kitchen: { label: 'En cocina', variant: 'warning', border: 'border-warning/25 hover:border-warning' },
-  to_deliver: { label: 'Por entregar', variant: 'service', border: 'border-primary/25 hover:border-primary' },
-  to_charge: { label: 'Lista para cobrar', variant: 'success', border: 'border-success/25 hover:border-success' },
-  partial: { label: 'Pago parcial', variant: 'error', border: 'border-error/25 hover:border-error' },
-  paid: { label: 'Pagada', variant: 'neutral', border: 'border-border hover:border-primary' },
-  credit: { label: 'A crédito', variant: 'neutral', border: 'border-border hover:border-primary' },
+  ordering: { label: 'Pidiendo', variant: 'primary', dot: 'bg-primary', border: 'border-primary/25 hover:border-primary' },
+  in_kitchen: { label: 'En cocina', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning' },
+  to_deliver: { label: 'Por entregar', variant: 'service', dot: 'bg-purple-500', border: 'border-purple-500/25 hover:border-purple-500' },
+  to_charge: { label: 'Lista para cobrar', variant: 'success', dot: 'bg-success', border: 'border-success/25 hover:border-success' },
+  partial: { label: 'Pago parcial', variant: 'warning', dot: 'bg-warning', border: 'border-warning/25 hover:border-warning' },
+  paid: { label: 'Pagada', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary' },
+  credit: { label: 'A crédito', variant: 'neutral', dot: 'bg-text-secondary', border: 'border-border hover:border-primary' },
 };
 
 const STATUS_ORDER = Object.keys(OCCUPIED_STATUS_META) as OccupiedStatus[];
@@ -53,9 +55,18 @@ export interface OccupiedTableCard {
   haystack: string;
 }
 
+/** Sección de la cuadrícula: una zona con sus mesas visibles. */
+export interface OccupiedZoneGroup {
+  zone: string | null;
+  label: string;
+  cards: OccupiedTableCard[];
+}
+
 export interface OccupiedStatusFilter {
   id: OccupiedStatus | 'all';
   label: string;
+  /** «Todas» no lleva punto. */
+  dot: string | null;
   count: number;
 }
 
@@ -92,7 +103,7 @@ export function buildOccupiedCards(tables: readonly Table[]): OccupiedTableCard[
       table,
       sessionId: session.id,
       name: table.name,
-      zone: table.zone,
+      zone: table.zone?.trim() || null,
       waiter,
       customer,
       guestCount: session.guest_count,
@@ -117,16 +128,30 @@ export function searchOccupiedCards(
   return cards.filter((card) => tokens.every((token) => card.haystack.includes(token)));
 }
 
+/** Una sección por zona, en el orden del plano; «Sin zona» va al final. */
+export function groupOccupiedCardsByZone(
+  cards: readonly OccupiedTableCard[],
+): OccupiedZoneGroup[] {
+  const groups = new Map<string | null, OccupiedZoneGroup>();
+  for (const card of cards) {
+    const group = groups.get(card.zone);
+    if (group) group.cards.push(card);
+    else groups.set(card.zone, { zone: card.zone, label: card.zone ?? 'Sin zona', cards: [card] });
+  }
+  return [...groups.values()].sort((a, b) => Number(a.zone === null) - Number(b.zone === null));
+}
+
 /** «Todas (N)» y un filtro por cada estado presente (o el que esté elegido). */
 export function occupiedStatusFilters(
   cards: readonly OccupiedTableCard[],
   selected: OccupiedStatus | 'all',
 ): OccupiedStatusFilter[] {
   return [
-    { id: 'all', label: 'Todas', count: cards.length },
+    { id: 'all', label: 'Todas', dot: null, count: cards.length },
     ...STATUS_ORDER.map((id) => ({
       id,
       label: OCCUPIED_STATUS_META[id].label,
+      dot: OCCUPIED_STATUS_META[id].dot,
       count: cards.filter((card) => card.status === id).length,
     })).filter((option) => option.count > 0 || option.id === selected),
   ];

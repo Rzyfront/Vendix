@@ -411,7 +411,7 @@ export class TablesFloorPageComponent implements OnInit {
         ),
         takeUntilDestroyed(),
       )
-      .subscribe(() => this.deliveriesNow.set(Date.now()));
+      .subscribe();
   }
 
   ngOnInit(): void {
@@ -629,10 +629,7 @@ export class TablesFloorPageComponent implements OnInit {
     if (this.needsKitchenStream()) this.connectKitchenStream();
     if (view === 'deliveries') this.loadDeliveries();
     // Entra con las cuentas al día, sin vaciar lo que ya se ve.
-    if (view === 'occupied') {
-      this.deliveriesNow.set(Date.now());
-      this.refreshOccupied$.next();
-    }
+    if (view === 'occupied') this.refreshOccupied$.next();
     try {
       localStorage.setItem(this.viewStorageKey(), view);
     } catch {

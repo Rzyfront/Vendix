@@ -1,7 +1,10 @@
 import { NgClass } from '@angular/common';
 import { Component, computed, input, output, signal, viewChild } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { interval } from 'rxjs';
 import {
   BadgeComponent,
+  ButtonComponent,
   EmptyStateComponent,
   IconComponent,
   InputsearchComponent,
@@ -9,9 +12,10 @@ import {
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { Table } from '../../interfaces';
-import { elapsedLabel } from '../../utils/my-deliveries.util';
+import { formatClockDuration } from '../../../../reservations/components/service-stations/station-clock.util';
 import {
   buildOccupiedCards,
+  groupOccupiedCardsByZone,
   OCCUPIED_STATUS_META,
   OccupiedStatus,
   occupiedStatusFilters,
@@ -20,7 +24,8 @@ import {
 
 /**
  * QUI-1326 — «Ocupadas»: las mesas con cuenta abierta en tarjetas, con el
- * lenguaje visual de Servicios › Estaciones (filtros por estado y cuadrícula).
+ * lenguaje visual de Servicios › Estaciones (filtros por estado, secciones por zona y
+ * tarjetas con «Ver cuenta»).
  */
 @Component({
   selector: 'app-occupied-tables-board',
@@ -28,6 +33,7 @@ import {
   imports: [
     NgClass,
     BadgeComponent,
+    ButtonComponent,
     CurrencyPipe,
     EmptyStateComponent,
     IconComponent,
@@ -40,11 +46,12 @@ export class OccupiedTablesBoardComponent {
   readonly tables = input.required<Table[]>();
   readonly loading = input(false);
   readonly failed = input(false);
-  /** Reloj de la página (ms) para «hace cuánto está abierta». */
-  readonly now = input.required<number>();
 
   readonly tableClicked = output<Table>();
   readonly retry = output<void>();
+
+  /** Un solo reloj por segundo para los cronómetros de todas las tarjetas. */
+  private readonly now = signal(Date.now());
 
   private readonly searchBox = viewChild(InputsearchComponent);
 
@@ -66,8 +73,16 @@ export class OccupiedTablesBoardComponent {
       : this.foundCards().filter((card) => card.status === status);
   });
 
+  readonly groups = computed(() => groupOccupiedCardsByZone(this.visibleCards()));
+
+  constructor() {
+    interval(1000)
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.now.set(Date.now()));
+  }
+
   elapsed(openedAt: number): string {
-    return elapsedLabel(openedAt, this.now());
+    return formatClockDuration(this.now() - openedAt);
   }
 
   clearFilters(): void {

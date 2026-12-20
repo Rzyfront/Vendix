@@ -73,7 +73,6 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
   const names = () => fixture.componentInstance.visibleCards().map((card) => card.name);
   const show = async (tables: Table[], inputs: Record<string, unknown> = {}) => {
     fixture.componentRef.setInput('tables', tables);
-    fixture.componentRef.setInput('now', NOW);
     for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
     await fixture.whenStable();
   };
@@ -102,7 +101,7 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     expect(cards.length).toBe(3);
     for (const piece of [
       'Mesa 2', 'Terraza', 'Señora de rojo', 'Mesero: Luisa Pérez', 'Lista para cobrar',
-      'Abierta hace 1 h 12 min', 'Personas2', 'Productos3', 'Total$50000', 'Saldo pendiente$50000',
+      'Personas2', 'Productos3', 'Total$50000', 'Saldo pendiente$50000',
     ]) {
       expect(cards[0]).toContain(piece);
     }
@@ -172,11 +171,76 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     expect(names()).toEqual(['Mesa 3']);
   });
 
-  it('tocar la tarjeta emite su mesa', async () => {
+  it('agrupa por zona con su conteo, «Sin zona» al final y sin grupos vacíos al filtrar', async () => {
+    await show([table(5, { zone: null }), table(6, { zone: '  ' }), ...TABLES]);
+    const zones = () =>
+      Array.from(el().querySelectorAll('[data-testid="occupied-zone"]')).map((node) => [
+        node.querySelector('h2')?.textContent?.trim(),
+        node.querySelector('app-badge')?.textContent?.replace(/\s+/g, ' ').trim(),
+        node.querySelectorAll('[data-testid="occupied-card"]').length,
+      ]);
+    expect(zones()).toEqual([
+      ['Terraza', '1 mesa', 1],
+      ['Salón', '2 mesas', 2],
+      ['Sin zona', '2 mesas', 2],
+    ]);
+
+    fixture.componentInstance.search.set('mesa 3');
+    await fixture.whenStable();
+    expect(zones()).toEqual([['Salón', '1 mesa', 1]]);
+  });
+
+  it('el buscador sigue a la vista con su texto aunque se cierre la última mesa', async () => {
     await show(TABLES);
+    const box = el().querySelector('input') as HTMLInputElement;
+    box.value = 'terraza';
+    box.dispatchEvent(new Event('input'));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    await show([TABLES[0]]);
+    expect(el().textContent).toContain('No hay mesas ocupadas');
+    await show(TABLES);
+    expect(el().querySelector('input')).toBe(box);
+    expect(box.value).toBe('terraza');
+    expect(names()).toEqual(['Mesa 2']);
+  });
+
+  it('cuenta el tiempo como cronómetro, con un solo reloj', async () => {
+    jasmine.clock().install();
+    try {
+      jasmine.clock().mockDate(new Date(NOW));
+      fixture.componentRef.setInput('tables', []); // `TestBed.tick()` también pinta este.
+      const clocked = TestBed.createComponent(OccupiedTablesBoardComponent);
+      clocked.componentRef.setInput('tables', TABLES);
+      TestBed.tick();
+      const opened = new Date('2026-12-20T16:48:00.000Z').getTime();
+      expect(clocked.componentInstance.elapsed(opened)).toBe('01:12:00');
+      expect(clocked.nativeElement.textContent).toContain('01:12:00');
+      jasmine.clock().tick(2000);
+      expect(clocked.componentInstance.elapsed(opened)).toBe('01:12:02');
+      clocked.destroy();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('cada estado lleva su punto; «Por entregar» y «Pago parcial» no se confunden', async () => {
+    await show(TABLES);
+    expect(el().querySelectorAll('[data-testid="occupied-filter-dot"]').length).toBe(3);
+    const meta = fixture.componentInstance.statusMeta;
+    expect(meta.to_deliver.border).not.toBe(meta.ordering.border);
+    expect(meta.to_deliver.dot).not.toBe(meta.ordering.dot);
+    expect(meta.partial.variant).toBe('warning');
+  });
+
+  it('el pie «Ver cuenta» es el único botón de la tarjeta y emite su mesa', async () => {
+    await show(TABLES);
+    const buttons = el().querySelectorAll('[data-testid="occupied-card"] button');
+    expect(buttons.length).toBe(3);
+    expect(buttons[0].textContent).toContain('Ver cuenta');
     const clicked: number[] = [];
     fixture.componentInstance.tableClicked.subscribe((t) => clicked.push(t.id));
-    (el().querySelector('[aria-label="Abrir la cuenta de Mesa 2"]') as HTMLElement).click();
+    (el().querySelector('[aria-label="Ver cuenta de Mesa 2"]') as HTMLElement).click();
     expect(clicked).toEqual([2]);
   });
 
