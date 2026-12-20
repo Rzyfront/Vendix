@@ -149,16 +149,26 @@ export class PrintGatewayClientService {
    * Reemplaza los switches duplicados en `pos-ticket.service.ts:238` y
    * `order-ticket.service.ts:83` que decidían por `electronicInvoice?.id`
    * (existencia póstuma) y no por el estado fiscal real de la tienda.
+   *
+   * QUI-1324 — `includePaymentStatus` pide `payment_pending` (una lectura
+   * extra en el backend). Solo lo usa «Imprimir ticket»; sin la opción el
+   * cuerpo de la petición no cambia.
    */
   resolveDocument(
     documentType: ResolveDocumentType,
     documentId: number,
     engine: 'html' | 'pdf' = 'html',
+    options: { includePaymentStatus?: boolean } = {},
   ): Observable<ResolvedPrintDocument> {
     return this.http
       .post<{ success: boolean; data: ResolvedPrintDocument }>(
         `${this.baseUrl}/resolve-for-document`,
-        { document_type: documentType, document_id: documentId, engine },
+        {
+          document_type: documentType,
+          document_id: documentId,
+          engine,
+          ...(options.includePaymentStatus === true ? { include_payment_status: true } : {}),
+        },
       )
       .pipe(map((res) => res.data));
   }

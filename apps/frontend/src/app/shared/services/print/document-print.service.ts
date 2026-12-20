@@ -8,7 +8,7 @@ import {
   PrintFormat,
   ReceiptsSettings,
 } from '../../../core/models/store-settings.interface';
-import { PrintFormatType } from '../../../core/models/print-formats.model';
+import { PrintFormatType, ResolvedPrintDocument } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy';
@@ -659,6 +659,33 @@ export class DocumentPrintService {
   }
 
   /**
+   * QUI-1324 — resuelve el destino de impresión. Con `includePaymentStatus`
+   * pide además `payment_pending`. Si el backend todavía no conoce el campo
+   * (despliegue escalonado: el `ValidationPipe` rechaza propiedades no
+   * declaradas con 400), reintenta sin él: el tiquete sale sin rótulo, como
+   * con un backend anterior, en vez de dejar el botón sin imprimir.
+   */
+  private async resolveForPrint(
+    documentType: 'pos_order' | 'pos_invoice',
+    documentId: number,
+    includePaymentStatus: boolean,
+  ): Promise<ResolvedPrintDocument> {
+    if (!includePaymentStatus) {
+      return firstValueFrom(this.gatewayClient.resolveDocument(documentType, documentId, 'html'));
+    }
+    try {
+      return await firstValueFrom(
+        this.gatewayClient.resolveDocument(documentType, documentId, 'html', {
+          includePaymentStatus: true,
+        }),
+      );
+    } catch (err) {
+      if ((err as { status?: number } | null)?.status !== 400) throw err;
+      return firstValueFrom(this.gatewayClient.resolveDocument(documentType, documentId, 'html'));
+    }
+  }
+
+  /**
    * [print-fiscal-gate P3] — Single entry FE para imprimir un documento POS.
    *
    * 1. Consulta `/resolve-for-document` para que el backend decida formato y
@@ -683,8 +710,10 @@ export class DocumentPrintService {
      */
     markPreBill?: boolean;
   }): Promise<PrintResult> {
-    const resolved = await firstValueFrom(
-      this.gatewayClient.resolveDocument(params.documentType, params.documentId, 'html'),
+    const resolved = await this.resolveForPrint(
+      params.documentType,
+      params.documentId,
+      params.markPreBill === true,
     );
 
     if (params.trigger === 'automatic' && !(await this.canAutoPrint(resolved.format_type))) {

@@ -406,6 +406,44 @@ describe('DocumentPrintService Print Formats gates', () => {
       const sent = await printTicket({ payment_pending: true }, false);
       expect(sent).not.toContain('Pre-cuenta');
     });
+
+    // QUI-1324 c3 — el backend solo consulta el pago si se pide.
+    it('con markPreBill pide include_payment_status al resolver', async () => {
+      await printTicket({ payment_pending: true });
+      expect(gateway.resolveDocument).toHaveBeenCalledOnceWith('pos_order', 81, 'html', {
+        includePaymentStatus: true,
+      });
+    });
+
+    it('sin markPreBill (post-venta, masiva) no pide el estado del pago', async () => {
+      await printTicket({}, false);
+      expect(gateway.resolveDocument).toHaveBeenCalledOnceWith('pos_order', 81, 'html');
+    });
+
+    it('backend anterior que rechaza include_payment_status (400): reintenta sin él e imprime sin rótulo', async () => {
+      gateway.resolveDocument.and.returnValues(
+        throwError(() => new HttpErrorResponse({ status: 400 })) as any,
+        of(resolved('pos_sale_ticket')) as any,
+      );
+      gateway.renderDocument.and.returnValue(of({ html: ticketHtml, copies: 1 } as any));
+      await service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true });
+      const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+      expect(gateway.resolveDocument.calls.allArgs()).toEqual([
+        ['pos_order', 81, 'html', { includePaymentStatus: true }],
+        ['pos_order', 81, 'html'],
+      ]);
+      expect(sent).toContain('<p>Ticket</p>');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('otro error al resolver con el flag no se reintenta: se eleva', async () => {
+      gateway.resolveDocument.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })) as any);
+      await expectAsync(
+        service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true }),
+      ).toBeRejected();
+      expect(gateway.resolveDocument).toHaveBeenCalledTimes(1);
+      expect((service as any).sendToPrinter).not.toHaveBeenCalled();
+    });
   });
 
   it('applies requested copies to a full gateway HTML document, and leaves no-body HTML alone for one copy', async () => {
