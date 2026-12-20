@@ -9767,6 +9767,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Transición de estado del ticket no permitida',
   },
+  // QUI-1327 — otra pantalla canceló o entregó el plato mientras cocina lo tocaba.
+  KITCHEN_TICKET_ITEM_CHANGED: {
+    code: 'KITCHEN_TICKET_ITEM_CHANGED',
+    httpStatus: 409,
+    devMessage: 'El plato cambió de estado. Actualiza cocina',
+  },
   // La entrega desde cocina solo acepta tickets enteramente para llevar.
   KITCHEN_TICKET_NOT_TAKEAWAY: {
     code: 'KITCHEN_TICKET_NOT_TAKEAWAY',

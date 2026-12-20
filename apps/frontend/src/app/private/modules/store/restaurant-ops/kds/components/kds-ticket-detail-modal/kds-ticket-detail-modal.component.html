@@ -65,6 +65,12 @@
         }
       </div>
 
+      @if (dishProgress(); as p) {
+        <p class="flex items-center gap-1.5 text-sm font-bold text-[var(--color-text-primary)]" data-testid="kds-detail-progress">
+          <app-icon name="circle-check" [size]="16" /> {{ p.done }} de {{ p.total }} listos
+        </p>
+      }
+
       <!-- Items + recipes -->
       <div class="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
         @for (item of t.items; track item.id) {
@@ -89,7 +95,7 @@
               }
               <div class="flex-1 min-w-0">
                 <p class="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-1.5 flex-wrap">
-                  <span>×{{ item.quantity }} {{ item.product?.name || ('Producto #' + item.product_id) }}</span>
+                  <span [class.line-through]="isDishDone(item) || item.status === 'cancelled'" [class.opacity-60]="isDishDone(item)">×{{ item.quantity }} {{ item.product?.name || ('Producto #' + item.product_id) }}</span>
                   @if (itemDeliveryBadge(item); as label) {
                     <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
                       <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}
@@ -122,10 +128,26 @@
                 [variant]="item.status === 'ready' ? 'success' : item.status === 'in_preparation' ? 'warning' : item.status === 'cancelled' ? 'error' : 'neutral'"
                 size="xs"
               >
-                {{ item.status }}
+                {{ itemStatusLabel(item) }}
               </app-badge>
               }
             </div>
+            <!-- QUI-1327 — marcar o desmarcar el plato, a todo el ancho. -->
+            @if (canToggleItem(item)) {
+              <button
+                type="button"
+                class="kds-detail-toggle"
+                [class.is-done]="isDishDone(item)"
+                [attr.aria-pressed]="isDishDone(item)"
+                [attr.aria-label]="(item.product?.name || 'Plato') + ': marcar como listo'"
+                [disabled]="isItemBusy(item)"
+                (click)="onToggleItem(item)"
+                data-testid="kds-detail-item-toggle"
+              >
+                <app-icon [name]="isDishDone(item) ? 'circle-check' : 'circle'" [size]="22" />
+                {{ isDishDone(item) ? 'Listo · toca para desmarcar' : 'Marcar listo' }}
+              </button>
+            }
             @if (canDeliverItem(item)) {
               <div class="mt-1.5 flex justify-end">
                 <app-button variant="primary" size="xsm" (clicked)="onDeliverItem(item)" [disabled]="isMutating()" data-testid="kds-detail-item-deliver">
