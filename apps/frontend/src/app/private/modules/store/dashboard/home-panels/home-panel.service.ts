@@ -18,6 +18,7 @@ import {
   HOME_PANEL_REGISTRY,
   HOME_PANELS,
   HomePanelDefinition,
+  HomePanelSection,
 } from './home-panel.registry';
 
 /**
@@ -134,12 +135,25 @@ export class HomePanelService {
     if (panel.id === HOME_PANEL_FALLBACK) {
       return canUserAccessDashboard(this.auth);
     }
-    const keysVisible = panel.moduleKeys.every(
+    return panel.sections
+      ? this.visibleSectionIds(panel.id).length > 0
+      : this.canUse(panel);
+  }
+
+  /** QUI-1328 — parts of a multi-module panel the current user may see. */
+  visibleSectionIds(id: HomePanelId): string[] {
+    return (HOME_PANEL_REGISTRY[id].sections ?? [])
+      .filter((section) => this.canUse(section))
+      .map((section) => section.id);
+  }
+
+  private canUse(target: Pick<HomePanelSection, 'moduleKeys' | 'permissions'>): boolean {
+    const keysVisible = target.moduleKeys.every(
       (key) => this.menuFilter.canSeeKey(key).allowed,
     );
     if (!keysVisible) return false;
     return (
-      this.auth.isOwner() || this.auth.hasAnyPermission([...panel.permissions])
+      this.auth.isOwner() || this.auth.hasAnyPermission([...target.permissions])
     );
   }
 }

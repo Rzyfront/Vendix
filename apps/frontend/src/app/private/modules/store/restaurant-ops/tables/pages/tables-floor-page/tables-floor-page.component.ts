@@ -5,6 +5,7 @@ import {
   DestroyRef,
   inject,
   Injector,
+  input,
   OnInit,
   signal,
   viewChild,
@@ -35,6 +36,7 @@ import {
   CardComponent,
   IconComponent,
   ModalComponent,
+  ScrollableTabsComponent,
   SpinnerComponent,
   StatsComponent,
   StickyHeaderActionButton,
@@ -169,6 +171,7 @@ interface TablesStats {
     StatsComponent,
     CardComponent,
     IconComponent,
+    ScrollableTabsComponent,
     SpinnerComponent,
     TableFloorMapComponent,
     OccupiedTablesBoardComponent,
@@ -193,6 +196,12 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly kdsSse = inject(KdsSseService);
   /** Misma fuente del modo de cocina que la pantalla de la mesa. */
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
+
+  /**
+   * QUI-1328 — dentro de otra vista («Mi restaurante»): sin cabecera ni
+   * tarjetas de totales, con las pestañas en una línea y scroll propio.
+   */
+  readonly embedded = input(false);
 
   private readonly floorMap = viewChild(TableFloorMapComponent);
 
@@ -435,6 +444,9 @@ export class TablesFloorPageComponent implements OnInit {
     this.adminTablesSseService.connect();
     this.destroyRef.onDestroy(() => {
       this.adminTablesSseService.disconnect();
+      // En el Panel principal nadie más usa la cocina: al salir se cierra. La
+      // pantalla de la mesa o el KDS la vuelven a abrir al entrar.
+      if (this.embedded()) this.kdsSse.disconnect();
     });
   }
 
@@ -644,7 +656,11 @@ export class TablesFloorPageComponent implements OnInit {
     } catch {
       // Storage lleno o bloqueado: la elección vale hasta salir de la pantalla.
     }
-    // El plano conserva su encuadre al cambiar la lista: se centra en lo visible.
+    this.refitFloor();
+  }
+
+  /** El plano conserva su encuadre al cambiar la lista: se centra en lo visible. */
+  refitFloor(): void {
     afterNextRender(() => this.floorMap()?.refit(), {
       injector: this.injector,
     });

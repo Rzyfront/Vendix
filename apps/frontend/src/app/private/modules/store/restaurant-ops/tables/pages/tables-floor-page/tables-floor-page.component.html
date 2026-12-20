@@ -1,4 +1,32 @@
-<div class="w-full overflow-x-hidden">
+<div [class]="embedded() ? 'flex h-full min-h-0 flex-col' : 'w-full overflow-x-hidden'">
+  @if (embedded()) {
+    <div class="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5" data-testid="tables-embedded-toolbar">
+      <app-scrollable-tabs
+        class="min-w-0 flex-1"
+        size="sm"
+        ariaLabel="Mesas a mostrar"
+        [tabs]="headerTabs()"
+        [activeTab]="view()"
+        (tabChange)="onTabChanged($event)"
+      />
+      @for (action of headerActions(); track action.id) {
+        <button
+          type="button"
+          class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-secondary transition-colors hover:border-primary/25 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 sm:min-h-8 sm:min-w-8"
+          [disabled]="!!action.disabled"
+          [attr.aria-label]="action.label"
+          [attr.title]="action.label"
+          [attr.data-action-id]="action.id"
+          (click)="onHeaderAction(action.id)"
+        >
+          <app-icon [name]="action.icon || 'settings'" [size]="14" />
+        </button>
+      }
+    </div>
+    <p class="shrink-0 truncate px-3 py-1 text-xs text-text-secondary tabular-nums">
+      {{ stats().available }} disponibles · {{ stats().occupied }} ocupadas · {{ stats().reserved + stats().cleaning }} reservadas o en limpieza
+    </p>
+  } @else {
   <app-sticky-header
     title="Mapa de mesas"
     subtitle="Vista del piso del restaurante. Haz clic en una mesa disponible para abrir cuenta."
@@ -50,8 +78,16 @@
       iconColor="text-amber-600"
     />
   </div>
+  }
 
-  <app-card [responsive]="true" [padding]="false" overflow="visible">
+  <!-- `contents`: en su ruta normal este contenedor no existe para el layout. -->
+  <div [class]="embedded() ? 'min-h-0 flex-1 overflow-y-auto overflow-x-hidden' : 'contents'">
+  <app-card
+    [responsive]="true"
+    [padding]="false"
+    overflow="visible"
+    [customClasses]="embedded() ? '!rounded-none !border-0 !shadow-none' : ''"
+  >
     @if (view() === 'deliveries') {
       <div class="p-2 md:p-3" data-testid="my-deliveries">
         @if (deliveriesView() === 'loading') {
@@ -141,6 +177,7 @@
         [tables]="tables()"
         [loading]="isLoading()"
         [failed]="floorFailed()"
+        [compact]="embedded()"
         (tableClicked)="onTableClick($event)"
         (tableOptions)="openTableOptions($event)"
         (retry)="loadFloor()"
@@ -158,7 +195,8 @@
         </div>
       }
       <div
-        class="p-2 md:p-4"
+        class="p-2"
+        [class.md:p-4]="!embedded()"
         [class.hidden]="view() === 'mine' && myTables().length === 0"
       >
         <app-table-floor-map
@@ -170,6 +208,7 @@
       </div>
     }
   </app-card>
+  </div>
 
   <app-open-table-modal
     [isOpen]="isOpenModalOpen()"

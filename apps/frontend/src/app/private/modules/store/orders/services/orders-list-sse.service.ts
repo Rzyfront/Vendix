@@ -78,6 +78,27 @@ const KITCHEN_TICKET_EVENTS: ReadonlySet<string> = new Set([
   'ticket.delivered', 'ticket.cancelled', 'ticket.reverted',
 ]);
 
+/**
+ * QUI-1328 — todo lo que puede mover una orden de lugar, total o filtro. El
+ * stream es el de la tienda, así que también trae los eventos de las mesas
+ * (abrir, agregar productos, pagar, cerrar), que cambian su orden abierta.
+ */
+const LIST_CHANGE_EVENTS: ReadonlySet<string> = new Set([
+  ...KITCHEN_TICKET_EVENTS,
+  'order.created',
+  'order.items.updated',
+  'order.status_changed',
+  'order.shipping_assigned',
+  'order.payment_updated',
+  'order.list_updated',
+  'session_opened',
+  'session_moved',
+  'session_paid',
+  'session_closed',
+  'item_added',
+  'payment.confirmed',
+]);
+
 function isOrderId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
@@ -153,6 +174,11 @@ export class OrdersListSseService {
   readonly lastCreatedEvent = signal<OrderListCreatedEvent | null>(null);
   readonly hydrationEvents = signal<readonly OrderListHydrationEvent[]>([]);
   readonly recoveredConnection = signal(0);
+  /**
+   * QUI-1328 — sube con cada evento que puede cambiar el listado. Lo usa el
+   * listado incrustado, que relee sus filtros en vez de parchar filas.
+   */
+  readonly listChanged = signal(0);
   /** Último evento que vio el stream, sea relevante o no (debug/UI). */
   readonly lastEvent = signal<
     OrderListStateChangedEvent | OrderListCreatedEvent | OrderListHydrationEvent | null
@@ -269,6 +295,10 @@ export class OrdersListSseService {
       return; // payload binario o mal formado — ignoramos
     }
     if (!payload) return;
+
+    if (typeof payload.type === 'string' && LIST_CHANGE_EVENTS.has(payload.type)) {
+      this.listChanged.update((n) => n + 1);
+    }
 
     if (typeof payload.type === 'string' && KITCHEN_TICKET_EVENTS.has(payload.type)) {
       const ticket = (payload as any).ticket;

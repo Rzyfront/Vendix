@@ -155,7 +155,7 @@
           text-overflow: ellipsis;
           // white-space: nowrap; // Removed to allow wrapping
           word-break: break-word; // Ensure long words don't overflow
-          min-width: 80px; // Minimum width to prevent crushing
+          min-width: var(--table-cell-min-width, 80px); // Minimum width to prevent crushing
           color: var(--color-text-primary);
           transition: color var(--transition-fast) ease;
         }
@@ -1036,7 +1036,7 @@
   }
 
   .table-actions {
-    flex-direction: column;
+    flex-direction: var(--table-actions-direction, column);
     gap: 2px;
 
     button {

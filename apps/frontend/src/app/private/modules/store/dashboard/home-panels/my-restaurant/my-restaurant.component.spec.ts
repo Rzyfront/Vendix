@@ -1,0 +1,108 @@
+import {
+  Component,
+  inject,
+  input,
+  output,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import {
+  ORDERS_LIST_EMBEDDED,
+  OrdersListComponent,
+} from '../../../orders/components/orders-list/orders-list.component';
+import { TablesFloorPageComponent } from '../../../restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component';
+import { HomePanelService } from '../home-panel.service';
+import { MyRestaurantComponent } from './my-restaurant.component';
+
+@Component({ selector: 'app-tables-floor-page', standalone: true, template: 'mesas' })
+class FloorStubComponent {
+  readonly embedded = input(false);
+}
+
+@Component({ selector: 'app-orders-list', standalone: true, template: 'ordenes' })
+class OrdersStubComponent {
+  readonly embedded = inject(ORDERS_LIST_EMBEDDED, { optional: true });
+  readonly canBulkOperations = input(false);
+  readonly canCreateKitchenFire = input(false);
+  readonly viewOrder = output<string>();
+  readonly create = output<void>();
+}
+
+describe('MyRestaurantComponent (QUI-1328)', () => {
+  let sections: ReturnType<typeof signal<string[]>>;
+  let fixture: ComponentFixture<MyRestaurantComponent>;
+  const q = (id: string): HTMLElement | null =>
+    fixture.nativeElement.querySelector(`[data-testid="my-restaurant-${id}"]`);
+
+  beforeEach(async () => {
+    sections = signal(['tables', 'orders']);
+    await TestBed.configureTestingModule({
+      imports: [MyRestaurantComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: HomePanelService, useValue: { visibleSectionIds: () => sections() } },
+        {
+          provide: AuthFacade,
+          useValue: { hasPermission: (p: string) => p === 'store:kitchen_fire:create' },
+        },
+      ],
+    })
+      .overrideComponent(MyRestaurantComponent, {
+        remove: { imports: [TablesFloorPageComponent, OrdersListComponent] },
+        add: { imports: [FloorStubComponent, OrdersStubComponent] },
+      })
+      .compileComponents();
+    fixture = TestBed.createComponent(MyRestaurantComponent);
+    await fixture.whenStable();
+  });
+
+  const child = <T>(type: new () => T): T =>
+    fixture.debugElement.query((el) => el.componentInstance instanceof type)
+      .componentInstance as T;
+
+  it('con los dos permisos monta las dos mitades incrustadas, 50/50 desde 1024 px', () => {
+    expect(q('tables')).not.toBeNull();
+    expect(q('orders')).not.toBeNull();
+    expect(q('tables')!.parentElement!.classList).toContain('lg:grid-cols-2');
+    expect(child(FloorStubComponent).embedded()).toBeTrue();
+    expect(child(OrdersStubComponent).embedded).toBeTrue();
+    expect(child(OrdersStubComponent).canCreateKitchenFire()).toBeTrue();
+    expect(child(OrdersStubComponent).canBulkOperations()).toBeFalse();
+  });
+
+  it('en angosto cambia de mitad con las pestañas sin desmontar la otra', async () => {
+    const floor = child(FloorStubComponent);
+    expect(q('orders')!.classList).toContain('hidden');
+    fixture.componentInstance.selectHalf('orders');
+    await fixture.whenStable();
+    expect(q('tables')!.classList).toContain('hidden');
+    expect(q('tables')!.classList).toContain('lg:flex');
+    expect(q('orders')!.classList).not.toContain('hidden');
+    expect(child(FloorStubComponent)).toBe(floor);
+  });
+
+  for (const [only, other] of [
+    ['tables', 'orders'],
+    ['orders', 'tables'],
+  ]) {
+    it(`con permiso solo a ${only} lo muestra a ancho completo y no monta lo demás`, async () => {
+      sections.set([only]);
+      await fixture.whenStable();
+      expect(q(other)).toBeNull();
+      expect(q(only)!.classList).not.toContain('hidden');
+      expect(q(only)!.parentElement!.classList).not.toContain('lg:grid-cols-2');
+      expect(fixture.nativeElement.querySelector('app-scrollable-tabs')).toBeNull();
+    });
+  }
+
+  it('abrir una orden navega a su detalle y «Nueva orden» al POS', () => {
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    child(OrdersStubComponent).viewOrder.emit('12');
+    child(OrdersStubComponent).create.emit();
+    expect(navigate.calls.allArgs()).toEqual([[['/admin/orders', '12']], [['/admin/pos']]]);
+  });
+});

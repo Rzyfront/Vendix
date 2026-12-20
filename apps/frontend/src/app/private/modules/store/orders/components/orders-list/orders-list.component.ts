@@ -1,5 +1,6 @@
 import {Component,
   DestroyRef,
+  InjectionToken,
   inject,
   input,
   output,
@@ -8,7 +9,8 @@ import {Component,
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { auditTime, skip } from 'rxjs';
 
 import {
   TableColumn,
@@ -28,6 +30,7 @@ import {
   PaginationComponent,
   EmptyStateComponent,
   CardComponent,
+  TableComponent,
 } from '../../../../../../shared/components/index';
 import { StoreOrdersService } from '../../services/store-orders.service';
 // Carril B - B2: el dropdown del filtro por mesa se llena con
@@ -63,6 +66,25 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import { environment } from '../../../../../../../environments/environment';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
+
+/**
+ * QUI-1328 — listado incrustado en otra vista («Mi restaurante»): barra
+ * compacta, SIEMPRE tabla, filtros locales (ni la URL ni los filtros fijados de
+ * Órdenes se tocan) y recarga en vivo de la página visible. Es un token y no un
+ * input porque la primera carga ocurre en el constructor, antes de los inputs.
+ */
+export const ORDERS_LIST_EMBEDDED = new InjectionToken<boolean>(
+  'ORDERS_LIST_EMBEDDED',
+);
+
+/** Ventana que junta una ráfaga de eventos en una sola relectura. */
+export const ORDERS_LIVE_WINDOW_MS = 1_000;
+
+/** Filas por página del listado incrustado. */
+const EMBEDDED_PAGE_SIZE = 20;
+
+/** Filtros de un toque del listado incrustado. */
+export type OrdersQuickFilter = 'all' | 'unpaid' | 'to_ship';
 
 interface OrderPaymentMethodOption {
   id: number;
@@ -125,6 +147,7 @@ function cancellationWarnings(res: unknown): string[] {
     ButtonComponent,
     PaginationComponent,
     CardComponent,
+    TableComponent,
   ],
   templateUrl: './orders-list.component.html',
   styleUrls: ['./orders-list.component.css'],
@@ -157,6 +180,8 @@ export class OrdersListComponent {
   // este componente debe seguir siendo presentacional, la respuesta sigue
   // siendo la misma: consultar la canónica, no escribir un duplic.
   private authFacade = inject(AuthFacade);
+  /** QUI-1328 — ver `ORDERS_LIST_EMBEDDED`. */
+  readonly embedded = inject(ORDERS_LIST_EMBEDDED, { optional: true }) === true;
   /** T10 B3 — gate de industria reusado por `columns` y `cardConfig`. */
   readonly isRestaurant = computed<boolean>(() => this.authFacade.isRestaurant());
   /** Gate de industria para la columna Estación (espejo de Mesa). */
@@ -235,6 +260,8 @@ export class OrdersListComponent {
   private readonly hydrationRetries = new Map<number, number>();
   private readonly hydrationRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private listLoadGeneration = 0;
+  /** QUI-1328 — llegó un evento durante una carga visible. */
+  private liveReloadPending = false;
   readonly canShowKitchenFire = computed(
     () =>
       this.isRestaurant() &&
@@ -667,6 +694,42 @@ export class OrdersListComponent {
     return base;
   });
 
+  /**
+   * QUI-1328 — columnas de la tabla incrustada: las que sirven para atender el
+   * servicio. Todas con prioridad 1 para que `app-table` no oculte ninguna en
+   * pantallas angostas (ahí se desplaza la tabla por dentro).
+   */
+  readonly embeddedColumns = computed<TableColumn[]>(() => {
+    const labels: Record<string, string> = {
+      order_number: 'Orden',
+      customer_name: 'Cliente',
+      mesa: 'Mesa',
+      list_state: 'Estado',
+      net_total: 'Total',
+      pending_balance: 'Saldo',
+    };
+    const byKey = new Map(this.columns().map((column) => [column.key, column]));
+    return Object.keys(labels).flatMap((key) => {
+      const column = byKey.get(key);
+      return column ? [{ ...column, label: labels[key], priority: 1 }] : [];
+    });
+  });
+
+  /** QUI-1328 — chip activo; las dos opciones son excluyentes. */
+  readonly quickFilter = computed<OrdersQuickFilter>(() =>
+    this.pendingBalanceFilter()
+      ? 'unpaid'
+      : this.dispatchableFilter()
+        ? 'to_ship'
+        : 'all',
+  );
+
+  readonly quickFilters: ReadonlyArray<{ id: OrdersQuickFilter; label: string }> = [
+    { id: 'all', label: 'Todas' },
+    { id: 'unpaid', label: 'Sin pagar' },
+    { id: 'to_ship', label: 'Para enviar' },
+  ];
+
   readonly viewAction: TableAction = {
     label: 'View Details',
     icon: 'eye',
@@ -813,7 +876,9 @@ export class OrdersListComponent {
     // y nunca se llamaría a `loadOrders()`.
     let initialQueryHandled = false;
 
-    this.route.queryParamMap
+    // QUI-1328 — incrustado: los query params son de la pantalla anfitriona.
+    if (this.embedded) this.startEmbedded();
+    else this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((qp) => {
         const incoming: OrderQuery = {
@@ -973,6 +1038,11 @@ export class OrdersListComponent {
     effect(() => {
       const evt = this.ordersListSse.lastCreatedEvent();
       if (!evt) return;
+      if (this.embedded) {
+        // QUI-1328 — la relectura en vivo la trae con sus filtros aplicados.
+        this.ordersListSse.lastCreatedEvent.set(null);
+        return;
+      }
       const orderId = evt.data.order_id;
       const orderNumber = evt.data.order_number ?? `#${orderId}`;
       // Limpiar primero: el fetch es async y un segundo evento no debe
@@ -991,6 +1061,7 @@ export class OrdersListComponent {
       const events = this.ordersListSse.hydrationEvents();
       if (events.length === 0) return;
       this.ordersListSse.hydrationEvents.set([]);
+      if (this.embedded) return; // QUI-1328 — cubierto por la relectura en vivo.
       for (const evt of events) this.queueKitchenHydration(evt.order_id);
     });
 
@@ -999,7 +1070,8 @@ export class OrdersListComponent {
       if (recovered > this.recoveryBaseline) {
         // Reconcile exactly once per successful reconnect using the live
         // filters/page; loadOrders does not alter pagination or scroll.
-        this.loadOrders();
+        if (this.embedded) this.reloadLive();
+        else this.loadOrders();
       }
     });
 
@@ -1054,6 +1126,32 @@ export class OrdersListComponent {
           error: () => this.hasStations.set(false),
         });
     });
+  }
+
+  /** QUI-1328 — arranque del listado incrustado: sin URL, con relectura en vivo. */
+  private startEmbedded(): void {
+    this._filters = { ...this._filters, limit: EMBEDDED_PAGE_SIZE };
+    toObservable(this.ordersListSse.listChanged)
+      .pipe(
+        // El valor que ya tenía la señal al entrar no es un evento nuevo.
+        skip(1),
+        auditTime(ORDERS_LIVE_WINDOW_MS),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.reloadLive());
+    this.loadOrders();
+  }
+
+  /**
+   * Relee la página visible sin «Cargando» ni avisos. Si hay una carga en
+   * curso pudo salir antes del evento: se relee al terminar.
+   */
+  private reloadLive(): void {
+    if (this.loading()) {
+      this.liveReloadPending = true;
+      return;
+    }
+    this.loadOrders({ silent: true });
   }
 
   private loadSeen(): void {
@@ -1169,6 +1267,7 @@ export class OrdersListComponent {
    * 'merge'` preserva otros params que no estemos tocando.
    */
   private updateQuery(patch: Partial<Record<keyof OrderQuery, unknown>>): void {
+    if (this.embedded) return; // QUI-1328 — la URL es de la vista anfitriona.
     const next: Record<string, string | null> = {};
     for (const [k, v] of Object.entries(patch)) {
       if (v == null || v === '') {
@@ -1377,6 +1476,27 @@ export class OrdersListComponent {
     if (this.isPinned()) this.persistPinnedFilters(true);
   }
 
+  /**
+   * QUI-1328 — chips «Todas / Sin pagar / Para enviar»: mismos filtros del
+   * backend que los botones de Órdenes (`pending_balance` y `dispatchable`),
+   * uno a la vez. «Para enviar» suelta el estado por lo mismo que
+   * `toggleDispatchable`.
+   */
+  setQuickFilter(id: OrdersQuickFilter): void {
+    if (id === this.quickFilter()) return;
+    this.pendingBalanceFilter.set(id === 'unpaid');
+    this.dispatchableFilter.set(id === 'to_ship');
+    this._filters.pending_balance = id === 'unpaid' || undefined;
+    this._filters.dispatchable = id === 'to_ship' || undefined;
+    if (id === 'to_ship') {
+      this.selectedStatus.set([]);
+      this._filters.status = undefined;
+      this.filterValues.update((v) => ({ ...v, status: null }));
+    }
+    this._filters.page = 1;
+    this.loadOrders();
+  }
+
   // ── Pin "Fijar" (paso 4, patrón QUI-847 del dashboard) ─────────────
 
   /** El pin vive en `filterValues` bajo su propia key (`'true'` | ausente). */
@@ -1420,6 +1540,7 @@ export class OrdersListComponent {
    * filtrado sigue funcionando.
    */
   private persistPinnedFilters(fixed: boolean): void {
+    if (this.embedded) return; // QUI-1328 — no pisa lo fijado en Órdenes.
     if (typeof localStorage === 'undefined') return;
     const storeId = this.currentStoreId();
     if (!storeId) return;
@@ -1526,15 +1647,18 @@ export class OrdersListComponent {
   }
 
   // Load orders with current filters
-  loadOrders(): void {
-    this.listLoadGeneration += 1;
-    this.loading.set(true);
+  loadOrders(opts: { silent?: boolean } = {}): void {
+    const silent = opts.silent === true;
+    const generation = ++this.listLoadGeneration;
+    if (!silent) this.loading.set(true);
 
     this.ordersService
       .getOrders(this._filters)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
+          // Una carga posterior (filtro, página) ya reemplazó esta relectura.
+          if (silent && generation !== this.listLoadGeneration) return;
           this.loadedAt = Date.now();
           // Unwrap ResponseService wrapper if present
           const paginatedData = response.data || response;
@@ -1596,6 +1720,13 @@ export class OrdersListComponent {
             total: rawOrders.length,
           };
           this.totalItems.set(paginationInfo.total || 0);
+          const lastPage = Math.max(1, this.totalPages());
+          if (silent && rawOrders.length === 0 && (this._filters.page ?? 1) > lastPage) {
+            // La página visible se vació en vivo: se muestra la última que queda.
+            this._filters.page = lastPage;
+            this.loadOrders({ silent: true });
+            return;
+          }
 
           // Paso 3: el nombre sale de `order.users` del propio findAll
           // (alias > legal_name > first+last > CF) — sin N+1 por cliente.
@@ -1621,14 +1752,24 @@ export class OrdersListComponent {
           this.staleKitchenOrderIds.set(new Set());
           this.loading.set(false);
           this.pumpKitchenHydration();
+          this.flushLiveReload();
         },
         error: (error: any) => {
+          // Relectura en vivo: queda lo que ya se veía y el próximo evento reintenta.
+          if (silent) return;
           console.error('Error loading orders:', error);
           this.toastService.error('Failed to load orders. Please try again.');
           this.loading.set(false);
           this.pumpKitchenHydration();
+          this.flushLiveReload();
         },
       });
+  }
+
+  private flushLiveReload(): void {
+    if (!this.liveReloadPending) return;
+    this.liveReloadPending = false;
+    this.reloadLive();
   }
 
   private queueKitchenHydration(orderId: number): void {

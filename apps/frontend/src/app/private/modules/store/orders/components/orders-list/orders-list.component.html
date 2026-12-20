@@ -1,3 +1,98 @@
+@if (embedded) {
+<!-- QUI-1328 — incrustado («Mi restaurante»): una barra y siempre tabla. -->
+<div class="flex h-full min-h-0 flex-col" data-testid="orders-embedded">
+  <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1.5">
+    <div
+      class="flex max-w-full items-center gap-1 overflow-x-auto"
+      role="group"
+      aria-label="Filtros rápidos de órdenes"
+    >
+      @for (option of quickFilters; track option.id) {
+        <button
+          type="button"
+          data-testid="orders-quick-filter"
+          class="inline-flex min-h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:min-h-8"
+          [class]="quickFilter() === option.id
+            ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
+            : 'border-border bg-surface text-text-secondary hover:text-text-primary'"
+          [attr.aria-pressed]="quickFilter() === option.id"
+          (click)="setQuickFilter(option.id)"
+        >
+          {{ option.label }}
+          @if (quickFilter() === option.id && !loading()) {
+            <span class="tabular-nums">({{ totalItems() }})</span>
+          }
+        </button>
+      }
+    </div>
+    <app-inputsearch
+      class="min-w-40 flex-1 basis-40"
+      size="sm"
+      placeholder="Buscar órdenes..."
+      ariaLabel="Buscar órdenes"
+      [debounceTime]="500"
+      [ngModel]="searchTerm()"
+      (searchChange)="onSearchChange($event)"
+    ></app-inputsearch>
+    <app-options-dropdown
+      class="shrink-0"
+      [filters]="filterConfigs()"
+      [filterValues]="filterValues()"
+      [actions]="dropdownActions()"
+      [isLoading]="loading()"
+      (filterChange)="onFilterChange($event)"
+      (clearAllFilters)="clearFilters()"
+      (actionClick)="onActionClick($event)"
+    ></app-options-dropdown>
+  </div>
+
+  <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+    @if (loading()) {
+      <div class="p-6 text-center" role="status">
+        <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+        <p class="mt-2 text-sm text-text-secondary">Cargando órdenes...</p>
+      </div>
+    } @else if (orders().length === 0) {
+      <app-empty-state
+        icon="shopping-bag"
+        size="sm"
+        [title]="getEmptyStateTitle()"
+        [description]="getEmptyStateDescription()"
+        [showActionButton]="false"
+        [showClearFilters]="hasFilters()"
+        (clearFiltersClick)="clearFilters()"
+      ></app-empty-state>
+    } @else {
+      <div class="orders-embedded-table p-2">
+        <app-table
+          [data]="orders()"
+          [columns]="embeddedColumns()"
+          [actions]="actions"
+          size="sm"
+          customClasses="table-scrollable"
+          rowLabelKey="order_number"
+          [sortable]="true"
+          [rowClass]="rowClassFn"
+          (sort)="onSort($event)"
+          (rowClick)="handleViewOrder($event.id)"
+        ></app-table>
+      </div>
+    }
+  </div>
+
+  @if (!loading() && totalPages() > 1) {
+    <div class="shrink-0 border-t border-border px-2 py-1">
+      <app-pagination
+        [currentPage]="_filters.page || 1"
+        [totalPages]="totalPages()"
+        [total]="totalItems()"
+        [limit]="_filters.limit || 10"
+        (pageChange)="onPageChange($event)"
+      ></app-pagination>
+    </div>
+  }
+</div>
+} @else {
 <div class="md:space-y-4">
   <!-- Lista de Órdenes -->
   <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[600px]">
@@ -127,3 +222,4 @@
     }
   </app-card>
 </div>
+}

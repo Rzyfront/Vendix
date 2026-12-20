@@ -3,6 +3,14 @@
   width: 100%;
 }
 
+/* QUI-1328 — tabla compacta del listado incrustado: solo baja los tokens que lee
+   `app-table`; el listado normal conserva los suyos. */
+.orders-embedded-table {
+  --control-padding: 0.375rem 0.5rem;
+  --table-cell-min-width: 3rem;
+  --table-actions-direction: row;
+}
+
 /* Loading state */
 .loading {
   opacity: 0.6;
