@@ -53,6 +53,56 @@
   padding: 0.75rem;
 }
 
+/* ── Scroll en pantalla completa (real y respaldo fijo) ───────────────────
+   El tablero es una columna flex de alto definido. Sin tocar el reparto,
+   `.kds-board__columns` (que por tener `overflow-x: auto` deja el eje Y en
+   `auto`) se encogía al alto de la pantalla, las columnas se estiraban a esa
+   altura y su `overflow: hidden` recortaba los tickets: ni el tablero ni la
+   columna tenían algo que desplazar.
+   Ahora:
+     - la cinta de columnas se queda con el alto disponible, con un mínimo
+       para que el TABLERO haga scroll general cuando la pantalla es corta;
+     - cada `.kds-column__body` es su propio scroller vertical (la cabecera
+       de la columna, hermana flex, queda fija sin `position: sticky`);
+     - en horizontal manda la cinta (`overflow-x: auto`).
+   Solo aplica en pantalla completa: en modo embebido todo fluye igual que
+   antes y el scroll lo sigue llevando `main`. */
+.kds-board:fullscreen,
+.kds-board.is-fullscreen {
+  .kds-board__columns {
+    flex: 1 1 auto;
+    min-height: 16rem;
+    align-items: stretch;
+    overflow-y: hidden;
+  }
+
+  .kds-column {
+    min-height: 0; /* anula el min-height: 200px del modo embebido */
+  }
+
+  .kds-column__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 0, 0, 0.12) transparent;
+
+    &::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: rgba(0, 0, 0, 0.12);
+      border-radius: 999px;
+    }
+  }
+}
+
 .kds-board__error {
   display: flex;
   align-items: center;
@@ -131,6 +181,11 @@
   align-items: stretch;
   gap: 0.75rem;
   overflow-x: auto;
+  /* Explícito: con `overflow-x: auto` el eje Y se computaba a `auto` y el
+     navegador trataba la cinta como scroller vertical. En embebido el alto
+     es el del contenido (no recorta); en pantalla completa el scroll vertical
+     vive en cada `.kds-column__body`. */
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
   padding: 0 0.5rem 0.5rem;
   /* Scrollbar casi imperceptible: fina y translúcida en todos los motores. */
