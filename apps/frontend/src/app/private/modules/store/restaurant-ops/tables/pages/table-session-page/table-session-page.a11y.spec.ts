@@ -10,7 +10,7 @@ import { TablesService } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { KitchenTicketsService, KdsSseService } from '../../../kds/services';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
-import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent, DialogService, IconComponent, ToastService } from '../../../../../../../shared/components';
@@ -85,7 +85,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: PosPreCuentaPrintService, useValue: jasmine.createSpyObj('PosPreCuentaPrintService', ['print']) },
+        { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false } },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },

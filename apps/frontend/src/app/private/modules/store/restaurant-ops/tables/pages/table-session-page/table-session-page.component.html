@@ -333,14 +333,17 @@
                     Imprimir comanda
                   </app-button>
                 }
-                @if (canPrintPreCuenta()) {
+                @if (canPrintTicket()) {
                   <app-button
                     variant="outline"
                     size="sm"
-                    (clicked)="printPreCuenta()"
+                    [disabled]="ticketPrinting()"
+                    [loading]="ticketPrinting()"
+                    ariaLabel="Imprimir ticket"
+                    (clicked)="printTicket()"
                   >
                     <app-icon slot="icon" name="printer" [size]="14"></app-icon>
-                    Pre-cuenta
+                    Imprimir ticket
                   </app-button>
                 }
                 <app-button

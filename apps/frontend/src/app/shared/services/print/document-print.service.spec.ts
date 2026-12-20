@@ -7,7 +7,7 @@ import {
   StorePrintFormatDetail,
 } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DocumentPrintService, PRINT_IFRAME_SANDBOX } from './document-print.service';
+import { DocumentPrintService, PRE_BILL_NOTICE_HTML, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
@@ -338,6 +338,72 @@ describe('DocumentPrintService Print Formats gates', () => {
     expect(sentHtml.match(/<p>Invoice<\/p>/g)?.length).toBe(3);
     expect(sentHtml).toContain('<style>p{color:blue}</style>');
     expect((service as any).sendToPrinter).toHaveBeenCalledTimes(1);
+  });
+
+  // QUI-1324 — «Imprimir ticket»: una cuenta sin pagar sale con «Pre-cuenta»
+  // pequeño; pagada, a crédito o FE, sale como siempre.
+  describe('Imprimir ticket — Pre-cuenta (QUI-1324)', () => {
+    const ticketHtml = '<html><head></head><body><p>Ticket</p></body></html>';
+    const printTicket = async (
+      target: Record<string, unknown>,
+      withMarkPreBill = true,
+    ): Promise<string> => {
+      gateway.resolveDocument.and.returnValue(of({ ...resolved('pos_sale_ticket'), ...target }) as any);
+      gateway.renderDocument.and.returnValue(of({ html: ticketHtml, copies: 1 } as any));
+      await service.resolveAndPrint({
+        documentType: 'pos_order',
+        documentId: 81,
+        trigger: 'explicit',
+        ...(withMarkPreBill ? { markPreBill: true } : {}),
+      });
+      return (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+    };
+
+    it('cuenta sin pagar: el tiquete POS lleva «Pre-cuenta» pequeño al inicio', async () => {
+      const sent = await printTicket({ payment_pending: true });
+      expect(sent).toContain(PRE_BILL_NOTICE_HTML);
+      expect(sent).toContain('font-size:10px');
+      expect(sent.indexOf('Pre-cuenta')).toBeLessThan(sent.indexOf('<p>Ticket</p>'));
+    });
+
+    it('cuenta pagada: sin «Pre-cuenta»', async () => {
+      const sent = await printTicket({ payment_pending: false });
+      expect(sent).not.toContain('Pre-cuenta');
+      expect(sent).toContain('<p>Ticket</p>');
+    });
+
+    it('backend anterior sin payment_pending: sin «Pre-cuenta»', async () => {
+      const sent = await printTicket({});
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('con FE imprime la FE sin rótulo aunque llegue payment_pending', async () => {
+      gateway.resolveDocument.and.returnValue(
+        of({ ...resolved('pos_electronic_invoice'), payment_pending: true }) as any,
+      );
+      gateway.renderDocument.and.returnValue(of({ html: '<html><head></head><body><p>FE</p></body></html>', copies: 1 } as any));
+      await service.resolveAndPrint({ documentType: 'pos_order', documentId: 81, trigger: 'explicit', markPreBill: true });
+      const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+      expect(gateway.renderDocument).toHaveBeenCalledWith('pos_electronic_invoice', 81, 'html');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('tienda con FE y cuenta sin pagar: «Pre-cuenta» en lugar del recuadro de copia informativa', async () => {
+      const sent = await printTicket({ payment_pending: true, reason: 'fe_pending_emission', requires_invoice_emission: true });
+      expect(sent).toContain('Pre-cuenta');
+      expect(sent).not.toContain('COPIA INFORMATIVA');
+    });
+
+    it('no regresión: tienda con FE y cuenta pagada conserva el recuadro de copia informativa', async () => {
+      const sent = await printTicket({ payment_pending: false, reason: 'fe_pending_emission', requires_invoice_emission: true });
+      expect(sent).toContain('COPIA INFORMATIVA — NO ES FACTURA ELECTRÓNICA');
+      expect(sent).not.toContain('Pre-cuenta');
+    });
+
+    it('no regresión: sin markPreBill (post-venta, masiva) el tiquete sale sin rótulo', async () => {
+      const sent = await printTicket({ payment_pending: true }, false);
+      expect(sent).not.toContain('Pre-cuenta');
+    });
   });
 
   it('applies requested copies to a full gateway HTML document, and leaves no-body HTML alone for one copy', async () => {

@@ -364,6 +364,12 @@ export interface ResolvedPrintDocument {
    * del gate BE).
    */
   requires_invoice_emission: boolean;
+  /**
+   * QUI-1324 — TRUE cuando el destino es el tiquete POS de una orden que
+   * todavía no está pagada. «Imprimir ticket» lo rotula «Pre-cuenta».
+   * Ausente (backend anterior) = sin rótulo.
+   */
+  payment_pending?: boolean;
 }
 
 export type ResolveDocumentType = 'pos_order' | 'pos_invoice';

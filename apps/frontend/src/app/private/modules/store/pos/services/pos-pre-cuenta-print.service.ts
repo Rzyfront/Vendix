@@ -6,10 +6,12 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
 import type { CartState } from './pos-cart.service';
 import { cartOptionLines } from '../models/cart.model';
+import type { TicketData, TicketItem } from '../models/ticket.model';
+import { PosTicketService } from './pos-ticket.service';
 import {
-  formatSaleQuantity,
   isLegacyWeightLine,
   isSaleUnitLine,
+  resolveSaleQuantity,
 } from '../utils/line-units.util';
 
 /** Modelo neutro de pre-cuenta (POS o mesa). */
@@ -41,14 +43,15 @@ export interface PreCuentaDoc {
 /**
  * PSVERSION0001 paso 6 — impresión de Pre-cuenta.
  *
- * Imprime un snapshot de SOLO LECTURA del carrito abierto con la leyenda
- * "PRE-CUENTA — documento no fiscal". No crea orden, no toca el backend
- * (cero POST /store/orders) y no muta el carrito: `CartState` se lee y se
- * formatea a HTML local.
+ * Carrito del POS (QUI-1324): «Imprimir ticket» de un carrito que todavía no
+ * es orden imprime el TIQUETE POS (`PosTicketService.printPreBillTicket`)
+ * armado con los datos del carrito y rotulado «Pre-cuenta». No crea orden, no
+ * toca el backend (cero POST /store/orders) y no muta el carrito: `CartState`
+ * se lee y se convierte en `TicketData`.
  *
- * La tubería de impresión es la misma del tiquete POS (`DocumentPrintService`:
- * iframe oculto, `@page` y copias desde `receipts.printing.pos_ticket`), con
- * plantilla propia porque la pre-cuenta no es un comprobante de venta.
+ * `printPreCuentaDoc` (modelo neutro) conserva la plantilla propia de
+ * pre-cuenta para las estaciones de servicio; la mesa y el carrito con orden
+ * imprimen el tiquete de la orden (`PosTicketService.printOrderTicket`).
  */
 const PRE_CUENTA_PRINT_STYLES = `
   .precuenta { font-family: monospace; width: 100%; margin: 0; padding: 0; box-sizing: border-box; overflow-wrap: anywhere; background: #fff; color: #000; font-size: 12px; line-height: 1.45; }
@@ -71,19 +74,32 @@ export class PosPreCuentaPrintService {
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly authFacade = inject(AuthFacade);
   private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly posTicket = inject(PosTicketService);
 
   /**
-   * Imprime la pre-cuenta del `state` dado. El estado se clona mentalmente a
-   * HTML en el acto: lecturas posteriores del carrito no afectan al papel y
-   * el papel no afecta al carrito.
+   * QUI-1324 — botón «Imprimir ticket» del carrito del POS.
+   *
+   * - Carrito espejo de una orden (`linkedOrderId`): el MISMO camino que el
+   *   detalle de la orden (FE si la tiene; si no, el tiquete POS de la tienda,
+   *   con «Pre-cuenta» pequeño mientras no esté pagada).
+   * - Carrito sin orden: el tiquete POS con los datos del carrito y
+   *   «Pre-cuenta» (nunca factura: no hay venta).
+   */
+  async printTicket(state: CartState): Promise<void> {
+    if (state.linkedOrderId != null) {
+      await this.posTicket.printOrderTicket(state.linkedOrderId);
+      return;
+    }
+    await this.printPreCuenta(state);
+  }
+
+  /**
+   * QUI-1324 — imprime el tiquete POS «Pre-cuenta» del carrito sin orden. El
+   * estado se copia a `TicketData` en el acto: lecturas posteriores del
+   * carrito no afectan al papel y el papel no afecta al carrito.
    */
   async printPreCuenta(state: CartState): Promise<void> {
-    await this.documentPrint.print({
-      document: 'pos_ticket',
-      body: this.buildBody(state),
-      title: 'Pre-cuenta',
-      styles: PRE_CUENTA_PRINT_STYLES,
-    });
+    await this.posTicket.printPreBillTicket(this.buildTicketData(state));
   }
 
   /** Imprime una pre-cuenta armada desde un modelo neutro (p. ej. mesa). */
@@ -96,41 +112,102 @@ export class PosPreCuentaPrintService {
     });
   }
 
-  /** Plantilla local de pre-cuenta (solo lectura, sin red ni mutaciones). */
-  buildBody(state: CartState): string {
+  /**
+   * QUI-1324 — el carrito como `TicketData` del tiquete POS (solo lectura, sin
+   * red ni mutaciones). Mismas cifras que mostraba la pre-cuenta: líneas con
+   * su total, subtotal, descuento, impuestos, retención y el total neto de
+   * retención; la propina sugerida es informativa (no suma al TOTAL).
+   */
+  buildTicketData(state: CartState): TicketData {
     const customer = state.customer;
     const summary = state.summary;
     const withholding = Number(summary?.withholdingAmount ?? 0) || 0;
+    const subtotal = Number(summary?.subtotal ?? 0) || 0;
+    const taxAmount = Number(summary?.taxAmount ?? 0) || 0;
     const customerName =
       customer?.name?.trim() ||
       [customer?.first_name, customer?.last_name].filter(Boolean).join(' ').trim() ||
-      (customer as any)?.legal_name?.trim() ||
+      (customer as { legal_name?: string } | null)?.legal_name?.trim() ||
       customer?.email?.trim() ||
       '';
-    return this.buildDocBody({
-      customerName,
-      customerDocument: customer?.document_number ?? null,
-      lines: state.items.map((item) => ({
-        // QUI-1080 — "300 g" en vez de "300" cuando la línea se pesó.
-        qty: item.quantity,
-        // QUI-1096 — la balanza legada (`is_weight_product`) imprimía "1 x":
-        // su cantidad real es el peso ("0,3 kg").
-        ...(isSaleUnitLine(item) || isLegacyWeightLine(item)
-          ? { qtyLabel: formatSaleQuantity(item) }
-          : {}),
-        name:
-          item.itemType === 'custom'
-            ? (item.description ?? 'Ítem personalizado')
-            : (item.product?.name ?? 'Ítem'),
-        total: Number(item.totalPrice ?? 0) || 0,
-        addons: cartOptionLines(item).map((o) => (o.note ? `${o.label} · ${o.note}` : o.label)),
-      })),
-      subtotal: Number(summary?.subtotal ?? 0) || 0,
+    const user = this.authFacade.user() as {
+      first_name?: string;
+      last_name?: string;
+      name?: string;
+    } | null;
+    const cashier =
+      [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.name || '';
+
+    const items: TicketItem[] = state.items.map((item) => ({
+      id: String(item.id),
+      name:
+        item.itemType === 'custom'
+          ? (item.description ?? 'Ítem personalizado')
+          : (item.product?.name ?? 'Ítem'),
+      sku: item.variant_sku ?? item.product?.sku ?? '',
+      quantity: Number(item.quantity) || 0,
+      unitPrice: Number(item.finalPrice ?? 0) || 0,
+      totalPrice: Number(item.totalPrice ?? 0) || 0,
+      tax: Number(item.taxAmount ?? 0) || 0,
+      // QUI-1080/QUI-1096 — la línea pesada o por unidad de venta se imprime
+      // en su unidad ("300 g", "2 docena", "0,3 kg"), no como "1" ni "300".
+      ...this.saleUnitFields(item),
+      // QUI-1277 — adiciones debajo de su producto.
+      addons: cartOptionLines(item).map((o) => (o.note ? `${o.label} · ${o.note}` : o.label)),
+    }));
+
+    return {
+      id: '',
+      date: new Date(),
+      items,
+      subtotal,
+      tax: taxAmount,
       discount: Number(summary?.discountAmount ?? 0) || 0,
-      taxAmount: Number(summary?.taxAmount ?? 0) || 0,
-      withholding,
       total: Math.max(0, (Number(summary?.total ?? 0) || 0) - withholding),
-    });
+      paymentMethod: '',
+      cashier: cashier || undefined,
+      customer: {
+        name: customerName || 'Consumidor Final',
+        taxId: customer?.document_number ?? undefined,
+      },
+      preBill: true,
+      ...(withholding > 0 ? { withholding } : {}),
+      ...this.suggestedTipField(subtotal + taxAmount),
+    };
+  }
+
+  /** Unidad de venta de la línea, o nada para la línea por pieza. */
+  private saleUnitFields(
+    item: CartState['items'][number],
+  ): Pick<TicketItem, 'saleUnitCode' | 'saleQuantity' | 'priceUnitCode'> {
+    if (isLegacyWeightLine(item)) {
+      const unit = item.weight_unit || 'kg';
+      return { saleUnitCode: unit, saleQuantity: resolveSaleQuantity(item), priceUnitCode: unit };
+    }
+    if (isSaleUnitLine(item)) {
+      return {
+        saleUnitCode: item.sale_unit_code ?? null,
+        saleQuantity: resolveSaleQuantity(item),
+        priceUnitCode: item.price_unit_code ?? null,
+      };
+    }
+    return {};
+  }
+
+  /**
+   * Propina sugerida: base = productos brutos (subtotal + impuestos, antes de
+   * descuento, sin envío), igual que el backend y que la pre-cuenta anterior.
+   */
+  private suggestedTipField(grossBase: number): Pick<TicketData, 'suggestedTip'> {
+    const policy = this.storeSettings.tipPolicy();
+    if (!policy.suggested || !(grossBase > 0)) return {};
+    const amount = computeSuggestedTip(policy, grossBase);
+    if (!(amount > 0)) return {};
+    const label =
+      policy.suggested.type === 'percentage'
+        ? `Propina sugerida (${policy.suggested.value} %)`
+        : 'Propina sugerida';
+    return { suggestedTip: { label, amount } };
   }
 
   private buildDocBody(doc: PreCuentaDoc): string {

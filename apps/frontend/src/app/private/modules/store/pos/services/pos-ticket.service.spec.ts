@@ -703,3 +703,140 @@ describe('PosTicketService — S7 abono: ABONO / SALDO / ABONADA en el tiquete',
     expect(html).toContain('TOTAL:');
   });
 });
+
+/**
+ * QUI-1324 — «Imprimir ticket» de POS, mesa y detalle de la orden.
+ */
+describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
+  it('orden guardada: pasa por resolveAndPrint de pos_order con el rótulo de pre-cuenta habilitado', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    const result = { documents: 1, pages: 1, copies: 1, format: 'pos_sale_ticket' };
+    service.documentPrint = { resolveAndPrint: jasmine.createSpy('resolveAndPrint').and.resolveTo(result) };
+
+    await expectAsync(service.printOrderTicket(4312)).toBeResolvedTo(result);
+
+    expect(service.documentPrint.resolveAndPrint).toHaveBeenCalledOnceWith({
+      documentType: 'pos_order',
+      documentId: 4312,
+      trigger: 'explicit',
+      markPreBill: true,
+    });
+  });
+
+  it('orden guardada: el error del gateway sube al llamador', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.documentPrint = { resolveAndPrint: jasmine.createSpy().and.rejectWith(new Error('gateway caído')) };
+    await expectAsync(service.printOrderTicket(1)).toBeRejectedWithError('gateway caído');
+  });
+
+  describe('carrito sin orden: tiquete POS «Pre-cuenta»', () => {
+    const createService = () => {
+      const service = Object.create(PosTicketService.prototype) as any;
+      service.currencyService = {
+        currentCurrency: () => ({ code: 'COP' }),
+        loadCurrency: async () => undefined,
+        loading: () => false,
+        format: (n: number) => `$${n}`,
+      };
+      service.authFacade = { printsVatBreakdown: () => false, fiscalData: () => ({}), userOrganization: () => null };
+      service.documentPrint = {
+        resolveConfig: () => ({ format: 'thermal_80', widthMm: 80, contentWidthMm: 72, isRoll: true, copies: 2 }),
+        print: jasmine.createSpy('print').and.resolveTo({ documents: 1, pages: 2, copies: 2, format: 'thermal_80' }),
+        resolveAndPrint: jasmine.createSpy('resolveAndPrint'),
+      };
+      service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+      return service;
+    };
+
+    const cartTicket = (over: Partial<TicketData> = {}): TicketData => ({
+      id: '',
+      date: new Date('2026-12-19T20:00:00'),
+      items: [
+        {
+          id: 'a', name: 'Hamburguesa', sku: '', quantity: 2, unitPrice: 25000, totalPrice: 50000,
+          addons: ['Sin cebolla', 'Queso extra · doble'],
+        },
+      ],
+      subtotal: 50000,
+      tax: 0,
+      discount: 0,
+      total: 50000,
+      paymentMethod: '',
+      cashier: 'Ana Pérez',
+      customer: { name: 'Consumidor Final' },
+      ...over,
+    });
+
+    const printedBody = async (ticket: TicketData): Promise<{ body: string; request: any; service: any }> => {
+      const service = createService();
+      await service.printPreBillTicket(ticket);
+      const request = service.documentPrint.print.calls.mostRecent().args[0];
+      return { body: String(request.body), request, service };
+    };
+
+    it('va al papel del tiquete POS con sus copias, sin llamar al backend', async () => {
+      const { request, service } = await printedBody(cartTicket());
+      expect(request.document).toBe('pos_ticket');
+      expect(request.overrides).toEqual({ copies: 2 });
+      expect(service.documentPrint.resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('lleva «Pre-cuenta» pequeño y no imprime método de pago ni número de ticket', async () => {
+      const { body } = await printedBody(cartTicket());
+      expect(body).toContain('class="vx-pre-bill-notice"');
+      expect(body).toContain('>Pre-cuenta<');
+      expect(body).not.toContain('Método de pago');
+      expect(body).not.toContain('<strong>Ticket:</strong>');
+      expect(body).toContain('Ana Pérez');
+      expect(body).toContain('TOTAL:');
+      expect(body).toContain('$50000');
+    });
+
+    it('imprime las adiciones bajo su producto, escapadas', async () => {
+      const { body } = await printedBody(
+        cartTicket({
+          items: [{ id: 'a', name: 'Perro', sku: '', quantity: 1, unitPrice: 9000, totalPrice: 9000, addons: ['<b>Salsa</b>'] }],
+        }),
+      );
+      expect(body).toContain('+ &lt;b&gt;Salsa&lt;/b&gt;');
+      expect(body).not.toContain('<b>Salsa</b>');
+    });
+
+    it('mantiene la propina sugerida y el total con propina bajo el TOTAL', async () => {
+      const { body } = await printedBody(
+        cartTicket({ suggestedTip: { label: 'Propina sugerida (10 %)', amount: 5000 } }),
+      );
+      expect(body).toContain('Propina sugerida (10 %):');
+      expect(body).toContain('$5000');
+      expect(body).toContain('Total con propina:');
+      expect(body).toContain('$55000');
+      expect(body.indexOf('TOTAL:')).toBeLessThan(body.indexOf('Propina sugerida'));
+    });
+
+    it('imprime la retención antes del TOTAL neto', async () => {
+      const { body } = await printedBody(cartTicket({ withholding: 1250, total: 48750 }));
+      expect(body).toContain('Retención:');
+      expect(body).toContain('-$1250');
+      expect(body).toContain('$48750');
+      expect(body.indexOf('Retención:')).toBeLessThan(body.indexOf('TOTAL:'));
+    });
+  });
+
+  it('no regresión: un tiquete normal sigue con número, método de pago y sin «Pre-cuenta»', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.authFacade = { printsVatBreakdown: () => false };
+    service.currencyService = { format: (n: number) => `$${n}` };
+    service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+    const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: false, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+    const html: string = await service.renderTicketBody(
+      { id: 'POS-1', date: new Date(), items: [], subtotal: 100, tax: 0, discount: 0, total: 100, paymentMethod: 'Efectivo' } as TicketData,
+      printer,
+      {},
+    );
+    expect(html).toContain('<strong>Ticket:</strong> #POS-1');
+    expect(html).toContain('Método de pago:</strong> Efectivo');
+    expect(html).not.toContain('Pre-cuenta');
+    expect(html).not.toContain('Propina sugerida');
+    expect(html).not.toContain('Retención:');
+  });
+});

@@ -60,7 +60,7 @@ import {
   KitchenTicketsService,
   KdsSseService,
 } from '../../../kds/services';
-import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import type {
   FireConfirmPayload,
@@ -172,7 +172,7 @@ interface SecondaryAction {
 export class TableSessionPageComponent implements OnInit {
   private readonly tablesService = inject(TablesService);
   private readonly kitchenService = inject(KitchenTicketsService);
-  private readonly preCuentaPrint = inject(PosPreCuentaPrintService);
+  private readonly posTicket = inject(PosTicketService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly kdsSse = inject(KdsSseService);
   private readonly adminTablesSse = inject(AdminTablesSseService);
@@ -1083,44 +1083,35 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   /** Boton "Imprimir comanda" (solo cocina fisica): reimprime los tickets de la cuenta. */
-  /** Hay orden con al menos una línea activa: habilita la pre-cuenta. */
-  readonly canPrintPreCuenta = computed(
+  /** Hay orden con al menos una línea activa: habilita «Imprimir ticket». */
+  readonly canPrintTicket = computed(
     () =>
       !this.isClosed() &&
       !!this.session()?.order &&
       this.items().some((item) => !item.cancelled_at),
   );
 
-  /** Imprime la pre-cuenta (no fiscal) de la orden abierta de la mesa. */
-  printPreCuenta(): void {
-    const order = this.session()?.order;
-    if (!order) return;
-    const num = (v: unknown): number => Number(v ?? 0) || 0;
-    const orderExtra = order as unknown as {
-      tip_amount?: number | string | null;
-      withholding_amount?: number | string | null;
-    };
-    void this.preCuentaPrint.printPreCuentaDoc({
-      customerName: this.customerName() || null,
-      lines: this.items()
-        .filter((item) => !item.cancelled_at)
-        .map((item) => ({
-          qty: num(item.quantity),
-          name: item.variant_label
-            ? `${item.product_name} - ${item.variant_label}`
-            : item.product_name,
-          total: num(item.final_total_price ?? item.total_price),
-          addons: (item.order_item_options ?? []).map((o) =>
-            o.note ? `${o.option_name} · ${o.note}` : o.option_name,
-          ),
-        })),
-      subtotal: num(order.subtotal_amount),
-      discount: num(order.discount_amount),
-      taxAmount: num(order.tax_amount),
-      withholding: num(orderExtra.withholding_amount),
-      total: num(order.grand_total),
-      tipAlreadyCharged: num(orderExtra.tip_amount) > 0,
-    });
+  /** «Imprimir ticket» en curso: deshabilita el botón (iframe + diálogo). */
+  readonly ticketPrinting = signal(false);
+
+  /**
+   * QUI-1324 — «Imprimir ticket» de la cuenta: el MISMO camino que el botón del
+   * detalle de la orden (la mesa siempre tiene orden). Con FE imprime la FE;
+   * sin FE, el tiquete POS de la tienda, con «Pre-cuenta» pequeño mientras la
+   * cuenta no esté pagada (propina sugerida y totales los pone el backend).
+   */
+  async printTicket(): Promise<void> {
+    const orderId = this.session()?.order?.id;
+    if (!orderId || this.ticketPrinting()) return;
+    this.ticketPrinting.set(true);
+    try {
+      await this.posTicket.printOrderTicket(orderId);
+    } catch (error) {
+      console.error('Error al imprimir el ticket de la mesa:', error);
+      this.toastService.error('No se pudo imprimir el ticket');
+    } finally {
+      this.ticketPrinting.set(false);
+    }
   }
 
   printKitchenTickets(): void {

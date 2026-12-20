@@ -10,7 +10,11 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { PrintFormat } from '../../../../../core/models/store-settings.interface';
 import { PrintFormatType } from '../../../../../core/models/print-formats.model';
-import { DocumentPrintService } from '../../../../../shared/services/print';
+import {
+  DocumentPrintService,
+  PRE_BILL_NOTICE_HTML,
+  type PrintResult,
+} from '../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import { normalizeFiscalResponsibilityCode } from '../../../../../shared/constants/fiscal-responsibilities.constants';
@@ -223,6 +227,15 @@ interface ClientTicketCreditSection {
 
 /** Fecha corta + hora con a. m./p. m., sin segundos (QUI-997). */
 const TICKET_DATE_TIME_FORMAT = POS_DATE_TIME_FORMAT;
+
+/** QUI-1324 — texto libre del cajero (adiciones, etiquetas) dentro del HTML. */
+function escapeTicketText(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 @Injectable({
   providedIn: 'root',
@@ -517,6 +530,39 @@ export class PosTicketService {
   }
 
   /**
+   * QUI-1324 — «Imprimir ticket» de una orden guardada: el MISMO camino que el
+   * botón del detalle de la orden, el POS y la mesa. El backend decide el
+   * documento (FE emitida → la FE; si no, el tiquete POS con el formato de la
+   * tienda) y, si la cuenta todavía no está pagada, el tiquete sale con un
+   * «Pre-cuenta» pequeño. Los errores del gateway suben al llamador.
+   */
+  printOrderTicket(orderId: number): Promise<PrintResult> {
+    return this.documentPrint.resolveAndPrint({
+      documentType: 'pos_order',
+      documentId: orderId,
+      trigger: 'explicit',
+      markPreBill: true,
+    });
+  }
+
+  /**
+   * QUI-1324 — «Imprimir ticket» de un carrito que todavía no es orden: el
+   * tiquete POS (mismo renderer, papel y copias de `pos_ticket`) armado con
+   * los datos del carrito y rotulado «Pre-cuenta». No crea orden ni llama al
+   * backend: no hay documento que el gateway pueda resolver.
+   */
+  async printPreBillTicket(ticketData: TicketData): Promise<void> {
+    await this.ensureCurrencyLoaded();
+    const printer = this.currentPrinterConfig();
+    const body = await this.renderTicketBody(
+      { ...ticketData, preBill: true },
+      printer,
+      this.resolveSessionStore(),
+    );
+    await this.printHTML(body, printer.copies);
+  }
+
+  /**
    * `formatOverride` lets the settings preview render a format the merchant is
    * still choosing, before it is saved to `receipts.pos_ticket_format`.
    *
@@ -670,6 +716,11 @@ export class PosTicketService {
     let html = `
       <div class="ticket" style="font-family: monospace; width: 100%; box-sizing: border-box; overflow-wrap: anywhere; padding: 0; background: white;">
     `;
+    // QUI-1324 — cuenta sin pagar: el mismo «Pre-cuenta» pequeño que lleva el
+    // tiquete del gateway de una orden sin pagar.
+    if (ticketData.preBill) {
+      html += PRE_BILL_NOTICE_HTML;
+    }
 
     if (printer.printHeader) {
       const issuer = this.resolveIssuer(organization);
@@ -718,7 +769,7 @@ export class PosTicketService {
 
     html += `
       <div style="margin-bottom: 15px;">
-        <p style="margin: 2px 0; font-size: 12px;"><strong>Ticket:</strong> #${ticketData.id}</p>
+        ${ticketData.id ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Ticket:</strong> #${ticketData.id}</p>` : ''}
         <p style="margin: 2px 0; font-size: 12px;"><strong>Fecha:</strong> ${date}</p>
         <p style="margin: 2px 0; font-size: 12px;"><strong>Cajero:</strong> ${ticketData.cashier || 'N/A'}</p>
         ${ticketData.transactionId ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Transacción:</strong> ${ticketData.transactionId}</p>` : ''}
@@ -810,9 +861,16 @@ export class PosTicketService {
       const takeawayLine = item.isTakeaway
         ? `<br><span style="font-size: 10px; color: ${ink('#b45309')}; font-weight: 600;">** PARA LLEVAR **</span>`
         : '';
+      // QUI-1324 — adiciones debajo de su producto, como en la pre-cuenta.
+      const addonLines = (Array.isArray(item.addons) ? (item.addons as string[]) : [])
+        .map(
+          (addon) =>
+            `<br><span style="font-size: 10px; color: ${ink('#6b7280')};">+ ${escapeTicketText(addon)}</span>`,
+        )
+        .join('');
       html += `
         <tr>
-          <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${item.name}${tierLine}${packageLine}${serialLine}${takeawayLine}</td>
+          <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(item.name)}${addonLines}${tierLine}${packageLine}${serialLine}${takeawayLine}</td>
           <td style="width: 14%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${qtyDisplay}</td>
           <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.unitPrice)}${unitSuffix}</td>
           <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.totalPrice)}</td>
@@ -883,10 +941,34 @@ export class PosTicketService {
           `
               : ''
           }
+          ${
+            (ticketData.withholding ?? 0) > 0
+              ? `
+          <tr>
+            <td style="text-align: left; padding: 2px;">Retención:</td>
+            <td style="text-align: right; padding: 2px;">-${this.currencyService.format(ticketData.withholding ?? 0)}</td>
+          </tr>
+          `
+              : ''
+          }
           <tr style="font-weight: bold; border-top: 1px solid #000;">
             <td style="text-align: left; padding: 2px;">TOTAL:</td>
             <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.total)}</td>
           </tr>
+          ${
+            ticketData.suggestedTip && ticketData.suggestedTip.amount > 0
+              ? `
+          <tr>
+            <td style="text-align: left; padding: 2px;">${escapeTicketText(ticketData.suggestedTip.label)}:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.suggestedTip.amount)}</td>
+          </tr>
+          <tr style="font-weight: bold;">
+            <td style="text-align: left; padding: 2px;">Total con propina:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.total + ticketData.suggestedTip.amount)}</td>
+          </tr>
+          `
+              : ''
+          }
           ${
             ticketData.isPartial
               ? `
@@ -1047,7 +1129,8 @@ export class PosTicketService {
             .map((leg) => `${leg.label} ${this.currencyService.format(leg.amount)}`)
             .join(' · ')
         : ticketData.paymentMethod;
-    html += `
+    // QUI-1324 — una pre-cuenta todavía no tiene pago.
+    if (!ticketData.preBill) html += `
       <div style="margin-bottom: 15px;">
         <p style="margin: 2px 0; font-size: 12px;"><strong>Método de pago:</strong> ${paymentMethodLine}</p>
         ${

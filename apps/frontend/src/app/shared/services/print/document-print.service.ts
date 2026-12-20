@@ -52,6 +52,16 @@ const DOCUMENT_READY_TIMEOUT_MS = 3_000;
 const IMAGE_DECODE_TIMEOUT_MS = 15_000;
 
 /**
+ * QUI-1324 — rótulo pequeño de una cuenta que todavía no se ha pagado. Lo
+ * comparten el tiquete del gateway (orden sin pagar) y el tiquete local del
+ * carrito sin orden, para que el papel diga lo mismo en los dos caminos.
+ * Estilos inline: viaja a un iframe sin las hojas de la app.
+ */
+export const PRE_BILL_NOTICE_HTML =
+  '<div class="vx-pre-bill-notice" style="text-align:center;font-family:Arial,sans-serif;' +
+  'font-size:10px;line-height:1.2;margin:0 0 4px;box-sizing:border-box;max-width:100%;">Pre-cuenta</div>';
+
+/**
  * Backstop for removing the print iframe when `afterprint` never fires (it does
  * not on every engine, nor when the user dismisses the dialog with the window
  * chrome). Long on purpose: the `setTimeout(() => iframe.remove(), 1000)` that
@@ -665,6 +675,13 @@ export class DocumentPrintService {
     documentId: number;
     title?: string;
     trigger?: PrintTrigger;
+    /**
+     * QUI-1324 — «Imprimir ticket»: si el backend dice que la cuenta sigue sin
+     * pagar (`payment_pending`), el tiquete POS sale con un «Pre-cuenta»
+     * pequeño. La FE nunca se rotula. Sin la opción (post-venta, masiva) el
+     * papel sale como siempre.
+     */
+    markPreBill?: boolean;
   }): Promise<PrintResult> {
     const resolved = await firstValueFrom(
       this.gatewayClient.resolveDocument(params.documentType, params.documentId, 'html'),
@@ -693,10 +710,19 @@ export class DocumentPrintService {
       );
     }
 
-    // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
-    // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
-    // lo confunda con la factura electrónica que viene después.
-    if (resolved.reason === 'fe_pending_emission') {
+    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño en lugar del recuadro
+    // de copia informativa (la FE aún no puede existir y el pie del tiquete ya
+    // declara que no es factura electrónica).
+    const isPreBill =
+      params.markPreBill === true &&
+      resolved.payment_pending === true &&
+      resolved.format_type === 'pos_sale_ticket';
+    if (isPreBill) {
+      response.html = this.withPreBillNotice(response.html);
+    } else if (resolved.reason === 'fe_pending_emission') {
+      // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
+      // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
+      // lo confunda con la factura electrónica que viene después.
       response.html = this.withPendingFeNotice(response.html);
     }
 
@@ -770,6 +796,14 @@ export class DocumentPrintService {
       return documentHtml.replace(/<body[^>]*>/i, (m) => `${m}${notice}`);
     }
     return `${notice}${documentHtml}`;
+  }
+
+  /** QUI-1324 — inserta el «Pre-cuenta» pequeño al inicio del `<body>`. */
+  private withPreBillNotice(documentHtml: string): string {
+    if (/<body[^>]*>/i.test(documentHtml)) {
+      return documentHtml.replace(/<body[^>]*>/i, (m) => `${m}${PRE_BILL_NOTICE_HTML}`);
+    }
+    return `${PRE_BILL_NOTICE_HTML}${documentHtml}`;
   }
 
   /**
