@@ -159,6 +159,13 @@ export type AdminTablesEvent =
       data: Record<string, unknown>;
       ts?: number;
     }
+  | {
+      // QUI-1328 — cambió el total o el saldo de una orden (productos, abonos,
+      // pagos). No muta el map: la floor-page relee sus cuentas ocupadas.
+      type: 'order.list_updated' | 'order.items.updated';
+      data: Record<string, unknown>;
+      ts?: number;
+    }
   | { type: 'session_closed'; data: Record<string, unknown>; ts?: number }
   | {
       // Mesa abierta (POS open / QR `open_tab` / `confirmStaff`). Se
@@ -229,6 +236,11 @@ export class AdminTablesSseService {
   /** True una vez que tenemos snapshot cargado (cells pintables). */
   readonly hasSnapshot = signal<boolean>(false);
   readonly lastEventAt = signal<Date | null>(null);
+  /**
+   * QUI-1328 — snapshots recibidos. El stream manda uno al conectar: desde el
+   * segundo de una misma visita, hubo un corte y lo leído antes puede ser viejo.
+   */
+  readonly snapshotCount = signal(0);
   /**
    * Último llamado al mesero (`table_call_waiter`) con su `table_id`.
    * Lo consume el floor-map para el destello dorado de 1s. Null hasta
@@ -406,6 +418,7 @@ export class AdminTablesSseService {
    */
   private applyEvent(event: AdminTablesEvent): void {
     if (event.type === 'snapshot') {
+      this.snapshotCount.update((n) => n + 1);
       this.applySnapshot(event.data);
       return;
     }

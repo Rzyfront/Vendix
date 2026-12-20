@@ -18,6 +18,7 @@ import {
 } from './utils/table-unpaid-balance.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
@@ -1382,6 +1383,10 @@ export class TableSessionsService {
       ).createdTicketIds;
     }, { timeout: 20_000, maxWait: 5_000 });
 
+    // Primero que los demás avisos: el total ya está guardado y un fallo en
+    // ellos no debe dejar viejos el listado de órdenes ni las mesas ocupadas.
+    this.announceAccountItemsChanged(storeId, session.order_id);
+
     await this.kitchenFireService.emitDeliveryTicketsAfterCommit(
       storeId,
       kdsDeliveryTicketIds,
@@ -1401,6 +1406,18 @@ export class TableSessionsService {
     return stockWarnings.length > 0
       ? { ...view, stock_warnings: stockWarnings }
       : view;
+  }
+
+  /**
+   * QUI-1328 — cambió el total de la cuenta (producto agregado o quitado):
+   * `OrderSseService` lo reenvía al SSE de la tienda como `order.list_updated`.
+   * Siempre después del commit.
+   */
+  private announceAccountItemsChanged(storeId: number, orderId: number): void {
+    this.eventEmitter.emit(ORDER_ITEMS_CHANGED_EVENT, {
+      store_id: storeId,
+      order_id: orderId,
+    });
   }
 
   /** QUI-1277 — adiciones de una línea de la cuenta, con sus notas. */
@@ -1459,7 +1476,7 @@ export class TableSessionsService {
   ): Promise<TableSessionView> {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
-    this.requireStoreContext();
+    const { storeId } = this.requireStoreContext();
 
     const session = await this.findOne(sessionId);
     if (session.closed_at) {
@@ -1523,6 +1540,8 @@ export class TableSessionsService {
       { rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT },
     );
     await this.repriceOpenAccountAfterItemChange(session.order_id);
+    // El seam ya avisó, pero antes de recotizar la promo: este total es el final.
+    this.announceAccountItemsChanged(storeId, session.order_id);
 
     return this.findOne(sessionId);
   }

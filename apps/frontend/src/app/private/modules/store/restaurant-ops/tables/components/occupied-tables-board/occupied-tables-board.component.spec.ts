@@ -323,4 +323,14 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     await show(TABLES, { loading: true });
     expect(texts('occupied-card').length).toBe(3);
   });
+
+  it('QUI-1328: en media pantalla las columnas salen del ancho propio', async () => {
+    await show(TABLES);
+    const grid = () => el().querySelector<HTMLElement>('[data-testid="occupied-card"]')!.parentElement!;
+    expect(grid().classList).toContain('xl:grid-cols-4');
+    expect(grid().style.gridTemplateColumns).toBe('');
+    await show(TABLES, { compact: true });
+    expect(grid().classList).not.toContain('xl:grid-cols-4');
+    expect(grid().style.gridTemplateColumns).toContain('auto-fill');
+  });
 });

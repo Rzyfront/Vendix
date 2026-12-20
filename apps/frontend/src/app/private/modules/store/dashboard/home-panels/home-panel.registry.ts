@@ -8,6 +8,17 @@ import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import { industryAllowsKey } from '../../../../../shared/constants/module-industries';
 
 /**
+ * QUI-1328 — part of a panel that mounts more than one module. Each one has
+ * its own module keys and permissions: the panel shows while the user may see
+ * at least one, and the view renders only those.
+ */
+export interface HomePanelSection {
+  id: string;
+  moduleKeys: readonly string[];
+  permissions: readonly string[];
+}
+
+/**
  * QUI-967 — curated panel of the store "Panel Principal". Closed catalog: each
  * entry reuses an existing screen, lazily loaded only when its tab is active.
  */
@@ -26,6 +37,8 @@ export interface HomePanelDefinition {
   moduleKeys: readonly string[];
   /** Any of these permissions lets a user see the panel (owner always). */
   permissions: readonly string[];
+  /** Replaces the per-user check when the panel mounts several modules. */
+  sections?: readonly HomePanelSection[];
   /** Extra store-level condition (e.g. a module switched on in settings). */
   storeCondition?: (
     settings: StoreSettings | null | undefined,
@@ -160,6 +173,31 @@ export const HOME_PANEL_REGISTRY: Readonly<
     loadComponent: () =>
       import('../../customers/crm/pipeline/pipeline.component').then(
         (m) => m.PipelineComponent,
+      ),
+  },
+  my_restaurant: {
+    id: 'my_restaurant',
+    title: 'Mi restaurante',
+    icon: 'utensils',
+    description: 'Mesas y órdenes lado a lado para atender todo el servicio.',
+    // The store needs the Mesas module; each half is then decided per user.
+    moduleKeys: ['restaurant_ops_tables'],
+    permissions: ['store:tables:read', 'store:orders:read'],
+    sections: [
+      {
+        id: 'tables',
+        moduleKeys: ['restaurant_ops_tables'],
+        permissions: ['store:tables:read'],
+      },
+      {
+        id: 'orders',
+        moduleKeys: ['orders_sales'],
+        permissions: ['store:orders:read'],
+      },
+    ],
+    loadComponent: () =>
+      import('./my-restaurant/my-restaurant.component').then(
+        (m) => m.MyRestaurantComponent,
       ),
   },
 };

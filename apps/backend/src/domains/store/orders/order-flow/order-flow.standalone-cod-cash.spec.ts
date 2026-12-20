@@ -60,9 +60,10 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
     );
     const sessionsService = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
     const movementsService = { recordSaleMovement: jest.fn().mockResolvedValue({ id: 1 }) };
+    const eventEmitter = { emit: jest.fn() };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
-      { emit: jest.fn() } as any,
+      eventEmitter as any,
       {} as any,
       sessionsService as any,
       movementsService as any,
@@ -70,7 +71,7 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       undefined, undefined, undefined, undefined, undefined, undefined,
       { record: jest.fn().mockResolvedValue(null) } as any,
     );
-    return { prismaMock, sessionsService, movementsService, service };
+    return { prismaMock, sessionsService, movementsService, service, eventEmitter };
   };
 
   describe('assertStandaloneCodInvoiceCashSession (gate at invoice time)', () => {
@@ -168,6 +169,21 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
         },
         prismaMock,
       );
+    });
+
+    it('QUI-1328: tras el commit avisa que bajó el saldo; si la transacción falla, no', async () => {
+      const ok = build();
+      await ok.service.applyDispatchCodPayment(input({ stopId: 5 }));
+      expect(ok.eventEmitter.emit).toHaveBeenCalledWith('order.balance_changed', {
+        store_id: STORE_ID,
+        order_id: ORDER_ID,
+      });
+
+      const failed = build({ session: null });
+      await expect(
+        failed.service.applyDispatchCodPayment(input({ cashUserId: USER_ID })),
+      ).rejects.toBeDefined();
+      expect(failed.eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('drawer closed since the invoice: the collection rolls back with CASH_SESSION_REQUIRED_001', async () => {

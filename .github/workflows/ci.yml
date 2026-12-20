@@ -816,13 +816,20 @@ jobs:
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
+          src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/services/order-sse.service.spec.ts
+          src/domains/store/tables/table-sessions.controller.spec.ts
+          src/domains/store/tables/table-sessions.service.spec.ts
+          src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
+          src/common/access/home-panels.parity.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
           src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
           src/domains/store/orders/purchase-orders/invoice-scanner.ingest.spec.ts
@@ -1067,6 +1074,7 @@ jobs:
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
           --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
@@ -1083,6 +1091,7 @@ jobs:
           --include='**/orders/components/orders-list/order-kitchen-summary.util.spec.ts'
           --include='**/shared/components/item-list/item-list.component.spec.ts'
           --include='**/orders/components/orders-list/orders-list.component.spec.ts'
+          --include='**/orders/components/orders-list/orders-list.embedded.spec.ts'
           --include='**/shared/components/reason-chips/reason-chips.component.spec.ts'
           --include='**/shared/components/prompt-modal/prompt-modal.suggestions.spec.ts'
           --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.reason-chips.spec.ts'
@@ -1299,6 +1308,7 @@ jobs:
           --include='**/core/guards/store-dashboard.guard.spec.ts'
           --include='**/dashboard/home-panels/home-panel.service.spec.ts'
           --include='**/dashboard/home-panels/home-panel-host.component.spec.ts'
+          --include='**/dashboard/home-panels/my-restaurant/my-restaurant.component.spec.ts'
           --include='**/home-panel-settings-form/home-panel-settings-form.component.spec.ts'
           --include='**/provider-day-agenda/provider-day-agenda.component.spec.ts'
           --include='**/production-day-list/production-day-list.component.spec.ts'

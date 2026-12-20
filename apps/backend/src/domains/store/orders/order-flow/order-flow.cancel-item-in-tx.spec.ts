@@ -59,6 +59,27 @@ describe('OrderFlowService — cancelOrderItemInTx / recalc (QUI-650)', () => {
     expect(effects.resolvedType).toBe('before_fire');
   });
 
+  it('QUI-1328: quitar una línea avisa en vivo aunque no tuviera ticket de cocina; si ya estaba cancelada, no', async () => {
+    const { service, tx, order } = build();
+    const emit = jest.fn();
+    (service as any).eventEmitter = { emit };
+    const effects = await service.cancelOrderItemInTx(tx, {
+      order, orderItemId: ITEM_ID, reason: 'cliente cambió',
+    });
+    // Dentro de la transacción no se avisa nada.
+    expect(emit).not.toHaveBeenCalled();
+    expect(effects.cancelledTicketId ?? null).toBeNull();
+
+    await service.runOrderItemCancelEffectsAfterCommit(ORDER_ID, ITEM_ID, 4, effects);
+    expect(emit).toHaveBeenCalledWith('order.items_changed', { store_id: 4, order_id: ORDER_ID });
+
+    emit.mockClear();
+    await service.runOrderItemCancelEffectsAfterCommit(ORDER_ID, ITEM_ID, 4, {
+      ...effects, alreadyCancelled: true,
+    });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
   it('línea entregada -> VendixHttpException ITEM_ALREADY_DELIVERED', async () => {
     const a = build();
     a.tx.order_items.findFirst.mockResolvedValue({

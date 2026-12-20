@@ -112,6 +112,14 @@ export class OptionsDropdownComponent {
    */
   readonly panelFit = input<boolean>(false);
 
+  /**
+   * Opt-in (QUI-1328): icon-only square triggers at every width, as they already
+   * are below 1024 px, for toolbars narrower than the window (split views). The
+   * side comes from the `--options-trigger-size` CSS variable (2.25rem).
+   * `false` (default) keeps the labels on desktop.
+   */
+  readonly iconOnly = input<boolean>(false);
+
   /** Emits when filter values change (after debounce) */
   readonly filterChange = output<FilterValues>();
 

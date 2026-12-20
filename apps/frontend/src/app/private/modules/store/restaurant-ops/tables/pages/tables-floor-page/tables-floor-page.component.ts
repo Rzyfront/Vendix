@@ -5,6 +5,7 @@ import {
   DestroyRef,
   inject,
   Injector,
+  input,
   OnInit,
   signal,
   viewChild,
@@ -16,6 +17,7 @@ import {
   auditTime,
   catchError,
   concatMap,
+  EMPTY,
   filter,
   forkJoin,
   from,
@@ -35,6 +37,7 @@ import {
   CardComponent,
   IconComponent,
   ModalComponent,
+  ScrollableTabsComponent,
   SpinnerComponent,
   StatsComponent,
   StickyHeaderActionButton,
@@ -123,8 +126,9 @@ const DELIVERIES_TABLE_EVENTS = new Set<string>([
 ]);
 
 /**
- * «Ocupadas» se relee en silencio también a intervalos: agregar un producto que
- * no va a cocina o recibir un abono no emite ningún evento en vivo.
+ * Respaldo de «Ocupadas» en su ruta normal: se relee en silencio también a
+ * intervalos. Incrustada (QUI-1328) no hay sondeo: productos, abonos y pagos
+ * llegan por el stream como `order.list_updated` / `order.items.updated`.
  */
 export const OCCUPIED_REFRESH_MS = 15_000;
 
@@ -141,6 +145,8 @@ const OCCUPIED_TABLE_EVENTS = new Set<string>([
   'payment.confirmed',
   'table_payment_pending',
   'table_payment_confirmed',
+  'order.list_updated',
+  'order.items.updated',
 ]);
 
 interface TablesStats {
@@ -169,6 +175,7 @@ interface TablesStats {
     StatsComponent,
     CardComponent,
     IconComponent,
+    ScrollableTabsComponent,
     SpinnerComponent,
     TableFloorMapComponent,
     OccupiedTablesBoardComponent,
@@ -193,6 +200,12 @@ export class TablesFloorPageComponent implements OnInit {
   private readonly kdsSse = inject(KdsSseService);
   /** Misma fuente del modo de cocina que la pantalla de la mesa. */
   private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
+
+  /**
+   * QUI-1328 — dentro de otra vista («Mi restaurante»): sin cabecera ni
+   * tarjetas de totales, con las pestañas en una línea y scroll propio.
+   */
+  readonly embedded = input(false);
 
   private readonly floorMap = viewChild(TableFloorMapComponent);
 
@@ -356,6 +369,16 @@ export class TablesFloorPageComponent implements OnInit {
     };
   });
 
+  /** QUI-1328 — totales en una línea para la vista que la incrusta. */
+  readonly statsLabel = computed(() => {
+    const { available, occupied, reserved, cleaning } = this.stats();
+    const blocked = reserved + cleaning;
+    return (
+      `${available} disponibles · ${occupied} ocupadas` +
+      (blocked > 0 ? ` · ${blocked} reservadas o en limpieza` : '')
+    );
+  });
+
   constructor() {
     // «Mis entregas» en vivo: mientras es la vista activa, los eventos de
     // mesas y del KDS (plato listo, entregado, línea nueva…) de MIS mesas
@@ -397,21 +420,36 @@ export class TablesFloorPageComponent implements OnInit {
         filter(
           (e) =>
             e != null &&
-            (e.type.startsWith('kitchen.') || OCCUPIED_TABLE_EVENTS.has(e.type)),
+            (e.type.startsWith('kitchen.') ||
+              OCCUPIED_TABLE_EVENTS.has(e.type)),
         ),
       ),
       toObservable(this.kdsSse.lastEvent).pipe(
         skip(1),
         filter((e) => e != null && e.type.startsWith('ticket.')),
       ),
-      interval(OCCUPIED_REFRESH_MS).pipe(filter(() => !document.hidden)),
+      toObservable(this.embedded).pipe(
+        switchMap((embedded) => (embedded ? EMPTY : interval(OCCUPIED_REFRESH_MS))),
+        filter(() => !document.hidden),
+      ),
     ).pipe(
       filter(() => this.view() === 'occupied'),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
     );
-    merge(occupiedLive$, this.refreshOccupied$)
+    // Incrustada, al reconectar se recupera lo que pasó en el corte, en
+    // cualquier pestaña: estados del plano, conteos y cuentas.
+    const snapshotsBefore = this.adminTablesSseService.snapshotCount();
+    const reconnected$ = toObservable(this.adminTablesSseService.snapshotCount).pipe(
+      filter((count) => this.embedded() && count > snapshotsBefore + 1),
+    );
+    merge(
+      merge(occupiedLive$, this.refreshOccupied$).pipe(
+        filter(() => this.view() === 'occupied'),
+      ),
+      reconnected$,
+    )
       .pipe(
-        filter(() => this.view() === 'occupied' && !this.isLoading()),
+        filter(() => !this.isLoading()),
         switchMap(() =>
           this.tablesService.getFloorMap().pipe(
             tap(() => this.floorFailed.set(false)),
@@ -420,7 +458,12 @@ export class TablesFloorPageComponent implements OnInit {
         ),
         takeUntilDestroyed(),
       )
-      .subscribe();
+      .subscribe(() => {
+        // Solo se llega aquí en «Mis entregas» tras una reconexión.
+        if (this.view() === 'deliveries' && this.deliveriesBusy() == null) {
+          this.loadDeliveries({ silent: true });
+        }
+      });
   }
 
   ngOnInit(): void {
@@ -435,6 +478,9 @@ export class TablesFloorPageComponent implements OnInit {
     this.adminTablesSseService.connect();
     this.destroyRef.onDestroy(() => {
       this.adminTablesSseService.disconnect();
+      // En el Panel principal nadie más usa la cocina: al salir se cierra. La
+      // pantalla de la mesa o el KDS la vuelven a abrir al entrar.
+      if (this.embedded()) this.kdsSse.disconnect();
     });
   }
 
@@ -644,7 +690,11 @@ export class TablesFloorPageComponent implements OnInit {
     } catch {
       // Storage lleno o bloqueado: la elección vale hasta salir de la pantalla.
     }
-    // El plano conserva su encuadre al cambiar la lista: se centra en lo visible.
+    this.refitFloor();
+  }
+
+  /** El plano conserva su encuadre al cambiar la lista: se centra en lo visible. */
+  refitFloor(): void {
     afterNextRender(() => this.floorMap()?.refit(), {
       injector: this.injector,
     });

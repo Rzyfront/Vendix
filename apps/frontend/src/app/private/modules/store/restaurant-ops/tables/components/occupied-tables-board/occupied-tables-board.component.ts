@@ -46,6 +46,8 @@ export class OccupiedTablesBoardComponent {
   readonly tables = input.required<Table[]>();
   readonly loading = input(false);
   readonly failed = input(false);
+  /** QUI-1328 — media pantalla: las columnas salen del ancho propio, no del viewport. */
+  readonly compact = input(false);
 
   /** Abrir la cuenta: tocar la tarjeta o «Ver cuenta». */
   readonly tableClicked = output<Table>();

@@ -345,21 +345,7 @@ export function splitTaxSnapshotAcrossRates(
   return cents.map((c) => c / 100);
 }
 
-/**
- * Columnas por las que `OrdersService.findAll` puede ordenar sin romper
- * Prisma. Vive en el servicio —el dueño del query— y no en cada llamante:
- * las tools de Vexi (`orders.tools.ts`) la importan para validar `sort_by`
- * en vez de mantener su propia copia.
- */
-export const SORTABLE_COLUMNS = [
-  'created_at',
-  'updated_at',
-  'order_number',
-  'grand_total',
-  'state',
-] as const;
-
-export type SortableOrderColumn = (typeof SORTABLE_COLUMNS)[number];
+export { SORTABLE_COLUMNS, type SortableOrderColumn } from './dto/order-query.dto';
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 

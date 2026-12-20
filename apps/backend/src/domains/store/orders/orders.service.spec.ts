@@ -968,6 +968,16 @@ describe('OrdersService', () => {
       expect(validateSync(dto)).toEqual([]);
     });
 
+    it('QUI-1328: sort_by solo acepta columnas ordenables del listado', () => {
+      for (const sort_by of ['created_at', 'order_number', 'state', 'channel']) {
+        expect(validateSync(toDto({ sort_by }))).toEqual([]);
+      }
+      expect(validateSync(toDto({}))).toEqual([]);
+
+      const [error] = validateSync(toDto({ sort_by: 'customer_name' }));
+      expect(error.property).toBe('sort_by');
+    });
+
     it('ausente y string vacío → undefined sin errores', () => {
       const missing = toDto({});
 

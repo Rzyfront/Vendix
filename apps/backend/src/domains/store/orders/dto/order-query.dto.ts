@@ -20,6 +20,24 @@ export const ORDER_INVOICE_STATUS_FILTERS = ['none', 'invoiced', 'rejected'] as 
 export type OrderInvoiceStatusFilter = (typeof ORDER_INVOICE_STATUS_FILTERS)[number];
 
 /**
+ * Columnas por las que `OrdersService.findAll` puede ordenar sin romper
+ * Prisma. Las tools de Vexi (`orders.tools.ts`) la importan para validar
+ * `sort_by` en vez de mantener su propia copia.
+ */
+export const SORTABLE_COLUMNS = [
+  'created_at',
+  'updated_at',
+  'order_number',
+  'grand_total',
+  'state',
+] as const;
+
+export type SortableOrderColumn = (typeof SORTABLE_COLUMNS)[number];
+
+/** Las del listado de Órdenes: las anteriores y «Canal». */
+export const ORDER_LIST_SORT_COLUMNS = [...SORTABLE_COLUMNS, 'channel'] as const;
+
+/**
  * Normaliza un filtro que acepta uno o varios valores (paso 3 del plan
  * dashboard-sales-filters-pin-multiselect-sse): params repetidos
  * (`?status=a&status=b`) llegan como array, la URL del frontend serializa
@@ -94,8 +112,12 @@ export class OrderQueryDto {
   // store_id deprecated (phase3-round2): scope is derived from RequestContextService
   // for /store/* endpoints. Use /organization/* with breakdown for cross-store views.
 
+  // `sort_by` viaja tal cual al `orderBy` de Prisma: lo que no es columna se
+  // rechaza con 400 en vez de romper la consulta.
   @IsOptional()
-  @IsString()
+  @IsIn(ORDER_LIST_SORT_COLUMNS, {
+    message: `sort_by debe ser una de las columnas ordenables: ${ORDER_LIST_SORT_COLUMNS.join(', ')}.`,
+  })
   sort_by?: string;
 
   @IsOptional()

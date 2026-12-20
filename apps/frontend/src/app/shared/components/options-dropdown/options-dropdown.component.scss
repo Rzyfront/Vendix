@@ -621,3 +621,32 @@
     }
   }
 }
+
+// QUI-1328 — opt-in `iconOnly`: the compact mobile triggers at any width. Two
+// classes on the container, so it beats the per-breakpoint sizes above.
+.options-dropdown-container.icon-only {
+  gap: 0.375rem;
+
+  .options-dropdown-trigger {
+    position: relative;
+    flex: none;
+    justify-content: center;
+    width: max(var(--options-trigger-size, 2.25rem), var(--ui-touch-min, 0px));
+    min-width: 0;
+    height: max(var(--options-trigger-size, 2.25rem), var(--ui-touch-min, 0px));
+    padding: 0;
+    border-radius: 0.75rem;
+  }
+
+  .trigger-label-text,
+  .chevron-icon {
+    display: none;
+  }
+
+  .filter-count-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    margin-left: 0;
+  }
+}
