@@ -1575,7 +1575,27 @@ export interface ImportAiBatch {
   reason?: ImportAiBatchReason;
   accepted_by?: number;
   accepted_at?: string;
+  /**
+   * u4-02: a batch cut by `truncated` and replaced by its halves (2 pages →
+   * 1 + 1, strips 10 → 5 + 5). Kept as `excluded`/`skipped` only to record
+   * its charge and so a resume does not ask it again; its pages were NOT
+   * excluded (the halves read them). Whoever counts excluded pages from
+   * `ai_batches` skips entries with `split: true` ({@link isSplitAiBatch}).
+   */
+  split?: true;
+  /** u4-02: saved batch whose single page was still cut (rows in doubt). */
+  truncated?: true;
+  /**
+   * u4-02: while `in_flight`, where each staged table of the batch was before
+   * writing it, so an orphan's half-written rows are dropped on resume.
+   * Removed once the batch is `saved`.
+   */
+  staged_from?: { table_key: string; after: number }[];
 }
+
+/** A batch replaced by its halves (see {@link ImportAiBatch.split}): not an exclusion. */
+export const isSplitAiBatch = (batch: Pick<ImportAiBatch, 'split'> | null | undefined): boolean =>
+  batch?.split === true;
 
 /** Ids of `ImportRunView.available_actions` (labels in copy/common.ts, §14.9). */
 export const IMPORT_RUN_ACTION_IDS = [
