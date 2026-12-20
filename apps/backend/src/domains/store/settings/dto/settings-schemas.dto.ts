@@ -1696,6 +1696,34 @@ export class HospitalitySettingsDto {
   guest_email_post_stay_review?: boolean;
 }
 
+/** QUI-1301 — impresión de comandas en cocina híbrida. */
+export class HybridPrintingSettingsDto {
+  @ApiProperty({
+    enum: ['manual', 'on_fire', 'on_preparation'],
+    example: 'manual',
+    required: false,
+    description:
+      '`manual` (default): the kitchen ticket only prints with «Imprimir comanda». `on_fire`: it prints by itself when the order is sent to the kitchen, on the device that sent it. `on_preparation`: it prints by itself once per ticket when the KDS moves it from «En espera» to «En preparación», on that KDS.',
+  })
+  @IsOptional()
+  @IsIn(['manual', 'on_fire', 'on_preparation'])
+  print_trigger?: 'manual' | 'on_fire' | 'on_preparation';
+
+  @ApiProperty({
+    type: [Number],
+    example: [],
+    required: false,
+    description:
+      'KDS stations (kds.id) that only show tickets on screen and never print by themselves. Default [] (every station prints).',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  screen_only_kds_ids?: number[];
+}
+
 export class RestaurantSettingsDto {
   @ApiProperty({
     example: false,
@@ -1739,15 +1767,26 @@ export class RestaurantSettingsDto {
   tables_auto_fire_on_add?: boolean;
 
   @ApiProperty({
-    enum: ['virtual', 'physical'],
+    enum: ['virtual', 'physical', 'hybrid'],
     example: 'virtual',
     required: false,
     description:
-      'Kitchen mode. `virtual` (default) uses the KDS board; `physical` has no KDS screen: the ticket is printed on paper and dishes are marked delivered by hand.',
+      'Kitchen mode. `virtual` (default) uses the KDS board; `physical` has no KDS screen: the ticket is printed on paper and dishes are marked delivered by hand; `hybrid` (QUI-1301) uses the KDS board like `virtual` and also prints the kitchen ticket according to `hybrid_printing`.',
   })
   @IsOptional()
-  @IsIn(['virtual', 'physical'])
-  kitchen_mode?: 'virtual' | 'physical';
+  @IsIn(['virtual', 'physical', 'hybrid'])
+  kitchen_mode?: 'virtual' | 'physical' | 'hybrid';
+
+  @ApiProperty({
+    type: () => HybridPrintingSettingsDto,
+    required: false,
+    description:
+      'QUI-1301 — kitchen ticket printing in `hybrid` kitchen mode. Ignored in the other modes.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => HybridPrintingSettingsDto)
+  hybrid_printing?: HybridPrintingSettingsDto;
 
   @ApiProperty({
     example: false,

@@ -1,6 +1,6 @@
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import type { KdsDeliveryMode } from '../settings/interfaces/store-settings.interface';
-import { normalizeKitchenMode } from './kitchen-mode.util';
+import { normalizeKitchenMode, usesKdsBoard } from './kitchen-mode.util';
 
 /**
  * QUI-1278 — regla ÚNICA de «Entrega por KDS»: un producto que no se prepara
@@ -23,7 +23,7 @@ import { normalizeKitchenMode } from './kitchen-mode.util';
  * | all «Todos los productos físicos»       | null / true               | Sí          |
  * | all                                     | false                     | No          |
  *
- * Además: solo tiendas de restaurante con cocina virtual (con cocina física no
+ * Además: solo tiendas de restaurante con tablero KDS — virtual o híbrida (con cocina física no
  * aplica), nunca servicios, líneas personalizadas, líneas que van a producción
  * ni platos que ya van a cocina para prepararse.
  */
@@ -57,7 +57,7 @@ export function resolveKdsDeliveryStorePolicy(
   const enabled =
     mode !== 'off' &&
     storeIsRestaurant(facts.industries as string[] | null | undefined) &&
-    normalizeKitchenMode(restaurant?.kitchen_mode) === 'virtual';
+    usesKdsBoard(normalizeKitchenMode(restaurant?.kitchen_mode));
   return { enabled, mode };
 }
 

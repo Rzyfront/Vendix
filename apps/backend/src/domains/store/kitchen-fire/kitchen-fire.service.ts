@@ -31,7 +31,11 @@ import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service'
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
-import { resolveKitchenMode } from './kitchen-mode.util';
+import {
+  resolveHybridPrintPolicy,
+  resolveKitchenMode,
+  shouldAutoPrintTicket,
+} from './kitchen-mode.util';
 import {
   loadPendingKdsDeliveryLines,
   normalizeKdsDeliveryMode,
@@ -3986,11 +3990,17 @@ export class KitchenFireService {
     }
     this.assertTicketItemCanToggle(row.kitchen_ticket.status, row.status, to);
 
+    // QUI-1301 — si este plato inicia el ticket, la impresión al pasar a
+    // preparación viaja en la respuesta final, sea cual sea su camino.
+    let printComanda = false;
     if (row.kitchen_ticket.status === 'pending') {
       // Nada que deshacer en un ticket sin iniciar.
       if (!ready) return (await this.getTicketForStore(ticketId)).ticket;
-      await this.startPreparation(ticketId);
+      const started = await this.startPreparation(ticketId, { claimAutoPrint: true });
+      printComanda = 'print_comanda' in started && started.print_comanda === true;
     }
+    const withPrint = <T extends object>(t: T) =>
+      printComanda ? { ...t, print_comanda: true as const } : t;
 
     const result = await this.prisma.$transaction(async (tx) => {
       // Dos pantallas marcando a la vez: el lock serializa los platos del
@@ -4050,7 +4060,7 @@ export class KitchenFireService {
     }, { timeout: 20_000, maxWait: 5_000 });
 
     // Último plato: mismo camino que el botón «Listo» (evento, aviso y turno).
-    if (result.completed) return this.markReady(ticketId);
+    if (result.completed) return withPrint(await this.markReady(ticketId));
 
     const { ticket } = await this.getTicketForStore(ticketId);
     if (result.changed) {
@@ -4061,7 +4071,7 @@ export class KitchenFireService {
         ...(result.reopened && { meta: { from: 'ready', to: 'in_preparation' } }),
       });
     }
-    return ticket;
+    return withPrint(ticket);
   }
 
   /** QUI-1327 — un plato cerrado (o de un ticket cerrado) ya no cambia en cocina. */
@@ -4281,7 +4291,12 @@ export class KitchenFireService {
    * board / table-session panel can show specific Spanish messages
    * instead of the generic "Transición de estado no permitida".
    */
-  async startPreparation(ticketId: number) {
+  /**
+   * @param opts.claimAutoPrint QUI-1301 — solo el KDS (botón «Iniciar» o primer
+   *   plato) reclama la impresión al pasar a preparación, porque es quien la
+   *   imprime. Otros llamadores (p. ej. herramientas de IA) no la consumen.
+   */
+  async startPreparation(ticketId: number, opts: { claimAutoPrint?: boolean } = {}) {
     const { ticket, store_id } = await this.getTicketForStore(ticketId);
 
     // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
@@ -4407,7 +4422,73 @@ export class KitchenFireService {
         err as Error,
       );
     }
-    return full.ticket;
+    // QUI-1301 — cocina híbrida con «Imprimir al pasar a preparación»: solo la
+    // transición real pending → in_preparation reclama la impresión (una vez por
+    // ticket, atómica). Quien hizo el cambio recibe `print_comanda` e imprime;
+    // las demás pantallas solo ven el SSE. Nunca bloquea el cambio de estado.
+    const claimed = opts.claimAutoPrint
+      ? await this.claimAutoPrint(
+          store_id,
+          [{ id: ticketId, kds_id: ticket.kds_id }],
+          'on_preparation',
+        )
+      : [];
+    return claimed.length > 0
+      ? { ...full.ticket, print_comanda: true as const }
+      : full.ticket;
+  }
+
+  /**
+   * QUI-1301 — reclama la impresión AUTOMÁTICA de la comanda tras un envío a
+   * cocina (disparador `on_fire` de la cocina híbrida). Devuelve los tickets que
+   * este llamado debe imprimir: los de estaciones que imprimen y que nadie
+   * reclamó antes. Doble clic, reintentos o dos pantallas → solo uno los recibe.
+   * Fuera de híbrido (físico incluido) devuelve siempre [].
+   */
+  async claimFirePrint(ticketIds: number[]): Promise<number[]> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const ids = [...new Set(ticketIds)].filter((id) => Number.isInteger(id));
+    if (ids.length === 0) return [];
+    const tickets = await this.prisma.kitchen_tickets.findMany({
+      where: { id: { in: ids }, store_id, status: { notIn: ['cancelled', 'expired'] } },
+      select: { id: true, kds_id: true },
+      orderBy: { id: 'asc' },
+    });
+    return this.claimAutoPrint(store_id, tickets, 'on_fire');
+  }
+
+  /**
+   * QUI-1301 — marca persistente `auto_printed_at`: el `UPDATE … WHERE
+   * auto_printed_at IS NULL` es el candado, así una comanda se imprime sola a lo
+   * sumo una vez aunque el ticket vuelva a espera y se inicie otra vez. La
+   * reimpresión manual no pasa por aquí. Un fallo se registra y devuelve [] —
+   * la impresión nunca puede tumbar el envío ni el cambio de estado.
+   */
+  private async claimAutoPrint(
+    store_id: number,
+    tickets: Array<{ id: number; kds_id: number }>,
+    event: 'on_fire' | 'on_preparation',
+  ): Promise<number[]> {
+    try {
+      const policy = await resolveHybridPrintPolicy(this.prisma, store_id);
+      const claimed: number[] = [];
+      for (const t of tickets) {
+        if (!shouldAutoPrintTicket(policy, event, t.kds_id)) continue;
+        const res = await this.prisma.kitchen_tickets.updateMany({
+          where: { id: t.id, store_id, auto_printed_at: null },
+          data: { auto_printed_at: new Date() },
+        });
+        if (res.count === 1) claimed.push(t.id);
+      }
+      return claimed;
+    } catch (err) {
+      this.logger.error(
+        `QUI-1301: failed to claim kitchen ticket auto-print (${event})`,
+        err as Error,
+      );
+      return [];
+    }
   }
 
   /**

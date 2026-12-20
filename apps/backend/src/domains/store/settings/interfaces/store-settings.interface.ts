@@ -1357,7 +1357,22 @@ export interface HospitalitySettings {
 // ============================================================================
 // RESTAURANT - Restaurant suite behavior toggles
 // ============================================================================
-export type KitchenMode = 'virtual' | 'physical';
+export type KitchenMode = 'virtual' | 'physical' | 'hybrid';
+/**
+ * QUI-1301 — cuándo se imprime sola la comanda en cocina híbrida.
+ * - `manual` (default): nunca sola; solo con «Imprimir comanda».
+ * - `on_fire`: al enviar a cocina, en el equipo que envió.
+ * - `on_preparation`: cuando el ticket pasa de «En espera» a «En preparación»
+ *   en el KDS, en el KDS que lo inició. Una sola vez por ticket.
+ */
+export type HybridPrintTrigger = 'manual' | 'on_fire' | 'on_preparation';
+
+/** QUI-1301 — impresión de comandas en cocina híbrida. */
+export interface HybridPrintingSettings {
+  print_trigger?: HybridPrintTrigger;
+  /** Estaciones (kds.id) que solo muestran en pantalla y nunca imprimen solas. */
+  screen_only_kds_ids?: number[];
+}
 export type QrScanBehavior = 'menu_only' | 'mark_occupied' | 'open_tab' | 'require_staff';
 
 export interface RestaurantSettings {
@@ -1389,9 +1404,13 @@ export interface RestaurantSettings {
   /**
    * Kitchen mode. `virtual` (default; absent/null => virtual) uses the KDS
    * board. `physical`: no KDS screen — the ticket is printed on paper and
-   * dishes are marked delivered by hand.
+   * dishes are marked delivered by hand. `hybrid` (QUI-1301): the KDS board
+   * works exactly like `virtual` and the paper ticket is printed too, per
+   * `hybrid_printing`.
    */
   kitchen_mode?: KitchenMode;
+  /** QUI-1301 — solo aplica con `kitchen_mode: 'hybrid'`. */
+  hybrid_printing?: HybridPrintingSettings;
   /**
    * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
    * quota of the plan; each screen still turns its own voice on.
