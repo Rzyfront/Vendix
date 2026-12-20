@@ -1,9 +1,13 @@
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PriceTierCacheService } from '../../../price-tiers/services';
 import { PriceTier } from '../../../price-tiers/interfaces';
-import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
+import { Component, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { CustomerModalComponent } from './customer-modal.component';
+import {
+  CustomerModalComponent,
+  type PendingCustomerAddressEdit,
+} from './customer-modal.component';
 import { CustomersService } from '../../services/customers.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -11,6 +15,8 @@ import {
   AddressFormFieldsComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import { DianMunicipalityLookupService } from '../../../../../../shared/services/dian-municipality-lookup.service';
+import { GeocodingService } from '../../../../ecommerce/services/geocoding.service';
 import type { Customer, CreateCustomerRequest } from '../../models/customer.model';
 
 /**
@@ -30,6 +36,7 @@ class AddressFormFieldsStubComponent {
   readonly showErrors = input<boolean>(false);
   readonly addressChange = output<AddressPayload>();
   readonly validChange = output<boolean>();
+  readonly locatingChange = output<boolean>();
 }
 
 const ADDRESS: AddressPayload = {
@@ -65,11 +72,13 @@ describe('CustomerModalComponent', () => {
     opts: {
       customer?: Customer | null;
       initialValues?: Partial<CreateCustomerRequest> | null;
+      nameOnlyRequired?: boolean;
     } = {},
   ) => {
     fixture = TestBed.createComponent(CustomerModalComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('customer', opts.customer ?? null);
+    if (opts.nameOnlyRequired) fixture.componentRef.setInput('nameOnlyRequired', true);
     fixture.componentRef.setInput('initialValues', opts.initialValues ?? null);
     fixture.componentRef.setInput('isOpen', true);
     await settle();
@@ -82,6 +91,17 @@ describe('CustomerModalComponent', () => {
       last_name: 'Rodríguez',
     });
   };
+  const fillValidAdvanced = async () => {
+    component.switchToAdvanced();
+    fillNaturalBasics();
+    component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
+    component.form.patchValue({ document_type: 'CC' });
+    await settle();
+    component.form.patchValue({ document_number: '1020304050' });
+    await settle();
+    expect(component.form.valid).toBeTrue();
+  };
+
 
   beforeEach(async () => {
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
@@ -171,6 +191,140 @@ describe('CustomerModalComponent', () => {
     });
   });
 
+  /**
+   * QUI-1320 — Como cajero en el POS o en el detalle de una orden, quiero que
+   * la creación completa (Tipo de persona…) pida solo el nombre, con el
+   * documento opcional, para crear el cliente aunque no quiera dar más datos.
+   * El módulo Clientes (sin `nameOnlyRequired`) conserva sus reglas.
+   */
+  describe('QUI-1320 · solo el nombre es obligatorio (POS y Órdenes)', () => {
+    const warning = () =>
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('[data-testid="customer-modal-invoice-warning"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim() ?? null;
+    const watchSave = () => {
+      const saved: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saved.push(data));
+      return saved;
+    };
+
+    it('modo rápido: crea solo con el nombre (sin apellido ni teléfono)', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.form.patchValue({ first_name: 'Ana' });
+      await settle();
+
+      expect(component.quickFormInvalid()).toBeFalse();
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].first_name).toBe('Ana');
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('configuración completa: documento, correo, apellido y dirección opcionales', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+
+      const invalid = Object.entries(component.form.controls)
+        .filter(([, c]) => c.invalid)
+        .map(([name]) => name);
+      expect(invalid).toEqual([]);
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('elegir el tipo sin número no bloquea y el tipo no viaja', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
+      await settle();
+
+      expect(component.form.controls['document_number'].valid).toBeTrue();
+      component.onSubmit();
+
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('lo que se escribe se sigue validando (correo y formato del documento)', async () => {
+      await open({ nameOnlyRequired: true });
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', email: 'no-es-correo', document_type: 'CC' });
+      await settle();
+      component.form.patchValue({ document_number: '12' });
+      await settle();
+
+      expect(component.form.controls['email'].hasError('email')).toBeTrue();
+      expect(component.form.controls['document_number'].hasError('pattern')).toBeTrue();
+    });
+
+    it('sin nombre no guarda', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: '' });
+      await settle();
+
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(component.form.controls['first_name'].hasError('required')).toBeTrue();
+    });
+
+    it('una dirección empezada y sin completar frena el guardado', async () => {
+      await open({ nameOnlyRequired: true });
+      const saved = watchSave();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+      const addressForm = { dirty: true };
+      spyOn(component as unknown as { addressFormRef: () => unknown }, 'addressFormRef')
+        .and.returnValue({ form: addressForm });
+      component.addressValid.set(false);
+
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(toast.error).toHaveBeenCalledWith(
+        'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.',
+      );
+    });
+
+    it('avisa que sin documento y apellido la factura sale a Consumidor final (CF)', async () => {
+      await open({ nameOnlyRequired: true });
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      await settle();
+
+      expect(warning()).toContain('faltan el número de documento y el apellido');
+      expect(warning()).toContain('Consumidor final (CF)');
+
+      component.form.patchValue({ last_name: 'Pérez', document_type: 'CC' });
+      await settle();
+      component.form.patchValue({ document_number: '1020304050' });
+      await settle();
+      expect(warning()).toBeNull();
+    });
+
+    it('sin `nameOnlyRequired` (módulo Clientes) no hay aviso y el documento sigue obligatorio', async () => {
+      await open();
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
+      await settle();
+
+      expect(warning()).toBeNull();
+      expect(component.form.controls['document_number'].hasError('required')).toBeTrue();
+      expect(component.form.controls['last_name'].hasError('required')).toBeTrue();
+    });
+  });
+
   describe('Más datos', () => {
     it('está plegado por defecto', async () => {
       await open();
@@ -236,19 +390,26 @@ describe('CustomerModalComponent', () => {
       expect(raw.document_number).toBe('900123456');
       expect(raw.legal_name).toBe('Acme S.A.S');
     });
+
+    it('QUI-1266: persona jurídica explica por qué el tipo queda en NIT y cómo cambiarlo', async () => {
+      await open({
+        initialValues: { person_type: 'JURIDICA', document_type: 'NIT', document_number: '900123456' },
+      });
+      component.switchToAdvanced();
+      await settle();
+      const hint = () =>
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="legal-person-nit-hint"]');
+      expect(component.form.controls['document_type'].disabled).toBeTrue();
+      expect(hint()?.textContent).toContain('cambia «Tipo de persona» a Persona natural');
+
+      component.form.patchValue({ person_type: 'NATURAL' });
+      await settle();
+      expect(component.form.controls['document_type'].enabled).toBeTrue();
+      expect(hint()).toBeNull();
+    });
   });
 
   describe('onSubmit en modo completo', () => {
-    const fillValidAdvanced = async () => {
-      component.switchToAdvanced();
-      fillNaturalBasics();
-      component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
-      component.form.patchValue({ document_type: 'CC' });
-      await settle();
-      component.form.patchValue({ document_number: '1020304050' });
-      await settle();
-      expect(component.form.valid).toBeTrue();
-    };
 
     it('sin dirección válida no emite save', async () => {
       await open();
@@ -294,7 +455,15 @@ describe('CustomerModalComponent', () => {
       // La tarifa preferencial solo viaja si la ficha de clientes la muestra.
       expect(Object.keys(saved).sort()).toEqual(
         Object.keys(component.form.getRawValue())
-          .filter((key) => key !== 'price_tier_id')
+          .filter(
+            (key) =>
+              ![
+                'price_tier_id',
+                'contact_consent',
+                'smart_ads_consent',
+                'whatsapp_username',
+              ].includes(key),
+          )
           .sort(),
       );
       expect(Object.keys(saved).sort()).toEqual(
@@ -315,6 +484,212 @@ describe('CustomerModalComponent', () => {
         ].sort(),
       );
       expect(saved.email).toBe('maria@ejemplo.com');
+    });
+  });
+
+  describe('QUI-1257 · usuario de WhatsApp', () => {
+    const submit = (): CreateCustomerRequest[] => {
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saves.push(data));
+      component.onSubmit();
+      return saves;
+    };
+    const LAURA = {
+      id: 9,
+      email: 'laura@correo.co',
+      first_name: 'Laura',
+      last_name: 'Gómez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      whatsapp_username: 'laura.g',
+    } as unknown as Customer;
+
+    it('crea el cliente solo con el usuario, sin teléfono', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: '@Laura.G' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeFalse();
+      expect(submit()[0].whatsapp_username).toBe('laura.g');
+    });
+
+    it('sin usuario el teléfono sigue siendo obligatorio y se dice qué falta', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g' });
+      component.form.patchValue({ whatsapp_username: ' @ ' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeTrue();
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('phone')).toBe('Escribe el teléfono o el usuario de WhatsApp');
+    });
+
+    it('un teléfono a medias no pasa aunque haya usuario', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g', phone: '300' });
+      expect(component.quickFormInvalid()).toBeTrue();
+    });
+
+    it('un usuario inválido se explica y no se guarda', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567', whatsapp_username: 'ab' });
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('whatsapp_username')).toContain('entre 3 y 35 caracteres');
+    });
+
+    it('al reabrir el alta el teléfono vuelve a ser obligatorio', async () => {
+      await open({ initialValues: { whatsapp_username: 'laura.g' } });
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeFalse();
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('initialValues', null);
+      await settle();
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeTrue();
+    });
+
+    it('al editar sin tocarlo no viaja; vaciarlo lo quita', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.g');
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
+      component.form.patchValue({ whatsapp_username: '' });
+      expect(submit()[0].whatsapp_username).toBeNull();
+    });
+
+    it('QUI-1263: al editar, «Más datos» dice que ahí está el usuario de WhatsApp', async () => {
+      await open({ customer: LAURA });
+      const toggle = (fixture.nativeElement as HTMLElement).querySelector(
+        '[aria-controls="customer-modal-more-data"]',
+      );
+      expect(toggle?.textContent).toContain('usuario de WhatsApp');
+    });
+
+    it('QUI-1263: cambiar el usuario viaja y se ve al reabrir la ficha', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      component.form.patchValue({ whatsapp_username: '@Laura.Nueva' });
+      const saved = submit()[0];
+      expect(saved.whatsapp_username).toBe('laura.nueva');
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('customer', null);
+      await settle();
+      fixture.componentRef.setInput('customer', { ...LAURA, whatsapp_username: saved.whatsapp_username });
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.nueva');
+    });
+
+    it('una ficha que no trae el dato no lo borra al guardar', async () => {
+      const { whatsapp_username: _omit, ...partial } = LAURA;
+      await open({ customer: partial as Customer });
+      component.addressValid.set(true);
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
+    });
+  });
+
+  describe('permisos de comunicación', () => {
+    it('el personal ve el texto para el personal, no el dirigido al cliente', async () => {
+      await open();
+      const text = (fixture.nativeElement as HTMLElement).ownerDocument.body.textContent ?? '';
+      expect(text).toContain('Permiso para comunicarnos contigo');
+      expect(text).toContain('El cliente acepta recibir ofertas y novedades');
+      expect(text).not.toContain('respondiendo BAJA');
+    });
+
+    it('crear sin tocar los permisos los muestra encendidos pero no los envía (queda «sin dato», decisión 7C)', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      expect(component.form.controls['contact_consent'].value).toBeTrue();
+      component.onSubmit();
+
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('crear con un permiso apagado envía solo ese permiso y el origen', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(false);
+      contact.markAsDirty();
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      component.onSubmit();
+
+      expect(saves[0].contact_consent).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect(saves[0].consent_source).toBe('customer_form');
+    });
+
+    const existing = {
+      id: 7,
+      email: 'maria@ejemplo.com',
+      first_name: 'María',
+      last_name: 'Rodríguez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      contact_consent: false,
+      smart_ads_consent: true,
+    } as Customer;
+
+    const stubAddressSave = () => {
+      const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+      service.createCustomerAddress.and.returnValue(of({ id: 1 }));
+      service.updateCustomerAddress.and.returnValue(of({ id: 1 }));
+    };
+
+    it('editar sin tocar los toggles no envía campos de permiso', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      expect(component.form.controls['contact_consent'].value).toBeFalse();
+      expect(component.form.controls['smart_ads_consent'].value).toBeTrue();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('editar y cambiar un permiso envía solo ese permiso con su origen', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(true);
+      contact.markAsDirty();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(saves[0].contact_consent).toBeTrue();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect(saves[0].consent_source).toBe('customer_form');
     });
   });
 
@@ -385,5 +760,370 @@ describe('CustomerModalComponent', () => {
       expect(result.valid).toBeFalse();
       expect(result.validation_errors.some((e) => e.field === 'address')).toBeTrue();
     });
+  });
+
+  describe('edición coordinada de dirección (QUI-1267)', () => {
+    const customerWithAddress = (
+      addressOverrides: Record<string, unknown> = {},
+    ): Customer =>
+      ({
+        id: 7,
+        email: 'maria@ejemplo.com',
+        first_name: 'María',
+        last_name: 'Rodríguez',
+        phone: '3001234567',
+        person_type: 'NATURAL',
+        document_type: 'CC',
+        document_number: '1020304050',
+        addresses: [
+          {
+            id: 91,
+            address_line1: ADDRESS.address_line1,
+            address_line2: null,
+            city: ADDRESS.city,
+            state_province: ADDRESS.state_province,
+            country_code: ADDRESS.country_code,
+            postal_code: null,
+            phone_number: null,
+            latitude: null,
+            longitude: null,
+            municipality_code: ADDRESS.municipality_code,
+            type: 'shipping',
+            is_primary: true,
+            ...addressOverrides,
+          },
+        ],
+      }) as Customer;
+
+    it('sin tocar la dirección: no llama updateCustomerAddress, no muestra toast y emite addressEdit(null) antes de save', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      // Simula hidratación de la dirección existente sin cambios.
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+      component.form.patchValue({ document_number: '9988776655' });
+      await settle();
+
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeNull();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(service.createCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('al cambiar una dirección billing no principal: emite addressEdit sin pisar type ni is_primary', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({
+        customer: customerWithAddress({ type: 'billing', is_primary: false }),
+      });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      const events: string[] = [];
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+        events.push('addressEdit');
+      });
+      component.save.subscribe(() => events.push('save'));
+
+      component.addressValid.set(true);
+      component.addressPayload.set({
+        ...ADDRESS,
+        address_line1: 'Carrera 43A # 1-50',
+      });
+      component.onSubmit();
+
+      expect(events).toEqual(['addressEdit', 'save']);
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBe(91);
+      expect(emittedEdit!.dto.address_line_1).toBe('Carrera 43A # 1-50');
+      expect('type' in emittedEdit!.dto).toBeFalse();
+      expect('is_primary' in emittedEdit!.dto).toBeFalse();
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('cliente sin dirección previa: emite addressEdit con existingAddressId=null y type=shipping', async () => {
+      const withoutAddress = {
+        ...customerWithAddress(),
+        addresses: [],
+      } as Customer;
+      await open({ customer: withoutAddress });
+      fixture.componentRef.setInput('deferAddressSave', true);
+      await settle();
+
+      let emittedEdit: PendingCustomerAddressEdit | null | undefined;
+      component.addressEdit.subscribe((edit) => {
+        emittedEdit = edit;
+      });
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(emittedEdit).toBeTruthy();
+      expect(emittedEdit!.existingAddressId).toBeNull();
+      expect(emittedEdit!.dto.type).toBe('shipping');
+      expect(emittedEdit!.dto.is_primary).toBeTrue();
+      expect(emittedEdit!.dto.customer_id).toBe(7);
+    });
+
+    it('consumidor legacy (deferAddressSave=false) sin cambios en dirección no llama PATCH ni muestra toast', async () => {
+      const service = TestBed.inject(
+        CustomersService,
+      ) as jasmine.SpyObj<CustomersService>;
+      await open({ customer: customerWithAddress() });
+
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      component.addressValid.set(true);
+      component.addressPayload.set({ ...ADDRESS });
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(service.updateCustomerAddress).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('CustomerModalComponent — dirección con el formulario real (QUI-1267)', () => {
+  const BOGOTA = {
+    code: '11001',
+    name: 'Bogotá, D.C.',
+    department_code: '11',
+    department_name: 'Bogotá, D.C.',
+    postal_code: '110111',
+  };
+  const CUSTOMER = {
+    id: 7,
+    email: 'maria@ejemplo.com',
+    first_name: 'María',
+    last_name: 'Rodríguez',
+    phone: '3001234567',
+    person_type: 'NATURAL',
+    document_type: 'CC',
+    document_number: '1020304050',
+    addresses: [
+      {
+        ...ADDRESS,
+        id: 91,
+        latitude: '4.65',
+        longitude: '-74.05',
+        type: 'shipping',
+        is_primary: true,
+      },
+    ],
+  } as unknown as Customer;
+
+  let fixture: ComponentFixture<CustomerModalComponent>;
+  let component: CustomerModalComponent;
+  let addressForm: AddressFormFieldsComponent;
+  let edits: (PendingCustomerAddressEdit | null)[];
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    TestBed.configureTestingModule({
+      imports: [CustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CustomersService,
+          useValue: jasmine.createSpyObj('CustomersService', [
+            'createCustomerAddress',
+            'updateCustomerAddress',
+          ]),
+        },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']),
+        },
+        { provide: PriceTierCacheService, useValue: { getActiveTiers: () => of([]) } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            currencySymbol: signal('$'),
+            currencyFormatStyle: () => 'dot_comma',
+            currencyDecimals: () => 0,
+            format: (v: number) => `$${v}`,
+          },
+        },
+        {
+          provide: DianMunicipalityLookupService,
+          useValue: {
+            listDepartments: () => of([{ code: '11', name: 'Bogotá, D.C.' }]),
+            listByDepartment: () => of([BOGOTA]),
+            resolveByName: () => of(BOGOTA),
+            resolveByCode: () => of(BOGOTA),
+            setBaseUrl: () => undefined,
+          },
+        },
+        {
+          // El mapa nunca logra ubicar la dirección escrita.
+          provide: GeocodingService,
+          useValue: {
+            forward: () => of(null),
+            reverse: () => of(null),
+            municipalityCenter: () => of(null),
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(CustomerModalComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('customer', CUSTOMER);
+    fixture.componentRef.setInput('deferAddressSave', true);
+    fixture.componentRef.setInput('isOpen', true);
+    await settle();
+    await settle();
+    addressForm = fixture.debugElement.query(
+      By.directive(AddressFormFieldsComponent),
+    ).componentInstance;
+    edits = [];
+    component.addressEdit.subscribe((edit) => edits.push(edit));
+    // La dirección guardada llegó al formulario: sin esto, «null» no probaría nada.
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('sin tocar la dirección emite null', () => {
+    component.form.patchValue({ document_number: '9988776655' });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('mover el pin cuenta como cambio y envía las coordenadas nuevas', () => {
+    addressForm.onLocated({ lat: 4.7, lng: -74.1 });
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.existingAddressId).toBe(91);
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({ latitude: '4.7', longitude: '-74.1' }),
+    );
+  });
+
+  const openWith = async (address: Record<string, unknown>) => {
+    const saved = (CUSTOMER as unknown as { addresses: object[] }).addresses[0];
+    fixture.componentRef.setInput('customer', {
+      ...CUSTOMER,
+      addresses: [{ ...saved, ...address }],
+    });
+    await settle();
+    await settle();
+    expect(component.addressValid()).toBeTrue();
+    expect(component.addressPayload()?.municipality_code).toBe('11001');
+  };
+  const LEGACY = { city: 'Bogota', state_province: 'Bogota', municipality_code: null };
+  const CODE_ONLY: PendingCustomerAddressEdit = {
+    existingAddressId: 91,
+    dto: { municipality_code: '11001' },
+    municipalityCodeOnly: true,
+  };
+
+  it('dirección antigua sin código DANE y sin tocar: completa solo el código', async () => {
+    await openWith({ ...LEGACY, type: 'billing', is_primary: false });
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('sin código DANE y guardando desde el modo rápido: también completa solo el código', async () => {
+    await openWith(LEGACY);
+    component.switchToQuick();
+    await settle();
+    component.onSubmit();
+    expect(edits).toEqual([CODE_ONLY]);
+  });
+
+  it('si la ficha no trae el dato del código, no lo da por vacío', async () => {
+    await openWith({ ...LEGACY, municipality_code: undefined });
+    component.onSubmit();
+    expect(edits).toEqual([null]);
+  });
+
+  it('sin código DANE pero con la calle cambiada: envía la dirección completa', async () => {
+    await openWith(LEGACY);
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    component.onSubmit();
+    expect(edits[0]?.municipalityCodeOnly).toBeFalsy();
+    expect(edits[0]?.dto).toEqual(
+      jasmine.objectContaining({
+        address_line_1: 'Carrera 43A # 1-50',
+        municipality_code: '11001',
+      }),
+    );
+  });
+
+  it('sin deferAddressSave: si falla completar el código, guarda el cliente sin avisos', async () => {
+    await openWith(LEGACY);
+    fixture.componentRef.setInput('deferAddressSave', false);
+    await settle();
+    const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+    const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+    service.updateCustomerAddress.and.returnValue(throwError(() => ({ status: 500 })));
+    const saves: CreateCustomerRequest[] = [];
+    component.save.subscribe((data) => saves.push(data));
+
+    component.onSubmit();
+
+    expect(service.updateCustomerAddress).toHaveBeenCalledOnceWith(91, {
+      municipality_code: '11001',
+    });
+    expect(saves.length).toBe(1);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('guardar antes de que el mapa responda: no conserva el punto anterior', () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Sin esperar el debounce: el formulario aún tiene las coordenadas viejas.
+    expect(component.addressPayload()?.latitude).toBe(4.65);
+    component.onSubmit();
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
+  });
+
+  it('calle nueva que el mapa no ubica: envía las coordenadas en null', async () => {
+    const line = addressForm.form.get('address_line1')!;
+    line.markAsDirty();
+    line.setValue('Carrera 43A # 1-50');
+    // Espera el debounce de 500 ms de la búsqueda en el mapa.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    component.onSubmit();
+    expect(edits.length).toBe(1);
+    expect(edits[0]?.dto.address_line_1).toBe('Carrera 43A # 1-50');
+    expect(edits[0]?.dto.latitude).toBeNull();
+    expect(edits[0]?.dto.longitude).toBeNull();
   });
 });

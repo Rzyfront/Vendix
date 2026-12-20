@@ -1,0 +1,259 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
+import { CartPromotionsComponent } from '../cart-promotions/cart-promotions.component';
+import {
+  OrderLineItemComponent,
+  cartItemToLineView,
+} from '../order-line-item/order-line-item.component';
+import { StoreBottomBarComponent } from '../store-bottom-bar/store-bottom-bar.component';
+import { CurrencyPipe } from '../../../../../shared/pipes/currency';
+import { Cart, CartItem } from '../../services/cart.service';
+import { CartLineEditService } from '../../services/cart-line-edit.service';
+import { cartLineKey } from '../../utils/cart-line-key.util';
+import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
+
+/**
+ * QUI-1227 (decisión 11A): la ÚNICA barra fija del carrito en la tienda en
+ * línea. Reemplaza y une la antigua mini-barra del storefront y el pie fijo
+ * de la página del carrito: no debe quedar otra barra de carrito abajo.
+ *
+ * Plegada: cantidad, total, «Ver detalle» y el botón «Pedir». Desplegada
+ * (cajón que sube desde abajo, no un modal centrado): productos con cantidad
+ * editable y quitar, subtotal, promociones, envío, impuestos incluidos (solo
+ * si la tienda activa `show_tax_breakdown`) y total.
+ *
+ * Solo celular/tablet (`<1024px`); en escritorio manda la columna lateral
+ * del carrito y del checkout. Las intenciones de compra salen por outputs;
+ * editar cantidad o quitar usa `CartLineEditService`, igual que la página
+ * del carrito.
+ *
+ * La barra, el cajón y sus estilos son de `app-store-bottom-bar`, que comparte
+ * con el checkout.
+ */
+@Component({
+  selector: 'app-cart-bar',
+  standalone: true,
+  imports: [
+    IconComponent,
+    ButtonComponent,
+    CartPromotionsComponent,
+    OrderLineItemComponent,
+    StoreBottomBarComponent,
+    CurrencyPipe,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <app-store-bottom-bar
+      [itemCount]="itemCount()"
+      [total]="total()"
+      [ctaLabel]="checkoutLabel()"
+      [ctaDisabled]="itemCount() === 0"
+      [(detailOpen)]="detailOpen"
+      [linesTemplate]="linesTpl"
+      [breakdownTemplate]="breakdownTpl"
+      [footerTemplate]="footerTpl"
+      (cta)="onCheckout()"
+    />
+
+    <ng-template #linesTpl>
+      @for (line of lines(); track line.key) {
+        <app-order-line-item
+          [item]="line.view"
+          mode="editable"
+          [compact]="true"
+          [updating]="updatingLineKey() === line.key"
+          [maxQuantity]="maxQuantity()"
+          (quantityChange)="updateQuantity(line.item, $event)"
+          (remove)="removeItem(line.item)"
+        />
+      }
+    </ng-template>
+
+    <ng-template #breakdownTpl>
+      <div class="sheet-row">
+        <span class="sheet-label">Subtotal de productos</span>
+        <span class="sheet-value">{{ (cart()?.subtotal ?? 0) | currency }}</span>
+      </div>
+
+      <app-cart-promotions [cart]="cart()" [showTier]="false" />
+
+      <div class="sheet-row">
+        <span class="sheet-label">Envío</span>
+        <span class="sheet-value sheet-value--muted">Se calcula al pedir</span>
+      </div>
+
+      @if (showTaxes() && taxIncluded() > 0) {
+        <div class="sheet-row" data-testid="cart-bar-taxes">
+          <span class="sheet-label">Impuestos incluidos</span>
+          <span class="sheet-value">{{ taxIncluded() | currency }}</span>
+        </div>
+      }
+
+      <div class="sheet-divider"></div>
+
+      <div class="sheet-row sheet-row--total">
+        <span class="sheet-total-label">Total</span>
+        <span class="sheet-total-value">{{ total() | currency }}</span>
+      </div>
+    </ng-template>
+
+    <ng-template #footerTpl>
+      @if (whatsappEnabled()) {
+        <app-button
+          variant="success"
+          [fullWidth]="true"
+          [disabled]="itemCount() === 0"
+          customClasses="!bg-[#25D366] hover:!bg-[#1da851] !border-[#25D366] !text-white"
+          (clicked)="closeDetail(); onWhatsapp()"
+        >
+          <app-icon slot="icon" name="message-circle" [size]="18" />
+          Pedir por WhatsApp
+        </app-button>
+      }
+    </ng-template>
+  `,
+  styles: [
+    `
+      :host {
+        display: block;
+      }
+
+      .sheet-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .sheet-label {
+        font-size: 14px;
+        color: var(--color-text-secondary);
+      }
+
+      .sheet-value {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--color-text-primary);
+        white-space: nowrap;
+      }
+
+      .sheet-value--muted {
+        font-weight: 500;
+        color: var(--color-text-secondary);
+      }
+
+      .sheet-divider {
+        height: 1px;
+        background: var(--color-border);
+      }
+
+      .sheet-total-label {
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--color-text-primary);
+      }
+
+      .sheet-total-value {
+        font-size: 20px;
+        font-weight: 800;
+        color: var(--color-text-primary);
+        white-space: nowrap;
+      }
+    `,
+  ],
+})
+export class CartBarComponent {
+  private readonly lineEdit = inject(CartLineEditService);
+
+  /** Carrito de origen; totales y líneas se leen reactivamente de aquí. */
+  readonly cart = input<Cart | null>(null);
+  /** Comprador con sesión (decide el rótulo del botón principal). */
+  readonly isAuthenticated = input<boolean>(false);
+  /** La tienda exige registro para comprar (junto con `!isAuthenticated`). */
+  readonly requiresRegistration = input<boolean>(false);
+  /** La tienda permite terminar el pedido por WhatsApp. */
+  readonly whatsappEnabled = input<boolean>(false);
+  /** Ajuste `ecommerce.checkout.show_tax_breakdown` (oculto por defecto). */
+  readonly showTaxes = input<boolean>(false);
+  /** Tope por producto de la tienda (`null` = sin tope). */
+  readonly maxQuantity = input<number | null>(null);
+
+  /** Botón principal («Pedir»). */
+  readonly checkout = output<void>();
+  /** Botón «Pedir por WhatsApp». */
+  readonly whatsapp = output<void>();
+
+  readonly detailOpen = signal(false);
+  /** Línea con una edición en curso (por `line_key`). */
+  readonly updatingLineKey = signal<string | null>(null);
+
+  readonly total = computed<number>(() => cartPayableTotal(this.cart()));
+  readonly taxIncluded = computed<number>(() => cartTaxIncluded(this.cart()));
+  readonly itemCount = computed<number>(() => this.cart()?.item_count ?? 0);
+
+  readonly checkoutLabel = computed<string>(() =>
+    !this.isAuthenticated() && this.requiresRegistration()
+      ? 'Iniciar sesión'
+      : 'Pedir',
+  );
+
+  readonly lines = computed(() =>
+    (this.cart()?.items ?? []).map((item) => ({
+      item,
+      key: this.lineKey(item),
+      view: cartItemToLineView(item),
+    })),
+  );
+
+  openDetail(): void {
+    if (this.itemCount() === 0) return;
+    this.detailOpen.set(true);
+  }
+
+  closeDetail(): void {
+    this.detailOpen.set(false);
+  }
+
+  onCheckout(): void {
+    this.checkout.emit();
+  }
+
+  onWhatsapp(): void {
+    this.whatsapp.emit();
+  }
+
+  /** Misma regla que la página del carrito (`CartLineEditService`). */
+  updateQuantity(item: CartItem, quantity: number): void {
+    const key = this.lineKey(item);
+    this.lineEdit.changeQuantity(item, quantity, {
+      maxQuantity: this.maxQuantity(),
+      onBusy: (busy) => this.updatingLineKey.set(busy ? key : null),
+    });
+  }
+
+  removeItem(item: CartItem): void {
+    this.lineEdit.remove(item);
+  }
+
+  private lineKey(item: CartItem): string {
+    return (
+      item.line_key ??
+      cartLineKey(
+        item.product_id,
+        item.product_variant_id,
+        item.price_tier?.id,
+        item.options?.option_ids,
+      )
+    );
+  }
+}

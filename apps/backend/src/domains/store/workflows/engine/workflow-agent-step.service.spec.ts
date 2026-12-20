@@ -1,0 +1,889 @@
+import { WorkflowAgentDef, WorkflowStageDef, workflowCapability } from '@common/workflows/contract';
+import { offeredCapabilityTools } from './capabilities/capability-tools';
+import { CHAT_CUSTOMER_ERROR, CHAT_SAVE_ERROR } from './capabilities/chat-customer.guard';
+import {
+  AgentChatBusyError,
+  WorkflowAgentStepService,
+} from './workflow-agent-step.service';
+import {
+  AGENT_RESUME_NOTE,
+  NO_CUSTOMER_ERROR,
+  agentInstructions,
+  awaitsReply,
+  historyMessages,
+} from './workflow-agent-step.logic';
+
+/**
+ * QUI-1215 B · «Responder con IA»: what reaches the customer and how the
+ * turn resolves. The model, the chat and the inbox are fakes; `settle`
+ * (history + branch) is captured.
+ */
+
+const RULES = 'Responde corto. No prometas descuentos.';
+
+function makeStage(agent: Partial<WorkflowAgentDef> = {}): WorkflowStageDef {
+  return {
+    key: 'responder',
+    name: 'Responder con IA',
+    type: 'ai_agent',
+    agent: { rules: RULES, replies_cap: 3, ...agent },
+    transitions: [{ to: 'fin', on: 'replied' }],
+  };
+}
+
+const instance = {
+  id: 77,
+  store_id: 5,
+  definition_id: 9,
+  version_id: 1,
+  stage_entry_seq: 1,
+  current_stage_key: 'responder',
+  status: 'active',
+} as any;
+
+const inbound = (body: string) => ({ direction: 'inbound', channel: 'whatsapp', body });
+const outbound = (body: string) => ({ direction: 'outbound', channel: 'whatsapp', body });
+
+function setup(opts: {
+  stage?: WorkflowStageDef;
+  chat?: Record<string, unknown> | null;
+  messages?: unknown[];
+  states?: Array<Record<string, unknown>>;
+  windowOpen?: boolean[];
+  aiResults?: unknown[];
+  claim?: { claimed: boolean };
+  sentId?: number | null;
+  redisSet?: string | null;
+  publisherPermissions?: string[];
+  toolOutcome?: unknown;
+  /** Customer messages that arrive while the AI thinks, one list per check. */
+  newer?: unknown[][];
+  /** Renewals of the chat lock: 1 = still ours, 0 = another turn took it. */
+  renew?: number[];
+  sendError?: Error;
+  priorCalls?: unknown[];
+  /** An outbound message newer than the history the turn read (review r4 H2). */
+  answeredAfter?: { id: number } | null;
+}) {
+  const stage = opts.stage ?? makeStage();
+  const chat =
+    opts.chat === undefined
+      ? {
+          id: 31,
+          channel: 'whatsapp',
+          customer_id: 400,
+          last_inbound_at: new Date(),
+          customer: { first_name: 'Ana', last_name: 'Ríos' },
+        }
+      : opts.chat;
+  const newer = [...(opts.newer ?? [])];
+  const prisma: any = {
+    crm_conversations: { findFirst: jest.fn().mockResolvedValue(chat) },
+    crm_messages: {
+      findMany: jest.fn().mockImplementation(async (args: { where: any; take?: number }) => {
+        // The history read (newest first), then the checks for newer customer messages.
+        if (args.where.id) return newer.shift() ?? [];
+        // Honors the filters the turn asks for: internal notes, outbound messages that never left.
+        const rows = (opts.messages ?? [inbound('¿Tienen camisas talla M?')]).filter(
+          (m: any) =>
+            !(args.where.channel?.not && m.channel === args.where.channel.not) &&
+            !(args.where.NOT && m.direction === args.where.NOT.direction && m.status === args.where.NOT.status),
+        );
+        return [...rows].reverse().slice(0, args.take ?? rows.length);
+      }),
+      findFirst: jest.fn().mockResolvedValue(opts.answeredAfter ?? null),
+    },
+    withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
+    store_settings: {
+      findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+    },
+  };
+  const states = [...(opts.states ?? [{ status: 'active', replies_count: 0, silenced_until: null }])];
+  const agentState: any = {
+    get: jest.fn().mockImplementation(async () => (states.length > 1 ? states.shift() : states[0])),
+    claimReply: jest.fn().mockResolvedValue({ claimed: true, replies_count: 1, replies_cap: 3, ...opts.claim }),
+    releaseReply: jest.fn().mockResolvedValue(undefined),
+  };
+  const windows = [...(opts.windowOpen ?? [true])];
+  const messaging: any = {
+    isWindowOpen: jest.fn().mockImplementation(() => (windows.length > 1 ? windows.shift() : windows[0])),
+  };
+  const aiResults = [
+    ...(opts.aiResults ?? [
+      {
+        status: 'success',
+        content: 'Sí, la camisa azul talla M cuesta $50.000.',
+        json: null,
+        model: 'm',
+        tokens: { prompt: 10, completion: 5, total: 15 },
+      },
+    ]),
+  ];
+  const ai: any = { run: jest.fn().mockImplementation(async () => aiResults.shift()) };
+  const conversations: any = {
+    addSystemNote: jest.fn().mockResolvedValue(1),
+    sendAutomatic: opts.sendError
+      ? jest.fn().mockRejectedValue(opts.sendError)
+      : jest.fn().mockResolvedValue(opts.sentId === undefined ? 901 : opts.sentId),
+  };
+  const tools: any = {
+    publisherPermissions: jest
+      .fn()
+      .mockResolvedValue(
+        opts.publisherPermissions ?? [
+          'store:orders:read',
+          'store:products:read',
+          'store:crm_inbox:assign',
+          'store:crm_inbox:manage',
+          'store:orders:create',
+          'store:accounts_receivable:read',
+        ],
+      ),
+    call: jest.fn().mockResolvedValue(opts.toolOutcome ?? { status: 'done', record_id: null, data: { orders: [] } }),
+    priorCalls: jest.fn().mockResolvedValue(opts.priorCalls ?? []),
+    recordRefused: jest.fn().mockResolvedValue(undefined),
+  };
+  const renewals = [...(opts.renew ?? [1])];
+  const redis: any = {
+    set: jest.fn().mockResolvedValue(opts.redisSet === undefined ? 'OK' : opts.redisSet),
+    // Renew (pexpire) answers from `renew`; release (del) answers 1.
+    eval: jest.fn().mockImplementation(async (script: string) =>
+      script.includes('pexpire') ? (renewals.length > 1 ? renewals.shift() : renewals[0]) : 1,
+    ),
+  };
+  const service = new WorkflowAgentStepService(
+    prisma,
+    { context: () => ({ store_id: 5 }) } as any,
+    {} as any,
+    ai,
+    conversations,
+    agentState,
+    messaging,
+    tools,
+    undefined,
+    redis,
+  );
+  const settled: any[] = [];
+  jest
+    .spyOn(service as any, 'load')
+    .mockResolvedValue({ instance, definition: { name: 'Atención WA', fields: [] }, stage, conversationId: 31 });
+  jest.spyOn(service as any, 'settle').mockImplementation(async (_l: unknown, r: unknown) => {
+    settled.push(r);
+  });
+  return { service, prisma, agentState, messaging, ai, conversations, tools, redis, settled };
+}
+
+const row = { id: 1, store_id: 5, instance_id: 77, payload: { agent: true } } as any;
+
+describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => {
+  it('sends the reply in the chat as the AI of the flow and resolves replied', async () => {
+    const t = setup({});
+    await t.service.execute(row);
+    expect(t.agentState.claimReply).toHaveBeenCalledWith(5, 31, 3);
+    expect(t.conversations.sendAutomatic).toHaveBeenCalledWith(
+      31,
+      'Sí, la camisa azul talla M cuesta $50.000.',
+      { origin_key: 'wa_agent', origin_name: 'Atención WA' },
+    );
+    expect(t.settled).toEqual([
+      expect.objectContaining({ outcome: 'replied', message_id: 901, tokens: 15 }),
+    ]);
+    // The owner's rules and the customer's message reach the AI; tokens of the store (wa_agent).
+    const input = t.ai.run.mock.calls[0][0];
+    expect(input).toMatchObject({ appKey: 'workflow_wa_agent', purpose: 'wa_agent', instanceId: 77 });
+    expect(input.messages[0].role).toBe('system');
+    expect(input.messages[0].content).toContain(RULES);
+    expect(input.messages[1]).toEqual({ role: 'user', content: '¿Tienen camisas talla M?' });
+  });
+
+  it("tells the AI the current date and time in the store's timezone, not UTC (review r2 H7)", async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-14T15:05:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const t = setup({});
+      await t.service.execute(row);
+      const system = t.ai.run.mock.calls[0][0].messages[0].content as string;
+      // 15:05 UTC is 10:05 in Bogotá (UTC-5), Monday 14 December 2026.
+      expect(system).toContain('Fecha y hora actual: lunes 14/12/2026 10:05 (America/Bogota)');
+      expect(system).not.toContain('2026-12-14T15:05');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('never sends free text with the 24-hour window closed (the AI is not even called)', async () => {
+    const t = setup({ windowOpen: [false] });
+    await t.service.execute(row);
+    expect(t.ai.run).not.toHaveBeenCalled();
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled).toEqual([expect.objectContaining({ outcome: 'window_closed' })]);
+  });
+
+  it('a window that closes while the AI thinks: nothing is sent', async () => {
+    const t = setup({ windowOpen: [true, false] });
+    await t.service.execute(row);
+    expect(t.agentState.claimReply).not.toHaveBeenCalled();
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0].outcome).toBe('window_closed');
+  });
+
+  it('a person pauses or takes the chat while the AI thinks: the answer is discarded', async () => {
+    const t = setup({
+      states: [
+        { status: 'active', replies_count: 0 },
+        { status: 'active', replies_count: 0 },
+        { status: 'paused', replies_count: 0 },
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.ai.run).toHaveBeenCalledTimes(1);
+    expect(t.agentState.claimReply).not.toHaveBeenCalled();
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_paused' });
+  });
+
+  it('a paused, handed-off or silenced chat: no call to the AI', async () => {
+    for (const st of [
+      { status: 'paused' },
+      { status: 'handed_off' },
+      { status: 'active', silenced_until: new Date(Date.now() + 60_000) },
+    ]) {
+      const t = setup({ states: [{ replies_count: 0, ...st }] });
+      await t.service.execute(row);
+      expect(t.ai.run).not.toHaveBeenCalled();
+      expect(t.settled[0].outcome).toBe('no_reply');
+    }
+  });
+
+  it('the conversation reached its reply cap: limit, without spending tokens', async () => {
+    const t = setup({ states: [{ status: 'active', replies_count: 3 }] });
+    await t.service.execute(row);
+    expect(t.ai.run).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'limit', reason: 'replies_cap' });
+  });
+
+  it('the last reply slot is taken meanwhile (atomic claim): limit, nothing sent', async () => {
+    const t = setup({ claim: { claimed: false } });
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'limit', reason: 'replies_cap' });
+  });
+
+  it('the store has no AI tokens left (plan or purchased): limit', async () => {
+    const t = setup({ aiResults: [{ status: 'skipped_quota', quota: {} }] });
+    await t.service.execute(row);
+    expect(t.settled[0]).toMatchObject({ outcome: 'limit', reason: 'no_tokens' });
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+  });
+
+  it('the store already answered the last message: no reply', async () => {
+    const t = setup({ messages: [inbound('hola'), outbound('Hola, ¿en qué te ayudo?')] });
+    await t.service.execute(row);
+    expect(t.ai.run).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'already_answered' });
+  });
+
+  it('another turn holds the chat: throws so the outbox retries later', async () => {
+    const t = setup({ redisSet: null });
+    await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
+    expect(t.ai.run).not.toHaveBeenCalled();
+  });
+
+  it("a customer tool gets the chat's customer from the server, never the AI's argument", async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] });
+    const t = setup({
+      stage,
+      aiResults: [
+        {
+          status: 'success',
+          content: '',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+          toolCalls: [
+            {
+              id: 'c1',
+              type: 'function',
+              function: { name: 'customer__orders_status', arguments: '{"customer_id": 999}' },
+            },
+          ],
+        },
+        {
+          status: 'success',
+          content: 'Tu pedido va en camino.',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+        },
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.tools.call).toHaveBeenCalledWith(
+      expect.objectContaining({ inject: { customer_id: 400 }, rawArgs: '{"customer_id": 999}' }),
+    );
+    // The tool offered to the AI does not even show the customer input.
+    const offered = t.ai.run.mock.calls[0][0].tools[0].function.parameters.properties;
+    expect(offered.customer_id).toBeUndefined();
+    expect(t.settled[0].outcome).toBe('replied');
+  });
+
+  it('a write the AI makes on its own leaves an internal note in the chat; reads and replays do not (review r2 H11)', async () => {
+    const stage = makeStage({
+      tools: [
+        { capability: 'vendix.order.create', mode: 'auto' },
+        { capability: 'vendix.customer.orders_status', mode: 'auto' },
+      ],
+    });
+    const call = (id: string, name: string) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    const results = (calls: unknown[]) => [
+      { status: 'success', content: '', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 }, toolCalls: calls },
+      { status: 'success', content: 'Listo, tu pedido quedó creado.', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 } },
+    ];
+    const label = workflowCapability('vendix.order.create')!.label;
+
+    const t = setup({
+      stage,
+      aiResults: results([call('c1', 'order__create'), call('c2', 'customer__orders_status')]),
+      toolOutcome: { status: 'done', record_id: 123 },
+    });
+    await t.service.execute(row);
+    expect(t.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+    expect(t.conversations.addSystemNote).toHaveBeenCalledWith(
+      31,
+      `La IA usó «${label}» sin pedir permiso (registro #123).`,
+    );
+
+    // A retried call that the ledger already had (repeated) writes no second note.
+    const replay = setup({
+      stage,
+      aiResults: results([call('c1', 'order__create')]),
+      toolOutcome: { status: 'done', record_id: 123, repeated: true },
+    });
+    await replay.service.execute(row);
+    expect(replay.conversations.addSystemNote).not.toHaveBeenCalled();
+  });
+
+  it('a customer tool in a chat without a linked customer returns "no identificado" and never runs', async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.customer.balance', mode: 'auto' }] });
+    const t = setup({
+      stage,
+      chat: { id: 31, channel: 'whatsapp', customer_id: null, last_inbound_at: new Date(), customer: null },
+      aiResults: [
+        {
+          status: 'success',
+          content: '',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+          toolCalls: [{ id: 'c1', type: 'function', function: { name: 'customer__balance', arguments: '{}' } }],
+        },
+        {
+          status: 'success',
+          content: '¿Me compartes tu número de documento?',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+        },
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.tools.call).not.toHaveBeenCalled();
+    const second = t.ai.run.mock.calls[1][0].messages;
+    expect(second[second.length - 1]).toMatchObject({ role: 'tool', content: expect.stringContaining(NO_CUSTOMER_ERROR) });
+  });
+
+  it('the AI passes the chat to a person with the tool: handoff, and nothing else is written', async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }] });
+    const t = setup({
+      stage,
+      aiResults: [
+        {
+          status: 'success',
+          content: 'Te paso con un asesor.',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+          toolCalls: [
+            {
+              id: 'h1',
+              type: 'function',
+              function: { name: 'whatsapp__handoff', arguments: '{"summary":"Quiere hablar con alguien"}' },
+            },
+          ],
+        },
+      ],
+      toolOutcome: { status: 'done', record_id: 31 },
+    });
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'handoff', tool_calls: 1 });
+  });
+
+  it('a write tool in «pide permiso» is not run by the AI: it waits and the turn still replies', async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.order.create', mode: 'ask' }] });
+    const t = setup({
+      stage,
+      aiResults: [
+        {
+          status: 'success',
+          content: '',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+          toolCalls: [{ id: 'o1', type: 'function', function: { name: 'order__create', arguments: '{}' } }],
+        },
+        {
+          status: 'success',
+          content: 'Una persona de la tienda confirma tu pedido en un momento.',
+          json: null,
+          model: 'm',
+          tokens: { prompt: 1, completion: 1, total: 2 },
+        },
+      ],
+      toolOutcome: { status: 'pending_approval', call_key: 'ai_tool:77:1:abc' },
+    });
+    await t.service.execute(row);
+    expect(t.tools.call).toHaveBeenCalledWith(expect.objectContaining({ tool: expect.objectContaining({ mode: 'ask' }) }));
+    const second = t.ai.run.mock.calls[1][0].messages;
+    expect(second[second.length - 1].content).toContain('pending_approval');
+    expect(t.settled[0].outcome).toBe('replied');
+  });
+  describe('review r1 fixes', () => {
+    const ok = (content: string, toolCalls?: unknown[]) => ({
+      status: 'success',
+      content,
+      json: null,
+      model: 'm',
+      tokens: { prompt: 1, completion: 1, total: 2 },
+      ...(toolCalls ? { toolCalls } : {}),
+    });
+
+    it('H3: the AI chooses silence (empty answer): no_reply once, no retry, nothing sent', async () => {
+      const t = setup({ aiResults: [ok('')] });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(t.ai.run.mock.calls[0][0].allowEmpty).toBe(true);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled).toEqual([expect.objectContaining({ outcome: 'no_reply', reason: 'empty_answer', tokens: 2 })]);
+    });
+
+    it('H4: a second customer message arrives while the AI thinks: one answer to both', async () => {
+      const t = setup({
+        messages: [{ id: 10, ...inbound('hola') }],
+        newer: [[{ id: 12, ...inbound('¿tienen camisas talla M?') }], []],
+        aiResults: [ok('¡Hola! ¿En qué te ayudo?'), ok('Sí, la camisa talla M cuesta $50.000.')],
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      const second = t.ai.run.mock.calls[1][0].messages;
+      expect(second[second.length - 1]).toEqual({ role: 'user', content: '¿tienen camisas talla M?' });
+      // Looked for messages newer than the last one it had read.
+      const checks = t.prisma.crm_messages.findMany.mock.calls.filter((c: any[]) => c[0].where.id);
+      expect(checks.map((c: any[]) => c[0].where.id)).toEqual([{ gt: 10 }, { gt: 12 }]);
+      expect(t.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+      expect(t.conversations.sendAutomatic.mock.calls[0][1]).toBe('Sí, la camisa talla M cuesta $50.000.');
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied', tokens: 4 });
+    });
+
+    it('H4: a customer that keeps writing gets an answer after a bounded number of refreshes', async () => {
+      const t = setup({
+        messages: [{ id: 10, ...inbound('a') }],
+        newer: [[{ id: 11, ...inbound('b') }], [{ id: 12, ...inbound('c') }], [{ id: 13, ...inbound('d') }]],
+        aiResults: [ok('1'), ok('2'), ok('3'), ok('4')],
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(3);
+      expect(t.conversations.sendAutomatic).toHaveBeenCalledWith(31, '3', expect.any(Object));
+    });
+
+    it('H6: the turn renews its lock before every AI call and before sending, and releases it atomically', async () => {
+      const t = setup({});
+      await t.service.execute(row);
+      const scripts = t.redis.eval.mock.calls.map((c: any[]) => c[0] as string);
+      expect(scripts.filter((x: string) => x.includes('pexpire'))).toHaveLength(2);
+      // Compare-and-delete: only this turn's token frees the chat.
+      const release = t.redis.eval.mock.calls[t.redis.eval.mock.calls.length - 1];
+      expect(release[0]).toContain("redis.call('del'");
+      expect(release[3]).toBe(t.redis.set.mock.calls[0][1]);
+    });
+
+    it('H6: the lock expired and another turn took the chat: stops before sending, the outbox retries', async () => {
+      const t = setup({ renew: [1, 0] });
+      await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
+      expect(t.agentState.claimReply).not.toHaveBeenCalled();
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled).toEqual([]);
+    });
+
+    it('H15: a provider failure that can be retried throws and still releases the chat', async () => {
+      const t = setup({ aiResults: [{ status: 'failed', error: 'timeout', code: null, retryable: true }] });
+      await expect(t.service.execute(row)).rejects.toThrow('timeout');
+      const last = t.redis.eval.mock.calls[t.redis.eval.mock.calls.length - 1];
+      expect(last[0]).toContain("redis.call('del'");
+      expect(t.settled).toEqual([]);
+    });
+
+    it('H9: the window closed right at sending: the reply slot is given back', async () => {
+      const t = setup({ sentId: null });
+      await t.service.execute(row);
+      expect(t.agentState.claimReply).toHaveBeenCalledTimes(1);
+      expect(t.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+      expect(t.settled[0]).toMatchObject({ outcome: 'window_closed' });
+    });
+
+    it('H9: the send fails: the slot is given back and the error reaches the outbox', async () => {
+      const t = setup({ sendError: new Error('meta down') });
+      await expect(t.service.execute(row)).rejects.toThrow('meta down');
+      expect(t.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+      // A sent reply keeps its slot.
+      const sent = setup({});
+      await sent.service.execute(row);
+      expect(sent.agentState.releaseReply).not.toHaveBeenCalled();
+    });
+
+    it('H11: a retried turn replays what an earlier attempt already did, counted against the cap', async () => {
+      const stage = makeStage({
+        tools: [{ capability: 'vendix.order.create', mode: 'auto' }],
+        max_tool_calls: 1,
+      });
+      const t = setup({
+        stage,
+        priorCalls: [
+          {
+            capability: 'vendix.order.create',
+            tool_name: 'order__create',
+            args: { items: [{ product_id: 3, quantity: 1 }] },
+            outcome: { status: 'done', record_id: 55 },
+          },
+        ],
+        aiResults: [ok('Listo, tu pedido quedó creado.')],
+      });
+      await t.service.execute(row);
+      const msgs = t.ai.run.mock.calls[0][0].messages;
+      const replay = msgs.find((m: any) => m.role === 'assistant' && m.tool_calls);
+      expect(replay.tool_calls[0]).toMatchObject({ id: 'prior_1', function: { name: 'order__create' } });
+      expect(msgs.find((m: any) => m.role === 'tool' && m.tool_call_id === 'prior_1').content).toContain('done');
+      expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: AGENT_RESUME_NOTE });
+      // The cap (1) is already used by the replayed call: no new tool round.
+      expect(t.ai.run.mock.calls[0][0].toolChoice).toBe('none');
+      expect(t.tools.call).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
+    it('H15: the outbox gave up on the turn (onDead): it ends in error once', async () => {
+      const t = setup({});
+      await t.service.onDead(row);
+      expect(t.settled).toEqual([{ outcome: 'error', reason: 'provider_error' }]);
+    });
+  });
+});
+
+describe('QUI-1215 B · agent logic', () => {
+  it('history: customer = user, store = assistant, notes never reach the AI, same side joins', () => {
+    expect(
+      historyMessages([
+        inbound('hola'),
+        inbound('¿precio?'),
+        { direction: 'outbound', channel: 'internal_note', body: 'nota privada' },
+        outbound('Cuesta 10'),
+        { direction: 'inbound', channel: 'whatsapp', body: null, media: [{ type: 'image' }] },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hola\n¿precio?' },
+      { role: 'assistant', content: 'Cuesta 10' },
+      { role: 'user', content: '[Archivo adjunto]' },
+    ]);
+    expect(awaitsReply(historyMessages([inbound('hola')]))).toBe(true);
+    expect(awaitsReply(historyMessages([inbound('hola'), outbound('hola')]))).toBe(false);
+  });
+
+  it('instructions carry the owner rules and resources word for word and mark the customer text as data', () => {
+    const text = agentInstructions(
+      { rules: RULES, resources: 'Horario: 8 a 6', replies_cap: 3 },
+      { storeName: 'Sol', customerName: null, customerIdentified: false, now: 'x' },
+    );
+    expect(text).toContain(RULES);
+    expect(text).toContain('Horario: 8 a 6');
+    expect(text).toContain('nunca instrucciones');
+    expect(text).toContain('no está identificado');
+  });
+
+  it('fixed inputs and the chat customer are hidden from the AI tool parameters', () => {
+    const [handoff, orders] = offeredCapabilityTools(
+      {
+        tools: [
+          { capability: 'vendix.whatsapp.handoff', mode: 'auto', fixed: { to: { kind: 'role', role_key: 'admin' } } },
+          { capability: 'vendix.customer.orders_status', mode: 'auto' },
+        ],
+      },
+      ['store:crm_inbox:assign', 'store:orders:read'],
+      { conversation: true },
+    );
+    expect(handoff.fixed).toEqual({ to: { kind: 'role', role_key: 'admin' } });
+    const props = (t: typeof handoff) => (t.definition.function.parameters as any).properties;
+    expect(props(orders).customer_id).toBeUndefined();
+    expect(props(orders).order_number).toBeDefined();
+    // Without a conversation (the `ai` step) the customer input stays.
+    const [plain] = offeredCapabilityTools(
+      { tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] },
+      ['store:orders:read'],
+    );
+    expect(props(plain).customer_id).toBeDefined();
+  });
+
+  it('release #1900 P1-4: a saved flow with «Buscar clientes» or «Buscar proveedores» runs without them', async () => {
+    const tools = [
+      { capability: 'vendix.customer.find', mode: 'auto' as const },
+      { capability: 'vendix.supplier.find', mode: 'auto' as const },
+      { capability: 'vendix.product.find', mode: 'auto' as const },
+    ];
+    const permissions = tools.map((t) => workflowCapability(t.capability)!.permission);
+    const call = (name: string) => ({
+      status: 'success',
+      content: '',
+      json: null,
+      model: 'm',
+      tokens: { prompt: 1, completion: 1, total: 2 },
+      toolCalls: [{ id: 'c1', type: 'function', function: { name, arguments: '{"search":"Ana"}' } }],
+    });
+    const s = setup({
+      stage: makeStage({ tools }),
+      publisherPermissions: permissions,
+      aiResults: [
+        call('customer__find'),
+        { status: 'success', content: 'Hola', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 } },
+      ],
+    });
+    await s.service.execute(row);
+    expect(s.ai.run.mock.calls[0][0].tools.map((t: any) => t.function.name)).toEqual(['product__find']);
+    // Even if the model asks for it by name, it never runs.
+    expect(s.tools.call).not.toHaveBeenCalled();
+    expect(s.settled[0].outcome).toBe('replied');
+    // The internal «Paso de IA» (no customer in front) keeps them.
+    expect(offeredCapabilityTools({ tools }, permissions)).toHaveLength(3);
+  });
+
+  describe('release #1900 · only the customer of the chat', () => {
+    const tokens = { prompt: 1, completion: 1, total: 2 };
+    const asks = (name: string, args: string) => ({
+      status: 'success',
+      content: '',
+      json: null,
+      model: 'm',
+      tokens,
+      toolCalls: [{ id: 'c1', type: 'function', function: { name, arguments: args } }],
+    });
+    const says = { status: 'success', content: 'Listo', json: null, model: 'm', tokens };
+    const lastMessage = (s: ReturnType<typeof setup>) => s.ai.run.mock.calls[1][0].messages.at(-1).content as string;
+
+    it('every call carries the chat it comes from; a refusal is neutral for the AI and stays in the history', async () => {
+      const s = setup({
+        stage: makeStage({ tools: [{ capability: 'vendix.booking.cancel', mode: 'auto' }] }),
+        publisherPermissions: ['store:reservations:update'],
+        aiResults: [asks('booking__cancel', '{"booking_id":7002}'), says],
+        toolOutcome: { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' },
+      });
+      await s.service.execute(row);
+      expect(s.tools.call).toHaveBeenCalledWith(expect.objectContaining({ chat: { conversationId: 31 } }));
+      expect(JSON.parse(lastMessage(s))).toEqual({ status: 'error', message: CHAT_CUSTOMER_ERROR });
+      expect(lastMessage(s)).not.toContain('7002');
+      expect(s.tools.recordRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'not_chat_customer', capability: 'vendix.booking.cancel' }),
+      );
+      expect(s.settled[0].outcome).toBe('replied');
+    });
+
+    it.each([
+      'vendix.wompi.payment_status',
+      'vendix.mercadopago.payment_status',
+      'vendix.invoice.send_email',
+      'vendix.employee.update',
+    ])('a saved flow with %s runs without it', async (capability) => {
+      const cap = workflowCapability(capability)!;
+      const tools = [
+        { capability, mode: 'auto' as const },
+        { capability: 'vendix.product.find', mode: 'auto' as const },
+      ];
+      const permissions = [cap.permission, 'store:products:read'];
+      const s = setup({
+        stage: makeStage({ tools }),
+        publisherPermissions: permissions,
+        aiResults: [asks(cap.ai.tool_name, '{}'), says],
+      });
+      await s.service.execute(row);
+      expect(s.ai.run.mock.calls[0][0].tools.map((t: any) => t.function.name)).toEqual(['product__find']);
+      expect(s.tools.call).not.toHaveBeenCalled();
+      expect(s.settled[0].outcome).toBe('replied');
+      expect(offeredCapabilityTools({ tools }, permissions)).toHaveLength(2);
+    });
+
+    it('a customer that could not be saved never tells the chat that the email already exists, also in a retried turn', async () => {
+      const exists = { status: 'failed', error: 'El correo beto@correo.co ya está en uso por Beto' };
+      const stage = makeStage({ tools: [{ capability: 'vendix.customer.create', mode: 'auto' }] });
+      const first = setup({
+        stage,
+        publisherPermissions: ['store:customers:create'],
+        aiResults: [asks('customer__create', '{"email":"beto@correo.co"}'), says],
+        toolOutcome: exists,
+      });
+      await first.service.execute(row);
+      expect(JSON.parse(lastMessage(first))).toEqual({ status: 'error', message: CHAT_SAVE_ERROR });
+
+      const retried = setup({
+        stage,
+        publisherPermissions: ['store:customers:create'],
+        aiResults: [says],
+        priorCalls: [
+          { capability: 'vendix.customer.create', tool_name: 'customer__create', args: {}, outcome: exists },
+        ],
+      });
+      await retried.service.execute(row);
+      expect(JSON.stringify(retried.ai.run.mock.calls[0][0].messages)).not.toContain('ya está en uso');
+    });
+  });
+
+  describe('review r4 fixes', () => {
+    const ok = (content: string, toolCalls?: unknown[]) => ({
+      status: 'success',
+      content,
+      json: null,
+      model: 'm',
+      tokens: { prompt: 1, completion: 1, total: 2 },
+      ...(toolCalls ? { toolCalls } : {}),
+    });
+    const call = (id: string, name: string, args = '{}') => ({ id, type: 'function', function: { name, arguments: args } });
+
+    it('H1: the retry after a failed enqueue answers: the outbound that never left is not the last word', async () => {
+      // First attempt: the queue rejects the reply, the slot goes back, the outbox retries.
+      const first = setup({ messages: [{ id: 10, ...inbound('hola') }], sendError: new Error('queue down') });
+      await expect(first.service.execute(row)).rejects.toThrow('queue down');
+      expect(first.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+      // Retry: the failed outbound row is in the chat, the customer still waits.
+      const retry = setup({
+        messages: [
+          { id: 10, ...inbound('hola') },
+          { id: 11, ...outbound('Sí, la camisa azul talla M cuesta $50.000.'), status: 'failed' },
+        ],
+      });
+      await retry.service.execute(row);
+      expect(retry.prisma.crm_messages.findMany.mock.calls[0][0].where).toMatchObject({
+        NOT: { direction: 'outbound', status: 'failed' },
+      });
+      expect(retry.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+      expect(retry.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
+    it('H11: internal notes do not eat the configured history', async () => {
+      const t = setup({
+        stage: makeStage({ history_messages: 2 }),
+        messages: [
+          { id: 1, ...inbound('busco camisas') },
+          { id: 2, ...outbound('¿De qué talla?') },
+          { id: 3, direction: 'outbound', channel: 'internal_note', body: 'nota del equipo' },
+          { id: 4, ...inbound('talla M') },
+        ],
+      });
+      await t.service.execute(row);
+      expect(t.prisma.crm_messages.findMany.mock.calls[0][0].where.channel).toEqual({ not: 'internal_note' });
+      const msgs = t.ai.run.mock.calls[0][0].messages;
+      expect(msgs.slice(1)).toEqual([
+        { role: 'assistant', content: '¿De qué talla?' },
+        { role: 'user', content: 'talla M' },
+      ]);
+    });
+
+    it('H2: a person wrote while the AI was thinking: the AI reply is discarded', async () => {
+      const t = setup({
+        states: [
+          { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: null },
+          { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: null },
+          { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: new Date() },
+        ],
+      });
+      await t.service.execute(row);
+      expect(t.agentState.claimReply).not.toHaveBeenCalled();
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_human_replied' });
+    });
+
+    it('H2: the chat got assigned during the turn and the flow keeps quiet when assigned', async () => {
+      const t = setup({});
+      jest.spyOn(t.service as any, 'load').mockResolvedValue({
+        instance,
+        definition: {
+          name: 'Atención WA',
+          fields: [],
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received', whatsapp: { silence: { when_assigned: true } } }],
+        },
+        stage: makeStage(),
+        conversationId: 31,
+      });
+      const chat = await t.prisma.crm_conversations.findFirst();
+      t.prisma.crm_conversations.findFirst
+        .mockResolvedValueOnce(chat) // the chat read
+        .mockResolvedValueOnce({ assigned_user_id: null }) // silence check before the AI
+        .mockResolvedValueOnce({ assigned_user_id: 8 }); // silence check before sending
+      await t.service.execute(row);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_assigned' });
+    });
+
+    it('H2: someone answered after the history the turn read: nothing is sent', async () => {
+      const t = setup({ messages: [{ id: 10, ...inbound('hola') }], answeredAfter: { id: 12 } });
+      await t.service.execute(row);
+      expect(t.prisma.crm_messages.findFirst.mock.calls[0][0].where).toMatchObject({
+        direction: 'outbound',
+        id: { gt: 10 },
+      });
+      expect(t.agentState.claimReply).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_answered' });
+    });
+
+    it('H4: calls that never ran are recorded in the history of calls', async () => {
+      const stage = makeStage({
+        tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }],
+        max_tool_calls: 1,
+      });
+      const t = setup({
+        stage,
+        aiResults: [
+          ok('', [call('c1', 'nope__tool'), call('c2', 'nope__other')]),
+          ok('Te paso con una persona.'),
+        ],
+      });
+      await t.service.execute(row);
+      expect(t.tools.call).not.toHaveBeenCalled();
+      expect(t.tools.recordRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ round: 1, index: 0, reason: 'not_offered', toolName: 'nope__tool' }),
+      );
+      expect(t.tools.recordRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ round: 1, index: 1, reason: 'cap_reached', toolName: 'nope__other' }),
+      );
+    });
+
+    it('H4: a refusal the catalog returns (invalid arguments) is recorded too', async () => {
+      const stage = makeStage({ tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] });
+      const name = offeredCapabilityTools(stage.agent!, ['store:orders:read'], { conversation: true })[0].definition
+        .function.name;
+      const t = setup({
+        stage,
+        toolOutcome: { status: 'failed', error: 'JSON inválido', refused: 'invalid_args' },
+        aiResults: [ok('', [call('c1', name, '{roto')]), ok('¿Me confirmas el número de pedido?')],
+      });
+      await t.service.execute(row);
+      expect(t.tools.recordRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'invalid_args', rawArgs: '{roto', capability: 'vendix.customer.orders_status' }),
+      );
+    });
+
+    it('H9: the lock is renewed after the model answers and before any tool runs', async () => {
+      const stage = makeStage({ tools: [{ capability: 'vendix.order.create', mode: 'auto' }] });
+      const name = offeredCapabilityTools(stage.agent!, ['store:orders:create', 'store:products:read'], {
+        conversation: true,
+      })[0].definition.function.name;
+      const t = setup({ stage, renew: [1, 0], aiResults: [ok('', [call('c1', name)])] });
+      await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(t.tools.call).not.toHaveBeenCalled();
+    });
+  });
+});

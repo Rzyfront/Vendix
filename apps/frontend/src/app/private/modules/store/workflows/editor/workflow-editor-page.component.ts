@@ -23,51 +23,30 @@ import { RouteMapComponent } from './components/route-map.component';
 import { SimulatorPanelComponent } from './components/simulator-panel.component';
 import { StageListComponent } from './components/stage-list.component';
 import { ApprovalGatePanelComponent } from './components/approval-gate-panel.component';
-import { TriggersPanelComponent } from './components/triggers-panel.component';
 import { StagePropertiesComponent } from './components/stage-properties.component';
+import { TriggerPropertiesComponent } from './components/trigger-properties.component';
 import { TransitionMatrixComponent } from './components/transition-matrix.component';
 import { WorkflowCanvasComponent } from './components/canvas/workflow-canvas.component';
+import { WorkflowNodeLibraryService } from './components/library/workflow-node-library.service';
 import { ValidationPanelComponent } from './components/validation-panel.component';
 import { VexFlowChatPanelComponent } from './components/vex-flow-chat-panel.component';
 import { WorkflowAccessPanelComponent } from '../components/workflow-access-panel/workflow-access-panel.component';
 import { WorkflowConnectionsComponent } from '../inbound/workflow-connections.component';
 import { WorkflowEditorLookups } from './workflow-editor-lookups.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
+import { EDITOR_PANEL_STYLES, isWideScreen, readPanelPref, writePanelPref } from './editor-panels';
 import type { WorkflowDefinitionV1 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 
 type CenterView = 'canvas' | 'map' | 'matrix';
-type EditorPanel = 'stages' | 'properties';
-
-const PANEL_PREFS_KEY = 'vendix_workflow_editor_panels';
-
-function isWideScreen(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia?.('(min-width: 1536px)').matches === true;
-}
-
-function readPanelPref(panel: EditorPanel, fallback: boolean): boolean {
-  try {
-    const prefs = JSON.parse(localStorage.getItem(PANEL_PREFS_KEY) ?? '{}') as Partial<Record<EditorPanel, boolean>>;
-    return typeof prefs[panel] === 'boolean' ? prefs[panel] : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
-  try {
-    const prefs = JSON.parse(localStorage.getItem(PANEL_PREFS_KEY) ?? '{}') as Record<string, boolean>;
-    localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ ...prefs, [panel]: collapsed }));
-  } catch {
-    // Storage blocked (private mode): the toggle still works for this visit.
-  }
-}
 
 /** `/admin/workflows/:id/edit`: stages · route map · stage properties. */
 @Component({
   selector: 'app-workflow-editor-page',
   standalone: true,
-  providers: [WorkflowEditorStore, WorkflowEditorLookups],
+  // QUI-1225 (H8): the node library lives with the editor, so it sees the
+  // extensions registered in the providers of this (lazy) route, not only root ones.
+  providers: [WorkflowEditorStore, WorkflowEditorLookups, WorkflowNodeLibraryService],
   imports: [
     RouterLink,
     AlertBannerComponent,
@@ -84,65 +63,15 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
     SimulatorPanelComponent,
     StageListComponent,
     StagePropertiesComponent,
+    TriggerPropertiesComponent,
     TransitionMatrixComponent,
     WorkflowCanvasComponent,
-    TriggersPanelComponent,
     ApprovalGatePanelComponent,
     ValidationPanelComponent,
     WorkflowConnectionsComponent,
     VexFlowChatPanelComponent,
   ],
-  styles: `
-    .panel-toggle {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 1.75rem;
-      height: 1.75rem;
-      border-radius: var(--radius-md);
-      color: var(--color-text-secondary);
-      transition: background-color 150ms, color 150ms;
-    }
-    .panel-toggle:hover {
-      color: var(--color-primary);
-      background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-    }
-    .panel-rail {
-      display: none;
-    }
-    @media (min-width: 1024px) {
-      .panel-rail {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 0.5rem;
-        width: 2.75rem;
-        flex-shrink: 0;
-        align-self: stretch;
-        padding: 0.75rem 0;
-        border: 1px solid var(--color-border);
-        border-radius: var(--radius-card);
-        background: var(--color-surface);
-        color: var(--color-text-secondary);
-        transition: border-color 150ms, color 150ms;
-      }
-      .panel-rail:hover {
-        color: var(--color-primary);
-        border-color: color-mix(in srgb, var(--color-primary) 25%, transparent);
-      }
-    }
-    .panel-rail-label {
-      writing-mode: vertical-rl;
-      transform: rotate(180deg);
-      font-size: 0.75rem;
-      font-weight: 600;
-    }
-    .panel-toggle:focus-visible,
-    .panel-rail:focus-visible {
-      outline: 2px solid var(--color-primary);
-      outline-offset: 2px;
-    }
-  `,
+  styles: EDITOR_PANEL_STYLES,
   template: `
     <div class="flex w-full flex-col gap-3 overflow-x-hidden p-2 md:p-4">
       <header class="flex items-center gap-3">
@@ -249,6 +178,12 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
               } @else {
                 <app-transition-matrix />
               }
+              @if (vexOpen() && store.triggerSelection()) {
+                <!-- With Vex on the properties column is hidden; the selected trigger is edited here. -->
+                <div class="rounded-xl border border-border p-3">
+                  <app-trigger-properties />
+                </div>
+              }
             </div>
           </app-card>
           @if (!vexOpen() && propertiesCollapsed()) {
@@ -263,11 +198,15 @@ function writePanelPref(panel: EditorPanel, collapsed: boolean): void {
                 <app-icon name="panel-right-close" [size]="16" />
               </button>
             </div>
-            <app-stage-properties />
+            <!-- A trigger node selected in the canvas shows its configuration instead of the stage. -->
+            @if (store.triggerSelection()) {
+              <app-trigger-properties />
+            } @else {
+              <app-stage-properties />
+            }
           </app-card>
         </div>
         @if (!vexOpen()) {
-        <app-card [responsive]="true"><app-triggers-panel /></app-card>
         @if (hasWebhook() || hasEmail() || store.isPublished()) {
           <!-- Renders its own card, also for a connection still active after its trigger was switched off. -->
           <app-workflow-connections
@@ -301,7 +240,7 @@ export class WorkflowEditorPageComponent implements OnInit {
   readonly aiLocked = computed(
     () =>
       !this.aiPlan.aiNodesEnabled() &&
-      (this.store.draft()?.stages ?? []).some((s) => s.type === 'ai'),
+      (this.store.draft()?.stages ?? []).some((s) => s.type === 'ai' || s.type === 'ai_agent'),
   );
   private readonly route = inject(ActivatedRoute);
   private readonly dialog = inject(DialogService);
@@ -371,6 +310,14 @@ export class WorkflowEditorPageComponent implements OnInit {
     });
   });
 
+  /** Opening a trigger node means editing it, so a collapsed Propiedades panel opens too. */
+  private readonly expandPropertiesOnTrigger = effect(() => {
+    if (!this.store.triggerSelection()) return;
+    untracked(() => {
+      if (this.propertiesCollapsed()) this.propertiesCollapsed.set(false);
+    });
+  });
+
   toggleStages(): void {
     this.stagesCollapsed.update((v) => !v);
     writePanelPref('stages', this.stagesCollapsed());
@@ -432,7 +379,7 @@ export class WorkflowEditorPageComponent implements OnInit {
     // QUI-1092: a flow with AI nodes publishes only on a plan with
     // `ai_workflow_nodes_enabled`; the draft is kept, nothing is deleted.
     if (
-      this.store.draft()?.stages.some((stage) => stage.type === 'ai') &&
+      this.store.draft()?.stages.some((stage) => stage.type === 'ai' || stage.type === 'ai_agent') &&
       !this.planPaywall.requireFeature('ai_workflow_nodes')
     ) {
       return;

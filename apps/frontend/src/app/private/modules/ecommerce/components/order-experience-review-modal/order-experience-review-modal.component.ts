@@ -25,6 +25,13 @@ import {
   OrderReviewSource,
 } from '../../models/order-review.model';
 
+/** Estrellas que sugiere cada opción rápida. */
+const QUICK_TAG_STARS: Record<OrderReviewQuickTag, number> = {
+  difficult: 2,
+  normal: 4,
+  very_easy: 5,
+};
+
 @Component({
   selector: 'app-order-experience-review-modal',
   standalone: true,
@@ -47,7 +54,7 @@ import {
               role="radio"
               [attr.aria-checked]="s === rating()"
               [attr.aria-label]="s + (s === 1 ? ' estrella' : ' estrellas')"
-              (click)="rating.set(s)"
+              (click)="rate(s)"
             >
               <app-icon
                 name="star"
@@ -169,11 +176,14 @@ export class OrderExperienceReviewModalComponent {
   readonly dismissed = output<void>();
 
   readonly stars = [1, 2, 3, 4, 5];
-  readonly tags: { value: OrderReviewQuickTag; label: string }[] = (
-    Object.keys(ORDER_REVIEW_QUICK_TAG_LABELS) as OrderReviewQuickTag[]
-  ).map((value) => ({ value, label: ORDER_REVIEW_QUICK_TAG_LABELS[value] }));
+  /** De peor a mejor, en el mismo sentido que las estrellas. */
+  readonly tags = (['difficult', 'normal', 'very_easy'] as const).map(
+    (value) => ({ value, label: ORDER_REVIEW_QUICK_TAG_LABELS[value] }),
+  );
 
   readonly rating = signal(0);
+  /** El cliente tocó las estrellas: las opciones rápidas ya no las cambian. */
+  private ratedByHand = false;
   readonly quickTag = signal<OrderReviewQuickTag | null>(null);
   readonly submitting = signal(false);
   readonly commentControl = new FormControl('', {
@@ -188,11 +198,27 @@ export class OrderExperienceReviewModalComponent {
       .subscribe((v) => this.commentTooLong.set(v.length > 1000));
   }
 
+  /** Estrellas elegidas a mano: mandan sobre cualquier sugerencia. */
+  rate(stars: number): void {
+    this.ratedByHand = true;
+    this.rating.set(stars);
+  }
+
+  /**
+   * Opción rápida: sugiere las estrellas (si el cliente no las eligió) y el
+   * comentario (si no escribió uno propio). Al quitarla, la sugerencia se va.
+   */
   toggleTag(tag: OrderReviewQuickTag): void {
-    const next = this.quickTag() === tag ? null : tag;
+    const previous = this.quickTag();
+    const next = previous === tag ? null : tag;
     this.quickTag.set(next);
-    if (next && this.commentControl.value.trim() === '') {
-      this.commentControl.setValue(ORDER_REVIEW_QUICK_TAG_LABELS[next]);
+    if (!this.ratedByHand) {
+      this.rating.set(next ? QUICK_TAG_STARS[next] : 0);
+    }
+    const comment = this.commentControl.value.trim();
+    const suggested = previous ? ORDER_REVIEW_QUICK_TAG_LABELS[previous] : '';
+    if (comment === '' || comment === suggested) {
+      this.commentControl.setValue(next ? ORDER_REVIEW_QUICK_TAG_LABELS[next] : '');
     }
   }
 
@@ -228,6 +254,7 @@ export class OrderExperienceReviewModalComponent {
         this.isOpen.set(false);
         this.submitted.emit(review);
         this.rating.set(0);
+        this.ratedByHand = false;
         this.quickTag.set(null);
         this.commentControl.reset('');
       },

@@ -5,7 +5,10 @@ import { Router, ActivatedRoute } from '@angular/router';
 
 // Services
 import { ProductsService } from './services/products.service';
-import { CategoriesService } from './services/categories.service';
+import {
+  CategoriesService,
+  TopSellingCategory,
+} from './services/categories.service';
 import { BrandsService } from './services/brands.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
@@ -38,7 +41,10 @@ import { ProductListComponent } from './components/product-list/product-list.com
 // QUI-729 — default unico del modulo. Sin esta constante el padre
 // (`ProductsComponent`) y el hijo (`ProductListComponent`) escribian
 // el mismo literal en sus archivos, y desincronizarse era trivial.
-import { PRODUCT_LIST_DEFAULT_QUERY } from './components/product-list/product-list.constants';
+import {
+  PRODUCT_LIST_DEFAULT_QUERY,
+  TopCategoriesStatus,
+} from './components/product-list/product-list.constants';
 import {
   PRODUCT_CREATE_FILLABLE_FIELDS,
   ProductCreateModalComponent,
@@ -119,6 +125,9 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
         [canCreate]="canCreateProduct()"
         [canBulkEdit]="canBulkEditProducts()"
         [natureCounts]="stats().usage_nature_counts ?? null"
+        [topCategories]="topCategories()"
+        [topCategoriesStatus]="topCategoriesStatus()"
+        (retryTopCategories)="loadTopCategories()"
         (refresh)="loadProducts()"
         (search)="onSearch($event)"
         (filter)="onFilter($event)"
@@ -184,6 +193,9 @@ export class ProductsComponent {
 
   readonly products = signal<Product[]>([]);
   readonly categories = signal<ProductCategory[]>([]);
+  /** QUI-1315 — categorías principales por ventas para la fila de filtros. */
+  readonly topCategories = signal<TopSellingCategory[]>([]);
+  readonly topCategoriesStatus = signal<TopCategoriesStatus>('loading');
   readonly brands = signal<Brand[]>([]);
   readonly isLoading = signal(false);
   storeId: string | null = null;
@@ -289,6 +301,7 @@ export class ProductsComponent {
 
     this.loadProducts();
     this.loadCategories();
+    this.loadTopCategories();
     this.loadBrands();
   }
 
@@ -357,6 +370,24 @@ export class ProductsComponent {
       .getCategories()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((cats) => this.categories.set(cats));
+  }
+
+  /**
+   * QUI-1315 — si falla, la fila muestra «Reintentar categorías» y la lista
+   * sigue funcionando: sin toast, porque no bloquea nada.
+   */
+  loadTopCategories(): void {
+    this.topCategoriesStatus.set('loading');
+    this.categoriesService
+      .getTopSellingCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (categories) => {
+          this.topCategories.set(categories);
+          this.topCategoriesStatus.set('ready');
+        },
+        error: () => this.topCategoriesStatus.set('error'),
+      });
   }
 
   loadBrands(): void {

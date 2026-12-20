@@ -62,6 +62,8 @@ export function getDefaultStoreSettings(): StoreSettings {
         terms_required: false,
         guest_newsletter_opt_in: false,
         require_payment_receipt: false,
+        // QUI-1227: impuestos del detalle del carrito, ocultos por defecto.
+        show_tax_breakdown: false,
       },
       orders: {
         hide_tracking_progress: false,
@@ -153,6 +155,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       // DTO garantiza que nunca se guarde true con allow_alias_sales=false.
       allow_alias_sales: false,
       alias_sales_as_default: false,
+      // QUI-1284 — código de vendedor en el cobro, apagado por defecto.
+      seller_code_enabled: false,
+      seller_code_required: false,
       business_hours: getDefaultBusinessHours(),
       schedule_mode: 'continuous',
       enable_schedule_validation: false,
@@ -185,6 +190,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_closing_count: true,
         track_non_cash_payments: true,
         blind_close: false,
+        include_products_in_close: false,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo
@@ -557,7 +563,15 @@ export function getDefaultStoreSettings(): StoreSettings {
       enable_table_checkout: false,
       qr_scan_behavior: 'menu_only',
       qr_auto_fire: false,
+      tables_auto_fire_on_add: false,
       kitchen_mode: 'virtual',
+      kds_voice_enabled: false,
+      kds_delivery_mode: 'off',
+      // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
+      block_close_without_payment: false,
+      // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue
+      // listando y buscando productos como hoy (sin vista de categorías).
+      table_search_by_categories: false,
     },
 
     // Pedidos programados - apagado por defecto: ninguna tienda cambia hasta

@@ -292,10 +292,30 @@ export class CashSessionReportPrintService {
         pendingSection;
     }
 
+    // QUI-1288 — solo con «Incluir productos vendidos en el cierre» activa.
+    const ps = r.products_sold;
+    const qty = (n: number, unit: string | null): string => {
+      const t = (Number(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 3 });
+      return unit ? `${t} ${unit}` : t;
+    };
+    const productsSection = ps
+      ? section(
+          'Productos vendidos',
+          ps.rows.length > 0
+            ? table(
+                ps.rows
+                  .map((p) => row(`${qty(p.net_quantity, p.unit)} ${p.name}`, fmt(p.net_amount)))
+                  .join('') + row('Total productos', fmt(ps.totals.net_amount), 'strong'),
+              )
+            : empty('Sin productos vendidos'),
+        )
+      : '';
+
     return (
       `<div class="csr">` +
       header +
       top +
+      productsSection +
       section('Descuentos', discounts) +
       `<div class="meta" style="margin-top:8px">Impreso: ${this.esc(printedAt)}${printedBy !== '' ? ` · ${this.esc(printedBy)}` : ''}</div>` +
       `<div class="sign"><div>Firma cajero</div><div>Firma supervisor</div></div>` +

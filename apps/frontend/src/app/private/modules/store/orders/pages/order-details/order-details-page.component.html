@@ -44,7 +44,7 @@
       [subtitle]="headerSubtitle()"
       icon="shopping-cart"
       [showBackButton]="true"
-      backRoute="/admin/orders"
+      [backRoute]="backRoute()"
       [badgeText]="headerBadgeText()"
       [badgeColor]="headerBadgeColor()"
       [badgeVariant]="headerBadgeVariant()"
@@ -1234,7 +1234,22 @@
                           {{ item.product_name }}
                         </p>
                       </app-tooltip>
-                      <div class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary">
+                      @if (item.order_item_options?.length) {
+                        <ul class="mt-0.5 text-xs text-text-secondary" data-testid="order-item-addons">
+                          @for (addon of item.order_item_options; track $index) {
+                            <li class="break-words">
+                              + {{ addon.option_name }}@if (addon.note) { — {{ addon.note }}}
+                            </li>
+                          }
+                        </ul>
+                      }
+                      <!-- Cancelado con motivo: «Motivo» se pinta aquí y con los
+                           estados; el CSS deja ver uno solo según el ancho. -->
+                      @let noticesInSkuLine = !!row.cancelReason && row.delivery === 'none' && !row.bookingPills.length;
+                      <div
+                        class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary"
+                        [class.oi-sku-line--notices]="noticesInSkuLine"
+                      >
                         <span class="oi-sku font-mono break-all">SKU: {{ item.variant_sku || "N/A" }}</span>
                         @if (row.canEditNote) {
                           <span aria-hidden="true">·</span>
@@ -1259,6 +1274,9 @@
                             </button>
                           </app-tooltip>
                         }
+                        @if (noticesInSkuLine) {
+                          <ng-container [ngTemplateOutlet]="itemNotices" />
+                        }
                       </div>
                       <!-- Detalle visible en todos los tamaños (como develop):
                            variantes, nota completa, promoción, tarifa y
@@ -1276,7 +1294,8 @@
                           }
                           <!-- Primera línea del detalle: botón de entrega del ítem
                                (icono de paquete → caja con check al entregarse)
-                               seguido de la reserva en píldoras (QUI-1152). -->
+                               seguido de los avisos y de la reserva en
+                               píldoras (QUI-1152). -->
                           @if (row.delivery !== 'none' || row.bookingPills.length) {
                             <div class="oi-desk-group oi-desk-lead">
                               @if (row.delivery !== 'none') {
@@ -1302,8 +1321,11 @@
                                   </button>
                                 </app-tooltip>
                               }
+                              @if (row.hasNotices) {
+                                <ng-container [ngTemplateOutlet]="itemNotices" />
+                              }
                               @if (row.bookingPills.length) {
-                                <div class="flex flex-wrap gap-1" data-testid="order-item-booking">
+                                <div class="oi-booking flex flex-wrap gap-1" data-testid="order-item-booking">
                                   @for (pill of row.bookingPills; track pill.key) {
                                     <app-tooltip [content]="pill.hint" color="default" size="sm">
                                       <span
@@ -1365,9 +1387,11 @@
                     </div>
 
                     <!-- Avisos de la línea: solo píldoras cortas; el motivo va
-                         en el tooltip y la acción en el menú «…» (sin párrafos). -->
-                    @if (row.hasNotices) {
-                      <div class="oi-notes flex flex-wrap gap-1" data-testid="order-item-notices">
+                         en el tooltip y la acción en el menú «…» (sin párrafos).
+                         Se pintan en una línea que ya existe, para no dar más
+                         alto a la fila: la del ícono de entrega, la de los estados o la del SKU. -->
+                    <ng-template #itemNotices>
+                      <div class="oi-notes" data-testid="order-item-notices">
                         @if (row.missingRecipe) {
                           <app-tooltip
                             content="Va a producción y no tiene receta vigente. Créala desde «Crear receta» en el menú de acciones"
@@ -1383,7 +1407,9 @@
                         }
                         @if (row.refundHint) {
                           <app-tooltip
-                            content="Orden cobrada: este plato no se cancela, se reembolsa. Usa «Procesar reembolso» en el menú de acciones"
+                            [content]="row.cancelShortcut
+                              ? 'La orden tiene pagos: también puedes devolver el dinero con «Procesar reembolso» en el menú de acciones'
+                              : 'Orden cobrada: este plato no se cancela, se reembolsa. Usa «Procesar reembolso» en el menú de acciones'"
                             color="default"
                             size="sm"
                           >
@@ -1392,6 +1418,26 @@
                                 <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />Reembolso</span>
                               </app-badge>
                             </span>
+                          </app-tooltip>
+                        }
+                        @if (row.cancelShortcut) {
+                          <app-tooltip
+                            [content]="cancelShortcutPaused(item) ? 'Espera a que termine la acción en curso' : 'Cancelar este ítem'"
+                            color="default"
+                            size="sm"
+                          >
+                            <button
+                              type="button"
+                              class="oi-focus oi-cancel"
+                              [attr.aria-disabled]="cancelShortcutPaused(item) ? 'true' : null"
+                              [attr.aria-label]="'Cancelar ' + item.product_name"
+                              (click)="!cancelShortcutPaused(item) && cancelItem(item)"
+                              data-testid="order-item-cancel-shortcut"
+                            >
+                              <app-badge variant="error" size="sm">
+                                <span class="oi-badge-text font-semibold"><app-icon name="x-circle" [size]="12" />Cancelar</span>
+                              </app-badge>
+                            </button>
                           </app-tooltip>
                         }
                         @if (row.cancelReason; as reason) {
@@ -1404,14 +1450,14 @@
                           </app-tooltip>
                         }
                       </div>
-                    }
+                    </ng-template>
                   </div>
 
                   <!-- COCINA / ESTADO: todos los estados de la línea juntos
                        (como develop), en escritorio y en celular. Si no hay
                        ninguno, el chip de respaldo (cita, «Pendiente de
                        cocina» o «Sin estado»). -->
-                  <div class="oi-state" role="cell" data-testid="order-item-states">
+                  <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
                         [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
@@ -1429,6 +1475,11 @@
                           </app-badge>
                         </span>
                       </app-tooltip>
+                    }
+                    <!-- Sin ícono de entrega ni reserva (p. ej. venta de
+                         mostrador), los avisos van junto a los estados. -->
+                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length) {
+                      <ng-container [ngTemplateOutlet]="itemNotices" />
                     }
                   </div>
 
@@ -1897,6 +1948,39 @@
             </app-card>
           }
 
+          <!-- QUI-1284 — Vendedor y quién cobró, datos separados. -->
+          @if (sellerName() || collectorNames().length > 0 || canCorrectSeller()) {
+            <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-seller-card">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm min-w-0">
+                  <div>
+                    <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Vendedor</dt>
+                    <dd class="font-semibold text-gray-900" data-testid="order-seller-name">{{ sellerName() || 'Sin registro' }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Cobrado por</dt>
+                    <dd class="font-semibold text-gray-900" data-testid="order-collected-by">{{ collectorNames().length > 0 ? collectorNames().join(', ') : 'Aún sin cobros' }}</dd>
+                  </div>
+                  @if (order()?.receivable_collections?.length) {
+                    <div class="sm:col-span-2">
+                      <dt class="text-[10px] font-bold text-text-secondary uppercase tracking-wider">Abonos en Cartera</dt>
+                      @for (abono of order()?.receivable_collections ?? []; track abono.id) {
+                        <dd class="text-gray-900" data-testid="order-receivable-collection">
+                          {{ abono.amount | currency }} · {{ paymentCollectorLabel(abono) }}
+                        </dd>
+                      }
+                    </div>
+                  }
+                </dl>
+                @if (canCorrectSeller()) {
+                  <app-button variant="outline-secondary" size="sm" (clicked)="openSellerModal()" data-testid="order-correct-seller">
+                    Corregir vendedor
+                  </app-button>
+                }
+              </div>
+            </app-card>
+          }
+
           <!-- 4. HISTORIAL DE LA ORDEN (cronológico ascendente) -->
           <app-card
             class="od-o-history"
@@ -1929,6 +2013,12 @@
                   </button>
                 }
               </div>
+            }
+            @if (registeredByName(); as registeredBy) {
+              <p class="pt-2 text-xs text-gray-500" data-testid="order-registered-by">
+                Orden registrada por
+                <span class="font-semibold text-gray-700">{{ registeredBy }}</span>
+              </p>
             }
             <app-timeline
               class="block pt-2"
@@ -2741,6 +2831,28 @@
                       <p class="text-xs text-gray-500 mb-1">
                         {{ refund.reason }}
                       </p>
+                    }
+                    @if (
+                      refund.state === "completed" ||
+                      refund.state === "processing" ||
+                      refund.state === "pending_approval"
+                    ) {
+                      <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [disabled]="printingRefundId() !== null"
+                          (clicked)="printRefundTicket(refund)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="printingRefundId() === refund.id ? 'loader-2' : 'printer'"
+                            [size]="13"
+                            [spin]="printingRefundId() === refund.id"
+                          />
+                          {{ printingRefundId() === refund.id ? 'Generando…' : 'Imprimir tiquete' }}
+                        </app-button>
+                      </div>
                     }
                     <!-- B.3 — sugerencia de NC con el detalle del reembolso.
                          1 clic crea la nota; emitirla siempre pregunta. -->
@@ -3602,6 +3714,11 @@
                         {{ getPaymentStateLabel(payment.state) }}
                       </span>
                     </div>
+                    @if (paymentCollectorLabel(payment); as collectedBy) {
+                      <p class="text-[11px] font-medium text-text-secondary mt-1" data-testid="payment-collected-by">
+                        Cobrado por: {{ collectedBy }}
+                      </p>
+                    }
                     @if (payment.financial_account_label) {
                       <span
                         class="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded-md bg-gray-100 text-text-secondary"
@@ -4143,26 +4260,47 @@
       ></app-shipping-address-modal>
     }
 
-    <!-- CAMBIO DE TITULAR: buscar-primero (existentes) antes de crear -->
-    <app-change-titular-search-modal
+    <!-- CAMBIO DE TITULAR (QUI-1320): el mismo modal de elegir o crear cliente
+         del POS (solo el nombre es obligatorio); elegir o crear asigna el titular. -->
+    <app-pos-customer-modal
       [isOpen]="showTitularSearchModal()"
-      (closed)="closeTitularSearch()"
-      (selected)="onTitularSearchSelected($event)"
-      (createNew)="onTitularSearchCreateNew($event)"
       [canUseFinalConsumer]="!!orderData.customer_id"
+      (closed)="closeTitularSearch()"
+      (customerSelected)="onTitularSearchSelected($event)"
+      (customerCreated)="onTitularSearchSelected($event)"
       (useFinalConsumer)="onTitularSearchUseFinalConsumer()"
-    ></app-change-titular-search-modal>
+    ></app-pos-customer-modal>
 
-    <!-- Paso 5: CAMBIO DE TITULAR (reutiliza app-customer-modal en crear-mode) -->
-    <app-customer-modal
-      [isOpen]="showChangeCustomerModal()"
-      [customer]="null"
-      [initialValues]="changeCustomerInitialValues()"
-      [loading]="changingCustomer()"
-      (closed)="closeChangeCustomer()"
-      (save)="onChangeCustomerSave($event)"
-      (addressData)="onChangeCustomerAddress($event)"
-    ></app-customer-modal>
+    <!-- QUI-1284 — Corregir vendedor -->
+    <app-modal
+      [isOpen]="sellerModalOpen()"
+      (isOpenChange)="sellerModalOpen.set($event)"
+      (cancel)="closeSellerModal()"
+      title="Corregir vendedor"
+      subtitle="Elige a la persona que realmente vendió. Quién cobró no cambia."
+      size="sm"
+    >
+      <app-store-user-select
+        [value]="sellerPickedId()"
+        [valueLabel]="order()?.seller?.name ?? null"
+        lookupMode="staff"
+        placeholder="Buscar persona..."
+        (valueChange)="sellerPickedId.set($event)"
+      ></app-store-user-select>
+      <div slot="footer" class="flex items-center justify-end gap-2">
+        <app-button variant="outline" [disabled]="sellerSaving()" (clicked)="closeSellerModal()">
+          Cancelar
+        </app-button>
+        <app-button
+          variant="primary"
+          [loading]="sellerSaving()"
+          [disabled]="sellerSaving() || sellerPickedId() === null"
+          (clicked)="saveSeller()"
+        >
+          Guardar
+        </app-button>
+      </div>
+    </app-modal>
 
     <!-- DELIVER MODAL -->
     <app-modal
@@ -4475,7 +4613,7 @@
                       {{ entry.product_name }} × {{ entry.quantity }}
                     </span>
                     <span class="shrink-0 font-medium text-amber-700">
-                      Cocina: {{ kitchenStateLabel(ks) }}
+                      {{ ks.is_delivery_only ? '' : 'Cocina: ' }}{{ kitchenStateLabel(ks) }}
                     </span>
                   </li>
                 }
@@ -4694,8 +4832,16 @@
           <label class="block text-sm font-bold text-gray-700 mb-1.5"
             >Razón de cancelación *</label
           >
+          <app-reason-chips
+            class="mb-2 block"
+            [selected]="cancelReasonText()"
+            [disabled]="isProcessingAction()"
+            (picked)="pickCancelReason($event)"
+          ></app-reason-chips>
           <textarea
+            #cancelReasonInput
             formControlName="reason"
+            (input)="cancelReasonText.set(cancelReasonInput.value)"
             rows="3"
             placeholder="Describe la razón de la cancelación (mínimo 3 caracteres)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"

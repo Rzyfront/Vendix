@@ -389,7 +389,7 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
       expect(audit[0].new_values).toMatchObject({ rate: '1.104 %' });
       expect(audit[0].metadata).toMatchObject({
         action_label: 'Configurar retenciones e ICA',
-        module_label: 'Retenciones y exógena',
+        module_label: 'Retenciones y declaraciones',
         fiscal_responsibility: 'strict',
         irreversible: false,
       });

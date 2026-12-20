@@ -67,8 +67,6 @@ function graceDetail(
         class="sub-banner"
         bannerId="subscription-status"
         closeLabel="Cerrar aviso"
-        snooze="session"
-        [allowForever]="false"
         [version]="dismissVersion()"
         [icon]="copy().iconName"
         [title]="copy().title"
@@ -230,14 +228,16 @@ export class SubscriptionBannerComponent implements OnInit {
   });
 
   /**
-   * Grace / scheduled-cancellation notices are about money: the X hides them
-   * only for this browser session (per store and user) and they can never be
-   * dismissed forever. The version changes with the state and the deadline,
-   * so a new grace stage or cancellation date shows the banner again.
+   * QUI-1286: grace / scheduled-cancellation notices can be postponed or
+   * hidden for good, but only for the CURRENT state and period: the version
+   * is `<state>:<period end>:<cancel date>`. Moving from soft to hard grace
+   * (or to any other state), a new billing cycle that falls into grace again
+   * after a reactivation, or a new cancellation date show it again.
    */
   readonly dismissVersion = computed(() => {
     const ui = this.facade.subscriptionUiState();
-    return `${ui.kind}:${this.facade.scheduledCancelAt() ?? ''}`;
+    const sub = this.facade.current() as { current_period_end?: string | null } | null;
+    return `${ui.kind}:${sub?.current_period_end ?? ''}:${this.facade.scheduledCancelAt() ?? ''}`;
   });
 
   readonly tone = computed<DismissibleBannerTone>(() => {

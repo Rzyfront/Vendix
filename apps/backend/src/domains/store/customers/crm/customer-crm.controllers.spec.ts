@@ -9,6 +9,7 @@ import { CrmCampaignsController } from './campaigns/crm-campaigns.controller';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
 import { CrmAdsController } from './ads/crm-ads.controller';
 import { IS_PUBLIC_KEY } from '../../../../common/decorators/public.decorator';
+import { EmailTemplateLibraryController } from '../../settings/email-template-library/email-template-library.controller';
 
 /**
  * Permission per endpoint (PLAN-CRM §4.1). Visibility of a seller (only their
@@ -25,6 +26,8 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     [CustomerCrmController, 'profile', 'store:customers:read'],
     [CustomerCrmController, 'updateProfile', 'store:customers:update'],
     [CustomerCrmController, 'timeline', 'store:customers:read'],
+    [CustomerCrmController, 'openConversation', 'store:crm_inbox:manage'],
+    [CustomerCrmController, 'sendEmail', 'store:crm_inbox:manage'],
     [CustomerCrmController, 'setTags', 'store:customers:update'],
     [CustomerCrmController, 'notes', 'store:customers:read'],
     [CustomerCrmController, 'createNote', 'store:customers:update'],
@@ -54,6 +57,15 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     [CrmPipelineController, 'move', 'store:crm_pipeline:manage'],
     [CrmPipelineController, 'win', 'store:crm_pipeline:manage'],
     [CrmPipelineController, 'lose', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'managePipelines', 'store:crm_pipeline:read'],
+    [CrmPipelineController, 'pinPipeline', 'store:crm_pipeline:read'],
+    [CrmPipelineController, 'reorderPipelines', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'updatePipeline', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'duplicatePipeline', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'reorderStages', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'listAttachments', 'store:crm_pipeline:read'],
+    [CrmPipelineController, 'uploadAttachment', 'store:crm_pipeline:manage'],
+    [CrmPipelineController, 'removeAttachment', 'store:crm_pipeline:manage'],
     [CrmSegmentsController, 'list', 'store:customers:read'],
     [CrmSegmentsController, 'get', 'store:customers:read'],
     [CrmSegmentsController, 'preview', 'store:customers:read'],
@@ -94,6 +106,30 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
   ] as const)('QUI-1216 · CrmAdsController.%s exige alguno de %p', (handler, permissions) => {
     expect(permissionsOf(CrmAdsController, handler)).toEqual(permissions);
   });
+
+  // QUI-1219 r2 H2: «Correo» of the customer profile lists the active library
+  // templates and previews them with the same permission it sends with.
+  it.each(['findAll', 'previewSaved'])(
+    'EmailTemplateLibraryController.%s also accepts store:crm_inbox:manage',
+    (handler) => {
+      expect(permissionsOf(EmailTemplateLibraryController, handler)).toEqual([
+        'store:email_templates:read',
+        'store:email_templates:write',
+        'store:templates:read',
+        'store:templates:manage',
+        'store:crm_inbox:manage',
+      ]);
+    },
+  );
+
+  it.each(['preview', 'findOne', 'getVariables', 'create', 'update', 'testSend', 'duplicate', 'remove'])(
+    'EmailTemplateLibraryController.%s stays out of reach of store:crm_inbox:manage',
+    (handler) => {
+      expect(permissionsOf(EmailTemplateLibraryController, handler)).not.toContain(
+        'store:crm_inbox:manage',
+      );
+    },
+  );
 
   it('the unsubscribe link is the only public CRM route', () => {
     for (const handler of ['open', 'confirm']) {

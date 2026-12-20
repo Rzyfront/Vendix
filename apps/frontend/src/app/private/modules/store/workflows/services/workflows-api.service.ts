@@ -4,6 +4,8 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AiStepTestBody,
+  AiToolCallDecision,
+  AiToolPendingCall,
   AiStepTestResult,
   ApiResponse,
   CompleteTaskBody,
@@ -50,6 +52,14 @@ export interface DefinitionQuery {
   limit?: number;
   search?: string;
   status?: string;
+  /** QUI-1215: `priority` lists in the owner's order (who answers a WhatsApp first). */
+  sort?: 'priority';
+}
+
+/** QUI-1215: a flow with its place in the WhatsApp order (1 = answers first). */
+export interface WorkflowPriorityEntry {
+  id: number;
+  trigger_priority: number;
 }
 
 /**
@@ -119,6 +129,16 @@ export class WorkflowsApiService {
       .patch<ApiResponse<WorkflowDefinitionRow>>(`${this.base}/definitions/${id}/enabled`, {
         enabled,
       })
+      .pipe(map((res) => res.data));
+  }
+
+  /**
+   * QUI-1215: saves the owner's order of the flows (`ids` first = answers
+   * first when several match the same WhatsApp message).
+   */
+  setDefinitionsPriority(ids: number[]): Observable<WorkflowPriorityEntry[]> {
+    return this.http
+      .patch<ApiResponse<WorkflowPriorityEntry[]>>(`${this.base}/definitions/priority`, { ids })
       .pipe(map((res) => res.data));
   }
 
@@ -194,6 +214,17 @@ export class WorkflowsApiService {
   testAiStep(id: number, body: AiStepTestBody): Observable<AiStepTestResult> {
     return this.http
       .post<ApiResponse<AiStepTestResult>>(`${this.base}/definitions/${id}/ai-step-test`, body)
+      .pipe(map((res) => res.data));
+  }
+
+  /**
+   * QUI-1215 · «Probar con un mensaje de ejemplo» of «Responder con IA» (same
+   * endpoint). Without `run_model` it only previews what the AI would receive
+   * (no tokens); with it, one real call. Nothing is sent and no tool runs.
+   */
+  testAgentStep(id: number, body: AgentStepTestBody): Observable<AgentStepTestResult> {
+    return this.http
+      .post<ApiResponse<AgentStepTestResult>>(`${this.base}/definitions/${id}/ai-step-test`, body)
       .pipe(map((res) => res.data));
   }
 
@@ -302,6 +333,34 @@ export class WorkflowsApiService {
       .pipe(map((res) => res.data));
   }
 
+  /** QUI-1225: AI tool calls of the request waiting for a person's permission. */
+  listPendingAiToolCalls(instanceId: number): Observable<AiToolPendingCall[]> {
+    return this.http
+      .get<ApiResponse<AiToolPendingCall[]>>(`${this.base}/instances/${instanceId}/ai-tool-calls/pending`)
+      .pipe(map((res) => res.data ?? []));
+  }
+
+  /** Approves a pending AI tool call; it runs as the flow publisher. */
+  confirmAiToolCall(instanceId: number, callKey: string): Observable<AiToolCallDecision> {
+    return this.http
+      .post<ApiResponse<AiToolCallDecision>>(
+        `${this.base}/instances/${instanceId}/ai-tool-calls/${encodeURIComponent(callKey)}/confirm`,
+        {},
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Rejects a pending AI tool call, with an optional reason (max 300 chars). */
+  rejectAiToolCall(instanceId: number, callKey: string, reason?: string): Observable<AiToolCallDecision> {
+    const trimmed = reason?.trim();
+    return this.http
+      .post<ApiResponse<AiToolCallDecision>>(
+        `${this.base}/instances/${instanceId}/ai-tool-calls/${encodeURIComponent(callKey)}/reject`,
+        trimmed ? { reason: trimmed } : {},
+      )
+      .pipe(map((res) => res.data));
+  }
+
   // ─── Inbox, board, comments, public link ─────────────────────────────
 
   listInbox(query: InboxQuery = {}): Observable<PaginatedApiResponse<InboxTaskRow>> {
@@ -403,3 +462,47 @@ export class WorkflowsApiService {
     return params;
   }
 }
+
+// ─── QUI-1215 · «Probar con un mensaje de ejemplo» (Responder con IA) ──
+
+export interface AgentStepTestBody {
+  stage_key: string;
+  /** Sample customer message (1..2000 characters). */
+  message: string;
+  /** `true` = one real call of the AI (spends the store's tokens). */
+  run_model?: boolean;
+}
+
+/** A tool the AI would be offered. */
+export interface AgentTestTool {
+  name: string;
+  label: string;
+  mode: 'auto' | 'ask';
+  kind: 'read' | 'write';
+}
+
+/** A tool call the AI asked for in the test (never executed). */
+export interface AgentTestToolCall {
+  name: string;
+  label: string;
+  mode: 'auto' | 'ask' | null;
+  args: unknown;
+}
+
+interface AgentTestPreview {
+  kind: 'agent';
+  instructions: string;
+  tools: AgentTestTool[];
+  tools_without_permission: { name: string; label: string }[];
+}
+
+export type AgentStepTestResult =
+  | (AgentTestPreview & { status: 'preview' })
+  | (AgentTestPreview & {
+      status: 'success';
+      reply: string;
+      tool_calls: AgentTestToolCall[];
+      model: string | null;
+      tokens: number;
+    })
+  | (AgentTestPreview & { status: 'skipped_quota' | 'failed'; message: string });

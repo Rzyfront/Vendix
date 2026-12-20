@@ -567,6 +567,110 @@ describe('FinancialAnalyticsService', () => {
     });
   });
 
+  describe('reembolso antes de entregar: no se resta dos veces', () => {
+    const sqlOf = (args: unknown[]): string => {
+      const [first, ...values] = args;
+      if (!Array.isArray(first)) return (first as { sql: string }).sql;
+      return Prisma.sql(
+        first as unknown as TemplateStringsArray,
+        ...(values as never[]),
+      ).sql;
+    };
+
+    /** Órdenes del período ya recalculadas + reembolsos + parte de líneas canceladas. */
+    const arrange = (
+      order: { subtotal: number; tax: number; shipping?: number },
+      refund: { subtotal: number; tax: number; shipping?: number },
+      cancelled: { amount: number; tax: number },
+    ) => {
+      const shipping = order.shipping ?? 0;
+      const shippingRefund = refund.shipping ?? 0;
+      prisma.orders.aggregate.mockResolvedValue({
+        _sum: {
+          subtotal_amount: order.subtotal,
+          discount_amount: 0,
+          tax_amount: order.tax,
+          shipping_cost: shipping,
+          shipping_tax_amount: 0,
+          grand_total: order.subtotal + order.tax + shipping,
+        },
+        _count: { id: 1 },
+      });
+      prisma.refunds.aggregate.mockResolvedValue({
+        _sum: {
+          amount: refund.subtotal + refund.tax + shippingRefund,
+          subtotal_refund: refund.subtotal,
+          tax_refund: refund.tax,
+          shipping_refund: shippingRefund,
+        },
+      });
+      prisma.expenses.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+      prisma.$queryRaw.mockImplementation((...args: unknown[]) => {
+        const sql = sqlOf(args);
+        if (/AS cancelled_amount/.test(sql)) {
+          return Promise.resolve([
+            { cancelled_amount: cancelled.amount, cancelled_tax: cancelled.tax },
+          ]);
+        }
+        if (/AS total_tax/.test(sql)) {
+          return Promise.resolve([
+            { tax_type: 'iva', tax_name: 'IVA', tax_rate: 0.25, is_compound: false, total_tax: order.tax, taxable_amount: order.subtotal },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    };
+
+    // Orden de 100 (80 + 20 de IVA); la línea devuelta vale 30 (24 + 6).
+    it.each([
+      ['parcial: quedan 70', { subtotal: 56, tax: 14 }, { subtotal: 24, tax: 6 }, { amount: 30, tax: 6 }, 70, 56, 14],
+      ['total: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20 }, { amount: 100, tax: 20 }, 0, 0, 0],
+      ['tras la entrega: igual que antes', { subtotal: 80, tax: 20 }, { subtotal: 24, tax: 6 }, { amount: 0, tax: 0 }, 70, 56, 14],
+      ['ambos tipos: 30 antes y 10 después', { subtotal: 56, tax: 14 }, { subtotal: 32, tax: 8 }, { amount: 30, tax: 6 }, 60, 48, 12],
+      ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
+    ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
+      arrange(order, refund, cancelled);
+
+      const pl = await service.getProfitLossSummary(QUERY as any);
+      const tax = await service.getTaxSummary(QUERY as any);
+
+      expect(pl.bottom_line.balance).toBe(balance);
+      expect(pl.comparison.balance).toBe(balance);
+      expect(pl.revenue.operating_revenue).toBe(revenue);
+      expect(pl.comparison.operating_revenue).toBe(revenue);
+      expect(pl.bottom_line.net_profit).toBe(revenue);
+      expect(tax.net_tax).toBe(netTax);
+      // Lo devuelto se sigue informando completo.
+      expect(pl.refunds.tax_refunds).toBe(refund.tax);
+      expect(tax.total_tax_refunded).toBe(refund.tax);
+    });
+
+    it('la consulta de líneas canceladas filtra tienda, estado y período', async () => {
+      await service.getTaxSummary(QUERY as any);
+
+      const sql = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .find((s: string) => /AS cancelled_amount/.test(s));
+      expect(sql).toContain('oi.cancelled_at IS NOT NULL');
+      expect(sql).toContain('o.store_id =');
+      expect(sql).toContain('r.created_at >=');
+    });
+
+    it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {
+      arrange({ subtotal: 56, tax: 14 }, { subtotal: 24, tax: 6 }, { amount: 30, tax: 6 });
+      await service.getProfitLossSummary(QUERY as any);
+
+      const cash = prisma.$queryRaw.mock.calls
+        .map((call: unknown[]) => sqlOf(call))
+        .filter((s: string) => /paid_per_order/.test(s));
+      expect(cash.length).toBe(3);
+      for (const sql of cash) {
+        expect(sql).toContain('o.grand_total + COALESCE(cr.amount, 0)');
+        expect(sql).toContain('+ COALESCE(cr.tax, 0)');
+      }
+    });
+  });
+
   describe('getProfitLossSummary — reembolsos que vuelven al inventario (QUI-1056)', () => {
     const sqlOf = (args: unknown[]): string => {
       const [first, ...values] = args;
@@ -1877,6 +1981,8 @@ describe('FinancialAnalyticsService', () => {
       inconsistent?: number;
       /** Freight tax inside the refunded shipping: [current, previous]. */
       shippingTax?: [number, number];
+      /** Tip returned inside the refunds: [current, previous]. */
+      tipRefund?: [number, number];
       series?: Array<{ period: string; amount: number; count: number }>;
     }) => {
       prisma.refunds.aggregate
@@ -1910,8 +2016,12 @@ describe('FinancialAnalyticsService', () => {
         .mockResolvedValueOnce(revenueAgg(opts.revenue[0]))
         .mockResolvedValueOnce(revenueAgg(opts.revenue[1]));
       const shippingTaxQueue = [...(opts.shippingTax ?? [0, 0])];
+      const tipQueue = [...(opts.tipRefund ?? [0, 0])];
       prisma.$queryRaw.mockImplementation((q: any) => {
         const text = sqlText(q);
+        if (text.includes('AS tip_refund')) {
+          return Promise.resolve([{ tip_refund: tipQueue.shift() ?? 0 }]);
+        }
         if (text.includes('shipping_tax_refund')) {
           // Called current first, then previous (Promise.all order).
           return Promise.resolve([
@@ -2037,6 +2147,38 @@ describe('FinancialAnalyticsService', () => {
       expect(sql.sql).toContain('COALESCE(r.subtotal_refund, 0)');
       expect(sql.sql).toContain("r.state IN ('completed', 'approved')");
       expect(sql.values).toEqual(expect.arrayContaining([1]));
+    });
+
+    it('QUI-1293: the tip returned with a refund is neither an inconsistent split nor part of the return rate', async () => {
+      // Refund of $124.300 = products 113.000 + tip 11.300 (residue = tip).
+      setupSummary({
+        current: { amount: 124300, subtotal: 113000, tax: 0, shipping: 0, count: 1 },
+        previous: { amount: 62150, count: 1, tax: 0 },
+        revenue: [1130000, 565000],
+        tipRefund: [11300, 5650],
+        inconsistent: 0,
+      });
+
+      const result = await service.getRefundsSummary(QUERY as any);
+
+      expect(result.return_rate).toBe(10); // (124300 - 11300) / 1130000
+      expect(result.previous_return_rate).toBe(10); // (62150 - 5650) / 565000
+      // The money cards stay what was actually returned.
+      expect(result.total_refunds).toBe(124300);
+
+      const inconsistentSql = prisma.$queryRaw.mock.calls.find((c) =>
+        sqlText(c[0]).includes('ABS('),
+      )![0] as Prisma.Sql;
+      expect(inconsistentSql.sql).toContain('BETWEEN 0 AND COALESCE(o.tip_amount, 0)');
+      const tipCalls = prisma.$queryRaw.mock.calls.filter((c) =>
+        sqlText(c[0]).includes('AS tip_refund'),
+      );
+      expect(tipCalls).toHaveLength(2);
+      for (const c of tipCalls) {
+        expect(sqlText(c[0])).toContain('o.store_id =');
+        expect(sqlText(c[0])).toContain('t.residue <= t.tip');
+        expect(c.slice(1)).toContain(1);
+      }
     });
 
     it('emits a zero-filled daily series in the store local calendar', async () => {
@@ -2218,7 +2360,8 @@ describe('FinancialAnalyticsService', () => {
       );
       const topProducts = calls.find((q) => q.text.includes('refund_items'));
       expect(topProducts).toBeDefined();
-      expect(calls).toHaveLength(5);
+      // QUI-1293: + the two tip-returned queries (current, previous).
+      expect(calls).toHaveLength(7);
       for (const q of calls) {
         expect(q.text).toContain('o.store_id = ');
         expect(q.values).toContain(42);

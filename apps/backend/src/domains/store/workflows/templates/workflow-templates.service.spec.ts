@@ -40,9 +40,9 @@ describe('WorkflowTemplatesService', () => {
     service = new WorkflowTemplatesService(prisma as never, definitions as never);
   });
 
-  it('lists the 12 templates with a stage summary and no definition body', () => {
+  it('lists the 13 templates with a stage summary and no definition body', () => {
     const list = service.list();
-    expect(list).toHaveLength(12);
+    expect(list).toHaveLength(13);
     const purchase = list.find((t) => t.key === 'compras-aprobacion-monto')!;
     expect(purchase.stage_count).toBe(5);
     expect(purchase.stages[0]).toEqual({ key: 'solicitud', name: 'Solicitud de compra', type: 'form' });

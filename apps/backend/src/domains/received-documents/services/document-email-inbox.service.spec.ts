@@ -18,8 +18,10 @@ const record = (overrides = {}) => ({
   created_at: new Date(), updated_at: new Date(), ...overrides,
 });
 const snapshot = () => ({ inbox_id: 4, organization_id: 3, store_id: 21, accounting_entity_id: 8, local_part: address, domain: 'recepcion-stg.vendix.online', environment: 'staging' });
+const OFF = { EMAIL_RECEPTION_SQS_QUEUE_URL: '' };
 function harness(overrides: Record<string, string> = {}) {
-  const env = { EMAIL_RECEPTION_ENABLED: 'true', EMAIL_RECEPTION_STORE_ALLOWLIST: '21', ...overrides };
+  const env = { EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception', EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+    EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception', ...overrides };
   const config = { get: jest.fn((key: keyof typeof env, fallback: string) => env[key] ?? fallback) };
   let current: ReturnType<typeof record> | null = null;
   const inbox = {
@@ -53,10 +55,10 @@ function harness(overrides: Record<string, string> = {}) {
 const activate = { consent: true, policy_version: '2026-10-13-v1' };
 
 describe('DocumentEmailInboxService', () => {
-  it('defaults disabled and requires an explicit numeric store allowlist', () => {
-    expect(harness({ EMAIL_RECEPTION_ENABLED: 'false' }).service.isPilotAvailable(21)).toBe(false);
-    expect(harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: '*' }).service.isPilotAvailable(21)).toBe(false);
-    expect(harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: ' 21,22 ' }).service.isPilotAvailable(21)).toBe(true);
+  it('is available for any store when reception is configured, and for none when it is not', () => {
+    expect(harness().service.isPilotAvailable(21)).toBe(true);
+    expect(harness().service.isPilotAvailable(null)).toBe(false);
+    expect(harness(OFF).service.isPilotAvailable(21)).toBe(false);
   });
   it('activates once under a store lock and returns no record internals', async () => {
     const h = harness();
@@ -94,11 +96,12 @@ describe('DocumentEmailInboxService', () => {
     await expect(h.service.activate(ctx, activate)).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_FISCAL_GATE' });
     expect(h.inbox.create).not.toHaveBeenCalled();
   });
-  it('rejects wrong fiscal binding, disabled pilot and blocked subscription', async () => {
+  it('rejects wrong fiscal binding, missing reception and blocked subscription', async () => {
     const h = harness(); h.fiscal.findFiscalAccountingEntityId.mockResolvedValue(9);
     await expect(h.service.activate(ctx, activate)).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_FISCAL_GATE' });
-    const off = harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: '22' });
+    const off = harness(OFF);
     await expect(off.service.activate(ctx, activate)).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_UNAVAILABLE' });
+    expect(off.inbox.create).not.toHaveBeenCalled();
     const blocked = harness(); blocked.subscriptions.canUseModule.mockResolvedValue({ allowed: false, has_record: true });
     await expect(blocked.service.activate(ctx, activate)).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_SUBSCRIPTION_BLOCKED' });
   });
@@ -118,9 +121,9 @@ describe('DocumentEmailInboxService', () => {
     const h = harness(); h.subscriptions.canUseModule.mockResolvedValueOnce({ allowed: false, has_record: false, reason: 'SUBSCRIPTION_004' });
     await expect(h.service.activate(ctx, activate)).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_SUBSCRIPTION_BLOCKED' });
   });
-  it('reads configuration and historical status with no create/ensure/subscription side effects', async () => {
-    const h = harness({ EMAIL_RECEPTION_ENABLED: 'false' }); h.setInbox(record());
-    expect((await h.service.configuration(ctx)).address).toBe(`${address}@recepcion-stg.vendix.online`);
+  it('reads configuration and historical status without reception: no saved address, no create/ensure/subscription side effects', async () => {
+    const h = harness(OFF); h.setInbox(record());
+    expect(await h.service.configuration(ctx)).toMatchObject({ configured: true, address: null });
     const status = await h.service.status(ctx);
     expect(status).toMatchObject({ pilot_available: false, configured: true, active_inboxes: 0, state: 'paused' });
     expect(JSON.stringify(status)).not.toMatch(/facturas-|actor|gmail|bucket|raw_key/);
@@ -134,12 +137,12 @@ describe('DocumentEmailInboxService', () => {
     expect(h.inbox.findFirst).not.toHaveBeenCalled();
     expect(h.inbox.count).toHaveBeenNthCalledWith(1, { where: { organization_id: 3, accounting_entity_id: 8 } });
   });
-  it('exposes only the org pilot boolean for an active allowlisted own store, preserving aggregate counts', async () => {
-    const h = harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: ' 021,21,0,-1,*,999999999999999999999 ' });
+  it('exposes only the org reception boolean for an active own store, preserving aggregate counts', async () => {
+    const h = harness();
     h.db.stores.count.mockResolvedValue(1); h.inbox.count.mockResolvedValueOnce(3).mockResolvedValueOnce(2);
     const status = await h.service.status({ ...ctx, store_id: null });
     expect(status).toMatchObject({ pilot_available: true, configured: true, active_inboxes: 2, last_email_at: null });
-    expect(h.db.stores.count).toHaveBeenCalledWith({ where: { organization_id: 3, is_active: true, id: { in: [21] } } });
+    expect(h.db.stores.count).toHaveBeenCalledWith({ where: { organization_id: 3, is_active: true } });
     expect(Object.keys(status).sort()).toEqual(['active_inboxes', 'configured', 'enabled', 'first_valid_received_at', 'last_email_at', 'last_error_code', 'last_valid_received_at', 'not_processed_count', 'pilot_available', 'state']);
     expect(h.db.stores.findFirst).not.toHaveBeenCalled();
     expect(h.inbox.findFirst).not.toHaveBeenCalled();
@@ -147,25 +150,20 @@ describe('DocumentEmailInboxService', () => {
     expect(h.fiscal.findFiscalAccountingEntityId).not.toHaveBeenCalled();
     expect(h.subscriptions.canUseModule).not.toHaveBeenCalled();
   });
-  it('keeps org pilot hidden when the flag is disabled without querying stores', async () => {
-    const h = harness({ EMAIL_RECEPTION_ENABLED: 'false' }); h.db.stores.count.mockResolvedValue(1);
+  it('keeps org reception hidden when it is not configured, without querying stores', async () => {
+    const h = harness(OFF); h.db.stores.count.mockResolvedValue(1);
     expect(await h.service.status({ ...ctx, store_id: null })).toMatchObject({ pilot_available: false });
     expect(h.db.stores.count).not.toHaveBeenCalled();
   });
-  it('keeps org pilot hidden without valid allowlisted IDs, preserving historical counts', async () => {
-    const h = harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: '0,-21,*,9007199254740993' });
-    h.inbox.count.mockResolvedValueOnce(3).mockResolvedValueOnce(2);
+  it('does not enable org reception without an active store of its own', async () => {
+    const h = harness(); h.inbox.count.mockResolvedValueOnce(3).mockResolvedValueOnce(2); h.db.stores.count.mockResolvedValue(0);
     expect(await h.service.status({ ...ctx, store_id: null })).toMatchObject({ pilot_available: false, configured: true, active_inboxes: 2 });
-    expect(h.db.stores.count).not.toHaveBeenCalled();
+    expect(h.db.stores.count).toHaveBeenCalledWith({ where: { organization_id: 3, is_active: true } });
   });
-  it('does not enable org pilot for inactive or cross-organization allowlisted stores', async () => {
-    const h = harness({ EMAIL_RECEPTION_STORE_ALLOWLIST: '22' }); h.db.stores.count.mockResolvedValue(0);
-    expect(await h.service.status({ ...ctx, store_id: null })).toMatchObject({ pilot_available: false });
-    expect(h.db.stores.count).toHaveBeenCalledWith({ where: { organization_id: 3, is_active: true, id: { in: [22] } } });
-  });
-  it('pauses while the pilot is disabled without losing the address; stale CAS is 409', async () => {
-    const h = harness({ EMAIL_RECEPTION_ENABLED: 'false' }); h.setInbox(record());
-    expect(await h.service.update(ctx, { enabled: false, expected_version: 1 })).toMatchObject({ enabled: false, version: 2, address: `${address}@recepcion-stg.vendix.online` });
+  it('pauses without reception, keeps the saved row but never shows its address; stale CAS is 409', async () => {
+    const h = harness(OFF); h.setInbox(record());
+    expect(await h.service.update(ctx, { enabled: false, expected_version: 1 })).toMatchObject({ enabled: false, version: 2, address: null });
+    expect(h.inbox.updateMany.mock.calls[0][0].data).not.toHaveProperty('local_part');
     await expect(h.service.update(ctx, { enabled: false, expected_version: 1 })).rejects.toMatchObject({ errorCode: 'EMAIL_RECEPTION_VERSION_CONFLICT' });
     expect(h.subscriptions.canUseModule).not.toHaveBeenCalled();
   });
@@ -180,7 +178,7 @@ describe('DocumentEmailInboxService', () => {
     expect(resolved).not.toHaveProperty('actor_id');
   });
   it('looks up a paused alias without gates or actor, so its rejection can be registered durably', async () => {
-    const h = harness({ EMAIL_RECEPTION_ENABLED: 'false' }); h.setInbox(record({ enabled: false }));
+    const h = harness(); h.setInbox(record({ enabled: false }));
     expect(await h.service.lookupByAlias(`${address}@recepcion-stg.vendix.online`)).toEqual(snapshot());
     expect(h.fiscal.findFiscalAccountingEntityId).not.toHaveBeenCalled();
     expect(h.subscriptions.canUseModule).not.toHaveBeenCalled();

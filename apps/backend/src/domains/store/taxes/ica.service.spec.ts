@@ -3,7 +3,9 @@ import { IcaService } from './ica.service';
 
 /**
  * ICA single rate source: rate and report resolve municipality
- * and CIIU the same way (store column → organization → settings fallback).
+ * and CIIU the same way. CIIU follows `resolveCiiu` (r1 H6): store
+ * fiscal_data `ciiu` > `ciiu_code` > store column > store `ica.ciiu_code`,
+ * then the organization the same way.
  */
 describe('IcaService (store)', () => {
   let global_prisma: any;
@@ -27,9 +29,9 @@ describe('IcaService (store)', () => {
       name: 'Tienda Centro',
       organization_id: 10,
       municipality_code: '11001',
-      ciiu_code: '4711',
+      ciiu_code: '9999',
     };
-    settings_row = { settings: { fiscal_data: { ciiu: '9999' } } };
+    settings_row = { settings: { fiscal_data: { ciiu: '4711' } } };
     global_prisma = {
       stores: { findUnique: jest.fn().mockImplementation(async () => store_row) },
       organizations: {
@@ -73,6 +75,59 @@ describe('IcaService (store)', () => {
     expect(resolved.rate_per_mil).toBe(9.66);
     expect(report.breakdown[0].rate_per_mil).toBe(resolved.rate_per_mil);
     expect(report.total_ica).toBe(9660);
+  });
+
+  describe('CIIU con una sola regla (caso «dos CIIU», r1 H6)', () => {
+    const A = '4711';
+    const B = '4719';
+    const C = '5611';
+
+    it('JSON ciiu=A, columna=B, settings.ica=C → A', async () => {
+      store_row.ciiu_code = B;
+      settings_row = { settings: { fiscal_data: { ciiu: A }, ica: { ciiu_code: C } } };
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(A);
+    });
+
+    it('solo columna → B; solo settings.ica → C', async () => {
+      store_row.ciiu_code = B;
+      settings_row = { settings: { fiscal_data: {} } };
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(B);
+
+      store_row.ciiu_code = null;
+      settings_row = { settings: { fiscal_data: {}, ica: { ciiu_code: C } } };
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(C);
+    });
+
+    it('la organización solo es respaldo: su JSON y su columna si la tienda no tiene CIIU', async () => {
+      store_row.ciiu_code = null;
+      settings_row = { settings: { fiscal_data: { legal_name: 'X' } } };
+      global_prisma.organization_settings.findUnique.mockResolvedValue({
+        settings: { fiscal_data: { ciiu: A } },
+      });
+      global_prisma.organizations.findUnique.mockResolvedValue({
+        ciiu_code: B,
+        fiscal_responsibilities: [],
+        name: 'Org',
+      });
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(A);
+
+      global_prisma.organization_settings.findUnique.mockResolvedValue(null);
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(B);
+    });
+
+    it('la organización también lee el legado settings.ica.ciiu_code (último respaldo)', async () => {
+      store_row.ciiu_code = null;
+      settings_row = { settings: { fiscal_data: { legal_name: 'X' } } };
+      global_prisma.organization_settings.findUnique.mockResolvedValue({
+        settings: { fiscal_data: {}, ica: { ciiu_code: C } },
+      });
+      global_prisma.organizations.findUnique.mockResolvedValue({
+        ciiu_code: null,
+        fiscal_responsibilities: [],
+        name: 'Org',
+      });
+      expect((await service.resolveStoreIcaContext(1)).ciiu_code).toBe(C);
+    });
   });
 
   it('una tienda sin municipio no lanza en el contexto: queda pendiente con nombre legible', async () => {

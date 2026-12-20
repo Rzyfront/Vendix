@@ -38,6 +38,7 @@ import {
   WorkflowInstanceDetail,
 } from '../../interfaces/workflow.interfaces';
 import { InstanceDebuggerComponent } from '../../components/instance-debugger/instance-debugger.component';
+import { InstanceAiToolCallsComponent } from './instance-ai-tool-calls.component';
 import { WorkflowLiveService } from '../../services/workflow-live.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -91,6 +92,7 @@ const UPLOADABLE_KINDS = ['upload', 'signature'];
     WorkflowInstanceCommentsComponent,
     TrackingLinksCardComponent,
     InstanceDebuggerComponent,
+    InstanceAiToolCallsComponent,
   ],
   template: `
     <div class="w-full">
@@ -222,6 +224,12 @@ const UPLOADABLE_KINDS = ['upload', 'signature'];
                 </dl>
               </app-card>
             }
+            <!-- QUI-1225: AI tool calls waiting for permission; renders nothing when there are none. -->
+            <app-instance-ai-tool-calls
+              [instanceId]="d.id"
+              [refreshKey]="d.timeline.length"
+              (decided)="onAiToolDecided()"
+            />
             <app-card title="Tarea actual" [responsivePadding]="true" overflow="visible">
               @if (d.status !== 'active' || !d.stage) {
                 <p class="text-sm text-text-secondary">
@@ -1006,6 +1014,11 @@ export class InstanceDetailPageComponent implements OnInit {
 
   /** A document was issued, reissued or voided: the requirements may have changed. */
   onDocumentsChanged(): void {
+    this.reload();
+  }
+
+  /** QUI-1225: an AI tool call was approved or rejected; the stage and timeline may have changed. */
+  onAiToolDecided(): void {
     this.reload();
   }
 

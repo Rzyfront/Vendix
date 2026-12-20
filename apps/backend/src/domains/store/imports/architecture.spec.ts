@@ -565,6 +565,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/templates/whatsapp-templates.controller.ts#WhatsappTemplatesController.create':
     SINGLE_RECORD,
   'domains/store/customers/crm/templates/whatsapp-templates.controller.ts#WhatsappTemplatesController.update':
@@ -723,6 +725,8 @@ const NOT_BULK: Record<string, string> = {
     CHAT_ATTACHMENT,
   'domains/store/withholding-tax/withholding-received-certificates.controller.ts#WithholdingReceivedCertificatesController.upload':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/workflows/definitions/workflow-definitions.controller.ts#WorkflowDefinitionsController.setPriority':
+    SINGLE_RECORD,
   'domains/store/workflows/instances/workflow-instances.controller.ts#WorkflowInstancesController.uploadFile':
     MEDIA_OR_ATTACHMENT,
   'domains/store/workflows/records/workflow-records.controller.ts#WorkflowRecordsController.uploadFile':

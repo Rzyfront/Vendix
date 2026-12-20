@@ -756,6 +756,36 @@ describe('RouteSheetScannerService', () => {
       expect(s3Mock.uploadFile).not.toHaveBeenCalled();
       expect(routeFlowMock.settleStopsAtomically).not.toHaveBeenCalled();
     });
+    it('datáfono pendiente con cobro → 400 que remite a «Registrar pago», no «ya está pagada»', async () => {
+      prismaMock.dispatch_route_stops.findMany.mockResolvedValue([
+        pendingStop(54, 300, {
+          order: {
+            state: 'shipped',
+            grand_total: new Prisma.Decimal(300),
+            remaining_balance: new Prisma.Decimal(0),
+            payments: [
+              {
+                state: 'pending',
+                amount: new Prisma.Decimal(300),
+                store_payment_method: { system_payment_method: { type: 'voucher' } },
+              },
+            ],
+          },
+        }),
+      ]);
+
+      const err: any = await service
+        .confirmAndSettle(ROUTE_ID, file(), {
+          stops: [{ stop_id: 54, result: 'delivered', collected_amount: 300 }],
+        } as any)
+        .catch((e) => e);
+
+      const body = `${err.message} ${JSON.stringify(err.getResponse())}`;
+      expect(err.errorCode).toBe('RTSCAN_CONFIRM_INVALID');
+      expect(body).toContain('«Registrar pago»');
+      expect(body).not.toContain('ya está pagada');
+      expect(routeFlowMock.settleStopsAtomically).not.toHaveBeenCalled();
+    });
     it('stop_id repetido → 400 sin subir ni liquidar (evita el doble cobro)', async () => {
       prismaMock.dispatch_route_stops.findMany.mockResolvedValue([pendingStop(51, 200)]);
       const dto: any = {

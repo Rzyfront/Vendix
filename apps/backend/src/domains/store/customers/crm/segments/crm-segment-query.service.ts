@@ -261,7 +261,7 @@ export class CrmSegmentQueryService {
 
   /**
    * Distinct cities of the store customers' billing/shipping addresses, for
-   * the guided `city` condition (same case-insensitive match as the rule).
+   * the guided `city` condition (same addresses and match as the rule).
    */
   async cities(limit = 300): Promise<string[]> {
     const storeId = this.storeId();
@@ -271,6 +271,7 @@ export class CrmSegmentQueryService {
         SELECT MIN(btrim(a."city")) AS "city"
         FROM "addresses" a
         WHERE a."type" IN ('billing', 'shipping')
+          AND (a."store_id" = ${storeId} OR a."store_id" IS NULL)
           AND btrim(a."city") <> ''
           AND a."user_id" IN (SELECT u."id" ${customers})
         GROUP BY lower(btrim(a."city"))

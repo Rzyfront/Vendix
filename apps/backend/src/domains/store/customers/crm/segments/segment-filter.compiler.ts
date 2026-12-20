@@ -591,9 +591,12 @@ function metaAdRule(
   }
 }
 
-/** Billing or shipping addresses of the customer; city compared trimmed and case-insensitive. */
+/**
+ * Billing or shipping addresses of the customer, of this store or without a
+ * store (as in Clientes); city compared trimmed and case-insensitive.
+ */
 function cityRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
-  const base = Prisma.sql`SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping')`;
+  const base = Prisma.sql`SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND (a."store_id" = su."store_id" OR a."store_id" IS NULL)`;
   const city = Prisma.sql`lower(btrim(a."city"))`;
   switch (cmp) {
     case 'eq':

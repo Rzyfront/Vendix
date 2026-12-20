@@ -192,6 +192,8 @@ export interface FiscalPeriodRow {
   start_date?: string;
   end_date?: string;
   status?: string;
+  /** C1 (Parte C) — the month belongs to a closed year (irreversible). */
+  year_locked?: boolean;
   _count?: { accounting_entries?: number };
 }
 
@@ -290,6 +292,19 @@ export class OrgAccountingService {
   getFiscalPeriods(query?: Record<string, any>): Observable<ApiResponse<FiscalPeriodRow[]>> {
     return this.http.get<ApiResponse<FiscalPeriodRow[]>>(
       `${this.apiUrl}/organization/accounting/fiscal-periods`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  /** C1 (Parte C) — reopen a closed month (owner/admin, reason >= 20 chars, audited). */
+  reopenFiscalPeriod(
+    id: number,
+    reason: string,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<FiscalPeriodRow>> {
+    return this.http.patch<ApiResponse<FiscalPeriodRow>>(
+      `${this.apiUrl}/organization/accounting/fiscal-periods/${id}/reopen`,
+      { reason },
       { params: this.toParams(query) },
     );
   }

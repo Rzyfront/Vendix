@@ -55,7 +55,9 @@ describe('JournalEntriesService.importEntries (u0-06 characterization)', () => {
       accounting_entries: {
         findFirst: jest.fn().mockResolvedValue(overrides.latest ?? null),
       },
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
+    prisma.withoutScope = () => prisma;
     const fiscalScope: any = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
     };

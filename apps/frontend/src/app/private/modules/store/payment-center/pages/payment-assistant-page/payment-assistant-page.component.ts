@@ -3,8 +3,10 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -166,6 +168,8 @@ export class PaymentAssistantPageComponent {
   readonly timezone = computed(() => this.storeSettings.timezone());
   readonly mailboxAddress = computed(() => this.settings()?.mailbox.address ?? null);
   readonly emailOn = computed(() => !!this.settings()?.enabled && !!this.settings()?.notices_email_enabled);
+  /** Notices on but no address: the environment receives no email, so nothing can arrive or be tested. */
+  readonly emailUnavailable = computed(() => !!this.settings()?.notices_email_enabled && !this.mailboxAddress());
   readonly autoOption = computed(() => this.settings()?.mode_options.find((o) => o.value === 'auto') ?? null);
   readonly limits = computed(() => this.settings()?.limits ?? null);
   /** The AI switch only works with the assistant on, the feature available and the validate permission. */
@@ -239,6 +243,9 @@ export class PaymentAssistantPageComponent {
   constructor() {
     this.form.events.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => this.pristine.set(this.form.pristine));
     this.destroyRef.onDestroy(() => this.stopTest());
+    effect(() => {
+      if (this.emailUnavailable()) untracked(() => this.stopTest());
+    });
     void this.load();
   }
 
@@ -252,7 +259,7 @@ export class PaymentAssistantPageComponent {
       void this.loadAiUsage();
       // Read-only users see the configured accounts too (the lookup only needs the view permission).
       void this.loadAccounts();
-      if (this.canEdit() && settings.notices_email_enabled) void this.refreshGmailCode();
+      if (this.canEdit() && settings.notices_email_enabled && settings.mailbox.address) void this.refreshGmailCode();
     } catch (error) {
       this.error.set(extractApiErrorMessage(error) || 'No pudimos cargar la configuración del asistente.');
     } finally {
@@ -291,7 +298,7 @@ export class PaymentAssistantPageComponent {
       const saved = await firstValueFrom(this.api.update(changes));
       this.apply(saved, { keepForm: true });
       void this.refreshStatus();
-      if (saved.notices_email_enabled) void this.refreshGmailCode();
+      if (saved.notices_email_enabled && saved.mailbox.address) void this.refreshGmailCode();
       if (!saved.notices_email_enabled) this.stopTest();
       this.toast.success(this.toggleMessage(field, value));
     } catch (error) {
@@ -451,7 +458,7 @@ export class PaymentAssistantPageComponent {
   // ---------- «Probar» (G2, G3) ----------
 
   startTest(): void {
-    if (!this.canEdit() || !this.emailOn()) return;
+    if (!this.canEdit() || !this.emailOn() || !this.mailboxAddress()) return;
     this.stopTest();
     // The server decides where the test starts (first poll without `since`),
     // so a browser clock out of sync never hides the mail.

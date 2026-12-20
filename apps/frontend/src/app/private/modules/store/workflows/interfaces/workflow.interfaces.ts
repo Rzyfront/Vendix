@@ -39,6 +39,18 @@ export interface WorkflowDefinitionRow {
    * IA en flujos». The flow reads as inactive and cannot be switched on.
    */
   ai_plan_locked?: boolean;
+  /**
+   * QUI-1215 (H14, review r1): the flow has the «Mensaje de WhatsApp
+   * recibido» trigger. Absent = unknown (older API): the flow is listed.
+   */
+  listens_whatsapp?: boolean;
+  /**
+   * QUI-1258: the published version has the «Inicio manual» trigger. `false`
+   * = only its other triggers start it. Absent = unknown: it can be started.
+   */
+  manual_start?: boolean;
+  /** The caller may design (edit) this flow. Absent = unknown: the flow is listed. */
+  can_design?: boolean;
   updated_at: string;
 }
 
@@ -227,6 +239,30 @@ export interface FailedActionView {
   failed_at: string;
 }
 
+/** QUI-1225: a tool call of the AI step waiting for a person (mode «pide permiso»). */
+export interface AiToolPendingCall {
+  call_key: string;
+  instance_id: number;
+  stage_key: string | null;
+  capability: string;
+  label: string;
+  permission: string;
+  args: Record<string, unknown>;
+  requested_at: string;
+  /** The current user holds the capability permission (or is the owner). */
+  can_decide: boolean;
+}
+
+export type AiToolCallStatus = 'done' | 'failed' | 'pending_approval' | 'rejected';
+
+/** Result of approving or rejecting a pending AI tool call. */
+export interface AiToolCallDecision {
+  status: AiToolCallStatus;
+  error?: string;
+  record_id?: number | null;
+  [key: string]: unknown;
+}
+
 export interface WorkflowInstanceDetail {
   id: number;
   /** P5.5: branch (store location) of the request. */
@@ -336,6 +372,8 @@ export interface WorkGroupRow {
 
 export interface SimulateBody {
   definition?: unknown;
+  /** Trigger to start from (only without `state`). */
+  trigger_id?: string;
   state?: { stage_key: string; data: Record<string, unknown> };
   outcome?: string;
   values?: Record<string, unknown>;

@@ -87,6 +87,11 @@ export function withTask(ai: WorkflowAiDef, task: WorkflowAiTask, fields: readon
   const outputs = ai.outputs.filter((k) => valid.includes(k)).slice(0, maxOutputsFor(task));
   const readable = allowedInputFields(fields, { ...next, outputs }).map((f) => f.key);
   const inputs = ai.inputs.filter((k) => readable.includes(k)).slice(0, maxInputsFor(task));
+  if (isMediaTask(task)) {
+    // QUI-1225: audio tasks use no catalog tools.
+    const { tools: _tools, max_tool_calls: _max, ...plain } = next;
+    return { ...plain, inputs, outputs };
+  }
   return { ...next, inputs, outputs };
 }
 

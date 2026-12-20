@@ -2941,15 +2941,6 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Quiero ver el menú completo con lo que sí me aparece',
     'Dame la lista de módulos y si yo los alcanzo a ver',
   ],
-  ui_list_tours: [
-    'que recorridos me tienes',
-    'muestrame los tutoriales que hay',
-    'que tours hay pa esta pantalla',
-    'lista los recorridos disponibles',
-    'cuales guias tengo pa hacer',
-    'muestrame los tutoriales que no he hecho',
-    'que recorridos me faltan por ver',
-  ],
   ui_navigate: [
     'Llévame al punto de venta',
     'Oe, mándame a la caja',
@@ -3048,15 +3039,6 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Actualiza los datos que acabo de guardar',
     'Refresca el módulo pa ver el resultado',
   ],
-  ui_reset_tour: [
-    'reiniciame ese tutorial',
-    'vuelve a empezar el recorrido',
-    'resetea el tour que ya hice',
-    'quiero repetir la guia',
-    'borrame el progreso y dejame verlo otra vez',
-    'empieza de nuevo ese recorrido',
-    'repitame el tutorial ese desde el principio',
-  ],
   ui_set_filter: [
     'muestrame solo las de agosto sin aprobar',
     'filtra los que estan pendientes',
@@ -3066,15 +3048,6 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'escondeme los anulados',
     'ordena por fecha lo mas nuevo primero',
     'filtrame esto por categoria y dejame la primera',
-  ],
-  ui_start_tour: [
-    'arranca el recorrido de ventas',
-    'inicíame el tutorial',
-    'guiame con ese tour',
-    'empieza el recorrido ese',
-    'ponme la guia paso a paso',
-    'arrancame el tutorial de facturacion',
-    'dale con el recorrido guiado',
   ],
   ui_wait_for: [
     'espera a que cargue',

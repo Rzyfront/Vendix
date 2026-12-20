@@ -22,6 +22,17 @@ export interface ConversationWithMessages {
     metadata: any;
     created_at: Date;
   }>;
+  /**
+   * QUI-1295: present when a recently decided write batch in a Vex thread has
+   * no subsequent Vex reply yet (e.g. reload right after approving/cancelling).
+   * Derived on read; never persisted on `ai_conversations`.
+   */
+  pending_batch_continuation?: {
+    batch_id: string;
+    continuation: 'approved' | 'rejected';
+    /** Another turn still holds the batch: the client waits and asks again. */
+    in_flight?: boolean;
+  } | null;
 }
 
 export interface PaginatedConversations {

@@ -79,19 +79,25 @@ import { PosVariantSelectorComponent } from './pos-variant-selector/pos-variant-
 import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { PosOptionSelectorComponent } from './pos-option-selector/pos-option-selector.component';
 import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   PosOptionSelection,
   PosProductOptionGroup,
   PosProductOptionsService,
 } from '../services/pos-product-options.service';
 import { PosStockSourcingModalComponent } from './pos-stock-sourcing-modal.component';
 import { PosSerialSelectionModalComponent } from './pos-serial-selection-modal/pos-serial-selection-modal.component';
-import { PosCategoryPillsComponent } from './pos-category-pills/pos-category-pills.component';
+import {
+  PosCategoryPill,
+  PosCategoryPillsComponent,
+} from './pos-category-pills/pos-category-pills.component';
+import { CategoriesService } from '../../products/services/categories.service';
 import { MultiSelectorOption } from '../../../../../shared/components/multi-selector/multi-selector.component';
 import { SerialNumbersService } from '../../serial-numbers/services/serial-numbers.service';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { PosApiService } from '../services/pos-api.service';
 import { StockSourcingSuggestionResponse } from '../models/sourcing.model';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
+import { tableLineOptionIds } from '../models/cart.model';
 import { environment } from '../../../../../../environments/environment';
 import {
   selectAccessToken,
@@ -178,6 +184,17 @@ function isStopwordsOnlyQuery(query: string): boolean {
 /** True cuando la query trae 2+ tokens (copy de vacío multi-token, F-064). */
 function isMultiTokenQuery(query: string): boolean {
   return query.trim().split(/\s+/).filter(Boolean).length >= 2;
+}
+
+/**
+ * QUI-648 / QUI-1277 — presentación que resolvió el código escaneado, o null
+ * si el producto se agregó por toque o búsqueda.
+ */
+export function scannedPriceTierIdOf(product: {
+  scanned_price_tier_id?: number | null;
+}): number | null {
+  const id = Number(product?.scanned_price_tier_id ?? 0);
+  return Number.isFinite(id) && id > 0 ? id : null;
 }
 
 @Component({
@@ -269,11 +286,12 @@ function isMultiTokenQuery(query: string): boolean {
 
         <!-- Barra táctil de categorías (Stitch PSVERSION0001 paso 2).
              Escribe al mismo filtro category_id que el dropdown Filtros.
-             En móvil se oculta (hidden lg:block) para ganar espacio vertical. -->
-        @if (categories().length > 1) {
+             QUI-1315: las que más vende la tienda (todas, en fila
+             compacta desplazable, visible también en celular). -->
+        @if (topCategoriesStatus() === 'loading' || categoryPills().length > 1) {
           <app-pos-category-pills
-            class="hidden lg:block"
-            [categories]="categories()"
+            [categories]="categoryPills()"
+            [loading]="topCategoriesStatus() === 'loading'"
             [selectedId]="selectedCategory()?.id ?? ''"
             [totalCount]="totalResults()"
             (categorySelected)="onCategoryPillSelected($event)"
@@ -1104,7 +1122,6 @@ function isMultiTokenQuery(query: string): boolean {
 export class PosProductSelectionComponent {
   /** CP-pos-smart-search · E.1 — tamaño de página fijo de la grilla POS. */
   private static readonly GRID_PAGE_SIZE = 20;
-
   private destroyRef = inject(DestroyRef);
   readonly loading = signal(false);
   readonly searchQuery = signal('');
@@ -1112,6 +1129,15 @@ export class PosProductSelectionComponent {
   readonly selectedBrand = signal<any>(null);
   readonly filteredProducts = signal<any[]>([]);
   readonly categories = signal<any[]>([]);
+  /** QUI-1315 — categorías principales (ya ordenadas por ventas en backend). */
+  readonly topCategoryPills = signal<PosCategoryPill[]>([]);
+  readonly topCategoriesStatus = signal<'loading' | 'ready' | 'error'>(
+    'loading',
+  );
+  /** QUI-1315 — «Todos» + categorías principales de la barra compacta. */
+  readonly categoryPills = computed<PosCategoryPill[]>(() =>
+    this.resolveCategoryPills(),
+  );
   readonly brands = signal<any[]>([]);
   addingToCart = new Set<string>();
 
@@ -1349,6 +1375,7 @@ export class PosProductSelectionComponent {
     viewChild<ElementRef<HTMLButtonElement>>('loadMoreButton');
   private hostRef = inject(ElementRef);
   private productService = inject(PosProductService);
+  private categoriesService = inject(CategoriesService);
   private cartService = inject(PosCartService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
@@ -1485,6 +1512,61 @@ export class PosProductSelectionComponent {
     this.categories.set([allCategory]);
     this.selectedCategory.set(allCategory);
     this.loadCategories();
+    this.loadTopCategories();
+  }
+
+  /**
+   * QUI-1315 — mismo cálculo que la lista de Productos
+   * (`GET /store/categories/top-selling`): ventas de 90 días de la tienda;
+   * sin ventas, número de productos. Si falla, la barra sigue con las
+   * categorías de la tienda en su orden normal (no bloquea la grilla).
+   */
+  private loadTopCategories(): void {
+    this.topCategoriesStatus.set('loading');
+    this.categoriesService
+      .getTopSellingCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (top) => {
+          this.topCategoryPills.set(
+            top.map((cat) => ({ id: String(cat.id), name: cat.name })),
+          );
+          this.topCategoriesStatus.set('ready');
+        },
+        error: () => this.topCategoriesStatus.set('error'),
+      });
+  }
+
+  private resolveCategoryPills(): PosCategoryPill[] {
+    const all: PosCategoryPill = { id: '', name: 'Todos' };
+    switch (this.topCategoriesStatus()) {
+      case 'ready':
+        return [all, ...this.topCategoryPills()];
+      case 'error':
+        return [
+          all,
+          ...this.categories()
+            .filter((cat) => cat.id !== '')
+            .map((cat) => ({ id: String(cat.id), name: cat.name })),
+        ];
+      default:
+        return [all];
+    }
+  }
+
+  /**
+   * QUI-1315 — resuelve un id de categoría: primero la lista del menú
+   * Filtros (primeras 10 del backend) y, si no está, las píldoras (una
+   * categoría principal puede quedar fuera de esas 10). Sin id o sin
+   * coincidencia → «Todos».
+   */
+  private findCategory(categoryId: string): PosCategoryPill {
+    if (!categoryId) return this.categories()[0];
+    return (
+      this.categories().find((c) => c.id === categoryId) ??
+      this.categoryPills().find((c) => c.id === categoryId) ??
+      this.categories()[0]
+    );
   }
 
   private initializeBrands(): void {
@@ -2120,8 +2202,7 @@ export class PosProductSelectionComponent {
    * que el dropdown (misma señal, mismo request).
    */
   onCategoryPillSelected(categoryId: string): void {
-    const found = this.categories().find((c) => c.id === categoryId);
-    this.onSelectCategory(found ?? this.categories()[0]);
+    this.onSelectCategory(this.findCategory(categoryId));
   }
 
   onSelectBrand(brand: Brand): void {
@@ -2135,14 +2216,7 @@ export class PosProductSelectionComponent {
     const categoryId = values['category_id'] as string;
     const brandId = values['brand_id'] as string;
 
-    if (categoryId) {
-      this.selectedCategory.set(
-        this.categories().find((c) => c.id === categoryId) ||
-          this.categories()[0],
-      );
-    } else {
-      this.selectedCategory.set(this.categories()[0]);
-    }
+    this.selectedCategory.set(this.findCategory(categoryId));
 
     if (brandId) {
       this.selectedBrand.set(
@@ -2333,8 +2407,8 @@ export class PosProductSelectionComponent {
    * selector and returns true (the line is added from `onOptionsConfirmed`).
    * Returns false — and changes nothing — when there are no groups or the
    * setting is off, so the regular flow continues exactly as before.
-   * Add-ons are only sold in scheduled orders, and a table never schedules:
-   * with an open table session the product is added plain.
+   * QUI-1277: the same selector serves counter sales, open tables and scheduled
+   * orders; the server validates the same rules in every channel.
    */
   private async openOptionSelectorIfNeeded(
     product: any,
@@ -2344,23 +2418,35 @@ export class PosProductSelectionComponent {
     // QUI-1001: add-ons follow their industry rule (`products_option_groups`,
     // restaurant only); other industries add the plain product.
     if (!this.menuFilter.industryAllowsModule('products_option_groups')) return false;
-    if (this.restaurantIntegration.currentTableSession() != null) return false;
     if (product.pricing_type === 'weight' || this.requiresSerials(product)) {
       return false;
     }
     const productId = Number(product.id);
     if (!Number.isFinite(productId)) return false;
 
-    const groups = await firstValueFrom(
-      this.productOptionsService.getGroupsForProduct(productId),
-    );
+    let groups: PosProductOptionGroup[];
+    try {
+      groups = await firstValueFrom(
+        this.productOptionsService.getGroupsForProduct(productId),
+      );
+    } catch {
+      // QUI-1277: sin los grupos no se sabe si hay uno obligatorio; no se
+      // agrega el producto (la mesa ya no manda `option_ids` vacío).
+      this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+      return true;
+    }
     if (groups.length === 0) return false;
 
     // N2 (PR #1003): un pedido ya guardado no puede llevar adiciones nuevas
     // (PUT /items y el editor no las persisten). Con grupos opcionales el
     // producto entra solo, igual que en mesa; con un grupo obligatorio no se
     // puede vender sin adiciones y se avisa sin agregar nada.
-    if (this.cartService.cartState().linkedOrderId != null) {
+    // QUI-1277: la cuenta abierta de una mesa sí las recibe, por su propio
+    // endpoint (`onOptionsConfirmed`).
+    if (
+      this.cartService.cartState().linkedOrderId != null &&
+      this.linkedTableSession() == null
+    ) {
       const required = groups.some(
         (group) => group.is_required || Number(group.min_select ?? 0) > 0,
       );
@@ -2392,11 +2478,20 @@ export class PosProductSelectionComponent {
     const { product, variant } = pending;
 
     this.addingToCart.add(product.id);
+    const tableSession = this.linkedTableSession();
+    if (tableSession) {
+      this.addOptionsToOpenTable(tableSession, product, variant, selection);
+      return;
+    }
+    // QUI-1277 — el código escaneado era el de una presentación: la línea con
+    // adiciones conserva esa presentación, igual que sin selector (QUI-648).
+    const scannedTierId = scannedPriceTierIdOf(product);
     this.cartService
       .addToCart({
         product,
         quantity: 1,
         ...(variant ? { variant } : {}),
+        ...(scannedTierId != null ? { scannedPriceTierId: scannedTierId } : {}),
         option_ids: selection.option_ids,
         option_labels: selection.labels,
         ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
@@ -2414,6 +2509,54 @@ export class PosProductSelectionComponent {
         error: (error) => {
           this.addingToCart.delete(product.id);
           this.handleAddToCartError(error, product, variant ?? undefined, 1);
+        },
+      });
+  }
+
+  /** Sesión de mesa cuya cuenta es el pedido que está editando el carrito. */
+  private linkedTableSession() {
+    const orderId = this.cartService.cartState().linkedOrderId;
+    const session = this.restaurantIntegration.currentTableSession();
+    return orderId != null && session?.order_id === orderId ? session : null;
+  }
+
+  /** La cuenta ya vive en el servidor: se agrega allí y se recarga el carrito. */
+  private addOptionsToOpenTable(
+    session: { id: number; order_id: number },
+    product: any,
+    variant: PosProductVariant | null,
+    selection: PosOptionSelection,
+  ): void {
+    this.restaurantIntegration
+      .addItemsToTableSession(session.id, [
+        {
+          product_id: Number(product.id),
+          quantity: 1,
+          ...(variant ? { product_variant_id: Number(variant.id) } : {}),
+          ...(scannedPriceTierIdOf(product) != null
+            ? { price_tier_id: scannedPriceTierIdOf(product)! }
+            : {}),
+          ...tableLineOptionIds(selection.option_ids),
+          ...(selection.option_notes?.length ? { option_notes: selection.option_notes } : {}),
+        },
+      ])
+      .pipe(
+        switchMap(() => this.cartService.adoptOrder(session.order_id)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: () => {
+          this.addingToCart.delete(product.id);
+          this.toastService.success(`${product.name} agregado a la mesa`);
+          this.productAddedToCart.emit({ product, quantity: 1 });
+        },
+        error: (error) => {
+          this.addingToCart.delete(product.id);
+          this.toastService.error(
+            typeof error === 'string'
+              ? error
+              : error?.message || 'No se pudo agregar el producto a la mesa',
+          );
         },
       });
   }
@@ -2767,8 +2910,8 @@ export class PosProductSelectionComponent {
     // con esa presentación ya aplicada y no se le pregunta nada al cajero: si
     // tuviera que elegir la unidad después de pistolear, el código de barras no
     // habría resuelto nada. `PosCartService` resuelve la tarifa y la aplica.
-    const scannedTierId = Number(product.scanned_price_tier_id ?? 0);
-    if (Number.isFinite(scannedTierId) && scannedTierId > 0) {
+    const scannedTierId = scannedPriceTierIdOf(product);
+    if (scannedTierId != null) {
       this.addingToCart.add(product.id);
       this.cartService
         .addToCart({

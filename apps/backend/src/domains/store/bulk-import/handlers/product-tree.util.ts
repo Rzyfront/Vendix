@@ -1,4 +1,9 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import {
+  CELL_NULL_MARKER,
+  isNullCellText,
+  parseBooleanCell,
+} from '../../products/services/product-type-cell.util';
 import type {
   BulkImportRowIssue,
   BulkProductVariantsSummary,
@@ -66,6 +71,9 @@ export interface ParsedProductNode {
   category_names?: string[];
   description?: string;
   product_type?: string;
+  kitchen_station?: string;
+  /** QUI-1278 — texto de la celda «Entrega por KDS». */
+  kds_delivery?: string;
   track_inventory?: boolean;
   is_on_sale?: boolean;
   sale_price?: number;
@@ -86,6 +94,9 @@ export interface StoreProductRef {
   name: string;
   base_price: number;
   has_multiple_price_tiers: boolean;
+  /** Solo los lee la vista previa del handler; el árbol no los usa. */
+  product_type?: string | null;
+  kds_id?: number | null;
 }
 
 export const DIRECT_VARIANT_AXES: Array<{ field: string; label: string }> = [
@@ -403,7 +414,9 @@ export function parseBaseProductNode(
     : undefined;
 
   const trackInventory = m['track_inventory']
-    ? (parsers.parseBoolean(m['track_inventory']) ?? undefined)
+    ? (parsers.parseBoolean(m['track_inventory']) ??
+      parseBooleanCell(m['track_inventory']) ??
+      undefined)
     : undefined;
 
   const isOnSale = m['is_on_sale']
@@ -418,6 +431,11 @@ export function parseBaseProductNode(
     ? (parsers.parseMoney(m['weight']) ?? undefined)
     : undefined;
 
+  // «-» y «NULL» como en la plantilla: sin tipo, y quitar la estación.
+  const typeText = m['product_type']?.trim() ?? '';
+  const stationText = m['kitchen_station']?.trim() ?? '';
+  const kdsDeliveryText = m['kds_delivery']?.trim() ?? '';
+
   return {
     row_number: rowNumber,
     name,
@@ -429,7 +447,13 @@ export function parseBaseProductNode(
     brand_name: m['brand_name']?.trim() || undefined,
     category_names: categories,
     description: m['description']?.trim() || undefined,
-    product_type: m['product_type']?.trim() || undefined,
+    product_type: isNullCellText(typeText) ? undefined : typeText || undefined,
+    kitchen_station: isNullCellText(stationText)
+      ? CELL_NULL_MARKER
+      : stationText || undefined,
+    kds_delivery: isNullCellText(kdsDeliveryText)
+      ? CELL_NULL_MARKER
+      : kdsDeliveryText || undefined,
     track_inventory: trackInventory,
     is_on_sale: isOnSale,
     sale_price: salePrice,
@@ -592,6 +616,8 @@ export function toBulkProductPayload(node: ParsedProductNode): Record<string, un
   }
   if (node.description) payload.description = node.description;
   if (node.product_type) payload.product_type = node.product_type;
+  if (node.kitchen_station) payload.kitchen_station = node.kitchen_station;
+  if (node.kds_delivery) payload.kds_delivery = node.kds_delivery;
   if (node.track_inventory !== undefined) {
     payload.track_inventory = node.track_inventory;
   }

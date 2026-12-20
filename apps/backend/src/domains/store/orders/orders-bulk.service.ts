@@ -1123,6 +1123,15 @@ export class OrdersBulkService {
           orderBy: { id: 'desc' },
           take: 1,
         },
+        // El tiquete suma de aquí el envío y la propina devueltos, que no están
+        // en las líneas.
+        refunds: {
+          select: {
+            state: true,
+            amount: true,
+            refund_items: { select: { refund_amount: true } },
+          },
+        },
         // `id` + `name`, nada más. El emisor (razón social, NIT, dirección) y
         // el logo los resuelve `PosTicketService.generateTicketHTML` por su
         // cuenta desde el snapshot de `vendix_auth_state`, así que repetir aquí

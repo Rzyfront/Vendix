@@ -1304,6 +1304,7 @@ export class DispatchNoteEventsListener {
               ...(event.cod_cash_collection && event.user_id
                 ? { cashUserId: event.user_id }
                 : {}),
+              collectedByUserId: event.user_id ?? null,
             });
           }
           await this.orderFlowService.reconcileOrderFromDispatch(

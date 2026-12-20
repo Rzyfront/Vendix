@@ -1162,6 +1162,12 @@ export class BreadcrumbService {
       icon: 'trending-up',
     },
     {
+      path: '/admin/customers/pipeline/manage',
+      title: 'Gestionar pipelines',
+      parent: 'Pipeline',
+      icon: 'git-branch',
+    },
+    {
       path: '/admin/customers/tasks',
       title: 'Tareas',
       parent: 'Clientes',
@@ -1579,19 +1585,19 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/journal-entries',
-      title: 'Asientos Contables',
+      title: 'Movimientos contables',
       parent: 'Contabilidad',
       icon: 'list',
     },
     {
       path: '/admin/accounting/fiscal-periods',
-      title: 'Periodos Fiscales',
+      title: 'Meses contables',
       parent: 'Contabilidad',
       icon: 'calendar',
     },
     {
       path: '/admin/accounting/chart-of-accounts',
-      title: 'Plan de Cuentas',
+      title: 'Catálogo de cuentas (PUC)',
       parent: 'Contabilidad',
       icon: 'sitemap',
     },
@@ -1603,20 +1609,20 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/configuration',
-      title: 'Configuración Contable',
+      title: 'Contabilización automática',
       parent: 'Contabilidad',
       icon: 'settings',
     },
     {
       path: '/admin/accounting/configuration/mappings',
-      title: 'Mapeo de Cuentas',
-      parent: 'Configuración Contable',
+      title: 'Cuentas por tipo de movimiento',
+      parent: 'Contabilización automática',
       icon: 'link',
     },
     {
       path: '/admin/accounting/configuration/flows',
-      title: 'Flujos Contables',
-      parent: 'Configuración Contable',
+      title: 'Movimientos automáticos',
+      parent: 'Contabilización automática',
       icon: 'activity',
     },
     {
@@ -1657,13 +1663,13 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/taxes/withholding/concepts',
-      title: 'Conceptos de retención',
+      title: 'Tipos de retención',
       parent: 'Retenciones y declaraciones',
       icon: 'file-text',
     },
     {
       path: '/admin/accounting/taxes/withholding/calculations',
-      title: 'Retenciones calculadas',
+      title: 'Retenciones aplicadas',
       parent: 'Retenciones y declaraciones',
       icon: 'calculator',
     },
@@ -1681,13 +1687,13 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/taxes/exogenous',
-      title: 'Info Exógena',
+      title: 'Reporte anual a la DIAN (exógena)',
       parent: 'Retenciones y declaraciones',
       icon: 'file-text',
     },
     {
       path: '/admin/accounting/taxes/ica',
-      title: 'ICA Municipal',
+      title: 'Tarifas de industria y comercio (ICA)',
       parent: 'Retenciones y declaraciones',
       icon: 'landmark',
     },
@@ -1717,7 +1723,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/reports/trial-balance',
-      title: 'Balance de Comprobación',
+      title: 'Cuadre de cuentas (balance de prueba)',
       parent: 'Reportes',
       icon: 'file-text',
     },
@@ -1735,7 +1741,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/reports/general-ledger',
-      title: 'Libro Mayor',
+      title: 'Saldos por cuenta (mayor)',
       parent: 'Reportes',
       icon: 'file-text',
     },
@@ -1749,7 +1755,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/fiscal/audit',
-      title: 'Auditoría fiscal',
+      title: 'Historial y soportes',
       parent: 'Operación fiscal',
       icon: 'shield-check',
     },

@@ -21,6 +21,7 @@ describe('CategoriesController', () => {
     findOne: jest.fn(),
     update: jest.fn(),
     remove: jest.fn(),
+    getTopSelling: jest.fn(),
   };
 
   const mockResponseService = {
@@ -584,6 +585,46 @@ describe('CategoriesController', () => {
         controller.remove(categoryId, mockRequest as any),
       ).rejects.toThrow();
       expect(mockResponseService.error).not.toHaveBeenCalled();
+    });
+  });
+  /** QUI-1315 — categorías principales para los filtros rápidos de productos. */
+  describe('topSelling', () => {
+    it('returns the top-selling categories of the store with the requested limit', async () => {
+      const top = [{ id: 2, name: 'Postres', product_count: 3 }];
+      mockCategoriesService.getTopSelling.mockResolvedValue(top);
+      mockResponseService.success.mockReturnValue({ success: true, data: top });
+
+      const result = await controller.topSelling({ limit: 8 });
+
+      expect(mockCategoriesService.getTopSelling).toHaveBeenCalledWith(8);
+      expect(mockResponseService.success).toHaveBeenCalledWith(
+        top,
+        'Categorías principales obtenidas exitosamente',
+      );
+      expect(result).toEqual({ success: true, data: top });
+    });
+
+    it('passes no limit when the query omits it, so every category is returned', async () => {
+      const top = [{ id: 2, name: 'Postres', product_count: 3 }];
+      mockCategoriesService.getTopSelling.mockResolvedValue(top);
+      mockResponseService.success.mockReturnValue({ success: true, data: top });
+
+      await controller.topSelling({});
+
+      expect(mockCategoriesService.getTopSelling).toHaveBeenCalledWith(
+        undefined,
+      );
+    });
+
+    it('is registered before `:id`, so `top-selling` never reaches ParseIntPipe', () => {
+      const methods = Object.getOwnPropertyNames(CategoriesController.prototype);
+      expect(methods.indexOf('topSelling')).toBeGreaterThan(-1);
+      expect(methods.indexOf('topSelling')).toBeLessThan(
+        methods.indexOf('findOne'),
+      );
+      expect(
+        Reflect.getMetadata('path', CategoriesController.prototype.topSelling),
+      ).toBe('top-selling');
     });
   });
 });

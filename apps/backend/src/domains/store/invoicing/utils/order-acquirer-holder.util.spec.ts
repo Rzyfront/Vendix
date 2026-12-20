@@ -3,7 +3,9 @@ import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
   holderCurrentData,
+  isCfOverridable,
   isGuestCheckoutOrder,
+  isUnidentifiedHolder,
 } from './order-acquirer-holder.util';
 
 const user = (over: Record<string, unknown> = {}) => ({
@@ -113,6 +115,70 @@ describe('order-acquirer-holder util', () => {
       },
     );
 
+    describe('QUI-1227 — datos de facturación dados en el checkout', () => {
+      const sent = (over: Record<string, unknown> = {}) => ({
+        status: 'completed',
+        document_type: 'NIT',
+        document_number: '900123456',
+        legal_name: 'ACME SAS',
+        first_name: 'Ana',
+        last_name: null,
+        ...over,
+      });
+
+      it('NIT con razón social y cliente vinculado por correo → factura a la empresa, no a la ficha', () => {
+        const order = { is_guest_checkout: true, users: user(), invoice_data_requests: [sent()] };
+        expect(buildDeclaredAcquirer(order).source).toBe('guest_request');
+        expect(evaluateOrderHolder(order)).toMatchObject({
+          source: 'guest_request',
+          rail: 'nominative',
+          name: 'ACME SAS',
+          document_type: 'NIT',
+          document_number: '900123456',
+          verification_digit: null,
+          issue: null,
+        });
+      });
+
+      it('CC con nombre y apellido sin cliente vinculado → factura a la persona', () => {
+        const order = {
+          is_guest_checkout: true,
+          users: null,
+          invoice_data_requests: [
+            sent({ document_type: 'CC', document_number: '1098765432', legal_name: null, first_name: 'Ana', last_name: 'Gómez' }),
+          ],
+        };
+        expect(evaluateOrderHolder(order)).toMatchObject({
+          source: 'guest_request',
+          rail: 'nominative',
+          name: 'Ana Gómez',
+          document_number: '1098765432',
+        });
+      });
+
+      it('sin datos de facturación (solicitud pendiente) → Consumidor final', () => {
+        const order = {
+          is_guest_checkout: true,
+          users: user(),
+          invoice_data_requests: [sent({ status: 'pending', document_type: null, document_number: null, legal_name: null })],
+        };
+        expect(evaluateOrderHolder(order)).toMatchObject({ source: 'none', rail: 'final_consumer', issue: null });
+      });
+
+      it('el cliente dueño de ese documento (enlazado por processRequest) sigue siendo el titular', () => {
+        const order = {
+          is_guest_checkout: true,
+          users: user({ document_type: 'NIT', document_number: '900123456', legal_name: 'ACME S.A.S.', verification_digit: '7' }),
+          invoice_data_requests: [sent()],
+        };
+        expect(evaluateOrderHolder(order)).toMatchObject({
+          source: 'customer',
+          name: 'ACME S.A.S.',
+          verification_digit: '7',
+        });
+      });
+    });
+
     it('a customer order without the flag keeps using the profile', () => {
       const order = { is_guest_checkout: false, users: user(), invoice_data_requests: [] };
       expect(isGuestCheckoutOrder(order)).toBe(false);
@@ -190,6 +256,29 @@ describe('order-acquirer-holder util', () => {
       });
       expect(h.issue?.message).toContain('Juan');
       expect(h.issue?.message).toContain('número de documento');
+    });
+
+    /**
+     * QUI-1320 — un cliente creado en el POS o en Órdenes solo con el nombre
+     * (sin apellido ni documento, como lo guarda `CustomersService.create`)
+     * es un comprador no identificado: su venta pagada se factura a
+     * Consumidor final sin preguntar y sin error de la DIAN.
+     */
+    it('QUI-1320: cliente solo con el nombre → Consumidor final, comprador no identificado', () => {
+      const h = evaluateOrderHolder({
+        users: user({
+          first_name: 'Ana',
+          last_name: '',
+          document_type: null,
+          document_number: null,
+        }),
+        invoice_data_requests: [],
+      });
+      expect(h.rail).toBe('final_consumer');
+      expect(h.document_number).toBe('222222222222');
+      expect(h.issue?.code).toBe('missing_document_number');
+      expect(isUnidentifiedHolder(h.issue)).toBe(true);
+      expect(isCfOverridable(h.issue)).toBe(true);
     });
 
     it('customer missing both: reports both fields, document number code first', () => {

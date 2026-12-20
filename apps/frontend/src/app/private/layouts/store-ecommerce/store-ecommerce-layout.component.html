@@ -1,7 +1,7 @@
 <div
   class="ecommerce-layout"
-  [class.ecommerce-layout--table-bar]="table_context.isActive()"
-  [class.ecommerce-layout--mini-bar]="show_cart_mini_bar()"
+  [class.ecommerce-layout--bottom-bar]="bottom_bar_height() > 0"
+  [style.--store-bottom-bar-height.px]="bottom_bar_height()"
 >
   <!-- Header -->
   <header class="ecommerce-header">
@@ -225,9 +225,14 @@
     </div>
   </header>
 
+  <!-- QUI-1292: filtros rápidos por categoría (solo con la opción encendida) -->
+  @if (quick_filters_enabled()) {
+  <app-quick-filters-bar [current_url]="current_url()"></app-quick-filters-bar>
+  }
+
   <!-- QR Table Banner (dine-in QR flow only) -->
   @if (table_context.isActive()) {
-  <div class="table-banner" [class.table-banner--open-tab]="table_context.isOpenTab()"
+  <div appBottomBarClearance class="table-banner" [class.table-banner--open-tab]="table_context.isOpenTab()"
        [class.table-banner--require-staff]="table_context.isRequireStaff()"
        [attr.data-currency]="currency_code()">
     <div class="table-banner-content">
@@ -563,10 +568,15 @@
   </footer>
 
   @if (show_cart_mini_bar()) {
-  <app-cart-mini-bar
+  <app-cart-bar
     [cart]="cart()"
+    [isAuthenticated]="is_authenticated()"
+    [requiresRegistration]="cart_bar_requires_registration()"
+    [whatsappEnabled]="cart_bar_whatsapp_enabled()"
+    [showTaxes]="cart_bar_show_taxes()"
+    [maxQuantity]="max_quantity_per_item()"
     (checkout)="onMiniBarCheckout()"
-    (viewCart)="goToCart()"
+    (whatsapp)="onCartBarWhatsapp()"
   />
   }
 </div>
@@ -746,6 +756,9 @@
             </div>
             <div class="bill-panel__item-info">
               <span class="bill-panel__item-name">{{ item.name }}</span>
+              @for (addon of item.addons ?? []; track $index) {
+              <span class="bill-panel__item-meta">+ {{ addon }}</span>
+              }
               <span class="bill-panel__item-meta"><span class="sr-only">Cantidad y precio unitario: </span>× {{ item.quantity }} · {{ item.unit_price_gross ?? item.unit_price | currency }}</span>
             </div>
             <span class="bill-panel__item-total"><span class="sr-only">Total de línea: </span>{{ item.line_total_gross ?? item.total | currency }}</span>
@@ -861,7 +874,7 @@
   @if (cart(); as cart) {
   @if (cart.items.length > 0) {
   <ul class="move-cart-items">
-    @for (item of cart.items; track item.id) {
+    @for (item of cart.items; track cartLineKeyOf(item)) {
     <li class="move-cart-item">
       <span class="move-cart-item__name">{{ item.product.name }}</span>
       <span class="move-cart-item__qty">× {{ item.quantity }}</span>

@@ -40,6 +40,9 @@ import {
  *   POST  /store/customers/crm/conversations/:id/close
  *   POST  /store/customers/crm/conversations/:id/reopen
  *   PATCH /store/customers/crm/conversations/:id/assign
+ *   GET   /store/customers/crm/conversations/:id/agent         AI state (QUI-1215)
+ *   POST  /store/customers/crm/conversations/:id/agent/pause   stop the AI in the chat
+ *   POST  /store/customers/crm/conversations/:id/agent/resume  give the chat back to the AI
  *
  * Without `store:crm_inbox:assign` a user only sees what is assigned to them;
  * the service applies that rule, the guard only checks the permission.
@@ -122,7 +125,9 @@ export class CrmConversationsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateCrmNoteDto,
   ) {
-    return this.response.created(await this.service.addNote(id, dto.body));
+    return this.response.created(
+      await this.service.addNote(id, dto.body, dto.client_request_id),
+    );
   }
 
   @Post(':id/read')
@@ -144,6 +149,26 @@ export class CrmConversationsController {
   @Permissions('store:crm_inbox:manage')
   async reopen(@Param('id', ParseIntPipe) id: number) {
     return this.response.success(await this.service.reopen(id));
+  }
+
+  @Get(':id/agent')
+  @Permissions('store:crm_inbox:read')
+  async agentState(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.agentStateOf(id));
+  }
+
+  @Post(':id/agent/pause')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:crm_inbox:manage')
+  async pauseAgent(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.pauseAgent(id), 'IA en pausa en este chat');
+  }
+
+  @Post(':id/agent/resume')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:crm_inbox:manage')
+  async resumeAgent(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.service.resumeAgent(id), 'La IA retoma este chat');
   }
 
   @Patch(':id/assign')

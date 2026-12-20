@@ -13,6 +13,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
 import type { TooltipColor } from '../tooltip/tooltip.component';
 import {
   ItemListCardConfig,
+  ItemListDetailField,
   ItemListSize,
   RowSelectionState,
   TableAction,
@@ -259,6 +260,10 @@ export class ItemListComponent {
       return field.transform(value, item);
     }
     return String(value);
+  }
+
+  getDetailValueClass(item: any, field: ItemListDetailField): string {
+    return field.valueClass?.(this.getNestedValue(item, field.key), item) ?? '';
   }
 
   getInfoIcon(item: any, field: any): string | undefined {

@@ -9,25 +9,34 @@ import { OrgDianConfigService } from '../../../organization/invoicing/dian-confi
  * a second store of the organization (FISCAL_NIT_DUPLICATE, P-F5.1 = A).
  */
 describe('DianConfigService — F5 hard blocks (A1)', () => {
-  const build = (overrides: { config?: any; siblings?: any[]; storeName?: string | null } = {}) => {
+  const build = (
+    overrides: { config?: any; siblings?: any[]; storeName?: string | null; identityNit?: string } = {},
+  ) => {
+    const client: any = {
+      dian_configurations: {
+        findMany: jest.fn().mockResolvedValue(overrides.siblings ?? []),
+      },
+      // C7a: NIT/DV/tipo salen de la identidad fiscal de la tienda.
+      stores: {
+        findFirst: jest.fn().mockResolvedValue({
+          tax_id: overrides.identityNit ?? '900123456',
+          nit_type: null,
+          store_settings: null,
+        }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.storeName === null ? null : { name: overrides.storeName ?? 'Tienda Norte' },
+          ),
+      },
+    };
     const prisma: any = {
       dian_configurations: {
         findFirst: jest.fn().mockResolvedValue(overrides.config ?? null),
         update: jest.fn().mockImplementation(({ data }) => ({ ...overrides.config, ...data })),
         create: jest.fn(),
       },
-      withoutScope: jest.fn(() => ({
-        dian_configurations: {
-          findMany: jest.fn().mockResolvedValue(overrides.siblings ?? []),
-        },
-        stores: {
-          findUnique: jest
-            .fn()
-            .mockResolvedValue(
-              overrides.storeName === null ? null : { name: overrides.storeName ?? 'Tienda Norte' },
-            ),
-        },
-      })),
+      withoutScope: jest.fn(() => client),
     };
     const fiscalScope: any = {
       requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
@@ -117,6 +126,7 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       const { service, prisma } = build({
         config: storeConfig,
         siblings: [{ nit: '811999888', store_id: 3 }],
+        identityNit: '811999888',
       });
 
       const error: any = await service.update(10, { nit: '811999888' } as any).catch((e) => e);
@@ -133,7 +143,8 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
 
       await service.update(10, { name: 'Renombrada', nit: '900.123.456' } as any);
 
-      expect(prisma.withoutScope).not.toHaveBeenCalled();
+      // Solo se lee la identidad: la comparación entre tiendas no corre.
+      expect(prisma.withoutScope().dian_configurations.findMany).not.toHaveBeenCalled();
       expect(prisma.dian_configurations.update).toHaveBeenCalledTimes(1);
     });
   });
@@ -254,6 +265,9 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
           findFirst: jest.fn().mockResolvedValue(config),
           update: jest.fn().mockImplementation(({ data }) => ({ ...config, ...data })),
         },
+        // C7 (r1 H20): editar re-deriva el NIT de la identidad; sin identidad
+        // la fila conserva el suyo.
+        organizations: { findUnique: jest.fn().mockResolvedValue(null) },
       };
       const prisma: any = { withoutScope: jest.fn(() => client) };
       const service = new OrgDianConfigService(

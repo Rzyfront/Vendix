@@ -104,6 +104,11 @@ export interface TableSessionSummary {
   paid_at?: string | Date | null;
   closed_at: string | Date | null;
   guest_count: number | null;
+  /**
+   * QUI-1316 — a quién pertenece la cuenta (alias o cliente registrado), solo
+   * en `GET /store/tables/floor-map`. `null` = consumidor final.
+   */
+  customer_label?: string | null;
 }
 
 export interface TableSession {
@@ -231,6 +236,13 @@ export interface TableSessionOrderItem {
    * C3 — nota de preparación por línea
    */
   notes?: string | null;
+  /** QUI-1277 — adiciones de la línea (el precio ya va incluido en ella). */
+  order_item_options?: Array<{
+    option_id: number | null;
+    group_name: string;
+    option_name: string;
+    note: string | null;
+  }>;
   /**
    * QUI-653 — el item se empaca y el cliente se lo lleva, aunque siga
    * perteneciendo a la cuenta de esta mesa. La cabecera marca "pedido mixto"
@@ -248,6 +260,8 @@ export interface TableSessionOrderItem {
    */
   delivered_at: string | null;
   delivered_by_user_id: number | null;
+  /** QUI-1304 — hora en que la línea entró a la cuenta («Mis entregas» ordena por antigüedad). */
+  created_at?: string | null;
   /**
    * carril D / lina — D2: soft cancel por línea. El ítem NO se borra:
    * queda VISIBLE marcado como cancelado pero EXCLUIDO del total
@@ -286,6 +300,8 @@ export interface TableSessionOrderItem {
  */
 export interface KitchenTicketItemRef {
   id: number;
+  /** QUI-1278 — línea de un producto que no se prepara («Por entregar»). */
+  is_delivery_only?: boolean;
   status: KitchenTicketItemRefStatus;
   kitchen_ticket_id: number;
   kitchen_ticket?: {
@@ -293,6 +309,8 @@ export interface KitchenTicketItemRef {
     status: string;
     daily_number: number | null;
     fired_at: string | Date;
+    /** QUI-1304 — estación (KDS) que prepara el ticket: «Cocina», «Barra». */
+    station_name?: string | null;
   };
 }
 
@@ -355,6 +373,13 @@ export interface OpenTableSessionDto {
   table_id: number;
   guest_count?: number;
   customer_id?: number;
+  /**
+   * QUI-1316 — nombre breve de referencia («Señora de rojo»), máx. 40. Se guarda
+   * en `orders.customer_alias` sin crear un cliente; excluyente con `customer_id`.
+   */
+  customer_alias?: string;
+  /** QUI-1284 — código de vendedor; el servidor resuelve a quién pertenece. */
+  seller_code?: string;
 }
 
 export interface AddItemsToTableSessionDto {
@@ -381,6 +406,9 @@ export interface TableSessionAddItem {
    * default del backend es null.
    */
   notes?: string;
+  /** QUI-1277 — adiciones elegidas; el servidor valida reglas y precio. */
+  option_ids?: number[];
+  option_notes?: Array<{ option_id: number; note: string }>;
 }
 
 export type SplitMode = 'equal' | 'custom';
@@ -581,6 +609,8 @@ export interface TablePaymentLeg {
 
 export interface PayTableSessionDto {
   table_session_id: number;
+  /** QUI-1284 — código de vendedor digitado al cobrar. */
+  seller_code?: string;
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;

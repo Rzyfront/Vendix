@@ -26,7 +26,10 @@ import {
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
-import { selectStoreSettings } from '../../../../core/store/auth/auth.selectors';
+import {
+  selectStoreSettings,
+  selectUserStore,
+} from '../../../../core/store/auth/auth.selectors';
 import { ShippingMethodsService } from '../settings/shipping/services/shipping-methods.service';
 import { EcommerceService } from './services/ecommerce.service';
 import { ProductService } from '../products/services/product.service';
@@ -43,6 +46,7 @@ import {
   SliderImage,
   SliderPhoto,
 } from './interfaces';
+import { catalogPayload } from './utils/quick-filters-payload.util';
 import type { SliderActionType } from './interfaces';
 import { FooterSettingsFormComponent } from './components/footer-settings-form';
 import { StoreShareModalComponent } from './components/store-share-modal';
@@ -61,9 +65,6 @@ import {
   ImageSourceModalComponent,
 } from '../../../../shared/components';
 import { dataUrlToFile } from '../../../../shared/utils';
-import { TourModalComponent } from '../../../../shared/components/tour/tour-modal/tour-modal.component';
-import { TourService } from '../../../../shared/components/tour/services/tour.service';
-import { ECOMMERCE_TOUR_CONFIG } from '../../../../shared/components/tour/configs/ecommerce-tour.config';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { Product, ProductState } from '../products/interfaces';
@@ -190,7 +191,6 @@ export function crossSellMaxItemsValidator(
     TextareaComponent,
     FooterSettingsFormComponent,
     StoreShareModalComponent,
-    TourModalComponent,
     ImageSourceModalComponent,
   ],
   templateUrl: './ecommerce.component.html',
@@ -283,11 +283,7 @@ export class EcommerceComponent {
   private store = inject(Store);
   private router = inject(Router);
   private shippingMethodsService = inject(ShippingMethodsService);
-  private tourService = inject(TourService);
   private destroyRef = inject(DestroyRef);
-  // Tour
-  readonly showTourModal = signal(false);
-  readonly ecommerceTourConfig = ECOMMERCE_TOUR_CONFIG;
 
   // Currencies for selector
   // Mode detection
@@ -298,6 +294,8 @@ export class EcommerceComponent {
   settingsForm: FormGroup = this.createForm();
   readonly isLoading = signal(false);
   isSaving = signal(false);
+  /** Valor guardado de `catalog.enable_quick_filters`; ver `catalogPayload`. */
+  private savedQuickFilters = false;
   hasShippingMethods = signal<boolean | null>(null);
 
   private readonly formValueSignal = toSignal(
@@ -412,6 +410,30 @@ export class EcommerceComponent {
    * para que el comercio vea y conserve lo que eligió.
    */
   readonly crossSellProductOptions = signal<SelectorOption[]>([]);
+  /** QUI-1310: opciones del logo del slider. */
+  readonly sliderLogoShapeOptions: SelectorOption[] = [
+    { value: 'circle', label: 'Circular' },
+    { value: 'rounded', label: 'Semicuadrada' },
+  ];
+  readonly sliderLogoPositionOptions: SelectorOption[] = [
+    { value: 'left', label: 'Izquierda' },
+    { value: 'right', label: 'Derecha' },
+  ];
+  /** Zoneless: se lee del valor del formulario como señal, no de `.value`. */
+  readonly sliderProfileLogoEnabled = computed(
+    () => this.formValueSignal()?.slider?.profile_logo?.enabled === true,
+  );
+  /** Tienda de la sesión (su `logo_url` es el logo propio de la tienda). */
+  private readonly userStore = this.store.selectSignal(selectUserStore);
+  /**
+   * QUI-1310: hay un logo que el slider puede mostrar: el de Inicio o el
+   * logo propio de la tienda (la tienda en línea usa los dos, nunca el de
+   * Vendix). Sin ninguno, el panel avisa que hay que subirlo.
+   */
+  readonly hasStoreLogo = computed(
+    (): boolean => !!this.logoPreview() || !!this.userStore()?.logo_url,
+  );
+
   readonly sliderActionOptions: Array<{
     value: SliderActionType;
     label: string;
@@ -550,7 +572,6 @@ export class EcommerceComponent {
   });
 
   constructor() {
-    this.checkAndStartEcommerceTour();
     this.setupWhatsappPrefixEnforcement();
     this.loadSettings();
     this.loadSliderTargetOptions();
@@ -596,6 +617,13 @@ export class EcommerceComponent {
       slider: this.fb.group({
         enable: [false],
         photos: this.fb.array([]),
+        // QUI-1310: logo de la tienda como foto de perfil del slider.
+        // Apagado por defecto; circular y a la izquierda si se activa.
+        profile_logo: this.fb.group({
+          enabled: [false],
+          shape: ['circle'],
+          position: ['left'],
+        }),
       }),
 
       // Secciones del inicio
@@ -663,6 +691,8 @@ export class EcommerceComponent {
         enable_sale_unit_selector: [false],
         // Opt-in: apagado por defecto (indicador ~X min en vitrina).
         show_preparation_time: [false],
+        // QUI-1292: filtros rápidos bajo el navbar. Apagado por defecto.
+        enable_quick_filters: [false],
       }),
 
       // Carrito
@@ -683,6 +713,8 @@ export class EcommerceComponent {
         require_registration: [false],
         allow_guest_booking: [false],
         require_payment_receipt: [false],
+        // QUI-1227: impuestos en el detalle del carrito. Oculto por defecto.
+        show_tax_breakdown: [false],
         // QUI-1138: «¿Se te olvidó algo?» antes de pagar. Apagado por defecto.
         cross_sell: this.fb.group({
           enabled: [false],
@@ -781,6 +813,9 @@ export class EcommerceComponent {
   get showPreparationTimeControl() {
     return this.catalogGroup.get('show_preparation_time') as any;
   }
+  get enableQuickFiltersControl(): FormControl<boolean> {
+    return this.catalogGroup.get('enable_quick_filters') as FormControl<boolean>;
+  }
 
   // Cart
   get cartExpirationHoursControl() {
@@ -811,6 +846,9 @@ export class EcommerceComponent {
   }
   get requirePaymentReceiptControl() {
     return this.checkoutGroup.get('require_payment_receipt') as any;
+  }
+  get showTaxBreakdownControl(): FormControl<boolean> {
+    return this.checkoutGroup.get('show_tax_breakdown') as FormControl<boolean>;
   }
   get crossSellGroup(): FormGroup {
     return this.checkoutGroup.get('cross_sell') as FormGroup;
@@ -923,6 +961,8 @@ export class EcommerceComponent {
             this.isEditMode.set(true);
             this.isSetupMode.set(false);
             this.settingsForm.patchValue(response.config);
+            this.savedQuickFilters =
+              response.config.catalog?.enable_quick_filters === true;
             this.hydrateWelcomeSection(response.config);
 
             // Pre-fill confirm_whatsapp_number from saved number
@@ -1735,6 +1775,10 @@ export class EcommerceComponent {
     const settings: EcommerceSettings = {
       ...this.settingsForm.value,
       ...(footerSaved ? {} : { footer: this.footerSettings() }),
+      catalog: catalogPayload(
+        this.settingsForm.value.catalog,
+        this.savedQuickFilters,
+      ),
       checkout: checkoutPayload,
       inicio: {
         ...this.settingsForm.value.inicio,
@@ -1771,6 +1815,8 @@ export class EcommerceComponent {
 
           this.toastService.success(message);
           this.settingsForm.markAsPristine();
+          this.savedQuickFilters =
+            settings.catalog?.enable_quick_filters === true;
 
           // If we were in setup mode, transition to edit mode
           if (this.isSetupMode()) {
@@ -2022,18 +2068,6 @@ export class EcommerceComponent {
       this.toastService.success(
         'Colores sincronizados desde el branding de la tienda',
       );
-    }
-  }
-
-  /**
-   * Check and start ecommerce tour for first-time users
-   */
-  private checkAndStartEcommerceTour(): void {
-    const tourId = 'ecommerce-config-first-visit';
-    if (this.tourService.canShowTour(tourId)) {
-      setTimeout(() => {
-        this.showTourModal.set(true);
-      }, 1500);
     }
   }
 }

@@ -16,6 +16,7 @@ import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
 import { CrmInboxModule } from './customers/crm/conversations/crm-inbox.module';
+import { CrmContactLinkModule } from './customers/crm/contact-link/crm-contact-link.module';
 import { CustomerCrmModule } from './customers/crm/customer-crm.module';
 import { TemplateFlowsModule } from './template-flows/template-flows.module';
 import { EmailVexDesignModule } from './email-vex-design/email-vex-design.module';
@@ -39,6 +40,7 @@ import { QuotationProfilesModule } from './backend-quotations-profiles/quotation
 import { ContractsModule } from './contracts/contracts.module';
 import { CashRegistersModule } from './cash-registers/cash-registers.module';
 import { KdsModule } from './kds/kds.module';
+import { KdsVoiceModule } from './kds/voice/kds-voice.module';
 import { LayawayModule } from './layaway/layaway.module';
 import { DocumentsModule } from './documents/documents.module';
 import { DocumentChecksModule } from './documents/checks/document-checks.module';
@@ -130,6 +132,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     SettingsModule,
     CustomersModule,
     CrmInboxModule,
+    CrmContactLinkModule,
     CustomerCrmModule,
     TemplateFlowsModule,
     EmailVexDesignModule,
@@ -153,6 +156,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ContractsModule,
     CashRegistersModule,
     KdsModule,
+    KdsVoiceModule,
     LayawayModule,
     WorkflowsModule,
     DocumentsModule,

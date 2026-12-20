@@ -1,4 +1,4 @@
-import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
+import { Component, Directive, Pipe, PipeTransform, TemplateRef, Type, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ReactiveFormsModule } from '@angular/forms';
@@ -7,11 +7,15 @@ import { Subject, of } from 'rxjs';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { PosCheckoutShellComponent } from './pos-checkout-shell.component';
+import {
+  CUSTOMER_QUICK_EDIT_PENDING_HINT,
+  PosCheckoutShellComponent,
+} from './pos-checkout-shell.component';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
+import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
@@ -31,6 +35,7 @@ import { shouldAutoPrintDispatchTicket } from '../../../../../../shared/services
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
+import { PosSellerCodeService } from '../../services/pos-seller-code.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { PosShippingService } from '../../services/pos-shipping.service';
 
@@ -125,6 +130,13 @@ class EntregaStub {
   }
 }
 
+/** QUI-1284 — campo del código de vendedor (solo en «guardar borrador»). */
+@Component({ selector: 'app-pos-seller-code-field', standalone: true, template: `` })
+class SellerCodeFieldStub {
+  readonly orderId = input<number | null>(null);
+  readonly disabled = input(false);
+}
+
 @Component({ selector: 'app-pos-payment-step', standalone: true, template: `` })
 class PaymentStub {
   readonly cartState = input<unknown>(null);
@@ -133,6 +145,8 @@ class PaymentStub {
   readonly tableId = input<number | null>(null);
   readonly fulfillment = input('entrega');
   readonly sessionId = input<number | null>(null);
+  readonly sellerOrderId = input<number | null>(null);
+  readonly askSellerWithoutOwner = input(false);
   readonly isAnonymous = input(false);
   readonly isAlias = input(false);
   readonly customerAlias = input('');
@@ -175,6 +189,9 @@ class PaymentStub {
   triggerSubmit(): void {}
   requestSubmit(): void {
     this.triggerSubmit();
+  }
+  focusSellerCode(): boolean {
+    return false;
   }
 }
 
@@ -282,6 +299,11 @@ class ShippingQuoteNoticeStub {
   readonly manualAmountChange = output<number>();
 }
 
+@Component({ selector: 'app-station-deposit-legend', standalone: true, template: `` })
+class StationDepositLegendStub {
+  readonly legend = input<unknown>(null);
+}
+
 @Component({ selector: 'app-spinner', standalone: true, template: `` })
 class SpinnerStub {
   readonly size = input('md');
@@ -308,6 +330,16 @@ class CustomerSelectorStub {
   hasFormIdentifiers(): boolean {
     return false;
   }
+}
+
+@Component({ selector: 'app-pos-customer-quick-edit', standalone: true, template: `<div data-testid="customer-quick-edit-stub"></div>` })
+class CustomerQuickEditStub {
+  readonly customer = input<PosCustomer | null>(null);
+  readonly canEditBillingAddress = input<boolean>(true);
+  readonly saving = signal(false);
+  readonly saved = output<PosCustomer>();
+  readonly partiallySaved = output<PosCustomer>();
+  readonly cancelled = output<void>();
 }
 
 @Component({ selector: 'app-address-form-fields', standalone: true, template: `` })
@@ -369,9 +401,13 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   let settingsMock: { pos: () => any; checkout: () => null };
   let posSettings: WritableSignal<any>;
   let restaurantMode: WritableSignal<boolean>;
+  let authPermissions: WritableSignal<string[]>;
+  let authRoles: WritableSignal<string[]>;
   /** Store industries seen by the industry helper of the menu (QUI-1001). */
   let industryAllowsScheduled: WritableSignal<boolean>;
   /** QUI-576 — certificado de retención del cliente (el real inyecta HttpClient). */
+  // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+  let sellerCodeMock: { ready: () => boolean; payload: () => object; clear: jasmine.Spy };
   let certificateMock: {
     pendingFile: WritableSignal<File | null>;
     finishSale: jasmine.Spy;
@@ -474,7 +510,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     closest: () => null,
   };
 
-  beforeEach(async () => {
+  /** Monta el shell; el `app-modal` real solo donde se prueban sus propios listeners. */
+  const mountShell = async (modal: Type<unknown> = ModalStub): Promise<void> => {
     // El mock lee una señal: los computed del shell que hacen short-circuit
     // antes de leer señales solo se invalidan por deps reactivas.
     restaurantMode = signal(false);
@@ -484,6 +521,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       hasOpenTableSession: () => false,
     };
     posSettings = signal(null);
+    authPermissions = signal<string[]>([]);
+    authRoles = signal<string[]>([]);
     settingsMock = { pos: () => posSettings(), checkout: () => null };
     industryAllowsScheduled = signal(true);
     scheduledMock = {
@@ -504,6 +543,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       activate: () => scheduledMock.active.set(true),
     };
 
+    sellerCodeMock = { ready: () => true, payload: () => ({}), clear: jasmine.createSpy('clear') };
     certificateMock = {
       pendingFile: signal<File | null>(null),
       finishSale: jasmine.createSpy('finishSale'),
@@ -516,11 +556,18 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
           provide: AuthFacade,
-          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(true), userPermissions: signal([]) },
+          useValue: {
+            activeFiscalAreas: signal([]),
+            isHospitality: signal(false),
+            isRestaurant: signal(true),
+            userPermissions: authPermissions,
+            userRoles: authRoles,
+          },
         },
         { provide: StoreSettingsFacade, useValue: settingsMock },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        { provide: PosSellerCodeService, useValue: sellerCodeMock },
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
@@ -545,14 +592,17 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.overrideComponent(PosCheckoutShellComponent, {
       set: {
         imports: [
-          ModalStub,
+          modal,
           StepsLineStub,
           IconStub,
           SpinnerStub,
+          StationDepositLegendStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
@@ -571,7 +621,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
     wireStubs();
     fixture.detectChanges();
-  });
+  };
+
+  beforeEach(() => mountShell());
 
   it('offers alias for delivery while leaving anonymous delivery disabled', () => {
     posSettings.set({ allow_alias_sales: true });
@@ -644,6 +696,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(args[2]).toBe('Portería torre B');
     expect(args[3].shippingAddressId).toBeUndefined();
     expect(args[3].shippingAddress.address_line1).toBe('Calle 1');
+  });
+
+  it('QUI-1284: al salir del cobro sin cobrar, el código de vendedor no pasa a la siguiente venta', () => {
+    sellerCodeMock.clear.calls.reset();
+    fixture.destroy();
+    expect(sellerCodeMock.clear).toHaveBeenCalledTimes(1);
   });
 
   it('→ en paso intermedio llama a Siguiente con source arrows y no cobra', () => {
@@ -1418,7 +1476,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       );
       expect(summaries).toEqual(['Para llevar', 'Consumidor final']);
       const edits = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-edit')] as HTMLButtonElement[];
-      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Editar']);
+      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Cambiar']);
     });
 
     it('«Editar» reabre la sección y las siguientes quedan como filas tenues', () => {
@@ -1626,6 +1684,388 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(input.value).toBe('Mesa 5');
     });
 
+    describe('QUI-1255 — fila Cliente hecha con «Cambiar» y «Editar»', () => {
+      const camila: PosCustomer = {
+        id: 7,
+        email: 'camila@test.co',
+        first_name: 'Camila',
+        last_name: 'Torres',
+        phone: '3001112233',
+        document_type: 'CC',
+        document_number: '52123456',
+        created_at: new Date('2026-01-01'),
+        updated_at: new Date('2026-12-01T10:00:00Z'),
+      };
+
+      const clienteButtons = (): HTMLButtonElement[] => [
+        ...(fixture.nativeElement.querySelectorAll(
+          'section.cs--done[data-section="cliente"] .cs-edit',
+        ) as NodeListOf<HTMLButtonElement>),
+      ];
+
+      it('cliente registrado con permiso store:customers:update muestra «Cambiar» y «Editar» (Pedido conserva «Editar»)', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+
+        expect(sectionState('cliente')).toBe('cs--done');
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Cambiar',
+          'Editar',
+        ]);
+        const pedidoBtn = fixture.nativeElement.querySelector(
+          'section.cs--done[data-section="entrega"] .cs-edit',
+        ) as HTMLButtonElement;
+        expect(pedidoBtn.textContent?.trim()).toBe('Editar');
+      });
+
+      it('sin permiso store:customers:update (p. ej. cajero) oculta «Editar» y deja solo «Cambiar»', () => {
+        authPermissions.set([]);
+        authRoles.set(['cashier']);
+        open({ customer: camila });
+
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+        expect(
+          fixture.nativeElement.querySelector('[data-testid="cliente-quick-edit-btn"]'),
+        ).toBeNull();
+      });
+
+      it('venta anónima, Alias y registro compartido 222222222222 ocultan «Editar» incluso con permiso', () => {
+        authPermissions.set(['store:customers:update']);
+
+        // Anónima
+        open({ customer: null });
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+
+        // Alias
+        posSettings.set({ ...quickSettings, allow_alias_sales: true });
+        component.saleMode.set('alias');
+        component.customerAlias.set('Mesa 5');
+        fixture.detectChanges();
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+
+        // Registro compartido DIAN 222222222222
+        open({ customer: { ...camila, id: 999, document_number: '222222222222' } });
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+      });
+
+      it('«Editar» abre el formulario inline sin cambiar de paso; al guardar emite customerUpdated y refresca el resumen', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const updatedSpy = jasmine.createSpy('customerUpdated');
+        const selectedSpy = jasmine.createSpy('customerSelected');
+        component.customerUpdated.subscribe(updatedSpy);
+        component.customerSelected.subscribe(selectedSpy);
+
+        (
+          fixture.nativeElement.querySelector(
+            '[data-testid="cliente-quick-edit-btn"]',
+          ) as HTMLButtonElement
+        ).click();
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(
+          fixture.nativeElement.querySelector('[data-testid="customer-quick-edit-stub"]'),
+        ).not.toBeNull();
+
+        const quickEditStub = fixture.debugElement.query(
+          By.directive(CustomerQuickEditStub),
+        ).componentInstance as CustomerQuickEditStub;
+        const edited: PosCustomer = {
+          ...camila,
+          phone: '3009998877',
+          updated_at: new Date('2026-12-14T18:00:00Z'),
+        };
+        quickEditStub.saved.emit(edited);
+        fixture.componentRef.setInput(
+          'cartState',
+          checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: edited }),
+        );
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeFalse();
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(updatedSpy).toHaveBeenCalledWith(edited);
+        expect(selectedSpy).not.toHaveBeenCalled();
+        const meta = fixture.nativeElement.querySelector(
+          '[data-testid="cliente-done-meta"]',
+        ) as HTMLElement | null;
+        expect(meta?.textContent).toContain('3009998877');
+      });
+
+      // Que no se cierre el checkout se prueba con el `app-modal` real, abajo.
+      it('Escape cierra la edición rápida inline sin avanzar pasos', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+
+        const quickEditEl = fixture.nativeElement.querySelector(
+          'app-pos-customer-quick-edit',
+        ) as HTMLElement;
+        quickEditEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeFalse();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      // Revisión r2 (H2): `app-modal` escucha Escape en `document`, igual que el
+      // shell. Con el modal de mentira esta prueba pasaba aunque la misma tecla
+      // cerrara «Finalizar venta» con la edición a medias.
+      it('con el app-modal real, Escape cierra solo la edición; el siguiente Escape sí cierra el checkout', async () => {
+        TestBed.resetTestingModule();
+        await mountShell(ModalComponent);
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const closedSpy = jasmine.createSpy('closed');
+        component.closed.subscribe(closedSpy);
+        const escapeFrom = (target: HTMLElement): void => {
+          target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          fixture.detectChanges();
+        };
+
+        // Con el foco dentro del formulario y con el foco perdido en `body`
+        // (el botón «Editar» desaparece al abrirlo).
+        for (const origin of ['app-pos-customer-quick-edit', 'body']) {
+          component.openCustomerQuickEdit();
+          fixture.detectChanges();
+          escapeFrom(document.querySelector(origin) as HTMLElement);
+          expect(component.customerQuickEditOpen()).withContext(origin).toBeFalse();
+          expect(closedSpy).withContext(origin).not.toHaveBeenCalled();
+          expect(document.querySelector('[data-vendix-modal-wrapper]')).withContext(origin).not.toBeNull();
+        }
+
+        escapeFrom(document.body);
+        expect(closedSpy).toHaveBeenCalledTimes(1);
+      });
+
+      // Revisión r1 (H3): con la edición abierta, «Cobrar» cobraba (y
+      // facturaba) con el documento anterior y descartaba la edición en silencio.
+      it('con «Editar» abierto el pie no cobra ni guarda borrador: queda bloqueado con la pista hasta guardar o cancelar', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+        const before = component.primaryCta();
+        expect(before.disabled).toBeFalse();
+        const submit = spyOn(payStub(), 'requestSubmit');
+
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+
+        const cta = fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement;
+        const ctaMobile = fixture.nativeElement.querySelector('[data-testid="pos-primary-cta-mobile"]') as HTMLButtonElement;
+        const draft = fixture.nativeElement.querySelector('.footer-desktop .btn-draft') as HTMLButtonElement | null;
+        expect(cta.disabled).toBeTrue();
+        expect(ctaMobile.disabled).toBeTrue();
+        expect(draft?.disabled).toBeTrue();
+        expect(component.primaryCta().hint).toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+        expect(
+          (fixture.nativeElement.querySelector('.footer-desktop .footer-hint') as HTMLElement | null)?.textContent,
+        ).toContain('Guarda o cancela la edición del cliente');
+
+        component.onPrimaryAction();
+        cta.click();
+        expect(submit).not.toHaveBeenCalled();
+
+        component.closeCustomerQuickEdit();
+        fixture.detectChanges();
+
+        expect(component.primaryCta()).toEqual(before);
+        expect(cta.disabled).toBeFalse();
+      });
+
+      // Revisión r2 (H4): el «Editar» de Pedido descartaba lo escrito sin avisar.
+      it('con «Editar» abierto el «Editar» de las otras secciones queda bloqueado y no descarta la edición', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const pedidoBtn = fixture.nativeElement.querySelector(
+          'section.cs--done[data-section="entrega"] .cs-edit',
+        ) as HTMLButtonElement;
+        expect(pedidoBtn.disabled).toBeFalse();
+
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        expect(pedidoBtn.disabled).toBeTrue();
+        pedidoBtn.click();
+        component.editSection(component.stepKeys().indexOf('entrega'));
+        fixture.detectChanges();
+        expect(component.customerQuickEditOpen()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        component.closeCustomerQuickEdit();
+        fixture.detectChanges();
+        expect(pedidoBtn.disabled).toBeFalse();
+        pedidoBtn.click();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
+      // Revisión r1 (H2): la dirección exige store:addresses:create/update y un
+      // fallo solo de la dirección no puede dejar la venta con datos viejos.
+      it('el desplegable de dirección depende de store:addresses:create/update y un guardado parcial refresca la venta sin cerrar la edición', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const updatedSpy = jasmine.createSpy('customerUpdated');
+        component.customerUpdated.subscribe(updatedSpy);
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        const quickEditStub = fixture.debugElement.query(
+          By.directive(CustomerQuickEditStub),
+        ).componentInstance as CustomerQuickEditStub;
+
+        expect(quickEditStub.canEditBillingAddress()).toBeFalse();
+        authPermissions.set(['store:customers:update', 'store:addresses:create', 'store:addresses:update']);
+        fixture.detectChanges();
+        expect(quickEditStub.canEditBillingAddress()).toBeTrue();
+
+        const partialSpy = jasmine.createSpy('customerPartiallyUpdated');
+        component.customerPartiallyUpdated.subscribe(partialSpy);
+        const edited: PosCustomer = { ...camila, phone: '3009998877', updated_at: new Date('2026-12-14T18:00:00Z') };
+        quickEditStub.partiallySaved.emit(edited);
+        fixture.detectChanges();
+
+        // Revisión r2 (H6): sin `customerUpdated`, que muestra el aviso de éxito.
+        expect(partialSpy).toHaveBeenCalledOnceWith(edited);
+        expect(updatedSpy).not.toHaveBeenCalled();
+        expect(component.customerQuickEditOpen()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('Escape mientras se guarda no descarta la edición: la respuesta aún debe refrescar la venta', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        const stub = fixture.debugElement.query(By.directive(CustomerQuickEditStub))
+          .componentInstance as CustomerQuickEditStub;
+        const escape = (): void => {
+          (fixture.nativeElement.querySelector('app-pos-customer-quick-edit') as HTMLElement).dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+        };
+
+        stub.saving.set(true);
+        escape();
+        expect(component.customerQuickEditOpen()).toBeTrue();
+
+        stub.saving.set(false);
+        escape();
+        expect(component.customerQuickEditOpen()).toBeFalse();
+      });
+
+      // Revisión r3 (H1): cerrar «Finalizar venta» conserva el estado (QUI-482).
+      // Si al volver el formulario ya no se muestra, nada puede seguir
+      // esperando a que el cajero lo guarde o lo cancele.
+      describe('cerrar y reabrir el checkout con «Editar» abierto', () => {
+        const quickEditForm = (): CustomerQuickEditStub | null =>
+          (fixture.debugElement.query(By.directive(CustomerQuickEditStub))?.componentInstance as
+            | CustomerQuickEditStub
+            | undefined) ?? null;
+        const changeBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector('[data-testid="cliente-change-btn"]') as HTMLButtonElement;
+        const pedidoEditBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector(
+            'section.cs--done[data-section="entrega"] .cs-edit',
+          ) as HTMLButtonElement;
+        const primaryBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement;
+        const setCustomer = (customer: PosCustomer | null): void => {
+          fixture.componentRef.setInput(
+            'cartState',
+            checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer }),
+          );
+          fixture.detectChanges();
+        };
+        const setOpen = (isOpen: boolean): void => {
+          fixture.componentRef.setInput('isOpen', isOpen);
+          fixture.detectChanges();
+        };
+        /** Cobro listo, «Editar» abierto y el cajero cierra con «Cancelar» del pie. */
+        const editThenClose = (): void => {
+          authPermissions.set(['store:customers:update']);
+          open({ customer: camila });
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          payStub().canSubmit.set(true);
+          fixture.detectChanges();
+          (
+            fixture.nativeElement.querySelector('[data-testid="cliente-quick-edit-btn"]') as HTMLButtonElement
+          ).click();
+          fixture.detectChanges();
+          expect(quickEditForm()).not.toBeNull();
+          expect(primaryBtn().disabled).toBeTrue();
+          (fixture.nativeElement.querySelector('.footer-desktop .btn-cancel') as HTMLButtonElement).click();
+          setOpen(false);
+        };
+
+        it('A) sin cliente al volver: «Cobrar» y los «Editar» quedan libres y «Cambiar» abre Cliente', () => {
+          editThenClose();
+          setCustomer(null);
+          setOpen(true);
+
+          expect(quickEditForm()).toBeNull();
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(primaryBtn().disabled).toBeFalse();
+          expect(component.footerHint()).not.toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+          expect(pedidoEditBtn().disabled).toBeFalse();
+
+          changeBtn().click();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cliente');
+          expect(sectionState('cliente')).toBe('cs--open');
+        });
+
+        it('B) reabierto como borrador: «Guardar» y el «Editar» visible no esperan una edición que no está', () => {
+          editThenClose();
+          fixture.componentRef.setInput('mode', 'create-draft');
+          setOpen(true);
+
+          expect(quickEditForm()).toBeNull();
+          expect(component.checkoutActionsLocked()).toBeFalse();
+          expect(component.primaryCta().disabled).toBeFalse();
+          expect(component.footerHint()).not.toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+
+          const step = component.currentStepKey();
+          component.editSection(component.stepKeys().indexOf('entrega'));
+          fixture.detectChanges();
+          expect(step).not.toBe('entrega');
+          expect(component.currentStepKey()).toBe('entrega');
+        });
+
+        it('con el mismo cliente conserva el formulario a la vista, y «Cancelar» libera el cobro', () => {
+          editThenClose();
+          const before = quickEditForm();
+          setOpen(true);
+
+          // La misma instancia: lo que el cajero llevaba escrito sigue ahí.
+          expect(quickEditForm()).toBe(before);
+          expect(primaryBtn().disabled).toBeTrue();
+          expect(component.footerHint()).toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+
+          quickEditForm()!.cancelled.emit();
+          fixture.detectChanges();
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+        });
+
+        it('la edición no reaparece sola: ni con otro cliente ni al volver a poner el mismo', () => {
+          editThenClose();
+          setCustomer({ ...camila, id: 8, first_name: 'Rosa' });
+          setOpen(true);
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+
+          setCustomer(camila);
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+        });
+      });
+    });
+
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
       posSettings.set({ allow_anonymous_sales: false });
       fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
@@ -1752,6 +2192,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect((emitted[0] as { id: string }).id).toBe('line-1');
       });
 
+      // QUI-1255 (revisión r2, H4): «Editar reserva» cierra el checkout.
+      it('con la edición del cliente abierta «Editar reserva» queda bloqueado', () => {
+        authPermissions.set(['store:customers:update']);
+        withBooking();
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
+        const button = fixture.nativeElement.querySelector('.cs--reserva .cs-edit') as HTMLButtonElement;
+        expect(button.disabled).toBeFalse();
+
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        expect(fixture.debugElement.query(By.directive(CustomerQuickEditStub))).not.toBeNull();
+        expect(button.disabled).toBeTrue();
+      });
+
       it('el CTA viene del paso de pago («Reservar y cobrar») y «Guardar reserva sin cobro» usa el borrador', () => {
         withBooking();
         component.currentStep.set(component.stepKeys().length - 1);
@@ -1776,6 +2231,25 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         fixture.detectChanges();
 
         expect(component.stationDepositMin()).toBe(200);
+        // QUI-1283: the summary names the deposit the same way the cart and the agenda do.
+        expect(component.stationDepositLegends()).toEqual([
+          jasmine.objectContaining({ title: 'Anticipo obligatorio', amount: 200, purpose: 'para reservar' }),
+        ]);
+        // QUI-1283 (M3): read without opening «Ver resumen» on a phone, and painted once on every screen.
+        const frame = window.frameElement as HTMLElement | null;
+        const width = frame?.style.width ?? '';
+        try {
+          for (const size of ['360px', '1280px']) {
+            if (frame) frame.style.width = size;
+            const legends = fixture.nativeElement.querySelectorAll('app-station-deposit-legend');
+            expect(component.summaryExpanded()).toBeFalse();
+            expect(legends.length).toBe(1);
+            expect(legends[0].checkVisibility()).withContext(size).toBeTrue();
+          }
+        } finally {
+          if (frame) frame.style.width = width;
+        }
+        expect(fixture.nativeElement.querySelector('.summary-details app-station-deposit-legend')).toBeNull();
         const secondary = component.secondaryCta()!;
         expect(secondary.disabled).toBeTrue();
         expect(secondary.hint).toBe('Este servicio exige anticipo');
@@ -3649,6 +4123,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       quantity: 2,
       product_variant_id: undefined,
     });
+    // QUI-1277 — sin adiciones `option_ids` no viaja: un backend anterior lo
+    // rechaza (forbidNonWhitelisted) durante el despliegue.
+    expect('option_ids' in lines[0]).toBeFalse();
     expect(lines[1]).toEqual(
       jasmine.objectContaining({ product_id: 10, is_takeaway: true }),
     );
@@ -3719,6 +4196,73 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       }),
     );
     expect(lines[1].notes).toBeUndefined();
+  });
+
+  describe('QUI-1277 — «Guardar en mesa y enviar a cocina»', () => {
+    const cartLine = (id: number, quantity: number, extra: object = {}) => ({
+      itemType: 'product',
+      product: { id, name: `P${id}`, product_type: 'prepared' },
+      quantity, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0,
+      ...extra,
+    });
+    /** Forma real de la cuenta de mesa: `item_type`, sin `product_type`. */
+    const orderLine = (id: number, product_id: number, quantity: number, extra: object = {}) => ({
+      id, product_id, product_variant_id: null, variant_label: null,
+      product_name: `P${product_id}`, quantity, unit_price: '1000', total_price: '1000',
+      inventory_consumed_at_fire: false, item_type: 'prepared', notes: null,
+      order_item_options: [], is_takeaway: false, cancelled_at: null, kitchen_ticket_items: [],
+      ...extra,
+    });
+
+    function save(items: object[], order_items: object[]): jasmine.Spy {
+      restaurantMode.set(true);
+      component.entregaChoice.set('mesa');
+      fixture.componentRef.setInput('cartState', { items } as any);
+      fixture.detectChanges();
+      const fire = jasmine.createSpy('maybeFireKitchen').and.returnValue(of(null));
+      (integrationMock as any).addItemsToTableSession = () => of({ order: { id: 21, order_items } });
+      (integrationMock as any).maybeFireKitchen = fire;
+      (component as any).toastService = { success: () => {}, warning: () => {}, error: () => {} };
+      (component as any).cartService = { clearCart: () => of({}) };
+      (component as any).appendToTableAndFire(component.cartState(), { id: 6, order_id: 21 });
+      return fire;
+    }
+
+    it('envía los preparados recién guardados y no el producto que no se prepara', () => {
+      const fire = save(
+        [cartLine(1, 1, { option_ids: [5, 6] }), cartLine(2, 1)],
+        [orderLine(101, 1, 1), orderLine(102, 2, 1, { item_type: 'physical' })],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [101]);
+    });
+
+    it('no reenvía la misma línea de una ronda anterior, enviada o sin enviar', () => {
+      const fire = save(
+        [cartLine(1, 1)],
+        [
+          orderLine(90, 1, 1, { inventory_consumed_at_fire: true }),
+          orderLine(91, 1, 1),
+          orderLine(101, 1, 1),
+        ],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [101]);
+    });
+
+    it('dos líneas iguales del carrito (adiciones distintas) salen las dos', () => {
+      const fire = save(
+        [cartLine(1, 1, { option_ids: [5] }), cartLine(1, 1, { option_ids: [6] })],
+        [orderLine(101, 1, 1), orderLine(102, 1, 1)],
+      );
+      expect([...fire.calls.mostRecent().args[1]].sort()).toEqual([101, 102]);
+    });
+
+    it('«usar stock» (skipKds) no va a cocina', () => {
+      const fire = save(
+        [cartLine(1, 1, { skipKds: true }), cartLine(3, 2)],
+        [orderLine(101, 1, 1), orderLine(102, 3, 2)],
+      );
+      expect(fire).toHaveBeenCalledOnceWith(21, [102]);
+    });
   });
 
   it(`Al abrir con mesa vinculada, auto-selecciona entrega 'mesa' y no 'llevar'`, () => {
@@ -4206,6 +4750,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
   class HolderWarningStub {
     readonly inline = input(false);
     readonly customerId = input<number | null>(null);
+    readonly revision = input<number>(0);
   }
 
   const areas = signal<string[]>([]);
@@ -4261,6 +4806,8 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
         { provide: PosCartService, useValue: {} },
         { provide: PosPaymentService, useValue: {} },
+        // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
+        { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
         {
           provide: PosRestaurantIntegrationService,
           useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
@@ -4298,9 +4845,11 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           IconStub,
           SpinnerStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
@@ -4483,9 +5032,11 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
           IconStub,
           SpinnerStub,
           EntregaStub,
+          SellerCodeFieldStub,
           PosPaymentStepComponent,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
@@ -4708,5 +5259,21 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     await pressEnter();
     await new Promise((resolve) => setTimeout(resolve, 800));
     expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1284: con el código obligatorio, Enter no cobra sin vendedor', async () => {
+    posSettings.set({
+      allow_anonymous_sales: true,
+      anonymous_sales_as_default: true,
+      seller_code_enabled: true,
+      seller_code_required: true,
+    });
+    fixture.detectChanges();
+    await methodsArrive();
+    await pressEnter();
+    await pressEnter();
+    await pressEnter();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).not.toHaveBeenCalled();
   });
 });

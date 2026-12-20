@@ -440,6 +440,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   blind_close?: boolean;
+
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre»: el cierre impreso
+   * agrega producto, cantidad neta y monto neto. Apagado por defecto.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  include_products_in_close?: boolean;
 }
 
 /**
@@ -746,6 +755,21 @@ export class PosSettingsDto {
       'alias_sales_as_default solo puede ser true cuando allow_alias_sales es true',
   })
   alias_sales_as_default?: boolean;
+
+  /** QUI-1284 — «Registrar ventas con código de vendedor». */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_enabled?: boolean;
+
+  /**
+   * QUI-1284 — «Exigir el código para registrar ventas». Con la principal
+   * apagada no tiene efecto (`readSellerCodePolicy`).
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  seller_code_required?: boolean;
 
   @ApiProperty({
     example: {
@@ -1705,6 +1729,16 @@ export class RestaurantSettingsDto {
   qr_auto_fire?: boolean;
 
   @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'When true, items added from the table session «Agregar a la cuenta» modal are fired to the KDS automatically.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  tables_auto_fire_on_add?: boolean;
+
+  @ApiProperty({
     enum: ['virtual', 'physical'],
     example: 'virtual',
     required: false,
@@ -1714,6 +1748,47 @@ export class RestaurantSettingsDto {
   @IsOptional()
   @IsIn(['virtual', 'physical'])
   kitchen_mode?: 'virtual' | 'physical';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1272 — spoken KDS announcements. Default false. The voice is generated with the system AI model and spends the AI quota of the store plan.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kds_voice_enabled?: boolean;
+
+  @ApiProperty({
+    enum: ['off', 'selected', 'all'],
+    example: 'off',
+    required: false,
+    description:
+      'QUI-1278 — send products that are not prepared (water, soda, beer) to the KDS as «Por entregar». `off` (default): nothing changes; `selected`: only products marked «Sí»; `all`: every physical product unless marked «No». Virtual kitchen only.',
+  })
+  @IsOptional()
+  @IsIn(['off', 'selected', 'all'])
+  kds_delivery_mode?: 'off' | 'selected' | 'all';
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1313 — «No permitir cerrar mesa sin pago». Default false. When true, closing a table session or freeing its table is rejected while its order has a balance to collect.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  block_close_without_payment?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'QUI-1321 — «Buscar productos por categorías» en el modal de agregar productos de las mesas. Default false: el modal busca y lista productos como siempre. Cuando true, al abrir el modal (sin texto en el buscador) se ve la lista de categorías de la tienda; al tocar una categoría se listan sus productos y al agregar uno se sigue en los productos de esa categoría; la flecha atrás de la cabecera devuelve a la lista de categorías. Escribir en el buscador sigue buscando productos por texto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  table_search_by_categories?: boolean;
 }
 
 export class FingerprintDeviceConfigDto {

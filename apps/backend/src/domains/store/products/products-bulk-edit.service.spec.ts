@@ -683,6 +683,31 @@ describe('ProductsBulkEditService', () => {
         expect(second.status).not.toBe('error');
       });
 
+      it('H22: ADD de una ICA nueva ⇒ fila error TAX_ICA_NOT_SALES_TAX_001 (mismo código que apply)', async () => {
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, store_id: 10 }),
+        ]);
+        (prisma as any).tax_categories.findMany.mockResolvedValue([
+          {
+            id: 7,
+            name: 'ICA Bogotá',
+            is_inclusive: false,
+            tax_type: 'ica',
+            tax_rates: [{ is_inclusive: false, store_id: 10 }],
+          },
+        ]);
+        (prisma as any).product_tax_assignments.findMany.mockResolvedValue([]);
+
+        const result = await service.preview(
+          makeDto([1], {
+            tax_category_action: { mode: 'add', ids: [7] },
+          }),
+        );
+
+        expect(result.items[0].status).toBe('error');
+        expect(result.items[0].code).toBe('TAX_ICA_NOT_SALES_TAX_001');
+      });
+
       it('REPLACE de IVA por INC es válido (el IVA sale del conjunto)', async () => {
         prisma.products.findMany.mockResolvedValue([
           makeProduct({ id: 1, store_id: 10 }),
@@ -1689,24 +1714,56 @@ describe('ProductsBulkEditService', () => {
         expect(productsService.update).not.toHaveBeenCalled();
       });
 
-      it('valida UNA vez por lote y avisa en productos no preparados', async () => {
+      it('valida UNA vez por lote y avisa en servicios y productos sin entrega por KDS (QUI-1278)', async () => {
         prisma.kds.findFirst.mockResolvedValue({ id: 7 });
         prisma.products.findMany.mockResolvedValue([
-          makeProduct({ id: 1, product_type: ProductType.PHYSICAL }),
+          makeProduct({ id: 1, product_type: ProductType.SERVICE }),
           makeProduct({
             id: 2,
             sku: 'SKU-2',
             product_type: ProductType.PREPARED,
           }),
+          makeProduct({ id: 3, sku: 'SKU-3', product_type: ProductType.PHYSICAL, kds_delivery: false } as any),
+          makeProduct({ id: 4, sku: 'SKU-4', product_type: ProductType.PHYSICAL }),
         ]);
         prisma.recipes.findMany.mockResolvedValue([{ product_id: 2 }]);
 
-        const result = await service.preview(makeDto([1, 2], { kds_id: 7 }));
+        const result = await service.preview(makeDto([1, 2, 3, 4], { kds_id: 7 }));
 
         expect(prisma.kds.findFirst).toHaveBeenCalledTimes(1);
         expect(result.items[0].status).toBe('warning');
         expect(result.items[0].message).toContain('solo aplica a platos preparados');
         expect(result.items[1].status).toBe('ok');
+        expect(result.items[2].status).toBe('warning');
+        // Un físico sin marcar puede usar la estación para su entrega por KDS.
+        expect(result.items[3].status).toBe('ok');
+      });
+
+      it('QUI-1278: activa entrega por KDS y estación en lote para productos físicos', async () => {
+        prisma.kds.findFirst.mockResolvedValue({ id: 7 });
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, product_type: ProductType.PHYSICAL }),
+          makeProduct({ id: 2, sku: 'SKU-2', product_type: ProductType.PHYSICAL }),
+        ]);
+
+        const result = await service.preview(
+          makeDto([1, 2], { kds_id: 7, kds_delivery: true } as any),
+        );
+
+        expect(result.items.map((i: any) => i.status)).toEqual(['ok', 'ok']);
+      });
+
+      it('QUI-1278: marcar «No» con una estación en el mismo lote avisa', async () => {
+        prisma.kds.findFirst.mockResolvedValue({ id: 7 });
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, product_type: ProductType.PHYSICAL }),
+        ]);
+
+        const result = await service.preview(
+          makeDto([1], { kds_id: 7, kds_delivery: false } as any),
+        );
+
+        expect(result.items[0].status).toBe('warning');
       });
 
       it('kds_id null no consulta la base (limpiar)', async () => {

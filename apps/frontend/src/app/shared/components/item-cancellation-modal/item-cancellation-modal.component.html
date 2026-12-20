@@ -54,6 +54,11 @@
       }
     }
     <label for="item-cancellation-reason" class="block text-sm font-semibold text-gray-900">Motivo obligatorio</label>
+    <app-reason-chips
+      [selected]="reason()"
+      [disabled]="inFlight()"
+      (picked)="reason.set($event)"
+    ></app-reason-chips>
     <textarea id="item-cancellation-reason" #reasonInput rows="3" maxlength="500"
       class="w-full rounded-lg border border-border p-3 text-sm"
       placeholder="Describe el motivo (mínimo 3 caracteres)"

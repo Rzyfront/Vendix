@@ -504,6 +504,51 @@ export class AccountingEventsListener {
   }
 
   /**
+   * QUI-1307 — orden de $0 (cupón del 100 %) cerrada sin cobro desde el
+   * detalle. Sin pago no hay `payment.received`; este asiento deja el mismo
+   * rastro de la venta (DR descuento / CR ingreso + impuestos). Mismo flujo
+   * `payments` que el asiento de la venta POS que reemplaza.
+   */
+  @OnEvent('order.zero_total_sale')
+  async handleZeroTotalSale(event: {
+    order_id: number;
+    organization_id?: number;
+    store_id: number;
+    order_number?: string;
+    subtotal_amount: number;
+    tax_amount: number;
+    tax_breakdown?: TaxBreakdownItem[];
+    discount_amount: number;
+    shipping_amount?: number;
+    user_id?: number;
+  }) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'payments', event.organization_id))) return;
+      const organization_id = event.organization_id || (await this.resolveOrgId(event.store_id));
+      const entry = await this.auto_entry_service.onZeroTotalSale({
+        order_id: event.order_id,
+        organization_id,
+        store_id: event.store_id,
+        order_number: event.order_number,
+        subtotal_amount: Number(event.subtotal_amount),
+        tax_amount: Number(event.tax_amount),
+        tax_breakdown: event.tax_breakdown,
+        discount_amount: Number(event.discount_amount),
+        shipping_amount: Number(event.shipping_amount ?? 0),
+        user_id: event.user_id,
+      });
+      if (entry) {
+        this.logger.log(`Auto-entry created for order.zero_total_sale - order ${event.order_id}`);
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for order.zero_total_sale - order ${event.order_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /**
    * QUI-1159 — abono inicial cobrado al crear una venta a crédito (libre o en
    * cuotas). `credit_sale.created` debita la CxC por el total; este asiento
    * baja la CxC por lo abonado (DR caja/banco / CR CxC) y, si fue
@@ -1017,6 +1062,8 @@ export class AccountingEventsListener {
     accounting_delivery?: 'manual_durable';
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
+    /** QUI-1231 — part of `amount` that returns the tip (its liability). */
+    tip_amount?: number;
   }) {
     if (event.accounting_delivery === 'manual_durable') return;
     try {
@@ -1046,6 +1093,9 @@ export class AccountingEventsListener {
         source: event.source === 'return_order' ? 'return_order' : undefined,
         ...(event.withholding_reversal?.length
           ? { withholding_reversal: event.withholding_reversal }
+          : {}),
+        ...(Number(event.tip_amount ?? 0) > 0
+          ? { tip_amount: Number(event.tip_amount) }
           : {}),
       });
       this.logger.log(

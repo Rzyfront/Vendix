@@ -21,7 +21,7 @@ import {
 } from '@angular/core';
 import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
-import { NgClass, DatePipe } from '@angular/common';
+import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
   CdkOverlayOrigin,
@@ -68,6 +68,12 @@ import {
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
+import {
+  canCorrectOrderSeller,
+  orderCollectorNames,
+  paymentCollectorLabel,
+} from './order-seller.util';
+import { StoreUserSelectComponent } from '../../../../../../shared/components/store-user-select/store-user-select.component';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -101,6 +107,8 @@ import { OrdersService } from '../../services/orders.service';
 // order.status_changed, order.shipping_assigned). Filtramos por
 // `payload.data.order_id` en el cliente.
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
+// QUI-1303: cerrar la mesa tras cobrar desde el detalle de la orden.
+import { TablesService } from '../../../restaurant-ops/tables/services/tables.service';
 import { AddressPayload } from '../../../../../../shared/components';
 import {
   formatDateOnlyUTC,
@@ -191,6 +199,7 @@ import { formatStockWarningSummary } from '../../../../../../core/utils/stock-sh
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { PosShippingService } from '../../../pos/services/pos-shipping.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
+import { kitchenLineLabel } from '../../../restaurant-ops/kds/utils/order-item-service-state.util';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { ResendDishModalComponent } from '../../../restaurant-ops/kds/components/resend-dish-modal/resend-dish-modal.component';
 import { PosShippingOption } from '../../../pos/models/shipping.model';
@@ -198,10 +207,12 @@ import {
   AlertBannerComponent,
   DialogService,
   ModalComponent,
+  ReasonChipsComponent,
   ToastService,
   TimelineComponent,
   type PaymentSubmit,
 } from '../../../../../../shared/components';
+import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel-reasons.constant';
 import {
   TimelineStep,
   TimelineVariant,
@@ -233,6 +244,8 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
+import { orderNetTotal } from '../../utils/order-net-total.util';
+import { pendingRefundTip } from '../../utils/order-refund-tip.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -308,25 +321,17 @@ import {
   OrderCompleteModalComponent,
   OrderCompletionSubmission,
 } from '../../components/order-complete-modal.component';
-// Paso 5: reutiliza el modal canónico de clientes (quick/advanced,
-// NATURAL/JURIDICA) para capturar el nuevo titular de la orden.
-import { CustomerModalComponent } from '../../../customers/components/customer-modal/customer-modal.component';
+// QUI-1320: el cambio de titular usa el mismo modal de elegir o crear
+// cliente del POS (solo el nombre es obligatorio).
+import { PosCustomerModalComponent } from '../../../pos/components/pos-customer-modal.component';
 import { PosCustomerTierModalComponent } from '../../../pos/components/pos-customer-tier-modal.component';
 import {
   CustomerTierPrompt,
   followUpRestorePrompt,
 } from '../../../pos/utils/customer-tier-prompt.util';
 import { orderCustomerTierPrompt } from '../../utils/order-customer-tier-prompt.util';
-import { ChangeTitularSearchModalComponent } from '../../components/change-titular-search-modal/change-titular-search-modal.component';
-import {
-  CustomersService,
-  ResolveCustomerRequest,
-  ResolveCustomerResult,
-} from '../../../customers/services/customers.service';
-import {
-  CreateCustomerRequest,
-  Customer,
-} from '../../../customers/models/customer.model';
+import { CustomersService } from '../../../customers/services/customers.service';
+import { Customer } from '../../../customers/models/customer.model';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import {
   VexiUiHost,
@@ -335,7 +340,6 @@ import {
 } from '../../../../../../core/services/vexi-ui-host.registry';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
 import { OrderTicketService } from '../../services/order-ticket.service';
-import { TicketData } from '../../../pos/models/ticket.model';
 import { InvoicingService } from '../../../invoicing/services/invoicing.service';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
@@ -555,6 +559,8 @@ interface OrderItemRowView {
   missingRecipe: boolean;
   /** Motivo de la cancelación (va en el tooltip de su píldora) o null. */
   cancelReason: string | null;
+  /** Píldora roja «Cancelar»: el menú «…» ofrece cancelar y la cuenta no está dividida. */
+  cancelShortcut: boolean;
   /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
   /** Botón de icono de entrega del ítem (paquete / caja con check). */
@@ -828,7 +834,7 @@ export function lifecycleLookupState(state: OrderState): OrderState {
  */
 export function kitchenStateForItem(
   item: Pick<OrderItem, 'kitchen_ticket_items'>,
-): { status: string; kitchen_ticket_id?: number } | null {
+): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
   const items = item.kitchen_ticket_items;
   if (!items || items.length === 0) return null;
   const inFlight = items.find(
@@ -1381,6 +1387,17 @@ import { OrderWithholdingCertificateComponent } from '../../components/order-wit
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
+/** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
+export function isInternalReturnUrl(url: string | null | undefined): url is string {
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !url.includes('\\') &&
+    !/^\/[^?#]*:/.test(url)
+  );
+}
+
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
@@ -1391,7 +1408,9 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     RouterModule,
     ReactiveFormsModule,
     AlertBannerComponent,
+    ReasonChipsComponent,
     ButtonComponent,
+    StoreUserSelectComponent,
     CardComponent,
     IconComponent,
     StickyHeaderComponent,
@@ -1400,6 +1419,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     // arrastra todo el módulo y este componente no lo necesita para nada
     // más. NG8004 sale si falta.
     DatePipe,
+    NgTemplateOutlet,
     ModalComponent,
     CurrencyPipe,
     ItemCancellationModalComponent,
@@ -1411,8 +1431,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     PosCustomerTierModalComponent,
     OrderRefundModalComponent,
     OrderCompleteModalComponent,
-    CustomerModalComponent,
-    ChangeTitularSearchModalComponent,
+    PosCustomerModalComponent,
     InvoiceDetailComponent,
     InvoiceStatusCardComponent,
     SpinnerComponent,
@@ -1511,6 +1530,11 @@ export class OrderDetailsPageComponent {
   readonly listReturnQuery = signal<Record<string, string> | undefined>(
     undefined,
   );
+  /**
+   * QUI-1288 — ruta del «Volver». Por defecto el listado; si se llegó desde el
+   * detalle de una sesión de caja (`return_to`), esa pantalla con la sesión.
+   */
+  readonly backRoute = signal('/admin/orders');
   /**
    * C.9 CP-pos-exclusive-tax-double-charge — entrada del diccionario de alerta
    * fiscal para el `fiscal_alert_code` de la orden; `null` = sin banner. El
@@ -1712,8 +1736,8 @@ export class OrderDetailsPageComponent {
 
   /**
    * Dinero efectivamente devuelto: solo refunds `completed` (los pendientes
-   * aún no movieron dinero, así que no restan del Neto). `grand_total` jamás
-   * se muta: el neto es derivado, no persistido.
+   * aún no movieron dinero, así que no restan del Neto). El neto es derivado,
+   * no persistido.
    */
   readonly totalRefunded = computed(() => {
     const sum = this.orderRefunds()
@@ -1725,17 +1749,31 @@ export class OrderDetailsPageComponent {
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return Math.max(Math.round((gross - this.totalRefunded()) * 100) / 100, 0);
+    return orderNetTotal(gross, this.orderRefunds());
   });
 
-  /** ¿Queda al menos una línea con saldo reembolsable? Guarda del wizard. */
+  /**
+   * QUI-1300 — propina que falta por devolver (cobrada menos la ya devuelta
+   * en reembolsos completados o en curso). Abre el reembolso solo de propina
+   * aunque todas las líneas ya estén devueltas.
+   */
+  readonly refundTipPending = computed(() =>
+    pendingRefundTip(this.order()?.tip_amount, this.orderRefunds()),
+  );
+
+  /**
+   * ¿Queda saldo reembolsable? Guarda del wizard: al menos una línea con
+   * saldo o propina pendiente por devolver (QUI-1300).
+   */
   readonly hasRefundableBalance = computed(() => {
     const order = this.order();
     if (!order) return false;
     // QUI-1210 S4.2 — also before delivery when the order is fully paid.
     if (!isOrderRefundableNow(order)) return false;
-    return (order.order_items ?? []).some(
-      (item) => this.lineRefundRemaining(item) > 0,
+    return (
+      (order.order_items ?? []).some(
+        (item) => this.lineRefundRemaining(item) > 0,
+      ) || this.refundTipPending() > 0
     );
   });
 
@@ -2008,6 +2046,8 @@ export class OrderDetailsPageComponent {
   resolveRefundContext = signal<RefundRecord | null>(null);
   showReactivateModal = signal(false);
   showRefundModal = signal(false);
+  /** QUI-1300 — id del reembolso cuyo tiquete se está imprimiendo. */
+  printingRefundId = signal<number | null>(null);
   showPaymentReceiptModal = signal(false);
   showDispatchModal = signal(false);
   /** Chooser modal: "con remisión" vs "sin remisión" (single dispatch entry). */
@@ -2066,29 +2106,14 @@ export class OrderDetailsPageComponent {
    * modo editar. `null` en modo crear.
    */
   editingInitialAddress = signal<AddressPayload | null>(null);
-  /**
-   * Paso 5 — cambio de titular: visibilidad del `app-customer-modal`
-   * (siempre en modo crear → arranca en quick, con advanced disponible) y
-   * bandera de guardado (lookup/resolve + PATCH en vuelo).
-   */
-  showChangeCustomerModal = signal(false);
+  /** Cambio de titular: PATCH en vuelo. */
   changingCustomer = signal(false);
   /**
-   * Buscar-primero: el botón "Cambiar cliente" abre este modal de búsqueda
-   * (clientes existentes) en vez del `app-customer-modal` directo. Desde ahí
-   * el operador elige un existente o salta al flujo crear actual.
+   * QUI-1320 — «Cambiar cliente» abre el modal de elegir o crear cliente del
+   * POS (`app-pos-customer-modal`): buscar, crear solo con el nombre (o la
+   * creación completa con dirección) o volver a Consumidor final.
    */
   showTitularSearchModal = signal(false);
-  /** Prellenado (RUES / documento digitado) para el alta de titular. */
-  changeCustomerInitialValues = signal<Partial<CreateCustomerRequest> | null>(
-    null,
-  );
-  /**
-   * Dirección capturada en el modal (`addressData`, solo crear-mode). Se
-   * persiste contra el cliente resuelto antes del PATCH titular; se limpia
-   * en cada intento para no reutilizar una sesión anterior.
-   */
-  private pendingChangeCustomerAddress = signal<AddressPayload | null>(null);
 
   // Processing state
   isProcessingAction = signal(false);
@@ -2116,14 +2141,18 @@ export class OrderDetailsPageComponent {
   readonly pendingKitchenItems = computed<OrderItem[]>(() => {
     const order = this.order();
     if (!order?.order_items) return [];
+    // QUI-1278 — productos con entrega por KDS aún sin enviar (el backend
+    // aplica la regla de tienda/producto y los lista).
+    const deliveryPending = new Set(order.kds_delivery_pending_item_ids ?? []);
     return order.order_items.filter(
       (it) =>
-        it.product_id != null &&
-        it.skip_kds !== true &&
-        it.inventory_consumed_at_fire !== true &&
-        it.cancelled_at == null &&
-        (it.kitchen_ticket_items?.length ?? 0) === 0 &&
-        it.products?.product_type === 'prepared',
+        deliveryPending.has(it.id) ||
+        (it.product_id != null &&
+          it.skip_kds !== true &&
+          it.inventory_consumed_at_fire !== true &&
+          it.cancelled_at == null &&
+          (it.kitchen_ticket_items?.length ?? 0) === 0 &&
+          it.products?.product_type === 'prepared'),
     );
   });
   /**
@@ -3572,6 +3601,7 @@ export class OrderDetailsPageComponent {
   private customersService = inject(CustomersService);
   private http = inject(HttpClient);
   private dialogService = inject(DialogService);
+  private tablesService = inject(TablesService);
   private toastService = inject(ToastService);
   private paymentMethodsService = inject(PaymentMethodsService);
   public shippingMethodsService = inject(ShippingMethodsService);
@@ -3772,14 +3802,26 @@ export class OrderDetailsPageComponent {
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
-        const back: Record<string, string> = {};
-        for (const key of qp.keys) {
-          const value = qp.get(key);
-          if (value != null) back[key] = value;
+        const returnTo = qp.get('return_to');
+        if (isInternalReturnUrl(returnTo)) {
+          const tree = this.router.parseUrl(returnTo);
+          this.backRoute.set(returnTo.split(/[?#]/)[0]);
+          const rq: Record<string, string> = {};
+          for (const [k, v] of Object.entries(tree.queryParams)) {
+            if (typeof v === 'string') rq[k] = v;
+          }
+          this.listReturnQuery.set(Object.keys(rq).length > 0 ? rq : undefined);
+        } else {
+          this.backRoute.set('/admin/orders');
+          const back: Record<string, string> = {};
+          for (const key of qp.keys) {
+            const value = qp.get(key);
+            if (value != null) back[key] = value;
+          }
+          this.listReturnQuery.set(
+            Object.keys(back).length > 0 ? back : undefined,
+          );
         }
-        this.listReturnQuery.set(
-          Object.keys(back).length > 0 ? back : undefined,
-        );
         if (this.orderId) {
           // Carril B - B3: abre el SSE del detalle filtrado por esta orden.
           // Idempotente: si navegamos a otra orden, connect() cierra la
@@ -4382,6 +4424,9 @@ export class OrderDetailsPageComponent {
           : '';
         this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
         this.loadData();
+        // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
+        // ofrecer cerrarla (después del pago, sin tocar el cobro).
+        this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);
@@ -4412,6 +4457,37 @@ export class OrderDetailsPageComponent {
         this.toastService.error(message);
       },
     });
+  }
+
+  /**
+   * QUI-1303 — después de cobrar desde el detalle de una orden de mesa,
+   * pregunta si se desea cerrar la mesa. Solo si hay sesión de mesa abierta.
+   */
+  private maybeOfferCloseTableAfterPayment(): void {
+    const sessions = this.order()?.table_sessions ?? [];
+    const open = sessions.find((s) => s && !s.closed_at && (s as any).status !== 'closed');
+    if (!open) return;
+    const label = open.table?.name ? ` «${open.table.name}»` : '';
+    this.dialogService
+      .confirm({
+        title: '¿Desea cerrar mesa?',
+        message: `El pago se registró. ¿Desea cerrar la mesa${label}?`,
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+        confirmVariant: 'primary',
+      })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        this.tablesService.closeSession(open.id).subscribe({
+          next: () => {
+            this.toastService.success('Mesa cerrada correctamente');
+            this.loadData();
+          },
+          error: () => {
+            this.toastService.error('No se pudo cerrar la mesa');
+          },
+        });
+      });
   }
 
   openShipModal(): void {
@@ -5229,6 +5305,21 @@ export class OrderDetailsPageComponent {
   readonly cancelRetention = signal<CancelRetentionState | null>(null);
 
   /**
+   * QUI-1308 — texto del motivo de «Cancelar Orden» como signal, para marcar
+   * el motivo rápido que coincide (el `cancelForm` no es reactivo en zoneless).
+   */
+  readonly cancelReasonText = signal('');
+
+  /** QUI-1308 — un motivo rápido llena el campo; sigue siendo editable. */
+  pickCancelReason(reason: string): void {
+    if (this.isProcessingAction()) return;
+    const control = this.cancelForm.get('reason');
+    control?.setValue(reason);
+    control?.markAsDirty();
+    this.cancelReasonText.set(reason);
+  }
+
+  /**
    * Gate del botón confirmar (además de `cancelForm.invalid`, que el
    * template sigue leyendo directo como hoy): procesamiento en vuelo,
    * decisión obligatoria sin elegir o retención del anticipo inválida.
@@ -5253,6 +5344,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     this.cancelForm.reset();
+    this.cancelReasonText.set('');
     this.cancelRetention.set(null);
     this.cancelKitchenDisposition.set('reuse');
     // Liberar is always preselected; the suggestion is only shown as a hint.
@@ -5677,6 +5769,31 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
+  async printRefundTicket(refund: RefundRecord): Promise<void> {
+    if (!this.orderId || this.printingRefundId() !== null) return;
+
+    this.printingRefundId.set(refund.id);
+    try {
+      const ticket = await firstValueFrom(
+        this.ordersService.getRefundTicket(this.orderId, refund.id),
+      );
+      if (!ticket?.html) {
+        this.toastService.error('No se pudo generar el tiquete del reembolso.');
+        return;
+      }
+      await this.documentPrintService.printGatewayHtml(
+        ticket.html,
+        ticket.copies ?? 1,
+      );
+    } catch (err) {
+      console.error('Error printing refund ticket:', err);
+      this.toastService.error('No se pudo imprimir el tiquete del reembolso.');
+    } finally {
+      this.printingRefundId.set(null);
+    }
+  }
+
   copyTrackingNumber(): void {
     const tracking = this.flowMetadata().tracking_number;
     if (tracking) {
@@ -5772,15 +5889,18 @@ export class OrderDetailsPageComponent {
    * fiscal de la tienda, no la presencia póstuma de `electronicInvoice`
    * que el switch legacy miraba. Si el gateway falla, el error se eleva
    * al caller — no más fallback silencioso al emisor local.
+   *
+   * QUI-1324 — `printOrderTicket` es ese mismo `resolveAndPrint` (lo que hacía
+   * `printTicketsBatch` con un solo tiquete) y es el que usan «Imprimir
+   * ticket» del POS y de la mesa: mismo papel para la misma orden. Si la
+   * cuenta todavía no está pagada, el tiquete POS lleva «Pre-cuenta» pequeño.
    */
   async printOrder(): Promise<void> {
     const orderData = this.order();
     if (!orderData) return;
 
     try {
-      await this.ticketService.printTicketsBatch([
-        this.buildTicketData(orderData),
-      ]);
+      await this.ticketService.printOrderTicket(orderData.id);
     } catch (err) {
       console.error('Error generating ticket:', err);
       this.toastService.error('Error al generar el ticket');
@@ -5995,24 +6115,6 @@ export class OrderDetailsPageComponent {
       items,
       ...(courierName ? { courierName } : {}),
     };
-  }
-
-  /**
-   * Adapter over `OrderTicketService.toTicketData`, kept so `printOrder()` calls
-   * one local name.
-   *
-   * The cashier is resolved here and not by the service: on this page the
-   * operator printing IS the seller, so the current user is the right name. The
-   * service must not assume that — in bulk printing the same call would stamp
-   * the printer operator onto orders sold by someone else.
-   */
-  private buildTicketData(orderData: Order): TicketData {
-    const user = this.authFacade.getCurrentUser();
-    const cashier = user ? `${user.first_name} ${user.last_name}` : undefined;
-    return this.orderTicketService.toTicketData(orderData, {
-      cashier,
-      timeZone: this.settingsFacade.timezone(),
-    });
   }
 
   // ── Bug 4: order → dispatch note → route traceability ──────
@@ -6665,7 +6767,7 @@ export class OrderDetailsPageComponent {
 
   kitchenStateFor(
     item: OrderItem,
-  ): { status: string; kitchen_ticket_id?: number } | null {
+  ): { status: string; kitchen_ticket_id?: number; is_delivery_only?: boolean } | null {
     return kitchenStateForItem(item); // items are pre-sorted desc by the backend include
   }
 
@@ -6817,7 +6919,6 @@ export class OrderDetailsPageComponent {
       await this.notifyTitularLocked('ORD_TITULAR_INVOICED_001');
       return;
     }
-    this.pendingChangeCustomerAddress.set(null);
     this.showTitularSearchModal.set(true);
   }
 
@@ -6925,27 +7026,14 @@ export class OrderDetailsPageComponent {
   }
 
   /**
-   * "Crear cliente nuevo" desde el buscar-primero: conserva el flujo actual
-   * (lookup → resolve → PATCH en `onChangeCustomerSave`).
-   */
-  onTitularSearchCreateNew(
-    prefill?: Partial<CreateCustomerRequest> | void,
-  ): void {
-    this.changeCustomerInitialValues.set(
-      (prefill as Partial<CreateCustomerRequest> | undefined) ?? null,
-    );
-    this.showTitularSearchModal.set(false);
-    this.pendingChangeCustomerAddress.set(null);
-    this.showChangeCustomerModal.set(true);
-  }
-
-  /**
-   * Titular existente elegido en el buscar-primero: PATCH directo
+   * Titular elegido o recién creado en el modal del POS: PATCH directo
    * (`updateOrderCustomer` ya envía `customer_alias: null`) → toast → refresh.
+   * El cliente nuevo ya quedó guardado (con su dirección, si la escribió) por
+   * el propio modal, en esta tienda.
    */
-  onTitularSearchSelected(customer: Customer): void {
+  onTitularSearchSelected(customer: Pick<Customer, 'id'>): void {
     const id = this.order()?.id;
-    if (!id) return;
+    if (!id || !customer.id) return;
     const previousCustomerId = this.order()?.customer_id ?? null;
     this.showTitularSearchModal.set(false);
     this.changingCustomer.set(true);
@@ -6989,112 +7077,6 @@ export class OrderDetailsPageComponent {
           this.offerCustomerTier(previousCustomerId, null);
         },
         error: (error: unknown) => this.handleChangeCustomerError(error),
-      });
-  }
-
-  closeChangeCustomer(): void {
-    this.showChangeCustomerModal.set(false);
-    this.changeCustomerInitialValues.set(null);
-    this.pendingChangeCustomerAddress.set(null);
-  }
-
-  /** Guarda la dirección del modal para persistirla tras el resolve. */
-  onChangeCustomerAddress(payload: AddressPayload): void {
-    this.pendingChangeCustomerAddress.set(payload);
-  }
-
-  /**
-   * Guarda el nuevo titular: `GET lookup` por documento (vía rápida sin
-   * escrituras) → `POST resolve` (encuentra o crea) → `PATCH` titular →
-   * `refreshOrder`. En error, toast + modal abierto para corregir.
-   */
-  onChangeCustomerSave(data: CreateCustomerRequest): void {
-    const id = this.order()?.id;
-    if (!id) return;
-    const previousCustomerId = this.order()?.customer_id ?? null;
-    this.changingCustomer.set(true);
-    const doc = data.document_number?.trim();
-    const lookup$ = doc
-      ? this.customersService.lookupByDocument(
-          doc,
-          data.document_type ?? undefined,
-        )
-      : of(null);
-
-    lookup$
-      .pipe(
-        switchMap((found) =>
-          found
-            ? of({
-                customer: found,
-                was_created: false,
-                was_updated: false,
-                matched_by: 'document',
-                document_conflict: false,
-              } as ResolveCustomerResult)
-            : this.customersService.resolveCustomer(
-                data as ResolveCustomerRequest,
-              ),
-        ),
-        switchMap((resolved) =>
-          this.ordersService
-            .updateOrderCustomer(String(id), resolved.customer.id)
-            .pipe(
-              switchMap((order) => {
-                this.persistChangeCustomerAddress(resolved.customer.id);
-                return of({ order, customerId: resolved.customer.id });
-              }),
-            ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.changingCustomer.set(false)),
-      )
-      .subscribe({
-        next: ({ customerId }) => {
-          this.toastService.success('Titular de la orden actualizado');
-          this.showChangeCustomerModal.set(false);
-          this.changeCustomerInitialValues.set(null);
-          this.pendingChangeCustomerAddress.set(null);
-          this.refreshOrder();
-          this.offerCustomerTier(previousCustomerId, customerId);
-        },
-        error: (error: unknown) => this.handleChangeCustomerError(error),
-      });
-  }
-
-  /**
-   * Persiste la dirección capturada en el modal contra el cliente resuelto
-   * (`POST /store/addresses`). Best-effort y no bloqueante: el titular ya
-   * quedó asignado; un fallo aquí solo avisa por toast.
-   */
-  private persistChangeCustomerAddress(customerId: number): void {
-    const addr = this.pendingChangeCustomerAddress();
-    this.pendingChangeCustomerAddress.set(null);
-    if (!addr?.address_line1 || !addr.city) return;
-    this.customersService
-      .createCustomerAddress({
-        address_line_1: addr.address_line1,
-        address_line_2: addr.address_line2 ?? undefined,
-        city: addr.city,
-        state: addr.state_province ?? '',
-        country: addr.country_code ?? '',
-        postal_code: addr.postal_code ?? undefined,
-        municipality_code: addr.municipality_code ?? undefined,
-        type: 'shipping',
-        is_primary: true,
-        customer_id: customerId,
-        ...(addr.latitude != null ? { latitude: String(addr.latitude) } : {}),
-        ...(addr.longitude != null
-          ? { longitude: String(addr.longitude) }
-          : {}),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        error: () => {
-          this.toastService.warning(
-            'Titular actualizado, pero no se pudo guardar su dirección.',
-          );
-        },
       });
   }
 
@@ -7380,6 +7362,70 @@ export class OrderDetailsPageComponent {
   readonly noteEditorItem = signal<OrderItem | null>(null);
   readonly noteEditorText = signal('');
   readonly noteSaving = signal(false);
+
+  // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
+  readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly registeredByName = computed(
+    () => this.order()?.registered_by?.name?.trim() || null,
+  );
+  readonly collectorNames = computed(() => orderCollectorNames(this.order()));
+  /** «Corregir vendedor»: permiso `store:orders:seller:update` + función encendida. */
+  readonly canCorrectSeller = computed(() =>
+    canCorrectOrderSeller(
+      this.authFacade.hasPermission('store:orders:seller:update'),
+      this.settingsFacade.pos()?.seller_code_enabled,
+    ),
+  );
+  readonly sellerModalOpen = signal(false);
+  readonly sellerPickedId = signal<number | null>(null);
+  readonly sellerSaving = signal(false);
+  readonly paymentCollectorLabel = paymentCollectorLabel;
+
+  openSellerModal(): void {
+    this.sellerPickedId.set(this.order()?.seller?.user_id ?? null);
+    this.sellerModalOpen.set(true);
+  }
+
+  closeSellerModal(): void {
+    if (this.sellerSaving()) return;
+    this.sellerModalOpen.set(false);
+  }
+
+  saveSeller(): void {
+    const orderId = this.order()?.id;
+    const sellerId = this.sellerPickedId();
+    if (!orderId || sellerId == null || this.sellerSaving()) return;
+    this.sellerSaving.set(true);
+    this.ordersService
+      .updateSeller(String(orderId), sellerId)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.sellerSaving.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          this.sellerModalOpen.set(false);
+          this.toastService.success('Vendedor actualizado');
+          this.refreshOrder();
+          this.reloadTimeline();
+        },
+        // El mensaje del servidor es el más claro (SELLER_INVALID_001, etc.).
+        error: (error: unknown) =>
+          this.toastService.error(extractApiErrorMessage(error)),
+      });
+  }
+
+  /** Vuelve a pedir el historial (p. ej. tras corregir el vendedor). */
+  private reloadTimeline(): void {
+    if (!this.orderId) return;
+    this.ordersService
+      .getOrderTimeline(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((timeline) => {
+        this.timelineLegacy.set(timeline?.legacy !== false);
+        this.rawTimeline.set(Array.isArray(timeline?.events) ? timeline.events : []);
+      });
+  }
 
   /** La nota se edita salvo ítem cancelado u orden cancelada/reembolsada. */
   canEditItemNotes(item: OrderItem): boolean {
@@ -7692,6 +7738,15 @@ export class OrderDetailsPageComponent {
     );
   }
 
+  /** Píldora «Cancelar» en pausa: este ítem ocupado u otra cancelación/reversa en vuelo. */
+  cancelShortcutPaused(item: OrderItem): boolean {
+    return (
+      this.itemBusy(item) ||
+      this.cancellingItemId() !== null ||
+      this.reversingItemId() !== null
+    );
+  }
+
   itemQuantityBadge(item: OrderItem): string {
     return orderItemQuantityBadge(this.lineQuantityLabel(item));
   }
@@ -7789,6 +7844,9 @@ export class OrderDetailsPageComponent {
     const refundHint = this.itemRefundHint(item);
     const cancelReason =
       item.cancelled_at && item.cancellation_reason ? item.cancellation_reason : null;
+    const menu = this.itemMenu(item);
+    const cancelShortcut =
+      !this.splitLocked() && menu.some((action) => action.code === 'cancel');
     const delivery = itemDeliveryControl({
       cancelled: !!item.cancelled_at,
       delivered: !!item.delivered_at,
@@ -7823,7 +7881,7 @@ export class OrderDetailsPageComponent {
     });
     const bookingPills = this.itemBookingPills(item, chips);
     return {
-      menu: this.itemMenu(item),
+      menu,
       busy: this.itemBusy(item),
       quantityLabel: this.lineQuantityLabel(item),
       quantityBadge: this.itemQuantityBadge(item),
@@ -7846,7 +7904,8 @@ export class OrderDetailsPageComponent {
       refundHint,
       missingRecipe,
       cancelReason,
-      hasNotices: refundHint || missingRecipe || !!cancelReason,
+      cancelShortcut,
+      hasNotices: refundHint || missingRecipe || !!cancelReason || cancelShortcut,
       delivery,
       deliveryHint:
         delivery === 'delivered'
@@ -8080,6 +8139,7 @@ export class OrderDetailsPageComponent {
             placeholder: 'Describe el motivo (mínimo 3 caracteres)',
             confirmText: 'Cancelar plato',
             cancelText: 'Atrás',
+            suggestions: CANCEL_REASON_PRESETS,
           })
           .then((reasonInput) => {
             if (reasonInput === undefined) {
@@ -8250,8 +8310,12 @@ export class OrderDetailsPageComponent {
   }
 
   /** Localised label for the KDS state badge. */
-  kitchenStateLabel(ks: { status: string }): string {
-    switch (ks.status) {
+  kitchenStateLabel(ks: { status: string; is_delivery_only?: boolean }): string {
+    return kitchenLineLabel(ks.status, ks.is_delivery_only, this.kitchenBaseLabel(ks.status));
+  }
+
+  private kitchenBaseLabel(status: string): string {
+    switch (status) {
       case 'pending':
         return 'Pendiente';
       case 'in_preparation':
@@ -8266,7 +8330,7 @@ export class OrderDetailsPageComponent {
       case 'expired':
         return 'Vencido';
       default:
-        return ks.status;
+        return status;
     }
   }
 

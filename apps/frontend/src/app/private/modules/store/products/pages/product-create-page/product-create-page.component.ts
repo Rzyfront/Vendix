@@ -119,6 +119,7 @@ import {
   withoutTaxFromMap,
 } from '../../utils/product-tax-inclusive.util';
 import { ProductUtils } from '../../utils/product.utils';
+import { kdsDeliveryPayload } from '../../utils/product-kds-delivery.util';
 import { getVariantStockRequirements } from '../../utils/variant-stock-requirements.util';
 import {
   describePriceTierRule,
@@ -305,6 +306,51 @@ interface PriceTierOverrideRow {
    * corregirlo.
    */
   barcode_error: string | null;
+}
+
+/**
+ * C3 (H11): label of the chip for a tax category the product still has but the
+ * sales-tax list no longer offers (e.g. legacy ICA). The backend still charges
+ * it, so the chip says so and asks the user to remove it.
+ */
+export function legacyTaxChipLabel(
+  info: { name?: string; tax_type?: string | null } | undefined,
+): string {
+  const type = (info?.tax_type ?? '').toLowerCase();
+  const base = type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
+  return `${base} (ya no se ofrece; se sigue cobrando hasta que lo quites)`;
+}
+
+/** Shape of `product_tax_assignments` rows the page reads (C3). */
+export interface ProductTaxAssignmentLike {
+  tax_category_id?: number;
+  tax_categories?: {
+    name?: string;
+    tax_type?: string | null;
+    tax_rates?: { rate?: unknown }[];
+  } | null;
+}
+
+/**
+ * C3 (H12): chips for assigned tax categories the sales-tax list does not
+ * offer. When the categories list failed to load, nothing is known as «listed»,
+ * so only the legacy ICA assignments (identified by their own `tax_type`) get a
+ * chip; normal taxes are not mislabeled as legacy.
+ */
+export function computeHiddenTaxAssignments(
+  selectedIds: number[],
+  listedIds: Set<number>,
+  meta: Record<number, { name?: string; tax_type?: string | null }>,
+  state: 'loaded' | 'failed' | 'pending',
+): { id: number; label: string }[] {
+  if (state === 'pending') return [];
+  return selectedIds
+    .filter((id) =>
+      state === 'loaded'
+        ? !listedIds.has(id)
+        : (meta[id]?.tax_type ?? '').toLowerCase() === 'ica',
+    )
+    .map((id) => ({ id, label: legacyTaxChipLabel(meta[id]) }));
 }
 
 /**
@@ -1915,6 +1961,40 @@ export class ProductCreatePageComponent {
       .filter((c): c is TaxCategory => !!c);
   });
 
+  /**
+   * C3 (Parte C): `legacyTaxCategories` guarda nombre y tipo de las categorías
+   * asignadas al producto (para rotular las que el listado ya no ofrece, p. ej. ICA).
+   * `taxCategoriesLoaded` evita pintarlas como «ya no se ofrece» antes de que
+   * llegue el listado.
+   */
+  private readonly legacyTaxCategories = signal<
+    Record<
+      number,
+      { name?: string; tax_type?: string | null; rateFraction?: number }
+    >
+  >({});
+  private readonly taxCategoriesLoaded = signal(false);
+  private readonly taxCategoriesFailed = signal(false);
+
+  /**
+   * C3: categorías asignadas que el backend ya no lista (ICA y retenciones
+   * legadas). Se conservan en el payload hasta que la persona las quite; el
+   * precio no cambia por mostrarlas y el estimado las sigue sumando, igual que
+   * el cobro del backend (H18).
+   */
+  readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() =>
+    computeHiddenTaxAssignments(
+      this.selectedTaxCategoryIds() || [],
+      new Set(this.taxCategoriesSig().map((c) => c.id)),
+      this.legacyTaxCategories(),
+      this.taxCategoriesLoaded()
+        ? 'loaded'
+        : this.taxCategoriesFailed()
+          ? 'failed'
+          : 'pending',
+    ),
+  );
+
   isTaxInclusive(taxId: number): boolean {
     return resolveTaxInclusive(taxId, this.taxInclusiveMap(), this.allTaxCategories);
   }
@@ -3254,6 +3334,9 @@ export class ProductCreatePageComponent {
         // una sola estacion sin configurar nada. Solo significativo para
         // product_type='prepared'.
         kds_id: [null as number | null],
+        // QUI-1278 — entrega por KDS de un producto que no se prepara:
+        // 'inherit' = según la tienda (null), 'yes' = true, 'no' = false.
+        kds_delivery: ['inherit' as 'inherit' | 'yes' | 'no'],
         // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
         has_multiple_price_tiers: [false],
         // Si la tienda en línea ofrece TAMBIÉN la unidad suelta junto a las
@@ -3403,6 +3486,48 @@ export class ProductCreatePageComponent {
     return 'Incluye algunos impuestos; otros se agregan a la oferta';
   }
 
+  /**
+   * C3 (D6): nombre, tipo y tarifa de cada categoría asignada. La tarifa es la
+   * suma de TODAS sus tarifas, igual que `TaxesService.calculateProductTaxes`
+   * en el backend: así una ICA legada que el listado ya no trae sigue sumando
+   * en el estimado lo mismo que se cobra.
+   */
+  private patchLegacyTaxCategories(assignments: ProductTaxAssignmentLike[]): void {
+    this.legacyTaxCategories.set(
+      Object.fromEntries(
+        assignments
+          .filter(
+            (ta): ta is ProductTaxAssignmentLike & { tax_category_id: number } =>
+              ta?.tax_category_id !== undefined,
+          )
+          .map((ta) => [
+            ta.tax_category_id,
+            {
+              name: ta.tax_categories?.name,
+              tax_type: ta.tax_categories?.tax_type,
+              rateFraction: (ta.tax_categories?.tax_rates ?? []).reduce(
+                (sum: number, r: { rate?: unknown }) =>
+                  sum + parseTaxRateFraction(r?.rate),
+                0,
+              ),
+            },
+          ]),
+      ),
+    );
+  }
+
+  /**
+   * Tarifa (fracción) de una categoría seleccionada: la del listado si la trae;
+   * si no (ICA legada oculta, D6), la que el producto ya tenía asignada.
+   */
+  private selectedTaxRateFraction(id: number): number {
+    const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
+    if (taxCat) {
+      return parseTaxRateFraction(taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0);
+    }
+    return this.legacyTaxCategories()[id]?.rateFraction ?? 0;
+  }
+
   private estimateConfiguredPrice(price: number): number {
     return estimatePriceWithTax(price, this.selectedTaxEstimateInputs());
   }
@@ -3417,17 +3542,10 @@ export class ProductCreatePageComponent {
 
     return selectedTaxIds
       .filter((id: number) => !(blocked && ivaIds.has(id)))
-      .map((id: number) => {
-        const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        return {
-          rateFraction: taxCat
-            ? parseTaxRateFraction(
-                taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-              )
-            : 0,
-          inclusive: this.isTaxInclusive(id),
-        };
-      });
+      .map((id: number) => ({
+        rateFraction: this.selectedTaxRateFraction(id),
+        inclusive: this.isTaxInclusive(id),
+      }));
   }
 
   get taxBreakdown(): {
@@ -3446,11 +3564,8 @@ export class ProductCreatePageComponent {
     let inclusiveRate = 0;
     selectedTaxIds.forEach((id: number) => {
       if (blocked && ivaIds.has(id)) return;
-      const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-      if (taxCat && this.isTaxInclusive(id)) {
-        inclusiveRate += parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+      if (this.isTaxInclusive(id)) {
+        inclusiveRate += this.selectedTaxRateFraction(id);
       }
     });
 
@@ -3461,15 +3576,15 @@ export class ProductCreatePageComponent {
       .map((id: number) => {
         if (blocked && ivaIds.has(id)) return null;
         const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        if (!taxCat) return null;
-        const finalRate = parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+        // C3 (D6): una ICA legada oculta también figura, como en el cobro.
+        const name =
+          taxCat?.name ?? this.legacyTaxCategories()[id]?.name ?? 'Impuesto';
+        const finalRate = this.selectedTaxRateFraction(id);
         if (finalRate === 0) return null;
         const isInc = this.isTaxInclusive(id);
         const amount = netBase * finalRate;
         return {
-          name: taxCat.name,
+          name,
           rate: finalRate,
           amount,
           is_inclusive: isInc,
@@ -3556,6 +3671,9 @@ export class ProductCreatePageComponent {
     const taxCategoryIds = (product.product_tax_assignments || [])
       .map((ta: any) => ta.tax_category_id)
       .filter((id) => id !== undefined);
+
+    // C3: nombre/tipo de lo asignado, para rotular lo que el listado ya no ofrece.
+    this.patchLegacyTaxCategories(product.product_tax_assignments || []);
 
     this.loadedSlugNormalized = product.slug
       ? ProductUtils.generateSlug(product.slug)
@@ -3645,6 +3763,12 @@ export class ProductCreatePageComponent {
         (product as any).preconsultation_template_id || null,
       preparation_time_minutes: product.preparation_time_minutes || null,
       kds_id: (product as any).kds_id ?? null,
+      kds_delivery:
+        product.kds_delivery === true
+          ? 'yes'
+          : product.kds_delivery === false
+            ? 'no'
+            : 'inherit',
       // Multi-tarifa (Phase 4). Empaque ahora vive en cada tarifa.
       has_multiple_price_tiers: !!product.has_multiple_price_tiers,
       // `undefined` en un producto anterior a la columna ⇒ true (se ofrece).
@@ -3858,6 +3982,7 @@ export class ProductCreatePageComponent {
         // deriva las opciones (con candado en IVA si el comercio no es
         // responsable). Ver declaración de `taxCategoryOptions`.
         this.taxCategoriesSig.set(taxCategories);
+        this.taxCategoriesLoaded.set(true);
         // F-024: solo rellena entradas ausentes; la asignación ya hidratada
         // nunca se sobrescribe con el default del catálogo.
         const map = { ...this.taxInclusiveMap() };
@@ -3870,6 +3995,7 @@ export class ProductCreatePageComponent {
       },
       error: (error: any) => {
         console.error('Error loading tax categories:', error);
+        this.taxCategoriesFailed.set(true);
         const message = extractApiErrorMessage(error);
         this.toastService.error(
           message,
@@ -5316,6 +5442,7 @@ export class ProductCreatePageComponent {
       service_instructions: 'Instrucciones del servicio',
       preparation_time_minutes: 'Tiempo de preparación',
       kds_id: 'Estación de preparación',
+      kds_delivery: 'Entrega por KDS',
     };
 
     // (a) Errores de FormControl ------------------------------------------
@@ -6043,6 +6170,15 @@ export class ProductCreatePageComponent {
       ...(this.isPhysicalKitchen()
         ? {}
         : { kds_id: formValue.kds_id ? Number(formValue.kds_id) : null }),
+      // QUI-1278 — null = según la tienda. Solo aplica a productos físicos de
+      // tiendas restaurante con cocina virtual; en cocina física se omite.
+      // Solo viaja si la persona lo cambió (ver `kdsDeliveryPayload`).
+      ...(this.showKdsDeliveryField()
+        ? kdsDeliveryPayload(formValue.kds_delivery, {
+            dirty: !!this.productForm.get('kds_delivery')?.dirty,
+            editing: this.isEditMode(),
+          })
+        : {}),
       preparation_time_minutes: formValue.preparation_time_minutes
         ? Number(formValue.preparation_time_minutes)
         : undefined,
@@ -7495,6 +7631,41 @@ export class ProductCreatePageComponent {
   readonly isPreparedProduct = computed<boolean>(() => {
     this.formUpdateTrigger();
     return this.productForm?.get('product_type')?.value === 'prepared';
+  });
+
+  /** QUI-1278 — opciones del campo «Entrega por KDS». */
+  readonly kdsDeliveryOptions: SelectorOption[] = [
+    { value: 'inherit', label: 'Según la tienda' },
+    { value: 'yes', label: 'Sí' },
+    { value: 'no', label: 'No' },
+  ];
+
+  /**
+   * QUI-1278 — «Entrega por KDS» aplica a productos físicos que no se preparan
+   * (ni servicio ni insumo puro) en tiendas restaurante con cocina virtual, y
+   * también a un preparado (punto 15): solo cuenta cuando se vende de su
+   * inventario; si va a cocina a prepararse sigue su flujo de siempre.
+   */
+  readonly showKdsDeliveryField = computed<boolean>(() => {
+    this.formUpdateTrigger();
+    if (!this.isRestaurant() || this.isPhysicalKitchen()) return false;
+    if (this.isPureIngredient()) return false;
+    const type = this.productForm?.get('product_type')?.value;
+    return type === 'physical' || type === 'prepared';
+  });
+
+  /**
+   * Estación: platos preparados, o un físico cuya entrega por KDS no está
+   * apagada (`kds_delivery !== false`).
+   */
+  readonly showKdsStationField = computed<boolean>(() => {
+    this.formUpdateTrigger();
+    if (this.isPhysicalKitchen() || this.kdsStationOptions().length === 0) return false;
+    if (this.isPreparedProduct()) return true;
+    return (
+      this.showKdsDeliveryField() &&
+      this.productForm?.get('kds_delivery')?.value !== 'no'
+    );
   });
 
   private isLoadingStations = false;

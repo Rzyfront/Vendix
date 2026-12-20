@@ -696,3 +696,72 @@ describe('PosCartComponent · editar precio (QUI-1158 pulido)', () => {
     expect(message).not.toContain('Http failure response');
   });
 });
+
+describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
+  let fixture: ComponentFixture<PosCartComponent>;
+  let printTicket: jasmine.Spy;
+  let toast: { warning: jasmine.Spy; error: jasmine.Spy };
+  let cartState: WritableSignal<CartState>;
+
+  beforeEach(async () => {
+    const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
+    cartState = signal<CartState>({
+      items: [docenaLine(12)],
+      customer: null,
+      notes: '',
+      internalNotes: '',
+      appliedDiscounts: [],
+      pendingBookings: [],
+      summary,
+      linkedOrderId: null,
+    } as unknown as CartState);
+    printTicket = jasmine.createSpy('printTicket').and.resolveTo();
+    toast = { warning: jasmine.createSpy('warning'), error: jasmine.createSpy('error') };
+    TestBed.configureTestingModule({
+      imports: [PosCartComponent],
+      providers: cartProviders(
+        loose({
+          cartState,
+          cartSummary: signal(summary),
+          isEmpty: of(false),
+          getPromotionTierProgress: () => [],
+          getCurrentState: () => cartState(),
+          allowNegativeStock: () => false,
+          getOversellWarningForItem: () => null,
+        }),
+      ),
+    });
+    TestBed.overrideProvider(PosPreCuentaPrintService, { useValue: { printTicket } });
+    TestBed.overrideProvider(ToastService, { useValue: loose(toast) });
+    fixture = TestBed.createComponent(PosCartComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  });
+
+  const button = (): HTMLButtonElement | null =>
+    (fixture.nativeElement as HTMLElement).querySelector('button[aria-label="Imprimir ticket"]');
+
+  it('el botón se llama «Imprimir ticket» (title y aria-label), ya no «pre-cuenta»', () => {
+    expect(button()).not.toBeNull();
+    expect(button()!.getAttribute('title')).toBe('Imprimir ticket');
+    expect((fixture.nativeElement as HTMLElement).querySelector('button[aria-label="Imprimir pre-cuenta"]')).toBeNull();
+  });
+
+  it('al pulsarlo imprime el ticket del carrito actual', async () => {
+    button()!.click();
+    await fixture.whenStable();
+
+    expect(printTicket).toHaveBeenCalledOnceWith(cartState());
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('si la impresión falla avisa y libera el botón', async () => {
+    printTicket.and.rejectWith(new Error('sin impresora'));
+
+    await fixture.componentInstance.printTicket();
+
+    expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+});

@@ -1810,3 +1810,52 @@ describe('RecipesService — getStats (tarjetas de la lista)', () => {
     );
   });
 });
+
+describe('RecipesService — component_product state & stock_uom (QUI-1296)', () => {
+  it('findOne selecciona state, stock_uom_id y stock_uom en component_product', async () => {
+    const findFirst = jest.fn().mockResolvedValue({
+      id: 1,
+      items: [
+        {
+          id: 10,
+          component_product_id: 20,
+          component_product: {
+            id: 20,
+            name: 'Queso cheddar',
+            state: 'archived',
+            stock_unit: null,
+            stock_uom_id: 1,
+            stock_uom: { id: 1, code: 'g', name: 'Gramo' },
+            product_images: [],
+          },
+        },
+      ],
+    });
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        RecipesService,
+        {
+          provide: StorePrismaService,
+          useValue: { recipes: { findFirst } },
+        },
+        {
+          provide: S3Service,
+          useValue: { getPresignedUrl: jest.fn(async (k: string) => k) },
+        },
+      ],
+    }).compile();
+
+    const service = module.get(RecipesService);
+    const res: any = await service.findOne(1);
+
+    const selectArg =
+      findFirst.mock.calls[0][0].include.items.include.component_product.select;
+    expect(selectArg.state).toBe(true);
+    expect(selectArg.stock_uom_id).toBe(true);
+    expect(selectArg.stock_uom).toEqual({
+      select: { id: true, code: true, name: true },
+    });
+    expect(res.items[0].component_product.state).toBe('archived');
+    expect(res.items[0].component_product.stock_uom.code).toBe('g');
+  });
+});

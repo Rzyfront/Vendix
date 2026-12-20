@@ -41,6 +41,7 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       withholding_concepts: {
         findFirst: jest.fn().mockResolvedValue(opts.concept ?? null),
       },
+      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const recordSkip = jest.fn();
     const service = new AutoEntryService(
@@ -195,9 +196,17 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       jest
         .spyOn(ctx.service as any, 'isReissueMirrorCreditNote')
         .mockResolvedValue(false);
-      const other_lane = jest
-        .spyOn(ctx.service as any, 'selfWithholdingReversedByLane')
-        .mockResolvedValue(false);
+      // The document being posted is the only return of the invoice; returns
+      // with several documents live in auto-entry.return-lanes.spec.ts.
+      jest
+        .spyOn(ctx.service as any, 'returnedOnInvoice')
+        .mockResolvedValue({ cents: 0n, documents: 1 });
+      jest.spyOn(ctx.service as any, 'orderReturns').mockResolvedValue({
+        invoices: [{ id: 12, total_amount: 1000, accounting_status: 'posted' }],
+        notes: [],
+        refunds: [],
+      });
+      jest.spyOn(ctx.service as any, 'ownSaleReversal').mockResolvedValue(null);
       jest
         .spyOn(ctx.service as any, 'postedLedger')
         .mockImplementation(async (_org: any, where: any, side: any) => {
@@ -212,7 +221,7 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
             : (original ? '236570' : '135510');
           return amount > 0 ? new Map([[code, amount]]) : new Map();
         });
-      return { ...ctx, other_lane };
+      return ctx;
     };
 
     it('una nota crédito del 40 % reversa el 40 % de la autorretención: DR pasivo / CR anticipo', async () => {
@@ -272,11 +281,6 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         jest
           .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
           .mockResolvedValue(lane);
-        (ctx.service as any).prisma.withoutScope = () => ({
-          invoices: {
-            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
-          },
-        });
         await ctx.service.onRefundCompleted(data).catch(() => undefined);
         return ctx.create.mock.calls.map((c) => c[0] as any);
       };
@@ -300,8 +304,11 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         ).toBe(true);
       });
 
-      it('con carril de nota crédito POS no se revierte dos veces', async () => {
-        const ctx = prepare({ advance: 25, payable: 25 });
+      it('con la autorretención ya reversada por la nota crédito POS no se revierte dos veces', async () => {
+        const ctx = prepare(
+          { advance: 25, payable: 25 },
+          { advance: 25, payable: 25 },
+        );
         const calls = await run(
           ctx,
           { cents: 50000n, cash_account_code: '110505', entry_ids: [900] },
@@ -310,78 +317,6 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         expect(
           calls.some((c) => String(c.source_type).includes('self_withholding_reversal')),
         ).toBe(false);
-      });
-    });
-
-    describe('R3 · un solo carril de reverso por evento económico', () => {
-      it('la NC no reversa la autorretención si un reembolso de la misma factura ya lo hizo', async () => {
-        const { service, create, other_lane } = prepare({ advance: 25, payable: 25 });
-        other_lane.mockResolvedValue(true);
-        await service.onCreditNoteAccepted(credit_note(400));
-        expect(other_lane).toHaveBeenCalledWith(
-          1,
-          12,
-          ['refund.self_withholding_reversal', 'return_order.self_withholding_reversal'],
-          undefined,
-        );
-        expect(
-          create.mock.calls.some(
-            (c) => (c[0] as any).source_type === 'credit_note.self_withholding_reversal',
-          ),
-        ).toBe(false);
-      });
-
-      it('el reembolso no reversa la autorretención si una NC de la misma factura ya lo hizo', async () => {
-        const ctx = prepare({ advance: 25, payable: 25 });
-        ctx.other_lane.mockResolvedValue(true);
-        jest
-          .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
-          .mockResolvedValue(null);
-        (ctx.service as any).prisma.withoutScope = () => ({
-          invoices: {
-            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
-          },
-        });
-        await ctx.service
-          .onRefundCompleted({
-            refund_id: 90, organization_id: 1, store_id: 2, amount: 500, order_id: 7,
-            effective_channel: 'cash',
-          } as any)
-          .catch(() => undefined);
-        expect(ctx.other_lane).toHaveBeenCalledWith(
-          1,
-          12,
-          ['credit_note.self_withholding_reversal'],
-          undefined,
-        );
-        expect(
-          ctx.create.mock.calls.some((c) =>
-            String((c[0] as any).source_type).includes('self_withholding_reversal'),
-          ),
-        ).toBe(false);
-      });
-
-      it('la consulta busca los asientos posteados del otro carril con la etiqueta de la factura, en el cliente dado', async () => {
-        const { service } = build();
-        const findFirst = jest.fn().mockResolvedValue({ id: 3 });
-        const db = { accounting_entries: { findFirst } };
-        const found = await (service as any).selfWithholdingReversedByLane(
-          1,
-          12,
-          ['credit_note.self_withholding_reversal'],
-          db,
-        );
-        expect(found).toBe(true);
-        expect(findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: expect.objectContaining({
-              organization_id: 1,
-              status: 'posted',
-              source_type: { in: ['credit_note.self_withholding_reversal'] },
-              description: { contains: '(factura #12)' },
-            }),
-          }),
-        );
       });
     });
 
@@ -412,11 +347,6 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         jest
           .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
           .mockResolvedValue(null);
-        (ctx.service as any).prisma.withoutScope = () => ({
-          invoices: {
-            findFirst: jest.fn().mockResolvedValue({ id: 12, total_amount: 1000 }),
-          },
-        });
         await ctx.service
           .onRefundCompleted(
             {

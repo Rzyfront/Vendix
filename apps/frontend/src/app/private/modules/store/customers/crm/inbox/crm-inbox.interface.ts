@@ -39,6 +39,26 @@ export interface CrmPerson {
   last_name: string | null;
 }
 
+/** Customer of a conversation; a company only has `legal_name`. */
+export interface CrmConversationCustomer extends CrmPerson {
+  legal_name?: string | null;
+}
+
+/** QUI-1256 · Customer of the store with the number or email of a conversation. */
+export interface CrmContactMatch extends CrmConversationCustomer {
+  email: string | null;
+  phone: string | null;
+  document_number: string | null;
+  whatsapp_username?: string | null;
+}
+
+/** `POST …/conversations/:id/customer/detect`. */
+export interface CrmCustomerDetection {
+  conversation: CrmConversation;
+  /** Candidates to choose from; empty when it was linked or nobody matches. */
+  matches: CrmContactMatch[];
+}
+
 export interface CrmLastMessagePreview {
   text: string;
   direction: CrmMessageDirection;
@@ -57,8 +77,14 @@ export interface CrmConversation {
   id: number;
   channel: CrmChannel;
   contact_address: string;
+  /** Name of the WhatsApp profile, when it arrived with a message (QUI-1256). */
+  contact_name?: string | null;
+  /** WhatsApp user name, without «@» (QUI-1257). */
+  contact_username?: string | null;
+  /** The person hides the number: `contact_address` is an internal id, never shown. */
+  contact_hidden_phone?: boolean;
   status: CrmConversationStatus;
-  customer: CrmPerson | null;
+  customer: CrmConversationCustomer | null;
   assigned_user: CrmPerson | null;
   social_channel_id: number | null;
   unread_count: number;
@@ -74,7 +100,48 @@ export interface CrmConversation {
   ad_referred_at?: string | null;
   /** Only on list rows. */
   last_message_preview?: CrmLastMessagePreview | null;
+  /** QUI-1215 · State of the AI agent of a flow on this chat; null when none attends it. */
+  agent_state?: CrmAgentStateView | null;
+  /** QUI-1215 · Actions the AI asked permission for and nobody decided yet. */
+  pending_actions?: number;
 }
+
+export type CrmAgentStatus = 'active' | 'paused' | 'handed_off';
+
+/** `GET …/conversations/:id/agent`. Dates arrive as ISO strings. */
+export interface CrmAgentStateView {
+  conversation_id: number;
+  status: CrmAgentStatus;
+  pause_reason: string | null;
+  paused_by_user_id: number | null;
+  paused_at: string | null;
+  silenced_until: string | null;
+  human_replied_at: string | null;
+  resumed_at: string | null;
+  replies_count: number;
+  replies_cap: number | null;
+  definition_id: number | null;
+  last_instance_id: number | null;
+  handoff_summary: string | null;
+  handoff_to_user_id: number | null;
+  handed_off_at: string | null;
+}
+
+/** An action the AI asked permission for (`…/agent/pending-actions`). */
+export interface CrmAgentPendingAction {
+  call_key: string;
+  instance_id: number;
+  stage_key: string | null;
+  capability: string;
+  label: string;
+  permission: string;
+  args: Record<string, unknown>;
+  requested_at: string;
+  can_decide: boolean;
+}
+
+/** Filter «IA» of the list. */
+export type CrmAiFilter = 'attended' | 'active' | 'paused' | 'handed_off';
 
 export interface CrmConversationStats {
   open: number;
@@ -143,6 +210,8 @@ export interface CrmMessage {
   status_reason?: string | null;
   attachments?: CrmEmailAttachment[];
   bounced_at?: string | null;
+  /** QUI-1215 · Sent by the AI of a flow. */
+  is_ai?: boolean;
 }
 
 /** Why an email cannot be sent again (detail of `/crm/emails/:id`). */
@@ -313,6 +382,8 @@ export interface InboxAdvancedFilters {
   date_to?: string;
   /** Screen state only (r9 H10): never sent to the API. */
   date_preset?: DateFilterPreset;
+  /** QUI-1215 · Chats the AI of a flow attends. */
+  ai?: CrmAiFilter;
 }
 
 export interface CrmConversationsQuery {
@@ -326,6 +397,8 @@ export interface CrmConversationsQuery {
   /** Days `YYYY-MM-DD` of the store's timezone. */
   date_from?: string;
   date_to?: string;
+  /** QUI-1215 · AI attention filter. */
+  ai?: CrmAiFilter;
   page?: number;
   limit?: number;
 }
@@ -350,6 +423,8 @@ export interface CrmInboxEvent {
   message_id?: number;
   status?: string;
   direction?: CrmMessageDirection;
+  /** QUI-1215 · Pending AI actions of the chat, when the event carries them. */
+  pending_actions?: number;
 }
 
 // ---- QUI-1218 · Composer: quick replies, payment link and quotation ----

@@ -123,10 +123,14 @@ export class DefaultTaxesSeederService {
     // Applicable templates come from the shared resolver (RUT box 53 +
     // own municipality). Withholdings are never seeded (A4).
     const target: SalesTaxTemplatesTarget = { store_id, organization_id };
-    const { templates, skipped, conclusive } = await resolveSalesTaxTemplates(
+    const resolved = await resolveSalesTaxTemplates(
       this.prisma.withoutScope(),
       target,
     );
+    const { skipped, conclusive } = resolved;
+    // C3 (Parte C): ICA is not a sales tax and is no longer a template, so the
+    // resolver never returns it. Existing ICA rows are left untouched.
+    const templates = resolved.templates;
 
     // H1 (impuestos-venta): a conclusive profile with nothing to charge (e.g.
     // O-49 without INC and without a municipal ICA rate) is recorded so the

@@ -8,6 +8,7 @@ import {
   OnInit,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import {
   AbstractControl,
@@ -19,6 +20,14 @@ import {
   Validators,
 } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { of, Subject } from 'rxjs';
+import {
+  catchError,
+  debounceTime,
+  filter,
+  map,
+  switchMap,
+} from 'rxjs/operators';
 
 import {
   ButtonComponent,
@@ -30,21 +39,43 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 
-import { RecipeIngredientOption, RecipeItemFormControls } from '../../interfaces';
-import { RecipeIngredientsService } from '../../services';
-import { UomService, UnitOfMeasure } from '../../../../inventory/services/uom.service';
+import {
+  RecipeIngredientOption,
+  RecipeItem,
+  RecipeItemFormControls,
+} from '../../interfaces';
+import {
+  INGREDIENT_SEARCH_LIMIT,
+  RecipeIngredientsService,
+} from '../../services';
+import {
+  UomService,
+  UnitOfMeasure,
+} from '../../../../inventory/services/uom.service';
 import { ProductsService } from '../../../../products/services/products.service';
+
+/** Debounce of the ingredient selector remote search, in ms. */
+export const INGREDIENT_SEARCH_DEBOUNCE_MS = 250;
+
+interface PinnedComponentInfo {
+  id: number;
+  name: string;
+  sku: string | null;
+  stock_unit: string | null;
+  stock_uom_id: number | null;
+  state: string | null;
+  image_url: string | null;
+  isPlaceholder?: boolean;
+}
 
 /**
  * Editor for the `recipe_items` FormArray. Owns:
- *  - the product selector (ingredients for recipes, sellable products for
- *    combo components),
- *  - quantity + waste percent inputs,
- *  - the optional flag,
+ *  - the per-row searchable component selector with server-side search and
+ *    pinned saved components (so saved ingredients always render even when
+ *    not flagged as ingredient/sellable, beyond the first page, or archived),
+ *  - quantity + unit suffix + waste percent inputs,
+ *  - the optional flag and kitchen note,
  *  - add / remove row actions.
- *
- * It is a presentational + minimal-logic component: it does not talk to the
- * backend directly. The parent form drives the network calls.
  */
 @Component({
   selector: 'app-recipe-items-editor',
@@ -76,16 +107,48 @@ export class RecipeItemsEditorComponent implements OnInit {
   /** The FormArray<FormGroup<...>> owned by the parent form. */
   readonly items = input.required<FormArray<FormGroup<RecipeItemFormControls>>>();
 
+  /**
+   * Persisted recipe items from `GET /store/recipes/:id` (with `component_product`).
+   * Used to pin every saved ingredient's name, SKU, unit, photo and archived state
+   * immediately, regardless of catalog pagination or `is_ingredient` flags.
+   */
+  readonly recipeItems = input<RecipeItem[]>([]);
+
   /** Emitted when a row is added/removed so the parent can recompute stats. */
   readonly itemsChanged = output<void>();
 
+  /** Latest page of remote search results. */
   readonly ingredients = signal<RecipeIngredientOption[]>([]);
+  /** Initial catalog load in flight. */
   readonly isLoadingIngredients = signal(false);
+  /** Remote search in flight after initial load. */
+  readonly isSearchingIngredients = signal(false);
+  /** True when the last remote search hit the page limit. */
+  readonly searchResultsTruncated = signal(false);
+  /** Explicit inline error when catalog load or remote search fails. */
+  readonly ingredientsError = signal<string | null>(null);
+
+  private readonly catalogLoaded = signal(false);
+  private readonly ingredientSearch$ = new Subject<string>();
+  private searchStarted = false;
+  private lastSearchTerm: string | null = null;
+  private lastAttemptedTerm = '';
 
   /**
-   * Cache of `product_id` → stock unit label. Populated on selection (and
-   * prefetched for already-persisted rows). `unitCacheTick` is a signal the
-   * template reads so the view re-renders when the cache mutates.
+   * Pinned component info by `product_id`: populated from `recipeItems()` on
+   * edit load and updated whenever the user picks an option from remote search.
+   * Ensures every row keeps showing its real name even after another row runs
+   * a remote search or if the catalog request fails.
+   */
+  private readonly pinnedById = signal<Map<number, PinnedComponentInfo>>(
+    new Map(),
+  );
+  private readonly hydratingIds = new Set<number>();
+
+  /**
+   * Fallback cache of `product_id` → stock unit label for rows hydrated via
+   * `getProductById`. `unitCacheTick` is a signal the template reads so the
+   * view re-renders when the cache mutates.
    */
   private readonly unitCache = new Map<number, string>();
   private readonly unitCacheTick = signal(0);
@@ -94,61 +157,149 @@ export class RecipeItemsEditorComponent implements OnInit {
    * Tracks the most recently added row to drive the 0.3s halo animation.
    * Cleared by `setTimeout(..., 350)` after the CSS animation finishes.
    */
-  readonly justAddedRow = signal<FormGroup<RecipeItemFormControls> | null>(null);
-
-  /** Options for the per-row inline component selector. */
-  readonly componentOptions = computed<SelectorOption[]>(() =>
-    this.ingredients().map((i) => ({
-      value: i.id,
-      label: i.name + (i.sku ? ` (${i.sku})` : ''),
-      description: i.stock_unit ? `Unidad: ${i.stock_unit}` : undefined,
-      // Foto del insumo cuando el catálogo la tiene: el cocinero reconoce el
-      // ingrediente por imagen antes que por nombre.
-      imageUrl: i.image_url ?? undefined,
-    })),
+  readonly justAddedRow = signal<FormGroup<RecipeItemFormControls> | null>(
+    null,
   );
+
+  /** Base options from the current remote search page. */
+  readonly componentOptions = computed<SelectorOption[]>(() => {
+    this.uomCatalog();
+    return this.ingredients().map((i) => this.toSelectorOption(i));
+  });
+
+  /**
+   * Referentially stable option arrays per pinned `product_id` so each row's
+   * `app-selector` always resolves `selectedLabel()` without polluting empty
+   * rows with unrelated pinned items from other rows.
+   */
+  private readonly optionsBySelectedId = computed<
+    Map<number, SelectorOption[]>
+  >(() => {
+    this.uomCatalog();
+    const base = this.componentOptions();
+    const baseIds = new Set(base.map((o) => Number(o.value)));
+    const map = new Map<number, SelectorOption[]>();
+
+    for (const [id, pinned] of this.pinnedById()) {
+      if (baseIds.has(id) && pinned.state !== 'archived') {
+        map.set(id, base);
+      } else {
+        const pinnedOpt = this.toSelectorOption(pinned);
+        map.set(id, [
+          pinnedOpt,
+          ...base.filter((o) => Number(o.value) !== id),
+        ]);
+      }
+    }
+    return map;
+  });
 
   /** Placeholder shown by the inline selector, reactive to the loading state. */
   readonly selectorPlaceholder = computed(() =>
-    this.isLoadingIngredients() ? 'Cargando insumos…' : 'Selecciona un componente',
+    this.isLoadingIngredients() ? 'Cargando insumos…' : 'Busca un ingrediente',
   );
 
   constructor() {
-    // Prefetch units for already-persisted rows whenever the items input
-    // reference changes (covers edit-mode load + late-binds by the parent).
+    // Pin every saved component from `recipeItems()` and cover any persisted
+    // row in `items()` whose `component_product` was omitted.
     effect(() => {
-      const items = this.items();
-      // Touch the array so the effect re-runs when the parent's @for mutates
-      // the FormArray (push/insert/removeAt do not change the reference, but
-      // the first effect run is enough for edit-mode prefetch; new rows call
-      // onComponentSelected on selection).
-      void items.controls.length;
-      this.prefetchUnits();
+      const savedItems = this.recipeItems();
+      const formItems = this.items();
+      const controlsLength = formItems.controls.length;
+      void controlsLength;
+
+      untracked(() => {
+        this.syncPinnedFromSavedItems(savedItems, formItems.controls);
+      });
     });
   }
 
   ngOnInit(): void {
-    this.loadIngredients();
+    this.startIngredientSearch();
   }
 
-  private loadIngredients(): void {
+  private startIngredientSearch(): void {
+    if (this.searchStarted) return;
+    this.searchStarted = true;
     this.isLoadingIngredients.set(true);
-    this.ingredientsService
-      .listIngredients()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (list) => {
-          this.ingredients.set(list);
-          this.isLoadingIngredients.set(false);
-          // Now that we have the list, try to satisfy any prefetch misses
-          // for rows whose list-side stock_unit is null.
-          this.prefetchUnits();
-        },
-        error: () => {
+
+    this.ingredientSearch$
+      .pipe(
+        debounceTime(INGREDIENT_SEARCH_DEBOUNCE_MS),
+        map((term) => term.trim()),
+        filter((term) => term !== this.lastSearchTerm),
+        switchMap((term) => {
+          this.lastSearchTerm = term;
+          this.lastAttemptedTerm = term;
+          this.ingredientsError.set(null);
+          if (this.catalogLoaded()) {
+            this.isSearchingIngredients.set(true);
+          }
+          const request$ =
+            typeof this.ingredientsService.searchIngredients === 'function'
+              ? this.ingredientsService.searchIngredients(
+                  term,
+                  INGREDIENT_SEARCH_LIMIT,
+                )
+              : this.ingredientsService
+                  .listIngredients(term, INGREDIENT_SEARCH_LIMIT)
+                  .pipe(map((items) => ({ items, truncated: false })));
+          return request$.pipe(catchError(() => of(null)));
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result == null) {
+          this.lastSearchTerm = null;
+          this.ingredientsError.set(
+            'No se pudieron cargar los insumos disponibles.',
+          );
           this.toastService.error('No se pudieron cargar los insumos');
-          this.isLoadingIngredients.set(false);
-        },
+        } else {
+          this.ingredients.set(result.items);
+          this.searchResultsTruncated.set(result.truncated);
+          this.ingredientsError.set(null);
+          this.hydratePlaceholdersFromSearch(result.items);
+        }
+        this.isSearchingIngredients.set(false);
+        this.isLoadingIngredients.set(false);
+        this.catalogLoaded.set(true);
       });
+
+    this.ingredientSearch$.next('');
+  }
+
+  /** Called by each row's `app-selector` in remoteSearch mode ('' on open). */
+  onIngredientSearch(term: string): void {
+    this.ingredientSearch$.next(term ?? '');
+  }
+
+  /** Retries the last failed catalog load or remote search. */
+  retryIngredientSearch(): void {
+    this.lastSearchTerm = null;
+    this.ingredientsError.set(null);
+    if (!this.catalogLoaded()) {
+      this.isLoadingIngredients.set(true);
+    } else {
+      this.isSearchingIngredients.set(true);
+    }
+    this.ingredientSearch$.next(this.lastAttemptedTerm);
+  }
+
+  /** Options for a specific row: guarantees its selected ingredient is present. */
+  optionsForRow(productId: number | null | undefined): SelectorOption[] {
+    if (productId == null) return this.componentOptions();
+    const id = Number(productId);
+    if (!Number.isFinite(id)) return this.componentOptions();
+    return this.optionsBySelectedId().get(id) ?? this.componentOptions();
+  }
+
+  /** True when the row's currently selected ingredient is archived. */
+  protected isArchivedComponent(productId: number | null | undefined): boolean {
+    if (productId == null) return false;
+    const id = Number(productId);
+    if (!Number.isFinite(id)) return false;
+    return this.pinnedById().get(id)?.state === 'archived';
   }
 
   addItem(): void {
@@ -196,29 +347,54 @@ export class RecipeItemsEditorComponent implements OnInit {
 
   productLabel(productId: number | null | undefined): string {
     if (productId == null) return 'Selecciona un componente';
-    const found = this.ingredients().find((i) => i.id === productId);
+    const id = Number(productId);
+    const pinned = this.pinnedById().get(id);
+    if (pinned && !pinned.isPlaceholder) {
+      return pinned.name + (pinned.sku ? ` (${pinned.sku})` : '');
+    }
+    const found = this.ingredients().find((i) => i.id === id);
     if (found) {
       return found.name + (found.sku ? ` (${found.sku})` : '');
     }
-    return `Producto #${productId}`;
+    return `Producto #${id}`;
   }
 
   /**
-   * Returns the stock unit label (e.g. "g", "ml", "unidad") for the given
-   * component product id. Prefetched for already-persisted rows by
-   * `prefetchUnits()`; lazily fetched on `(valueChange)` for new rows.
+   * Returns the stock unit label (e.g. "g", "ml", "unit") for the given
+   * component product id, resolved from pinned recipe data, current search
+   * results, UoM catalog, or fallback detail cache.
    */
   productUnit(productId: number | null | undefined): string {
     if (productId == null) return '';
-    // Touch the tick so the template re-runs when the cache mutates.
+    const id = Number(productId);
+    if (!Number.isFinite(id)) return '';
+
+    const pinned = this.pinnedById().get(id);
+    if (pinned) {
+      const fromPinned = this.resolveUnitCode(
+        pinned.stock_unit,
+        pinned.stock_uom_id,
+      );
+      if (fromPinned) return fromPinned;
+    }
+
+    const fromSearch = this.ingredients().find((i) => i.id === id);
+    if (fromSearch) {
+      const resolved = this.resolveUnitCode(
+        fromSearch.stock_unit ?? fromSearch.stock_uom?.code,
+        fromSearch.stock_uom_id,
+      );
+      if (resolved) return resolved;
+    }
+
     this.unitCacheTick();
-    return this.unitCache.get(productId) ?? '';
+    return this.unitCache.get(id) ?? '';
   }
 
   /**
    * Fired by the per-row `app-selector` whenever a component product is
-   * chosen. Caches the unit label so the Cantidad input can show it as a
-   * suffix and so the recipe save reuses it without an extra lookup.
+   * chosen. Pins the chosen option so subsequent searches in other rows never
+   * blank this row's label, and caches its unit.
    */
   onComponentSelected(
     productId: string | number | null,
@@ -227,49 +403,39 @@ export class RecipeItemsEditorComponent implements OnInit {
     if (productId == null) return;
     const id = Number(productId);
     if (!Number.isFinite(id)) return;
-    if (this.unitCache.has(id)) {
-      // Force a re-read so the template re-renders with the cached label.
+
+    const fromSearch = this.ingredients().find((i) => i.id === id);
+    if (fromSearch) {
+      this.pinComponent({
+        id: fromSearch.id,
+        name: fromSearch.name,
+        sku: fromSearch.sku ?? null,
+        stock_unit:
+          (fromSearch.stock_unit ?? '').toString().trim() ||
+          (fromSearch.stock_uom?.code ?? '').toString().trim() ||
+          null,
+        stock_uom_id: fromSearch.stock_uom_id ?? null,
+        state: fromSearch.state ?? null,
+        image_url: fromSearch.image_url ?? null,
+      });
+      const unit = this.resolveUnitCode(
+        fromSearch.stock_unit ?? fromSearch.stock_uom?.code,
+        fromSearch.stock_uom_id,
+      );
+      if (unit) {
+        this.unitCache.set(id, unit);
+      } else if (fromSearch.stock_uom_id == null) {
+        this.fetchAndHydrateProduct(id);
+      }
       this.unitCacheTick.update((v) => v + 1);
       return;
     }
-    this.fetchAndCacheUnit(id);
-  }
 
-  /**
-   * Prefetch the unit for every component already present in the editor
-   * (edit mode). Uses the in-memory `ingredients()` cache first; if the
-   * list endpoint did not return a label, hits the product detail endpoint.
-   */
-  prefetchUnits(): void {
-    const items = this.items().controls;
-    for (const row of items) {
-      const raw = row.getRawValue();
-      const id = raw.component_product_id;
-      if (id == null) continue;
-      if (this.unitCache.has(id)) continue;
-      const fromList = this.ingredients().find((i) => i.id === id)?.stock_unit;
-      if (fromList) {
-        this.unitCache.set(id, fromList);
-      } else {
-        this.fetchAndCacheUnit(id);
-      }
-    }
-    if (this.unitCache.size > 0) {
+    if (this.unitCache.has(id)) {
       this.unitCacheTick.update((v) => v + 1);
+      return;
     }
-  }
-
-  private fetchAndCacheUnit(id: number): void {
-    this.productsService
-      .getProductById(id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (product: any) => {
-          const label = this.resolveProductUnitLabel(product);
-          this.unitCache.set(id, label);
-          this.unitCacheTick.update((v) => v + 1);
-        },
-      });
+    this.fetchAndHydrateProduct(id);
   }
 
   /**
@@ -277,27 +443,242 @@ export class RecipeItemsEditorComponent implements OnInit {
    * value (zero or null). Per UX request: error is shown as a top-right
    * toast, not as inline text below the field.
    */
-  onQuantityBlur(control: FormControl<number | null> | AbstractControl | null): void {
+  onQuantityBlur(
+    control: FormControl<number | null> | AbstractControl | null,
+  ): void {
     if (!control) return;
     const v = control.value;
     if (v == null || Number(v) <= 0) {
       this.toastService.error(
-        'La cantidad del componente debe ser mayor a 0.',
+        'La cantidad del ingrediente debe ser mayor a 0.',
         'Cantidad inválida',
         5000,
       );
     }
   }
 
-  private resolveProductUnitLabel(product: any): string {
-    const legacy = (product?.stock_unit ?? '').toString().trim();
+  private syncPinnedFromSavedItems(
+    savedItems: RecipeItem[],
+    controls: Array<FormGroup<RecipeItemFormControls>>,
+  ): void {
+    const next = new Map(this.pinnedById());
+    let changed = false;
+    const toHydrate: number[] = [];
+
+    for (const item of savedItems) {
+      const id = item.component_product?.id ?? item.component_product_id;
+      if (id == null) continue;
+      const cp = item.component_product;
+      if (cp) {
+        const image =
+          cp.product_images?.find((img) => img?.is_main)?.image_url ??
+          cp.product_images?.[0]?.image_url ??
+          null;
+        const unit =
+          (cp.stock_unit ?? '').toString().trim() ||
+          (cp.stock_uom?.code ?? '').toString().trim() ||
+          null;
+        const entry: PinnedComponentInfo = {
+          id,
+          name: cp.name,
+          sku: cp.sku ?? null,
+          stock_unit: unit,
+          stock_uom_id: cp.stock_uom_id ?? cp.stock_uom?.id ?? null,
+          state: cp.state ?? null,
+          image_url: image,
+        };
+        const prev = next.get(id);
+        if (
+          !prev ||
+          prev.isPlaceholder ||
+          prev.name !== entry.name ||
+          prev.state !== entry.state ||
+          prev.stock_unit !== entry.stock_unit ||
+          prev.stock_uom_id !== entry.stock_uom_id
+        ) {
+          next.set(id, entry);
+          changed = true;
+        }
+        if (unit) {
+          this.unitCache.set(id, unit);
+        }
+      } else if (!next.has(id)) {
+        next.set(id, {
+          id,
+          name: `Producto #${id}`,
+          sku: null,
+          stock_unit: null,
+          stock_uom_id: null,
+          state: null,
+          image_url: null,
+          isPlaceholder: true,
+        });
+        changed = true;
+        toHydrate.push(id);
+      }
+    }
+
+    for (const row of controls) {
+      const id = row.getRawValue().component_product_id;
+      if (id == null) continue;
+      if (!next.has(id)) {
+        next.set(id, {
+          id,
+          name: `Producto #${id}`,
+          sku: null,
+          stock_unit: null,
+          stock_uom_id: null,
+          state: null,
+          image_url: null,
+          isPlaceholder: true,
+        });
+        changed = true;
+        toHydrate.push(id);
+      }
+    }
+
+    if (changed) {
+      this.pinnedById.set(next);
+    }
+    if (this.unitCache.size > 0) {
+      this.unitCacheTick.update((v) => v + 1);
+    }
+    for (const id of toHydrate) {
+      this.fetchAndHydrateProduct(id);
+    }
+  }
+
+  private hydratePlaceholdersFromSearch(list: RecipeIngredientOption[]): void {
+    const current = this.pinnedById();
+    if (current.size === 0) return;
+    let next: Map<number, PinnedComponentInfo> | null = null;
+    for (const item of list) {
+      const existing = current.get(item.id);
+      if (existing?.isPlaceholder) {
+        if (!next) next = new Map(current);
+        next.set(item.id, {
+          id: item.id,
+          name: item.name,
+          sku: item.sku ?? null,
+          stock_unit:
+            (item.stock_unit ?? '').toString().trim() ||
+            (item.stock_uom?.code ?? '').toString().trim() ||
+            null,
+          stock_uom_id: item.stock_uom_id ?? null,
+          state: item.state ?? null,
+          image_url: item.image_url ?? null,
+        });
+      }
+    }
+    if (next) {
+      this.pinnedById.set(next);
+    }
+  }
+
+  private pinComponent(info: PinnedComponentInfo): void {
+    const current = this.pinnedById();
+    const prev = current.get(info.id);
+    if (
+      prev &&
+      !prev.isPlaceholder &&
+      prev.name === info.name &&
+      prev.sku === info.sku &&
+      prev.stock_unit === info.stock_unit &&
+      prev.stock_uom_id === info.stock_uom_id &&
+      prev.state === info.state &&
+      prev.image_url === info.image_url
+    ) {
+      return;
+    }
+    const next = new Map(current);
+    next.set(info.id, info);
+    this.pinnedById.set(next);
+  }
+
+  private fetchAndHydrateProduct(id: number): void {
+    if (this.hydratingIds.has(id)) return;
+    this.hydratingIds.add(id);
+
+    this.productsService
+      .getProductById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (product: any) => {
+          this.hydratingIds.delete(id);
+          if (!product) return;
+          const label = this.resolveProductUnitLabel(product);
+          this.unitCache.set(id, label);
+          this.unitCacheTick.update((v) => v + 1);
+          const existing = this.pinnedById().get(id);
+          if (existing?.isPlaceholder || !existing) {
+            const image =
+              product.image_url ??
+              product.product_images?.find((img: any) => img?.is_main)
+                ?.image_url ??
+              product.product_images?.[0]?.image_url ??
+              null;
+            this.pinComponent({
+              id,
+              name: product.name ?? `Producto #${id}`,
+              sku: product.sku ?? null,
+              stock_unit: label || null,
+              stock_uom_id: product.stock_uom_id ?? null,
+              state: product.state ?? null,
+              image_url: image,
+            });
+          }
+        },
+        error: () => {
+          this.hydratingIds.delete(id);
+        },
+      });
+  }
+
+  private toSelectorOption(item: {
+    id: number;
+    name: string;
+    sku?: string | null;
+    stock_unit?: string | null;
+    stock_uom_id?: number | null;
+    stock_uom?: { code: string } | null;
+    state?: string | null;
+    image_url?: string | null;
+  }): SelectorOption {
+    const unit = this.resolveUnitCode(
+      item.stock_unit ?? item.stock_uom?.code,
+      item.stock_uom_id,
+    );
+    const isArchived = item.state === 'archived';
+    return {
+      value: item.id,
+      label: item.name + (item.sku ? ` (${item.sku})` : ''),
+      description: isArchived
+        ? 'Archivado'
+        : unit
+          ? `Unidad: ${unit}`
+          : undefined,
+      disabled: isArchived,
+      imageUrl: item.image_url ?? undefined,
+    };
+  }
+
+  private resolveUnitCode(
+    stockUnit: string | null | undefined,
+    stockUomId: number | null | undefined,
+  ): string {
+    const legacy = (stockUnit ?? '').toString().trim();
     if (legacy) return legacy;
-    const uomId = product?.stock_uom_id;
-    if (uomId == null) return '';
+    if (stockUomId == null) return '';
     const found = (this.uomCatalog()?.data ?? []).find(
-      (u) => Number(u.id) === Number(uomId),
+      (u) => Number(u.id) === Number(stockUomId),
     );
     return found?.code ?? '';
+  }
+
+  private resolveProductUnitLabel(product: any): string {
+    const fromRelation = (product?.stock_uom?.code ?? '').toString().trim();
+    if (fromRelation) return fromRelation;
+    return this.resolveUnitCode(product?.stock_unit, product?.stock_uom_id);
   }
 
   /**

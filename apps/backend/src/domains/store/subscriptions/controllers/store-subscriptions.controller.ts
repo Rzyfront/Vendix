@@ -1,4 +1,7 @@
-import { aiPoolLimitsFromPlan } from '../types/ai-pool';
+import {
+  aiPoolLimitsFromPlan,
+  voiceMonthlyMinutesFromPlan,
+} from '../types/ai-pool';
 import {
   Body,
   Controller,
@@ -111,6 +114,16 @@ export class StoreSubscriptionsController {
         ? []
         : await this.prisma.subscription_plans.findMany({
             where: planWhere,
+            include: {
+              ai_entitlements: {
+                where: { capability_key: 'voice_readout' },
+                select: {
+                  capability_key: true,
+                  enabled: true,
+                  cap_value: true,
+                },
+              },
+            },
             orderBy: [{ sort_order: 'asc' }, { base_price: 'asc' }],
           });
 
@@ -151,11 +164,13 @@ export class StoreSubscriptionsController {
           }))
         : [];
 
+      const { ai_entitlements: _ent, ...planRow } = p;
+      const voice_monthly_minutes = voiceMonthlyMinutesFromPlan(p);
       const isCurrent = currentPlanId === p.id;
       const ov = overrides.find((o) => o.base_plan_id === p.id);
       if (!ov) {
         return {
-          ...p,
+          ...planRow,
           features,
           sort_order: p.sort_order,
           is_popular: p.is_popular,
@@ -163,6 +178,7 @@ export class StoreSubscriptionsController {
           is_current: isCurrent,
           // cuotas-ia-planes: AI pool tier + caps (badge and limits).
           ai_pool: aiPoolLimitsFromPlan(p),
+          voice_monthly_minutes,
         };
       }
 
@@ -175,7 +191,7 @@ export class StoreSubscriptionsController {
         .add(surcharge);
 
       return {
-        ...p,
+        ...planRow,
         base_price: effective,
         code: ov.custom_code ?? p.code,
         name: ov.custom_name ?? p.name,
@@ -185,6 +201,7 @@ export class StoreSubscriptionsController {
         is_ai_plan: p.is_ai_plan,
         is_current: isCurrent,
         ai_pool: aiPoolLimitsFromPlan(p),
+        voice_monthly_minutes,
       };
     });
 

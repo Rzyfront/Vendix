@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 
 import { RouterModule, Router } from '@angular/router';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   CatalogService,
   EcommerceProduct,
@@ -32,6 +33,11 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { StoreSeoService } from '../../services/store-seo';
+import {
+  SliderProfileLogo,
+  resolveSliderProfileLogo,
+  resolveStorefrontLogoUrl,
+} from '../../utils/slider-profile-logo.util';
 
 interface HomeSectionConfig {
   enabled?: boolean;
@@ -56,6 +62,23 @@ interface HomeSectionsConfig {
 }
 
 type HomeSectionKey = keyof HomeSectionsConfig;
+
+/**
+ * Bloques del inicio que listan contenido del catálogo (QUI-1291). El slider y
+ * la bienvenida son cabecera y se pintan siempre de inmediato.
+ */
+const CATALOG_HOME_SECTION_KEYS: ReadonlySet<HomeSectionKey> = new Set<HomeSectionKey>([
+  'categories',
+  'brands',
+  'featured_products',
+  'promotions',
+  'menus',
+]);
+
+/** Con al menos este número de bloques de catálogo activos se difiere el resto. */
+export const HOME_DEFER_THRESHOLD = 4;
+/** Bloques de catálogo que se pintan de inmediato cuando aplica el diferido. */
+export const HOME_EAGER_CATALOG_SECTIONS = 2;
 
 interface OrderedHomeSection {
   key: HomeSectionKey;
@@ -122,6 +145,7 @@ const DEFAULT_HOME_SECTIONS: HomeSectionsConfig = {
   standalone: true,
   imports: [
     RouterModule,
+    NgTemplateOutlet,
     ProductCardComponent,
     HeroBannerComponent,
     CategoriesShowcaseComponent,
@@ -157,6 +181,16 @@ export class HomeComponent implements OnInit {
   readonly selectedProductSlug = signal<string | null>(null);
   readonly slider_config = signal<any>(null);
   readonly show_slider = signal(false);
+  /** QUI-1310: logo de la tienda (sin respaldo de Vendix) y su nombre. */
+  readonly store_logo_url = signal<string | null>(null);
+  readonly store_name = signal('');
+  /** QUI-1310: logo como foto de perfil del slider (`null` = no se pinta). */
+  readonly slider_profile_logo = computed<SliderProfileLogo | null>(() =>
+    resolveSliderProfileLogo(
+      this.slider_config()?.profile_logo,
+      this.store_logo_url(),
+    ),
+  );
   readonly slider_slides = computed<any[]>(() => {
     const photos = this.slider_config()?.photos;
     return Array.isArray(photos)
@@ -184,6 +218,20 @@ export class HomeComponent implements OnInit {
           (a.config.sort_order ?? DEFAULT_HOME_SECTIONS[a.key].sort_order ?? 0) -
           (b.config.sort_order ?? DEFAULT_HOME_SECTIONS[b.key].sort_order ?? 0),
       );
+  });
+  /**
+   * QUI-1291: con `HOME_DEFER_THRESHOLD` o más bloques de catálogo activos, los
+   * `HOME_EAGER_CATALOG_SECTIONS` primeros (en el orden del editor) se pintan de
+   * inmediato y el resto queda en `@defer` para que la página inicial no pese.
+   */
+  readonly deferred_home_sections = computed<ReadonlySet<HomeSectionKey>>(() => {
+    const catalog = this.ordered_home_sections().filter((section) =>
+      CATALOG_HOME_SECTION_KEYS.has(section.key),
+    );
+    if (catalog.length < HOME_DEFER_THRESHOLD) return new Set<HomeSectionKey>();
+    return new Set(
+      catalog.slice(HOME_EAGER_CATALOG_SECTIONS).map((section) => section.key),
+    );
   });
   shareProduct: EcommerceProduct | null = null;
 
@@ -281,6 +329,13 @@ export class HomeComponent implements OnInit {
           );
 
           this.slider_config.set(ecommerceConfig.slider || null);
+          this.store_logo_url.set(
+            resolveStorefrontLogoUrl(
+              domainConfig,
+              this.tenant_facade.getCurrentTenantConfig()?.branding,
+            ),
+          );
+          this.store_name.set(this.tenant_facade.getCurrentStore()?.name ?? '');
           const inicio = ecommerceConfig.inicio || {};
           const configuredSections = ecommerceConfig.home_sections || {};
           const configuredWelcome = configuredSections.welcome || {};

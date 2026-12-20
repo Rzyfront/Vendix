@@ -38,15 +38,22 @@ describe('campaign audience', () => {
       expect(email.excluded_no_consent).toBe(1);
     });
 
-    it('sends WhatsApp marketing only to customers who explicitly opted in', () => {
+    it('sends WhatsApp marketing to customers who said yes or have no data (decision 7C), never to opt-outs', () => {
       const rows = [
         row(1, { whatsapp_consent: 'opted_in' }),
         row(2, { whatsapp_consent: 'unknown' }),
         row(3, { whatsapp_consent: 'opted_out' }),
       ];
       const audience = buildAudience(rows, 'whatsapp');
-      expect(audience.eligible.map((r) => r.customer_id)).toEqual([1]);
-      expect(audience.excluded_no_consent).toBe(2);
+      expect(audience.eligible.map((r) => r.customer_id)).toEqual([1, 2]);
+      expect(audience.excluded_no_consent).toBe(1);
+      expect(audience.excluded_opted_out).toBe(1);
+      expect(audience.excluded_unknown).toBe(0);
+    });
+
+    it('explains why SMS customers are left out (QUI-1217)', () => {
+      const audience = buildAudience([row(1, { sms_consent: 'opted_out' }), row(2)], 'sms');
+      expect(audience).toMatchObject({ excluded_no_consent: 1, excluded_opted_out: 1, excluded_unknown: 0 });
     });
 
     it('opting out of one channel does not remove the customer from another', () => {

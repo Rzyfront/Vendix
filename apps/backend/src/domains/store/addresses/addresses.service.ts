@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   BadRequestException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AccessValidationService } from '@common/services/access-validation.service';
@@ -18,12 +20,17 @@ import {
 import {
   Prisma,
   address_type_enum,
+  identification_type_enum,
   user_state_enum,
 } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 // Función pura del catálogo Divipola (sin DI): valida que el código exista de
 // verdad en la lista que la DIAN acepta, no solo que tenga 5 dígitos.
 import { findDianMunicipality } from '../invoicing/providers/dian-direct/constants/dian-geography';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from '../customers/customer-contact.events';
 
 const ADDRESS_SORT_FIELDS = new Set([
   'id',
@@ -41,6 +48,7 @@ export class AddressesService {
   constructor(
     private prisma: StorePrismaService,
     private accessValidation: AccessValidationService,
+    @Optional() private eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -395,7 +403,8 @@ export class AddressesService {
    * Registra una nueva ubicación (establecimiento) de un cliente existente de
    * la organización. Si el cliente aún no está enlazado a esta tienda, lo
    * enlaza. Una dirección idéntica (misma línea 1 y ciudad) ya registrada en
-   * la tienda no se duplica: se devuelve con `created: false`.
+   * la tienda no se duplica: se devuelve con `created: false`. Si su documento
+   * ya es de otro cliente de esta tienda, no lo enlaza (409).
    *
    * La primera ubicación del cliente en la tienda queda como principal.
    */
@@ -420,7 +429,12 @@ export class AddressesService {
         state: { not: user_state_enum.archived },
         user_roles: { some: { roles: { name: 'customer' } } },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        document_type: true,
+        document_number: true,
+        store_users: { where: { store_id }, select: { id: true } },
+      },
     });
     if (!customer) {
       throw new VendixHttpException(
@@ -428,11 +442,14 @@ export class AddressesService {
         `El cliente #${customerId} no existe en esta organización.`,
       );
     }
+    if (customer.store_users.length === 0) {
+      await this.assertDocumentFreeInStore(customer, organization_id, store_id);
+    }
 
     const line1Key = this.addressKey(dto.address_line_1);
     const cityKey = this.addressKey(dto.city);
 
-    return this.prisma.$transaction(async (tx) => {
+    const location = await this.prisma.$transaction(async (tx) => {
       // Mismo candado que `unsetOtherDefaults`: serializa altas concurrentes
       // del mismo cliente (carga masiva + UI) para que solo una sea principal.
       await tx.$executeRawUnsafe(
@@ -502,6 +519,52 @@ export class AddressesService {
       });
       return { address, created: true };
     });
+    // QUI-1256: un cliente de la organización pudo entrar hoy a esta tienda; la
+    // Bandeja vincula sus conversaciones sin cliente.
+    const joined: CustomerContactChangedEvent = { store_id, customer_id: customer.id };
+    this.eventEmitter?.emit(CUSTOMER_CONTACT_CHANGED, joined);
+    return location;
+  }
+
+  /**
+   * QUI-1265: el documento es único por tienda. Un cliente de otra tienda no se
+   * enlaza a esta si aquí otro cliente ya tiene su mismo documento.
+   */
+  private async assertDocumentFreeInStore(
+    customer: {
+      id: number;
+      document_type: identification_type_enum | null;
+      document_number: string | null;
+    },
+    organization_id: number,
+    store_id: number,
+  ): Promise<void> {
+    if (!customer.document_type || !customer.document_number) return;
+    const owner = await this.prisma.users.findFirst({
+      where: {
+        id: { not: customer.id },
+        organization_id,
+        document_type: customer.document_type,
+        document_number: {
+          equals: customer.document_number,
+          mode: 'insensitive',
+        },
+        state: { not: user_state_enum.archived },
+        user_roles: { some: { roles: { name: 'customer' } } },
+        store_users: { some: { store_id } },
+      },
+      select: { id: true, first_name: true, last_name: true, legal_name: true },
+    });
+    if (!owner) return;
+    const name =
+      owner.legal_name?.trim() ||
+      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
+      `Cliente #${owner.id}`;
+    throw new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Ya existe un cliente con este documento en esta tienda: ${name}`,
+      { kind: 'document', existing_customer_id: owner.id },
+    );
   }
 
   private normalizeText(value: string | null | undefined): string | null {

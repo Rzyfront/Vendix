@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { APPROVED_EMAIL_RECEPTION_DOMAINS } from '../src/common/utils/email-reception-link.util';
 import type { DocumentEmailTransport } from '../src/domains/received-documents/interfaces/document-email-reception.interface';
 import type { GlobalPrismaService } from '../src/prisma/services/global-prisma.service';
 import type { StorePrismaService } from '../src/prisma/services/store-prisma.service';
@@ -185,10 +186,10 @@ export async function main(argv = process.argv.slice(2)): Promise<{ code: number
     const existing = await prisma.document_reception_email_inboxes.findFirst({ where: { organization_id: organization, store_id: options.store } });
     const environment = existing?.environment ?? process.env.EMAIL_RECEPTION_ENVIRONMENT ?? 'staging';
     if (!['production', 'staging'].includes(environment)) fail('SIM_INVALID_EMAIL_BINDING');
-    const domain = environment === 'production' ? 'recepcion.vendix.online' : 'recepcion-stg.vendix.online';
+    const domain = APPROVED_EMAIL_RECEPTION_DOMAINS[environment as keyof typeof APPROVED_EMAIL_RECEPTION_DOMAINS];
     const topic = 'arn:aws:sns:us-east-1:000000000000:email-reception-local-simulator';
     const bucket = 'vendix-email-local-simulator'; const key = `raw/${options.ses}`;
-    const config = new ConfigService({ NODE_ENV: 'development', EMAIL_RECEPTION_ENABLED: 'true', EMAIL_RECEPTION_STORE_ALLOWLIST: String(options.store),
+    const config = new ConfigService({ NODE_ENV: 'development',
       EMAIL_RECEPTION_ENVIRONMENT: environment, EMAIL_RECEPTION_DOMAIN: domain, EMAIL_RECEPTION_AWS_REGION: 'us-east-1',
       EMAIL_RECEPTION_SNS_TOPIC_ARN: topic, EMAIL_RECEPTION_RAW_BUCKET: bucket, EMAIL_RECEPTION_RAW_PREFIX: 'raw/',
       EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/email-reception-local-simulator' });
@@ -210,7 +211,7 @@ export async function main(argv = process.argv.slice(2)): Promise<{ code: number
     if (!inbox) fail('SIM_EXPLICIT_ACTIVATION_REQUIRED');
     const alias = `${inbox.local_part}@${inbox.domain}`;
     subphase = 'alias_resolve';
-    if (!await inboxes.resolveByAlias(alias)) fail('SIM_INVALID_EMAIL_BINDING'); // Actual pilot, subscription and production DIAN configuration gates (read-only).
+    if (!await inboxes.resolveByAlias(alias)) fail('SIM_INVALID_EMAIL_BINDING'); // Actual reception, subscription and production DIAN configuration gates (read-only).
     subphase = null;
     phase = 'processor_bootstrap';
     const { S3Service } = await import('../src/common/services/s3.service');

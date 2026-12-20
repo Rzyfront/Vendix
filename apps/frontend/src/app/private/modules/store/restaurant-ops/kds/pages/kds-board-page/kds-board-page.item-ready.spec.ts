@@ -1,0 +1,191 @@
+import {
+  NO_ERRORS_SCHEMA,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import {
+  ActivatedRoute,
+  convertToParamMap,
+  provideRouter,
+} from '@angular/router';
+import { of, Subject } from 'rxjs';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  DialogService,
+  ToastService,
+} from '../../../../../../../shared/components/index';
+import { RecipesService } from '../../../recipes/services/recipes.service';
+import type { KitchenTicket, KitchenTicketItem } from '../../interfaces';
+import {
+  KdsSseService,
+  KdsStationsService,
+  KdsVoiceService,
+  KitchenTicketsService,
+} from '../../services';
+import { KdsDisplayService } from '../../services/kds-display.service';
+import { KdsBoardPageComponent } from './kds-board-page.component';
+
+/** QUI-1327 — marcar platos desde el tablero: bloqueo por plato y confirmación. */
+describe('KdsBoardPageComponent · plato por plato', () => {
+  const tickets = signal<KitchenTicket[]>([]);
+  const selectedStationId = signal<number | null>(1);
+  const canManageTickets = signal(true);
+  const voiceStub = {
+    available: signal(true),
+    enter: () => undefined,
+    observe: () => undefined,
+    leave: () => undefined,
+  };
+  let responses: Subject<KitchenTicket>[];
+  let setItemReady: jasmine.Spy;
+  let confirm: jasmine.Spy;
+  let reconcile: jasmine.Spy;
+
+  const dish = (id: number, status: KitchenTicketItem['status']): KitchenTicketItem => ({
+    id,
+    kitchen_ticket_id: 1,
+    order_item_id: id + 10,
+    product_id: 300 + id,
+    quantity: 1,
+    status,
+  });
+  const ticket = (status: KitchenTicket['status'], items: KitchenTicketItem[]): KitchenTicket => ({
+    id: 1,
+    store_id: 10,
+    order_id: 2,
+    status,
+    fired_at: new Date().toISOString(),
+    items,
+  });
+
+  beforeEach(() => {
+    responses = [];
+    canManageTickets.set(true);
+    setItemReady = jasmine.createSpy('setItemReady').and.callFake(() => {
+      const response = new Subject<KitchenTicket>();
+      responses.push(response);
+      return response;
+    });
+    confirm = jasmine.createSpy('confirm');
+    reconcile = jasmine.createSpy('reconcileConfirmedTicket');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap({}) } },
+        },
+        {
+          provide: KdsSseService,
+          useValue: {
+            tickets,
+            snapshotVersion: signal(1),
+            connectionState: signal('open'),
+            lastReconnect: signal(null),
+            lastError: signal(null),
+            mode: signal('live'),
+            consecutiveFailures: signal(0),
+            hasSnapshot: signal(true),
+            reconcileConfirmedTicket: reconcile,
+            refreshSnapshot: () => Promise.resolve(),
+            connect: () => undefined,
+            disconnect: () => undefined,
+            reset: () => undefined,
+          },
+        },
+        {
+          provide: KdsStationsService,
+          useValue: {
+            selectedStationId,
+            openSession: signal(null),
+            sessionOpenedByMe: signal(false),
+            sessionHeldByOther: signal(false),
+            canForceTakeCurrentStation: signal(false),
+            canManageTickets,
+            needsStationChoice: () => false,
+            activeStations: () => [],
+            selectedStation: () => null,
+            loadStations: () => of([]),
+            refreshOpenSession: () => of(null),
+            heartbeat: () => of(null),
+            clearStation: () => undefined,
+          },
+        },
+        { provide: KdsVoiceService, useValue: voiceStub },
+        { provide: KitchenTicketsService, useValue: { setItemReady } },
+        {
+          provide: ToastService,
+          useValue: { success: () => undefined, error: () => undefined },
+        },
+        { provide: DialogService, useValue: { confirm } },
+        { provide: RecipesService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: AuthFacade, useValue: { hasPermission: () => false } },
+        KdsDisplayService,
+      ],
+    });
+    TestBed.overrideComponent(KdsBoardPageComponent, {
+      set: { imports: [], schemas: [NO_ERRORS_SCHEMA] },
+    });
+  });
+
+  function board(current: KitchenTicket) {
+    tickets.set([current]);
+    return TestBed.createComponent(KdsBoardPageComponent).componentInstance;
+  }
+
+  it('dos platos seguidos se envían los dos; cada uno se libera con su respuesta', () => {
+    const [a, b] = [dish(1, 'in_preparation'), dish(2, 'in_preparation')];
+    const current = ticket('in_preparation', [a, b]);
+    const page = board(current);
+
+    page.toggleTicketItem(a);
+    page.toggleTicketItem(a); // doble toque: una sola petición
+    page.toggleTicketItem(b);
+    expect(setItemReady.calls.allArgs()).toEqual([[1, true], [2, true]]);
+    expect(page.isMutating(1)).toBeFalse();
+
+    responses[0].next(current);
+    responses[0].complete();
+    expect(reconcile).toHaveBeenCalledOnceWith(current);
+    expect([...page.mutatingItemIds()]).toEqual([2]);
+    responses[1].error('falló');
+    expect(page.mutatingItemIds().size).toBe(0);
+  });
+
+  it('el primer plato de un ticket pendiente bloquea el ticket: también lo inicia', () => {
+    const a = dish(1, 'pending');
+    const page = board(ticket('pending', [a, dish(2, 'pending')]));
+    page.toggleTicketItem(a);
+    expect(setItemReady).toHaveBeenCalledOnceWith(1, true);
+    expect(page.isMutating(1)).toBeTrue();
+    responses[0].error('falló');
+    expect(page.isMutating(1)).toBeFalse();
+  });
+
+  it('desmarcar en un ticket listo pide confirmación', async () => {
+    const a = dish(1, 'ready');
+    const page = board(ticket('ready', [a, dish(2, 'ready')]));
+    confirm.and.resolveTo(false);
+    page.toggleTicketItem(a);
+    await Promise.resolve();
+    expect(setItemReady).not.toHaveBeenCalled();
+
+    confirm.and.resolveTo(true);
+    page.toggleTicketItem(a);
+    await Promise.resolve();
+    expect(setItemReady).toHaveBeenCalledOnceWith(1, false);
+  });
+
+  it('sin turno abierto no envía nada y muestra el aviso', () => {
+    canManageTickets.set(false);
+    const a = dish(1, 'in_preparation');
+    const page = board(ticket('in_preparation', [a]));
+    page.toggleTicketItem(a);
+    expect(setItemReady).not.toHaveBeenCalled();
+    expect(page.sessionGateOpen()).toBeTrue();
+  });
+});

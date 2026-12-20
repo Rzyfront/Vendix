@@ -43,4 +43,14 @@ describe('section-field-catalog', () => {
       }),
     );
   });
+
+  it('document_info separa Cajero y Vendedor en dos campos', () => {
+    const fields = catalogFieldsForSectionType('document_info');
+    expect(fields).toContainEqual(
+      expect.objectContaining({ id: 'f_cashier', key: 'document.cashier_name', label: 'Cajero' }),
+    );
+    expect(fields).toContainEqual(
+      expect.objectContaining({ id: 'f_seller', key: 'document.seller_name', label: 'Vendedor' }),
+    );
+  });
 });

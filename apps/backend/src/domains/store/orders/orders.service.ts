@@ -1,4 +1,16 @@
+import {
+  ORDER_CREATOR_SELECT,
+  ORDER_PERSON_SELECT,
+  PAYMENT_COLLECTOR_INCLUDE,
+  orderSeller,
+  paymentCollector,
+  personName,
+  receivableCollector,
+} from '../sellers/order-people.util';
+import { readSellerCodePolicy } from '../sellers/pos-seller.util';
+import { findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
+import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
 import {
@@ -56,6 +68,7 @@ import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budg
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
   StockValidatorService,
@@ -111,6 +124,7 @@ import {
   canRefund,
   REFUNDABLE_ORDER_STATES,
   isPreDeliveryRefundState,
+  isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
   canReactivateAsRole,
   canFastTrack,
@@ -124,9 +138,16 @@ import {
   canCollectViaShip,
   computeItemActions,
   hasKitchenLinesAwaitingHandoff,
+  isZeroTotalFinishCandidate,
+  canFinishZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
 import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
+import { findZeroTotalDraftOwner } from './order-flow/utils/zero-total-draft-owner.util';
+import {
+  computeOrderPendingBalance,
+  pendingBalanceOrderWhere,
+} from './shared/pending-balance.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from './utils/line-destination.loader';
 import { lineConsumesOwnStock } from './utils/resolve-line-destination.util';
@@ -195,6 +216,11 @@ import {
  * de flows — checkout y payments POS — ya reciben el desglose resuelto desde
  * el llamador).
  */
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from './shared/refund-cancelled-lines.util';
+
 type ResolvedLineTax = {
   id: number;
   name: string;
@@ -996,6 +1022,7 @@ export class OrdersService {
     const declaredTaxCategoryRows = await this.resolveDeclaredTaxCategories(
       declaredTaxCategoryIds,
       store_id,
+      { rejectNonSales: true },
     );
 
     const shelfByIndex = await this.resolveCatalogShelfPrices(
@@ -1331,6 +1358,8 @@ export class OrdersService {
             order_number: createdOrder.order_number,
             grand_total: createdOrder.grand_total,
             currency: createdOrder.currency,
+            // QUI-1252: `{{event.channel}}` like the checkout (it was always null here).
+            channel: createdOrder.channel,
           });
           return createdOrder;
         }, { timeout: 20_000, maxWait: 5_000 });
@@ -1437,6 +1466,7 @@ export class OrdersService {
       dispatchable,
       invoice_status,
       has_customer,
+      pending_balance,
     } = query;
     const skip = (page - 1) * limit;
 
@@ -1588,6 +1618,16 @@ export class OrdersService {
       ];
     }
 
+    // QUI-1314 — «Sin pagar»: se suma en `AND` para no pisar el `OR` de la
+    // búsqueda ni el `state` de los demás filtros.
+    if (pending_balance) {
+      const current = where.AND;
+      where.AND = [
+        ...(Array.isArray(current) ? current : current ? [current] : []),
+        pendingBalanceOrderWhere(),
+      ];
+    }
+
     const orderBy: Prisma.ordersOrderByWithRelationInput = {};
     if (sort_by) {
       orderBy[sort_by] = sort_order === 'desc' ? 'desc' : 'asc';
@@ -1629,6 +1669,9 @@ export class OrdersService {
             select: {
               state: true,
               transaction_id: true,
+              // QUI-1314 — saldo por cobrar de la fila (`pending_balance`).
+              amount: true,
+              withheld_amount: true,
               store_payment_method: {
                 select: {
                   system_payment_method: {
@@ -1640,7 +1683,7 @@ export class OrdersService {
           },
           refunds: {
             where: { state: 'completed' },
-            select: { amount: true },
+            select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
           },
           // Cliente para la columna "Cliente" de los listados (wizard de
           // remisiones, lista de órdenes). findAll ya FILTRA por users en la
@@ -1703,7 +1746,9 @@ export class OrdersService {
         );
         const netTotal = Prisma.Decimal.max(
           new Prisma.Decimal(0),
-          new Prisma.Decimal(order.grand_total ?? 0).minus(completedRefundTotal),
+          new Prisma.Decimal(order.grand_total ?? 0)
+            .minus(completedRefundTotal)
+            .plus(refundedOnCancelledLines(order.refunds ?? []).amount),
         );
         // Neither the policy-only payments nor raw refund rows are part of
         // the list contract. Project only the aggregate read model.
@@ -1714,6 +1759,8 @@ export class OrdersService {
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
           is_partially_refunded: completedRefundTotal.gt(0) && netTotal.gt(0),
+          // QUI-1314 — lo que falta por cobrar (0 si está paga o anulada).
+          pending_balance: computeOrderPendingBalance(order),
         };
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -1989,6 +2036,8 @@ export class OrdersService {
                 id: true,
                 status: true,
                 kitchen_ticket_id: true,
+                // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                is_delivery_only: true,
                 kitchen_ticket: {
                   select: {
                     id: true,
@@ -2066,6 +2115,7 @@ export class OrdersService {
                 account_number: true,
               },
             },
+            ...PAYMENT_COLLECTOR_INCLUDE,
           },
           orderBy: { created_at: 'asc' },
         },
@@ -2073,8 +2123,14 @@ export class OrdersService {
         // the SAME `canPay`/`canRefund` predicates `OrderFlowService
         // .getAvailableActions` calls, which need a refund-aware settlement
         // snapshot (`toSettlementSnapshot` in `order-action-policy.util.ts`).
+        // `refund_items` le permite al tiquete imprimir el envío y la propina
+        // devueltos, que solo están en `amount`.
         refunds: {
-          select: { state: true, amount: true },
+          select: {
+            state: true,
+            amount: true,
+            refund_items: { select: { refund_amount: true } },
+          },
         },
         // QUI-576 / M1 — retenciones SUFRIDAS que el cliente agente retenedor
         // practicó sobre el cobro: el detalle las muestra como línea propia e
@@ -2133,6 +2189,9 @@ export class OrdersService {
             person_type: true,
           },
         },
+        // QUI-1284 — vendedor y quién registró la orden en el sistema.
+        users_orders_seller: { select: ORDER_PERSON_SELECT },
+        users_orders_created_by: { select: ORDER_CREATOR_SELECT },
         // QUI-1063 — si la orden nació de una reserva de hotel, el detalle
         // muestra a qué reserva pertenece y los anticipos ya recibidos. Sin
         // esto el recepcionista veía la orden en Borrador con Pagado $0 y el
@@ -2324,6 +2383,9 @@ export class OrdersService {
     // Sign S3 image URLs for order items products
     await this.signOrderItemImages(order);
 
+    this.attachOrderPeople(order);
+    await this.attachReceivableCollections(order);
+
     this.attachProductionInfo(order);
     await this.attachProductionRecipeStates(order);
     await this.attachScheduledKitchenInfo(order);
@@ -2514,11 +2576,17 @@ export class OrdersService {
     const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
       ? await isOrderInvoiceLocked(this.prisma, id)
       : false;
+    // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
+    // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
+    const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
+      ? !!(await findZeroTotalDraftOwner(this.prisma, order))
+      : false;
     const available_actions = this.buildOrderAvailableActions(
       order,
       hasIssuedSalesInvoice,
       hasLiveAdvance,
       refundInvoiceLocked,
+      zeroTotalDraftOwned,
     );
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
@@ -2553,6 +2621,7 @@ export class OrdersService {
             order as any,
             Number(item.total_price ?? 0) + resolveOrderLineTaxTotal(item),
           ),
+        creditSaleWithAbono: isCreditSaleWithAbono(order as any),
         kitchen_mode: kitchenMode,
         invoiceLocked,
       }),
@@ -2567,10 +2636,26 @@ export class OrdersService {
       order.internal_notes,
     );
 
+    // QUI-1278 — líneas con entrega por KDS aún sin enviar (pedido en línea o
+    // programado sin platos): habilitan «Enviar a cocina». Con «No», vacío.
+    // Lectura informativa: si falla, el detalle se muestra igual.
+    const kds_delivery_pending_item_ids = await loadPendingKdsDeliveryLines(
+      this.prisma,
+      (order as any).store_id,
+      order.id,
+      { allowScheduled: true },
+    )
+      .then((pending) => pending?.lines.map((line) => line.id) ?? [])
+      .catch((err: Error): number[] => {
+        this.logger.warn(`QUI-1278: pending KDS delivery lines of order #${order.id}: ${err.message}`);
+        return [];
+      });
+
     return {
       ...order,
       service_session,
       forced_transition,
+      kds_delivery_pending_item_ids,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -2582,6 +2667,9 @@ export class OrdersService {
       account_invoices,
       order_items: orderItemsWithActions,
       cancellation_policy: getOrderCancellationPolicy(order),
+      // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
+      // hidratada en vivo (`getOrderById`) no lo pierde.
+      pending_balance: computeOrderPendingBalance(order),
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.
@@ -2832,6 +2920,8 @@ export class OrdersService {
     hasIssuedSalesInvoice: boolean,
     hasLiveAdvance = false,
     invoiceLocked = false,
+    /** QUI-1307 — a table, attention or hotel folio owns this $0 draft. */
+    zeroTotalDraftOwned = false,
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -2894,6 +2984,15 @@ export class OrdersService {
         });
       }
       actions.push({ code: 'cancel', label_key: 'ORD_ACTION_CANCEL', ...canCancel(snapshot) });
+      // QUI-1307 — espejo de `OrderFlowService.getAvailableActions`: orden de
+      // $0 (cupón del 100 %) → «Finalizar Orden» sin cobro.
+      if (isZeroTotalFinishCandidate(snapshot) && !zeroTotalDraftOwned) {
+        actions.push({
+          code: 'confirm_delivery',
+          label_key: 'ORD_ACTION_CONFIRM_DELIVERY',
+          ...canFinishZeroTotalOrder(snapshot),
+        });
+      }
     }
 
     if (state === 'pending_payment') {
@@ -4361,6 +4460,13 @@ export class OrdersService {
 
     await this.assertTableOrderEditable(id, order.store_id);
     await this.assertOrderNotInvoiceLocked(id);
+    // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
+    await this.orderFlowService.assertNoCreditAbono(
+      this.prisma,
+      id,
+      order.store_id,
+      ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+    );
 
     // QUI-1060 modo Plan: a group package scheduled on a new line is priced by the
     // server (group size, departure, price mode); the client price never counts.
@@ -4488,6 +4594,7 @@ export class OrdersService {
         ),
       ),
       order.store_id,
+      { rejectNonSales: true, orderId: id },
     );
     const updateItemsShelfByIndex = await this.resolveCatalogShelfPrices(
       dto.items,
@@ -4517,6 +4624,13 @@ export class OrdersService {
       // Historial de auditoría: foto previa; el diff se escribe al final de
       // esta misma transacción.
       const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
+      // QUI-1259: con la orden ya bloqueada (`lock`), un abono recién entrado también rechaza.
+      await this.orderFlowService.assertNoCreditAbono(
+        tx,
+        id,
+        order.store_id,
+        ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+      );
 
       // Release old reservations before deleting items
       const existingOrder = await tx.orders.findUnique({
@@ -5152,6 +5266,15 @@ export class OrdersService {
         return await this.findOne(orderId);
       }
     }
+
+    // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
+    // Después de la idempotencia: repetir una edición ya guardada no se rechaza.
+    await this.orderFlowService.assertNoCreditAbono(
+      this.prisma,
+      orderId,
+      storeId,
+      ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+    );
 
     // 3) Customer del store. Backend es autoritativo: si el frontend manda un
     //    customer_id que no pertenece a este store, falla ANTES del claim
@@ -5833,6 +5956,7 @@ export class OrdersService {
         ),
       ),
       storeId,
+      { rejectNonSales: true, orderId },
     );
     const editorShelfByIndex = await this.resolveCatalogShelfPrices(
       dto.items,
@@ -6113,6 +6237,13 @@ export class OrdersService {
       const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId, {
         lock: true,
       });
+      // QUI-1259: con la orden ya bloqueada (`lock`), un abono recién entrado también rechaza.
+      await this.orderFlowService.assertNoCreditAbono(
+        tx,
+        orderId,
+        storeId,
+        ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+      );
       await consumeApproval(tx, discountGate);
       // 13-pre) ERR-07 / DB-14 — invariante "prepared + variantes exige
       //        variante". Mismo helper que `create` y `updateOrderItems`:
@@ -7108,6 +7239,8 @@ export class OrdersService {
                   id: true,
                   status: true,
                   kitchen_ticket_id: true,
+                  // QUI-1278 — «Por entregar» / «Entregado» en lugar del estado de cocina.
+                  is_delivery_only: true,
                 },
               },
             },
@@ -7940,6 +8073,121 @@ export class OrdersService {
   }
 
   /**
+   * QUI-1284 — responsables de la orden: `seller`, `registered_by` y el
+   * `collector` de cada pago. El movimiento de caja solo se lee para deducirlo.
+   */
+  private attachOrderPeople(order: any): void {
+    const creator = order.users_orders_created_by ?? null;
+    order.seller = orderSeller(order);
+    order.registered_by = creator
+      ? { user_id: creator.id, name: personName(creator) }
+      : null;
+    for (const payment of order.payments ?? []) {
+      payment.collector = paymentCollector(payment, order.channel);
+      delete payment.cash_register_movements;
+      delete payment.collected_by;
+    }
+    delete order.users_orders_seller;
+    delete order.users_orders_created_by;
+  }
+
+  /**
+   * QUI-1284 — abonos recibidos desde Cartera. `registerPayment` los guarda en
+   * `ar_payments` (con `created_by`) sin fila en `payments`, así que
+   * {@link attachOrderPeople} no los ve. Solo los que no tienen `payment_id`: los
+   * que sí lo tienen ya salen en `order.payments` con su cobrador.
+   */
+  private async attachReceivableCollections(order: any): Promise<void> {
+    const rows = await this.prisma.ar_payments.findMany({
+      where: {
+        payment_id: null,
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+      },
+      select: {
+        id: true,
+        amount: true,
+        payment_date: true,
+        payment_method: true,
+        created_by: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    const userIds = [
+      ...new Set<number>(
+        rows.flatMap((row) => (row.created_by ? [row.created_by] : [])),
+      ),
+    ];
+    const people = userIds.length
+      ? await this.prisma.users.findMany({
+          where: { id: { in: userIds } },
+          select: ORDER_PERSON_SELECT,
+        })
+      : [];
+    const byId = new Map(people.map((person) => [person.id, person]));
+    order.receivable_collections = rows.map((row) => ({
+      id: row.id,
+      amount: row.amount,
+      payment_date: row.payment_date,
+      payment_method: row.payment_method,
+      collector: receivableCollector(
+        row.created_by ? byId.get(row.created_by) : null,
+      ),
+    }));
+  }
+
+  /**
+   * QUI-1284 — corrige el vendedor de una orden. Exige permiso propio, valida que
+   * el nuevo vendedor sea un usuario activo de la tienda y deja en el historial
+   * quién lo cambió, el anterior y el nuevo. No toca quién cobró ni los pagos.
+   */
+  async updateSeller(orderId: number, sellerUserId: number) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const policy = readSellerCodePolicy(await this.settingsService.getSettings());
+    if (!policy.enabled) {
+      throw new VendixHttpException(ErrorCodes.SELLER_FEATURE_OFF_001);
+    }
+    const next = await findActiveSellerById(this.prisma, storeId, sellerUserId);
+
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: number }>>`
+        SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${storeId} FOR UPDATE
+      `;
+      if (!locked.length) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          users_orders_seller: { select: ORDER_PERSON_SELECT },
+          users_orders_created_by: { select: ORDER_CREATOR_SELECT },
+        },
+      });
+      const previous = order ? orderSeller({ ...order, store_id: storeId }) : null;
+      if (previous?.user_id === next.id) return;
+      await tx.orders.updateMany({
+        where: { id: orderId, store_id: storeId },
+        data: { seller_user_id: next.id, updated_at: new Date() },
+      });
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        type: 'seller_changed',
+        payload: {
+          from_user_id: previous?.user_id ?? null,
+          from_label: previous?.name ?? null,
+          to_user_id: next.id,
+          to_label: personName(next),
+        },
+      });
+    });
+    return this.findOne(orderId);
+  }
+
+  /**
    * Plan order-truth-and-invoice-tz — Paso 7.
    *
    * Fuente única: si la orden ya tiene `order_events` (escritos por
@@ -8295,6 +8543,10 @@ export class OrdersService {
   private async resolveDeclaredTaxCategories(
     categoryIds: number[],
     storeId: number,
+    // C3/H13: a legacy ICA/withholding category is accepted only when the order
+    // already carries it (`orderId` given): an untouched persisted line echoes
+    // its category; any new line or changed category is rejected.
+    options: { rejectNonSales?: boolean; orderId?: number } = {},
   ): Promise<Map<number, ResolvedLineTax[]>> {
     const map = new Map<number, ResolvedLineTax[]>();
     if (categoryIds.length === 0) return map;
@@ -8337,6 +8589,36 @@ export class OrdersService {
         },
       },
     });
+
+    if (options.rejectNonSales) {
+      // C3/H13: ICA and legacy withholdings are not sales taxes: never charge
+      // them by id on a new declaration (rows stay untouched in the DB).
+      const persistedRateIds = new Set<number>();
+      if (options.orderId != null) {
+        const persisted = await unscoped.order_item_taxes.findMany({
+          where: {
+            tax_rate_id: { not: null },
+            order_items: { order_id: options.orderId },
+          },
+          select: { tax_rate_id: true },
+        });
+        for (const row of persisted) {
+          if (row.tax_rate_id != null) persistedRateIds.add(row.tax_rate_id);
+        }
+      }
+      const blocked = categories.find(
+        (c) =>
+          isNonSalesTaxType(c.tax_type) &&
+          !(c.tax_rates ?? []).some((r) => persistedRateIds.has(r.id)),
+      );
+      if (blocked) {
+        throw new VendixHttpException(
+          blocked.tax_type === 'ica'
+            ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001
+            : ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
+        );
+      }
+    }
 
     for (const category of categories) {
       map.set(

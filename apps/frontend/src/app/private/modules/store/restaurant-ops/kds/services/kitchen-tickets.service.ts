@@ -123,6 +123,34 @@ export class KitchenTicketsService {
     return this.mutateTicket(ticketId, 'delivered');
   }
 
+  /**
+   * QUI-1278 — entrega UNA línea «Por entregar» (un toque). Devuelve el ticket
+   * completo; el tablero lo reconcilia igual que el resto de mutaciones.
+   */
+  deliverItem(itemId: number): Observable<KitchenTicket> {
+    return this.mutateItem(itemId, 'deliver');
+  }
+
+  /** QUI-1327 — marca (o desmarca) UN plato como listo. Devuelve el ticket completo. */
+  setItemReady(itemId: number, ready: boolean): Observable<KitchenTicket> {
+    return this.mutateItem(itemId, ready ? 'ready' : 'undo-ready');
+  }
+
+  private mutateItem(
+    itemId: number,
+    action: 'deliver' | 'ready' | 'undo-ready',
+  ): Observable<KitchenTicket> {
+    return this.http
+      .post<ApiResponse<KitchenTicket>>(
+        `${this.apiUrl}${this.basePath}/ticket-items/${itemId}/${action}`,
+        {},
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleMutationError),
+      );
+  }
+
   cancel(ticketId: number, disposition?: 'reuse' | 'waste'): Observable<KitchenTicket> {
     return this.mutateTicket(ticketId, 'cancel', disposition ? { disposition } : {});
   }

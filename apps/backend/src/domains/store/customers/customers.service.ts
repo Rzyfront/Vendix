@@ -11,12 +11,26 @@ import {
 // Local alias mirroring `create-customer.dto.ts`'s own PascalCase alias for
 // `persona_type_enum` — the DTO does not export it, so it is redeclared here.
 type PersonaType = (typeof persona_type_enum)[keyof typeof persona_type_enum];
+import { normalizeWhatsappUsername } from '../../../common/utils/whatsapp-username.util';
+import {
+  assertStoreWhatsappUsernameFree,
+  saveStoreWhatsappUsername,
+} from './store-whatsapp-username';
+import { storeAddressWhere } from './store-address-where';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { ResolveCustomerDto } from './dto/resolve-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import {
+  changesFromPermissions,
+  permissionsFromRow,
+  recordConsentChanges,
+  type ConsentPermissions,
+  type ConsentSource,
+} from './consent/customer-consent';
 import { AuditResource } from '../../../common/audit/audit.service';
 import * as bcrypt from 'bcrypt';
 import { toTitleCase } from '@common/utils/format.util';
@@ -24,9 +38,18 @@ import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { computeNitDv, normalizeNit } from '../../../common/utils/nit.util';
+import {
+  computeNitDv,
+  normalizeNit,
+  onlyDigits,
+} from '../../../common/utils/nit.util';
+import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { S3Service } from '@common/services/s3.service';
 import { signUserAvatar } from '../../auth/helpers/sign-user-avatar.helper';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from './customer-contact.events';
 
 /**
  * Columnas de `users` que NUNCA pueden salir por la API de clientes.
@@ -114,15 +137,16 @@ export interface InlineCustomerBillingAddressInput {
  * `store_id = null`. El `orderBy` es el mismo de siempre para no alterar el
  * orden de `addresses`; el desempate de billing se hace en memoria.
  */
-const CUSTOMER_ADDRESSES_INCLUDE = {
+const customerAddressesInclude = (storeId: number | null | undefined) => ({
   where: {
     type: { in: [address_type_enum.shipping, address_type_enum.billing] },
+    ...storeAddressWhere(storeId),
   },
   orderBy: { is_primary: 'desc' as const },
-};
+});
 
 /**
- * Separa las direcciones leídas con `CUSTOMER_ADDRESSES_INCLUDE`:
+ * Separa las direcciones leídas con `customerAddressesInclude`:
  * `addresses` queda IDÉNTICO al contrato previo (sólo shipping, mismo orden) y
  * `billing_address` es la billing primaria, si no la más reciente, o `null`.
  */
@@ -159,6 +183,19 @@ function withBillingAddress<T extends { addresses?: any[] | null }>(
   };
 }
 
+/** Cliente de la organización a la que pertenece la tienda. */
+const linkableCustomerWhere = (customerId: number, storeId: number) => ({
+  id: customerId,
+  organizations: { is: { stores: { some: { id: storeId } } } },
+  user_roles: { some: { roles: { name: 'customer' } } },
+});
+
+const customerNotInOrganization = () =>
+  new VendixHttpException(
+    ErrorCodes.CUST_FIND_001,
+    'Ese cliente no existe en esta organización.',
+  );
+
 /** Campos de la tarifa del cliente que el POS y el detalle de orden necesitan. */
 const CUSTOMER_PRICE_TIER_SELECT = {
   id: true,
@@ -171,21 +208,58 @@ const CUSTOMER_PRICE_TIER_SELECT = {
   amount_scope: true,
 } as const;
 
-/** Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente. */
+/**
+ * Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente y
+ * sus permisos de contacto (QUI-1217).
+ */
 const customerTierInclude = (storeId: number) => ({
   where: { store_id: storeId },
-  select: { price_tier_id: true },
+  select: {
+    price_tier_id: true,
+    whatsapp_consent: true,
+    ai_ads_consent: true,
+    whatsapp_username: true,
+  },
 });
 
 /**
- * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` sin exponer
- * las membresías de otras tiendas.
+ * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` y, cuando se
+ * leyeron, los dos permisos del formulario (QUI-1217; `unknown` según la
+ * decisión 7C), sin exponer las membresías de otras tiendas.
  */
-function withPriceTierId<T extends { store_users?: { price_tier_id: number | null }[] }>(
+function withPriceTierId<
+  T extends {
+    store_users?: {
+      price_tier_id: number | null;
+      whatsapp_consent?: string;
+      ai_ads_consent?: string;
+      whatsapp_username?: string | null;
+    }[];
+  },
+>(
   user: T,
-): Omit<T, 'store_users'> & { price_tier_id: number | null } {
+): Omit<T, 'store_users'> & {
+  price_tier_id: number | null;
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+  whatsapp_username?: string | null;
+} {
   const { store_users, ...rest } = user;
-  return { ...rest, price_tier_id: store_users?.[0]?.price_tier_id ?? null };
+  const link = store_users?.[0];
+  return {
+    ...rest,
+    price_tier_id: link?.price_tier_id ?? null,
+    // QUI-1257: usuario de WhatsApp del cliente en esta tienda.
+    ...(link?.whatsapp_username !== undefined
+      ? { whatsapp_username: link.whatsapp_username }
+      : {}),
+    ...(link?.whatsapp_consent !== undefined && link?.ai_ads_consent !== undefined
+      ? permissionsFromRow({
+          whatsapp_consent: link.whatsapp_consent,
+          ai_ads_consent: link.ai_ads_consent,
+        })
+      : {}),
+  };
 }
 
 @Injectable()
@@ -242,9 +316,10 @@ export class CustomersService {
   }
 
   /**
-   * Coincidencias de un cliente por identificación O correo dentro del
-   * alcance operativo. Devuelve cada cliente una vez con los datos por los
-   * que coincide, primero los que coinciden por documento.
+   * Coincidencias de un cliente por identificación O correo. El documento se
+   * busca solo en esta tienda (QUI-1265); el correo, dentro del alcance
+   * operativo. Devuelve cada cliente una vez con los datos por los que
+   * coincide, primero los que coinciden por documento y los de esta tienda.
    */
   async findCustomerMatchesInScope(
     organizationId: number,
@@ -275,6 +350,7 @@ export class CustomersService {
       or.push({
         document_number: { equals: doc.number, mode: 'insensitive' },
         ...(doc.type ? { document_type: doc.type } : {}),
+        store_users: { some: { store_id: storeId } },
       });
     }
     if (email) or.push({ email: emailEquals(email) });
@@ -311,7 +387,9 @@ export class CustomersService {
     return (rows ?? [])
       .map((u) => {
         const matched_by: ('document' | 'email')[] = [];
+        const in_store = (u.store_users ?? []).length > 0;
         if (
+          in_store &&
           doc.number &&
           (u.document_number ?? '').toLowerCase() === doc.number.toLowerCase() &&
           (!doc.type || u.document_type === doc.type)
@@ -334,14 +412,15 @@ export class CustomersService {
           document_type: (u.document_type as string | null) ?? null,
           document_number: u.document_number ?? null,
           email: u.email ?? null,
-          in_store: (u.store_users ?? []).length > 0,
+          in_store,
           matched_by,
         };
       })
       .sort(
         (a, b) =>
           Number(b.matched_by.includes('document')) -
-          Number(a.matched_by.includes('document')),
+            Number(a.matched_by.includes('document')) ||
+          Number(b.in_store) - Number(a.in_store),
       );
   }
 
@@ -544,8 +623,24 @@ export class CustomersService {
     organizationId: number;
     storeId: number;
     customerRoleId: number;
+    /**
+     * QUI-1227: razón social que el invitado da en «Agregar datos de
+     * facturación». Solo con NIT ⇒ persona jurídica, y la factura sale a ese
+     * nombre (`legal_name` manda en el adquirente). Con CC/CE/PP/TI se ignora:
+     * es una persona natural.
+     */
+    legalName?: string | null;
+    /** Tipo de persona elegido por el invitado; ausente ⇒ se deduce como antes. */
+    personType?: 'NATURAL' | 'JURIDICA' | null;
   }) {
+    const isNit = args.documentType?.trim().toUpperCase() === 'NIT';
+    const legalName = isNit && args.personType !== 'NATURAL' ? args.legalName?.trim().slice(0, 255) || null : null;
     return {
+      ...(legalName
+        ? { legal_name: legalName, person_type: 'JURIDICA' as const }
+        : args.personType === 'NATURAL'
+          ? { person_type: 'NATURAL' as const }
+          : {}),
       email: this.resolveCustomerEmail(args.email),
       password: args.hashedPassword,
       first_name: args.firstName,
@@ -594,6 +689,8 @@ export class CustomersService {
       phone?: string | null;
       document_type?: string | null;
       document_number?: string | null;
+      legal_name?: string | null;
+      person_type?: 'NATURAL' | 'JURIDICA' | null;
     } | null,
     /**
      * `match_by_phone: false` (bookings, D1): the phone is stored on a new
@@ -690,6 +787,8 @@ export class CustomersService {
           organizationId: store.organization_id,
           storeId: store.id,
           customerRoleId: customerRole.id,
+          legalName: guest.legal_name ?? null,
+          personType: guest.person_type ?? null,
         });
 
       let user: {
@@ -768,15 +867,17 @@ export class CustomersService {
   /**
    * QUI-723 — POS finalize-sale "resolver cliente" flow.
    *
-   * Find an existing customer by email (priority) or by exact
+   * Find an existing customer of this store by email (priority) or by exact
    * (document_type, document_number), and create one only if neither matches.
    *
    * Distinct from `resolveGuestCustomerForCheckout`:
    *   1. Match priority is email-first, then document — NOT email/phone.
    *      Email wins because it's globally unique per org; document is the
    *      fallback when the cashier doesn't capture an email.
-   *   2. The match is ORGANIZATION-scoped (mirrors `findByDocumentInOrganization`)
-   *      so customers from sister stores don't collide.
+   *   2. QUI-1265 — the match is STORE-scoped: a document or name of a sister
+   *      store is another customer. Only the email, unique per organization,
+   *      also looks in the sister stores: that customer is added to this store
+   *      (never duplicated) and keeps the data it already had.
    *   3. When the customer exists, updates are CONSERVATIVE: only null/empty
    *      fields on the existing row get filled. We never overwrite data the
    *      cashier previously confirmed ("si el cliente ya existe simplemente
@@ -834,20 +935,30 @@ export class CustomersService {
       );
     }
 
-    // Match 1 — email first (case-insensitive, org-scoped, archived excluded).
+    // Match 1 — email first (case-insensitive, this store, archived excluded).
     let existing: any = null;
     let matched_by: 'email' | 'document' | 'name' | null = null;
+    let fromOtherStore = false;
 
-    if (effectiveEmail) {
-      existing = await this.prisma.users.findFirst({
+    const findByEmail = async (email: string, onlyStoreId?: number) => {
+      const found = await this.prisma.users.findFirst({
         where: {
-          email: emailEquals(effectiveEmail),
+          email: emailEquals(email),
           organization_id: store.organization_id,
           user_roles: { some: { roles: { name: 'customer' } } },
           state: { not: user_state_enum.archived },
+          ...(onlyStoreId
+            ? { store_users: { some: { store_id: onlyStoreId } } }
+            : {}),
         },
         omit: CUSTOMER_PRIVATE_COLUMNS,
+        include: { addresses: customerAddressesInclude(storeId) },
       });
+      return found ? withBillingAddress(found) : null;
+    };
+
+    if (effectiveEmail) {
+      existing = await findByEmail(effectiveEmail, storeId);
       if (existing) matched_by = 'email';
     }
 
@@ -859,11 +970,27 @@ export class CustomersService {
         store.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
       );
       if (existing) matched_by = 'document';
     }
 
-    // Match 3 (QUI-734, B.4) — name-only quick-sale. Only when the cashier
+    // Match 3 — the email belongs to a customer of a sister store: add that
+    // customer to this store, unless its document is already taken here.
+    if (!existing && effectiveEmail) {
+      existing = await findByEmail(effectiveEmail);
+      if (existing) {
+        matched_by = 'email';
+        fromOtherStore = true;
+        const conflict = await this.linkDocumentConflict(storeId, {
+          ...existing,
+          organization_id: store.organization_id,
+        });
+        if (conflict) throw conflict;
+      }
+    }
+
+    // Match 4 (QUI-734, B.4) — name-only quick-sale. Only when the cashier
     // asks for it (`name_only`) and no email/document matched. Priority is
     // email → document → name. >1 same-name matches is ambiguous → ERR-03 (409).
     if (
@@ -873,6 +1000,7 @@ export class CustomersService {
     ) {
       const nameIdRows = await this.findNameOnlyMatchIds(
         store.organization_id,
+        storeId,
         dto.first_name?.trim() || null,
         dto.last_name?.trim() || null,
       );
@@ -913,6 +1041,13 @@ export class CustomersService {
         },
         dto,
       );
+      // QUI-1265 — the ficha is shared with the store the customer comes from:
+      // only its blanks are filled, what that store saved stays.
+      if (fromOtherStore) {
+        for (const field of ['first_name', 'last_name', 'phone'] as const) {
+          if (existing[field]?.trim()) delete updateData[field];
+        }
+      }
 
       // PAVS3 (2026-09-10): el documento SÍ se rellena cuando NO fue el que
       // dirigió el match. Match por email/nombre + documento vacío + cajero
@@ -928,8 +1063,20 @@ export class CustomersService {
           number: existing.document_number ?? null,
         });
         if (!existingDoc.number && normalizedDoc.number && normalizedDoc.type) {
-          updateData.document_type = normalizedDoc.type;
-          updateData.document_number = normalizedDoc.number;
+          // Nunca se rellena con el documento de otro cliente de sus tiendas.
+          const owner = await this.findByDocumentInOrganization(
+            store.organization_id,
+            normalizedDoc.number,
+            normalizedDoc.type,
+            storeId,
+            existing.id,
+          );
+          if (owner && owner.id !== existing.id) {
+            document_conflict = true;
+          } else {
+            updateData.document_type = normalizedDoc.type;
+            updateData.document_number = normalizedDoc.number;
+          }
         } else if (
           existingDoc.number &&
           normalizedDoc.number &&
@@ -995,7 +1142,7 @@ export class CustomersService {
             }),
             this.prisma.store_users.upsert({
               where: {
-                user_id_store_id: {
+                store_id_user_id: {
                   user_id: existing.id,
                   store_id: storeId,
                 },
@@ -1005,11 +1152,14 @@ export class CustomersService {
             }),
           ]);
           was_updated = true;
+          if (fromOtherStore) this.announceContactChange(storeId, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `findOrCreateByEmailOrDocument: update+link failed for customer ${existing.id} store ${storeId}`,
             linkErr instanceof Error ? linkErr.stack : String(linkErr),
           );
+          // Sin enlace, el cliente de la otra tienda no quedaría disponible.
+          if (fromOtherStore) throw linkErr;
         }
 
         if (was_updated) {
@@ -1030,7 +1180,7 @@ export class CustomersService {
         try {
           await this.prisma.store_users.upsert({
             where: {
-              user_id_store_id: {
+              store_id_user_id: {
                 user_id: existing.id,
                 store_id: storeId,
               },
@@ -1038,11 +1188,14 @@ export class CustomersService {
             create: { user_id: existing.id, store_id: storeId },
             update: {},
           });
+          this.announceContactChange(storeId, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `findOrCreateByEmailOrDocument: store link failed for customer ${existing.id} store ${storeId}`,
             linkErr instanceof Error ? linkErr.stack : String(linkErr),
           );
+          // Sin enlace, el cliente de la otra tienda no quedaría disponible.
+          if (fromOtherStore) throw linkErr;
         }
       }
 
@@ -1065,7 +1218,11 @@ export class CustomersService {
 
     // No match — delegate to `create()` so we inherit all its guards
     // (username uniqueness, NIT/DV split, password hashing, customer.created event).
-    const created = await this.create(storeId, dto);
+    // QUI-1217: a customer created here comes from the POS unless told otherwise.
+    const created = await this.create(storeId, {
+      ...dto,
+      consent_source: dto.consent_source ?? 'pos',
+    });
 
     return {
       customer: created,
@@ -1091,12 +1248,13 @@ export class CustomersService {
    * igual que en el buscador. Sin migración nueva.
    *
    * Sigue siendo igualdad exacta, no subcadena (QUI-734): "Ana" no matchea
-   * "Anabella". Se filtra por organización y se excluyen archivados igual
-   * que antes; el rol `customer` se exige con EXISTS porque un JOIN podía
+   * "Anabella". Se filtra por organización y tienda (QUI-1265) y se excluyen
+   * archivados; el rol `customer` se exige con EXISTS porque un JOIN podía
    * duplicar filas y romper el LIMIT 2.
    */
   private async findNameOnlyMatchIds(
     organizationId: number,
+    storeId: number,
     firstName: string | null,
     lastName: string | null,
   ): Promise<Array<{ id: number }>> {
@@ -1115,6 +1273,10 @@ export class CustomersService {
       FROM users u
       WHERE u.organization_id = ${organizationId}
         AND u.state <> 'archived'
+        AND EXISTS (
+          SELECT 1 FROM store_users su
+          WHERE su.user_id = u.id AND su.store_id = ${storeId}
+        )
         AND EXISTS (
           SELECT 1
           FROM user_roles ur
@@ -1460,9 +1622,9 @@ export class CustomersService {
    *
    * Mismo contrato que `create()` —es quien crea—, más dos reglas que el alta
    * en línea necesita y el modal de clientes no:
-   *   1. Si ya existe un cliente no archivado en la organización con el mismo
+   *   1. Si ya existe un cliente no archivado en esta tienda con el mismo
    *      (document_type, document_number), se REUTILIZA tal cual (sin pisar su
-   *      ficha) y se vincula a la tienda. Reintentar una factura que falló
+   *      ficha). El de otra tienda no cuenta (QUI-1265). Reintentar una factura que falló
    *      después de crear el cliente no debe chocar contra su propio cliente.
    *   2. Una persona jurídica (explícita o inferida por NIT sin nombres) exige
    *      razón social: sin ella la factura saldría sin `RegistrationName`.
@@ -1501,22 +1663,9 @@ export class CustomersService {
         store.organization_id,
         lookupNumber,
         normalizedDoc.type,
+        store.id,
       );
       if (existing) {
-        try {
-          await this.prisma.store_users.upsert({
-            where: {
-              user_id_store_id: { user_id: existing.id, store_id: store.id },
-            },
-            create: { user_id: existing.id, store_id: store.id },
-            update: {},
-          });
-        } catch (linkErr) {
-          this.logger.warn(
-            `resolveInlineCustomer: store link failed for customer ${existing.id} store ${store.id}`,
-            linkErr instanceof Error ? linkErr.stack : String(linkErr),
-          );
-        }
         return { customer_id: existing.id, was_created: false };
       }
     }
@@ -1611,9 +1760,9 @@ export class CustomersService {
 
     // Solo verificamos duplicidad por email cuando realmente hay un email.
     // Sin email no aplica el chequeo de unicidad de correo.
-    // D6 — el BLOQUEO de duplicados sigue siendo por organización: el correo
-    // es la llave del login de e-commerce por organización y `users` no tiene
-    // índice único. El operating_scope (S8) solo decide QUÉ coincidencias se
+    // D6 — el BLOQUEO por CORREO es por organización: es la llave del login de
+    // e-commerce por organización y `users` no tiene índice único. El del
+    // DOCUMENTO es por tienda (QUI-1265). El operating_scope (S8) solo decide QUÉ coincidencias se
     // informan (`other_matches`), y se calcula únicamente al haber conflicto.
     const describeMatches = async (id: number, fallback: 'email' | 'document') => {
       // Informativo: si la consulta falla se responde igual el conflicto.
@@ -1638,7 +1787,7 @@ export class CustomersService {
         matched_by: own.length ? own : [fallback],
         // Solo lo que la UI necesita: nada de documento/correo de terceros.
         other_matches: scopeMatches
-          .filter((m) => m.id !== id)
+          .filter((m) => m.id !== id && m.in_store)
           .map((m) => ({
             id: m.id,
             display_name: m.display_name,
@@ -1671,8 +1820,16 @@ export class CustomersService {
           person_type: true,
           tax_regime: true,
           fiscal_responsibilities: true,
+          store_users: { where: { store_id: storeId }, select: { store_id: true } },
+          user_roles: {
+            where: { roles: { name: 'customer' } },
+            select: { id: true },
+          },
           addresses: {
-            where: { type: address_type_enum.billing },
+            where: {
+              type: address_type_enum.billing,
+              ...storeAddressWhere(storeId),
+            },
             orderBy: [{ is_primary: 'desc' }, { id: 'desc' }],
             take: 1,
             select: {
@@ -1693,6 +1850,37 @@ export class CustomersService {
       });
 
       if (existingUser) {
+        // QUI-1265 — `in_store: false` deja ofrecer «Agregar a esta tienda».
+        // Solo para clientes: un correo de personal no se puede agregar.
+        const isCustomer = (existingUser.user_roles ?? []).length > 0;
+        const inStore = (existingUser.store_users ?? []).some(
+          (link) => link.store_id === storeId,
+        );
+        const conflict = {
+          kind: 'email',
+          value: effectiveEmail,
+          ...(await describeMatches(existingUser.id, 'email')),
+        };
+        if (!isCustomer) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Ese correo ya está en uso en la organización; usa otro.',
+            conflict,
+          );
+        }
+        if (!inStore) {
+          // Solo lo necesario para ofrecer «Agregar a esta tienda»; la ficha
+          // llega en la respuesta de `resolve`, ya enlazado.
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Ese correo ya es de un cliente de otra tienda de la organización; agrégalo a esta tienda desde Clientes o el POS.',
+            {
+              ...conflict,
+              existing_customer_id: existingUser.id,
+              existing_customer: { id: existingUser.id, in_store: false },
+            },
+          );
+        }
         // Pasamos `details.kind` para que el bulk service pueda generar
         // un mensaje específico ("este correo ya está tomado") y NO un
         // genérico "Resource conflict" en inglés.
@@ -1700,15 +1888,13 @@ export class CustomersService {
           ErrorCodes.SYS_CONFLICT_001,
           'Ya existe un cliente con ese correo; selecciónalo.',
           {
-            kind: 'email',
-            value: effectiveEmail,
-            ...(await describeMatches(existingUser.id, 'email')),
+            ...conflict,
             existing_customer_id: existingUser.id,
             existing_customer_document_number:
               existingUser.document_number ?? null,
             existing_customer_document_type: existingUser.document_type ?? null,
-            // Snapshot público explícito: permite seleccionar una ficha de
-            // otra tienda, incluso sin documento, sin enlazar ni editar nada.
+            // Snapshot público explícito: permite seleccionar la ficha,
+            // incluso sin documento, sin editar nada.
             // Nunca propagar la fila users cruda (password/TOTP incluidos).
             existing_customer: withBillingAddress({
               id: existingUser.id,
@@ -1727,6 +1913,7 @@ export class CustomersService {
               addresses: (existingUser.addresses ?? []).filter(
                 (address) => address.type === address_type_enum.billing,
               ),
+              in_store: true,
             }),
           },
         );
@@ -1745,6 +1932,7 @@ export class CustomersService {
         store.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
       );
 
       if (existingByDocument) {
@@ -1752,13 +1940,9 @@ export class CustomersService {
         // service generar la acción sugerida ("usa otro documento") sin
         // hardcodear el copy aquí. `existing_customer` permite a la UI
         // ofrecer "editar cliente" o "agregar como nueva ubicación".
-        const inStore = await this.prisma.store_users.findFirst({
-          where: { store_id: storeId, user_id: existingByDocument.id },
-          select: { id: true },
-        });
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con este documento en la organización',
+          this.documentConflictMessage(existingByDocument),
           {
             kind: 'document',
             value: normalizedDoc.number,
@@ -1776,7 +1960,7 @@ export class CustomersService {
               document_type: existingByDocument.document_type ?? null,
               document_number: existingByDocument.document_number ?? null,
               person_type: existingByDocument.person_type ?? null,
-              in_store: !!inStore,
+              in_store: true,
             },
           },
         );
@@ -1863,8 +2047,10 @@ export class CustomersService {
     }
 
     // Create user
-    const user = await this.createWithTrigger(store.id, effectiveEmail, (tx) =>
-      tx.users.create({
+    // QUI-1217: the permissions are written in the same transaction that
+    // creates the customer: a failure never leaves a customer without them.
+    const user = await this.createWithTrigger(store.id, effectiveEmail, async (tx) => {
+      const created = await tx.users.create({
           data: {
             email: effectiveEmail,
             password: hashedPassword,
@@ -1920,8 +2106,20 @@ export class CustomersService {
             user_roles: true,
             store_users: true,
           },
-        }),
-    );
+        });
+      await this.recordCustomerConsent(
+        store.id,
+        created.id,
+        dto,
+        dto.consent_source ?? 'customer_form',
+        tx,
+      );
+      // QUI-1257: misma transacción: si otro lo tiene, el cliente no se crea.
+      if (dto.whatsapp_username) {
+        await saveStoreWhatsappUsername(tx, store.id, created.id, dto.whatsapp_username);
+      }
+      return created;
+    });
 
     this.eventEmitter.emit('customer.created', {
       store_id: store.id,
@@ -1932,6 +2130,29 @@ export class CustomersService {
     });
 
     return user;
+  }
+
+  /**
+   * QUI-1217: records the two form permissions of a customer of this store
+   * («Permiso para comunicarnos contigo», «Publicidad inteligente a tu
+   * medida») with their history. Absent permissions change nothing.
+   */
+  async recordCustomerConsent(
+    storeId: number,
+    customerId: number,
+    permissions: ConsentPermissions | null | undefined,
+    source: ConsentSource,
+    db?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const changes = changesFromPermissions(permissions);
+    if (!Object.keys(changes).length) return;
+    await recordConsentChanges(db ?? this.prisma.withoutScope(), {
+      store_id: storeId,
+      customer_id: customerId,
+      changes,
+      source,
+      actor_user_id: RequestContextService.getContext()?.user_id ?? null,
+    });
   }
 
   /**
@@ -2067,6 +2288,9 @@ export class CustomersService {
       // (jurídica) y teléfono. El scope tenant lo aportan los filtros base de
       // arriba (`store_users.some.store_id` + rol customer): el OR sólo puede
       // matchear clientes de esta tienda.
+      const whatsappUsername = /^\s*@?[\w.]+\s*$/.test(search)
+        ? normalizeWhatsappUsername(search)
+        : null;
       where.OR = [
         { first_name: { contains: search, mode: 'insensitive' } },
         { last_name: { contains: search, mode: 'insensitive' } },
@@ -2074,6 +2298,19 @@ export class CustomersService {
         { document_number: { contains: search, mode: 'insensitive' } },
         { legal_name: { contains: search, mode: 'insensitive' } },
         { phone: { contains: search, mode: 'insensitive' } },
+        // QUI-1257: usuario de WhatsApp en esta tienda, con o sin «@».
+        ...(whatsappUsername
+          ? [
+              {
+                store_users: {
+                  some: {
+                    store_id: storeId,
+                    whatsapp_username: { contains: whatsappUsername },
+                  },
+                },
+              },
+            ]
+          : []),
         // Nombre de la sede/establecimiento ("Sede Norte"): el buscador de
         // venta muestra una línea por establecimiento y debe encontrarlo por
         // su nombre. Subconsulta EXISTS sobre la relación del propio cliente,
@@ -2082,6 +2319,7 @@ export class CustomersService {
           addresses: {
             some: {
               type: address_type_enum.shipping,
+              ...storeAddressWhere(storeId),
               label: { contains: search, mode: 'insensitive' },
             },
           },
@@ -2131,6 +2369,7 @@ export class CustomersService {
     if (stateProvince || city) {
       where.addresses = {
         some: {
+          ...storeAddressWhere(storeId),
           ...(stateProvince && {
             state_province: { equals: stateProvince, mode: 'insensitive' },
           }),
@@ -2152,7 +2391,7 @@ export class CustomersService {
         ],
         omit: CUSTOMER_PRIVATE_COLUMNS,
         include: {
-          addresses: CUSTOMER_ADDRESSES_INCLUDE,
+          addresses: customerAddressesInclude(storeId),
           store_users: customerTierInclude(storeId),
         },
       }),
@@ -2230,7 +2469,7 @@ export class CustomersService {
       },
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        addresses: customerAddressesInclude(storeId),
         store_users: customerTierInclude(storeId),
       },
     });
@@ -2268,7 +2507,7 @@ export class CustomersService {
       },
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        addresses: customerAddressesInclude(storeId),
         store_users: customerTierInclude(storeId),
       },
     });
@@ -2357,13 +2596,13 @@ export class CustomersService {
    * purpose: a top-level `addresses` query is store-scoped and would silently
    * drop POS-saved addresses with `store_id = null`.
    */
-  async findCustomerCitiesForAgent(ids: number[]) {
+  async findCustomerCitiesForAgent(storeId: number, ids: number[]) {
     return this.prisma.users.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
         addresses: {
-          where: { type: 'shipping' },
+          where: { type: 'shipping', ...storeAddressWhere(storeId) },
           orderBy: { is_primary: 'desc' },
           take: 1,
           select: { city: true },
@@ -2534,6 +2773,7 @@ export class CustomersService {
   private static readonly CUSTOMER_UPDATE_SELECT = {
     id: true,
     organization_id: true,
+    email: true,
     document_type: true,
     document_number: true,
     verification_digit: true,
@@ -2541,6 +2781,56 @@ export class CustomersService {
     last_name: true,
     person_type: true,
   } as const;
+
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS.
+   *
+   * Misma escritura que `update()` (mismas validaciones de documento, correo,
+   * NIT↔DV y persona/documento) con una regla más: el registro compartido de
+   * «Consumidor final» (documento DIAN 222222222222, único por organización y
+   * reutilizado por toda venta sin cliente identificado) no se edita desde la
+   * venta. El `PATCH :id` general no la aplica a propósito: «Completar titular»
+   * y la ficha del módulo de Clientes sí deben poder tocarlo.
+   *
+   * La tienda sale SIEMPRE del contexto (`storeId` del JWT): un cliente que no
+   * pertenece a ella responde 404 antes de cualquier escritura. Y un cliente
+   * real no puede tomar el documento 222222222222 (400
+   * `CUST_GENERIC_DOCUMENT_001`).
+   */
+  async quickEdit(storeId: number, id: number, dto: UpdateCustomerDto) {
+    // Tampoco al revés: un cliente real no toma el documento compartido. Sin
+    // esto, en una organización sin el registro aún, la venta crearía un
+    // segundo «Consumidor final»; con él, el 409 genérico de unicidad no dice
+    // la regla. Se valida antes de leer: no depende del cliente.
+    if (onlyDigits(dto.document_number) === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_DOCUMENT_001,
+        'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+      );
+    }
+
+    const customer = await this.prisma.users.findFirst({
+      where: {
+        id,
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true, document_number: true },
+    });
+    if (!customer) {
+      throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+    }
+    if (
+      onlyDigits(customer.document_number) ===
+      DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_READONLY_001,
+        'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+      );
+    }
+    return this.update(storeId, id, dto);
+  }
 
   async update(
     storeId: number,
@@ -2590,7 +2880,12 @@ export class CustomersService {
         ? this.resolveCustomerEmail(dto.email)
         : undefined;
 
-    if (effectiveEmail && user.organization_id) {
+    // Un correo que no cambió no se revalida: si ya estaba repetido de antes,
+    // no debe impedir corregir otro dato del cliente (QUI-1267).
+    const isChangingEmail =
+      !!effectiveEmail && effectiveEmail !== normalizeEmail(user.email ?? '');
+
+    if (isChangingEmail && user.organization_id) {
       const emailConflict = await this.prisma.users.findFirst({
         where: {
           email: emailEquals(effectiveEmail),
@@ -2598,12 +2893,34 @@ export class CustomersService {
           id: { not: user.id },
           state: { not: user_state_enum.archived },
         },
-        select: { id: true },
+        select: {
+          id: true,
+          user_roles: {
+            where: { roles: { name: 'customer' } },
+            select: { id: true },
+          },
+          store_users: { where: { store_id: storeId }, select: { id: true } },
+        },
       });
+      // QUI-1265 — se dice que es de otra tienda, sin nombrar a la persona.
+      if (
+        emailConflict?.user_roles?.length &&
+        !emailConflict.store_users?.length
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          'Ese correo ya es de un cliente de otra tienda de la organización; usa otro correo.',
+          { kind: 'email', value: effectiveEmail },
+        );
+      }
       if (emailConflict) {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
           'Ya existe un cliente con este correo en la organización',
+          {
+            kind: 'email',
+            value: effectiveEmail,
+          },
         );
       }
     }
@@ -2640,13 +2957,12 @@ export class CustomersService {
         user.organization_id,
         normalizedDoc.number,
         normalizedDoc.type,
+        storeId,
+        user.id,
       );
 
       if (conflict && conflict.id !== user.id) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          'Ya existe un cliente con este documento en la organización',
-        );
+        throw await this.documentConflict(storeId, user.id, conflict);
       }
     }
 
@@ -2740,22 +3056,23 @@ export class CustomersService {
     // Persona switches NATURAL → JURIDICA on update: caller must include
     // `legal_name` (DTO enforces this). We also null first/last so the
     // existing natural name doesn't leak into the jurídica record.
-    let firstNameUpdate: string | undefined = undefined;
-    let lastNameUpdate: string | undefined = undefined;
-    if (shouldWritePersonType && nextIsJuridica) {
-      firstNameUpdate = '';
-      lastNameUpdate = '';
+    //
+    // QUI-1262: un nombre que no viaja (`undefined`) conserva el guardado; uno
+    // vacío o `null` sí lo borra.
+    const clearsNames = shouldWritePersonType && nextIsJuridica;
+    const nameUpdate = (value: string | null | undefined) =>
+      clearsNames ? '' : value === undefined ? undefined : (value ?? '');
+
+    // QUI-1257: se valida antes de escribir para no dejar la edición a medias.
+    if (dto.whatsapp_username !== undefined) {
+      await assertStoreWhatsappUsernameFree(db, storeId, user.id, dto.whatsapp_username);
     }
 
     const updated = await db.users.update({
       where: { id: user.id },
       data: {
-        first_name:
-          firstNameUpdate !== undefined
-            ? firstNameUpdate
-            : (dto.first_name ?? ''),
-        last_name:
-          lastNameUpdate !== undefined ? lastNameUpdate : (dto.last_name ?? ''),
+        first_name: nameUpdate(dto.first_name),
+        last_name: nameUpdate(dto.last_name),
         legal_name:
           dto.legal_name !== undefined
             ? dto.legal_name?.trim() || null
@@ -2808,6 +3125,28 @@ export class CustomersService {
         data: { price_tier_id: priceTierId },
       });
     }
+    if (dto.whatsapp_username !== undefined) {
+      await saveStoreWhatsappUsername(db, storeId, user.id, dto.whatsapp_username);
+    }
+
+    await this.recordCustomerConsent(
+      storeId,
+      user.id,
+      dto,
+      dto.consent_source ?? 'customer_form',
+      tx,
+    );
+
+    // QUI-1256: dentro de la transacción del llamador (`tx`) la fila aún no es
+    // visible; ahí avisa quien la confirma (edición masiva).
+    if (
+      !tx &&
+      (dto.phone !== undefined ||
+        dto.email !== undefined ||
+        dto.whatsapp_username !== undefined)
+    ) {
+      this.announceContactChange(storeId, user.id);
+    }
 
     const previousPriceTierId =
       (user as { price_tier_id?: number | null }).price_tier_id ??
@@ -2819,6 +3158,9 @@ export class CustomersService {
       ...updated,
       price_tier_id:
         priceTierId !== undefined ? priceTierId : previousPriceTierId,
+      ...(dto.whatsapp_username !== undefined
+        ? { whatsapp_username: dto.whatsapp_username }
+        : {}),
     };
   }
 
@@ -2847,12 +3189,23 @@ export class CustomersService {
     });
   }
 
+  /**
+   * Cliente con ese documento. Con `onlyStoreId` solo cuenta esa tienda: es la
+   * regla de QUI-1265 (la cédula es única por tienda, no por organización) y
+   * la que deben usar las búsquedas y validaciones de una tienda.
+   */
   async findByDocumentInOrganization(
     organizationId: number,
     documentNumber: string,
     documentType?: string,
-    /** S8 — solo clientes enlazados a esta tienda (scope operativo STORE). */
+    /** Solo clientes enlazados a esta tienda. */
     onlyStoreId?: number,
+    /**
+     * Cliente al que se le va a poner el documento: se excluye, y se miran
+     * también sus otras tiendas. Su ficha es una sola, así que el documento no
+     * puede quedar repetido en ninguna de ellas.
+     */
+    forCustomerId?: number,
   ): Promise<any | null> {
     // Defensive normalization: callers may pass raw user input (POS lookup,
     // legacy clients, etc.). Stored values are normalized, so we must look
@@ -2885,19 +3238,156 @@ export class CustomersService {
       where.document_type = normalized.type;
     }
     if (onlyStoreId) {
-      where.store_users = { some: { store_id: onlyStoreId } };
+      where.store_users = {
+        some: forCustomerId
+          ? {
+              OR: [
+                { store_id: onlyStoreId },
+                { store: { store_users: { some: { user_id: forCustomerId } } } },
+              ],
+            }
+          : { store_id: onlyStoreId },
+      };
     }
+    if (forCustomerId) where.id = { not: forCustomerId };
 
     const user = await this.prisma.users.findFirst({
       where,
       omit: CUSTOMER_PRIVATE_COLUMNS,
       include: {
         user_roles: true,
-        store_users: true,
-        addresses: CUSTOMER_ADDRESSES_INCLUDE,
+        // Con tienda, solo su membresía: es también lo que `documentConflict`
+        // mira para saber si el dueño del documento está en ella.
+        store_users: onlyStoreId ? { where: { store_id: onlyStoreId } } : true,
+        addresses: customerAddressesInclude(onlyStoreId),
       },
     });
     return user ? withBillingAddress(user) : null;
+  }
+
+  /** ¿La ficha de este cliente tiene exactamente ese tipo y número? */
+  async customerHasDocument(
+    customerId: number,
+    documentType: string,
+    documentNumber: string,
+  ): Promise<boolean> {
+    const doc = this.normalizeDocument({
+      type: documentType,
+      number: documentNumber,
+    });
+    if (!doc.type || !doc.number) return false;
+    const customer = await this.prisma.users.findFirst({
+      where: { id: customerId },
+      select: { document_type: true, document_number: true },
+    });
+    const own = this.normalizeDocument({
+      type: customer?.document_type ?? null,
+      number: customer?.document_number ?? null,
+    });
+    return own.type === doc.type && own.number === doc.number;
+  }
+
+  private documentConflictMessage(owner: {
+    id: number;
+    first_name?: string | null;
+    last_name?: string | null;
+    legal_name?: string | null;
+  }): string {
+    const name =
+      owner.legal_name?.trim() ||
+      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
+      `Cliente #${owner.id}`;
+    return `Ya existe un cliente con este documento en esta tienda: ${name}`;
+  }
+
+  /**
+   * 409 por documento repetido al editar o agregar un cliente. Si quien lo
+   * tiene está en otra tienda que este cliente también usa, se nombra la
+   * tienda y no la persona.
+   */
+  async documentConflict(
+    storeId: number,
+    customerId: number,
+    owner: any,
+  ): Promise<VendixHttpException> {
+    const inStore = (owner.store_users ?? []).some(
+      (link: { store_id: number }) => link.store_id === storeId,
+    );
+    if (inStore) {
+      return new VendixHttpException(
+        ErrorCodes.SYS_CONFLICT_001,
+        this.documentConflictMessage(owner),
+        { kind: 'document', existing_customer_id: owner.id },
+      );
+    }
+    const shared = await this.prisma.stores.findFirst({
+      where: {
+        AND: [
+          { store_users: { some: { user_id: owner.id } } },
+          { store_users: { some: { user_id: customerId } } },
+        ],
+      },
+      select: { name: true },
+    });
+    return new VendixHttpException(
+      ErrorCodes.SYS_CONFLICT_001,
+      `Este cliente también es de la tienda «${shared?.name ?? 'otra tienda'}», donde otro cliente ya tiene este documento`,
+      { kind: 'document' },
+    );
+  }
+
+  /** 409 si el documento de este cliente ya lo tiene otro en la tienda. */
+  private async linkDocumentConflict(
+    storeId: number,
+    customer: {
+      id: number;
+      organization_id: number | null;
+      document_type: string | null;
+      document_number: string | null;
+    },
+  ): Promise<VendixHttpException | null> {
+    if (
+      !customer.organization_id ||
+      !customer.document_number ||
+      !customer.document_type
+    ) {
+      return null;
+    }
+    const owner = await this.findByDocumentInOrganization(
+      customer.organization_id,
+      customer.document_number,
+      customer.document_type,
+      storeId,
+      customer.id,
+    );
+    return owner && owner.id !== customer.id
+      ? this.documentConflict(storeId, customer.id, owner)
+      : null;
+  }
+
+  /**
+   * QUI-1265: motivo por el que un cliente de otra tienda no se puede agregar
+   * a esta (su documento ya es de otro cliente de aquí); `null` si se puede o
+   * si ya está en la tienda. Si no es un cliente de la organización, lo dice.
+   * Consultar antes de `linkCustomerToStore`.
+   */
+  async findStoreLinkConflict(
+    customerId: number,
+    storeId: number,
+  ): Promise<VendixHttpException | null> {
+    const customer = await this.prisma.users.findFirst({
+      where: linkableCustomerWhere(customerId, storeId),
+      select: {
+        id: true,
+        organization_id: true,
+        document_type: true,
+        document_number: true,
+        store_users: { where: { store_id: storeId }, select: { id: true } },
+      },
+    });
+    if (!customer) return customerNotInOrganization();
+    if (customer.store_users.length > 0) return null;
+    return this.linkDocumentConflict(storeId, customer);
   }
 
   /**
@@ -2932,11 +3422,44 @@ export class CustomersService {
         organization_id: organizationId,
         ...(excludeUserId ? { NOT: { id: excludeUserId } } : {}),
       },
-      select: { id: true, first_name: true, last_name: true },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        user_roles: {
+          where: { roles: { name: 'customer' } },
+          select: { id: true },
+        },
+        store_users: { select: { store_id: true } },
+      },
     });
   }
 
+  /** 404 si no es un cliente de esta tienda. `detail` personaliza el mensaje. */
+  async assertStoreCustomer(
+    storeId: number,
+    customerId: number,
+    detail?: string,
+  ): Promise<void> {
+    const customer = await this.prisma.users.findFirst({
+      where: {
+        id: customerId,
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true },
+    });
+    if (!customer) throw new VendixHttpException(ErrorCodes.CUST_FIND_001, detail);
+  }
+
+  /** Enlaza a un cliente de la organización de la tienda; si no lo es, 404. */
   async linkCustomerToStore(userId: number, storeId: number): Promise<void> {
+    const customer = await this.prisma.users.findFirst({
+      where: linkableCustomerWhere(userId, storeId),
+      select: { id: true },
+    });
+    if (!customer) throw customerNotInOrganization();
+
     const existing = await this.prisma.store_users.findFirst({
       where: {
         user_id: userId,
@@ -2951,7 +3474,21 @@ export class CustomersService {
           store_id: storeId,
         },
       });
+      this.announceContactChange(storeId, userId);
     }
+  }
+
+  /**
+   * QUI-1256: avisa que el teléfono o el correo del cliente cambió, o que un
+   * cliente de la organización entró a esta tienda, para que la Bandeja vincule
+   * sus conversaciones sin cliente. Llamar siempre con la escritura confirmada.
+   */
+  announceContactChange(storeId: number, customerId: number): void {
+    const event: CustomerContactChangedEvent = {
+      store_id: storeId,
+      customer_id: customerId,
+    };
+    this.eventEmitter.emit(CUSTOMER_CONTACT_CHANGED, event);
   }
 
   /**

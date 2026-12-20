@@ -867,6 +867,15 @@ export class CreateProductDto {
   @Type(() => Number)
   kds_id?: number | null;
 
+  /**
+   * QUI-1278 — «Entrega por KDS» de un producto que no se prepara. null =
+   * según la tienda (por defecto), true = Sí, false = No. Regla en
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  kds_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1535,6 +1544,15 @@ export class UpdateProductDto {
   @Min(1)
   @Type(() => Number)
   kds_id?: number | null;
+
+  /**
+   * QUI-1278 — «Entrega por KDS» de un producto que no se prepara. null =
+   * según la tienda (por defecto), true = Sí, false = No. Regla en
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  @IsOptional()
+  @IsBoolean()
+  kds_delivery?: boolean | null;
 
   // Consultation-specific fields
   @IsOptional()

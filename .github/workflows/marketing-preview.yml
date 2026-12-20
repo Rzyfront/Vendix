@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/frontend/**'
       - 'infra/cloudfront/**'
+      - 'scripts/seo/**'
       - '.github/workflows/marketing-preview.yml'
   workflow_dispatch:
 
@@ -16,6 +17,10 @@ jobs:
   marketing-preview:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # El build AOT de producción supera el heap por defecto de Node desde #1871
+    # («JS heap out of memory»). Mismo tope que los jobs de ci.yml.
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,11 +29,34 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --test apps/frontend/scripts/marketing-preview.test.cjs
+      # QUI-1229: el paso de compilación que hace seguir a los px el tamaño de la interfaz.
+      - run: node --test apps/frontend/scripts/postcss-ui-scale.test.cjs
       - run: node infra/cloudfront/spa-rewrite.test.cjs
+      # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
+      - run: node infra/cloudfront/store-routes-drift.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
+      # Guías comerciales: contenido completo, plantillas que compilan y guardias del registro de claims.
+      - run: node --test apps/frontend/src/app/public/landing/guides/sector-guides.test.cjs
+      # SEO-TECH-15: puerta editorial. Un claim nuevo en la web comercial (cifra, porcentaje, «ilimitado»,
+      # promesa sobre la DIAN, «gratis», tiempos…) necesita revisión registrada en scripts/seo/claims-revisados.json.
+      - run: node scripts/seo/claims-gate.test.cjs
+      - name: Puerta editorial de claims
+        env:
+          BASE_REF: ${{ github.base_ref || 'develop' }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          node scripts/seo/claims-gate.cjs --base FETCH_HEAD
       - name: Produce neutral production artifact
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:prod -w apps/frontend
       - name: Produce separate marketing preview
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:marketing-preview -w apps/frontend
       - run: node apps/frontend/scripts/check-marketing-preview.cjs
       # SEO-TECH-04: la shell noindex sale del artefacto real de producción (HTML ya procesado por el build).

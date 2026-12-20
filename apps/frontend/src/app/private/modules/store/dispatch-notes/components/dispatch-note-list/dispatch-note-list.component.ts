@@ -68,6 +68,10 @@ import {
   COLLECT_AND_CLOSE_LABEL,
   COLLECT_AND_CLOSE_SUCCESS,
 } from '../../utils/dispatch-collection.util';
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  cardTerminalDue,
+} from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 @Component({
@@ -289,6 +293,14 @@ export class DispatchNoteListComponent {
       transform: (value: any) => this.formatCurrency(value),
     },
     {
+      key: 'card_due_amount',
+      label: CARD_TERMINAL_DUE_LABEL,
+      align: 'right',
+      priority: 2,
+      transform: (_value: any, row: DispatchNote) =>
+        cardTerminalDue(row) > 0 ? this.formatCurrency(cardTerminalDue(row)) : '—',
+    },
+    {
       key: 'dispatch_route_stops',
       label: 'Ruta',
       priority: 2,
@@ -390,6 +402,10 @@ export class DispatchNoteListComponent {
       const name = item.customer_name || (item.supplier_id ? `Proveedor #${item.supplier_id}` : 'Sin cliente');
       return sub ? `${sub} · ${name}` : name;
     },
+    noteTransform: (item: DispatchNote) =>
+      cardTerminalDue(item) > 0
+        ? `${CARD_TERMINAL_DUE_LABEL}: ${this.formatCurrency(cardTerminalDue(item))}`
+        : null,
     avatarFallbackIcon: 'file-text',
     avatarShape: 'square',
     badgeKey: 'status',

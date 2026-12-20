@@ -9,7 +9,7 @@ import {
   CrmTaskMoveSkipReason,
   CrmTaskStatus,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
   personName,
 } from './crm.interface';
 
@@ -39,13 +39,13 @@ export const CRM_SOURCE_LABELS: Record<CrmCustomerSource, string> = {
 };
 
 export const CRM_CONSENT_LABELS: Record<CrmConsent, string> = {
-  unknown: 'Sin definir',
+  unknown: 'Sin dato (cuenta como aceptado)',
   opted_in: 'Acepta',
   opted_out: 'No acepta',
 };
 
 export const CRM_TIMELINE_META: Record<
-  CrmTimelineType,
+  CrmTimelineFilter,
   { label: string; icon: string }
 > = {
   order: { label: 'Pedidos', icon: 'shopping-cart' },
@@ -56,6 +56,11 @@ export const CRM_TIMELINE_META: Record<
   task: { label: 'Tareas', icon: 'check-square' },
   note: { label: 'Notas', icon: 'sticky-note' },
   segment: { label: 'Segmentos', icon: 'users' },
+  email: { label: 'Correos', icon: 'mail' },
+  whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
+  other_message: { label: 'Otros mensajes', icon: 'message-square' },
+  invoice: { label: 'Facturas', icon: 'receipt' },
+  activity: { label: 'Llamadas y actividades', icon: 'phone' },
 };
 
 /** `datetime-local` value (browser local time) of an ISO instant. */
@@ -83,6 +88,17 @@ export function formatDateTime(iso: string | null | undefined): string {
     minute: '2-digit',
   });
 }
+
+/**
+ * The look of `formatDateTime` (day, short month, time) for
+ * `formatStoreDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
+ */
+export const CRM_SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+};
 
 /** Date-only (`YYYY-MM-DD`) shown without a timezone shift. */
 export function formatDateOnly(value: string | null | undefined): string {
@@ -238,4 +254,27 @@ export function formatRoas(roas: string | number | null | undefined): string {
   const n = Number(roas);
   if (!Number.isFinite(n)) return '—';
   return `${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
+}
+
+/** The confirmation modal renders its message as HTML: escape user text. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Color of a pipeline stage: its own color, else the one of its kind (won,
+ * lost, open). One rule for the board, the detail and the pipeline manager.
+ */
+export function stageDisplayColor(stage: {
+  color?: string | null;
+  kind?: string | null;
+}): string {
+  if (stage.color) return stage.color;
+  if (stage.kind === 'won') return 'var(--color-success)';
+  if (stage.kind === 'lost') return 'var(--color-error)';
+  return 'var(--color-primary)';
 }

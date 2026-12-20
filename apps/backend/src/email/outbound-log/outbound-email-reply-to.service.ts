@@ -2,11 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
-import {
-  crmReplyReceptionDomain,
-  emailReceptionEnabled,
-  generateCrmReplyLocalPart,
-} from './crm-reply-mailbox';
+import { emailReceptionLink } from '../../common/utils/email-reception-link.util';
+import { generateCrmReplyLocalPart } from './crm-reply-mailbox';
 import { parseRecipientAddresses } from './outbound-email-address';
 import { isInternalAddress, loadStoreInternalAddresses } from './outbound-email-staff';
 
@@ -25,9 +22,9 @@ export const REPLY_TO_ERROR_TTL_MS = 15_000;
  * with `Reply-To: bandeja-<token>@<reception domain>`, so the customer's reply
  * lands in the conversation instead of the store mailbox.
  *
- * Only when the environment receives email (`EMAIL_RECEPTION_ENABLED=true`)
- * and the store turned on `crm.email_replies_to_inbox`. With the environment
- * off it answers `null` without any I/O, so the send is the same as before.
+ * Only when the environment receives email (`emailReceptionLink`) and the
+ * store turned on `crm.email_replies_to_inbox`. Without reception it answers
+ * `null` without any I/O, so the send is the same as before.
  *
  * r7 H1: never for an internal recipient. The same background lookup loads
  * the store's internal addresses (staff of its organization, the
@@ -60,7 +57,7 @@ export class OutboundEmailReplyToService {
    */
   resolve(storeId: number, to: string): string | null {
     try {
-      if (!emailReceptionEnabled(this.config)) return null;
+      if (!emailReceptionLink(this.config)) return null;
       if (!Number.isInteger(storeId) || storeId <= 0) return null;
       const cached = this.cache.get(storeId);
       if (!cached || cached.expires <= Date.now()) void this.lookupOnce(storeId);
@@ -96,7 +93,7 @@ export class OutboundEmailReplyToService {
   }
 
   private async lookup(storeId: number): Promise<ReplyToEntry> {
-    const domain = crmReplyReceptionDomain(this.config);
+    const domain = emailReceptionLink(this.config)?.domain;
     if (!domain) return KEEP_REPLY_TO;
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id: storeId },

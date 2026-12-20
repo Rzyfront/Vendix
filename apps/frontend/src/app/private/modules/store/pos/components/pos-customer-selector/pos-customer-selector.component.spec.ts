@@ -6,6 +6,7 @@ import { PosCustomerSelectorComponent } from './pos-customer-selector.component'
 import { PosCustomerService } from '../../services/pos-customer.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PosCustomer, PosCustomerAddress } from '../../models/customer.model';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('PosCustomerSelectorComponent — una línea por establecimiento', () => {
   let fixture: ComponentFixture<PosCustomerSelectorComponent>;
@@ -257,6 +258,57 @@ describe('PosCustomerSelectorComponent — una línea por establecimiento', () =
       press('Enter');
       expect(emitted.length).toBe(1);
       expect(emitted[0].id).toBe(2);
+    });
+  });
+
+  // QUI-1217 H2 — el alta al cobrar en el POS también pide los permisos.
+  describe('permisos del cliente al crear desde el cobro', () => {
+    beforeEach(() => TestBed.overrideProvider(CurrencyFormatService, { useValue: {} }));
+
+    const resolved = () => {
+      service.resolveCustomer.and.returnValue(
+        of({ customer: ana, was_created: true, was_updated: false, matched_by: null, document_conflict: false }),
+      );
+      fixture = TestBed.createComponent(PosCustomerSelectorComponent);
+      component = fixture.componentInstance;
+      fixture.componentRef.setInput('initialView', 'search');
+      fixture.detectChanges();
+      component.activeTab.set('create');
+      fixture.detectChanges();
+      component.form.patchValue({ firstName: 'Ana', email: 'ana@test.co' });
+    };
+
+    it('muestra los dos permisos encendidos en el formulario de alta', () => {
+      resolved();
+      const labels = Array.from(
+        fixture.nativeElement.querySelectorAll('app-setting-toggle') as NodeListOf<HTMLElement>,
+      ).map((el) => el.textContent ?? '');
+      expect(labels.some((t) => t.includes('Permiso para comunicarnos contigo'))).toBeTrue();
+      expect(labels.some((t) => t.includes('Publicidad inteligente a tu medida'))).toBeTrue();
+      expect(component.form.controls['contact_consent'].value).toBeTrue();
+    });
+
+    it('sin tocarlos no envía permisos (el cliente queda «sin dato», decisión 7C)', () => {
+      resolved();
+      component.resolveIfNeeded().subscribe();
+      const request = service.resolveCustomer.calls.mostRecent().args[0];
+      expect('contact_consent' in request).toBeFalse();
+      expect('smart_ads_consent' in request).toBeFalse();
+      expect('consent_source' in request).toBeFalse();
+    });
+
+    it('si el cajero apaga «comunicarnos contigo» envía solo ese permiso con origen pos y lo reinicia', () => {
+      resolved();
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(false);
+      contact.markAsDirty();
+      component.resolveIfNeeded().subscribe();
+      const request = service.resolveCustomer.calls.mostRecent().args[0];
+      expect(request.contact_consent).toBeFalse();
+      expect('smart_ads_consent' in request).toBeFalse();
+      expect(request.consent_source).toBe('pos');
+      expect(contact.value).toBeTrue();
+      expect(contact.dirty).toBeFalse();
     });
   });
 });

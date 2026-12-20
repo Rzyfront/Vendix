@@ -12,6 +12,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import { PosOptionNoteDto } from '../../payments/dto/create-pos-payment.dto';
+import {
+  IsSellerCode,
+  normalizeSellerCodeInput,
+} from '../../sellers/seller-code.util';
 
 /**
  * DTO to open a new table session.
@@ -46,16 +51,30 @@ export class OpenTableSessionDto {
 
   /**
    * QUI-737 (B.4) — Alias de venta con mesa (FB-21 aprobado): el alias aplica
-   * también a mesas. Mutuamente excluyente con `customer_id`. `@Transform`
-   * colapsa string en blanco a `undefined`.
+   * también a mesas. Mutuamente excluyente con `customer_id`.
+   *
+   * QUI-1316 — es un nombre breve de referencia («Señora de rojo»): se recorta
+   * y se limita a 40 caracteres ya recortado. `@Transform` colapsa el texto en
+   * blanco a `undefined` para que no cuente como alias en la regla de cliente.
    */
   @IsOptional()
   @IsString()
-  @MaxLength(100)
-  @Transform(({ value }) =>
-    typeof value === 'string' && value.trim() === '' ? undefined : value,
-  )
+  @MaxLength(40)
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : trimmed;
+  })
   customer_alias?: string;
+
+  /**
+   * QUI-1284 · Código de vendedor digitado al guardar la cuenta desde el POS.
+   * Lo resuelve el servidor; sin código, el vendedor es quien abre la mesa.
+   */
+  @Transform(normalizeSellerCodeInput)
+  @IsOptional()
+  @IsSellerCode()
+  seller_code?: string | null;
 }
 
 /**
@@ -152,6 +171,25 @@ export class TableSessionAddItemDto {
   @IsOptional()
   @IsIn(['stock', 'production'])
   fulfillment_destination?: 'stock' | 'production';
+
+  /**
+   * QUI-1277 — adiciones elegidas (ids de `product_options`). El servidor
+   * valida las reglas del grupo y calcula el precio, igual que en caja.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  option_ids?: number[];
+
+  /** Notas por adición, paralelas a `option_ids` (mismo contrato que la caja). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => PosOptionNoteDto)
+  option_notes?: PosOptionNoteDto[];
 }
 
 /**

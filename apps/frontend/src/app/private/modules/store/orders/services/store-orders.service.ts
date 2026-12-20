@@ -33,6 +33,7 @@ import {
   CreateRefundRequest,
   RefundCalculationResult,
   RefundRecord,
+  RefundTicketResponse,
   RefundCoverageResult,
   FastTrackOrderDto,
   AssignShippingMethodDto,
@@ -420,6 +421,18 @@ export class StoreOrdersService {
         // must render even when the timeline endpoint fails. The page
         // shows an empty history instead of a full crash.
         return of({ legacy: true, events: [] } as OrderTimelineResponse);
+      }),
+    );
+  }
+
+  /** QUI-1284 — corrige quién vendió la orden (`PATCH store/orders/:id/seller`). */
+  updateSeller(orderId: string, sellerUserId: number): Observable<Order> {
+    const url = `${this.apiUrl}/store/orders/${orderId}/seller`;
+    return this.http.patch<any>(url, { seller_user_id: sellerUserId }).pipe(
+      map((r) => (r?.data ?? r) as Order),
+      catchError((error) => {
+        console.error('Error updating order seller:', error);
+        return throwError(() => this.buildApiError(error));
       }),
     );
   }
@@ -930,6 +943,23 @@ export class StoreOrdersService {
       map((r) => r.data || r),
       catchError((error) => {
         console.error('Error fetching order refunds:', error);
+        return throwError(() => this.buildApiError(error));
+      }),
+    );
+  }
+
+  /** QUI-1300 — tiquete impreso individual de un reembolso (58 mm / 80 mm). */
+  getRefundTicket(
+    orderId: string,
+    refundId: number,
+    format?: 'thermal_58' | 'thermal_80',
+  ): Observable<RefundTicketResponse> {
+    const query = format ? `?format=${format}` : '';
+    const url = `${this.apiUrl}/store/orders/${orderId}/refunds/${refundId}/ticket${query}`;
+    return this.http.get<any>(url).pipe(
+      map((r) => r.data || r),
+      catchError((error) => {
+        console.error('Error fetching refund ticket:', error);
         return throwError(() => this.buildApiError(error));
       }),
     );

@@ -2,6 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ProductsBulkService } from '../../products/products-bulk.service';
 import { assertVariantsAllowed } from '../../products/services/tiers-variants-exclusive.util';
+import {
+  CELL_NULL_MARKER,
+  parseProductTypeCell,
+  unknownProductTypeMessage,
+} from '../../products/services/product-type-cell.util';
+import {
+  INITIAL_QUANTITY_NOT_FOR_PREPARED,
+  loadKitchenContext,
+  parseKdsDeliveryCell,
+  resolveKitchenFields,
+  type KitchenRow,
+} from '../../products/services/product-kitchen-fields.util';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BulkImportApplyOptions,
@@ -68,6 +80,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           name: true,
           base_price: true,
           has_multiple_price_tiers: true,
+          product_type: true,
+          kds_id: true,
         },
       }),
       this.prisma.product_variants.findMany({
@@ -87,6 +101,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           name: p.name,
           base_price: Number(p.base_price ?? 0),
           has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers),
+          product_type: p.product_type ?? null,
+          kds_id: p.kds_id ?? null,
         });
         existingSkuSet.add(key);
       }
@@ -145,6 +161,12 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     const preparedRows: BulkPreparedRow[] = [];
     const tierConflictRows: number[] = [];
     const parentStockIgnoredRows: number[] = [];
+    const preparedRowNumbers = new Set<number>();
+    const kitchenContext = await loadKitchenContext(
+      this.prisma,
+      nodes.map((n) => this.kitchenRowOf(n)),
+      ctx.store_id,
+    );
     const stockedVariantsByRow = new Map<number, ParsedVariantItem[]>();
     const occupiedVariantSkus = new Set<string>(existingSkuSet);
     let totalVariantsCount = 0;
@@ -227,6 +249,17 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         }
       }
 
+      // Misma regla de «Tipo» que aplica la carga (QUI-1274).
+      if (parseProductTypeCell(node.product_type) === null) {
+        rowIssues.push({
+          row: node.row_number,
+          field: 'product_type',
+          code: 'UNKNOWN_PRODUCT_TYPE',
+          severity: 'error',
+          message: unknownProductTypeMessage(node.product_type),
+        });
+      }
+
       // Basic required validations
       if (!node.name || node.name.trim().length === 0) {
         rowIssues.push({
@@ -272,6 +305,8 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
 
       let action: BulkPreparedRow['action'] = 'create';
       let existingId: number | undefined;
+      // Producto cuyo tipo y estación conserva la fila; null si crea uno nuevo.
+      let typeOwner = existing ?? null;
 
       if (node.store_parent_id) {
         // The rows point at a parent that already exists in the store: only
@@ -322,6 +357,7 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
             message: `SKU "${node.sku}" ya existía en la tienda; ajustado a "${uniqueSku}".`,
           });
           node.sku = uniqueSku;
+          typeOwner = null;
           occupiedVariantSkus.add(uniqueSku.toLowerCase());
         } else {
           action = 'update';
@@ -335,6 +371,43 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
           severity: 'error',
           message: `No existe un producto con SKU "${node.sku}" para actualizar.`,
         });
+      }
+
+      // Tipo, estación y control de inventario: la misma regla de la carga.
+      const kitchen = resolveKitchenFields(
+        this.kitchenRowOf(node),
+        typeOwner,
+        kitchenContext,
+      );
+      if (kitchen.type === 'prepared') preparedRowNumbers.add(node.row_number);
+      if (action !== 'skip') {
+        const warnings = [...kitchen.warnings];
+        if (kitchen.typeChange && action === 'update') {
+          warnings.push(kitchen.typeChange.warning);
+        }
+        if (
+          kitchen.type === 'prepared' &&
+          node.stock_quantity !== undefined &&
+          node.variants.length === 0
+        ) {
+          warnings.push({
+            code: 'INITIAL_QUANTITY_NOT_FOR_PREPARED',
+            message: INITIAL_QUANTITY_NOT_FOR_PREPARED,
+            field: 'stock_quantity',
+          });
+        }
+        rowIssues.push(
+          ...kitchen.errors.map((e) => ({
+            ...e,
+            row: node.row_number,
+            severity: 'error' as const,
+          })),
+          ...warnings.map((w) => ({
+            ...w,
+            row: node.row_number,
+            severity: 'warning' as const,
+          })),
+        );
       }
 
       // F7: Exclusivity check between variants and price tiers (`assertVariantsAllowed`)
@@ -448,16 +521,15 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         );
         const untracked =
           node.track_inventory === false ||
-          ['servicio', 'service'].includes(
-            (node.product_type ?? '').trim().toLowerCase(),
-          );
+          kitchen.type === 'service' ||
+          kitchen.type === 'prepared';
         if (stockedVariants.length > 0 && untracked) {
           rowIssues.push({
             row: node.row_number,
             field: 'stock_quantity',
             code: 'VARIANT_STOCK_NOT_TRACKED',
             severity: 'warning',
-            message: `Las variantes de "${node.name}" traen stock, pero el producto es un servicio o no controla inventario: no se cargará.`,
+            message: `Las variantes de "${node.name}" traen stock, pero el producto es un servicio, un plato preparado o no controla inventario: no se cargará.`,
           });
         } else if (stockedVariants.length > 0) {
           stockedVariantsByRow.set(node.row_number, stockedVariants);
@@ -529,7 +601,9 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
         variantsWithStock > 0 ||
         preparedRows.some(
           (row) =>
-            row.action !== 'skip' && Number(row.data.stock_quantity ?? 0) > 0,
+            row.action !== 'skip' &&
+            !preparedRowNumbers.has(row.row_number) &&
+            Number(row.data.stock_quantity ?? 0) > 0,
         ),
       pending_decisions: pendingDecisions,
       orphan_decision: orphanDecision,
@@ -615,6 +689,16 @@ export class ProductsBulkImportHandler implements BulkImportEntityHandler {
     }
 
     return out;
+  }
+
+  private kitchenRowOf(node: ParsedProductNode): KitchenRow {
+    return {
+      type: parseProductTypeCell(node.product_type),
+      station:
+        node.kitchen_station === CELL_NULL_MARKER ? null : node.kitchen_station,
+      trackInventory: node.track_inventory,
+      kdsDelivery: parseKdsDeliveryCell(node.kds_delivery, CELL_NULL_MARKER),
+    };
   }
 
   private nextUniqueSku(base: string, occupied: ReadonlySet<string>): string {

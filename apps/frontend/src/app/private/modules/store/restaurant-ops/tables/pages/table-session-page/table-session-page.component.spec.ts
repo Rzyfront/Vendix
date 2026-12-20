@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { ActivatedRoute, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { TableSessionPageComponent } from './table-session-page.component';
@@ -14,6 +14,7 @@ import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
 import type { Table, TableSession, TableSessionOrderItem, TableSessionAddItem } from '../../interfaces';
 import type { TablePaymentSubmit } from '../../components/table-payment-modal/table-payment-modal.component';
+import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 
 describe('TableSessionPageComponent waiter delivery', () => {
   let component: TableSessionPageComponent;
@@ -25,6 +26,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let router: jasmine.SpyObj<Router>;
   let floorTables: ReturnType<typeof signal<Table[]>>;
   let settings: ReturnType<typeof signal<unknown>>;
+  let orders: jasmine.SpyObj<StoreOrdersService>;
 
   const item = (id: number, isTakeaway: boolean): TableSessionOrderItem => ({
     id,
@@ -68,7 +70,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   });
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem']);
+    api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem', 'closeSession']);
     api.getFinancialSplit.and.returnValue(of(null));
     settings = signal<unknown>(null);
     floorTables = signal<Table[]>([]);
@@ -79,13 +81,14 @@ describe('TableSessionPageComponent waiter delivery', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
+    orders = jasmine.createSpyObj('StoreOrdersService', ['flowConfirmDelivery']);
     await TestBed.configureTestingModule({
       imports: [TableSessionPageComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: PosPreCuentaPrintService, useValue: jasmine.createSpyObj('PosPreCuentaPrintService', ['print']) },
+        { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: kitchen },
         { provide: KdsSseService, useValue: kdsSse },
@@ -96,6 +99,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: DialogService, useValue: dialog },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
         { provide: Router, useValue: router },
+        { provide: StoreOrdersService, useValue: orders },
       ],
     })
       .overrideComponent(TableSessionPageComponent, {
@@ -825,6 +829,36 @@ describe('TableSessionPageComponent waiter delivery', () => {
       }
     });
 
+    it('QUI-1278: un producto «Por entregar» aún sin entregar sí se puede quitar', () => {
+      const pendingDelivery = {
+        ...unfired,
+        kitchen_ticket_items: [{ id: 6, status: 'ready', kitchen_ticket_id: 60, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([pendingDelivery]));
+      expect(component.canRemoveItem(pendingDelivery)).toBeTrue();
+      expect(component.removeDisabledReason(pendingDelivery)).toBeNull();
+    });
+
+    it('QUI-1278: un producto «Por entregar» ya entregado o consumido al envío no se quita', () => {
+      const delivered = {
+        ...unfired,
+        delivered_at: '2026-09-23T12:30:00Z',
+        kitchen_ticket_items: [{ id: 6, status: 'delivered', kitchen_ticket_id: 60, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([delivered]));
+      expect(component.canRemoveItem(delivered)).toBeFalse();
+      expect(component.removeDisabledReason(delivered)).toBe(FIRED);
+
+      const consumed = {
+        ...unfired,
+        inventory_consumed_at_fire: true,
+        kitchen_ticket_items: [{ id: 7, status: 'ready', kitchen_ticket_id: 61, is_delivery_only: true }],
+      } as TableSessionOrderItem;
+      component.session.set(session([consumed]));
+      expect(component.canRemoveItem(consumed)).toBeFalse();
+      expect(component.removeDisabledReason(consumed)).toBe(FIRED);
+    });
+
     it('un plato entregado no se puede quitar y avisa', () => {
       const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
       component.session.set(session([delivered]));
@@ -896,6 +930,15 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(labels()).toContain('Cobrar');
       expect(labels()).toContain('Dividir cuenta');
       expect(component.financialSplitAccountCount()).toBeNull();
+    });
+
+    it('QUI-1321: passes the table_search_by_categories flag to the add-items modal (off by default)', () => {
+      settings.set(null);
+      expect(component.searchByCategoriesEnabled()).toBeFalse();
+      settings.set({ restaurant: { table_search_by_categories: false } });
+      expect(component.searchByCategoriesEnabled()).toBeFalse();
+      settings.set({ restaurant: { table_search_by_categories: true } });
+      expect(component.searchByCategoriesEnabled()).toBeTrue();
     });
   });
 
@@ -982,6 +1025,170 @@ describe('TableSessionPageComponent waiter delivery', () => {
       api.cancelOrderItem.and.returnValue(new Subject<TableSession>().asObservable());
       component.onCancellationConfirmed({ reason: 'Cliente se fue', destination: 'reuse' });
       expect(api.cancelOrderItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('QUI-1303: después de cobrar desde la mesa', () => {
+    const PAID_AT = '2026-12-19T13:00:00Z';
+    const delivered = (id: number): TableSessionOrderItem => ({
+      ...item(id, false),
+      delivered_at: '2026-12-19T12:40:00Z',
+      kitchen_ticket_items: [{ id: id + 100, status: 'delivered', kitchen_ticket_id: 50 }],
+    });
+    const withOrder = (
+      base: TableSession,
+      patch: Partial<TableSession>,
+      state = 'processing',
+    ): TableSession => ({ ...base, ...patch, order: { ...base.order!, state } });
+    // Solo microtareas: un macrotask dispararía la detección de cambios
+    // zoneless (y su ngOnInit con SSE), que este spec nunca ejecuta.
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+
+    beforeEach(() => {
+      api.payTableSession.and.returnValue(of({}));
+      api.getOrderReassignmentEvidence.and.returnValue(of({
+        id: 30, state: 'processing', total_paid: '20000', active_financial_split_id: null,
+        payments: [], invoices: [],
+      }));
+    });
+
+    it('con algo por entregar pregunta «¿Desea cerrar mesa?» y «Sí» usa el mismo cierre de «Cerrar mesa»', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      api.closeSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT, closed_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(true);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).toHaveBeenCalledOnceWith(jasmine.objectContaining({
+        title: '¿Desea cerrar mesa?',
+        confirmText: 'Sí cerrar mesa',
+        cancelText: 'No cerrar mesa',
+      }));
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith('Cobro realizado y mesa cerrada');
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
+    });
+
+    it('«No cerrar mesa» deja la mesa abierta, sin cambios', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(false);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(api.closeSession).not.toHaveBeenCalled();
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith(
+        'Cobro realizado. La mesa sigue abierta: ciérrala desde «Cerrar mesa».',
+      );
+    });
+
+    it('todo entregado y la cuenta saldada: cierra la mesa sola y finaliza la orden, sin preguntar', async () => {
+      const open = session([delivered(1), { ...item(2, false), cancelled_at: '2026-12-19T12:00:00Z' }]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT })));
+      api.closeSession.and.returnValue(of(withOrder(open, { paid_at: PAID_AT, closed_at: PAID_AT })));
+      (orders.flowConfirmDelivery as jasmine.Spy).and.returnValue(of({ id: 30 }));
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).not.toHaveBeenCalled();
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(orders.flowConfirmDelivery).toHaveBeenCalledOnceWith('30');
+      expect(toast.success).toHaveBeenCalledWith(
+        'Cobro realizado. Todo estaba entregado: mesa cerrada y orden finalizada.',
+      );
+      expect(router.navigate).toHaveBeenCalledWith(['/admin/restaurant-ops/tables']);
+    });
+
+    it('todo entregado pero la cuenta sin saldar (pago por confirmar): pregunta, no cierra sola', async () => {
+      const open = session([delivered(1)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, { paid_at: null }, 'pending_payment')));
+      dialog.confirm.and.resolveTo(false);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(api.closeSession).not.toHaveBeenCalled();
+      expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
+    });
+
+    it('si cerrar falla (p. ej. saldo pendiente), muestra el motivo y la mesa queda abierta', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.getSession.and.returnValue(of(withOrder(open, {})));
+      api.closeSession.and.returnValue(throwError(() => 'No se puede cerrar la mesa: falta cobrar $20.000.'));
+      dialog.confirm.and.resolveTo(true);
+
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      await flush();
+
+      expect(toast.error).toHaveBeenCalledOnceWith('No se puede cerrar la mesa: falta cobrar $20.000.');
+      expect(component.isClosing()).toBeFalse();
+      expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('«Cerrar mesa» sigue igual: confirma, cierra y avisa', async () => {
+      const open = session([item(1, false)]);
+      component.session.set(open);
+      api.closeSession.and.returnValue(of(withOrder(open, { closed_at: PAID_AT })));
+      dialog.confirm.and.resolveTo(true);
+
+      component.closeSession();
+      await flush();
+
+      expect(api.closeSession).toHaveBeenCalledOnceWith(7);
+      expect(toast.success).toHaveBeenCalledOnceWith('Mesa cerrada correctamente');
+      expect(component.isClosing()).toBeFalse();
+      expect(component.session()?.closed_at).toBe(PAID_AT);
+    });
+  });
+
+  // QUI-1324 — «Imprimir ticket» de la mesa = el del detalle de la orden.
+  describe('Imprimir ticket (QUI-1324)', () => {
+    let posTicket: jasmine.SpyObj<PosTicketService>;
+    beforeEach(() => {
+      posTicket = TestBed.inject(PosTicketService) as jasmine.SpyObj<PosTicketService>;
+    });
+
+    it('imprime la orden de la mesa por el mismo camino que el detalle de la orden', async () => {
+      posTicket.printOrderTicket.and.resolveTo({ documents: 1, pages: 1, copies: 1, format: 'thermal_80' } as never);
+      component.session.set(session([item(1, false)]));
+
+      expect(component.canPrintTicket()).toBeTrue();
+      await component.printTicket();
+
+      expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(30);
+      expect(component.ticketPrinting()).toBeFalse();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('si el gateway falla avisa y libera el botón', async () => {
+      posTicket.printOrderTicket.and.rejectWith(new Error('gateway caído'));
+      component.session.set(session([item(1, false)]));
+
+      await component.printTicket();
+
+      expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
+      expect(component.ticketPrinting()).toBeFalse();
+    });
+
+    it('no ofrece el botón en una mesa cerrada ni sin líneas activas', () => {
+      component.session.set({ ...session([item(1, false)]), closed_at: '2026-09-23T12:10:00Z' });
+      expect(component.canPrintTicket()).toBeFalse();
+      component.session.set(session([]));
+      expect(component.canPrintTicket()).toBeFalse();
     });
   });
 });

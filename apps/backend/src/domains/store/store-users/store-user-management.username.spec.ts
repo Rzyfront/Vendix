@@ -15,8 +15,9 @@ describe('StoreUserManagementService username uniqueness', () => {
   const globalUsers = { findFirst: jest.fn() };
   const globalPrisma = { withoutScope: () => ({ users: globalUsers }) };
   const prisma = {
+    roles: { findFirst: jest.fn() },
     users: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
-    store_users: { findFirst: jest.fn() },
+    store_users: { findFirst: jest.fn(), update: jest.fn() },
     withoutScope: jest.fn(),
     $transaction: jest.fn(),
   };
@@ -69,6 +70,7 @@ describe('StoreUserManagementService username uniqueness', () => {
     prisma.withoutScope.mockReturnValue(prisma);
     prisma.$transaction.mockImplementation((callback) => callback(prisma));
     prisma.users.findFirst.mockResolvedValue(null);
+    prisma.roles.findFirst.mockResolvedValue({ id: 5 });
     prisma.users.create.mockImplementation(({ data }) =>
       Promise.resolve({ id: 7, username: data.username }),
     );
@@ -77,8 +79,13 @@ describe('StoreUserManagementService username uniqueness', () => {
       prisma as never,
       {} as never,
       staff as never,
-      {} as never,
+      {
+        authorizeRoleForNewUser: jest
+          .fn()
+          .mockResolvedValue({ id: 5, name: 'employee', store_id: 4 }),
+      } as never,
       new UsernameService(globalPrisma as never),
+      { afterPasswordSet: jest.fn() } as never,
     );
   });
 
@@ -263,6 +270,37 @@ describe('StoreUserManagementService username uniqueness', () => {
       await expect(
         service.checkUsernameAvailability('juan.perez'),
       ).resolves.toEqual({ available: false, reason: 'invalid' });
+    });
+  });
+
+  describe('WhatsApp user (QUI-1257)', () => {
+    it('saves it in the membership of THIS store, never in the user row', async () => {
+      await service.create({ ...baseDto, whatsapp_username: 'maria.r' });
+      expect(prisma.users.create.mock.calls[0][0].data).not.toHaveProperty('whatsapp_username');
+      expect(prisma.store_users.update).toHaveBeenCalledWith({
+        where: { store_id_user_id: { store_id: 4, user_id: 7 } },
+        data: { whatsapp_username: 'maria.r' },
+      });
+    });
+
+    it('editing with one that another person of the store has changes nothing', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue({ roles: [] } as never);
+      prisma.store_users.findFirst.mockResolvedValue({ id: 9, user: { state: 'active' } });
+      await expect(
+        service.update(7, { first_name: 'Ana', whatsapp_username: 'maria.r' }),
+      ).rejects.toMatchObject({ errorCode: 'CUST_WHATSAPP_USER_001' });
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+
+    it('editing can remove it', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue({ roles: [] } as never);
+      prisma.users.update.mockResolvedValue({ id: 7 });
+      await service.update(7, { whatsapp_username: null });
+      expect(prisma.users.update.mock.calls[0][0].data).not.toHaveProperty('whatsapp_username');
+      expect(prisma.store_users.update).toHaveBeenCalledWith({
+        where: { store_id_user_id: { store_id: 4, user_id: 7 } },
+        data: { whatsapp_username: null },
+      });
     });
   });
 });

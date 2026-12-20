@@ -33,6 +33,10 @@ export interface OrderHolderSourceRows {
   invoice_data_requests?: Array<{
     /** `invoice_data_request_status_enum`; absent when not selected. */
     status?: string | null;
+    /** Set when the «Datos de factura» link converted the invoice. */
+    new_invoice_id?: number | null;
+    /** Razón social (solo NIT) dada en el checkout sin cuenta (QUI-1227). */
+    legal_name?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     first_name?: string | null;
@@ -54,6 +58,20 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   // checkout (unless the buyer sent «Datos de factura», see below).
   if (isGuestCheckoutOrder(order)) return { source: 'none', input: {} };
   const users = order.users;
+  // A guest order whose buyer sent their invoice data: the customer linked by
+  // email or phone is NOT the holder (the guest only proved they know that
+  // contact). The holder is what the buyer sent — at checkout («Agregar datos
+  // de facturación», QUI-1227) or through the «Datos de factura» link. A
+  // request completed at checkout never goes through `processRequest`, so the
+  // order may stay linked to that other customer: the credit lock reads the
+  // same rule (`isCreditDebtorUnidentified`) so their ledger never carries it.
+  if (
+    order.is_guest_checkout === true &&
+    (!isSameDocument(users?.document_number, order.invoice_data_requests?.[0]?.document_number) ||
+      contradictsCheckoutNit(order))
+  ) {
+    return requestHolder(order);
+  }
   if (users) {
     return {
       source: 'customer',
@@ -66,6 +84,13 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
       },
     };
   }
+  return requestHolder(order);
+}
+
+function requestHolder(order: OrderHolderSourceRows): {
+  source: OrderHolderSource;
+  input: AcquirerRailInput;
+} {
   const request = order.invoice_data_requests?.[0];
   if (request) {
     return {
@@ -73,13 +98,54 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
       input: {
         document_type: request.document_type,
         document_number: request.document_number,
-        legal_name: null,
+        legal_name: request.legal_name ?? null,
         first_name: request.first_name,
         last_name: request.last_name,
       },
     };
   }
   return { source: 'none', input: {} };
+}
+
+type HolderRequest = NonNullable<OrderHolderSourceRows['invoice_data_requests']>[number];
+
+/**
+ * Person type of invoice data given AT CHECKOUT with a NIT, or null when it is
+ * not that case. No column is needed: checkout requires a razón social for a
+ * company and rejects one for a natural person, so its presence IS the type the
+ * buyer chose. Only checkout requests are `completed` without `new_invoice_id`
+ * (the link flow always sets it), so the link keeps deriving it from the NIT.
+ */
+export function checkoutNitPersonType(
+  request: HolderRequest | null | undefined,
+): 'NATURAL' | 'JURIDICA' | null {
+  if (request?.status !== 'completed' || request.new_invoice_id !== null) return null;
+  if (trim(request.document_type).toUpperCase() !== 'NIT') return null;
+  return trim(request.legal_name) ? 'JURIDICA' : 'NATURAL';
+}
+
+/**
+ * The linked customer has the number typed at checkout but is not who the
+ * buyer asked to invoice: it is registered with a cédula (a natural person's
+ * NIT repeats that number), or one is a company and the other a person.
+ */
+function contradictsCheckoutNit(order: OrderHolderSourceRows): boolean {
+  const person_type = checkoutNitPersonType(order.invoice_data_requests?.[0]);
+  if (!person_type || !order.users) return false;
+  const type = trim(order.users.document_type).toUpperCase();
+  return (
+    (type !== 'NIT' && type !== '31') ||
+    Boolean(trim(order.users.legal_name)) !== (person_type === 'JURIDICA')
+  );
+}
+
+/** Same document on both sides (case and spaces aside); empty never matches. */
+function isSameDocument(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const norm = (v: string | null | undefined) => trim(v).replace(/\s+/g, '').toUpperCase();
+  return !!norm(a) && norm(a) === norm(b);
 }
 
 export type OrderHolderIssueCode =
@@ -148,6 +214,20 @@ export function hasBuyerInvoiceDataRequest(order: OrderHolderSourceRows): boolea
  */
 export function isGuestCheckoutOrder(order: OrderHolderSourceRows): boolean {
   return order.is_guest_checkout === true && !hasBuyerInvoiceDataRequest(order);
+}
+
+/**
+ * The order has no customer that can carry its debt: a guest order invoiced to
+ * Consumidor Final, or a guest order whose invoice holder (the buyer's
+ * invoice data) is not the customer linked by email or phone. Converting it
+ * to credit would load the receivable onto someone other than the holder.
+ */
+export function isCreditDebtorUnidentified(order: OrderHolderSourceRows): boolean {
+  if (isGuestCheckoutOrder(order)) return true;
+  return (
+    order.is_guest_checkout === true &&
+    buildDeclaredAcquirer(order).source !== 'customer'
+  );
 }
 
 /** The order's customer record IS the Consumidor final (sentinel document). */

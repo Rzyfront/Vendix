@@ -107,6 +107,14 @@ export interface EcommerceSliderPhoto {
   open_in_new_tab?: boolean;
 }
 
+/** QUI-1310 — logo de la tienda como foto de perfil del slider (todo el bloque). */
+export interface EcommerceSliderProfileLogo {
+  /** Ausente o `false` ⇒ no se muestra. */
+  enabled?: boolean;
+  shape?: 'circle' | 'rounded';
+  position?: 'left' | 'right';
+}
+
 export interface EcommerceHomeSectionSettings {
   enabled?: boolean;
   title?: string;
@@ -149,6 +157,7 @@ export interface EcommerceSettings {
   slider?: {
     enable: boolean;
     photos: EcommerceSliderPhoto[];
+    profile_logo?: EcommerceSliderProfileLogo;
   };
   home_sections?: EcommerceHomeSectionsSettings;
   inicio?: {
@@ -177,6 +186,9 @@ export interface EcommerceSettings {
     // Opt-in: muestra el tiempo de preparación del producto en el catálogo
     // público (lista y detalle). Ausente ⇒ apagado (default `false`).
     show_preparation_time?: boolean;
+    // Opt-in (QUI-1292): fila de categorías bajo el navbar de la tienda en
+    // línea. Ausente ⇒ apagado (se lee `=== true`).
+    enable_quick_filters?: boolean;
   };
   cart?: {
     allow_guest_checkout: boolean;
@@ -199,8 +211,11 @@ export interface EcommerceSettings {
     // Pitch que encabeza el mensaje de pedido. Acepta {tienda} y {web}.
     whatsapp_pitch?: string;
     // Opt-in: comprobante obligatorio para bank_transfer en el checkout
-    // ecommerce (voucher siempre opcional). Ausente ⇒ opcional (default `false`).
+    // ecommerce (voucher no recibe comprobante). Ausente ⇒ opcional (default `false`).
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1227): «Mostrar impuestos en el detalle del carrito».
+    // Ausente ⇒ oculto (precios con impuesto incluido).
+    show_tax_breakdown?: boolean;
     // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
     // Ausente o `enabled !== true` ⇒ el checkout no cambia.
     cross_sell?: EcommerceCrossSellSettings;
@@ -837,6 +852,11 @@ export interface CashRegisterSettings {
    * Ausente = `false` (cierre normal).
    */
   blind_close?: boolean;
+  /**
+   * QUI-1288 — «Incluir productos vendidos en el cierre». Ausente = `false`:
+   * el cierre impreso no cambia.
+   */
+  include_products_in_close?: boolean;
 }
 
 export interface TipsSettings {
@@ -889,6 +909,10 @@ export interface PosSettings {
   /** QUI-727 (B.4) — ventas por alias (nombre/mesa) sin cliente formal. */
   allow_alias_sales?: boolean;
   alias_sales_as_default?: boolean;
+  /** QUI-1284 — «Registrar ventas con código de vendedor». Ausente = apagado. */
+  seller_code_enabled?: boolean;
+  /** QUI-1284 — «Exigir el código para registrar ventas». Solo con la anterior. */
+  seller_code_required?: boolean;
   /** @deprecated ADR-10: clave legacy aceptada en JSON, sin efecto en el cobro. */
   tax_line_gate?: 'block' | 'warn' | 'off';
   business_hours: Record<string, BusinessHours>;
@@ -1358,12 +1382,47 @@ export interface RestaurantSettings {
    */
   qr_auto_fire: boolean;
   /**
+   * When true, items added from the table session «Agregar a la cuenta» modal
+   * are fired to the KDS automatically on confirm. Default false.
+   */
+  tables_auto_fire_on_add?: boolean;
+  /**
    * Kitchen mode. `virtual` (default; absent/null => virtual) uses the KDS
    * board. `physical`: no KDS screen — the ticket is printed on paper and
    * dishes are marked delivered by hand.
    */
   kitchen_mode?: KitchenMode;
+  /**
+   * QUI-1272 — spoken KDS announcements (absent/null => off). Spends the AI
+   * quota of the plan; each screen still turns its own voice on.
+   */
+  kds_voice_enabled?: boolean;
+  /**
+   * QUI-1278 — «Enviar al KDS productos que no se preparan» (absent/null =>
+   * 'off'). `selected`: only products marked «Sí»; `all`: every physical
+   * product unless it is marked «No». Read only via
+   * `kitchen-fire/kds-delivery.util.ts`.
+   */
+  kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
+   * on, closing a table session or freeing its table is rejected while its
+   * order still has a balance to collect. Read via
+   * `tables/utils/table-unpaid-balance.util.ts`.
+   */
+  block_close_without_payment?: boolean;
+  /**
+   * QUI-1321 — «Buscar productos por categorías» en el modal «Agregar a la
+   * cuenta» de la mesa (absent/null => off). Cuando está encendido, el modal
+   * abre en la lista de categorías de la tienda; al tocar una se listan sus
+   * productos (con flecha atrás) y al agregar uno se sigue en los productos de esa categoría.
+   * Escribir en el buscador sigue buscando productos por texto. Solo cambia
+   * la vista del modal: el mesero ve la selección igual que hoy.
+   */
+  table_search_by_categories?: boolean;
 }
+
+export type KdsDeliveryMode = 'off' | 'selected' | 'all';
 
 export interface FingerprintDeviceConfig {
   /**

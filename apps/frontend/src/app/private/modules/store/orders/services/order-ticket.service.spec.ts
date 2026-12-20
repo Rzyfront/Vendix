@@ -312,3 +312,83 @@ describe('OrderTicketService — unidad del precio en la reimpresión (QUI-1096)
     expect('priceUnitCode' in ticket.items[0]).toBe(false);
   });
 });
+
+describe('OrderTicketService — neto con reembolsos', () => {
+  const service = new OrderTicketService();
+  const netOf = (grand_total: number, items: Partial<OrderItem>[]) =>
+    refundsOf(grand_total, items)?.net_total;
+  const refundsOf = (grand_total: number, items: Partial<OrderItem>[], refunds?: Order['refunds']) =>
+    service.toTicketData({
+      id: 7,
+      order_number: 'POS-0007',
+      state: 'finished',
+      grand_total,
+      created_at: '2026-08-27T14:15:00.000Z',
+      order_items: items,
+      payments: [],
+      refunds,
+    } as unknown as Order).refunds;
+  const line = (id: number, refunded_amount: number, cancelled_at: string | null) =>
+    ({ id, product_name: 'Café', quantity: 1, unit_price: refunded_amount, refunded_qty: 1, refunded_amount, cancelled_at }) as any;
+
+  it('no resta otra vez lo reembolsado antes de entregar', () => {
+    expect(netOf(70, [line(1, 30, '2026-08-27T15:00:00.000Z')])).toBe(70);
+  });
+
+  it('resta lo reembolsado tras la entrega', () => {
+    expect(netOf(100, [line(1, 30, null)])).toBe(70);
+  });
+
+  it('suma la propina y el envío devueltos: reembolso total queda en neto 0', () => {
+    const section = refundsOf(124300, [line(1, 113000, null)], [
+      { state: 'completed', amount: '124300', refund_items: [{ refund_amount: '113000' }] },
+    ]);
+    expect(section).toEqual(jasmine.objectContaining({ refunded_total: 124300, net_total: 0 }));
+  });
+
+  it('propina devuelta de una línea cancelada antes de entregar: se resta solo la propina', () => {
+    // El total bajó de 110 a 80 al cancelar la línea de 30; la propina de 3 no baja el total.
+    const section = refundsOf(80, [line(1, 30, '2026-08-27T15:00:00.000Z')], [
+      { state: 'completed', amount: 33, refund_items: [{ refund_amount: 30 }] },
+    ]);
+    expect(section).toEqual(jasmine.objectContaining({ refunded_total: 33, net_total: 77 }));
+  });
+
+  it('no cuenta reembolsos fallidos, sin líneas o sin desglose (backend anterior)', () => {
+    const section = refundsOf(100, [line(1, 30, null)], [
+      { state: 'failed', amount: 50, refund_items: [{ refund_amount: 30 }] },
+      { state: 'completed', amount: 20, refund_items: [] },
+      { state: 'completed', amount: 40 },
+    ]);
+    expect(section).toEqual(jasmine.objectContaining({ refunded_total: 30, net_total: 70 }));
+  });
+
+  it('MINOR-2: cuenta el reembolso solo de propina en el total reembolsado y el neto, sin contar reembolsos directos del pago', () => {
+    const tipOrder = (items: Partial<OrderItem>[], refunds: Order['refunds']) =>
+      service.toTicketData({
+        id: 8,
+        order_number: 'POS-0008',
+        state: 'finished',
+        grand_total: 124300,
+        tip_amount: 11300,
+        created_at: '2026-08-27T14:15:00.000Z',
+        order_items: items,
+        payments: [],
+        refunds,
+      } as unknown as Order).refunds;
+
+    // Reembolso 1: productos ($113.000) + $5.000 propina; Reembolso 2: solo propina ($6.300).
+    const twoSteps = tipOrder([line(1, 113000, null)], [
+      { state: 'completed', amount: 118000, subtotal_refund: 113000, tax_refund: 0, shipping_refund: 0, refund_items: [{ refund_amount: 113000 }] },
+      { state: 'completed', amount: 6300, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+    ]);
+    expect(twoSteps).toEqual(jasmine.objectContaining({ refunded_total: 124300, net_total: 0 }));
+
+    // Reembolso solo de propina sin productos reembolsados aún; el reembolso directo ($50.000) no se cuenta.
+    const tipOnlyWithDirect = tipOrder([], [
+      { state: 'completed', amount: 5000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+      { state: 'completed', amount: 50000, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [] },
+    ]);
+    expect(tipOnlyWithDirect).toEqual(jasmine.objectContaining({ refunded_total: 5000, net_total: 119300 }));
+  });
+});

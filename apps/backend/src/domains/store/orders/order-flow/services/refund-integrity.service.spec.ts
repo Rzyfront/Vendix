@@ -31,7 +31,7 @@ describe('Refund integrity — real flow + real calculation', () => {
   let prisma: PrismaMock;
   let order: ReturnType<typeof sourceOrder>;
   const events = { emit: jest.fn() };
-  const stock = { updateStock: jest.fn() };
+  const stock = { updateStock: jest.fn(), getDefaultLocationForProduct: jest.fn() };
   const settings = { getSettings: jest.fn() };
   const sessions = { getActiveSession: jest.fn(), assertSessionForSales: jest.fn() };
   const movements = { recordRefundMovement: jest.fn() };
@@ -117,8 +117,8 @@ describe('Refund integrity — real flow + real calculation', () => {
       stores: ['findUnique'],
       inventory_locations: ['findFirst'],
       refunds: ['create', 'update'],
-      refund_items: ['create'],
-      order_items: ['findMany'],
+      refund_items: ['create', 'findMany'],
+      order_items: ['findMany', 'findFirst'],
       payments: ['update'],
       accounts_receivable: ['findMany'],
     });
@@ -133,6 +133,7 @@ describe('Refund integrity — real flow + real calculation', () => {
       refund_items: [],
     });
     prisma.refund_items.create.mockResolvedValue({ id: 91 });
+    prisma.refund_items.findMany.mockResolvedValue([]);
     prisma.order_items.findMany.mockResolvedValue([]);
     stock.updateStock.mockResolvedValue(undefined);
     serialEnforcement.isSerialized.mockResolvedValue(false);
@@ -254,6 +255,26 @@ describe('Refund integrity — real flow + real calculation', () => {
         is_full_refund: false,
       }),
     );
+  });
+
+  it('QUI-1277: la adición de una línea de mostrador vuelve al inventario con su producto', async () => {
+    prisma.order_items.findFirst.mockResolvedValue({
+      id: 1, product_id: 100, product_variant_id: null, quantity: 1,
+      order_item_options: [
+        {
+          option_id: 11, option_name: 'Salsa', scope: 'per_unit', component_type: 'ingredient',
+          component_product_id: 500, component_variant_id: null, quantity: 2, uom: null,
+        },
+      ],
+    });
+    stock.getDefaultLocationForProduct.mockResolvedValue(7);
+
+    await service.createRefund(9001, dto([item(1)]));
+
+    expect(stock.updateStock.mock.calls.map(([m]: any) => [m.product_id, m.quantity_change])).toEqual([
+      [100, 1],
+      [500, 2],
+    ]);
   });
 
   it('marks a valid refund full only when both original lines are covered', async () => {

@@ -34,7 +34,10 @@ import {
   CashRegister,
   CashRegisterSession,
 } from '../pos/services/pos-cash-register.service';
-import { PosSessionDetailModalComponent } from '../pos/components/pos-session-detail-modal.component';
+import {
+  PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
+} from '../pos/components/pos-session-detail-modal.component';
 import { PosSessionCloseModalComponent } from '../pos/components/pos-session-close-modal.component';
 import { CashSessionReportPrintService } from '../pos/services/cash-session-report-print.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
@@ -864,6 +867,21 @@ export class CashRegistersComponent {
 
   constructor() {
     const fb = inject(FormBuilder);
+
+    // QUI-1288 — de vuelta de una orden abierta desde el detalle de una
+    // sesión: se reabre ese detalle (la sesión se pide con el scope de tienda).
+    const returnSessionId = takeCashSessionReturnParam();
+    if (returnSessionId) {
+      this.cash_register_service
+        .getSessionDetail(returnSessionId)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (session) => {
+            if (session) this.onViewDetail(session);
+          },
+          error: () => undefined,
+        });
+    }
     this.register_form = fb.group({
       name: ['', [Validators.required, Validators.maxLength(100)]],
       code: ['', [Validators.required, Validators.maxLength(50)]],

@@ -20,11 +20,28 @@ export interface InboundHookPatch {
   rate_limit_per_minute?: number;
 }
 
-/** State of the mailbox of a flow (`GET …/mailbox`). */
-export interface MailboxState {
+/** Mailbox of a flow in an environment that receives email. */
+export interface MailboxAvailableState {
+  reception_available: true;
   address: string;
   is_active: boolean;
   last_received_at: string | null;
   created_at: string;
   received_24h: number;
 }
+
+/**
+ * The environment receives no email: never an address, saved or not.
+ * `is_active` is real (false when the flow has no mailbox).
+ */
+export interface MailboxUnavailableState {
+  reception_available: false;
+  address: null;
+  is_active: boolean;
+  last_received_at: string | null;
+  created_at: string | null;
+  received_24h: number;
+}
+
+/** State of the mailbox of a flow (`GET …/mailbox`); the API answers `null` when it can be activated but never was. */
+export type MailboxState = MailboxAvailableState | MailboxUnavailableState;

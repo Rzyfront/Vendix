@@ -29,6 +29,7 @@ const RELATED_GUIDES: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'control-de-inventario', label: 'Control de inventario' },
   { key: 'elegir-software-pos', label: 'Cómo elegir un software POS' },
   { key: 'evitar-robos-en-tu-negocio', label: 'Cómo evitar robos en tu negocio' },
+  { key: 'del-cuaderno-al-sistema', label: 'Del cuaderno al sistema' },
 ];
 
 @Component({

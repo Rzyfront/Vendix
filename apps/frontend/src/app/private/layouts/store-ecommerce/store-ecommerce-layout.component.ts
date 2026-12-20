@@ -28,7 +28,8 @@ import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../../modules/ecommerce/components/order-line-item/order-line-item.component';
-import { CartMiniBarComponent } from '../../modules/ecommerce/components/cart-mini-bar/cart-mini-bar.component';
+import { CartBarComponent } from '../../modules/ecommerce/components/cart-bar/cart-bar.component';
+import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/store-bottom-bar/bottom-bar-clearance.directive';
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
@@ -38,6 +39,8 @@ import {
   PaymentTablePendingView,
 } from '../../modules/ecommerce/services/table-context.service';
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
+import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
+import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -52,7 +55,11 @@ import { TableSessionSseService } from '../../modules/ecommerce/services/table-s
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { CurrencyPipe, CurrencyFormatService } from '../../../shared/pipes/currency';
 import { WompiCheckoutService } from '../../../core/services/wompi-checkout.service';
-import { allowsOnlineProductOptions } from '../../modules/ecommerce/utils/online-product-options.util';
+import {
+  allowsOnlineProductOptions,
+  sellsOnlineProductOptions,
+} from '../../modules/ecommerce/utils/online-product-options.util';
+import { EcommerceProductOptionsService } from '../../modules/ecommerce/services/ecommerce-product-options.service';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -115,11 +122,14 @@ interface FooterSettings {
     ModalComponent,
     CurrencyPipe,
     CartPromotionsComponent,
-    CartMiniBarComponent,
+    CartBarComponent,
+    BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
     // customer (reagenda aprobada/rechazada, etc.). Auth-gated in template.
     NotificationsDropdownComponent,
+    // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
+    QuickFiltersBarComponent,
   ],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
@@ -137,6 +147,8 @@ export class StoreEcommerceLayoutComponent {
 
   /** H6.6 — hotel stores show the "Reservar habitación" entry. */
   readonly is_hotel = signal(false);
+  /** QUI-1292 — «Activar filtros rápidos». Apagado: la barra no se monta. */
+  readonly quick_filters_enabled = signal(false);
 
   // Footer settings
   readonly footer_settings = signal<FooterSettings | null>(null);
@@ -200,6 +212,7 @@ export class StoreEcommerceLayoutComponent {
     map((user) => (user ? `${user.first_name} ${user.last_name}`.trim() : '')),
   );
   readonly user_name = toSignal(this.user_name$, { initialValue: '' });
+  private readonly product_options = inject(EcommerceProductOptionsService);
   cart_badge$ = this.cart_service.cart$.pipe(
     map((cart) => {
       const count = cart?.item_count || 0;
@@ -222,10 +235,13 @@ export class StoreEcommerceLayoutComponent {
     return this.cart_service.getMaxQuantityPerItem() ?? null;
   }
 
-  // Barra mini de carrito (móvil): URL actual alimentada por NavigationEnd.
+  // Barra única del carrito (móvil, QUI-1227 decisión 11A): URL actual
+  // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
+  // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
+  // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
-    '/cart',
     '/checkout',
     '/book',
     '/pedido',
@@ -235,15 +251,17 @@ export class StoreEcommerceLayoutComponent {
     '/preconsulta',
   ];
   readonly show_cart_mini_bar = computed<boolean>(() => {
-    if ((this.cart()?.item_count ?? 0) < 2) return false;
+    // Desde el primer producto (QUI-1227).
+    if ((this.cart()?.item_count ?? 0) < 1) return false;
     if (this.table_context.isActive()) return false;
     const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
-    // El detalle de producto ya trae su propia barra sticky de compra.
-    if (path.startsWith('/products/')) return false;
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+
+  /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
+  readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;
 
   // Wishlist badge observable
   wishlist_badge$ = this.wishlist_service.wishlist$.pipe(
@@ -338,18 +356,32 @@ export class StoreEcommerceLayoutComponent {
   private join_toast_last_event_id = '';
 
   constructor() {
+    // QUI-1277: hasta saber si la tienda ofrece adiciones, «Agregar» abre la ficha.
+    this.product_options.markPending();
     this.catalog_service
       .getPublicConfig()
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (response) => {
           this.is_hotel.set((response.data?.industries ?? []).includes('hospitality'));
+          this.quick_filters_enabled.set(quickFiltersEnabled(response.data));
           // QUI-1005: sin adiciones en la tienda en línea, el carrito las olvida.
           if (!allowsOnlineProductOptions(response.data)) {
             this.cart_service.discardOptions();
           }
+          if (sellsOnlineProductOptions(response.data)) {
+            this.product_options
+              .loadProductIds()
+              .pipe(takeUntilDestroyed(this.destroy_ref))
+              .subscribe();
+          } else {
+            this.product_options.markNotOffered();
+          }
         },
-        error: () => this.is_hotel.set(false),
+        error: () => {
+          this.is_hotel.set(false);
+          this.quick_filters_enabled.set(false);
+        },
       });
 
     // Restore body scroll if the actions sheet is torn down mid-open.
@@ -676,16 +708,44 @@ export class StoreEcommerceLayoutComponent {
     this.router.navigate(['/cart']);
   }
 
+  private checkoutSettings() {
+    return this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
+      ?.checkout;
+  }
+
+  /** La tienda exige cuenta para comprar. */
+  cart_bar_requires_registration(): boolean {
+    return !!this.checkoutSettings()?.require_registration;
+  }
+
+  /** «Pedir por WhatsApp» disponible en la barra del carrito. */
+  cart_bar_whatsapp_enabled(): boolean {
+    return !!this.checkoutSettings()?.whatsapp_checkout;
+  }
+
+  /** QUI-1227 · 13A: impuestos en el detalle del carrito (oculto por defecto). */
+  cart_bar_show_taxes(): boolean {
+    return this.checkoutSettings()?.show_tax_breakdown === true;
+  }
+
   /** Replica `proceedToCheckout` del carrito: login si hace falta, si no checkout. */
   onMiniBarCheckout(): void {
-    const requires_registration =
-      !!this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
-        ?.checkout?.require_registration;
-    if (!this.is_authenticated() && requires_registration) {
+    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
       this.store_ui_service.openLoginModal();
     } else {
       this.router.navigate(['/checkout']);
     }
+  }
+
+  /** Replica `finalizeViaWhatsApp` del carrito: mismo checkout, canal WhatsApp. */
+  onCartBarWhatsapp(): void {
+    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
+      this.store_ui_service.openLoginModal();
+      return;
+    }
+    this.router.navigate(['/checkout'], {
+      queryParams: { channel: 'whatsapp' },
+    });
   }
 
   private previous_path: string | null = null;
@@ -789,6 +849,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id,
         item.price_tier?.id ?? null,
+        item.options?.option_ids,
       )
     );
   }
@@ -813,6 +874,7 @@ export class StoreEcommerceLayoutComponent {
         newQuantity,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -828,6 +890,7 @@ export class StoreEcommerceLayoutComponent {
         item.product_id,
         item.product_variant_id || undefined,
         item.price_tier?.id,
+        item.options?.option_ids,
       );
     }
   }
@@ -1003,10 +1066,16 @@ export class StoreEcommerceLayoutComponent {
       return;
     }
     // Build a single addOrder call — backend accepts an array of items.
-    const tableOrderItems = items.map((item: any) => ({
+    const tableOrderItems = (items as CartItem[]).map((item) => ({
       product_id: item.product_id,
       quantity: item.quantity,
       product_variant_id: item.product_variant_id || undefined,
+      // QUI-1277 — solo viaja con adiciones: sin ellas la línea va sin el
+      // campo y un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta.
+      ...(item.options?.option_ids?.length
+        ? { option_ids: item.options.option_ids }
+        : {}),
     }));
     try {
       await firstValueFrom(

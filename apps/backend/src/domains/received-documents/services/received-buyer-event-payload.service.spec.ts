@@ -13,7 +13,9 @@ const baseEvent = () => ({
 function setup(code = '030') {
   const event = baseEvent(); event.event_code = code;
   const delegates = {
-    accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 7, organization_id: 5, store_id: null, tax_id: '900123456', legal_name: 'Buyer SAS' }) },
+    accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 7, organization_id: 5, store_id: null, fiscal_scope: 'ORGANIZATION', legal_name: 'Buyer SAS' }) },
+    // C7c: el NIT del comprador sale de la identidad fiscal, no de accounting_entities.tax_id.
+    organizations: { findUnique: jest.fn().mockResolvedValue({ tax_id: '900123456', organization_settings: null }) },
     received_document_events: { findFirst: jest.fn().mockResolvedValue(event) },
     received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValue({ status: 'verified', version: 2, dian_configuration_id: 18 }) },
     users: { findFirst: jest.fn().mockResolvedValue({ document_type: 'CC', document_number: '12345678', verification_digit: null, first_name: 'Ana', last_name: 'Pérez' }) },
@@ -39,6 +41,13 @@ describe('ReceivedBuyerEventPayloadService', () => {
     });
     expect(result.selection).toEqual({ configuration_id: 18, accounting_entity_id: 7, store_id: null });
     expect(result.source).toEqual({ document_id: 30, document_version: 3, referenced_cufe: 'a'.repeat(96), activation_version: 2 });
+  });
+
+  it('C7c: el NIT del comprador sale de la identidad fiscal aunque accounting_entities.tax_id esté vacío', async () => {
+    const h = setup();
+    h.accounting_entities.findFirst.mockResolvedValue({ id: 7, organization_id: 5, store_id: null, fiscal_scope: 'ORGANIZATION', legal_name: 'Buyer SAS', tax_id: '' });
+    const result = await h.service.build(context, 41);
+    expect(result.request.customer).toMatchObject({ document_number: '900123456', document_dv: '8' });
   });
 
   it('preserves non-NIT legal identity characters instead of stripping them', async () => {

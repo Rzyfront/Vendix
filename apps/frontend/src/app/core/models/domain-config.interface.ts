@@ -155,6 +155,8 @@ export interface EcommerceConfig {
     // Opt-in: muestra el tiempo de preparación del producto en el catálogo
     // público (lista y detalle). Ausente ⇒ apagado (se lee `=== true`).
     show_preparation_time?: boolean;
+    // Opt-in (QUI-1292): filtros rápidos por categoría bajo el navbar.
+    enable_quick_filters?: boolean;
   };
   cart?: {
     allow_guest_checkout: boolean;
@@ -174,6 +176,9 @@ export interface EcommerceConfig {
     whatsapp_number?: string;
     whatsapp_pitch?: string;
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1227): «Mostrar impuestos en el detalle del carrito».
+    // Ausente ⇒ oculto (se lee `=== true`).
+    show_tax_breakdown?: boolean;
     // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
     // Ausente o `enabled !== true` ⇒ el checkout no cambia.
     cross_sell?: {

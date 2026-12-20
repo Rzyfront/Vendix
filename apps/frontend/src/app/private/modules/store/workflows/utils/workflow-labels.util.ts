@@ -2,6 +2,13 @@ import {
   WorkflowDefinitionRow,
   WorkflowInstanceStatus,
 } from '../interfaces/workflow.interfaces';
+import { workflowCapability } from '../../../../../shared/workflows/contract/workflow-contract';
+
+/** Name of a catalog capability for the history (its key when unknown). */
+function capabilityText(key: unknown): string {
+  const k = typeof key === 'string' ? key : '';
+  return workflowCapability(k)?.label ?? (k || '—');
+}
 
 export type BadgeTone = 'success' | 'neutral' | 'error' | 'primary' | 'warning' | 'info';
 
@@ -78,8 +85,14 @@ export const EVENT_LABEL: Record<string, string> = {
   error_routed: 'Enviada a la ruta de error',
   migrated: 'Solicitud migrada',
   ai_step_completed: 'Paso de IA completado',
+  ai_agent_resolved: 'La IA atendió el turno de WhatsApp',
   ai_step_failed: 'Paso de IA fallido',
   ai_step_paused: 'Paso de IA en pausa',
+  ai_tool_call_pending: 'La IA pide permiso',
+  ai_tool_call_started: 'La IA empezó a usar una herramienta',
+  ai_tool_called: 'La IA usó una herramienta',
+  ai_tool_call_failed: 'Herramienta de la IA fallida',
+  ai_tool_call_rejected: 'Permiso de la IA rechazado',
   external_upload: 'Documento enviado por el solicitante',
   external_message: 'Respuesta del solicitante',
   email_received: 'Correo recibido',
@@ -159,9 +172,26 @@ export function eventDescription(
       const confidence = confidencePercent(p['confidence']);
       return `${label}${task ? ': ' + task : ''}${confidence ? ` (confianza ${confidence})` : ''}`;
     }
+    // QUI-1215 B: how a «Responder con IA» turn ended.
+    case 'ai_agent_resolved':
+      return `${label}: ${outcomeLabel(text(p['outcome'])).toLowerCase()}`;
     case 'ai_step_failed':
     case 'ai_step_paused':
       return p['reason'] ? `${label}: ${text(p['reason'])}` : label;
+    // QUI-1225: tool calls of the AI step (one entry per call).
+    case 'ai_tool_call_pending':
+    case 'ai_tool_call_started':
+      return `${label}: ${capabilityText(p['capability'])}`;
+    case 'ai_tool_called':
+      return `${label}: ${capabilityText(p['capability'])}${p['mode'] === 'ask' ? ' (aprobada)' : ''}`;
+    case 'ai_tool_call_failed': {
+      // H2 (review r2): a call that never ran may name no capability (a tool
+      // that was not offered): then the tool name the AI asked for.
+      const tool = p['capability'] ? capabilityText(p['capability']) : text(p['tool_name']) || '—';
+      return `${label}: ${tool}${p['error'] ? ' — ' + text(p['error']) : ''}`;
+    }
+    case 'ai_tool_call_rejected':
+      return `${label}: ${capabilityText(p['capability'])}${p['reason'] ? ' — ' + text(p['reason']) : ''}`;
     case 'migrated':
       return `Migrada de v${text(p['from_version'])} a v${text(p['to_version'])}`;
     case 'started':
@@ -203,6 +233,14 @@ export const OUTCOME_LABEL: Record<string, string> = {
   elapsed: 'Espera cumplida',
   continue: 'Otra vuelta',
   done: 'Terminado',
+  // QUI-1215 B: salidas de «Responder con IA».
+  replied: 'Respondió',
+  no_reply: 'Sin respuesta',
+  handoff: 'Pasó a una persona',
+  ended: 'Terminó el turno',
+  limit: 'Tope o sin tokens',
+  window_closed: 'Ventana de 24 h cerrada',
+  error: 'Error',
 };
 
 export function outcomeLabel(outcome: string): string {

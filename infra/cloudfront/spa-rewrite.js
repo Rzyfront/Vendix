@@ -122,6 +122,9 @@ function isMarketingAppRoute(uri) {
 // apps/frontend/scripts/marketing-host-selector.cjs.
 var MARKETING_ROOT_OBJECT = '/marketing/index.html';
 
+// SEO-TECH-02: prerenderizadas en /marketing<ruta>/index.html (lista: prerender-routes.marketing.txt).
+var MARKETING_PRERENDERED = { '/pricing': 1, '/soluciones/software-pos': 1, '/sectores/restaurantes': 1, '/implementacion': 1, '/migracion': 1 };
+
 // SEO-TECH-04: las rutas que no deben indexarse reciben una copia de la shell con
 // <meta name="robots" content="noindex, follow"> en el HTML servido (la sube
 // deploy-s3.yml como /noindex/index.html). Así el noindex no depende de que el
@@ -189,6 +192,28 @@ function isNoindexRoute(host, uri) {
   return matchesPrefix(uri, host === MARKETING_HOST ? MARKETING_NOINDEX_PREFIXES : STORE_NOINDEX_PREFIXES);
 }
 
+// SEO-TECH-03: en tiendas (todo host que no sea vendix.online), ruta sin
+// extensión cuyo 1.er segmento no es de la app → sin reescribir: S3 da 404
+// con index.html de cuerpo. Volver atrás: false (todo a /index.html). La
+// lista la vigila store-routes-drift.test.cjs.
+var STORE_UNKNOWN_404 = true;
+var STORE_SEGMENTS = {
+  'account': 1, 'book': 1, 'calificar-estadia': 1, 'cart': 1, 'cartas': 1,
+  'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fila': 1,
+  'firmar': 1, 'flujos': 1, 'hotel': 1, 'new': 1, 'novedades': 1,
+  'ofertas': 1, 'order': 1, 'pagar': 1, 'pedido': 1, 'pqr': 1,
+  'pre-registro': 1, 'preconsulta': 1, 'producto': 1, 'productos': 1,
+  'products': 1, 'reset-password': 1, 'sale': 1, 'seguimiento-servicio': 1,
+  'wishlist': 1, 'pricing': 1, 'legal': 1, 'auth': 1, 'admin': 1,
+  'super-admin': 1, 'superadmin': 1, 'repartos': 1, 'onboarding': 1,
+  'authenticate': 1, 'integraciones': 1
+};
+
+function isStoreAppRoute(uri) {
+  var seg = uri.split('/')[1] || '';
+  return seg === '' || STORE_SEGMENTS[seg] === 1;
+}
+
 var SPA_PREFIXES = [
   '/productos/',
   '/products/',
@@ -225,6 +250,10 @@ function handler(event) {
     request.uri = MARKETING_ROOT_OBJECT;
     return request;
   }
+  if (host === MARKETING_HOST && MARKETING_PRERENDERED[uri] && (request.method === 'GET' || request.method === 'HEAD')) {
+    request.uri = '/marketing' + uri + '/index.html';
+    return request;
+  }
 
   if ((request.method === 'GET' || request.method === 'HEAD') &&
       uri.substring(uri.lastIndexOf('/') + 1).indexOf('.') === -1 && isNoindexRoute(host, uri)) {
@@ -242,6 +271,9 @@ function handler(event) {
   var lastSegment = uri.substring(uri.lastIndexOf('/') + 1);
   if (lastSegment.indexOf('.') === -1) {
     if (host === MARKETING_HOST && !isMarketingAppRoute(uri)) {
+      return request;
+    }
+    if (STORE_UNKNOWN_404 && host !== MARKETING_HOST && !isStoreAppRoute(uri)) {
       return request;
     }
     request.uri = '/index.html';

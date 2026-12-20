@@ -129,6 +129,13 @@ export interface OrgDianConfigRow {
   certificate_expiry?: string | null;
 }
 
+/** C7 · the issuer identity fields the DIAN configuration shows read-only. */
+export interface OrgFiscalIdentity {
+  nit?: string | number | null;
+  nit_dv?: string | number | null;
+  nit_type?: string | null;
+}
+
 /** F7a · line of a document issued from the organization. */
 export interface OrgInvoiceLinePayload {
   description: string;
@@ -253,6 +260,18 @@ export class OrgInvoicingService {
     return this.http.get<ApiResponse<OrgDianConfigRow[]>>(
       `${this.apiUrl}/organization/invoicing/dian-config`,
       { params: this.toParams(query) },
+    );
+  }
+
+  /**
+   * C7 · issuer identity (NIT, DV, document type) read-only. The backend
+   * resolves the fiscal scope: the organization under ORGANIZATION, the given
+   * store under STORE (`store_id` is ignored under ORGANIZATION).
+   */
+  getFiscalIdentity(storeId?: number | null): Observable<{ fiscal_data?: OrgFiscalIdentity | null }> {
+    return this.http.get<{ fiscal_data?: OrgFiscalIdentity | null }>(
+      `${this.apiUrl}/organization/settings/fiscal-data`,
+      { params: this.toParams(storeId ? { store_id: storeId } : undefined) },
     );
   }
 

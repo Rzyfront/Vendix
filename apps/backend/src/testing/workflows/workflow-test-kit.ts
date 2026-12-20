@@ -4,6 +4,7 @@ import { WorkflowDefinitionV1 } from '@common/workflows/contract';
 import { WorkflowAuditService } from '../../domains/store/workflows/audit/workflow-audit.service';
 import { WorkflowAdvanceService } from '../../domains/store/workflows/engine/workflow-advance.service';
 import { WorkflowAiStepService } from '../../domains/store/workflows/engine/workflow-ai-step.service';
+import { WorkflowCapabilityToolsService } from '../../domains/store/workflows/engine/capabilities/workflow-capability-tools.service';
 import { WorkflowAssignmentService } from '../../domains/store/workflows/engine/workflow-assignment.service';
 import { WorkflowCompleteService } from '../../domains/store/workflows/engine/workflow-complete.service';
 import { WorkflowEngineService } from '../../domains/store/workflows/engine/workflow-engine.service';
@@ -26,6 +27,7 @@ import { WorkflowAccessPolicy } from '../../domains/store/workflows/access/workf
 import { WorkflowFilesService } from '../../domains/store/workflows/files/workflow-files.service';
 import { WorkflowInstancesService } from '../../domains/store/workflows/instances/workflow-instances.service';
 import { WorkGroupsService } from '../../domains/store/workflows/work-groups.service';
+import { WorkflowActionResult } from '../../domains/store/workflows/engine/actions/workflow-action.types';
 import { FakeWorkflowDb } from './fake-workflow-prisma';
 
 export interface TestCtx {
@@ -99,6 +101,19 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
     isEnabled: jest.fn(async () => true),
     assertIncludes: jest.fn(async () => undefined),
   };
+  // QUI-1225: catalog tools of the AI step. The executor is a mock (specs
+  // script the publisher's permissions and the capability effect); the
+  // ledger and history run on the fake db.
+  const capabilityExecutor = {
+    resolvePublisher: jest.fn(async () => ({ actingUserId: 1, permissions: [] as string[] })),
+    runCapability: jest.fn(async (): Promise<WorkflowActionResult> => ({ record_id: null })),
+  };
+  const capabilityTools = new WorkflowCapabilityToolsService(
+    prisma,
+    events,
+    capabilityExecutor as any,
+    engine,
+  );
   const aiStep = new WorkflowAiStepService(
     prisma,
     loader,
@@ -109,6 +124,8 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
     engine,
     aiGateway as any,
     planFeatures as any,
+    undefined,
+    capabilityTools,
   );
   const instances = new WorkflowInstancesService(prisma, assignment, requirements, dossiers, events);
   const workflowFiles = new WorkflowFilesService(
@@ -141,6 +158,8 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
     workflowAudit,
     aiStep,
     aiGateway,
+    capabilityExecutor,
+    capabilityTools,
     planFeatures,
     groups,
     dossiers,

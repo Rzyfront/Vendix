@@ -5,12 +5,16 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
+
+export const REFUND_TIP_MODES = ['full', 'amount', 'none'] as const;
+export type RefundTipMode = (typeof REFUND_TIP_MODES)[number];
 
 export class CreateRefundItemDto {
   @IsInt()
@@ -52,6 +56,35 @@ export class CreateRefundDto {
 
   @IsBoolean()
   include_shipping: boolean;
+
+  /**
+   * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores: si llega
+   * `include_tip: true` sin `tip_mode`, el servidor devuelve la propina
+   * pendiente completa (nunca proporcional). Sin `tip_mode` ni `include_tip`,
+   * no se devuelve propina.
+   */
+  @IsOptional()
+  @IsBoolean()
+  include_tip?: boolean;
+
+  /**
+   * QUI-1300 — modo de devolución de propina:
+   * - `full`: toda la propina pendiente por devolver (acotada a lo cobrado).
+   * - `amount`: valor explícito en pesos enteros (`tip_amount`).
+   * - `none`: no devolver propina.
+   */
+  @IsOptional()
+  @IsIn(REFUND_TIP_MODES)
+  tip_mode?: RefundTipMode;
+
+  /**
+   * QUI-1300 — valor de propina a devolver cuando `tip_mode === 'amount'`.
+   * El servidor valida pesos enteros, > 0 y <= propina pendiente (y dentro de
+   * lo cobrado) bajo candado en transacción.
+   */
+  @IsOptional()
+  @IsNumber({}, { message: 'El valor de la propina debe ser un número válido' })
+  tip_amount?: number;
 
   @IsIn(['original_payment', 'cash', 'bank_transfer', 'store_credit'])
   refund_method: string;

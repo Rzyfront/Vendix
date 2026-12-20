@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { Action } from '@ngrx/store';
-import { Observable, Subject, of } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { StoreUsersEffects } from './store-users.effects';
 import * as StoreUsersActions from '../actions/store-users.actions';
@@ -85,6 +85,17 @@ describe('StoreUsersEffects — mutationSuccess$ (QUI-554)', () => {
     ]);
   });
 
+  it('QUI-1275: recarga lista y stats tras updateUserRolesSuccess', () => {
+    const emitted = emissionsFor(
+      StoreUsersActions.updateUserRolesSuccess({ user: { id: 1 } as any }),
+    );
+
+    expect(emitted.map((a) => a.type)).toEqual([
+      StoreUsersActions.loadUsers.type,
+      StoreUsersActions.loadStats.type,
+    ]);
+  });
+
   it('recarga lista y stats tras desactivar y tras reactivar', () => {
     expect(
       emissionsFor(StoreUsersActions.deactivateUserSuccess()).map((a) => a.type),
@@ -107,5 +118,27 @@ describe('StoreUsersEffects — mutationSuccess$ (QUI-554)', () => {
     );
 
     expect(emitted).toEqual([]);
+  });
+
+  it('QUI-1284: un código de vendedor ocupado muestra al dueño que manda el servidor', () => {
+    const owner = 'Ese código de vendedor ya pertenece a Juan Paz';
+    const toastError = jasmine.createSpy('error');
+    (toastStub as any).error = toastError;
+    (usersServiceStub as any).createUser = () =>
+      throwError(() => ({
+        error: { error_code: 'SELLER_CODE_TAKEN_001', message: owner },
+      }));
+    const emitted: Action[] = [];
+    const sub = effects.createUser$.subscribe((a) => emitted.push(a));
+    actions$.next(StoreUsersActions.createUser({ user: {} as any }));
+    sub.unsubscribe();
+
+    expect(toastError).toHaveBeenCalledWith(owner);
+    expect(emitted[0]).toEqual(
+      StoreUsersActions.createUserFailure({
+        error: owner,
+        error_code: 'SELLER_CODE_TAKEN_001',
+      }),
+    );
   });
 });

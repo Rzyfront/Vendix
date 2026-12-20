@@ -89,6 +89,23 @@ export class GuestCheckoutCustomerDto {
   @IsOptional()
   @IsString()
   document_number?: string;
+
+  /**
+   * Tipo de persona elegido en «Agregar datos de facturación». Ausente = cliente
+   * anterior: el servidor lo deduce del documento, como antes.
+   */
+  @IsOptional()
+  @IsIn(['NATURAL', 'JURIDICA'])
+  person_type?: 'NATURAL' | 'JURIDICA';
+
+  /**
+   * QUI-1227: razón social para la factura electrónica de una empresa que
+   * compra sin cuenta. Solo se guarda en un cliente NUEVO.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  legal_name?: string;
 }
 
 export class CheckoutShippingAddressDto {
@@ -134,8 +151,8 @@ export class CheckoutShippingAddressDto {
  * NOTA comprobante: el soporte de pago NO viaja en este DTO sino como
  * multipart `file` (`POST /ecommerce/checkout`, `FileInterceptor('file')`,
  * 5 MB). Con `ecommerce.checkout.require_payment_receipt` activo, el backend
- * rechaza bank_transfer sin archivo (ECOM_CHECKOUT_001); en voucher el
- * archivo siempre es opcional. Con el flag apagado el archivo es opcional y
+ * rechaza bank_transfer sin archivo (ECOM_CHECKOUT_001); en voucher
+ * (datáfono) el archivo se ignora. Con el flag apagado el archivo es opcional y
  * se ignora en métodos no elegibles.
  */
 export class CheckoutDto {
@@ -177,6 +194,16 @@ export class CheckoutDto {
   @ValidateNested()
   @Type(() => GuestCheckoutCustomerDto)
   guest_customer?: GuestCheckoutCustomerDto;
+
+  /** QUI-1217 · «Permiso para comunicarnos contigo». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
 
   /**
    * pago opcional solo cuando `pending_shipping_assignment` es true: la

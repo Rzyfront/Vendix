@@ -1,3 +1,6 @@
+/** Código que devuelve el backend; la columna «Tipo» solo se interpreta allá. */
+export type BulkProductType = 'physical' | 'prepared' | 'service';
+
 export interface BulkValidationMessage {
   code: string;
   message: string;
@@ -23,7 +26,10 @@ export interface BulkProductAnalysisItem {
   name: string;
   sku: string;
   barcode?: string;
-  product_type: 'physical' | 'service';
+  /** null = el archivo trae un tipo desconocido (la fila va con error). */
+  product_type: BulkProductType | null;
+  /** Tipo actual del producto, solo si la carga lo cambia. */
+  previous_product_type?: BulkProductType;
   base_price: number;
   cost_price: number;
   stock_quantity: number;
@@ -63,6 +69,7 @@ export interface BulkProductAnalysisResult {
   ready: number;
   with_warnings: number;
   with_errors: number;
+  type_summary?: Record<BulkProductType, number>;
   products: BulkProductAnalysisItem[];
   /** Presente cuando el archivo trae cantidades iniciales de inventario. */
   initial_load?: {

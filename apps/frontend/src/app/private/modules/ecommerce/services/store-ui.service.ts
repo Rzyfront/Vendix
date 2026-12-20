@@ -1,5 +1,11 @@
-import { Injectable } from '@angular/core';
+import { Injectable, computed, signal } from '@angular/core';
 import { Subject } from 'rxjs';
+
+/**
+ * QUI-1290 (decisión de Rafael): la acción rápida de agregar dice siempre
+ * «Agregar a la orden», en restaurantes y en comercios.
+ */
+export const ADD_TO_ORDER_LABEL = 'Agregar a la orden';
 
 /**
  * Coordina interacciones de UI globales del layout store-ecommerce.
@@ -28,5 +34,23 @@ export class StoreUiService {
 
     openForgotModal(): void {
         this.open_auth_modal_subject.next('forgot');
+    }
+
+    /** Alto de cada barra fija inferior viva. Al navegar conviven dos un instante. */
+    private readonly bottom_bars = signal<ReadonlyMap<object, number>>(new Map());
+
+    /** Alto (px) que la barra fija inferior le quita al final de la página. */
+    readonly bottom_bar_height = computed(() =>
+        Math.max(0, ...this.bottom_bars().values()),
+    );
+
+    setBottomBarHeight(bar: object, height: number): void {
+        if ((this.bottom_bars().get(bar) ?? 0) === height) return;
+        this.bottom_bars.update((bars) => {
+            const next = new Map(bars);
+            if (height > 0) next.set(bar, height);
+            else next.delete(bar);
+            return next;
+        });
     }
 }

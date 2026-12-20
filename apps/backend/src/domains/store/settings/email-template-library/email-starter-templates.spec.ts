@@ -85,13 +85,15 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
     );
   });
 
-  it('the editor offers the six starting points', () => {
+  // QUI-1222 adds «Comprobante de compra» (id `invoice`) to the starting points.
+  it('the editor offers the seven starting points', () => {
     expect(EMAIL_BASE_TEMPLATES.map((t) => t.id)).toEqual([
       'blank',
       'promotion',
       'welcome',
       'newsletter',
       'order-confirmation',
+      'invoice',
       'booking-reminder',
     ]);
   });

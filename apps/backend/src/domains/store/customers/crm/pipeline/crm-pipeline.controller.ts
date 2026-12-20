@@ -7,9 +7,13 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
@@ -19,8 +23,17 @@ import {
   CrmPipelineService,
 } from './crm-pipeline.service';
 import { CrmStageTemplatesService } from './crm-stage-templates.service';
+import { CrmPipelineConfigService } from './crm-pipeline-config.service';
+import {
+  CRM_OPPORTUNITY_ATTACHMENT_MAX_BYTES,
+  CrmOpportunityAttachmentsService,
+} from './crm-opportunity-attachments.service';
 import {
   ApplyCrmStageTemplateDto,
+  DuplicateCrmPipelineDto,
+  PinCrmPipelineDto,
+  ReorderCrmDto,
+  UpdateCrmPipelineDto,
   CreateCrmOpportunityDto,
   CreateCrmPipelineDto,
   CreateCrmStageDto,
@@ -55,6 +68,16 @@ import {
  *   POST   /store/customers/crm/stage-templates          see-all only
  *   PATCH  /store/customers/crm/stage-templates/:id      see-all only
  *   DELETE /store/customers/crm/stage-templates/:id      see-all only
+ * QUI-1220 (pipeline manager, pin, attachments):
+ *   GET    /store/customers/crm/pipelines/manage         archived included, open counts
+ *   POST   /store/customers/crm/pipelines/reorder        {ids}, see-all only
+ *   PUT    /store/customers/crm/pipelines/pin            {pipeline_id|null}, personal
+ *   PATCH  /store/customers/crm/pipelines/:id            {name, lost_reasons, is_default, is_archived}
+ *   POST   /store/customers/crm/pipelines/:id/duplicate  {name}
+ *   POST   /store/customers/crm/pipelines/:id/stages/reorder {ids}
+ *   GET    /store/customers/crm/opportunities/:id/attachments
+ *   POST   /store/customers/crm/opportunities/:id/attachments   multipart `file`
+ *   DELETE /store/customers/crm/opportunities/:id/attachments/:attachmentId
  */
 @Controller('store/customers/crm')
 @UseGuards(PermissionsGuard)
@@ -63,7 +86,90 @@ export class CrmPipelineController {
     private readonly service: CrmPipelineService,
     private readonly templates: CrmStageTemplatesService,
     private readonly response: ResponseService,
+    private readonly config: CrmPipelineConfigService,
+    private readonly attachments: CrmOpportunityAttachmentsService,
   ) {}
+
+  @Get('pipelines/manage')
+  @Permissions(CRM_PIPELINE_READ_PERMISSION)
+  async managePipelines() {
+    return this.response.success(await this.config.list());
+  }
+
+  @Post('pipelines/reorder')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  async reorderPipelines(@Body() dto: ReorderCrmDto) {
+    return this.response.success(await this.config.reorder(dto.ids), 'Orden guardado');
+  }
+
+  @Put('pipelines/pin')
+  @Permissions(CRM_PIPELINE_READ_PERMISSION)
+  async pinPipeline(@Body() dto: PinCrmPipelineDto) {
+    return this.response.success(
+      await this.config.pin(dto.pipeline_id),
+      dto.pipeline_id ? 'Pipeline fijado' : 'Pipeline sin fijar',
+    );
+  }
+
+  @Patch('pipelines/:id')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  async updatePipeline(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateCrmPipelineDto,
+  ) {
+    return this.response.success(await this.config.update(id, dto), 'Pipeline actualizado');
+  }
+
+  @Post('pipelines/:id/duplicate')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  async duplicatePipeline(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DuplicateCrmPipelineDto,
+  ) {
+    return this.response.success(await this.config.duplicate(id, dto), 'Pipeline duplicado');
+  }
+
+  @Post('pipelines/:id/stages/reorder')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  async reorderStages(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReorderCrmDto,
+  ) {
+    return this.response.success(
+      await this.config.reorderStages(id, dto.ids),
+      'Orden de etapas guardado',
+    );
+  }
+
+  @Get('opportunities/:id/attachments')
+  @Permissions(CRM_PIPELINE_READ_PERMISSION)
+  async listAttachments(@Param('id', ParseIntPipe) id: number) {
+    return this.response.success(await this.attachments.list(id));
+  }
+
+  @Post('opportunities/:id/attachments')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: CRM_OPPORTUNITY_ATTACHMENT_MAX_BYTES } }),
+  )
+  async uploadAttachment(
+    @Param('id', ParseIntPipe) id: number,
+    @UploadedFile() file: Express.Multer.File | undefined,
+  ) {
+    return this.response.success(await this.attachments.upload(id, file), 'Archivo adjuntado');
+  }
+
+  @Delete('opportunities/:id/attachments/:attachmentId')
+  @Permissions(CRM_PIPELINE_MANAGE_PERMISSION)
+  async removeAttachment(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('attachmentId', ParseIntPipe) attachmentId: number,
+  ) {
+    return this.response.success(
+      await this.attachments.remove(id, attachmentId),
+      'Adjunto eliminado',
+    );
+  }
 
   @Get('pipelines')
   @Permissions(CRM_PIPELINE_READ_PERMISSION)

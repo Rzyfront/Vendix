@@ -464,7 +464,6 @@
         <div class="space-y-6">
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="inicio-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -713,7 +712,6 @@
           <!-- SECCIÓN 5: CARRITO Y CHECKOUT -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="checkout-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -763,6 +761,11 @@
                 [formControl]="requirePaymentReceiptControl"
                 label="Soporte de pago obligatorio"
                 description="Exigir comprobante en transferencia"
+              ></app-setting-toggle>
+              <app-setting-toggle
+                [formControl]="showTaxBreakdownControl"
+                label="Mostrar impuestos en el detalle del carrito"
+                description="Por defecto se ocultan: los precios ya incluyen impuestos"
               ></app-setting-toggle>
               @if (whatsappCheckoutControl.value) {
                 <div class="col-span-1 md:col-span-2">
@@ -885,7 +888,6 @@
           <!-- SECCIÓN 5.1: PEDIDOS (vista pública /pedido/:token) -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="orders-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -920,7 +922,6 @@
           <!-- SECCIÓN 4: CATÁLOGO -->
           <div
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm"
-            data-tour="catalog-section"
           >
             <h2
               class="text-lg font-semibold text-gray-900 mb-4 flex items-center gap-2"
@@ -978,6 +979,11 @@
                 label="Mostrar tiempo de preparación"
                 description="Muestra ~X min en la vitrina cuando el producto tiene un tiempo de preparación mayor a cero."
               ></app-setting-toggle>
+              <app-setting-toggle
+                [formControl]="enableQuickFiltersControl"
+                label="Activar filtros rápidos"
+                description="Muestra bajo la barra de navegación una fila de categorías que abre sus productos con un toque. Solo salen las categorías con productos visibles."
+              ></app-setting-toggle>
             </div>
           </div>
           <!-- SECCIÓN 5.1: CONFIGURACIÓN DE SLIDER (solo visible si "Mostrar slider principal" está activo) -->
@@ -985,7 +991,6 @@
           <div
             formGroupName="slider"
             class="bg-surface rounded-xl border border-gray-200 p-4 md:p-6 shadow-sm order-first"
-            data-tour="slider-section"
           >
             <div class="flex items-center justify-between mb-4">
               <h2
@@ -1270,6 +1275,43 @@
                     }
                   </div>
                 }
+                <!-- QUI-1310: logo de la tienda como «foto de perfil» del
+                     slider. Una sola configuración para todo el bloque. -->
+                <div
+                  formGroupName="profile_logo"
+                  class="mt-2 pt-4 border-t border-gray-200 space-y-3"
+                  data-testid="slider-profile-logo-settings"
+                >
+                  <app-setting-toggle
+                    formControlName="enabled"
+                    label="Mostrar el logo de la tienda en el slider"
+                    description="Aparece como foto de perfil sobre el borde inferior del slider y queda fijo mientras cambian las imágenes. Usa el mismo logo del encabezado de tu tienda."
+                  ></app-setting-toggle>
+                  @if (!hasStoreLogo()) {
+                    <p
+                      class="text-xs font-medium text-amber-600"
+                      data-testid="slider-profile-logo-missing"
+                    >
+                      Sube el logo de tu tienda en Inicio para que aparezca.
+                    </p>
+                  }
+                  @if (sliderProfileLogoEnabled()) {
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <app-selector
+                        label="Forma del logo"
+                        formControlName="shape"
+                        [options]="sliderLogoShapeOptions"
+                        size="md"
+                      ></app-selector>
+                      <app-selector
+                        label="Posición del logo"
+                        formControlName="position"
+                        [options]="sliderLogoPositionOptions"
+                        size="md"
+                      ></app-selector>
+                    </div>
+                  }
+                </div>
               </div>
             }
           </div>
@@ -1321,14 +1363,6 @@
       (closed)="isShareModalOpen.set(false)"
     >
     </app-store-share-modal>
-  }
-
-  @defer (when showTourModal()) {
-    <app-tour-modal
-      [(isOpen)]="showTourModal"
-      [tourConfig]="ecommerceTourConfig"
-    >
-    </app-tour-modal>
   }
 
   @defer (when sliderModalOpen()) {

@@ -59,6 +59,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
    * {@link getUnpaidBalanceForFinish}. Absent means "not loaded" (permissive). */
   remaining_balance?: Prisma.Decimal | number | string | null;
   payment_form?: string | null;
+  /** Persisted `orders.total_paid`; read by {@link isCreditSaleWithAbono}. */
+  total_paid?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       amount?: Prisma.Decimal | number | string;
@@ -106,8 +108,28 @@ function isOwnerOrAdmin(ctx: OrderActionRoleContext): boolean {
   return hasRole(ctx.roles, 'owner', 'admin');
 }
 
-function hasSettledPayment(order: OrderActionSnapshot): boolean {
+function hasSettledPayment(order: { payments?: ReadonlyArray<{ state: string }> | null }): boolean {
   return (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
+}
+
+/**
+ * QUI-1210 — credit sale (`payment_form === '2'`) that already received an
+ * abono. Cancelling a line recalculates the order total, but the balance, the
+ * installments and the receivable of a credit belong to the payment plan and
+ * do not follow it: the customer would keep owing the cancelled line.
+ *
+ * An abono taken in Cuentas por Cobrar leaves no `payments` row, only
+ * `orders.total_paid` (QUI-979), so both facts count.
+ */
+export function isCreditSaleWithAbono(
+  order: {
+    payment_form?: string | null;
+    payments?: ReadonlyArray<{ state: string }> | null;
+    total_paid?: Prisma.Decimal | number | string | null;
+  },
+): boolean {
+  if (order.payment_form !== '2') return false;
+  return hasSettledPayment(order) || Number(order.total_paid ?? 0) > 0;
 }
 
 function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
@@ -321,6 +343,8 @@ export function canAssignShipping(order: OrderActionSnapshot): OrderActionResult
 /**
  * QUI-1160 — order whose total is exactly $0 (a "Sin costo" service, a 100 %
  * coupon): there is nothing to collect, so it closes without a payment method.
+ * QUI-1307: «Procesar orden completa» and «Finalizar Orden» use it for any
+ * line type (a product with a 100 % coupon too).
  * An unloaded `grand_total` is NOT zero: unknown never unlocks the free path.
  */
 export function isZeroTotalOrder(order: {
@@ -347,9 +371,11 @@ export function isServiceOnlyOrder(order: {
 
 /**
  * QUI-1160 (PR #1683 P2-4) — a $0 order made only of services («Sin costo»
- * services, or a service with a 100 % coupon). Only these take the $0 paths
- * («Procesar completa» without a method, no payment-timeout cancel). A $0
- * order with a product (100 % coupon) keeps its previous behavior.
+ * services, or a service with a 100 % coupon). Only these skip the
+ * payment-timeout cancel (`payment-timeout-cleanup.job.ts`, same rule in SQL).
+ * QUI-1307: closing a $0 order from the order detail («Procesar completa»,
+ * «Finalizar Orden») no longer needs service-only lines — see
+ * {@link isZeroTotalOrder} and {@link isZeroTotalFinishCandidate}.
  */
 export function isZeroTotalServiceOrder(order: {
   grand_total?: Prisma.Decimal | number | string | null;
@@ -377,6 +403,65 @@ export function isValuelessOrder(order: {
     isZeroAmount(order.subtotal_amount) &&
     isZeroAmount(order.discount_amount)
   );
+}
+
+/**
+ * QUI-1307 — states from which a $0 order closes with «Finalizar Orden»
+ * without a payment: the POS draft («Guardar orden») and the created order.
+ * `pending_payment` keeps its own confirm/pay actions.
+ */
+export const ZERO_TOTAL_FINISH_STATES: ReadonlyArray<string> = ['draft', 'created'];
+
+/**
+ * QUI-1307 — a $0 order (100 % coupon, «Sin costo» service) in `draft` or
+ * `created`: there is nothing to collect, so it offers «Finalizar Orden»
+ * (`confirm_delivery`) and `OrderFlowService.confirmDelivery` closes it
+ * without a payment. A home delivery keeps its dispatch flow (same rule as
+ * `confirm_delivery` in `processing`) and an order with no live line has
+ * nothing to finish. An unloaded total is never $0.
+ */
+export function isZeroTotalFinishCandidate(order: {
+  state: string;
+  grand_total?: Prisma.Decimal | number | string | null;
+  delivery_type?: string | null;
+  order_items?: ReadonlyArray<{ cancelled_at?: Date | string | null }> | null;
+}): boolean {
+  if (!ZERO_TOTAL_FINISH_STATES.includes(order.state)) return false;
+  if (order.delivery_type === 'home_delivery') return false;
+  if (!isZeroTotalOrder(order)) return false;
+  return hasLiveOrderLine(order);
+}
+
+/**
+ * QUI-1307 — the order still has a line that was not cancelled. A $0 order
+ * whose lines were all cancelled has nothing to close: neither «Finalizar
+ * Orden» ({@link isZeroTotalFinishCandidate}) nor «Procesar orden completa»
+ * takes the uncharged path, and its coupon use is not recorded. Unloaded
+ * lines count as none: unknown never unlocks the free path.
+ */
+export function hasLiveOrderLine(order: {
+  order_items?: ReadonlyArray<{ cancelled_at?: Date | string | null }> | null;
+}): boolean {
+  return (order.order_items ?? []).some((item) => item.cancelled_at == null);
+}
+
+/**
+ * QUI-1307 — `confirm_delivery` of a $0 order in `draft`/`created` (see
+ * {@link isZeroTotalFinishCandidate}). Same blockers as
+ * {@link canConfirmDelivery}: an active financial split and dishes still in
+ * the kitchen. There is no balance to check: the total is $0.
+ */
+export function canFinishZeroTotalOrder(
+  order: OrderActionSnapshot & { delivery_type?: string | null },
+): OrderActionResult {
+  if (!isZeroTotalFinishCandidate(order)) return { enabled: false };
+  if (isFinancialSplitLocked(order)) {
+    return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  if (order.hasPendingKitchen) {
+    return { enabled: false, reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS' };
+  }
+  return { enabled: true };
 }
 
 function isZeroAmount(
@@ -470,6 +555,10 @@ export function canEditOrder(
   if (!isOwnerOrAdmin(ctx)) return { enabled: false, reason: 'FORBIDDEN' };
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  // QUI-1259 — mirrors the guard of both order editors (`PUT /items`, `PUT /editor`).
+  if (isCreditSaleWithAbono(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EDIT_CREDIT_PAID_001.code };
   }
   return { enabled: true };
 }
@@ -866,6 +955,10 @@ export interface OrderItemActionSnapshot {
    * cancel tolerates a partial payment, and only while this is `false`.
    * Unresolved means `true` (historic behavior: any payment blocks). */
   cancelLeavesOrderOverpaid?: boolean;
+  /** QUI-1210 — resolved with `isCreditSaleWithAbono`: the line of a credit
+   * sale with an abono is neither cancelled nor has its delivery reversed
+   * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
+  creditSaleWithAbono?: boolean;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -944,6 +1037,9 @@ export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult 
   if (['finished', 'cancelled', 'refunded'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
   }
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
+  }
   if (item.orderHasSettledPayment && (item.cancelLeavesOrderOverpaid ?? true)) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
   }
@@ -978,6 +1074,9 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
+  }
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
   if (item.orderHasSettledPayment) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };

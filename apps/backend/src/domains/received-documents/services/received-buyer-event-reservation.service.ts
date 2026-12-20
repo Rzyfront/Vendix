@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { readOwnerIdentityNit } from '../../../common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { ReceivedDocumentsContext, ReceivedDocumentsService } from '../received-documents.service';
 import { ReceivedBuyerEventEnablementService } from './received-buyer-event-enablement.service';
@@ -54,7 +55,7 @@ export class ReceivedBuyerEventReservationService {
       return await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         const entity = await tx.accounting_entities.findFirst({
           where: { id: ctx.accounting_entity_id, organization_id: ctx.organization_id, is_active: true },
-          select: { tax_id: true, store_id: true },
+          select: { fiscal_scope: true, store_id: true },
         });
         if (!entity) throw new ConflictException('La entidad fiscal dejó de estar disponible.');
         // Match ReceivedDocumentsService.resolveScope: organization context without
@@ -166,6 +167,14 @@ export class ReceivedBuyerEventReservationService {
           throw new UnprocessableEntityException('Faltan datos obligatorios del documento para construir el evento DIAN.');
         }
 
+        // C7c (Parte C): el NIT del adquiriente sale de la identidad fiscal del
+        // dueño, igual que la habilitación y el payload; nunca de la copia
+        // `accounting_entities.tax_id`.
+        const ownerIdentity = await readOwnerIdentityNit(tx, {
+          organization_id: ctx.organization_id,
+          store_id: entity.fiscal_scope === 'STORE' ? entity.store_id : null,
+        });
+
         const receiptEvidence = await tx.received_document_match_allocations.findFirst({
             where: {
               document_id: documentId,
@@ -189,7 +198,7 @@ export class ReceivedBuyerEventReservationService {
           issuer_tax_id: document.issuer_tax_id,
           receiver_tax_id: document.receiver_tax_id,
           document_key: document.document_key,
-          tenant_tax_id: entity.tax_id,
+          tenant_tax_id: ownerIdentity.nit || null,
           validation_status: document.validation_status,
           review_status: document.review_status,
           actor_id: ctx.actor_id,

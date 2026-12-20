@@ -17,8 +17,8 @@ export interface CustomerSaveError {
   /** Id of the existing customer the 409 points to (positive integer). */
   existingCustomerId: number | null;
   /**
-   * Whether the existing customer belongs to this store (`existing_customer.in_store`,
-   * only sent by the document 409); `null` when the 409 does not say.
+   * Whether the existing customer belongs to this store
+   * (`existing_customer.in_store`); `null` when the 409 does not say.
    */
   inStore: boolean | null;
 }
@@ -49,9 +49,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /**
  * Resolves what the POS must show when creating or updating a customer fails.
  *
- * A 409 `SYS_CONFLICT_001` keeps the backend `message` verbatim (the shared
- * translator maps every conflict to the document copy, even when the clash is
- * the email) and, when `details.kind` is `email` or `document`, names the form
+ * A 409 `SYS_CONFLICT_001` (repeated document or email, see `details.kind`)
+ * keeps the backend `message` verbatim and, when `details.kind` is `email` or `document`, names the form
  * control to flag. Any other failure goes through `translateCustomerError`.
  */
 export function resolveCustomerSaveError(

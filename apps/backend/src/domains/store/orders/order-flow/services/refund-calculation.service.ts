@@ -17,6 +17,8 @@ import {
   paymentWithheldDecimal,
   settledPaymentDecimal,
 } from '../../../payments/utils/payment-settled-amount.util';
+import { totalRefundedTipCents } from '../utils/refund-tip.util';
+import type { RefundTipMode } from '../dto/create-refund.dto';
 
 /** Step 1 (CP-REFUND-FLOW-REDESIGN): states that reserve ceiling once the
  * caller opts into a pending-aware ceiling. `failed` never reserves;
@@ -189,6 +191,25 @@ export interface RefundCalculationResult {
   shipping_tax_refund: number;
   /** Tipo fiscal de la copia del envío (null sin copia). */
   shipping_tax_type: string | null;
+  /**
+   * QUI-1293 / QUI-1300 — propina que devuelve ESTE reembolso (0 si el modo es
+   * `none` o la orden no tiene propina). Va dentro de `total_refund` pero NO
+   * en `subtotal_refund`: en la fila del reembolso queda como el residuo
+   * `amount − subtotal − impuesto − envío`, igual que la cancelación.
+   */
+  tip_refund: number;
+  /**
+   * QUI-1293 / QUI-1300 — propina máxima que puede devolver este reembolso
+   * (la propina pendiente completa acotada al saldo cobrado disponible):
+   * corresponde a la opción «Devolver completa». 0 sin propina pendiente.
+   */
+  tip_refundable: number;
+  /** QUI-1300 — propina cobrada en la orden (`orders.tip_amount`). */
+  tip_total: number;
+  /** QUI-1300 — propina ya devuelta en reembolsos previos del techo. */
+  tip_already_refunded: number;
+  /** QUI-1300 — propina que falta por devolver en la orden (`tip_total − tip_already_refunded`). */
+  tip_pending: number;
   total_refund: number;
   is_full_refund: boolean;
   already_refunded: number;
@@ -257,6 +278,22 @@ export interface CalculateRefundParams {
    * que desactiva el tope por pagos (los pagos pueden estar ya anulados).
    */
   skip_paid_cap?: boolean;
+  /**
+   * QUI-1293 / QUI-1300 — compatibilidad con clientes anteriores: si llega
+   * `include_tip: true` sin `tip_mode`, devuelve la propina pendiente completa
+   * (nunca proporcional). Ausente y sin `tip_mode` = sin propina.
+   */
+  include_tip?: boolean;
+  /**
+   * QUI-1300 — modo de propina (`full` = toda la pendiente acotada a lo
+   * cobrado, `amount` = valor exacto en pesos enteros, `none` = $0).
+   */
+  tip_mode?: RefundTipMode;
+  /**
+   * QUI-1300 — valor de propina a devolver cuando `tip_mode === 'amount'`.
+   * Validado como entero > 0, <= propina pendiente y dentro de lo cobrado.
+   */
+  tip_amount?: number;
 }
 
 @Injectable()
@@ -326,7 +363,16 @@ export class RefundCalculationService {
     params: CalculateRefundParams,
     client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<RefundCalculationResult> {
-    const { order_id, items, include_shipping, include_pending_states, skip_paid_cap } = params;
+    const {
+      order_id,
+      items,
+      include_shipping,
+      include_pending_states,
+      skip_paid_cap,
+      include_tip,
+      tip_mode,
+      tip_amount,
+    } = params;
 
     // Load order with items, taxes, and previous refunds
     const order = await client.orders.findFirst({
@@ -621,7 +667,86 @@ export class RefundCalculationService {
         shipping_cost * Math.min(1, shipping_base_refund / subtotal_amount);
     }
 
-    const total_refund = subtotal_refund + tax_refund + shipping_refund;
+    const products_refund = subtotal_refund + tax_refund + shipping_refund;
+
+    // QUI-1300 — propina: nunca proporcional. Opciones:
+    //   - `full` (o cliente viejo con `include_tip: true`): toda la propina
+    //     pendiente exacta (cierra cualquier saldo de centavos), acotada a lo
+    //     que el cliente realmente pagó (crédito / abonos parciales).
+    //   - `amount`: valor escrito en pesos enteros, > 0, <= propina pendiente
+    //     y que no supere lo pagado por el cliente.
+    //   - `none` (o sin campos): $0.
+    const tip_total_cents = toCents(new Prisma.Decimal(order.tip_amount ?? 0));
+    const prior_tip_cents = totalRefundedTipCents(
+      order.refunds,
+      order.tip_amount,
+    );
+    const pending_tip_cents = Math.max(0, tip_total_cents - prior_tip_cents);
+    const room_cents =
+      Math.round(max_refundable * 100) - Math.round(products_refund * 100);
+    const tip_refundable_cents =
+      pending_tip_cents > 0
+        ? Math.max(0, Math.min(pending_tip_cents, room_cents))
+        : 0;
+
+    const resolvedTipMode: RefundTipMode =
+      tip_mode ??
+      (tip_amount !== undefined && tip_amount !== null
+        ? 'amount'
+        : include_tip === true
+          ? 'full'
+          : 'none');
+
+    let tip_refund_cents = 0;
+    if (resolvedTipMode === 'full') {
+      tip_refund_cents = tip_refundable_cents;
+    } else if (resolvedTipMode === 'amount') {
+      if (
+        tip_amount === undefined ||
+        tip_amount === null ||
+        typeof tip_amount !== 'number' ||
+        !Number.isFinite(tip_amount)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'Debes indicar el valor de la propina a devolver.',
+        );
+      }
+      if (!Number.isInteger(tip_amount)) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'La propina a devolver debe ser un valor en pesos enteros, sin centavos.',
+        );
+      }
+      if (tip_amount <= 0) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'La propina a devolver debe ser mayor que cero.',
+        );
+      }
+      if (pending_tip_cents <= 0) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          'Esta orden no tiene propina pendiente por devolver.',
+        );
+      }
+      const requested_tip_cents = tip_amount * 100;
+      if (requested_tip_cents > pending_tip_cents) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          `La propina a devolver ($${tip_amount.toLocaleString('es-CO')}) supera la propina pendiente ($${(pending_tip_cents / 100).toLocaleString('es-CO')}).`,
+        );
+      }
+      const available_room_cents = Math.max(0, room_cents);
+      if (requested_tip_cents > available_room_cents) {
+        throw new VendixHttpException(
+          ErrorCodes.REF_VALIDATE_001,
+          `La propina a devolver ($${tip_amount.toLocaleString('es-CO')}) supera el saldo pagado disponible ($${(available_room_cents / 100).toLocaleString('es-CO')}).`,
+        );
+      }
+      tip_refund_cents = requested_tip_cents;
+    }
+    const total_refund = products_refund + tip_refund_cents / 100;
 
     // Impuesto del envío: proporcional a lo devuelto del envío BRUTO, sobre
     // la copia congelada de la orden (nunca la tarifa actual), en centavos.
@@ -730,14 +855,29 @@ export class RefundCalculationService {
         order.refunds.filter((r) => r.state == null || r.state === 'completed'),
       )].map(([id, cov]) => [id, cov.refunded_qty]),
     );
+    // QUI-1293 / QUI-1300 — con propina, la orden sólo queda reembolsada por
+    // completo si la propina también se devolvió (completada + la de este
+    // request), usando la misma atribución que el tiquete y el reporte.
+    const completed_tip_cents = totalRefundedTipCents(
+      order.refunds.filter((r) => r.state == null || r.state === 'completed'),
+      order.tip_amount,
+    );
+    // QUI-1300 — en una orden antes de la entrega, un reembolso previo
+    // completado pudo cancelar todas las líneas originales (`order_items`
+    // llega vacío mientras aún falta devolver propina). Si el libro completado
+    // ya cubrió líneas, la devolución del saldo de propina sí cierra la orden;
+    // la guarda anti-vacío se mantiene cuando no hubo ninguna línea cubierta.
+    const has_covered_lines =
+      order.order_items.length > 0 || completedQtyMap.size > 0;
     const is_full_refund =
-      order.order_items.length > 0 &&
+      has_covered_lines &&
       order.order_items.every(
         (item) =>
           (completedQtyMap.get(item.id) || 0) +
             (requestedQtyMap.get(item.id) || 0) >=
           item.quantity,
-      );
+      ) &&
+      completed_tip_cents + tip_refund_cents >= tip_total_cents;
 
     return {
       items: calculatedItems,
@@ -749,6 +889,11 @@ export class RefundCalculationService {
         shipping_tax_refund_cents > 0
           ? (order.shipping_tax_type ?? null)
           : null,
+      tip_refund: tip_refund_cents / 100,
+      tip_refundable: tip_refundable_cents / 100,
+      tip_total: tip_total_cents / 100,
+      tip_already_refunded: prior_tip_cents / 100,
+      tip_pending: pending_tip_cents / 100,
       total_refund: Math.round(total_refund * 100) / 100,
       is_full_refund,
       already_refunded,

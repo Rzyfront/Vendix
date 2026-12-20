@@ -29,18 +29,18 @@ export type TaxMode = 'defaults' | 'custom';
 /**
  * Sales taxes only (A3/A5 impuestos-venta): withholdings are configured in
  * Contabilidad → Retenciones y declaraciones, never as a tax category.
+ * C3 (Parte C): ICA is not a sales tax either (the business pays it).
  */
-export type TaxType = 'VAT' | 'INC' | 'ICA';
+export type TaxType = 'VAT' | 'INC';
 
 /**
  * Maps the UI tax type to the backend fiscal `tax_type` contract
- * ('iva' | 'inc' | 'ica'). Persisting this is what routes each tax to its own
+ * ('iva' | 'inc'). Persisting this is what routes each tax to its own
  * PUC account, declaration and DIAN scheme.
  */
 export const UI_TO_FISCAL_TAX_TYPE: Record<TaxType, string> = {
   VAT: 'iva',
   INC: 'inc',
-  ICA: 'ica',
 };
 
 export interface TaxRow {
@@ -66,7 +66,7 @@ interface DefaultTaxesControls {
 }
 
 // Catalogue offered by the form; the backend seeder filters it by the RUT
-// responsibilities (IVA/INC) and the store's own municipality (ICA). This list
+// responsibilities (IVA/INC). This list
 // is only the local preview; the real defaults are created by the backend
 // seeder (`seed-default`).
 const DEFAULT_TAXES: TaxRow[] = [
@@ -107,7 +107,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Defaults colombianos
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio si tiene tarifa registrada. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.
+              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC. Las retenciones y el ICA se configuran en Contabilidad → Retenciones y declaraciones.
             </div>
           </div>
         </label>
@@ -125,7 +125,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Personalizar
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              Defina manualmente sus impuestos de venta (IVA, INC e ICA).
+              Defina manualmente sus impuestos de venta (IVA e INC).
             </div>
           </div>
         </label>
@@ -194,7 +194,6 @@ export class DefaultTaxesFormComponent {
   readonly typeOptions: SelectorOption[] = [
     { value: 'VAT', label: 'IVA' },
     { value: 'INC', label: 'Impoconsumo (INC)' },
-    { value: 'ICA', label: 'ICA' },
   ];
 
   get taxesArray(): FormArray<FormGroup<TaxRowControls>> {

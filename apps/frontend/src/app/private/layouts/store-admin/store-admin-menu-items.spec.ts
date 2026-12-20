@@ -112,15 +112,15 @@ const ALL_ACTIVE = (): FiscalStatusBlock =>
   });
 
 /** Fiscal states every case runs through (plan and wizard state never hide). */
-const FISCAL_STATES: ReadonlyArray<{ name: string; block: () => FiscalStatusBlock | null }> = [
+const FISCAL_STATES: ReadonlyArray<{ name: string; block: () => FiscalStatusBlock | null; complete?: boolean }> = [
   { name: 'sin fiscal_status', block: () => null },
   { name: 'todo INACTIVE (Oria)', block: () => fiscalStatus({}) },
   {
     name: 'wizard a medias',
     block: () => fiscalStatus({ invoicing: { state: 'WIP', completed: ['area_selection', 'legal_data'] } }),
   },
-  { name: 'solo facturación activa', block: () => fiscalStatus({ invoicing: { state: 'ACTIVE' } }) },
-  { name: 'todo activo (Pollo Árabe)', block: ALL_ACTIVE },
+  { name: 'solo facturación activa', block: () => fiscalStatus({ invoicing: { state: 'ACTIVE' } }), complete: true },
+  { name: 'todo activo (Pollo Árabe)', block: ALL_ACTIVE, complete: true },
 ];
 
 type Organization = { operating_scope: string; fiscal_scope: string };
@@ -306,6 +306,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       const wizard = finanzasItem('Asistente fiscal');
       expect(wizard.route).toBe('/admin/fiscal/wizard');
       expect(wizard.icon).toBe('list-checks');
+      // C6 (Parte C): sale del menú con la configuración completa; la ruta no cambia.
+      expect(wizard.hiddenWhenFiscalSetupComplete).toBe(true);
+      expect(wizard.hiddenWhenFiscalAreaActive).toBeUndefined();
     });
 
     it('F3 (S1): ningún ítem de Finanzas se esconde por área o etapa fiscal', () => {
@@ -327,7 +330,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       it(`dueño, ${state.name}: todos los módulos de Finanzas y «Asistente fiscal», sin candados`, async () => {
         setFiscal(state.block());
         const children = await finanzas();
-        expect(children.map((child) => child.label)).toEqual(FINANZAS_ORDER);
+        // C6 (Parte C): con la configuración completa «Asistente fiscal» sale del menú.
+        const expected = state.complete ? FINANZAS_ORDER.filter((label) => label !== 'Asistente fiscal') : FINANZAS_ORDER;
+        expect(children.map((child) => child.label)).toEqual(expected);
         expect(children.some((child) => child._locked)).toBe(false);
       });
     }
@@ -374,10 +379,10 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(await childLabels()).toEqual(FINANZAS_ORDER);
     });
 
-    it('Pollo Árabe (todo activo): los mismos módulos de hoy más «Asistente fiscal»', async () => {
+    it('C6: Pollo Árabe (todo activo, configuración completa): los mismos módulos y sin «Asistente fiscal»', async () => {
       setFiscal(ALL_ACTIVE());
       const labels = await childLabels();
-      expect(labels.filter((label) => label !== 'Asistente fiscal')).toEqual([
+      expect(labels).toEqual([
         'Gastos',
         'Impuestos de venta',
         'Operación fiscal',
@@ -386,7 +391,12 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         'Cartera',
         'Nómina',
       ]);
-      expect(labels).toContain('Asistente fiscal');
+      expect(labels).not.toContain('Asistente fiscal');
+    });
+
+    it('C6: una sola área activa con otra en WIP, o con señal pendiente, mantiene «Asistente fiscal»', async () => {
+      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE', completed: DONE }, accounting: { state: 'WIP' } }));
+      expect(await childLabels()).toContain('Asistente fiscal');
     });
 
     it('panel_ui sigue mandando: un rol con solo expenses ve Finanzas > Gastos', async () => {
@@ -446,6 +456,92 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       expect(toast.info).not.toHaveBeenCalled();
     });
 
+    it('C5 (r2 H5): el permiso de un reporte homónimo no abre por URL un módulo que su panel cierra', async () => {
+      // «Analíticas › Inventario» y «Reportes › Contabilidad» toman por etiqueta
+      // la clave del módulo; su permissionAnyOf (store:analytics:read…) no debe
+      // ocultar el veredicto de panel_ui del módulo en el guard de URL.
+      owner = false;
+      roles = ['employee'];
+      setUserKeys(['pos', 'orders', 'orders_sales']);
+      setFiscal(fiscalStatus({}));
+      permissions$.next([]);
+      for (const url of ['/admin/inventory/pop', '/admin/accounting']) {
+        navigateByUrl.calls.reset();
+        expect(await runGuard(url)).withContext(url).toBe(false);
+      }
+    });
+
+    it('C5 (H14): el contador ve Reportes sin «Financiero» ni «Nómina», que le responderían 403; con su permiso aparecen', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      owner = false;
+      roles = ['accountant'];
+      setUserKeys(['reports', 'accounting', 'taxes', 'fiscal_operations']);
+      setFiscal(ALL_ACTIVE());
+      const accountant = ['store:accounting:reports:read', 'store:reports:read', 'reports:financial:read'];
+      permissions$.next(accountant);
+      // C5 (H5): todo lo demás de Reportes llama a store/analytics/* (store:analytics:read),
+      // que el contador no tiene: solo le queda «Contabilidad».
+      expect(await reportLabels()).toEqual(['Contabilidad']);
+
+      // store/analytics/* pide store:analytics:read; store/reports/payroll/* pide store:payroll:read.
+      permissions$.next([...accountant, 'store:analytics:read', 'store:payroll:read']);
+      expect(await reportLabels()).toEqual([
+        'Resumen', 'Ventas', 'Inventario', 'Productos', 'Compras', 'Clientes', 'Reseñas',
+        'Financiero', 'Pagos', 'Contabilidad', 'Nómina',
+      ]);
+
+      // El dueño los sigue viendo sin permisos explícitos.
+      owner = true;
+      permissions$.next([]);
+      expect(await reportLabels()).toEqual(jasmine.arrayContaining(['Financiero', 'Pagos', 'Nómina']));
+    });
+
+    it('C5 (H5): «Reportes › Pagos» se oculta sin store:analytics:read y aparece con él', async () => {
+      const reportLabels = async (): Promise<string[]> =>
+        ((await filtered()).find((item) => item.label === 'Reportes')?.children ?? []).map((child) => child.label);
+      owner = false;
+      roles = ['accountant'];
+      setUserKeys(['reports']);
+      permissions$.next(['store:reports:read']);
+      expect(await reportLabels()).not.toContain('Pagos');
+      permissions$.next(['store:reports:read', 'store:analytics:read']);
+      expect(await reportLabels()).toContain('Pagos');
+    });
+
+    it('C5 (H5): cada entrada de Reportes y Analíticas pide el permiso del endpoint que llama su página', () => {
+      // Endpoint → @Permissions del controlador backend:
+      //   store/analytics/** y store/manufacturing/reports/** → store:analytics:read
+      //   store/accounting/reports/**                        → store:accounting:reports:read
+      //   store/reports/payroll/**                           → store:payroll:read
+      //   store/hospitality/reports/**                       → store:lodging:reports:read
+      //   store/hospitality/night-audit                      → store:lodging:night_audit:close
+      const analytics = ['store:analytics:read'];
+      const expected: Record<string, Record<string, string[]>> = {
+        Analíticas: {
+          Resumen: analytics, Ventas: analytics, Inventario: analytics, Productos: analytics,
+          Compras: analytics, Clientes: analytics, Reseñas: analytics, Financiero: analytics,
+          Pagos: analytics, Despachos: analytics,
+        },
+        Reportes: {
+          Resumen: analytics, Ventas: analytics, Inventario: analytics, Productos: analytics,
+          Compras: analytics, Clientes: analytics, Reseñas: analytics, Financiero: analytics,
+          Pagos: analytics,
+          Contabilidad: ['store:accounting:reports:read'],
+          Nómina: ['store:payroll:read'],
+          Despachos: analytics,
+          Hotelería: ['store:lodging:reports:read', 'store:lodging:night_audit:close'],
+        },
+      };
+      for (const [group, children] of Object.entries(expected)) {
+        const items = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === group)!.children!;
+        expect(items.map((child) => child.label)).withContext(group).toEqual(Object.keys(children));
+        for (const child of items) {
+          expect(child.permissionAnyOf).withContext(`${group} › ${child.label}`).toEqual(children[child.label]);
+        }
+      }
+    });
+
     it('sin permiso fiscal ni propiedad no ve «Asistente fiscal»; con el permiso lo ve también con áreas activas', async () => {
       owner = false;
       roles = [];
@@ -455,7 +551,12 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         expect(await childLabels()).withContext(state.name).not.toContain('Asistente fiscal');
         permissions$.next(['store:settings:fiscal_status:write']);
         setFiscal(state.block());
-        expect(await childLabels()).withContext(state.name).toContain('Asistente fiscal');
+        // C6: con la configuración completa el ítem sale del menú aun con el permiso.
+        if (state.complete) {
+          expect(await childLabels()).withContext(state.name).not.toContain('Asistente fiscal');
+        } else {
+          expect(await childLabels()).withContext(state.name).toContain('Asistente fiscal');
+        }
       }
     });
 
@@ -463,7 +564,8 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       owner = false;
       for (const role of ['super_admin', 'STORE_OWNER', 'ORG_OWNER']) {
         roles = [role];
-        setFiscal(ALL_ACTIVE());
+        // C6: el rol de confianza lo ve mientras la configuración no esté completa.
+        setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' }, accounting: { state: 'WIP' } }));
         expect(await childLabels()).withContext(role).toContain('Asistente fiscal');
       }
     });
@@ -657,7 +759,9 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         setFiscal(state.block());
         for (const label of FINANZAS_ORDER) {
           const verdict = service.diagnose(finanzasItem(label));
-          expect(verdict.visible).withContext(`${state.name} ${label}`).toBe(true);
+          // C6: «Asistente fiscal» sale con la configuración completa.
+          const hiddenByC6 = label === 'Asistente fiscal' && state.complete === true;
+          expect(verdict.visible).withContext(`${state.name} ${label}`).toBe(!hiddenByC6);
           expect(verdict.detail).withContext(`${state.name} ${label}`).not.toContain('aparece cuando');
         }
       }

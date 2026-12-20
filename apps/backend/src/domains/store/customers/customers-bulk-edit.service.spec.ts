@@ -59,6 +59,7 @@ describe('CustomersBulkEditService', () => {
     );
     const customersService = {
       update: jest.fn().mockImplementation(async (_storeId, id) => ({ id })),
+      announceContactChange: jest.fn(),
     };
     const service = new CustomersBulkEditService(
       prisma as never,
@@ -259,7 +260,19 @@ describe('CustomersBulkEditService', () => {
         phone: '3009998877',
       },
       expect.anything(),
+      { lean: true },
     );
+    // QUI-1256: la Bandeja se entera del teléfono nuevo, ya confirmado.
+    expect(customersService.announceContactChange).toHaveBeenCalledWith(2, 10);
+  });
+
+  it('QUI-1256: sin cambio de teléfono, o si la fila falla, no avisa a la Bandeja', async () => {
+    const { service, prisma, customersService } = createService();
+    prisma.users.findMany.mockResolvedValue([row()]);
+    await service.apply(2, dto({ changes: { first_name: 'Luisa' } }));
+    customersService.update.mockRejectedValueOnce(new Error('no'));
+    await service.apply(2, dto({ changes: { phone: '3009998877' } }));
+    expect(customersService.announceContactChange).not.toHaveBeenCalled();
   });
 
   it('un cliente que ya tenía los valores se reporta como omitido y no se escribe', async () => {
@@ -416,6 +429,7 @@ describe('CustomersBulkEditService', () => {
       10,
       expect.objectContaining({ first_name: '', last_name: 'Díaz' }),
       expect.anything(),
+      { lean: true },
     );
   });
 
@@ -470,5 +484,17 @@ describe('CustomersBulkEditService', () => {
     expect(prisma.users.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ take: 1000 }),
     );
+  });
+
+  it('lista y filtros usan las direcciones de la tienda o sin tienda (QUI-1281)', async () => {
+    const { service, prisma } = createService();
+    await service.listPage(2, { city: 'Cali', state_province: 'Valle' });
+
+    const { where, select } = prisma.users.findMany.mock.calls[0][0];
+    const own = { OR: [{ store_id: 2 }, { store_id: null }] };
+    expect(select.addresses.where).toMatchObject(own);
+    const filters = where.AND.filter((f: any) => f.addresses);
+    expect(filters).toHaveLength(2);
+    for (const filter of filters) expect(filter.addresses.some).toMatchObject(own);
   });
 });

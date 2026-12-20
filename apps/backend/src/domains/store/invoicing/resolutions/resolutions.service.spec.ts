@@ -1003,24 +1003,40 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
 
     /**
      * Organización con dos entidades: la propia (42) y la de la otra tienda
-     * (43). `mismoNit` decide si facturan con el mismo NIT. La base de
+     * (43). `mismoNit` decide si facturan con el mismo NIT. Con `nitDian` las
+     * dos heredan el `tax_id` de la organización y su NIT real —el propio y el
+     * de la otra tienda— está en la configuración DIAN. La base de
      * resoluciones responde como Postgres al filtro de la validación
      * (entidades, prefijo sin mayúsculas, tipo y solape de rango).
      */
     const organizacion = (
       prisma: PrismaMock,
       rows: any[],
-      opts: { mismoNit: boolean },
+      opts: { mismoNit: boolean } | { nitDian: [string, string] },
     ) => {
       const unscoped = prisma.__unscoped;
-      const tax: Record<number, string> = {
-        [ACCOUNTING_ENTITY_ID]: '900123456-1',
-        [OTRA_ENTIDAD]: opts.mismoNit ? '900.123.456' : '800555444-2',
-      };
+      const nit_dian = 'nitDian' in opts ? opts.nitDian : null;
+      const tax: Record<number, string> =
+        'nitDian' in opts
+          ? {
+              [ACCOUNTING_ENTITY_ID]: '900999999-1',
+              [OTRA_ENTIDAD]: '900999999-1',
+            }
+          : {
+              [ACCOUNTING_ENTITY_ID]: '900123456-1',
+              [OTRA_ENTIDAD]: opts.mismoNit ? '900.123.456' : '800555444-2',
+            };
+      const dianOf = (id: number) =>
+        nit_dian
+          ? [{ nit: nit_dian[id === ACCOUNTING_ENTITY_ID ? 0 : 1] }]
+          : [];
       unscoped.accounting_entities.findFirst.mockImplementation((args: any) =>
         Promise.resolve(
           tax[args?.where?.id] !== undefined
-            ? { tax_id: tax[args.where.id], dian_configurations: [] }
+            ? {
+                tax_id: tax[args.where.id],
+                dian_configurations: dianOf(args.where.id),
+              }
             : null,
         ),
       );
@@ -1030,6 +1046,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
             ? Object.entries(tax).map(([id, tax_id]) => ({
                 id: Number(id),
                 tax_id,
+                dian_configurations: dianOf(Number(id)),
               }))
             : [],
         ),
@@ -1244,6 +1261,48 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       await service.update(77, { prefix: 'FE' } as any);
 
       expect(prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('tax_id heredado igual y NIT DIAN distinto: alta y edición pasan, las dos con el candado del NIT DIAN', async () => {
+      const llaves = (prisma: PrismaMock) =>
+        new Set(
+          (prisma.__unscoped.$executeRaw as jest.Mock).mock.calls.map(
+            (c: any[]) => c[1],
+          ),
+        );
+      const nitDian: [string, string] = ['901111111-1', '902222222-2'];
+
+      const alta = createService();
+      organizacion(alta.prisma, [deOtraTienda()], { nitDian });
+      await alta.service.create(facturaVentaValida() as any);
+      expect(alta.prisma.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+
+      const edicion = createService({
+        resolution: { ...propia, prefix: 'FEX' },
+      });
+      organizacion(edicion.prisma, [deOtraTienda()], { nitDian });
+      await edicion.service.update(77, { prefix: 'FE' } as any);
+      expect(edicion.prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+
+      const esperada = new Set(['numbering:901111111:fe:sales_invoice']);
+      expect(llaves(alta.prisma)).toEqual(esperada);
+      expect(llaves(edicion.prisma)).toEqual(esperada);
+    });
+
+    it('NIT DIAN igual aunque el tax_id no lo diga: editar hacia un rango cruzado se rechaza con 018', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, prefix: 'FEX' },
+      });
+      organizacion(prisma, [deOtraTienda()], {
+        nitDian: ['901111111-1', '901.111.111'],
+      });
+
+      const error = await capturarError(() =>
+        service.update(77, { prefix: 'FE' } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
     it('cambiar al prefijo de otra tienda con el mismo NIT y rango cruzado se rechaza', async () => {

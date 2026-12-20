@@ -139,6 +139,30 @@
   }
 }
 
+// ==================== Tamaño de la interfaz ====================
+.scale-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+
+  .mode-box {
+    justify-content: flex-end;
+    min-width: 0;
+    // «Más pequeño» parte en dos líneas en celular en vez de recortarse.
+    text-align: center;
+
+    &:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+  }
+
+  .scale-sample {
+    font-weight: var(--fw-semibold);
+    line-height: 1.25;
+  }
+}
+
 // ==================== Theme / Style Selection (eje default/aura/glass/monocromo) ====================
 .theme-grid {
   display: grid;

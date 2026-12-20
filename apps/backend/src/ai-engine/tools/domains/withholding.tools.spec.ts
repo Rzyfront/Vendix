@@ -1152,11 +1152,22 @@ describe('withholding.tools · contrato canónico T4', () => {
     });
 
     // A5 (impuestos-venta): Vex no crea retenciones como impuesto de venta.
-    it('el schema solo ofrece iva, inc e ica', () => {
+    it('el schema solo ofrece iva e inc (C3: ICA fuera)', () => {
       const { tools } = buildTools();
       const tool = tools.find((t: any) => t.name === 'create_tax_category');
-      expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+      expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc']);
       expect(tool!.description).toContain('Contabilidad → Retenciones y declaraciones');
+    });
+
+    it('C3: tax_type=ica: sin propuesta, error claro con la pista de Tarifas ICA y el service no se llama', async () => {
+      const { deps, tools } = buildTools();
+      const card = await preview(tools, 'create_tax_category', { ...ARGS, tax_type: 'ica' });
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('El ICA no se cobra en el precio');
+      const answer = await run(tools, 'create_tax_category', { ...ARGS, tax_type: 'ica' });
+      expect(answer.error).toContain('El ICA no se cobra en el precio');
+      expect(JSON.stringify(answer)).toContain('Tarifas ICA en Retenciones y declaraciones');
+      expect(deps.taxesService.create).not.toHaveBeenCalled();
     });
 
     it.each(['withholding', 'reteiva', 'reteica'])(
@@ -1245,13 +1256,24 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(deps.taxesService.update).not.toHaveBeenCalled();
     });
 
+    it('C3: cambiar a ica: sin propuesta, error claro y el service no se llama', async () => {
+      const { deps, tools } = buildTools();
+      deps.taxesService.findOne.mockResolvedValue(CURRENT);
+      const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type: 'ica' });
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('El ICA no se cobra en el precio');
+      const answer = await run(tools, 'update_tax_category', { category_id: 9, tax_type: 'ica' });
+      expect(JSON.stringify(answer)).toContain('Tarifas ICA en Retenciones y declaraciones');
+      expect(deps.taxesService.update).not.toHaveBeenCalled();
+    });
+
     it.each(['withholding', 'reteiva', 'reteica'])(
       '(c) cambiar a %s: sin propuesta, error claro y el service no se llama',
       async (tax_type) => {
         const { deps, tools } = buildTools();
         deps.taxesService.findOne.mockResolvedValue(CURRENT);
         const tool = tools.find((t: any) => t.name === 'update_tax_category');
-        expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+        expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc']);
         const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type });
         expect(card.status).toBe('error');
         expect(card.message).toContain('Contabilidad → Retenciones y declaraciones');
@@ -1305,15 +1327,15 @@ describe('withholding.tools · contrato canónico T4', () => {
             .getAllDefinitions()
             .find((def) => def.function.name === name);
           const taxType = (definition!.function.parameters as any).properties.tax_type;
-          expect(taxType.enum).toEqual(['iva', 'inc', 'ica']);
-          expect(taxType.description).toContain('Solo acepta iva, inc o ica');
+          expect(taxType.enum).toEqual(['iva', 'inc']);
+          expect(taxType.description).toContain('Solo acepta iva o inc');
           expect(taxType.description).toContain(
-            'las retenciones (retefuente, reteIVA, reteICA) se configuran en Contabilidad → Retenciones y declaraciones',
+            'las retenciones (retefuente, reteIVA, reteICA) y el ICA se configuran en Contabilidad → Retenciones y declaraciones',
           );
 
           const answer = JSON.parse(await registry.executeTool(name, args));
           expect(answer.error).toBe(
-            'El campo "tax_type" tiene un valor no válido ("withholding"). Valores esperados: "iva", "inc", "ica".',
+            'El campo "tax_type" tiene un valor no válido ("withholding"). Valores esperados: "iva", "inc".',
           );
           expect(answer.next_step).toContain(`los campos de "${name}"`);
           expect(deps.taxesService.create).not.toHaveBeenCalled();

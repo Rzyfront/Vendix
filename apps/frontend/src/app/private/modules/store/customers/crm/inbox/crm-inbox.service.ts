@@ -2,11 +2,15 @@ import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
+  CrmAgentPendingAction,
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsPage,
   CrmConversationsQuery,
+  CrmCustomerDetection,
   CrmMessage,
   CrmMessagesPage,
   CrmPayableOrder,
@@ -99,9 +103,16 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
-  addNote(id: number, body: string): Observable<CrmMessage> {
+  /**
+   * Internal note. The same `clientRequestId` on a retry returns the first
+   * note instead of saving it twice (QUI-1254).
+   */
+  addNote(id: number, body: string, clientRequestId: string): Observable<CrmMessage> {
     return this.http
-      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, { body })
+      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, {
+        body,
+        client_request_id: clientRequestId,
+      })
       .pipe(map((response) => response.data));
   }
 
@@ -122,6 +133,30 @@ export class CrmInboxService {
   reopen(id: number): Observable<CrmConversation> {
     return this.http
       .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/reopen`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1256 · Customer of the conversation ----
+
+  /** Links the only customer with this contact, or returns the candidates. */
+  detectCustomer(id: number): Observable<CrmCustomerDetection> {
+    return this.http
+      .post<ApiResponse<CrmCustomerDetection>>(`${this.baseUrl}/${id}/customer/detect`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  linkCustomer(id: number, customerId: number): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer/link`, {
+        customer_id: customerId,
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  /** Creates the customer and links it; 409 `CRM_INBOX_007` when it exists. */
+  createCustomer(id: number, data: CreateCustomerRequest): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer`, data)
       .pipe(map((response) => response.data));
   }
 
@@ -153,6 +188,50 @@ export class CrmInboxService {
         quotation_id: quotationId,
         client_request_id: clientRequestId,
       })
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1215 · AI agent of a flow on the chat ----
+
+  pauseAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/pause`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  resumeAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/resume`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  pendingActions(id: number): Observable<CrmAgentPendingAction[]> {
+    return this.http
+      .get<ApiResponse<CrmAgentPendingAction[]>>(`${this.baseUrl}/${id}/agent/pending-actions`)
+      .pipe(map((response) => response.data));
+  }
+
+  /** `callKey` carries `:` characters: it travels encoded. */
+  confirmPendingAction(id: number, instanceId: number, callKey: string): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/confirm`,
+        {},
+      )
+      .pipe(map((response) => response.data));
+  }
+
+  rejectPendingAction(
+    id: number,
+    instanceId: number,
+    callKey: string,
+    reason?: string,
+  ): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/reject`,
+        reason ? { reason } : {},
+      )
       .pipe(map((response) => response.data));
   }
 

@@ -203,6 +203,7 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       Object.assign(host, {
         // El carrito del servicio NO cambia en el acto: el de invitado se
         // recarga del catálogo por HTTP y llega después.
+        product_options: { hasOptions: (id: number) => id === water.id },
         cart_service: { addProduct, cart: signal({ items: [{ product_id: burger.id }] }) },
         destroyRef: { onDestroy: () => () => undefined },
         toast: jasmine.createSpyObj('toast', ['error']),
@@ -231,6 +232,16 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       await host.onCrossSellContinue();
       expect(refreshShippingQuote).toHaveBeenCalledOnceWith('saved:7@4.6,-74.1');
       expect(host.step()).toBe(2);
+    });
+
+    it('con adiciones abre el selector en vez de agregarlo sin preguntar (QUI-1277)', async () => {
+      const addProduct = jasmine.createSpy('addProduct');
+      const { host } = await openPanel(addProduct);
+      const onQuickView = jasmine.createSpy('onQuickView');
+      Object.assign(host, { onQuickView });
+      host.onCrossSellAdd(water);
+      expect(onQuickView).toHaveBeenCalledOnceWith(water);
+      expect(addProduct).not.toHaveBeenCalled();
     });
 
     it('con sesión: muestra «Agregando» mientras responde, luego «Agregado» y no repite la adición', async () => {

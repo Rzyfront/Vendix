@@ -130,7 +130,7 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
       'El cliente agrega productos al carrito, llena sus datos, elige método de pago y envío, y confirma. El pedido entra a tus Órdenes y recibes una notificación en el panel.',
   },
 
-  // ── Billing (6) ──────────────────────────────────────
+  // ── Billing (7) ──────────────────────────────────────
   {
     id: 'bill-1',
     category: 'billing',
@@ -172,6 +172,13 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
     question: '¿Qué pasa si una factura es rechazada por la DIAN?',
     answer:
       'La factura queda como "Rechazada" y en su detalle ves el mensaje de la DIAN. Puedes corregir los datos y reenviarla, dentro del plazo permitido, conservando su número.',
+  },
+  {
+    id: 'bill-7',
+    category: 'billing',
+    question: '¿Vendix funciona sin internet?',
+    answer:
+      'No. Vendix funciona en el navegador de tu computador, tablet o celular y necesita internet para registrar ventas, cobrar y actualizar el inventario. Si se cae el internet del local, comparte los datos del celular con la caja. Si no hay ninguna conexión, anota las ventas en papel (producto, cantidad, valor y medio de pago) y regístralas en Vendix antes del cierre de caja para que el inventario y la caja cuadren.',
   },
 
   // ── Reports (5) ───────────────────────────────────────

@@ -3,16 +3,15 @@ import {
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_TRIGGER_EVENTS,
   WorkflowTriggerEvent,
+  triggerSpec,
 } from '@common/workflows/contract';
-import {
-  EVENT_BUSINESS_ID_KEYS,
-  extractTriggerEvent,
-} from './workflow-trigger.events';
+import { extractTriggerEvent } from './workflow-trigger.events';
+
+const businessKeys = (event: WorkflowTriggerEvent) => triggerSpec(event)?.business_id ?? [];
 
 /** Business-id keys that identify the fact but are not exposed as tokens. */
 const KEYS_OUTSIDE_TOKENS: Partial<Record<WorkflowTriggerEvent, string[]>> = {
   'order.status_changed': ['transition_id'],
-  'purchase_order.received': ['reception_id'],
   'stock.low': ['occurred_on'],
 };
 
@@ -21,7 +20,7 @@ function fullPayload(event: WorkflowTriggerEvent): Record<string, unknown> {
   const payload: Record<string, unknown> = { store_id: 11 };
   const keys = [
     ...WORKFLOW_EVENT_TOKENS[event],
-    ...EVENT_BUSINESS_ID_KEYS[event],
+    ...businessKeys(event),
   ];
   keys.forEach((key, index) => {
     payload[key] = key.endsWith('_id') || key === 'occurred_on' ? index + 1 : `v${index}`;
@@ -32,26 +31,22 @@ function fullPayload(event: WorkflowTriggerEvent): Record<string, unknown> {
 describe('workflow trigger events: registry and payload reader', () => {
   it('every event of the registry has its business-id keys', () => {
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
-      expect(EVENT_BUSINESS_ID_KEYS[event]).toBeDefined();
-      expect(EVENT_BUSINESS_ID_KEYS[event].length).toBeGreaterThan(0);
+      expect(businessKeys(event).length).toBeGreaterThan(0);
     }
-    expect(Object.keys(EVENT_BUSINESS_ID_KEYS).sort()).toEqual(
-      [...WORKFLOW_TRIGGER_EVENTS].sort(),
-    );
   });
 
   it('every business-id key is a token, except the declared extras', () => {
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
       const tokens = WORKFLOW_EVENT_TOKENS[event];
       const extras = KEYS_OUTSIDE_TOKENS[event] ?? [];
-      for (const key of EVENT_BUSINESS_ID_KEYS[event]) {
+      for (const key of businessKeys(event)) {
         expect(tokens.includes(key) || extras.includes(key)).toBe(true);
       }
     }
   });
 
-  it('builds the closed context (exactly the tokens) for all 29 events', () => {
-    expect(WORKFLOW_TRIGGER_EVENTS).toHaveLength(29);
+  it('builds the closed context (exactly the tokens) for all 30 events', () => {
+    expect(WORKFLOW_TRIGGER_EVENTS).toHaveLength(30);
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
       if (event === 'pqr.created') continue; // reads a nested ticket payload
       const info = extractTriggerEvent(event, fullPayload(event));
@@ -61,6 +56,31 @@ describe('workflow trigger events: registry and payload reader', () => {
         [...WORKFLOW_EVENT_TOKENS[event]].sort(),
       );
     }
+  });
+
+  it('whatsapp.message_received: the stored message is the business id (QUI-1225)', () => {
+    const info = extractTriggerEvent('whatsapp.message_received', {
+      store_id: 11,
+      message_id: 501,
+      conversation_id: 40,
+      customer_id: null,
+      text: 'Hola, ¿tienen talla M?',
+      contact_phone: '+573001112233',
+      is_first_message: true,
+      is_opt_out: false,
+      received_at: new Date('2026-12-13T15:00:00Z'),
+    });
+    expect(info?.business_id).toBe('501');
+    expect(info?.context).toEqual({
+      message_id: 501,
+      conversation_id: 40,
+      customer_id: null,
+      text: 'Hola, ¿tienen talla M?',
+      contact_phone: '+573001112233',
+      is_first_message: true,
+      is_opt_out: false,
+      received_at: '2026-12-13T15:00:00.000Z',
+    });
   });
 
   it('document.expiring: the file and its expiry date are the business id', () => {

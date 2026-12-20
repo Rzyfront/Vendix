@@ -56,6 +56,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { buildTaxCategoryScopeWhere } from '@common/helpers/tax-category-scope.helper';
 import {
   assertProductTaxComboValid,
+  effectiveTaxType,
   type ProductTaxComboCategory,
 } from '../../products/services/product-tax-combination.util';
 import {
@@ -1409,16 +1410,84 @@ export class PurchaseOrdersService {
       for (const item of items ?? []) {
         const ids = normalizeTaxCategoryIds((item as any)?.tax_category_ids);
         if (!ids) continue;
-        assertProductTaxComboValid(
-          ids
-            .map((id) => taxCategoryById.get(id))
-            .filter((c): c is ProductTaxComboCategory => c != null),
-          { storeId: taxScopeStoreId },
-        );
+        const lineCategories = ids
+          .map((id) => taxCategoryById.get(id))
+          .filter((c): c is ProductTaxComboCategory => c != null);
+        // C3 (D6): una ICA que el producto YA tenía se conserva; solo se
+        // rechaza la ICA nueva (misma regla que products update / bulk-edit).
+        // Las asignaciones actuales solo se leen si la línea trae una ICA.
+        const existingTaxCategoryIds = lineCategories.some(
+          (c) => effectiveTaxType(c.tax_type) === 'ica',
+        )
+          ? await this.findLineProductTaxCategoryIds(item, taxScopeStoreId)
+          : undefined;
+        assertProductTaxComboValid(lineCategories, {
+          storeId: taxScopeStoreId,
+          existingTaxCategoryIds,
+        });
       }
     }
 
     return allowedTaxCategoryIds;
+  }
+
+  /**
+   * C3 (D6) — IDs de las categorías que el producto de la línea YA tiene
+   * asignadas, para que `assertProductTaxComboValid` acepte una ICA legada.
+   * El producto se identifica igual que en la OC: `product_id` si viene; si
+   * no, el producto no archivado de la tienda por SKU (crudo o recortado) y,
+   * en su defecto, por código de barras (mismo orden que `resolveNewLine`).
+   * Sin producto existente devuelve `[]`: toda ICA es una asignación nueva.
+   */
+  private async findLineProductTaxCategoryIds(
+    item: unknown,
+    storeId: number,
+  ): Promise<number[]> {
+    const line = (item ?? {}) as {
+      product_id?: unknown;
+      sku?: unknown;
+      barcode?: unknown;
+    };
+    const db = this.prisma.withoutScope();
+    const productId = Number(line.product_id);
+    let product: { id: number } | null = null;
+    if (Number.isInteger(productId) && productId > 0) {
+      product = await db.products.findFirst({
+        where: { id: productId, store_id: storeId },
+        select: { id: true },
+      });
+    } else {
+      const rawSku = typeof line.sku === 'string' ? line.sku : '';
+      const sku = rawSku.trim();
+      const barcode =
+        typeof line.barcode === 'string' ? line.barcode.trim() : '';
+      if (sku) {
+        product = await db.products.findFirst({
+          where: {
+            sku: { in: Array.from(new Set([rawSku, sku])) },
+            store_id: storeId,
+            state: { not: 'archived' },
+          },
+          select: { id: true },
+        });
+      }
+      if (!product && barcode) {
+        product = await db.products.findFirst({
+          where: {
+            barcode,
+            store_id: storeId,
+            state: { not: 'archived' },
+          },
+          select: { id: true },
+        });
+      }
+    }
+    if (!product) return [];
+    const assignments = await db.product_tax_assignments.findMany({
+      where: { product_id: product.id },
+      select: { tax_category_id: true },
+    });
+    return assignments.map((a: { tax_category_id: number }) => a.tax_category_id);
   }
 
   /**

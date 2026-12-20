@@ -59,6 +59,11 @@ Desde el 5-nov el workflow trae `SEO_SMOKE_ENFORCE` con los controles que ya pas
 - Retención: el JSON queda 30 días como artefacto. El repo es público, así que el reporte no lleva cookies, credenciales ni URL con token; la guardia de tokens borra los resultados si encuentra una.
 - El smoke solo hace GET y HEAD anónimos. Que una página responda no prueba nada sobre permisos.
 
+### Tras cada deploy y ensayo de vuelta atrás (SEO-TECH-15)
+
+- `seo-smoke.yml` también corre cuando «Deploy Frontend to AWS» termina bien (`workflow_run`). Espera 3 min a la invalidación de CloudFront y sube el artefacto como `seo-smoke-<landing|tienda>-deploy-<sha>`: cada release queda con su URL, status, meta y hash, comparable con la anterior. `workflow_run` solo se activa con la versión del workflow que esté en la rama por defecto del repo.
+- `spa-rewrite-drill.yml` (manual) ensaya la vuelta atrás de `vendix-spa-rewrite` sin cambiar el tráfico. Inyecta una página inexistente que `verify-pages` debe marcar como fallo y republica el **mismo** código LIVE con `restore`. Falla si el fallo no se detecta o si LIVE no queda idéntico. Guarda el registro 90 días. Modo `drill` de `infra/cloudfront/apply-spa-rewrite.sh`.
+
 ## redirects-audit.cjs
 
 ```
@@ -73,3 +78,19 @@ Lee el registro (`docs/seo/redirects-registry.csv`) y sale con 1 si encuentra: d
 node scripts/seo/seo-smoke.test.cjs
 node scripts/seo/redirects-audit.test.cjs
 ```
+
+
+## claims-gate.cjs — puerta editorial de claims (SEO-TECH-15)
+
+Corre en cada PR que toque el frontend (workflow *Marketing HTML preview*). Compara el texto visible de la web comercial (landing, guías, precios, comparativas, implementación, sectores, herramientas, metadatos e `index.html`) contra la rama base y mira solo lo **nuevo** con forma de claim: porcentaje, «ilimitado», promesa sobre la DIAN, cifra con «+», tiempos, «gratis», «garantizado», uptime o 24/7.
+
+- Si casa con un claim **permitido** de `scripts/seo/claims-revisados.json`, pasa.
+- Si casa con uno **revisar** (sin prueba) o con ninguno, falla hasta registrar la revisión en `revisiones`: por texto exacto, o por página con `archivo` y `vence`.
+- Si casa con uno **prohibido** (retirado), falla siempre.
+
+```bash
+node scripts/seo/claims-gate.cjs --base origin/develop   # informe local
+node scripts/seo/claims-gate.test.cjs                    # pruebas
+```
+
+`claims-revisados.json` es la parte pública del registro de claims del seguimiento SEO (OPS-03). Las notas internas se quedan allá.

@@ -15,9 +15,11 @@ import {
 } from '../pipeline/crm-pipeline.service';
 import {
   CrmViewer,
+  crmTaskVisibility,
   activeStoreStaffUserWhere,
   isActiveStoreStaff,
   isStoreCustomer,
+  opportunityVisibility,
   resolveCrmViewer,
 } from '../shared/crm-access';
 import {
@@ -564,15 +566,7 @@ export class CrmTasksService {
   }
 
   private visibility(viewer: CrmViewer): Prisma.crm_tasksWhereInput {
-    return viewer.can_see_all_tasks
-      ? {}
-      : {
-          OR: [
-            { assigned_user_id: viewer.user_id },
-            { created_by_user_id: viewer.user_id },
-            { supporters: { some: { user_id: viewer.user_id } } },
-          ],
-        };
+    return crmTaskVisibility(viewer);
   }
 
   /** The user is the assignee or one of the support people. */
@@ -748,7 +742,8 @@ export class CrmTasksService {
   }
 
   /**
-   * Same visibility as the pipeline: a seller only reaches their own. With a
+   * Same visibility as the pipeline: a seller only reaches the ones they own
+   * or help with ({@link opportunityVisibility}). With a
    * customer, the opportunity must be that customer's, so a task of one
    * customer never moves another customer's opportunity.
    */
@@ -763,7 +758,7 @@ export class CrmTasksService {
         id: opportunityId,
         ...(customerId ? { customer_id: customerId } : {}),
         ...(openOnly ? { status: 'open' as const } : {}),
-        ...(viewer.can_see_all ? {} : { owner_user_id: viewer.user_id }),
+        ...opportunityVisibility(viewer),
       },
     });
     if (!found) throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);

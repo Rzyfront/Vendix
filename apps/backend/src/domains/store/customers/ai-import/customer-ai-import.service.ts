@@ -630,11 +630,27 @@ export class CustomerAiImportService implements OnModuleInit {
     // documento. Si solo coincide el correo y el documento es otro, NO es el
     // mismo cliente: se informa como error en vez de fusionarlo en silencio.
     const byDocument = matches.find((m) => m.matched_by.includes('document'));
-    const existing = customer.document_number ? byDocument : matches[0];
-    const emailOwner =
+    const otherByEmail =
       customer.document_number && !byDocument
         ? matches.find((m) => m.matched_by.includes('email'))
         : undefined;
+    // QUI-1265 — mismo correo Y mismo tipo y número de documento en otra tienda
+    // es la misma persona: se vincula a esta. Igual que en la carga masiva, solo
+    // si trae dirección, que es lo que la enlaza al confirmar.
+    const samePerson =
+      otherByEmail &&
+      !otherByEmail.in_store &&
+      !!customer.document_type &&
+      otherByEmail.document_type === customer.document_type &&
+      otherByEmail.document_number?.toLowerCase() ===
+        customer.document_number?.toLowerCase()
+        ? otherByEmail
+        : undefined;
+    const linkable = customer.locations.length > 0 ? samePerson : undefined;
+    const existing = customer.document_number
+      ? (byDocument ?? linkable)
+      : matches[0];
+    const emailOwner = linkable ? undefined : otherByEmail;
     if (existing) {
       const rows = await this.prisma.addresses.findMany({
         where: { store_id: storeId, user_id: existing.id, type: 'shipping' },
@@ -657,15 +673,20 @@ export class CustomerAiImportService implements OnModuleInit {
       );
       match = {
         existing_customer_id: existing.id,
-        display_name: existing.display_name,
+        display_name: existing.in_store
+          ? existing.display_name
+          : 'Cliente de otra tienda',
         in_store: existing.in_store,
         existing_locations: existingLocations,
         matched_by: existing.matched_by,
-        other_matches: matches.slice(1).map((m) => ({
-          id: m.id,
-          display_name: m.display_name,
-          matched_by: m.matched_by,
-        })),
+        other_matches: matches
+          .slice(1)
+          .filter((m) => m.in_store)
+          .map((m) => ({
+            id: m.id,
+            display_name: m.display_name,
+            matched_by: m.matched_by,
+          })),
       };
     }
 
@@ -679,7 +700,11 @@ export class CustomerAiImportService implements OnModuleInit {
     if (emailOwner) {
       raise(
         'error',
-        `El correo ya lo usa otro cliente (${emailOwner.display_name}); corrígelo o déjalo vacío.`,
+        samePerson
+          ? 'Ya es cliente de otra tienda; agrega una dirección para vincularlo a esta.'
+          : emailOwner.in_store
+            ? `El correo ya lo usa otro cliente (${emailOwner.display_name}); corrígelo o déjalo vacío.`
+            : 'El correo ya lo usa un cliente de otra tienda; corrígelo o déjalo vacío.',
       );
     }
 
@@ -834,8 +859,7 @@ export class CustomerAiImportService implements OnModuleInit {
         // Carrera: el documento ya existe → se degrada a "agregar ubicaciones".
         const existingId = this.documentConflictCustomerId(error);
         if (existingId === null) throw error;
-        // D6 — el documento ya existe en la organización (otra tienda o una
-        // carrera): se enlaza ese cliente en vez de duplicarlo.
+        // D6 — el documento ya existe en esta tienda (p. ej. una carrera): se enlaza ese cliente en vez de duplicarlo.
         customerId = existingId;
         action = 'add_locations';
         resolvedByConflict = true;
@@ -881,6 +905,9 @@ export class CustomerAiImportService implements OnModuleInit {
         if (created) result.locations_added += 1;
         else result.locations_already_registered += 1;
       } catch (error) {
+        // QUI-1265 — su documento ya es de otro cliente de esta tienda: no se
+        // vinculó, así que falla el cliente y no solo esta ubicación.
+        if (this.documentConflictCustomerId(error) !== null) throw error;
         result.location_errors.push(
           `${loc.address_line_1 ?? 'Ubicación'}: ${this.errorMessage(error)}`,
         );

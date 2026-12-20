@@ -66,6 +66,7 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
         ),
         ...overrides.invoice_data_requests,
       },
+      order_items: { findMany: jest.fn().mockResolvedValue([]), ...overrides.order_items },
       users: {
         // Existing customer found, skips creation path
         findFirst: jest.fn().mockResolvedValue({ id: CUSTOMER_ID }),
@@ -158,6 +159,142 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
       ([args]: any[]) => args.data?.status === 'completed',
     );
 
+  describe('processRequest — cliente por tienda (QUI-1265)', () => {
+    const upsert = jest.fn();
+    const run = async (
+      findFirst: jest.Mock,
+      email: string | null,
+      document_type?: string,
+    ) => {
+      upsert.mockReset().mockResolvedValue({});
+      const ctx = createService({
+        invoice_data_requests: {
+          findFirst: jest.fn().mockResolvedValue({
+            ...baseRequest,
+            email,
+            ...(document_type ? { document_type } : {}),
+          }),
+        },
+        users: { findFirst, create: jest.fn().mockResolvedValue({ id: 900 }) },
+      });
+      (ctx.prisma as any).store_users = { upsert };
+      await ctx.service.processRequest(baseRequest.id, STORE_ID);
+      return ctx;
+    };
+
+    it('busca el documento solo en la tienda', async () => {
+      const findFirst = jest.fn().mockResolvedValue({ id: CUSTOMER_ID });
+      await run(findFirst, 'ana@x.co');
+      expect(findFirst).toHaveBeenCalledTimes(1);
+      expect(findFirst.mock.calls[0][0].where.store_users).toEqual({
+        some: { store_id: STORE_ID },
+      });
+      expect(upsert).not.toHaveBeenCalled();
+    });
+
+    it('mismo documento y correo en otra tienda: lo agrega a esta sin duplicarlo', async () => {
+      const findFirst = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: CUSTOMER_ID });
+      const { prisma } = await run(findFirst, 'Ana@X.co');
+      expect(findFirst.mock.calls[1][0].where.email).toEqual({ equals: 'ana@x.co', mode: 'insensitive' });
+      expect(upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ create: { store_id: STORE_ID, user_id: CUSTOMER_ID } }),
+      );
+      expect(prisma.users.create).not.toHaveBeenCalled();
+    });
+
+    it('si el tipo de documento no coincide, se rechaza sin agregarlo a esta tienda', async () => {
+      const findFirst = jest
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: CUSTOMER_ID, document_type: 'CE' });
+      await expect(run(findFirst, 'ana@x.co', 'CC')).rejects.toMatchObject({
+        errorCode: 'INVOICING_DATA_REQUEST_005',
+      });
+      expect(upsert).not.toHaveBeenCalled();
+    });
+
+    it('solo el documento coincide en otra tienda: crea el cliente de esta', async () => {
+      const { prisma } = await run(jest.fn().mockResolvedValue(null), null);
+      expect(prisma.users.create).toHaveBeenCalledTimes(1);
+      expect(upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createRequest — QUI-1227 datos de facturación del checkout', () => {
+    const withCreate = () => {
+      const create = jest
+        .fn()
+        .mockImplementation(({ data }) => Promise.resolve({ id: 9, ...data }));
+      return { create, ...createService({ invoice_data_requests: { create } }) };
+    };
+    const nit = {
+      first_name: 'Ana',
+      phone: '3001234567',
+      email: 'compras@acme.co',
+      document_type: 'NIT',
+      document_number: '900123456',
+      legal_name: 'ACME SAS',
+    };
+
+    it('con documento, nace completada con la razón social (sin pedir datos otra vez)', async () => {
+      const { service, create, event_emitter } = withCreate();
+      await service.createRequest(STORE_ID, ORDER_ID, undefined, nit, { buyer_sent_data: true });
+
+      const data = create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        status: 'completed',
+        legal_name: 'ACME SAS',
+        document_type: 'NIT',
+        document_number: '900123456',
+      });
+      expect(data.submitted_at).toBeInstanceOf(Date);
+      expect(data.processed_at).toBeInstanceOf(Date);
+      expect(event_emitter.emit).toHaveBeenCalledWith(
+        'invoice_data_request.created',
+        expect.objectContaining({ status: 'completed' }),
+      );
+      // Nunca dispara la conversión a nominativa (no hay factura que acreditar).
+      expect(event_emitter.emit).not.toHaveBeenCalledWith(
+        'invoice_data_request.submitted',
+        expect.anything(),
+      );
+    });
+
+    it('la razón social solo se guarda con NIT', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(
+        STORE_ID,
+        ORDER_ID,
+        undefined,
+        { ...nit, document_type: 'CC', last_name: 'Gil' },
+        { buyer_sent_data: true },
+      );
+      const data = create.mock.calls[0][0].data;
+      expect(data.status).toBe('completed');
+      expect(data).not.toHaveProperty('legal_name');
+    });
+
+    it('sin documento sigue pendiente (Consumidor final, enlace «Datos de factura»)', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(
+        STORE_ID,
+        ORDER_ID,
+        undefined,
+        { first_name: 'Ana', phone: '3001234567' },
+        { buyer_sent_data: true },
+      );
+      const data = create.mock.calls[0][0].data;
+      expect(data.status).toBe('pending');
+      expect(data).not.toHaveProperty('submitted_at');
+    });
+
+    it('sin la opción (POS) queda pendiente aunque traiga documento', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(STORE_ID, ORDER_ID, undefined, nit);
+      expect(create.mock.calls[0][0].data.status).toBe('pending');
+    });
+  });
+
   it('aborts silently when another worker already claimed the request (CAS count 0)', async () => {
     const { service, prisma, invoicing } = createService({
       invoice_data_requests: {
@@ -238,6 +375,33 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
 
     const completed = completedUpdateCall(prisma);
     expect(completed[0].data.new_invoice_id).toBe(100);
+  });
+
+  it('QUI-1261 — con unidades reembolsadas no sale la nota crédito espejo ni la factura nueva', async () => {
+    const { service, credit_notes, invoicing } = createService({
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue(acceptedInvoice),
+        update: jest.fn(),
+      },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Camisa',
+            quantity: 2,
+            total_price: 1000,
+            cancelled_at: null,
+            refund_items: [{ quantity: 1 }],
+          },
+        ]),
+      },
+    });
+
+    await service.processRequest(REQUEST_ID, STORE_ID).catch(() => undefined);
+
+    expect(credit_notes.createCreditNote).not.toHaveBeenCalled();
+    expect(invoicing.createFromOrder).not.toHaveBeenCalled();
   });
 
   it('issues a full mirror credit note + new nominative invoice for an accepted invoice', async () => {
@@ -571,5 +735,99 @@ describe('InvoiceDataRequestsService#deriveLineGross (ADR-10, impuesto por unida
     });
     expect(r.unit_price_gross).toBe(119);
     expect(r.line_total_gross).toBe(357);
+  });
+});
+
+describe('InvoiceDataRequestsService — comprobante del invitado', () => {
+  const build = (type: string, receipt_s3_key: string | null = null) => {
+    const payment = {
+      id: 63,
+      order_id: 30,
+      state: 'pending',
+      amount: 100,
+      paid_at: null,
+      receipt_s3_key,
+      store_payment_method: {
+        display_name: 'Pago',
+        system_payment_method: { display_name: 'Pago', type },
+      },
+    };
+    const prisma = {
+      invoice_data_requests: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          token: 'tok-3',
+          status: 'pending',
+          expires_at: null,
+          store_id: 2,
+          order_id: 30,
+          store: { id: 2, name: 'Tienda', logo_url: null },
+          order: {
+            id: 30,
+            state: 'pending_payment',
+            order_items: [],
+            payments: [payment],
+            invoices: [],
+            order_promotions: [],
+            coupon_uses: [],
+            bookings: [],
+          },
+        }),
+      },
+      payments: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const service = new InvoiceDataRequestsService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    (service as any).s3Service = {
+      getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/pago.pdf'),
+      headObject: jest.fn().mockResolvedValue({ contentType: 'application/pdf' }),
+    };
+    const upload = jest
+      .spyOn(service as any, 'uploadGuestReceipt')
+      .mockResolvedValue('receipts/pago.pdf');
+    return { service, prisma, upload };
+  };
+  const file = {
+    buffer: Buffer.from('%PDF'),
+    mimetype: 'application/pdf',
+    size: 4,
+    originalname: 'pago.pdf',
+  } as any;
+
+  it('datáfono: rechaza la subida tardía con mensaje claro y sin tocar el pago', async () => {
+    const { service, prisma, upload } = build('voucher');
+    await expect(service.uploadGuestPaymentReceipt('tok-3', 63, file)).rejects.toMatchObject({
+      errorCode: 'PAY_VALIDATE_001',
+      message: 'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.',
+    });
+    expect(upload).not.toHaveBeenCalled();
+    expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('datáfono: un comprobante subido antes se sigue viendo', async () => {
+    const { service } = build('voucher', 'receipts/anterior.pdf');
+    expect((await service.getGuestPaymentReceiptUrl('tok-3', 63)).url).toContain('signed.example');
+  });
+
+  it('transferencia: la subida tardía sigue funcionando', async () => {
+    const { service, upload } = build('bank_transfer');
+    await expect(service.uploadGuestPaymentReceipt('tok-3', 63, file)).resolves.toMatchObject({
+      payment_id: 63,
+      has_receipt: true,
+    });
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('el resumen entrega el tipo del método, para ofrecer la subida solo en transferencia', async () => {
+    const { service } = build('voucher');
+    const summary: any = await service.getOrderSummaryByToken('tok-3');
+    expect(summary.order.payments[0].method_type).toBe('voucher');
   });
 });

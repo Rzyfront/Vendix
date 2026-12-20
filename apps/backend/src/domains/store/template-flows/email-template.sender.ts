@@ -91,14 +91,27 @@ export class EmailTemplateSender implements TemplateSender {
     if (!to || !EMAIL_PATTERN.test(to)) {
       return { sent: false, channel: 'email', reason: 'no_recipient_email' };
     }
-    const result = await this.email.sendEmail(
-      to,
-      rendered.subject,
-      rendered.html,
-      rendered.text,
-      rendered.from,
-      { outbound_log: buildTemplateOutboundLog(request, rendered.template_name) },
-    );
+    const sendOptions = {
+      outbound_log: buildTemplateOutboundLog(request, rendered.template_name),
+    };
+    const result = request.attachments?.length
+      ? await this.email.sendEmailWithAttachments(
+          to,
+          rendered.subject,
+          rendered.html,
+          request.attachments,
+          rendered.text,
+          rendered.from,
+          sendOptions,
+        )
+      : await this.email.sendEmail(
+          to,
+          rendered.subject,
+          rendered.html,
+          rendered.text,
+          rendered.from,
+          sendOptions,
+        );
     return result.success
       ? { sent: true, channel: 'email', provider_message_id: result.messageId }
       : { sent: false, channel: 'email', reason: result.error ?? 'provider_error' };

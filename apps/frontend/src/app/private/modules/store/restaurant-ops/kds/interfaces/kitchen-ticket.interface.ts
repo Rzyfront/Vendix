@@ -129,6 +129,11 @@ export interface KitchenTicketItem {
   product_variant_id?: number | null;
   variant_label?: string | null;
   quantity: number;
+  /**
+   * QUI-1278 — producto que no se prepara: nace `ready` («Por entregar») y se
+   * cierra con «Entregar» (`delivered`). Sin receta ni preparación.
+   */
+  is_delivery_only?: boolean;
   status: KitchenTicketItemStatus;
   notes?: string | null;
   product?: KitchenTicketProductRef;
@@ -232,6 +237,8 @@ export interface KitchenTicket {
      */
     table_note?: string | null;
     users?: { first_name: string; last_name: string } | null;
+    /** HOTFIX 18-dic: mesero que abrió la orden (usuario creador). */
+    users_orders_created_by?: { first_name: string | null; last_name: string | null } | null;
     /**
      * QUI-1192 — station attention that owns the order (its account fires
      * like a table). The KDS labels the ticket "Estación <nombre>".

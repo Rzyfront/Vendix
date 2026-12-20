@@ -4242,6 +4242,8 @@ export class ProductsService {
       preparation_time_minutes: product.preparation_time_minutes,
       kds_id: product.kds_id,
       kds: product.kds,
+      // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
+      kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la
@@ -5163,8 +5165,16 @@ export class ProductsService {
             }
             // P1-4 — misma regla de combinación que el create, ANTES de tocar
             // las asignaciones (ids vacíos = limpiar, siempre válido).
+            // C3 (Parte C): las asignaciones actuales se leen ANTES del
+            // validador para que una ICA legada que el producto ya tenía no
+            // falle al editar (solo se rechazan las ICA nuevas; D6).
+            const previous = await prisma.product_tax_assignments.findMany({
+              where: { product_id: id },
+              select: { tax_category_id: true, is_inclusive: true },
+            });
             assertProductTaxComboValid(tax_categories, {
               storeId: existingProduct.store_id,
+              existingTaxCategoryIds: previous.map((a) => a.tax_category_id),
             });
             // F4 — resolver tax_type de las categorías para bloquear IVA en
             // comercios no responsables antes de escribir las asignaciones.
@@ -5176,10 +5186,6 @@ export class ProductsService {
                 tc,
               ]),
             );
-            const previous = await prisma.product_tax_assignments.findMany({
-              where: { product_id: id },
-              select: { tax_category_id: true, is_inclusive: true },
-            });
             const previousById = new Map<number, boolean>(
               previous.map(
                 (a): [number, boolean] => [a.tax_category_id, a.is_inclusive],
@@ -8124,6 +8130,21 @@ export class ProductsService {
         : Promise.resolve(null),
     ]);
     return { slug, sku, barcodeProduct, barcodeVariant };
+  }
+
+  /**
+   * Catálogo activo de unidades de medida (`units_of_measure`, global) para
+   * validar `stock_unit` en `create_product`. Devuelve solo los campos
+   * necesarios para resolver el código/nombre y verificar elegibilidad de stock.
+   */
+  async listActiveStockUomsForAgent(): Promise<
+    Array<{ id: number; code: string; name: string; is_stock_eligible: boolean }>
+  > {
+    return this.prisma.units_of_measure.findMany({
+      where: { is_active: true },
+      select: { id: true, code: true, name: true, is_stock_eligible: true },
+      orderBy: [{ dimension: 'asc' }, { factor_to_base: 'asc' }],
+    });
   }
 
   private async resolvePosScope(

@@ -24,6 +24,7 @@ import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
+import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { AddressesService } from '../addresses/addresses.service';
 import { CreateCustomerLocationDto } from '../addresses/dto';
 import {
@@ -99,6 +100,15 @@ export class CustomersController {
       req.user.store_id,
       dto,
     );
+    // QUI-1217: the permissions the cashier captured (absent = unchanged).
+    if (result.customer?.id) {
+      await this.customersService.recordCustomerConsent(
+        req.user.store_id,
+        result.customer.id,
+        dto,
+        dto.consent_source ?? 'pos',
+      );
+    }
     return this.responseService.success(
       result,
       result.was_created
@@ -247,15 +257,18 @@ export class CustomersController {
 
   /**
    * Nueva ubicación/establecimiento de un cliente existente (mismo NIT o
-   * cédula, otra sede). Enlaza el cliente a la tienda si hacía falta y no
-   * duplica una dirección ya registrada.
+   * cédula, otra sede). El cliente ya debe estar en la tienda; no duplica una
+   * dirección ya registrada.
    */
   @Post(':id/locations')
   @Permissions('store:customers:update')
   async addLocation(
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateCustomerLocationDto,
   ) {
+    if (!req.user.store_id) throw new Error('Store context required');
+    await this.customersService.assertStoreCustomer(req.user.store_id, id);
     const result = await this.addressesService.addCustomerLocation(id, dto);
     return this.responseService.success(
       result,
@@ -294,6 +307,27 @@ export class CustomersController {
     return this.responseService.success(result);
   }
 
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS. Mismo permiso
+   * y misma escritura que `PATCH :id`, más el bloqueo del registro compartido
+   * «Consumidor final» (ver `CustomersService.quickEdit`). La tienda sale del
+   * JWT, nunca del cuerpo.
+   */
+  @Patch(':id/quick-edit')
+  @Permissions('store:customers:update')
+  quickEdit(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() updateCustomerDto: UpdateCustomerDto,
+  ) {
+    if (!req.user.store_id) throw new Error('Store context required');
+    return this.customersService.quickEdit(
+      req.user.store_id,
+      id,
+      updateCustomerDto,
+    );
+  }
+
   @Patch(':id')
   @Permissions('store:customers:update')
   update(
@@ -321,7 +355,13 @@ export class CustomersController {
 
   @Get('stats/store/:storeId')
   @Permissions('store:customers:read')
-  async getCustomerStats(@Param('storeId', ParseIntPipe) storeId: number) {
+  async getCustomerStats(
+    @Param('storeId', ParseIntPipe) storeId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    if (storeId !== req.user.store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_FIND_001);
+    }
     try {
       const result = await this.customersService.getStats(storeId);
       return this.responseService.success(

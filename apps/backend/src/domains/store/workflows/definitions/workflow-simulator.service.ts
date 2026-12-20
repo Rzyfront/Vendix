@@ -10,10 +10,12 @@ import {
   isAutoAiStage,
   isHumanStage,
   normalizeDefinition,
+  resolveAgentTransition,
   resolveTransition,
   stageFormKeys,
   stageOutcomes,
-  startStage,
+  triggerLabel,
+  triggerStage,
   validateFormValues,
   WorkflowExprOptions,
 } from '@common/workflows/contract';
@@ -34,6 +36,8 @@ const WATERMARK = 'SIMULACIÓN';
 const SIM_REFERENCE = 'SIM-0001';
 
 export interface SimulateInput {
+  /** QUI-1258: id of the trigger to start from; absent = «Inicio manual» (or the start stage). Only without `state`. */
+  trigger_id?: string;
   state?: { stage_key: string; data: Record<string, unknown> };
   outcome?: string;
   values?: Record<string, unknown>;
@@ -125,6 +129,28 @@ export function describeAssignee(a: WorkflowAssigneeDef | undefined): {
 export const AI_SIMULATOR_NOTE =
   'El simulador no llama a la IA: usa los datos de prueba';
 
+/**
+ * QUI-1215: the simulator never runs the «Responder con IA» turn; the person
+ * picks how it ends. The stage's own test shows what the AI would receive.
+ */
+export const AGENT_SIMULATOR_NOTE =
+  'El simulador no llama a la IA ni envía mensajes: elige cómo termina el turno. Para ver qué recibiría la IA, usa «Probar con un mensaje de ejemplo» en el paso.';
+
+/**
+ * Same resolution as the engine: an `ai_agent` outcome without a branch of
+ * its own follows the main path (`replied`), like `workflow-tick.service.ts`.
+ */
+function transitionOf(
+  stage: WorkflowStageDef,
+  outcome: string,
+  data: Record<string, unknown>,
+  def: WorkflowDefinitionV1,
+) {
+  return stage.type === 'ai_agent'
+    ? resolveAgentTransition(stage, outcome, data, def.fields)
+    : resolveTransition(stage, outcome, data, def.fields);
+}
+
 function emptyResult(): SimulationResult {
   return {
     valid: true,
@@ -202,8 +228,11 @@ function runSimulation(
   let current: WorkflowStageDef | undefined;
 
   if (!input.state) {
-    // Start: the would-be first stage, its on_enter hooks and task.
-    current = startStage(def);
+    // Start: the stage where the trigger enters, its on_enter hooks and task.
+    const trigger =
+      def.triggers?.find((t) => input.trigger_id !== undefined && t.id === input.trigger_id) ??
+      def.triggers?.find((t) => t.kind === 'manual');
+    current = triggerStage(def, trigger);
     if (!current) {
       res.no_transition = true;
       return res;
@@ -216,6 +245,11 @@ function runSimulation(
     collectEntry(res, current, enter.notifies);
     res.actions.push(...enter.vendix);
     recordStep(res, current, data);
+    if (trigger && 'map' in trigger && Object.keys(trigger.map ?? {}).length > 0) {
+      res.notes.push(
+        `El simulador no recibe datos reales: los campos que llena «${triggerLabel(trigger)}» empiezan vacíos.`,
+      );
+    }
   } else {
     current = findStage(def, input.state.stage_key);
     if (!current) {
@@ -263,7 +297,7 @@ function runSimulation(
     }
     const transition = guard?.redirect_to
       ? { to: guard.redirect_to, on: outcome }
-      : resolveTransition(current, outcome, data, def.fields);
+      : transitionOf(current, outcome, data, def);
     if (!transition) res.no_transition = true;
     else {
       res.transition = {
@@ -339,7 +373,7 @@ function runSimulation(
     }
     const t = guard?.redirect_to
       ? { to: guard.redirect_to }
-      : resolveTransition(current, outcome, data, def.fields);
+      : transitionOf(current, outcome, data, def);
     if (!t) {
       res.no_transition = true;
       break;
@@ -434,6 +468,9 @@ function collectEntry(
   res.notifications.push(...notifyList(notifies));
   if (stage.type === 'ai' && !res.notes.includes(AI_SIMULATOR_NOTE)) {
     res.notes.push(AI_SIMULATOR_NOTE);
+  }
+  if (stage.type === 'ai_agent' && !res.notes.includes(AGENT_SIMULATOR_NOTE)) {
+    res.notes.push(AGENT_SIMULATOR_NOTE);
   }
   if (isHumanStage(stage)) {
     res.tasks.push({

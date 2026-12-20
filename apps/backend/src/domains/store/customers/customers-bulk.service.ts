@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ConsentPermissions } from './consent/customer-consent';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { CustomersService } from './customers.service';
 import { AddressesService } from '../addresses/addresses.service';
@@ -121,6 +122,8 @@ export class CustomersBulkService {
       'Código DANE',
       'País',
       'Teléfono Sede',
+      'Permiso Comunicación',
+      'Publicidad Inteligente',
     ];
 
     // Cada columna es texto (ejemplos). `key === header` para que las filas de
@@ -231,6 +234,8 @@ export class CustomersBulkService {
         'Código DANE': '05001',
         País: 'CO',
         'Teléfono Sede': '6041234567',
+        'Permiso Comunicación': 'Sí',
+        'Publicidad Inteligente': 'Sí',
       },
       {
         Correo: '',
@@ -250,6 +255,8 @@ export class CustomersBulkService {
         'Código DANE': '11001',
         País: 'CO',
         'Teléfono Sede': '6017654321',
+        'Permiso Comunicación': 'No',
+        'Publicidad Inteligente': 'No',
       },
     ];
 
@@ -339,6 +346,18 @@ export class CustomersBulkService {
       {
         Campo: 'Teléfono Sede',
         Descripción: 'Teléfono de contacto de la ubicación',
+        Obligatorio: 'No',
+      },
+      {
+        Campo: 'Permiso Comunicación',
+        Descripción:
+          'Sí / No · El cliente acepta recibir novedades y promociones por WhatsApp, SMS y correo. Vacío = sin dato.',
+        Obligatorio: 'No',
+      },
+      {
+        Campo: 'Publicidad Inteligente',
+        Descripción:
+          'Sí / No · El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe. Vacío = sin dato.',
         Obligatorio: 'No',
       },
       { Campo: '', Descripción: '', Obligatorio: '' },
@@ -532,14 +551,33 @@ export class CustomersBulkService {
       ): Promise<void> => {
         try {
           const created = await addLocation(customerId);
-          if (created) {
+          // QUI-1217: the row's permissions also apply to the existing customer.
+          // After the location: that is what links a customer of another store
+          // to this one, and permissions are only saved for linked customers.
+          const consentError = await this.applyExistingCustomerConsent(
+            storeId,
+            customerId,
+            customerData,
+          ).then(
+            () => null,
+            (error: unknown) => this.errorMessage(error),
+          );
+          if (created) locationsAdded++;
+          if (consentError !== null) {
+            results.push({
+              customer: { id: customerId },
+              status: 'warning',
+              message: `${created ? 'Ubicación agregada' : 'Ubicación ya registrada'}, pero los permisos de contacto no se pudieron guardar: ${consentError}`,
+              row_number: rowNum,
+            });
+            warnings++;
+          } else if (created) {
             results.push({
               customer: { id: customerId },
               status: 'location_added',
               message: 'Ubicación agregada al cliente existente',
               row_number: rowNum,
             });
-            locationsAdded++;
           } else {
             results.push({
               customer: { id: customerId },
@@ -576,7 +614,7 @@ export class CustomersBulkService {
         }
 
         // Mismo documento ya visto en este archivo/envío o ya existente en la
-        // organización, y la fila trae dirección: es otra ubicación.
+        // tienda, y la fila trae dirección: es otra ubicación.
         if (withAddress && docKey) {
           let existingId = customerIdByDoc.get(docKey);
           if (existingId === undefined && organizationId) {
@@ -585,6 +623,7 @@ export class CustomersBulkService {
                 organizationId,
                 docKey.split(':')[1],
                 docKey.split(':')[0],
+                storeId,
               );
             if (existing?.id) existingId = existing.id;
           }
@@ -644,14 +683,55 @@ export class CustomersBulkService {
 
         // Carrera / otra página: el documento ya existe y la fila trae
         // dirección → es una ubicación nueva, no un duplicado.
+        // QUI-1265: también si es la misma persona (mismo correo Y documento)
+        // que ya es cliente de otra tienda: se agrega a esta sin duplicarla.
+        // `in_store` solo viene si es cliente: el personal no se agrega.
+        const owner = details?.existing_customer as
+          | { in_store?: boolean }
+          | undefined;
+        const sameIdentity =
+          details?.kind === 'email' &&
+          owner?.in_store === false &&
+          !!docKey &&
+          typeof details.existing_customer_id === 'number' &&
+          (await this.customersService
+            .customerHasDocument(
+              details.existing_customer_id,
+              docKey.split(':')[0],
+              docKey.split(':')[1],
+            )
+            .catch(() => false));
         if (
           errorCode === 'SYS_CONFLICT_001' &&
-          details?.kind === 'document' &&
+          (details?.kind === 'document' || sameIdentity) &&
           withAddress &&
           typeof details.existing_customer_id === 'number'
         ) {
           if (docKey) customerIdByDoc.set(docKey, details.existing_customer_id);
           await reportExistingCustomerLocation(details.existing_customer_id);
+          continue;
+        }
+
+        // QUI-1217 (decisión 6, «manual o masivo»): sin dirección, una fila de
+        // un cliente que ya existe en esta tienda y trae permisos actualiza
+        // esos permisos (p. ej. una lista de bajas) en vez de fallar.
+        if (
+          errorCode === 'SYS_CONFLICT_001' &&
+          typeof details?.existing_customer_id === 'number' &&
+          (await this.applyExistingCustomerConsent(
+            storeId,
+            details.existing_customer_id,
+            customerData,
+          ).catch(() => false))
+        ) {
+          results.push({
+            customer: { id: details.existing_customer_id },
+            status: 'warning',
+            message: 'El cliente ya existía: se actualizaron sus permisos de contacto',
+            row_number: rowNum,
+          });
+          warnings++;
+          successful++;
           continue;
         }
 
@@ -699,6 +779,39 @@ export class CustomersBulkService {
     };
   }
 
+  /** Permissions the row carries (empty cell = unchanged / no data). */
+  private rowPermissions(customer: BulkCustomerItemDto): ConsentPermissions {
+    const permissions: ConsentPermissions = {};
+    if (typeof customer.contact_consent === 'boolean') {
+      permissions.contact_consent = customer.contact_consent;
+    }
+    if (typeof customer.smart_ads_consent === 'boolean') {
+      permissions.smart_ads_consent = customer.smart_ads_consent;
+    }
+    return permissions;
+  }
+
+  /**
+   * QUI-1217: applies the row's permissions to a customer that already
+   * exists. Only a customer of THIS store is touched (scoped lookup); returns
+   * whether the permissions were applied.
+   */
+  private async applyExistingCustomerConsent(
+    storeId: number,
+    customerId: number,
+    customer: BulkCustomerItemDto,
+  ): Promise<boolean> {
+    const permissions = this.rowPermissions(customer);
+    if (!Object.keys(permissions).length) return false;
+    const link = await this.prisma.store_users.findFirst({
+      where: { store_id: storeId, user_id: customerId },
+      select: { id: true },
+    });
+    if (!link) return false;
+    await this.customersService.recordCustomerConsent(storeId, customerId, permissions, 'import');
+    return true;
+  }
+
   private hasAddress(customer: BulkCustomerItemDto): boolean {
     return !!customer.address_line_1?.trim();
   }
@@ -732,6 +845,9 @@ export class CustomersBulkService {
     if (customer.verification_digit?.trim()) {
       dto.verification_digit = customer.verification_digit.trim();
     }
+    // QUI-1217: permissions from the file (empty cell = unchanged / no data).
+    Object.assign(dto, this.rowPermissions(customer));
+    dto.consent_source = 'import';
     return dto as unknown as Parameters<CustomersService['create']>[1];
   }
 

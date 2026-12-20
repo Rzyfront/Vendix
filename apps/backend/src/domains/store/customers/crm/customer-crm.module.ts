@@ -19,6 +19,7 @@ import { CustomerDataSheetController } from './data-sheet/customer-data-sheet.co
 import { CustomerDataSheetService } from './data-sheet/customer-data-sheet.service';
 import { CustomerCrmController } from './profile/customer-crm.controller';
 import { CustomerCrmService } from './profile/customer-crm.service';
+import { CustomerCrmOutreachService } from './profile/customer-crm-outreach.service';
 import { CrmTagsController } from './tags/crm-tags.controller';
 import { CrmTagsService } from './tags/crm-tags.service';
 import { CrmTasksController } from './tasks/crm-tasks.controller';
@@ -28,6 +29,8 @@ import { ReminderSourceRegistry } from '../../notifications/reminders/reminder-s
 import { CrmPipelineController } from './pipeline/crm-pipeline.controller';
 import { CrmPipelineService } from './pipeline/crm-pipeline.service';
 import { CrmStageTemplatesService } from './pipeline/crm-stage-templates.service';
+import { CrmPipelineConfigService } from './pipeline/crm-pipeline-config.service';
+import { CrmOpportunityAttachmentsService } from './pipeline/crm-opportunity-attachments.service';
 import { CrmQuotationListener } from './pipeline/crm-quotation.listener';
 import { CrmSegmentsController } from './segments/crm-segments.controller';
 import { CrmSegmentsService } from './segments/crm-segments.service';
@@ -105,6 +108,7 @@ function loadAIChatModule(): typeof AIChatModule {
   ],
   providers: [
     CustomerCrmService,
+    CustomerCrmOutreachService,
     CrmTagsService,
     CrmTasksService,
     // Recordatorios de tareas (por vencer, vencida, escalamiento, resumen):
@@ -112,6 +116,8 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmTaskReminderSource,
     CrmPipelineService,
     CrmStageTemplatesService,
+    CrmPipelineConfigService,
+    CrmOpportunityAttachmentsService,
     CustomerDataSheetService,
     CrmQuotationListener,
     CrmSegmentQueryService,
@@ -131,7 +137,16 @@ function loadAIChatModule(): typeof AIChatModule {
   // CustomerCrmService: the Flujos action "asignar etiqueta" uses setTags.
   // CrmSegmentQueryService: el listado de clientes (CustomersController) filtra
   // por segmento con la MISMA evaluacion de reglas que campanas y segmentos.
-  exports: [CrmTasksService, CustomerCrmService, CrmSegmentQueryService, WhatsappTemplatesService],
+  // QUI-1225 (F3): pipeline and segment members back the CRM nodes of the flows.
+  exports: [
+    CrmTasksService,
+    CustomerCrmService,
+    CrmSegmentQueryService,
+    WhatsappTemplatesService,
+    CrmPipelineService,
+    // QUI-1215: etiquetas y segmentos del cliente para los filtros del disparador de WhatsApp.
+    CrmSegmentMembersService,
+  ],
 })
 export class CustomerCrmModule implements OnModuleInit {
   constructor(

@@ -7,6 +7,11 @@ import { QrService } from '@common/services/qr.service';
 import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import { SettingsService } from '../settings/settings.service';
+import {
+  assertTableSessionSettled,
+  blocksCloseWithoutPayment,
+} from './utils/table-unpaid-balance.util';
 import {
   BulkCreateTablesDto,
   CreateTableDto,
@@ -32,6 +37,8 @@ export interface FloorMapTable {
   pos_y: number | null;
   created_at: Date | null;
   updated_at: Date | null;
+  /** Ids de los meseros asignados a la mesa (pivote `table_waiters`). */
+  waiter_user_ids: number[];
   active_session: {
     id: number;
     order_id: number;
@@ -45,6 +52,12 @@ export interface FloorMapTable {
     paid_at: Date | null;
     closed_at: Date | null;
     guest_count: number | null;
+    /**
+     * QUI-1316 — a quién pertenece la cuenta, para la tarjeta del plano: el
+     * alias de la mesa o el nombre del cliente registrado. `null` cuando la
+     * cuenta es de consumidor final.
+     */
+    customer_label: string | null;
   } | null;
   effective_status: TableStatus;
   pending_bookings?: Array<{
@@ -109,6 +122,25 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Trae con cada mesa los ids de sus meseros asignados. */
+const TABLE_WAITERS_INCLUDE = {
+  table_waiters: {
+    select: { user_id: true },
+    orderBy: { id: 'asc' },
+  },
+} satisfies Prisma.tablesInclude;
+
+/**
+ * Ids del pivote para exponerlos como `waiter_user_ids`, el mismo campo que
+ * recibe el guardado. Sin él, el formulario de la mesa abre sin meseros y al
+ * guardar borra los que ya estaban.
+ */
+function toWaiterUserIds(
+  waiters: Array<{ user_id: number }> | null | undefined,
+): number[] {
+  return (waiters ?? []).map((tw) => tw.user_id);
+}
+
 /** Respuesta de `GET /store/tables/:id/qr`. */
 export interface TableQrResult {
   public_url: string;
@@ -145,6 +177,7 @@ export class TablesService {
     private readonly qrService: QrService,
     private readonly notificationsSseService?: NotificationsSseService,
     private readonly s3Service?: S3Service,
+    private readonly settingsService?: SettingsService,
   ) {}
 
   // ------------------------------------------------------------------ helpers
@@ -170,6 +203,30 @@ export class TablesService {
       where: { zone },
       orderBy: [{ name: 'asc' }],
     });
+  }
+
+  /**
+   * QUI-1313 — with «No permitir cerrar mesa sin pago» on, a table is not
+   * freed while the order of its last session still has a balance. An order
+   * that now lives in an OPEN session of another table (transfer, ADR-07
+   * reassignment) is that table's debt, not this one's.
+   */
+  private async assertLastSessionSettled(tableId: number): Promise<void> {
+    if (!this.settingsService) return;
+    const settings = await this.settingsService.getSettings();
+    if (!blocksCloseWithoutPayment(settings)) return;
+    const last = await this.prisma.table_sessions.findFirst({
+      where: { table_id: tableId },
+      orderBy: { opened_at: 'desc' },
+      select: { order_id: true, paid_at: true },
+    });
+    if (!last) return;
+    const openElsewhere = await this.prisma.table_sessions.findFirst({
+      where: { order_id: last.order_id, closed_at: null },
+      select: { id: true },
+    });
+    if (openElsewhere) return;
+    await assertTableSessionSettled(this.prisma, last, 'release');
   }
 
   /**
@@ -522,12 +579,16 @@ export class TablesService {
         skip,
         take: limit,
         orderBy: [{ zone: 'asc' }, { name: 'asc' }],
+        include: TABLE_WAITERS_INCLUDE,
       }),
       this.prisma.tables.count({ where }),
     ]);
 
     return {
-      data,
+      data: data.map(({ table_waiters, ...table }) => ({
+        ...table,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
+      })),
       meta: {
         total,
         page,
@@ -539,8 +600,11 @@ export class TablesService {
 
   async findOne(id: number) {
     const table = await this.getById(id);
-    const active_session = await this.getActiveSession(id);
-    return { ...table, active_session };
+    const [active_session, waiter_user_ids] = await Promise.all([
+      this.getActiveSession(id),
+      this.getAssignedWaiterUserIds(id),
+    ]);
+    return { ...table, waiter_user_ids, active_session };
   }
 
   // --------------------------------------------------------------- QR por mesa
@@ -751,7 +815,7 @@ export class TablesService {
 
   async update(id: number, dto: UpdateTableDto) {
     const storeId = this.requireStoreId();
-    await this.getById(id);
+    const current = await this.getById(id);
 
     if (dto.name) {
       const dup = await this.prisma.tables.findFirst({
@@ -778,6 +842,13 @@ export class TablesService {
           ErrorCodes.TABLE_INVALID_STATUS,
           `La mesa tiene una cuenta abierta; no puede marcarse como "${dto.status}"`,
         );
+      }
+      // QUI-1313 — liberar (de ocupada/en limpieza a libre/reservada) una
+      // mesa cuya última cuenta tiene saldo, con «No permitir cerrar mesa sin
+      // pago» activo. Una mesa que ya está libre o reservada no se libera:
+      // cambiarla entre esos dos estados no bloquea nada.
+      if (current.status === 'occupied' || current.status === 'cleaning') {
+        await this.assertLastSessionSettled(id);
       }
     }
 
@@ -857,6 +928,29 @@ export class TablesService {
    * `effective_status` — `occupied` if a session is open, else the
    * table's persisted `status`.
    */
+  /**
+   * QUI-1316 — etiqueta de la cuenta: el alias gana (la mesa se abrió con un
+   * nombre de referencia) y si no, el nombre del cliente registrado. Cliente y
+   * alias son excluyentes en la orden (CHECK `orders_customer_xor_alias`).
+   */
+  private static accountLabel(
+    order:
+      | {
+          customer_alias: string | null;
+          users: { first_name: string | null; last_name: string | null } | null;
+        }
+      | null
+      | undefined,
+  ): string | null {
+    const alias = order?.customer_alias?.trim();
+    if (alias) return alias;
+    const name = [order?.users?.first_name, order?.users?.last_name]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join(' ');
+    return name || null;
+  }
+
   async floorMap(): Promise<FloorMapTable[]> {
     const storeId = this.requireStoreId();
 
@@ -864,6 +958,7 @@ export class TablesService {
     // floor). Operators with >500 tables can add a `?zone=` filter later.
     const tables = await this.prisma.tables.findMany({
       orderBy: [{ zone: 'asc' }, { name: 'asc' }],
+      include: TABLE_WAITERS_INCLUDE,
     });
 
     if (tables.length === 0) {
@@ -883,6 +978,13 @@ export class TablesService {
       orderBy: { opened_at: 'desc' },
       include: {
         opener: { select: { id: true, first_name: true, last_name: true } },
+        // QUI-1316 — alias o cliente de la cuenta para la tarjeta de la mesa.
+        order: {
+          select: {
+            customer_alias: true,
+            users: { select: { first_name: true, last_name: true } },
+          },
+        },
       },
     });
 
@@ -917,10 +1019,16 @@ export class TablesService {
       bookingsByTable.set(b.table_id!, arr);
     }
 
-    return tables.map((t): FloorMapTable => {
+    return tables.map((row): FloorMapTable => {
+      // El cliente con scope devuelve `any`: sin este tipo, el resto de la
+      // desestructuración pierde los campos de la mesa.
+      const { table_waiters, ...t } = row as FloorMapTable & {
+        table_waiters?: Array<{ user_id: number }>;
+      };
       const active = activeByTable.get(t.id) ?? null;
       return {
         ...t,
+        waiter_user_ids: toWaiterUserIds(table_waiters),
         active_session: active
           ? {
               id: active.id,
@@ -937,6 +1045,7 @@ export class TablesService {
               paid_at: active.paid_at,
               closed_at: active.closed_at,
               guest_count: active.guest_count,
+              customer_label: TablesService.accountLabel(active.order),
             }
           : null,
         effective_status: active ? 'occupied' : (t.status as TableStatus),

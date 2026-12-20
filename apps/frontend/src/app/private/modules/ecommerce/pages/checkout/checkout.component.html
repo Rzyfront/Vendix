@@ -94,6 +94,19 @@
   } @else {
     <div class="checkout-content">
       <div class="checkout-main">
+        <!-- QUI-1227 (decisión 12): datos del comprador sin cuenta, en el
+             paso 1 y sin ventana. Se oculta (no se destruye) en los demás
+             pasos para no perder lo escrito al ir y volver. -->
+        @if (!is_authenticated()) {
+          <div class="checkout-guest" [style.display]="step() === 1 ? null : 'none'">
+            <app-guest-checkout-form
+              [requireEmail]="guestRequiresEmail()"
+              [invoicingEnabled]="invoicingEnabled()"
+              (phoneChange)="onGuestPhoneChange($event)"
+              (edited)="error_message.set('')"
+            />
+          </div>
+        }
         <!-- Step 1: Entrega delivery-first (hidden for service-only carts).
              Primero el modo (domicilio/recoger según lo que la tienda
              expone); la dirección solo se pide para domicilio (C.2). -->
@@ -179,10 +192,10 @@
                   <div
                     class="payment-card"
                     [class.selected]="selected_delivery() === 'home'"
-                    (click)="selectDelivery('home')"
-                    (keydown.enter)="selectDelivery('home')"
+                    (click)="chooseHomeDelivery()"
+                    (keydown.enter)="chooseHomeDelivery()"
                     (keydown.space)="
-                      $event.preventDefault(); selectDelivery('home')
+                      $event.preventDefault(); chooseHomeDelivery()
                     "
                     tabindex="0"
                     role="radio"
@@ -237,7 +250,7 @@
             }
 
             @if (selected_delivery() === 'home') {
-            <h2 class="delivery-subhead">Dirección de Envío</h2>
+            <h2 #deliveryAddressTitle class="delivery-subhead" tabindex="-1">Dirección de Envío</h2>
 
             <app-customer-address-picker
               [addresses]="addresses()"
@@ -407,6 +420,8 @@
                   [required]="true"
                 ></app-input>
 
+                <!-- Invitado: la entrega usa el «Número de celular» de «Tus datos». -->
+                @if (is_authenticated()) {
                 <app-input
                   label="Teléfono"
                   formControlName="phone_number"
@@ -416,6 +431,7 @@
                   [error]="getFieldError('phone_number')"
                   [required]="true"
                 ></app-input>
+                }
 
                 <app-input
                   label="Apartamento, oficina, etc. (opcional)"
@@ -638,7 +654,7 @@
         <!-- Booking Step: shown only when cart has bookable services -->
         @if (bookingStep !== null && step() === bookingStep) {
           <div class="checkout-section">
-            <h2>Reserva de Horario</h2>
+            <h2 data-guide="booking">Reserva de Horario</h2>
 
             <!-- Inline address picker — replica el step "Dirección" del
                  checkout de productos. La MODALIDAD (A domicilio / En el
@@ -957,7 +973,7 @@
             @if (!cartHasOnlyServices) {
               <app-fulfillment-slot-picker
                 [value]="scheduled_slot()?.start ?? null"
-                [title]="cartHasOptions ? 'Día y hora de entrega (obligatorio: tu pedido tiene adiciones)' : 'Día y hora de entrega'"
+                title="Día y hora de entrega"
                 (slotChange)="scheduled_slot.set($event)"
               />
             }
@@ -1009,7 +1025,7 @@
               @if (
                 selected_delivery() === 'home' && shippableOptions().length > 1
               ) {
-                <h2 class="delivery-subhead">Elige el envío</h2>
+                <h2 class="delivery-subhead" data-guide="shipping">Elige el envío</h2>
                 <div class="payment-list">
                   @for (option of shippableOptions(); track option.id) {
                     <div
@@ -1117,7 +1133,7 @@
               }
             }
 
-            <h2>Método de Pago</h2>
+            <h2 data-guide="payment">Método de Pago</h2>
 
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
@@ -1152,7 +1168,16 @@
                     @if (method.type === 'cash') {
                       <span class="payment-subtitle">Pagas al retirar en el local</span>
                     }
+                    @if (method.type === 'voucher') {
+                      <span class="payment-subtitle">{{ voucherPaymentHint() }}</span>
+                      @if (selected_payment_method_id() === method.id) {
+                        @for (line of voucherInstructions(method); track $index) {
+                          <span class="payment-subtitle whitespace-pre-line">{{ line }}</span>
+                        }
+                      }
+                    }
                     @if (
+                      method.type === 'bank_transfer' &&
                       selected_payment_method_id() === method.id &&
                       payment_receipt_file()
                     ) {
@@ -1271,6 +1296,41 @@
                   placeholder="Instrucciones especiales para la entrega..."
                 ></textarea>
               </div>
+
+              <!-- QUI-1217: permisos de contacto, ahora también para el
+                   invitado (antes vivían en la ventana de invitado). -->
+              <div class="consent-section">
+                <div class="consent-row">
+                  <app-toggle
+                    [checked]="contact_consent.value()"
+                    [ariaLabel]="consentCopy.contact.label"
+                    (changed)="contact_consent.set($event)"
+                  />
+                  <div class="consent-text">
+                    <span class="consent-label">{{
+                      consentCopy.contact.label
+                    }}</span>
+                    <span class="consent-hint">{{
+                      consentCopy.contact.description
+                    }}</span>
+                  </div>
+                </div>
+                <div class="consent-row">
+                  <app-toggle
+                    [checked]="smart_ads_consent.value()"
+                    [ariaLabel]="consentCopy.smartAds.label"
+                    (changed)="smart_ads_consent.set($event)"
+                  />
+                  <div class="consent-text">
+                    <span class="consent-label">{{
+                      consentCopy.smartAds.label
+                    }}</span>
+                    <span class="consent-hint">{{
+                      consentCopy.smartAds.description
+                    }}</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         }
@@ -1309,58 +1369,7 @@
 
             <hr />
 
-            <div class="summary-row">
-              <span>Subtotal</span>
-              <span>{{
-                ((cart()!.promotion_discount ?? 0) > 0
-                  ? (cart()!.promotional_subtotal ?? cart()!.subtotal)
-                  : cart()!.subtotal) + rental_quote_delta() | currency
-              }}</span>
-            </div>
-            @if (
-              cart()!.promotion_discount != null &&
-              cart()!.promotion_discount! > 0
-            ) {
-              <div class="summary-row summary-row--discount">
-                <span class="flex items-center gap-1">
-                  <app-icon
-                    name="tag"
-                    [size]="14"
-                    class="text-success"
-                  ></app-icon>
-                  <span>Descuento por promociones</span>
-                </span>
-                <span class="text-success"
-                  >-{{ cart()!.promotion_discount | currency }}</span
-                >
-              </div>
-            }
-            @if (cartCouponCode()) {
-              <div class="summary-row summary-row--discount">
-                <span class="flex items-center gap-1">
-                  <app-icon
-                    name="ticket"
-                    [size]="14"
-                    class="text-primary"
-                  ></app-icon>
-                  <span>Cupón {{ cartCouponCode() }}</span>
-                </span>
-                <span class="text-primary"
-                  >-{{ couponDiscount() | currency }}</span
-                >
-              </div>
-            }
-            @if (!cartHasOnlyServices) {
-              <div class="summary-row">
-                <span>Envío</span>
-                <span>{{
-                  shippingDisplay() === "Gratis" ||
-                  shippingDisplay() === "Pendiente"
-                    ? shippingDisplay()
-                    : (shippingCost() | currency)
-                }}</span>
-              </div>
-            }
+            <ng-container [ngTemplateOutlet]="summaryRowsTpl" />
 
             <div class="summary-coupon">
               <app-input
@@ -1411,28 +1420,17 @@
               }
             </div>
 
-            <hr />
-
-            <div
-              class="summary-row total"
-              data-testid="checkout-total"
-            >
-              <span>Total estimado</span>
-              <span>{{
-                (cart()!.promotional_subtotal ?? cart()!.subtotal) +
-                  rental_quote_delta() +
-                  shippingCostForTotal() -
-                  couponDiscount() | currency
-              }}</span>
-            </div>
+            <ng-container
+              [ngTemplateOutlet]="summaryTotalTpl"
+              [ngTemplateOutletContext]="{ scope: 'checkout' }"
+            />
           }
         </div>
 
         <!-- Botonera de acciones: vive debajo de la card de resumen para que
              Continuar / Confirmar queden siempre visibles junto al total.
-             Es el MISMO nodo en desktop y mobile (CSS la reposiciona a la
-             barra fija inferior en <=1023px), asi que el aviso de abajo
-             tambien aparece en ambos sin logica duplicada. -->
+             Solo escritorio: por debajo de 1024px la reemplaza la barra fija
+             (app-store-bottom-bar, al final), con las mismas acciones. -->
         <div class="checkout-actions checkout-actions--summary">
           @if (
             step() === 1 &&
@@ -1481,22 +1479,8 @@
               size="lg"
               [fullWidth]="true"
               (clicked)="nextStep()"
-              [loading]="crossSellChecking()"
-              [disabled]="
-                (bookingStep !== null &&
-                  step() === bookingStep &&
-                  !allBookingSlotsSelected) ||
-                (step() === paymentStep &&
-                  !cartHasOnlyServices &&
-                  shipping_options().length === 0) ||
-                (step() === paymentStep &&
-                  !cartHasOnlyServices &&
-                  selected_delivery() === 'home' &&
-                  selected_shipping_option_id == null) ||
-                (step() === 1 &&
-                  !cartHasOnlyServices &&
-                  !canProceedFromAddressStep())
-              "
+              [loading]="primaryAction().loading"
+              [disabled]="primaryAction().disabled"
             >
               Continuar
               <app-icon slot="icon" name="arrow-right" [size]="16"></app-icon>
@@ -1507,8 +1491,8 @@
               size="lg"
               [fullWidth]="true"
               (clicked)="placeOrder()"
-              [loading]="is_submitting() || wompiWidgetLoading()"
-              [disabled]="is_submitting() || wompiWidgetLoading() || !canConfirmOrder()"
+              [loading]="primaryAction().loading"
+              [disabled]="primaryAction().disabled"
               [title]="
                 !cartHasOnlyServices && shipping_options().length === 0
                   ? 'No hay opciones de envío para esta ubicación'
@@ -1518,23 +1502,145 @@
               @if (!is_submitting() && !wompiWidgetLoading()) {
                 <app-icon
                   slot="icon"
-                  [name]="isWompiPayment() ? 'shield-check' : 'check'"
+                  [name]="primaryAction().icon"
                   [size]="16"
                 ></app-icon>
               }
-              {{
-                is_submitting() || wompiWidgetLoading()
-                  ? "Procesando..."
-                  : isWompiPayment()
-                    ? "Pagar con Wompi"
-                    : (cartHasOnlyServices && cartHasBookableServices ? "Confirmar Reserva" : "Confirmar Pedido")
-              }}
+              {{ primaryAction().label }}
             </app-button>
           }
           </div>
         </div>
       </div>
     </div>
+
+    <!-- Filas del resumen: las mismas en la tarjeta y en el cajón de la barra. -->
+    <ng-template #summaryRowsTpl>
+      <div class="summary-row">
+        <span>Subtotal</span>
+        <span>{{
+          ((cart()!.promotion_discount ?? 0) > 0
+            ? (cart()!.promotional_subtotal ?? cart()!.subtotal)
+            : cart()!.subtotal) + rental_quote_delta() | currency
+        }}</span>
+      </div>
+      @if (
+        cart()!.promotion_discount != null &&
+        cart()!.promotion_discount! > 0
+      ) {
+        <div class="summary-row summary-row--discount">
+          <span class="flex items-center gap-1">
+            <app-icon
+              name="tag"
+              [size]="14"
+              class="text-success"
+            ></app-icon>
+            <span>Descuento por promociones</span>
+          </span>
+          <span class="text-success"
+            >-{{ cart()!.promotion_discount | currency }}</span
+          >
+        </div>
+      }
+      @if (cartCouponCode()) {
+        <div class="summary-row summary-row--discount">
+          <span class="flex items-center gap-1">
+            <app-icon
+              name="ticket"
+              [size]="14"
+              class="text-primary"
+            ></app-icon>
+            <span>Cupón {{ cartCouponCode() }}</span>
+          </span>
+          <span class="text-primary"
+            >-{{ couponDiscount() | currency }}</span
+          >
+        </div>
+      }
+      @if (!cartHasOnlyServices) {
+        <div class="summary-row">
+          <span>Envío</span>
+          <span>{{
+            shippingDisplay() === "Gratis" ||
+            shippingDisplay() === "Pendiente"
+              ? shippingDisplay()
+              : (shippingCost() | currency)
+          }}</span>
+        </div>
+      }
+    </ng-template>
+
+    <ng-template #summaryTotalTpl let-scope="scope">
+      @if (showTaxBreakdown() && taxIncluded() > 0) {
+        <div class="summary-row" [attr.data-testid]="scope + '-taxes'">
+          <span>Impuestos incluidos</span>
+          <span>{{ taxIncluded() | currency }}</span>
+        </div>
+      }
+
+      <hr />
+
+      <div
+        class="summary-row total"
+        [attr.data-testid]="scope + '-total'"
+      >
+        <span>Total estimado</span>
+        <span>{{ checkoutTotal() | currency }}</span>
+      </div>
+    </ng-template>
+
+    <!-- Celular y tablet (<1024px): la barra de la tienda con las cifras y las
+         acciones del checkout. -->
+    <app-store-bottom-bar
+      [itemCount]="cart()?.item_count ?? 0"
+      [total]="checkoutTotal()"
+      [ctaLabel]="primaryAction().label"
+      [ctaShortLabel]="primaryAction().shortLabel"
+      [ctaIcon]="primaryAction().icon"
+      [ctaLoading]="primaryAction().loading"
+      [ctaDisabled]="primaryAction().disabled"
+      [backLabel]="step() > 1 ? 'Anterior' : 'Volver al carrito'"
+      [linesTemplate]="barLinesTpl"
+      [breakdownTemplate]="barBreakdownTpl"
+      (cta)="runPrimaryAction()"
+      (back)="step() > 1 ? prevStep() : goToCart()"
+    >
+      @if (
+        step() === 1 && !cartHasOnlyServices && shippingBlockedReason();
+        as blockReason
+      ) {
+        <p
+          barAlert
+          class="checkout-block-reason checkout-block-reason--bar"
+          role="status"
+        >
+          <app-icon name="alert-circle" [size]="13"></app-icon>
+          {{ blockReason }}
+        </p>
+      }
+    </app-store-bottom-bar>
+
+    <ng-template #barLinesTpl>
+      @for (line of summary_lines(); track line.key) {
+        <app-order-line-item
+          [item]="line.view"
+          mode="readonly"
+          [compact]="true"
+        />
+      }
+    </ng-template>
+
+    <ng-template #barBreakdownTpl>
+      @if (cart()) {
+        <div class="bar-breakdown">
+          <ng-container [ngTemplateOutlet]="summaryRowsTpl" />
+          <ng-container
+            [ngTemplateOutlet]="summaryTotalTpl"
+            [ngTemplateOutletContext]="{ scope: 'checkout-detail' }"
+          />
+        </div>
+      }
+    </ng-template>
   }
 
   @if (
@@ -1571,12 +1677,6 @@
     [productSlug]="selectedProductSlug()"
     (closed)="quickViewOpen.set(false)"
     (addedToCart)="onQuickViewAddedToCart($event)"
-  />
-
-  <app-guest-checkout-data-modal
-    [invoicingEnabled]="invoicingEnabled()"
-    [requireContact]="cartHasBookableServices && bookingSelections().size > 0"
-    (completed)="onGuestDataCompleted($event)"
   />
 
   <app-payment-instructions-modal

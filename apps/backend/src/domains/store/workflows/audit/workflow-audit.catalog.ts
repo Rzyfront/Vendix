@@ -25,6 +25,8 @@ export const WORKFLOW_AUDIT_ACTIONS = {
   'definition.unarchived': 'definition',
   'definition.access_changed': 'definition',
   'definition.instances_migrated': 'definition',
+  // QUI-1215 (P4 A): owner's order of the flows for the WhatsApp trigger.
+  'definition.priority_changed': 'definition',
   // Decisions on requests.
   'decision.task_completed': 'decision',
   'decision.task_voted': 'decision',
@@ -80,6 +82,7 @@ export const WORKFLOW_AUDIT_ACTION_LABELS: Record<WorkflowAuditAction, string> =
   'definition.unarchived': 'Flujo restaurado',
   'definition.access_changed': 'Permisos del flujo cambiados',
   'definition.instances_migrated': 'Solicitudes migradas a otra versión',
+  'definition.priority_changed': 'Prioridad de los flujos cambiada',
   'decision.task_completed': 'Tarea decidida',
   'decision.task_voted': 'Voto registrado',
   'decision.instance_cancelled': 'Solicitud cancelada',

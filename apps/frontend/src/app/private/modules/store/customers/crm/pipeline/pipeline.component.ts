@@ -14,7 +14,6 @@ import { RouterLink } from '@angular/router';
 import {
   CdkDrag,
   CdkDragDrop,
-  CdkDragHandle,
   CdkDropList,
   CdkDropListGroup,
 } from '@angular/cdk/drag-drop';
@@ -27,17 +26,18 @@ import {
   ConfirmationModalComponent,
   EmptyStateComponent,
   IconComponent,
+  InputComponent,
   InputsearchComponent,
   ListSearchBarComponent,
   ModalComponent,
   OptionsDropdownComponent,
+  SelectorComponent,
   SpinnerComponent,
   StatsComponent,
   StickyHeaderComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import type {
-  DropdownAction,
   FilterConfig,
   FilterValues,
   StickyHeaderActionButton,
@@ -50,34 +50,54 @@ import {
   CrmBoard,
   CrmBoardStage,
   CrmOpportunity,
+  CrmOpportunitySource,
   CrmPerson,
   CrmSegmentOrigin,
+  CRM_DEFAULT_LOST_REASONS,
+  CRM_OPPORTUNITY_SOURCE_LABELS,
+  CrmTag,
   personName,
 } from '../shared/crm.interface';
-import { crmCanSeeAll, formatDateOnly } from '../shared/crm.utils';
+import {
+  crmCanSeeAll,
+  escapeHtml,
+  formatDateOnly,
+  formatDateTime,
+  stageDisplayColor,
+} from '../shared/crm.utils';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import {
   OpportunityFormModalComponent,
   OpportunityModalAction,
 } from './opportunity-form-modal.component';
 import { OpportunityDetailModalComponent } from './opportunity-detail-modal.component';
-import { StageTemplatesModalComponent } from './stage-templates-modal.component';
+import {
+  OpportunityQuickActionsComponent,
+  OpportunityQuickAction,
+} from './opportunity-quick-actions.component';
+import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
+import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
 
 type PipelineView = 'board' | 'list';
 
 /** Same breakpoint as the shared mobile search bar (`md`). */
 const MOBILE_QUERY = '(max-width: 767.98px)';
 
-/** The confirmation modal renders its message as HTML: escape user text. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** Compact relative date for the last activity of a card («hoy», «hace 3 d»). */
+function relativeDays(iso: string, now: Date = new Date()): string {
+  const days = Math.floor((now.getTime() - new Date(iso).getTime()) / 86_400_000);
+  if (!Number.isFinite(days) || days <= 0) return 'hoy';
+  if (days === 1) return 'ayer';
+  if (days < 30) return `hace ${days} d`;
+  if (days < 365) return `hace ${Math.floor(days / 30)} m`;
+  return `hace ${Math.floor(days / 365)} a`;
 }
+
+/** Avatars shown on a card before the «+N» chip. */
+const MAX_CARD_PEOPLE = 3;
 
 const STATUS_LABELS: Record<CrmOpportunity['status'], string> = {
   open: 'Abierta',
@@ -97,14 +117,16 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Clientes → Pipeline (PLAN-CRM §7, H4): kanban by stage with drag and drop
- * (`@angular/cdk/drag-drop`), a list view and, on mobile, "Mover a" on every
- * card. Dropping on a "lost" stage asks for the reason first.
+ * Clientes → Pipeline (PLAN-CRM §7, H4; QUI-1220): compact kanban by stage with
+ * drag and drop (`@angular/cdk/drag-drop`) and a list view. Dropping on a
+ * "lost" stage asks for the reason first.
  *
- * A card is dragged only from its grip strip (`cdkDragHandle`), so touching
- * the rest of the card scrolls the board natively. While dragging, CDK
- * auto-scrolls every registered scroll container near the pointer: the stages
- * row (`cdkScrollable`), each column (the drop list itself) and the page.
+ * Cards (QUI-1253, same on desktop and phones): no drag handle. A long press
+ * (`CARD_HOLD_MS`, mouse and finger) picks the whole card up, a short click or
+ * tap opens the opportunity and a swipe scrolls the board natively. The «…»
+ * button opens the actions dropdown and never starts a drag. While dragging,
+ * CDK auto-scrolls every registered scroll container near the pointer: the
+ * stages row (`cdkScrollable`), each column (the drop list itself) and the page.
  */
 @Component({
   selector: 'app-crm-pipeline',
@@ -113,7 +135,6 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     FormsModule,
     RouterLink,
     CdkDrag,
-    CdkDragHandle,
     CdkDropList,
     CdkDropListGroup,
     CdkScrollable,
@@ -122,38 +143,64 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     CardComponent,
     ConfirmationModalComponent,
     CurrencyPipe,
+    InputComponent,
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
     ListSearchBarComponent,
     ModalComponent,
     OptionsDropdownComponent,
+    SelectorComponent,
     SpinnerComponent,
     StatsComponent,
     StickyHeaderComponent,
     OpportunityFormModalComponent,
     OpportunityDetailModalComponent,
-    StageTemplatesModalComponent,
+    OpportunityQuickActionsComponent,
+    OpportunityTagsModalComponent,
     TaskFormModalComponent,
     CrmCustomerSegmentsComponent,
     StageSegmentRuleModalComponent,
+    CardPressDirective,
   ],
   styles: [
     `
       .board-column {
-        width: 18rem;
-        min-width: 18rem;
+        width: 16rem;
+        min-width: 16rem;
+      }
+      /* QUI-1253: the long-press menu of the phone never covers a card. */
+      .opp-card {
+        -webkit-touch-callout: none;
+        transition-property: box-shadow, border-color, scale;
+        transition-duration: 160ms;
+      }
+      /* Held long enough: the card lifts before it moves. The scale property, not
+         transform, because CDK positions the preview with an inline transform. */
+      .opp-card.is-armed {
+        scale: 1.02;
+        border-color: var(--color-primary);
+        box-shadow: var(--shadow-md);
+        cursor: grabbing;
       }
       .cdk-drag-preview {
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-        border-radius: 0.75rem;
+        scale: 1.02;
+        box-shadow: var(--shadow-lg);
+        cursor: grabbing;
       }
       .cdk-drag-placeholder {
-        opacity: 0.35;
+        opacity: 0.4;
+        border-style: dashed;
       }
       .cdk-drag-animating,
       .cdk-drop-list-dragging .cdk-drag {
         transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .opp-card.is-armed,
+        .cdk-drag-preview {
+          scale: none;
+        }
       }
     `,
   ],
@@ -197,25 +244,58 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
           [debounceTime]="350"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
-          [actions]="dropdownActions()"
-          [singleActionAsMenu]="true"
           [isLoading]="loading()"
           (searchChange)="search.set($event)"
           (filterChange)="onFilterChange($event)"
           (clearAllFilters)="onClearFilters()"
-          (actionClick)="onActionClick($event)"
         ></app-list-search-bar>
       }
 
       <app-card [showHeader]="true" customClasses="overflow-hidden">
         <div slot="header" class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div class="flex min-w-0 flex-wrap items-center gap-3">
-            <h2 class="flex min-w-0 items-center gap-2 text-base font-semibold text-[var(--color-text-primary)]">
-              <app-icon name="columns" [size]="18"></app-icon>
-              <span class="truncate">Tablero · {{ board()?.pipeline?.name ?? 'Pipeline' }}</span>
-            </h2>
+            <div class="flex min-w-0 items-center gap-2">
+              <app-icon name="columns" [size]="18" class="shrink-0"></app-icon>
+              <div class="w-48 min-w-0 sm:w-56">
+                <app-selector
+                  size="sm"
+                  placeholder="Pipeline"
+                  [options]="pipelineOptions()"
+                  [searchable]="pipelineOptions().length > 6"
+                  [value]="currentPipelineId()"
+                  (valueChange)="onPipelineSelect($event)"
+                ></app-selector>
+              </div>
+              @if (board(); as current) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-background)]"
+                  [class.text-primary]="isPinned()"
+                  [disabled]="pinning()"
+                  [attr.aria-pressed]="isPinned()"
+                  [attr.aria-label]="isPinned() ? 'Quitar pipeline fijado' : 'Fijar este pipeline'"
+                  [title]="isPinned() ? 'Pipeline fijado: se abre al entrar. Clic para quitar' : 'Fijar este pipeline para abrirlo al entrar'"
+                  (click)="togglePin()"
+                >
+                  <app-icon name="pin" [size]="16"></app-icon>
+                </button>
+                @if (current.pipeline.is_default) {
+                  <app-badge variant="info" size="xs">Predeterminado</app-badge>
+                }
+              }
+              @if (canConfigure()) {
+                <a
+                  class="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold text-primary hover:bg-[var(--color-background)]"
+                  routerLink="/admin/customers/pipeline/manage"
+                >
+                  <app-icon name="settings" [size]="14"></app-icon>
+                  <span class="hidden sm:inline">Gestionar pipelines</span>
+                  <span class="sm:hidden">Gestionar</span>
+                </a>
+              }
+            </div>
             @if (!isMobile()) {
-            <div class="inline-flex w-fit rounded-lg border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
+            <div class="inline-flex w-fit rounded-xl border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1 rounded-md px-3 text-sm font-semibold"
@@ -250,12 +330,9 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
             <app-options-dropdown
               [filters]="filterConfigs()"
               [filterValues]="filterValues()"
-              [actions]="dropdownActions()"
-              [singleActionAsMenu]="true"
               [isLoading]="loading()"
               (filterChange)="onFilterChange($event)"
               (clearAllFilters)="onClearFilters()"
-              (actionClick)="onActionClick($event)"
             ></app-options-dropdown>
           </div>
           }
@@ -281,22 +358,33 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
             </p>
           }
           <div
-            class="flex gap-4 overflow-x-auto pb-2"
+            class="flex gap-2 overflow-x-auto pb-2"
             cdkDropListGroup
             cdkScrollable
           >
             @for (stage of stages(); track stage.id) {
-              <div class="board-column flex flex-col rounded-2xl border border-[var(--color-border)] bg-[var(--color-background)]">
-                <div class="flex items-center justify-between gap-2 border-b border-[var(--color-border)] px-3 py-2">
+              <div class="board-column flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-background)]">
+                <div class="flex items-center justify-between gap-1 border-b border-[var(--color-border)] px-2 py-1.5">
                   <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                      <span class="h-2.5 w-2.5 rounded-full" [style.background]="stageColor(stage)"></span>
-                      <span class="truncate text-sm font-semibold text-[var(--color-text-primary)]">{{ stage.name }}</span>
+                    <div class="flex items-center gap-1.5">
+                      <span class="h-2 w-2 shrink-0 rounded-full" [style.background]="stageColor(stage)"></span>
+                      <span class="truncate text-xs font-semibold text-[var(--color-text-primary)]">{{ stage.name }}</span>
                       <span class="text-xs text-[var(--color-text-muted)]">{{ stage.count }}</span>
+                      @if (stage.stale_count) {
+                        <span
+                          class="inline-flex items-center gap-0.5 text-xs text-[var(--color-warning)]"
+                          [title]="stage.stale_count + ' estancadas'"
+                          data-test="stale-count"
+                        >
+                          <app-icon name="hourglass" [size]="11"></app-icon>{{ stage.stale_count }}
+                        </span>
+                      }
                     </div>
-                    <div class="text-xs text-[var(--color-text-muted)]">
+                    <div class="text-xs text-[var(--color-text-muted)]" data-test="stage-totals">
                       {{ +stage.total_amount | currency }}
-                      @if (stage.probability !== null) { · {{ stage.probability }} % }
+                      @if (stage.weighted_amount !== undefined) {
+                        · pond. {{ +stage.weighted_amount | currency }}
+                      }
                     </div>
                   </div>
                   @if (canConfigure()) {
@@ -317,7 +405,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   }
                 </div>
                 <div
-                  class="flex max-h-[calc(100dvh-12rem)] min-h-[8rem] flex-1 flex-col gap-2 overflow-y-auto p-2"
+                  class="flex max-h-[calc(100dvh-12rem)] min-h-[8rem] flex-1 flex-col gap-1.5 overflow-y-auto p-1.5"
                   cdkDropList
                   [id]="'stage-' + stage.id"
                   [cdkDropListData]="stage"
@@ -325,135 +413,163 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   (cdkDropListDropped)="onDrop($event)"
                 >
                   @for (card of stage.opportunities; track card.id) {
+                    <!--
+                      QUI-1253: one layout for desktop and phones. Title (2 lines), customer,
+                      amount | close date, then the footer: metrics, and people | channel.
+                      A long press picks the card up (same hold with mouse and finger); a short
+                      click or tap opens it; a swipe scrolls the board; «…» opens the actions.
+                    -->
                     <article
-                      class="flex shrink-0 cursor-pointer overflow-hidden rounded-xl border border-[var(--color-border)] bg-surface shadow-sm"
+                      class="opp-card flex shrink-0 cursor-pointer select-none flex-col gap-2 rounded-xl border border-border bg-surface p-3 hover:shadow-sm"
+                      [style.border-color]="card.is_stale ? 'var(--color-warning)' : null"
+                      data-test="opportunity-card"
                       cdkDrag
+                      appCrmCardPress
+                      [cardPressDisabled]="!canManage()"
+                      [cdkDragDisabled]="!canManage()"
+                      [cdkDragStartDelay]="dragHold"
                       [cdkDragData]="card"
                       (cdkDragStarted)="dragging = true"
                       (cdkDragEnded)="onDragEnded()"
                       (click)="openDetail(card)"
                     >
-                      @if (canManage()) {
-                        <div
-                          cdkDragHandle
-                          class="flex w-11 shrink-0 cursor-grab touch-none select-none items-center justify-center self-stretch border-r border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] active:cursor-grabbing"
-                          role="img"
-                          [attr.aria-label]="'Arrastrar ' + card.title"
-                          title="Arrastra para mover de etapa"
-                          (click)="$event.stopPropagation()"
-                        >
-                          <app-icon name="grip-vertical" [size]="18"></app-icon>
-                        </div>
-                      }
-                      <div class="min-w-0 flex-1 p-3">
-                      <div class="flex items-start justify-between gap-2">
+                      <div class="flex items-start gap-1">
                         <button
                           type="button"
-                          class="flex min-w-0 items-start gap-1.5 text-left text-sm font-semibold text-[var(--color-text-primary)] hover:underline"
-                        >
-                          <app-icon name="briefcase" [size]="14" class="mt-0.5 shrink-0 text-[var(--color-text-muted)]"></app-icon>
-                          <span class="min-w-0 break-words">{{ card.title }}</span>
-                        </button>
-                        @if (canManage() || canManageTasks() || canSegmentCustomers()) {
-                          <div class="flex shrink-0 items-center gap-0.5">
-                            @if (canManageTasks()) {
-                              <button
-                                type="button"
-                                class="inline-flex h-7 w-7 items-center justify-center rounded-md text-primary hover:bg-[var(--color-background)]"
-                                aria-label="Crear tarea"
-                                title="Crear tarea"
-                                (click)="openTask(card); $event.stopPropagation()"
-                              >
-                                <app-icon name="calendar-plus" [size]="14"></app-icon>
-                              </button>
-                            }
-                            @if (canSegmentCustomers() && card.customer) {
-                              <button
-                                type="button"
-                                class="inline-flex h-7 w-7 items-center justify-center rounded-md text-primary hover:bg-[var(--color-background)]"
-                                aria-label="Agregar a segmento"
-                                title="Agregar a segmento"
-                                (click)="openSegments(card); $event.stopPropagation()"
-                              >
-                                <app-icon name="user-plus" [size]="14"></app-icon>
-                              </button>
-                            }
-                            @if (canManage()) {
-                            <button
-                              type="button"
-                              class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--color-background)]"
-                              aria-label="Editar oportunidad"
-                              title="Editar"
-                              (click)="openEdit(card); $event.stopPropagation()"
-                            >
-                              <app-icon name="pencil" [size]="14"></app-icon>
-                            </button>
-                            <button
-                              type="button"
-                              class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]"
-                              aria-label="Eliminar oportunidad"
-                              title="Eliminar"
-                              (click)="askDelete(card); $event.stopPropagation()"
-                            >
-                              <app-icon name="trash-2" [size]="14"></app-icon>
-                            </button>
-                            }
-                          </div>
+                          class="min-w-0 flex-1 rounded-md text-left text-sm font-semibold leading-snug text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                          data-test="card-title"
+                          [title]="card.title"
+                          (click)="$event.stopPropagation(); openDetail(card)"
+                        ><span class="line-clamp-2 break-words">{{ card.title }}</span></button>
+                        @if (hasQuickActions()) {
+                          <!-- Never starts a press or a drag: it only opens the actions. -->
+                          <button
+                            type="button"
+                            class="-mr-1 -mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 aria-expanded:bg-primary/10 aria-expanded:text-primary"
+                            aria-label="Más acciones"
+                            title="Más acciones"
+                            aria-haspopup="menu"
+                            [attr.aria-expanded]="quickOpen() && quickCard()?.id === card.id"
+                            data-test="card-menu"
+                            (pointerdown)="$event.stopPropagation()"
+                            (mousedown)="$event.stopPropagation()"
+                            (touchstart)="$event.stopPropagation()"
+                            (click)="openQuickActions(card, $event)"
+                          >
+                            <app-icon name="more-horizontal" [size]="16"></app-icon>
+                          </button>
                         }
                       </div>
-                      <a
-                        class="mt-1 flex items-center gap-1.5 truncate text-xs text-[var(--color-text-secondary)] hover:underline"
-                        [routerLink]="['/admin/customers', card.customer?.id]"
-                        [queryParams]="{ tab: 'crm' }"
-                        (click)="$event.stopPropagation()"
-                      >
-                        <app-icon name="user" [size]="12" class="shrink-0"></app-icon>
-                        <span class="truncate">{{ name(card.customer) }}</span>
-                      </a>
-                      <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span class="inline-flex items-center gap-1 font-semibold text-[var(--color-text-primary)]">
-                          <app-icon name="dollar-sign" [size]="12"></app-icon>
-                          {{ card.amount !== null ? (+card.amount | currency) : 'Sin valor' }}
-                        </span>
-                        @if (card.expected_close_date) {
-                          <span class="inline-flex items-center gap-1 text-[var(--color-text-muted)]">
-                            <app-icon name="calendar" [size]="12"></app-icon>
-                            {{ dateOnly(card.expected_close_date) }}
-                          </span>
-                        }
-                      </div>
-                      <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-muted)]">
-                        @if (card.owner) {
-                          <span class="inline-flex items-center gap-1">
-                            <app-icon name="user-check" [size]="12"></app-icon>{{ name(card.owner) }}
-                          </span>
-                        }
-                        @if (card.quotation) {
-                          <span class="inline-flex items-center gap-1">
-                            <app-icon name="file-text" [size]="12"></app-icon>{{ card.quotation.quotation_number }}
-                          </span>
-                        }
-                        @if (card.status === 'lost' && card.lost_reason) {
-                          <span class="text-[var(--color-error)]">· {{ card.lost_reason }}</span>
-                        }
-                      </div>
-                      @if (canManage()) {
-                        <select
-                          class="mt-2 h-8 w-full rounded-md border border-[var(--color-border)] bg-surface px-2 text-xs md:hidden"
-                          aria-label="Mover a"
-                          [ngModel]="''"
+                      @if (card.customer) {
+                        <a
+                          class="-mt-1 flex w-fit max-w-full items-center gap-1.5 text-xs text-text-secondary hover:text-text-primary hover:underline"
+                          data-test="card-customer"
+                          [routerLink]="['/admin/customers', card.customer.id]"
+                          [queryParams]="{ tab: 'crm' }"
                           (click)="$event.stopPropagation()"
-                          (ngModelChange)="$event && moveTo(card, +$event)"
                         >
-                          <option value="">Mover a…</option>
-                          @for (target of stages(); track target.id) {
-                            @if (target.id !== card.stage_id && target.is_active !== false) {
-                              <option [value]="target.id">{{ target.name }}</option>
-                            }
-                          }
-                        </select>
+                          <app-icon name="user" [size]="12" class="shrink-0"></app-icon>
+                          <span class="truncate">{{ name(card.customer) }}</span>
+                        </a>
+                      } @else {
+                        <span class="-mt-1 flex items-center gap-1.5 text-xs text-text-secondary" data-test="card-customer">
+                          <app-icon name="user" [size]="12" class="shrink-0"></app-icon>Sin cliente
+                        </span>
                       }
+                      <div class="flex items-center justify-between gap-2" data-test="card-money">
+                        @if (card.amount !== null) {
+                          <span class="min-w-0 truncate text-sm font-bold text-text-primary" data-test="card-amount">{{ +card.amount | currency }}</span>
+                        } @else {
+                          <span class="min-w-0 truncate text-xs text-text-secondary" data-test="card-amount">Sin valor</span>
+                        }
+                        @if (card.expected_close_date) {
+                          <span
+                            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-text-secondary"
+                            title="Cierre esperado"
+                            data-test="close-date"
+                          >
+                            <app-icon name="calendar" [size]="12"></app-icon>{{ dateOnly(card.expected_close_date) }}
+                          </span>
+                        }
                       </div>
+                      @if (card.next_task; as next) {
+                        <div class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-test="next-task">
+                          <app-icon name="calendar-plus" [size]="12" class="shrink-0"></app-icon>
+                          <span class="truncate">{{ next.title }}</span>
+                          @if (next.due_at) {
+                            <span class="shrink-0">· {{ dateTime(next.due_at) }}</span>
+                          }
+                        </div>
+                      }
+                      @if (card.status === 'lost' && card.lost_reason) {
+                        <p class="line-clamp-2 text-xs text-error" data-test="lost-reason">{{ card.lost_reason }}</p>
+                      }
+                      @if (hasMetrics(card) || people(card).length || card.source) {
+                        <div class="flex flex-col gap-2 border-t border-border pt-2" data-test="card-footer">
+                          @if (hasMetrics(card)) {
+                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary" data-test="card-metrics">
+                              @if (card.days_in_stage !== undefined) {
+                                <span
+                                  class="inline-flex items-center gap-1 whitespace-nowrap"
+                                  [style.color]="card.is_stale ? 'var(--color-warning)' : null"
+                                  [class.font-semibold]="card.is_stale"
+                                  [title]="card.is_stale ? 'Estancada en esta etapa' : 'Días en esta etapa'"
+                                  data-test="days-in-stage"
+                                >
+                                  <app-icon [name]="card.is_stale ? 'alert-triangle' : 'clock'" [size]="12"></app-icon>{{ card.days_in_stage }} d
+                                </span>
+                              }
+                              @if (card.last_activity_at) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Última actividad" data-test="last-activity">
+                                  <app-icon name="activity" [size]="12"></app-icon>{{ relative(card.last_activity_at) }}
+                                </span>
+                              }
+                              @if (card.products?.length) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Productos de interés" data-test="products">
+                                  <app-icon name="package" [size]="12"></app-icon>{{ card.products!.length }}
+                                </span>
+                              }
+                              @if (card.pending_tasks) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Tareas pendientes" data-test="pending-tasks">
+                                  <app-icon name="calendar-plus" [size]="12"></app-icon>{{ card.pending_tasks }}
+                                </span>
+                              }
+                              @if (card.attachments_count) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Adjuntos" data-test="attachments">
+                                  <app-icon name="paperclip" [size]="12"></app-icon>{{ card.attachments_count }}
+                                </span>
+                              }
+                              @if (card.quotation) {
+                                <span class="inline-flex min-w-0 items-center gap-1" title="Cotización" data-test="quotation">
+                                  <app-icon name="file-text" [size]="12" class="shrink-0"></app-icon>
+                                  <span class="truncate">{{ card.quotation.quotation_number }}</span>
+                                </span>
+                              }
+                            </div>
+                          }
+                          @if (people(card).length || card.source) {
+                            <div class="flex h-6 items-center justify-between gap-2">
+                              <span class="flex items-center -space-x-1.5" data-test="card-people">
+                                @for (person of visiblePeople(card); track person.id) {
+                                  <span
+                                    class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary-on-tint ring-2 ring-surface"
+                                    [title]="name(person)"
+                                  >{{ initials(person) }}</span>
+                                }
+                                @if (hiddenPeople(card); as hidden) {
+                                  <span
+                                    class="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-text-secondary/10 px-1 text-xs font-semibold text-text-secondary ring-2 ring-surface"
+                                    [title]="hidden + ' más'"
+                                  >+{{ hidden }}</span>
+                                }
+                              </span>
+                              @if (card.source) {
+                                <app-badge variant="neutral" size="xs" data-test="card-source">{{ sourceLabel(card.source) }}</app-badge>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
                     </article>
                   } @empty {
                     <p class="px-1 py-4 text-center text-xs text-[var(--color-text-muted)]">Suelta aquí</p>
@@ -484,6 +600,8 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                     <th class="px-3 py-2 text-right">Valor</th>
                     <th class="px-3 py-2 text-right">Prob.</th>
                     <th class="px-3 py-2">Cierre esperado</th>
+                    <th class="px-3 py-2">Origen</th>
+                    <th class="px-3 py-2 text-right">Días en etapa</th>
                     <th class="px-3 py-2">Responsable</th>
                     <th class="px-3 py-2">Estado</th>
                     @if (canManage()) {
@@ -506,6 +624,12 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       <td class="px-3 py-2 text-right">{{ card.amount !== null ? (+card.amount | currency) : '—' }}</td>
                       <td class="px-3 py-2 text-right">{{ card.probability !== null ? card.probability + ' %' : '—' }}</td>
                       <td class="px-3 py-2">{{ dateOnly(card.expected_close_date) || '—' }}</td>
+                      <td class="px-3 py-2">{{ card.source ? sourceLabel(card.source) : '—' }}</td>
+                      <td
+                        class="px-3 py-2 text-right"
+                        [style.color]="card.is_stale ? 'var(--color-warning)' : null"
+                        [class.font-semibold]="card.is_stale"
+                      >{{ card.days_in_stage !== undefined ? card.days_in_stage : '—' }}</td>
                       <td class="px-3 py-2">{{ name(card.owner) || 'Sin responsable' }}</td>
                       <td class="px-3 py-2">
                         <app-badge [variant]="card.status === 'won' ? 'success' : card.status === 'lost' ? 'error' : 'info'" size="xs">
@@ -521,9 +645,11 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                             <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--color-background)]" aria-label="Editar oportunidad" title="Editar" (click)="openEdit(card)">
                               <app-icon name="pencil" [size]="14"></app-icon>
                             </button>
-                            <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]" aria-label="Eliminar oportunidad" title="Eliminar" (click)="askDelete(card)">
-                              <app-icon name="trash-2" [size]="14"></app-icon>
-                            </button>
+                            @if (canDelete(card)) {
+                              <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]" aria-label="Eliminar oportunidad" title="Eliminar" (click)="askDelete(card)">
+                                <app-icon name="trash-2" [size]="14"></app-icon>
+                              </button>
+                            }
                           </div>
                         </td>
                       }
@@ -567,6 +693,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         (editRequested)="editFromDetail()"
         (deleteRequested)="deleteFromDetail()"
         (tasksChanged)="load()"
+        (changed)="load()"
       ></app-crm-opportunity-detail-modal>
 
       <app-confirmation-modal
@@ -581,15 +708,28 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         (cancel)="toDelete.set(null)"
       ></app-confirmation-modal>
 
-      @if (canConfigure()) {
-        <app-crm-stage-templates-modal
-          [(isOpen)]="templatesOpen"
-          [pipelineId]="board()?.pipeline?.id ?? null"
-          [pipelineName]="board()?.pipeline?.name ?? ''"
-          (applied)="load()"
-          (pipelineCreated)="onPipelineCreated($event)"
-        ></app-crm-stage-templates-modal>
-      }
+      <app-crm-opportunity-quick-actions
+        [isOpen]="quickOpen()"
+        (isOpenChange)="quickOpen.set($event)"
+        [opportunity]="quickCard()"
+        [anchor]="quickAnchor()"
+        [stages]="stages()"
+        [canTask]="canManageTasks()"
+        [canSegment]="canSegmentCustomers() && !!quickCard()?.customer"
+        [canTags]="canSegmentCustomers() && !!quickCard()?.customer"
+        [canManage]="canManage()"
+        [canAssign]="canConfigure()"
+        (action)="onQuickAction($event)"
+        (stageSelected)="onQuickStage($event)"
+        (ownerSelected)="onQuickOwner($event)"
+      ></app-crm-opportunity-quick-actions>
+
+      <app-crm-opportunity-tags-modal
+        [isOpen]="!!tagsCard()"
+        (isOpenChange)="!$event && tagsCard.set(null)"
+        [customer]="tagsCard()?.customer ?? null"
+        (saved)="load()"
+      ></app-crm-opportunity-tags-modal>
 
       <app-crm-opportunity-form-modal
         [isOpen]="formOpen()"
@@ -608,20 +748,21 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         size="sm"
       >
         <div class="flex flex-col gap-2">
-          <input
-            class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
-            placeholder="Ej.: Precio, eligió a la competencia, sin presupuesto"
-            maxlength="160"
-            aria-label="Motivo de pérdida"
+          <app-input
+            label="Motivo de pérdida"
+            placeholder="Elige un motivo o escribe otro"
+            [maxlength]="160"
             [ngModel]="lostReason()"
-            (ngModelChange)="lostReason.set($event)"
+            (ngModelChange)="lostReason.set($event ?? '')"
             (keydown.enter)="confirmLose()"
-          />
-          <div class="flex flex-wrap gap-1">
-            @for (reason of quickReasons; track reason) {
+          ></app-input>
+          <div class="flex flex-wrap gap-1" role="group" aria-label="Motivos sugeridos">
+            @for (reason of lostReasons(); track reason) {
               <button
                 type="button"
-                class="rounded-full border border-[var(--color-border)] px-2.5 py-1 text-xs hover:bg-[var(--color-background)]"
+                class="inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-medium"
+                [class]="lostReason() === reason ? 'border-primary/40 bg-primary/15 text-primary-on-tint' : 'border-[var(--color-border)] hover:bg-[var(--color-background)]'"
+                [attr.aria-pressed]="lostReason() === reason"
                 (click)="lostReason.set(reason)"
               >
                 {{ reason }}
@@ -656,6 +797,7 @@ export class PipelineComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly scrollDispatcher = inject(ScrollDispatcher);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly staffLookup = inject(StoreUserLookupService);
 
   protected readonly board = signal<CrmBoard | null>(null);
   protected readonly loading = signal(false);
@@ -669,7 +811,26 @@ export class PipelineComponent {
       window.matchMedia(MOBILE_QUERY).matches,
   );
   protected readonly pipelineId = signal<number | null>(null);
+  private loadRequest = 0;
   protected readonly owner = signal<string>('');
+  // QUI-1220 filters (sent to the board as tag_id, source, close_from, close_to, stale).
+  protected readonly tagId = signal<number | null>(null);
+  protected readonly source = signal<CrmOpportunitySource | ''>('');
+  protected readonly closeFrom = signal('');
+  protected readonly closeTo = signal('');
+  protected readonly staleOnly = signal(false);
+  protected readonly tags = signal<CrmTag[]>([]);
+  /** Team members offered by the «Responsable» filter (same staff lookup as the opportunity form). */
+  protected readonly team = signal<{ id: number; name: string }[]>([]);
+  /** True while the pin request is in flight. */
+  protected readonly pinning = signal(false);
+  /** Long-press hold before a card picks up (CDK `cdkDragStartDelay`, mouse and touch). */
+  protected readonly dragHold = CARD_HOLD_MS;
+  protected readonly quickOpen = signal(false);
+  protected readonly quickCard = signal<CrmOpportunity | null>(null);
+  /** The «…» button the card actions hang from (and give the focus back to). */
+  protected readonly quickAnchor = signal<HTMLElement | null>(null);
+  protected readonly tagsCard = signal<CrmOpportunity | null>(null);
   protected readonly search = signal('');
   protected readonly formOpen = signal(false);
   protected readonly editing = signal<CrmOpportunity | null>(null);
@@ -678,7 +839,6 @@ export class PipelineComponent {
   protected readonly detailOpen = signal(false);
   private readonly detailId = signal<number | null>(null);
   protected readonly toDelete = signal<CrmOpportunity | null>(null);
-  protected readonly templatesOpen = signal(false);
   protected readonly taskFormOpen = signal(false);
   protected readonly taskCustomer = signal<CrmPerson | null>(null);
   protected readonly taskOpportunityId = signal<number | null>(null);
@@ -691,9 +851,30 @@ export class PipelineComponent {
     index?: number;
   } | null>(null);
 
-  protected readonly quickReasons = ['Precio', 'Eligió a la competencia', 'Sin presupuesto', 'No respondió'];
+  /** Reasons offered when moving to «Perdido»: the pipeline's own list or the stock one. */
+  protected readonly lostReasons = computed<string[]>(() => {
+    const own = (this.board()?.pipeline?.lost_reasons ?? []).filter((reason) => !!reason?.trim());
+    return own.length ? own : CRM_DEFAULT_LOST_REASONS;
+  });
+  protected readonly pipelineOptions = computed(() =>
+    (this.board()?.pipelines ?? []).map((pipeline) => ({
+      value: pipeline.id,
+      label: pipeline.is_default ? `${pipeline.name} · Predeterminado` : pipeline.name,
+    })),
+  );
+  protected readonly currentPipelineId = computed(() => this.board()?.pipeline?.id ?? null);
+  protected readonly isPinned = computed(() => {
+    const board = this.board();
+    return !!board && board.pinned_pipeline_id === board.pipeline.id;
+  });
+  /** Anything to put in the quick-actions sheet (tasks, segments/tags or pipeline manage). */
+  protected readonly hasQuickActions = computed(
+    () => this.canManage() || this.canManageTasks() || this.canSegmentCustomers(),
+  );
   protected readonly name = personName;
   protected readonly dateOnly = formatDateOnly;
+  protected readonly dateTime = formatDateTime;
+  protected readonly relative = relativeDays;
   protected readonly canSeeAll = computed(() => crmCanSeeAll(this.auth));
   protected readonly canManage = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:manage'),
@@ -731,7 +912,7 @@ export class PipelineComponent {
       ? [{ id: 'new', label: 'Nueva oportunidad', icon: 'plus', variant: 'primary' }]
       : [],
   );
-  /** Pipeline (only with 2+ pipelines) and owner (only see-all) filters for the dropdown. */
+  /** View (mobile), owner (only see-all), tag, source, close dates and stale filters for the dropdown. */
   protected readonly filterConfigs = computed<FilterConfig[]>(() => {
     const filters: FilterConfig[] = [];
     if (this.isMobile()) {
@@ -746,16 +927,6 @@ export class PipelineComponent {
         ],
       });
     }
-    const pipelines = this.board()?.pipelines ?? [];
-    if (pipelines.length > 1) {
-      filters.push({
-        key: 'pipeline_id',
-        label: 'Pipeline',
-        type: 'select',
-        placeholder: this.board()?.pipeline?.name ?? 'Pipeline',
-        options: pipelines.map((pipeline) => ({ value: String(pipeline.id), label: pipeline.name })),
-      });
-    }
     if (this.canSeeAll()) {
       filters.push({
         key: 'owner',
@@ -765,28 +936,76 @@ export class PipelineComponent {
         options: [
           { value: '', label: 'Todo el equipo' },
           { value: 'me', label: 'Mías' },
+          ...this.team().map((person) => ({ value: String(person.id), label: person.name })),
         ],
       });
     }
+    if (this.tags().length) {
+      filters.push({
+        key: 'tag_id',
+        label: 'Etiqueta',
+        type: 'select',
+        placeholder: 'Todas',
+        options: [
+          { value: '', label: 'Todas' },
+          ...this.tags().map((tag) => ({ value: String(tag.id), label: tag.name })),
+        ],
+      });
+    }
+    filters.push(
+      {
+        key: 'source',
+        label: 'Origen',
+        type: 'select',
+        placeholder: 'Todos',
+        options: [
+          { value: '', label: 'Todos' },
+          ...(Object.keys(CRM_OPPORTUNITY_SOURCE_LABELS) as CrmOpportunitySource[]).map((value) => ({
+            value,
+            label: CRM_OPPORTUNITY_SOURCE_LABELS[value],
+          })),
+        ],
+      },
+      { key: 'close_from', label: 'Cierre desde', type: 'date' },
+      { key: 'close_to', label: 'Cierre hasta', type: 'date' },
+      {
+        key: 'stale',
+        label: 'Estancadas',
+        type: 'select',
+        placeholder: 'Todas',
+        options: [
+          { value: '', label: 'Todas' },
+          { value: 'true', label: 'Solo estancadas' },
+        ],
+      },
+    );
     return filters;
   });
-  /** Only explicit choices count as active filters: the default pipeline and "Todo el equipo" stay null. */
+  /** Only explicit choices count as active filters: "Todo el equipo" and the default view stay null. */
   protected readonly filterValues = computed<FilterValues>(() => ({
     // Only the non-default view counts as a choice, so "Tablero" never shows as an active filter.
     ...(this.isMobile() ? { view: this.view() === 'list' ? 'list' : null } : {}),
-    pipeline_id: this.pipelineId() !== null ? String(this.pipelineId()) : null,
     owner: this.owner() || null,
+    tag_id: this.tagId() !== null ? String(this.tagId()) : null,
+    source: this.source() || null,
+    close_from: this.closeFrom() || null,
+    close_to: this.closeTo() || null,
+    stale: this.staleOnly() ? 'true' : null,
   }));
-  protected readonly dropdownActions = computed<DropdownAction[]>(() =>
-    this.canConfigure()
-      ? [{ label: 'Plantillas de etapas', icon: 'layers', action: 'templates' }]
-      : [],
-  );
   protected readonly stages = computed<CrmBoardStage[]>(() => this.board()?.stages ?? []);
   protected readonly allCards = computed(() =>
     this.stages().flatMap((stage) => stage.opportunities),
   );
   protected readonly totals = computed(() => {
+    const server = this.board()?.totals;
+    if (server) {
+      return {
+        openCount: server.open_count,
+        openAmount: Number(server.open_amount),
+        weighted: Number(server.weighted_amount),
+        wonCount: this.allCards().filter((card) => card.status === 'won').length,
+      };
+    }
     let openCount = 0;
     let openAmount = 0;
     let weighted = 0;
@@ -809,12 +1028,18 @@ export class PipelineComponent {
       this.pipelineId();
       this.owner();
       this.search();
+      this.tagId();
+      this.source();
+      this.closeFrom();
+      this.closeTo();
+      this.staleOnly();
       untracked(() => void this.load());
     });
     afterNextRender(() => {
+      void this.loadTags();
+      void this.loadTeam();
       this.watchMobileViewport();
       this.registerPageScroller();
-      this.shieldHandlesFromPullToRefresh();
     });
   }
 
@@ -840,24 +1065,13 @@ export class PipelineComponent {
   /** Keeps `isMobile` in step with the viewport (rotation, resize). */
   private watchMobileViewport(): void {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(MOBILE_QUERY);
-    const listener = (event: MediaQueryListEvent) => this.isMobile.set(event.matches);
-    query.addEventListener('change', listener);
-    this.destroyRef.onDestroy(() => query.removeEventListener('change', listener));
-  }
-
-  /**
-   * A touch that starts on a drag handle belongs to the drag: keep it from the
-   * layout's pull-to-refresh, which would otherwise reload the page when a card
-   * is dragged down near the top. Passive, so it never delays native scroll.
-   */
-  private shieldHandlesFromPullToRefresh(): void {
-    const host = this.host.nativeElement;
-    const listener = (event: Event) => {
-      if ((event.target as Element | null)?.closest?.('.cdk-drag-handle')) event.stopPropagation();
+    const watch = (query: string, target: { set(value: boolean): void }) => {
+      const list = window.matchMedia(query);
+      const listener = (event: MediaQueryListEvent) => target.set(event.matches);
+      list.addEventListener('change', listener);
+      this.destroyRef.onDestroy(() => list.removeEventListener('change', listener));
     };
-    host.addEventListener('touchstart', listener, { passive: true });
-    this.destroyRef.onDestroy(() => host.removeEventListener('touchstart', listener));
+    watch(MOBILE_QUERY, this.isMobile);
   }
 
   openTask(card: CrmOpportunity): void {
@@ -868,50 +1082,177 @@ export class PipelineComponent {
 
   onFilterChange(values: FilterValues): void {
     if ('view' in values) this.view.set(values['view'] === 'list' ? 'list' : 'board');
-    const pipelineId = values['pipeline_id'];
-    this.pipelineId.set(typeof pipelineId === 'string' && pipelineId ? +pipelineId : null);
-    const owner = values['owner'];
-    this.owner.set(typeof owner === 'string' ? owner : '');
+    const text = (key: string): string => {
+      const value = values[key];
+      return typeof value === 'string' ? value : '';
+    };
+    this.owner.set(text('owner'));
+    this.tagId.set(text('tag_id') ? +text('tag_id') : null);
+    this.source.set(text('source') as CrmOpportunitySource | '');
+    this.closeFrom.set(text('close_from'));
+    this.closeTo.set(text('close_to'));
+    this.staleOnly.set(text('stale') === 'true');
   }
 
   onClearFilters(): void {
-    this.pipelineId.set(null);
     this.owner.set('');
+    this.tagId.set(null);
+    this.source.set('');
+    this.closeFrom.set('');
+    this.closeTo.set('');
+    this.staleOnly.set(false);
   }
 
-  onActionClick(action: string): void {
-    if (action === 'templates' && this.canConfigure()) this.templatesOpen.set(true);
+  /** Header selector: switch pipeline (the backend keeps the default/pinned one when null). */
+  onPipelineSelect(value: string | number | null): void {
+    const id = value === null || value === '' ? null : Number(value);
+    this.pipelineId.set(Number.isFinite(id) ? id : null);
+  }
+
+  async togglePin(): Promise<void> {
+    const board = this.board();
+    if (!board || this.pinning()) return;
+    const next = this.isPinned() ? null : board.pipeline.id;
+    this.pinning.set(true);
+    try {
+      await firstValueFrom(this.crm.pinPipeline(next));
+      this.board.update((current) => (current ? { ...current, pinned_pipeline_id: next } : current));
+      this.toast.success(next === null ? 'Pipeline desfijado' : 'Pipeline fijado: se abrirá al entrar');
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.pinning.set(false);
+    }
+  }
+
+  /** Owner + auxiliary assignees, no repeats, for the card avatars. */
+  protected people(card: CrmOpportunity): CrmPerson[] {
+    const list = [...(card.owner ? [card.owner] : []), ...(card.assignees ?? [])];
+    return list.filter((person, index) => list.findIndex((row) => row.id === person.id) === index);
+  }
+
+  /** Up to three avatars on a card; the rest goes into a «+N» chip. */
+  protected visiblePeople(card: CrmOpportunity): CrmPerson[] {
+    return this.people(card).slice(0, MAX_CARD_PEOPLE);
+  }
+
+  protected hiddenPeople(card: CrmOpportunity): number {
+    return Math.max(0, this.people(card).length - MAX_CARD_PEOPLE);
+  }
+
+  /** Days in stage, last activity, products, tasks, attachments or quotation: the metrics row. */
+  protected hasMetrics(card: CrmOpportunity): boolean {
+    return (
+      card.days_in_stage !== undefined ||
+      !!card.last_activity_at ||
+      !!card.products?.length ||
+      !!card.pending_tasks ||
+      !!card.attachments_count ||
+      !!card.quotation
+    );
+  }
+
+  protected initials(person: CrmPerson): string {
+    const letters = [person.first_name, person.last_name]
+      .map((part) => part?.trim().charAt(0).toUpperCase() ?? '')
+      .join('');
+    return letters || '?';
+  }
+
+  protected sourceLabel(source: CrmOpportunitySource): string {
+    return CRM_OPPORTUNITY_SOURCE_LABELS[source] ?? source;
+  }
+
+  private async loadTeam(): Promise<void> {
+    if (!this.canSeeAll()) return;
+    try {
+      const people = await firstValueFrom(this.staffLookup.search('', { mode: 'staff', limit: 20 }));
+      this.team.set(people.map((person) => ({ id: person.id, name: person.name })));
+    } catch {
+      this.team.set([]);
+    }
+  }
+
+  private async loadTags(): Promise<void> {
+    try {
+      this.tags.set(await firstValueFrom(this.crm.tags()));
+    } catch {
+      this.tags.set([]);
+    }
+  }
+
+  openQuickActions(card: CrmOpportunity, event?: Event): void {
+    event?.stopPropagation();
+    if (this.dragging) return;
+    const trigger = event?.currentTarget;
+    this.quickAnchor.set(trigger instanceof HTMLElement ? trigger : null);
+    this.quickCard.set(card);
+    this.quickOpen.set(true);
+  }
+
+  onQuickAction(action: OpportunityQuickAction): void {
+    const card = this.quickCard();
+    this.quickOpen.set(false);
+    if (!card) return;
+    if (action === 'task') this.openTask(card);
+    else if (action === 'segment') this.openSegments(card);
+    else if (action === 'tags') this.tagsCard.set(card);
+    else if (action === 'edit') this.openEdit(card);
+    else this.askDelete(card);
+  }
+
+  onQuickStage(stageId: number): void {
+    const card = this.quickCard();
+    this.quickOpen.set(false);
+    if (card) this.moveTo(card, stageId);
+  }
+
+  onQuickOwner(ownerId: number | null): void {
+    const card = this.quickCard();
+    this.quickOpen.set(false);
+    if (!card) return;
+    void this.run(
+      () => this.crm.updateOpportunity(card.id, { owner_user_id: ownerId }),
+      'Responsable actualizado',
+    );
   }
 
   statusLabel(card: CrmOpportunity): string {
     return STATUS_LABELS[card.status];
   }
 
-  stageColor(stage: CrmBoardStage): string {
-    if (stage.color) return stage.color;
-    if (stage.kind === 'won') return 'var(--color-success)';
-    if (stage.kind === 'lost') return 'var(--color-error)';
-    return 'var(--color-primary)';
-  }
+  protected readonly stageColor = stageDisplayColor;
 
+  /**
+   * Only the latest request paints the board. Once a board is on screen it stays
+   * on that pipeline (the pinned/default one the backend picked on entry), so
+   * unpinning or filtering never jumps to another pipeline.
+   */
   async load(): Promise<void> {
+    const request = ++this.loadRequest;
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.board.set(
-        await firstValueFrom(
+      const board = await firstValueFrom(
           this.crm.board({
-            pipeline_id: this.pipelineId() ?? undefined,
+            pipeline_id: this.pipelineId() ?? this.board()?.pipeline?.id ?? undefined,
             owner: this.owner() || undefined,
             q: this.search().trim() || undefined,
+            tag_id: this.tagId() ?? undefined,
+            source: this.source() || undefined,
+            close_from: this.closeFrom() || undefined,
+            close_to: this.closeTo() || undefined,
+            stale: this.staleOnly() ? 'true' : undefined,
           }),
-        ),
       );
+      if (request !== this.loadRequest) return;
+      this.board.set(board);
     } catch (error) {
+      if (request !== this.loadRequest) return;
       this.error.set(parseApiError(error).userMessage);
       if (this.board()) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (request === this.loadRequest) this.loading.set(false);
     }
   }
 
@@ -961,7 +1302,16 @@ export class PipelineComponent {
     if (card) this.askDelete(card);
   }
 
+  /** Only the main owner or see-all deletes; an auxiliary owner may not (H1). */
+  canDelete(card: CrmOpportunity): boolean {
+    return this.canSeeAll() || card.owner?.id === this.auth.userId();
+  }
+
   askDelete(card: CrmOpportunity): void {
+    if (!this.canDelete(card)) {
+      this.toast.warning('Solo el responsable principal puede eliminar esta oportunidad');
+      return;
+    }
     this.toDelete.set(card);
   }
 
@@ -972,28 +1322,11 @@ export class PipelineComponent {
     try {
       await firstValueFrom(this.crm.deleteOpportunity(card.id));
       this.detailOpen.set(false);
-      this.board.update((board) => {
-        if (!board) return board;
-        const amount = Number(card.amount ?? 0);
-        const stages = board.stages.map((stage) => {
-          if (!stage.opportunities.some((row) => row.id === card.id)) return stage;
-          return {
-            ...stage,
-            count: Math.max(0, stage.count - 1),
-            total_amount: String(Math.max(0, Number(stage.total_amount) - amount)),
-            opportunities: stage.opportunities.filter((row) => row.id !== card.id),
-          };
-        });
-        return { ...board, stages };
-      });
       this.toast.success('Oportunidad eliminada');
+      void this.load();
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     }
-  }
-
-  onPipelineCreated(id: number): void {
-    this.pipelineId.set(id);
   }
 
   onDrop(event: CdkDragDrop<CrmBoardStage>): void {

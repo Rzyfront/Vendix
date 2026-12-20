@@ -20,7 +20,7 @@ describe('FiscalStatusService.readDefaultTaxes — sin retenciones (A4)', () => 
   const salesOnly = {
     OR: [
       { tax_type: null },
-      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
     ],
   };
 

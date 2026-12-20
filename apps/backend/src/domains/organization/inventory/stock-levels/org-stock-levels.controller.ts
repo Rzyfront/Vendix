@@ -40,6 +40,25 @@ export class OrgStockLevelsController {
     );
   }
 
+  // Literal routes stay above `:id`.
+  @Get('summary')
+  @Permissions('store:inventory:stock_levels:read')
+  async getSummary(@Query() query: OrgStockLevelQueryDto) {
+    return this.responseService.success(
+      await this.stockLevels.getSummary(query),
+      'Totales de stock obtenidos exitosamente',
+    );
+  }
+
+  @Get('filter-options')
+  @Permissions('store:inventory:stock_levels:read')
+  async getFilterOptions(@Query() query: OrgStockLevelQueryDto) {
+    return this.responseService.success(
+      await this.stockLevels.getFilterOptions(query),
+      'Opciones de filtro obtenidas exitosamente',
+    );
+  }
+
   @Get('alerts')
   @Permissions('store:inventory:stock_levels:read')
   async getStockAlerts(@Query() query: OrgStockLevelQueryDto) {

@@ -35,6 +35,24 @@ describe('simulateWorkflow', () => {
     });
   });
 
+  it('QUI-1258: entra por la etapa del disparador elegido; sin elegir, por «Inicio manual»', () => {
+    const def = {
+      ...EX,
+      entry: { no_repeat_hours: 24 },
+      triggers: [
+        { id: 'venta', kind: 'event', event: 'order.paid', to: 'gerente', map: { monto: '{{event.grand_total}}' } },
+        { id: 'mano', kind: 'manual', to: 'jefe' },
+        { id: 'chat', kind: 'event', event: 'whatsapp.message_received' },
+      ],
+    } as WorkflowDefinitionV1;
+    const sale = simulateWorkflow(def, { trigger_id: 'venta' });
+    expect(sale).toMatchObject({ path: ['gerente'], to_stage: { key: 'gerente' }, tasks: [{ stage_key: 'gerente' }] });
+    expect(sale.notes).toEqual([expect.stringContaining('los campos que llena «Venta pagada» empiezan vacíos')]);
+    expect(simulateWorkflow(def, { trigger_id: 'chat' })).toMatchObject({ path: ['solicitud'], notes: [] });
+    expect(simulateWorkflow(def).path).toEqual(['jefe']);
+    expect(simulateWorkflow(def, { trigger_id: 'borrado' }).path).toEqual(['jefe']);
+  });
+
   it('aprobar con ramas por monto: ambos lados', () => {
     const state = (monto: number) => ({ stage_key: 'jefe', data: { monto } });
     const big = simulateWorkflow(EX, { state: state(3_000_000), outcome: 'approve' });
@@ -504,5 +522,57 @@ describe('simulateWorkflow — paso de IA (P6)', () => {
 
   it('sin etapas de IA no hay notas', () => {
     expect(simulateWorkflow(EX).notes).toEqual([]);
+  });
+});
+
+describe('simulateWorkflow — «Responder con IA» (QUI-1215 T13)', () => {
+  const NOTE =
+    'El simulador no llama a la IA ni envía mensajes: elige cómo termina el turno. Para ver qué recibiría la IA, usa «Probar con un mensaje de ejemplo» en el paso.';
+  const def = {
+    schema: 'vendix.workflow/v1',
+    key: 'wa',
+    name: 'Atención WhatsApp',
+    fields: [],
+    stages: [
+      {
+        key: 'responder', name: 'Responder con IA', type: 'ai_agent', start: true,
+        agent: { rules: 'Ayuda.', replies_cap: 5 },
+        transitions: [
+          { on: 'limit', to: 'pasar' },
+          { on: 'replied', to: 'fin' },
+        ],
+      },
+      { key: 'pasar', name: 'Pasar', type: 'end', outcome: 'cancelled' },
+      { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+    ],
+  } as unknown as WorkflowDefinitionV1;
+  const run = (outcome: string) =>
+    simulateWorkflow(def, { state: { stage_key: 'responder', data: {} }, outcome });
+
+  it('una salida sin conectar (window_closed, no_reply) sigue por «replied» como el motor', () => {
+    for (const outcome of ['window_closed', 'no_reply', 'handoff', 'ended', 'error']) {
+      const r = run(outcome);
+      expect(r.no_transition).toBe(false);
+      expect(r.to_stage).toMatchObject({ key: 'fin', type: 'end' });
+      expect(r.transition).toMatchObject({ on: 'replied' });
+      expect(r.ended).toEqual({ outcome: 'completed' });
+    }
+  });
+
+  it('una salida conectada usa su propia rama', () => {
+    const r = run('limit');
+    expect(r.transition).toMatchObject({ on: 'limit' });
+    expect(r.to_stage).toMatchObject({ key: 'pasar' });
+  });
+
+  it('una salida que el paso no tiene sigue sin transición', () => {
+    expect(run('submit').no_transition).toBe(true);
+  });
+
+  it('al entrar al paso avisa que el simulador no llama a la IA ni envía nada', () => {
+    const r = simulateWorkflow(def);
+    expect(r.to_stage).toMatchObject({ key: 'responder', type: 'ai_agent' });
+    expect(r.notes).toEqual([NOTE]);
+    expect(r.tasks).toEqual([]);
   });
 });

@@ -245,6 +245,37 @@ describeDestructiveE2E('Flujos contra Postgres real (M5)', () => {
       expect(log.map((e) => e.seq)).toEqual(log.map((_, i) => i + 1));
     });
 
+    it('QUI-1258: eventos simultáneos del mismo registro entran una sola vez dentro de la ventana', async () => {
+      const key = `once-${run}`;
+      const definitionId = await publish({
+        ...definitionOf(key, {}),
+        entry: { no_repeat_hours: 24 },
+      } as WorkflowDefinitionV1);
+      const burst = (tag: string) =>
+        Promise.all(
+          [1, 2, 3].map((n) =>
+            outcome(
+              as(null, () =>
+                engine.startSystem({
+                  definitionId,
+                  event: 'order.created',
+                  eventContext: { order_id: 900 },
+                  idempotencyKey: `${key}-${tag}-${n}`,
+                }),
+              ),
+            ),
+          ),
+        );
+      const expected = ['WORKFLOW_ENTRY_REPEATED', 'WORKFLOW_ENTRY_REPEATED', 'ok'];
+      expect((await burst('a')).sort()).toEqual(expected);
+      await db.workflow_entry_claims.updateMany({
+        where: { definition_id: definitionId },
+        data: { entered_at: new Date(Date.now() - 25 * 3_600_000) },
+      });
+      expect((await burst('b')).sort()).toEqual(expected);
+      expect(await db.workflow_instances.count({ where: { definition_id: definitionId } })).toBe(2);
+    });
+
     it('P2.1: tres ramas paralelas que terminan a la vez unen una sola vez', async () => {
       for (const [join, required] of [['all', undefined], ['n_of_m', 2]] as const) {
         const key = `parallel-${join}-${run}`;

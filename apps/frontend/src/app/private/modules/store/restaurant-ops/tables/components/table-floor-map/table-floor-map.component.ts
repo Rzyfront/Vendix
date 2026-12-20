@@ -27,6 +27,8 @@ interface TableCell {
   statusIcon: IconName;
   isOccupied: boolean;
   guestCount: number | null;
+  /** QUI-1316 — alias o cliente de la cuenta abierta; `null` = consumidor final. */
+  customerLabel: string | null;
   /** Pagada por snapshot persistido o por el evento específico session_paid. */
   isPaid: boolean;
   /**
@@ -108,6 +110,7 @@ const WHEEL_ZOOM_FACTOR = 0.0015;
   imports: [CommonModule, IconComponent, ButtonComponent],
   templateUrl: './table-floor-map.component.html',
   styleUrl: './table-floor-map.component.scss',
+  host: { 'data-ui-dense': '', style: '--ui-scale: 1' },
 })
 export class TableFloorMapComponent {
   private readonly adminTablesSse = inject(AdminTablesSseService);
@@ -318,6 +321,7 @@ export class TableFloorMapComponent {
         statusIcon: TablesService.statusIcon(status),
         isOccupied: status === 'occupied',
         guestCount: t.active_session?.guest_count ?? null,
+        customerLabel: t.active_session?.customer_label?.trim() || null,
         isPaid: sessionId != null && (
           !!t.active_session?.paid_at || paidSessionIds.has(sessionId)
         ),

@@ -1,11 +1,11 @@
 .cart-page {
     min-height: 50vh;
 
-    // Clearance for the fixed mobile footer (app-cart-mobile-footer) so it
-    // never covers the last cart item / recommendations. Desktop has no fixed
-    // footer, so the padding is scoped below the 1024px breakpoint.
+    // Clearance for the store-wide cart bar (app-cart-bar, 64px) so it never
+    // covers the last cart item / recommendations. Desktop has no fixed bar,
+    // so the padding is scoped below the 1024px breakpoint.
     @media (max-width: 1023px) {
-        padding-bottom: calc(180px + env(safe-area-inset-bottom, 0px));
+        padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
     }
 }
 
@@ -147,7 +147,7 @@
 }
 
 // Summary — sticky sidebar on desktop; hidden on mobile (its content is shown
-// in the app-cart-mobile-footer bottom-sheet).
+// in the app-cart-bar detail drawer).
 .cart-summary {
     position: sticky;
     // Pegada al top en desktop: el header (.ecommerce-header) es sticky y mide

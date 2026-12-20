@@ -28,7 +28,7 @@ Main order (see `seed.ts`): default and print-format templates, permissions/role
 
 ## Production Seed
 
-`seed-production.ts` is a lighter runner for essential production data: templates, permissions/roles, account mappings, payroll rules, AI apps and agents, system payment methods, and default trial subscription plan.
+`seed-production.ts` is a lighter runner for essential production data: templates, permissions/roles, account mappings, payroll rules, AI apps and agents, system payment methods, default trial subscription plan, and the PQR anonymous user.
 
 No package script: `.github/workflows/deploy-backend-ec2.yml` runs `npx --yes tsx prisma/seed-production.ts` in an isolated container on every deploy, after the new API is serving. Everything it runs must be idempotent and safe on prod data.
 

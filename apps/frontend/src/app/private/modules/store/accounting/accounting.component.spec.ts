@@ -138,4 +138,13 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
     const notice = host.querySelector('[data-testid="fiscal-module-notice"]')!;
     expect(notice.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it('H12: la pestaña «Contabilización automática» tiene un nombre corto de verdad', async () => {
+    await render('/admin/accounting/journal-entries');
+    const tab = TestBed.createComponent(AccountingComponent)
+      .componentInstance.tabs()
+      .find((t) => t.id === 'configuration')!;
+    expect(tab.label).toBe('Contabilización automática');
+    expect(tab.shortLabel).toBe('Automática');
+  });
 });

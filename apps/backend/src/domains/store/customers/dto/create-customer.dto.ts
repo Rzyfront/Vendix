@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -14,6 +15,10 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  CUSTOMER_FORM_CONSENT_SOURCES,
+  type CustomerFormConsentSource,
+} from '../consent/customer-consent';
 import { Transform } from 'class-transformer';
 import {
   identification_type_enum,
@@ -23,6 +28,10 @@ import {
 import { DOCUMENT_TYPE_CODES } from '../../../../common/constants/document-types';
 import { DocumentNumberMatchesType } from '../../../../common/validators/document-number.validator';
 import { JuridicaNameRule } from '../../../../common/validators/juridica-name.validator';
+import {
+  IsWhatsappUsername,
+  normalizeWhatsappUsernameInput,
+} from '../../../../common/utils/whatsapp-username.util';
 import { NitDvMatches } from '../../../../common/validators/nit-dv.validator';
 import { FiscalResponsibilityInCatalogRule } from '../../../../common/validators/fiscal-responsibility.validator';
 
@@ -38,7 +47,7 @@ export class CreateCustomerDto {
   @ApiPropertyOptional({
     example: 'juan.perez@example.com',
     description:
-      'Correo del cliente. Opcional; si se omite, el sistema genera uno interno único.',
+      'Correo del cliente. Opcional: sin correo el cliente se crea igual (solo el nombre es necesario).',
   })
   @Transform(({ value }) =>
     typeof value === 'string' && value.trim() === '' ? undefined : value,
@@ -111,6 +120,16 @@ export class CreateCustomerDto {
       'El teléfono solo puede contener números y los símbolos + # * ( ) -',
   })
   phone?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'juan.perez',
+    description:
+      'QUI-1257 · Usuario de WhatsApp, con o sin «@». Único por tienda; `null` o vacío lo quita. Permite registrar al cliente sin teléfono.',
+  })
+  @Transform(normalizeWhatsappUsernameInput)
+  @IsOptional()
+  @IsWhatsappUsername()
+  whatsapp_username?: string | null;
 
   @ApiPropertyOptional({
     description: 'Tax regime (fiscal classification)',
@@ -195,4 +214,28 @@ export class CreateCustomerDto {
   @IsInt()
   @Min(1)
   price_tier_id?: number | null;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-1217 · «Permiso para comunicarnos contigo» (WhatsApp, SMS y correo). Ausente = sin cambio.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'QUI-1217 · Dónde se capturó el permiso (historial).',
+    enum: CUSTOMER_FORM_CONSENT_SOURCES,
+  })
+  @IsOptional()
+  @IsIn(CUSTOMER_FORM_CONSENT_SOURCES)
+  consent_source?: CustomerFormConsentSource;
 }

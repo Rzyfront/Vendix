@@ -68,11 +68,11 @@ const graph={};for(const[id,value]of Object.entries(r)){const set=new Set();deps
 const done=new Set(),visiting=new Set();function visit(id){if(done.has(id))return;assert(!visiting.has(id),'Circular resource dependency '+id);visiting.add(id);graph[id].forEach(visit);visiting.delete(id);done.add(id);}Object.keys(graph).forEach(visit);
 const w=parse('.github/workflows/deploy-backend-ec2.yml');
 const deploy=w.jobs.deploy.steps.find(x=>x.name==='Deploy to EC2 instance').run;
-for(const key of ['ENABLED','STORE_ALLOWLIST','ENVIRONMENT','DOMAIN','AWS_REGION','SQS_QUEUE_URL','SNS_TOPIC_ARN','RAW_BUCKET','RAW_PREFIX','DIAN_STATUS_ENABLED']){
+for(const key of ['ENVIRONMENT','DOMAIN','AWS_REGION','SQS_QUEUE_URL','SNS_TOPIC_ARN','RAW_BUCKET','RAW_PREFIX','DIAN_STATUS_ENABLED']){
  const name='EMAIL_RECEPTION_'+key;
  assert.equal(deploy.split('-e '+name+'=').length-1,2,name+' must flow to API and worker');
 }
-assert(deploy.includes("data.get('EMAIL_RECEPTION_ENABLED', 'false')"));
+for(const key of ['SQS_QUEUE_URL','SNS_TOPIC_ARN','RAW_BUCKET'])assert(deploy.includes("data.get('EMAIL_RECEPTION_"+key+"', '')"),key+' must default to empty (reception off)');
 assert(deploy.includes('allkeys-lru'),'Existing Redis policy must remain untouched');
 assert(!deploy.includes('crontab'),'No premature retention cron installation');
 console.log('PASS offline IaC/workflow: YAML, existing ruleset only, region/domains, disabled defaults, S3/SNS/SQS/DLQ, scoped IAM/lifecycle, 7 alarms/budget, references/no cycles, API+worker env. NOT AWS service validation or live delivery.');

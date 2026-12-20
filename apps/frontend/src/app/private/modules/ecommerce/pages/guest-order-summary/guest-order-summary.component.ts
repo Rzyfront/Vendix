@@ -64,6 +64,8 @@ export interface GuestOrderItem {
   product_name: string;
   variant_sku?: string | null;
   variant_attributes?: string | null;
+  /** Adiciones elegidas, ya listas para mostrar. */
+  addons?: string[];
   notes?: string | null;
   quantity: number;
   unit_price: number;
@@ -501,7 +503,7 @@ export interface GuestOrderSummary {
             <div class="items items-print">
               @for (
                 item of itemRows();
-                track item.product_name + item.variant_sku
+                track item.order_item_id ?? $index
               ) {
                 <!--
                   E2 — el item cancelado se queda en su posicion original
@@ -550,6 +552,9 @@ export interface GuestOrderSummary {
                           {{ variantText(item) }}
                         }
                       </span>
+                    }
+                    @for (addon of item.addons ?? []; track $index) {
+                      <span class="item-variant">+ {{ addon }}</span>
                     }
                     @if (noteText(item)) {
                       <span class="item-note">
@@ -2335,7 +2340,8 @@ export class GuestOrderSummaryComponent implements OnInit {
     const itemLines = (data.order.items ?? [])
       .map(
         (i) =>
-          `  - ${i.product_name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity}`,
+          `  - ${i.product_name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity}` +
+          (i.addons ?? []).map((addon) => `\n    + ${addon}`).join(''),
       )
       .join('\n');
     const message = encodeURIComponent(
@@ -2556,6 +2562,7 @@ export class GuestOrderSummaryComponent implements OnInit {
       if (item.variant_sku) parts.push(`SKU: ${item.variant_sku}`);
       const variant = this.variantText(item);
       if (variant) parts.push(variant);
+      for (const addon of item.addons ?? []) parts.push(`+ ${addon}`);
       if (cancelled && this.hasVisibleCancellationReason(item)) {
         parts.push(String(item.cancellation_reason).trim());
       }
@@ -3025,7 +3032,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     // Account payloads always provide canonical type; preserve legacy standalone
     // payloads without that additive field, but never infer type from display_name.
     if (this.embedded() || payment.method_type != null) {
-      return payment.method_type === 'bank_transfer' || payment.method_type === 'voucher';
+      return payment.method_type === 'bank_transfer';
     }
     return true;
   }

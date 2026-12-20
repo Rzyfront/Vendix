@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { SELLER_ID_SQL } from '../../sellers/order-people.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -291,7 +292,7 @@ export function buildLineSalesCte(p: LineSalesParams): Prisma.Sql {
 
   return Prisma.sql`
     WITH base AS (
-      SELECT o.id AS order_id, o.customer_id, o.created_by_user_id,
+      SELECT o.id AS order_id, o.customer_id, ${SELLER_ID_SQL} AS seller_user_id,
              oi.product_id, oi.product_variant_id, oi.quantity,
              oi.total_price, oi.discount_amount AS line_discount,
              oi.product_name AS item_product_name,
@@ -309,7 +310,7 @@ export function buildLineSalesCte(p: LineSalesParams): Prisma.Sql {
     )${productSupplierCte},
     line_sales AS (
       SELECT d.id AS dimension_id, d.name AS dimension_name,
-             b.order_id, b.customer_id, b.created_by_user_id AS user_id,
+             b.order_id, b.customer_id, b.seller_user_id AS user_id,
              b.product_id, b.product_variant_id, b.item_product_name, b.quantity,
              (b.total_price - COALESCE(
                 b.line_discount,

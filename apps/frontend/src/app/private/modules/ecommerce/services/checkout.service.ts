@@ -86,6 +86,10 @@ export interface GuestCheckoutCustomer {
   phone?: string;
   document_type?: string;
   document_number?: string;
+  /** QUI-1227: razón social para la factura electrónica de una empresa. */
+  legal_name?: string;
+  /** Tipo de persona elegido; ausente = el servidor lo deduce del documento. */
+  person_type?: 'NATURAL' | 'JURIDICA';
 }
 
 export interface CheckoutShippingAddress {
@@ -145,6 +149,9 @@ export interface CheckoutRequest {
     fulfillment_type?: 'pickup' | 'delivery';
   };
   guest_customer?: GuestCheckoutCustomer;
+  /** QUI-1217: permisos de marketing del comprador (invitado o con sesión). */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
   /**
    * Optional coupon code typed by the customer. Backend validates against
    * {@link CouponsService.validate} and rejects the checkout if invalid.
@@ -367,8 +374,8 @@ export class CheckoutService {
 
   /**
    * El soporte obligatorio aplica solo a transferencia (`bank_transfer`).
-   * Datáfono (`voucher`) conserva el adjunto como opcional aunque el flag
-   * de la tienda esté activo.
+   * Datáfono (`voucher`) se paga al recibir o recoger: no pide soporte aunque
+   * el flag de la tienda esté activo.
    */
   requiresPaymentReceiptFor(methodType: string | null | undefined): boolean {
     return methodType === 'bank_transfer' && this.getRequirePaymentReceipt();

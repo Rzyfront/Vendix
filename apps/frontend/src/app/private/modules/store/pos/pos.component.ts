@@ -9,7 +9,13 @@ import {
   viewChild,
   viewChildren,
   afterNextRender,
+  untracked,
 } from '@angular/core';
+import {
+  applyCustomerParam,
+  CLEAR_CUSTOMER_PARAM_EXTRAS,
+  readCustomerParam,
+} from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -71,6 +77,7 @@ import {
   CartSummary,
   deliveryTypeToEntregaChoice,
   fulfillmentModeForLine,
+  tableLineOptionIds,
 } from './models/cart.model';
 import { PosSplitBillModalComponent } from './components/pos-split-bill-modal.component';
 import {
@@ -138,7 +145,10 @@ import { PosQueueService } from './services/pos-queue.service';
 import { PosSessionOpenModalComponent } from './components/pos-session-open-modal.component';
 import { PosSessionCloseModalComponent } from './components/pos-session-close-modal.component';
 import { PosCashMovementModalComponent } from './components/pos-cash-movement-modal.component';
-import { PosSessionDetailModalComponent } from './components/pos-session-detail-modal.component';
+import {
+  PosSessionDetailModalComponent,
+  takeCashSessionReturnParam,
+} from './components/pos-session-detail-modal.component';
 import { PosScheduleModalComponent } from './components/pos-schedule-modal.component';
 import { PosHeaderDropdownComponent } from './components/pos-header-dropdown.component';
 import { BookingSchedulerModalComponent } from '../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
@@ -613,6 +623,8 @@ export function resolvePosPaymentCustomerName(
         (shippingCompleted)="onShippingCompleted($event)"
         (requestCustomer)="onOpenCustomerModal()"
         (customerSelected)="onPaymentCustomerSelected($event)"
+        (customerUpdated)="onPaymentCustomerUpdated($event)"
+        (customerPartiallyUpdated)="onPaymentCustomerPartiallyUpdated($event)"
         (customerCleared)="onClearCustomer()"
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
@@ -1383,6 +1395,19 @@ export class PosComponent {
   constructor() {
     afterNextRender(() => this.focusSearchOnEntry());
 
+    // QUI-1288 — de vuelta de una orden abierta desde el detalle de la sesión
+    // de caja: se reabre el detalle cuando la sesión activa es esa.
+    const returnSessionId = signal(takeCashSessionReturnParam());
+    effect(() => {
+      const id = returnSessionId();
+      if (id != null && this.activeSession()?.id === id) {
+        untracked(() => {
+          returnSessionId.set(null);
+          this.showSessionDetailModal.set(true);
+        });
+      }
+    });
+
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
     // means "is the POS open" is answered by the component's own lifetime —
@@ -1487,6 +1512,7 @@ export class PosComponent {
     });
     this.checkQuotationMode();
     this.checkLayawayMode();
+    this.checkCustomerParam();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -2025,6 +2051,30 @@ export class PosComponent {
       });
   }
 
+  /** QUI-1255 — edición rápida del cliente desde el checkout: refresca la venta sin perder carrito ni pasos. */
+  onPaymentCustomerUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer, () =>
+      this.toastService.success('Datos del cliente actualizados'),
+    );
+  }
+
+  /**
+   * QUI-1255 — los datos principales se guardaron y la dirección de facturación
+   * no: la venta se refresca igual, sin aviso verde. El formulario sigue abierto
+   * con su propio mensaje y dos señales opuestas a la vez confundirían.
+   */
+  onPaymentCustomerPartiallyUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer);
+  }
+
+  private refreshSaleCustomer(customer: PosCustomer, onRefreshed?: () => void): void {
+    this.customerService.selectCustomer(customer);
+    this.cartService
+      .setCustomer(customer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => onRefreshed?.());
+  }
+
   /**
    * Bug 1 (Fase K): a table session was opened from inside the payment
    * modal. The integration service already updated its
@@ -2537,6 +2587,8 @@ export class PosComponent {
       is_takeaway?: boolean;
       notes?: string;
       fulfillment_destination?: 'stock' | 'production';
+      option_ids?: number[];
+      option_notes?: Array<{ option_id: number; note: string }>;
     }> = [];
     for (const it of cart?.items ?? []) {
       if (it.itemType === 'custom') continue;
@@ -2554,6 +2606,8 @@ export class PosComponent {
         is_takeaway?: boolean;
         notes?: string;
         fulfillment_destination?: 'stock' | 'production';
+        option_ids?: number[];
+        option_notes?: Array<{ option_id: number; note: string }>;
       } = {
         product_id: productId,
         quantity: it.quantity,
@@ -2580,6 +2634,10 @@ export class PosComponent {
       if (trimmedNote) {
         line.notes = trimmedNote;
       }
+      // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
+      // Solo viaja con adiciones (ver `tableLineOptionIds`).
+      Object.assign(line, tableLineOptionIds(it.option_ids));
+      if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }
 
@@ -2648,7 +2706,7 @@ export class PosComponent {
         error: (err) => {
           this.loading.set(false);
           this.toastService.error(
-            err?.message || 'Error al agregar items a la mesa',
+            err?.message || 'Error al agregar productos a la mesa',
           );
         },
       });
@@ -2870,6 +2928,8 @@ export class PosComponent {
     }
     this.readyToPayOrder.set(updatedOrder);
     this.editingOrder.set(updatedOrder);
+    // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+    this.cartService.markSaved();
     this.currentOrderId.set(String(updatedOrder.id));
     this.currentOrderNumber.set(updatedOrder.order_number ?? null);
     // Keep the cart in sync with the persisted order — items/prices/
@@ -4404,6 +4464,30 @@ export class PosComponent {
       });
   }
 
+  /**
+   * QUI-1219 · `?customer=<id>` (from the customer profile: «Crear pedido»,
+   * «Crear cotización», «Crear reserva») starts the sale with that customer
+   * selected. Ignored while editing an order or a quotation, which bring their
+   * own customer. The cart is checked again when the customer arrives (the
+   * saved cart may be recovered meanwhile) and the param is always dropped.
+   */
+  private checkCustomerParam(): void {
+    const customerId = readCustomerParam(this.route.snapshot.queryParamMap);
+    if (customerId == null) return;
+    applyCustomerParam<PosCustomer>(customerId, {
+      getCartState: () => this.cartService.getCurrentState(),
+      fetchCustomer: (id) =>
+        this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+      selectCustomer: (customer) => this.onCustomerSelected(customer),
+      warn: (message) => this.toastService.warning(message),
+      clearParam: () => this.clearCustomerParam(),
+    });
+  }
+
+  private clearCustomerParam(): void {
+    this.router.navigate([], { relativeTo: this.route, ...CLEAR_CUSTOMER_PARAM_EXTRAS });
+  }
+
   private checkLayawayMode(): void {
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -4676,6 +4760,8 @@ export class PosComponent {
           // the server's authoritative snapshot.
           this.editingOrder.set(updatedOrder);
           this.readyToPayOrder.set(updatedOrder);
+          // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+          this.cartService.markSaved();
           // Stay in POS and keep the original draft identity. The cashier may
           // keep editing or choose Cobrar separately.
           this.toastService.success(

@@ -9,6 +9,7 @@ import {
   signal,
   computed,
   untracked,
+  viewChild,
 } from '@angular/core';
 import {
   toSignal,
@@ -31,8 +32,13 @@ import {
   AddressFormFieldsComponent,
   IconComponent,
   AlertBannerComponent,
+  SettingToggleComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../../shared/constants/marketing-consent.constants';
 import {
   DOCUMENT_TYPES,
   findDocumentType,
@@ -46,15 +52,26 @@ import {
 } from '../../../../../../shared/constants/fiscal-responsibilities.constants';
 import { nitDvGroupValidator } from '../../../../../../shared/utils/nit.util';
 import {
+  normalizeWhatsappUsername,
+  WHATSAPP_USERNAME_MESSAGE,
+  whatsappUsernameValidator,
+} from '../../../../../../shared/utils/whatsapp-username.util';
+import {
   VexiFillFormResult,
   vexiCollectValidationErrors,
 } from '../../../../../../core/services/vexi-ui-host.registry';
 import { Customer, CreateCustomerRequest } from '../../models/customer.model';
-import { CustomersService } from '../../services/customers.service';
+import {
+  CustomersService,
+  type CustomerAddressPayload,
+  type PendingCustomerAddressEdit,
+} from '../../services/customers.service';
+export type { PendingCustomerAddressEdit } from '../../services/customers.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { Observable, of } from 'rxjs';
 import { finalize, switchMap } from 'rxjs/operators';
 import { PriceTierCacheService } from '../../../price-tiers/services';
+import { electronicInvoiceWarning } from '../../../pos/utils/customer-document-requirement.util';
 import {
   customerPriceTierOptions,
   toCustomerPriceTierId,
@@ -78,6 +95,7 @@ const CUSTOMER_NIT_DV_VALIDATOR = nitDvGroupValidator(
  */
 const MORE_DATA_FIELDS = [
   'phone',
+  'whatsapp_username',
   'tax_regime',
   'fiscal_responsibilities',
   'ciiu_code',
@@ -91,6 +109,7 @@ export const CUSTOMER_MODAL_FILLABLE_FIELDS = [
   'last_name',
   'legal_name',
   'phone',
+  'whatsapp_username',
   'document_type',
   'document_number',
   'document',
@@ -126,26 +145,89 @@ interface CustomerAddress {
   is_primary?: boolean;
 }
 
-/** Payload del DTO `POST /store/addresses` (nombres backend con guion bajo). */
-interface AddressDtoPayload {
-  address_line_1: string;
-  address_line_2?: string;
-  city: string;
-  state: string;
-  country: string;
-  postal_code?: string;
-  type: 'shipping';
-  is_primary: true;
-  customer_id?: number;
-  latitude?: string;
-  longitude?: string;
-  /**
-   * Código DANE del municipio. Es el dato que desbloquea la facturación
-   * electrónica: `invoice-flow.service.ts` lee `addresses.municipality_code`
-   * para poblar `customer_address.city_code`, y sin él el validador de
-   * identidad fiscal lanza `CITY_CODE_REQUIRED` (bloqueante).
-   */
-  municipality_code?: string;
+function normalizeAddressText(value: string | null | undefined): string {
+  return (value ?? '').trim();
+}
+
+function normalizeAddressCountry(value: string | null | undefined): string {
+  return (value ?? '').trim().toUpperCase();
+}
+
+function normalizeAddressCoord(
+  lat: number | null | undefined,
+  lng: number | null | undefined,
+): { lat: number; lng: number } | null {
+  if (
+    lat == null ||
+    lng == null ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+  return { lat, lng };
+}
+
+function areAddressCoordsEqual(
+  a: AddressPayload | null,
+  b: AddressPayload | null,
+): boolean {
+  const ca = a ? normalizeAddressCoord(a.latitude, a.longitude) : null;
+  const cb = b ? normalizeAddressCoord(b.latitude, b.longitude) : null;
+  if (ca === null && cb === null) return true;
+  if (ca === null || cb === null) return false;
+  return Math.abs(ca.lat - cb.lat) < 1e-6 && Math.abs(ca.lng - cb.lng) < 1e-6;
+}
+
+function areAddressPayloadsEqual(
+  initial: AddressPayload,
+  current: AddressPayload,
+): boolean {
+  if (
+    normalizeAddressText(initial.address_line1) !==
+    normalizeAddressText(current.address_line1)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.address_line2) !==
+    normalizeAddressText(current.address_line2)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.city) !== normalizeAddressText(current.city)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.state_province) !==
+    normalizeAddressText(current.state_province)
+  ) {
+    return false;
+  }
+  const initialCountry = normalizeAddressCountry(initial.country_code) || 'CO';
+  const currentCountry = normalizeAddressCountry(current.country_code) || 'CO';
+  if (initialCountry !== currentCountry) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.postal_code) !==
+    normalizeAddressText(current.postal_code)
+  ) {
+    return false;
+  }
+  if (
+    normalizeAddressText(initial.municipality_code) !==
+    normalizeAddressText(current.municipality_code)
+  ) {
+    return false;
+  }
+  return areAddressCoordsEqual(initial, current);
 }
 
 @Component({
@@ -162,6 +244,7 @@ interface AddressDtoPayload {
     AddressFormFieldsComponent,
     IconComponent,
     AlertBannerComponent,
+    SettingToggleComponent,
   ],
   template: `
     <app-modal
@@ -201,7 +284,7 @@ interface AddressDtoPayload {
                 formControlName="last_name"
                 label="Apellido"
                 placeholder="Ej. Rodríguez"
-                [required]="true"
+                [required]="!nameOnlyRequired()"
                 [error]="getFieldError('last_name')"
                 (blur)="onFieldBlur('last_name')"
                 customWrapperClass="mt-0"
@@ -236,10 +319,23 @@ interface AddressDtoPayload {
               label="Teléfono"
               type="tel"
               placeholder="+57 300 000 0000"
-              [required]="true"
+              [required]="!hasWhatsappUsername() && !nameOnlyRequired()"
               [error]="getFieldError('phone')"
               (blur)="onFieldBlur('phone')"
               customWrapperClass="mt-0"
+            ></app-input>
+
+            <app-input
+              class="md:col-span-2"
+              formControlName="whatsapp_username"
+              label="Usuario de WhatsApp"
+              type="text"
+              placeholder="@usuario"
+              helperText="Opcional. Si lo tienes, puedes guardar al cliente sin teléfono."
+              [error]="getFieldError('whatsapp_username')"
+              (blur)="onFieldBlur('whatsapp_username')"
+              customWrapperClass="mt-0"
+              data-testid="customer-whatsapp-username"
             ></app-input>
           </div>
 
@@ -321,7 +417,7 @@ interface AddressDtoPayload {
                 label="Correo electrónico"
                 placeholder="cliente@ejemplo.com"
                 type="email"
-                [required]="true"
+                [required]="!nameOnlyRequired()"
                 [error]="getFieldError('email')"
                 (blur)="onFieldBlur('email')"
                 customWrapperClass="mt-0"
@@ -342,7 +438,7 @@ interface AddressDtoPayload {
                   formControlName="last_name"
                   label="Apellido"
                   placeholder="Ej. Rodríguez"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   [error]="getFieldError('last_name')"
                   (blur)="onFieldBlur('last_name')"
                   customWrapperClass="mt-0"
@@ -369,7 +465,7 @@ interface AddressDtoPayload {
                 <app-selector
                   formControlName="document_type"
                   label="Tipo de documento"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   placeholder="Tipo"
                   [errorText]="getFieldError('document_type')"
                   [options]="documentTypeOptions"
@@ -378,7 +474,7 @@ interface AddressDtoPayload {
                 <app-input
                   formControlName="document_number"
                   label="Número de documento"
-                  [required]="true"
+                  [required]="!nameOnlyRequired()"
                   [placeholder]="documentNumberPlaceholder()"
                   [error]="getFieldError('document_number')"
                   (blur)="onFieldBlur('document_number')"
@@ -400,6 +496,13 @@ interface AddressDtoPayload {
               </div>
             </div>
 
+            @if (person_type() === 'JURIDICA' && !legalPersonDocumentTypeWarning()) {
+              <!-- QUI-1266 — el tipo queda bloqueado en NIT: decir por qué y cómo cambiarlo. -->
+              <p class="text-xs text-[var(--color-text-secondary)]" data-testid="legal-person-nit-hint">
+                Una persona jurídica solo puede usar NIT. Para elegir otro tipo de
+                documento, cambia «Tipo de persona» a Persona natural.
+              </p>
+            }
             @if (legalPersonDocumentTypeWarning()) {
               <!--
                 P2 — el candado JURIDICA→NIT normalmente fuerza y bloquea
@@ -422,6 +525,19 @@ interface AddressDtoPayload {
               </app-alert-banner>
             }
 
+            @if (invoiceWarning(); as warning) {
+              <!-- QUI-1320 — no bloquea: con datos incompletos la venta sale a CF. -->
+              <app-alert-banner
+                variant="warning"
+                icon="alert-triangle"
+                tone="token"
+                heading="Datos para factura electrónica"
+                data-testid="customer-modal-invoice-warning"
+              >
+                {{ warning }}
+              </app-alert-banner>
+            }
+
             <!--
               Dirección fiscal + municipio DIAN: obligatoria en modo completo
               (sin municipio la emisión cae en CITY_CODE_REQUIRED). Siempre
@@ -430,7 +546,7 @@ interface AddressDtoPayload {
             -->
             <div class="space-y-2">
               <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
-                Dirección fiscal *
+                Dirección fiscal{{ nameOnlyRequired() ? ' (recomendada)' : ' *' }}
               </h4>
               <app-address-form-fields
                 [initialAddress]="existingAddress()"
@@ -439,6 +555,7 @@ interface AddressDtoPayload {
                 [showErrors]="addressShowErrors()"
                 (addressChange)="onAddressChange($event)"
                 (validChange)="onAddressValid($event)"
+                (locatingChange)="addressLocating.set($event)"
               ></app-address-form-fields>
             </div>
           </section>
@@ -458,7 +575,7 @@ interface AddressDtoPayload {
               ></app-icon>
               Más datos
               <span class="font-normal">
-                (teléfono, régimen, responsabilidades, CIIU y retención)
+                (teléfono, usuario de WhatsApp, régimen, responsabilidades, CIIU y retención)
               </span>
             </button>
 
@@ -476,6 +593,16 @@ interface AddressDtoPayload {
                   placeholder="+57 300 000 0000"
                   [error]="getFieldError('phone')"
                   (blur)="onFieldBlur('phone')"
+                  customWrapperClass="mt-0"
+                ></app-input>
+
+                <app-input
+                  formControlName="whatsapp_username"
+                  label="Usuario de WhatsApp"
+                  type="text"
+                  placeholder="@usuario"
+                  [error]="getFieldError('whatsapp_username')"
+                  (blur)="onFieldBlur('whatsapp_username')"
                   customWrapperClass="mt-0"
                 ></app-input>
 
@@ -537,6 +664,23 @@ interface AddressDtoPayload {
             </div>
           </div>
         }
+
+        <!-- Permisos de comunicación (QUI-1217): modo rápido y completo. -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
+            Permisos
+          </h4>
+          <app-setting-toggle
+            formControlName="contact_consent"
+            [label]="consentCopy.contact.label"
+            [description]="consentCopy.contact.staffDescription"
+          ></app-setting-toggle>
+          <app-setting-toggle
+            formControlName="smart_ads_consent"
+            [label]="consentCopy.smartAds.label"
+            [description]="consentCopy.smartAds.staffDescription"
+          ></app-setting-toggle>
+        </div>
       </form>
 
       <!--
@@ -560,6 +704,7 @@ interface AddressDtoPayload {
 })
 export class CustomerModalComponent {
   private fb = inject(FormBuilder);
+  readonly consentCopy = MARKETING_CONSENT_COPY;
   private customersService = inject(CustomersService);
   private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -588,11 +733,25 @@ export class CustomerModalComponent {
   );
   readonly customer = input<Customer | null>(null);
   /**
+   * QUI-1320 — POS y detalle de la orden: solo el nombre (o la razón social)
+   * es obligatorio, también en «Configuración completa»; correo, apellido,
+   * teléfono, documento y dirección son recomendados (se validan si se
+   * escriben) y un aviso explica que sin ellos la factura sale a Consumidor
+   * final. Por defecto `false`: el módulo Clientes conserva sus reglas.
+   */
+  readonly nameOnlyRequired = input(false);
+  /**
    * Prellenado para el modo alta (ej. identidad RUES, documento digitado).
    * Sólo se aplica al abrir con `customer === null`; nunca en edición.
    */
   readonly initialValues = input<Partial<CreateCustomerRequest> | null>(null);
   readonly loadingInput = input(false, { alias: 'loading' });
+  /**
+   * Cuando es `true`, en modo editar el modal NO persiste la dirección antes
+   * de emitir `save`; emite `addressEdit` (o `null` si no cambió) para que el
+   * padre guarde primero el cliente y después la dirección.
+   */
+  readonly deferAddressSave = input(false);
   private readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
   readonly isOpenChange = output<boolean>();
@@ -603,15 +762,29 @@ export class CustomerModalComponent {
    * Emite la dirección capturada en crear-mode para que el consumidor padre
    * la persista vía `CustomersService.createCustomerAddress` tras crear el
    * cliente (el modal no conoce el nuevo `customer_id` hasta que el padre
-   * recibe la respuesta de `createCustomer`). En editar-mode el modal
-   * persiste la dirección directamente.
+   * recibe la respuesta de `createCustomer`).
    */
   readonly addressData = output<AddressPayload>();
+
+  /**
+   * En modo editar con `deferAddressSave=true`, emite el cambio de dirección
+   * pendiente justo antes de `save` (`null` si la dirección no cambió).
+   */
+  readonly addressEdit = output<PendingCustomerAddressEdit | null>();
+
+  private readonly addressFormRef = viewChild(AddressFormFieldsComponent);
 
   /** Última dirección emitida por el formulario hijo. */
   readonly addressPayload = signal<AddressPayload | null>(null);
   /** Validez del formulario hijo. */
   readonly addressValid = signal(false);
+  /** El formulario hijo aún busca en el mapa la dirección recién escrita. */
+  readonly addressLocating = signal(false);
+  /**
+   * Si la dirección estaba tocada al pasar a modo rápido, donde el formulario
+   * hijo deja de existir; `null` si nunca se pasó.
+   */
+  private addressTouchedOnQuick: boolean | null = null;
   /**
    * `true` tras el primer intento de guardar. Junto con el prefill enciende
    * `showErrors` en la dirección para que los obligatorios vacíos salgan en
@@ -644,7 +817,8 @@ export class CustomerModalComponent {
       phone_number: addr.phone_number ?? null,
       latitude: lat,
       longitude: lng,
-      municipality_code: addr.municipality_code ?? null,
+      // Sin `?? null`: `undefined` (la ficha no trae el dato) no es «sin código».
+      municipality_code: addr.municipality_code,
     };
   });
 
@@ -768,6 +942,27 @@ export class CustomerModalComponent {
     });
   });
 
+  /** Foto del formulario (getRawValue) como señal: los computed no leen el form. */
+  private readonly formValues = signal<Record<string, unknown>>({});
+
+  /** QUI-1320 — aviso de factura electrónica en «Configuración completa». */
+  readonly invoiceWarning = computed(() => {
+    if (!this.nameOnlyRequired() || this.mode() !== 'advanced') return null;
+    const v = this.formValues();
+    const text = (key: string) => String(v[key] ?? '').trim();
+    return electronicInvoiceWarning({
+      personType: text('person_type'),
+      firstName: text('first_name'),
+      lastName: text('last_name'),
+      legalName: text('legal_name'),
+      documentType: text('document_type'),
+      documentNumber: text('document_number'),
+    });
+  });
+
+  /** QUI-1257: con usuario de WhatsApp el teléfono deja de ser obligatorio. */
+  protected readonly hasWhatsappUsername = signal(false);
+
   /** En modo quick, sólo validamos los campos básicos (no fiscales avanzados). */
   quickFormInvalid(): boolean {
     this.formStatus(); // dependencia: re-evalúa en cada cambio de validez
@@ -780,6 +975,7 @@ export class CustomerModalComponent {
       if (this.form.controls['last_name'].invalid) return true;
     }
     if (this.form.controls['phone'].invalid) return true;
+    if (this.form.controls['whatsapp_username'].invalid) return true;
     // Cubre "si hay número de documento, el tipo es obligatorio": el modo
     // rápido no muestra los campos de documento, pero un número puede llegar
     // arrastrado desde modo avanzado (botón "Volver al modo rápido").
@@ -796,6 +992,7 @@ export class CustomerModalComponent {
       last_name: ['', [Validators.required, Validators.minLength(2)]],
       legal_name: ['', [Validators.maxLength(255)]],
       phone: ['', [Validators.required, Validators.minLength(7)]],
+      whatsapp_username: ['', [whatsappUsernameValidator]],
       // Sin default 'CC': un tipo de documento pre-marcado se enviaba aunque
       // el usuario nunca lo tocara (incidente Óptica Panorama SAS — NIT
       // facturado como cédula). El tipo se vuelve obligatorio sólo cuando hay
@@ -810,7 +1007,22 @@ export class CustomerModalComponent {
       is_withholding_agent: [false],
       fiscal_responsibilities: this.fb.control<string[]>([]),
       price_tier_id: this.fb.control<number | ''>(''),
+      contact_consent: [MARKETING_CONSENT_DEFAULT],
+      smart_ads_consent: [MARKETING_CONSENT_DEFAULT],
     });
+
+    // Sin tracking: el valor también cambia dentro de los efectos que cargan
+    // o limpian la ficha, y el modo no debe volver a dispararlos.
+    this.form.controls['whatsapp_username'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value: unknown) =>
+        untracked(() => {
+          const has = normalizeWhatsappUsername(value) !== null;
+          if (has === this.hasWhatsappUsername()) return;
+          this.hasWhatsappUsername.set(has);
+          this.applyPhoneValidators(this.mode());
+        }),
+      );
 
     // Bridge document_type valueChanges -> signal (Zoneless-safe reactive read).
     const documentTypeControl = this.form.controls['document_type'];
@@ -836,6 +1048,12 @@ export class CustomerModalComponent {
     const documentNumberValue = toSignal(documentNumberControl.valueChanges, {
       initialValue: documentNumberControl.value as string | null,
     });
+
+    // getRawValue: incluye los controles deshabilitados (tipo NIT bloqueado).
+    this.formValues.set(this.form.getRawValue());
+    this.form.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.formValues.set(this.form.getRawValue()));
 
     // Bridge form.statusChanges -> signal (re-evalúa computed/methods cuando
     // cualquier control cambia de validez).
@@ -943,10 +1161,13 @@ export class CustomerModalComponent {
       const type = this.selectedDocumentType();
       // Modo completo: el número es obligatorio (la DIAN identifica al
       // adquiriente por tipo + número). En rápido sigue opcional.
-      const advanced = this.mode() === 'advanced';
+      // QUI-1320 — con `nameOnlyRequired` el número nunca es obligatorio: el
+      // tipo no se puede devolver a vacío, y un tipo sin número no viaja
+      // (ver onSubmit). El formato se valida siempre que se escriba.
+      const required = this.mode() === 'advanced' && !this.nameOnlyRequired();
       if (type) {
         ctrl.setValidators([
-          ...(advanced ? [Validators.required] : []),
+          ...(required ? [Validators.required] : []),
           Validators.pattern(type.regex),
           Validators.maxLength(type.maxLength),
         ]);
@@ -970,7 +1191,9 @@ export class CustomerModalComponent {
       // En modo completo el tipo es obligatorio siempre, haya número o no.
       const hasNumber = !!(documentNumberValue() ?? '').toString().trim();
       const docTypeCtrl = this.form.controls['document_type'];
-      const required = hasNumber || this.mode() === 'advanced';
+      // QUI-1320 — con `nameOnlyRequired` el tipo sólo se exige con número.
+      const required =
+        hasNumber || (this.mode() === 'advanced' && !this.nameOnlyRequired());
       docTypeCtrl.setValidators(required ? [Validators.required] : []);
       docTypeCtrl.updateValueAndValidity({ emitEvent: false });
       this.formStatus.set(this.form.status);
@@ -1003,6 +1226,7 @@ export class CustomerModalComponent {
           last_name: customer.last_name,
           legal_name: customer.legal_name ?? null,
           phone: customer.phone,
+          whatsapp_username: customer.whatsapp_username ?? '',
           document_type: customer.document_type,
           document_number: customer.document_number,
           verification_digit: customer.verification_digit ?? null,
@@ -1017,7 +1241,14 @@ export class CustomerModalComponent {
           is_withholding_agent: customer.is_withholding_agent ?? false,
           fiscal_responsibilities: customer.fiscal_responsibilities ?? [],
           price_tier_id: customer.price_tier_id ?? '',
+          contact_consent: customer.contact_consent ?? MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent:
+            customer.smart_ads_consent ?? MARKETING_CONSENT_DEFAULT,
         });
+        // patchValue no ensucia los controles: solo lo que la persona cambie
+        // se enviará como respuesta explícita.
+        this.form.controls['contact_consent'].markAsPristine();
+        this.form.controls['smart_ads_consent'].markAsPristine();
 
         // Cargar la dirección de envío existente (si la hay) para el hijo.
         const c = customer as Customer & { addresses?: CustomerAddress[] };
@@ -1030,6 +1261,7 @@ export class CustomerModalComponent {
         // cuando el hijo aplique el effect de prefill.
         this.addressPayload.set(null);
         this.addressValid.set(false);
+        this.addressLocating.set(false);
         // Editar: arrancar en advanced para mostrar todos los campos DIAN.
         this.mode.set('advanced');
         this.needsInvoicing.set(true);
@@ -1063,6 +1295,8 @@ export class CustomerModalComponent {
           is_withholding_agent: false,
           fiscal_responsibilities: [],
           price_tier_id: '',
+          contact_consent: MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent: MARKETING_CONSENT_DEFAULT,
         });
         // Prellenado opcional (sin tracking: cambiar `initialValues` con el
         // modal abierto no debe pisar lo que el operador ya digitó).
@@ -1102,7 +1336,12 @@ export class CustomerModalComponent {
       legal.clearValidators();
       legal.setValue(null, { emitEvent: false });
       first.setValidators([Validators.required, Validators.minLength(2)]);
-      last.setValidators([Validators.required, Validators.minLength(2)]);
+      // QUI-1320 — con `nameOnlyRequired` el apellido es recomendado.
+      last.setValidators(
+        untracked(() => this.nameOnlyRequired())
+          ? [Validators.minLength(2)]
+          : [Validators.required, Validators.minLength(2)],
+      );
     }
 
     first.updateValueAndValidity({ emitEvent: false });
@@ -1144,19 +1383,28 @@ export class CustomerModalComponent {
    * completa» el correo es OBLIGATORIO en todos los contextos (Clientes, POS,
    * cambio de titular, membresías, mesas, Nueva factura) porque es a donde
    * viaja la factura electrónica; el teléfono pasa a opcional y vive en «Más
-   * datos». El modo rápido queda intacto: correo opcional, teléfono requerido.
+   * datos». En modo rápido el correo es opcional y el teléfono requerido, salvo
+   * que el cliente tenga usuario de WhatsApp (QUI-1257).
    */
   private applyModeValidators(mode: 'quick' | 'advanced'): void {
     const email = this.form.controls['email'];
-    const phone = this.form.controls['phone'];
-    if (mode === 'advanced') {
+    if (mode === 'advanced' && !this.nameOnlyRequired()) {
       email.setValidators([Validators.required, Validators.email]);
-      phone.setValidators([Validators.minLength(7)]);
     } else {
       email.setValidators([Validators.email]);
-      phone.setValidators([Validators.required, Validators.minLength(7)]);
     }
     email.updateValueAndValidity();
+    this.applyPhoneValidators(mode);
+  }
+
+  private applyPhoneValidators(mode: 'quick' | 'advanced'): void {
+    const phone = this.form.controls['phone'];
+    const required =
+      mode === 'quick' && !this.hasWhatsappUsername() && !this.nameOnlyRequired();
+    phone.setValidators([
+      ...(required ? [Validators.required] : []),
+      Validators.minLength(7),
+    ]);
     phone.updateValueAndValidity();
     // `formStatus` alimenta `quickFormInvalid`/`showMoreData`; se sincroniza
     // aquí por si el cambio de validadores no alteró el estado agregado.
@@ -1183,12 +1431,14 @@ export class CustomerModalComponent {
       if (!control) continue;
       const value = control.value;
       const empty = value === null || value === undefined || String(value).trim() === '';
-      if (control.invalid || empty) control.markAsTouched();
+      // QUI-1320 — con `nameOnlyRequired` un vacío opcional no se pinta en rojo.
+      if (control.invalid || (empty && !this.nameOnlyRequired())) control.markAsTouched();
     }
   }
 
   /** Cambia del modal rápido (md) al modal completo (DIAN). */
   switchToAdvanced(): void {
+    if (this.mode() === 'quick') this.addressLocating.set(false);
     this.mode.set('advanced');
     this.needsInvoicing.set(true);
     this.applyModeValidators('advanced');
@@ -1200,6 +1450,7 @@ export class CustomerModalComponent {
 
   /** Vuelve del modal completo al modal rápido. */
   switchToQuick(): void {
+    this.addressTouchedOnQuick = this.addressFormRef()?.form.dirty ?? null;
     this.mode.set('quick');
     this.needsInvoicing.set(false);
     this.applyModeValidators('quick');
@@ -1230,47 +1481,135 @@ export class CustomerModalComponent {
    * state_province, country_code) al DTO del backend (`address_line_1`,
    * `state`, `country` con guion bajo y nombres cortos). Verifica
    * `apps/backend/src/domains/store/addresses/dto/index.ts`.
+   *
+   * En actualización (`isUpdate = true`) se omiten `type` e `is_primary` para
+   * no sobreescribir una dirección existente de otro tipo (p. ej. `billing`)
+   * ni alterar su marca de principal.
    */
   private mapAddressToDto(
     p: AddressPayload,
     customerId?: number,
-  ): AddressDtoPayload {
-    const dto: AddressDtoPayload = {
+    isUpdate = false,
+  ): CustomerAddressPayload {
+    const dto: CustomerAddressPayload = {
       address_line_1: p.address_line1 ?? '',
       city: p.city ?? '',
       state: p.state_province ?? '',
       country: p.country_code ?? '',
-      type: 'shipping',
-      is_primary: true,
     };
-    if (p.address_line2) dto.address_line_2 = p.address_line2;
+    if (!isUpdate) {
+      dto.type = 'shipping';
+      dto.is_primary = true;
+    }
+    if (isUpdate) {
+      if (p.address_line2 != null) dto.address_line_2 = p.address_line2;
+    } else if (p.address_line2) {
+      dto.address_line_2 = p.address_line2;
+    }
     if (p.postal_code) dto.postal_code = p.postal_code;
     if (p.latitude != null) dto.latitude = String(p.latitude);
+    else if (isUpdate) dto.latitude = null; // dirección nueva sin ubicar: no conservar el punto viejo
     if (p.longitude != null) dto.longitude = String(p.longitude);
+    else if (isUpdate) dto.longitude = null;
     if (p.municipality_code) dto.municipality_code = p.municipality_code;
-    if (customerId != null) dto.customer_id = customerId;
+    if (!isUpdate && customerId != null) dto.customer_id = customerId;
     return dto;
   }
 
   /**
-   * Persiste la dirección de envío para un cliente EXISTENTE (editar-mode).
-   * - Si hay `existingAddressId` → PATCH /store/addresses/:id (update).
-   * - Si no → POST /store/addresses con customer_id (create).
-   * Retorna un Observable que completa tras la persistencia.
+   * Determina si la dirección actual difiere de la guardada en el cliente.
+   * Cuando la ficha ya tiene dirección y el usuario no la tocó (ni movió el
+   * pin), devuelve `false` para no disparar peticiones ni avisos innecesarios.
    */
-  private saveExistingAddress(
-    customerId: number,
-  ): Observable<unknown> {
+  private hasAddressChanged(): boolean {
     const payload = this.addressPayload();
     if (!this.addressValid() || !payload) {
-      // Nada que guardar: flujo no-op.
-      return of(null);
+      return false;
     }
-    const dto = this.mapAddressToDto(payload, customerId);
     const existingId = this.existingAddressId();
-    return existingId
-      ? this.customersService.updateCustomerAddress(existingId, dto)
-      : this.customersService.createCustomerAddress(dto);
+    const initial = this.existingAddress();
+    if (existingId == null || !initial) {
+      return true;
+    }
+    const coordsChanged = !areAddressCoordsEqual(initial, payload);
+    const touched =
+      this.addressFormRef()?.form.dirty ?? this.addressTouchedOnQuick;
+    if (
+      touched === false &&
+      !(payload.pin_confirmed === true && coordsChanged)
+    ) {
+      return false;
+    }
+    return !areAddressPayloadsEqual(initial, payload);
+  }
+
+  /** Construye el cambio de dirección pendiente en editar-mode, o `null`. */
+  private buildPendingAddressEdit(
+    customerId: number,
+  ): PendingCustomerAddressEdit | null {
+    const payload = this.addressPayload();
+    if (!payload) return null;
+    if (!this.hasAddressChanged()) {
+      return this.buildMissingMunicipalityCodeEdit(payload);
+    }
+    // Mientras el mapa busca la dirección nueva, las coordenadas del
+    // formulario son de la anterior: no se guardan con el texto nuevo.
+    const current = this.addressLocating()
+      ? { ...payload, latitude: null, longitude: null }
+      : payload;
+    const existingAddressId = this.existingAddressId();
+    if (existingAddressId == null) {
+      return {
+        existingAddressId: null,
+        dto: this.mapAddressToDto(current, customerId),
+      };
+    }
+    return {
+      existingAddressId,
+      dto: this.mapAddressToDto(current, customerId, true),
+    };
+  }
+
+  /**
+   * Dirección antigua guardada sin código DANE y sin tocar: completa solo ese
+   * código con el municipio que el formulario resolvió por nombre. Sin él la
+   * factura electrónica se bloquea con `CITY_CODE_REQUIRED`.
+   */
+  private buildMissingMunicipalityCodeEdit(
+    payload: AddressPayload,
+  ): PendingCustomerAddressEdit | null {
+    const existingAddressId = this.existingAddressId();
+    const savedCode = this.existingAddress()?.municipality_code;
+    const resolvedCode = normalizeAddressText(payload.municipality_code);
+    if (
+      existingAddressId == null ||
+      !this.addressValid() ||
+      savedCode === undefined ||
+      normalizeAddressText(savedCode) ||
+      !resolvedCode
+    ) {
+      return null;
+    }
+    return {
+      existingAddressId,
+      dto: { municipality_code: resolvedCode },
+      municipalityCodeOnly: true,
+    };
+  }
+
+  /**
+   * Persiste una edición de dirección (ruta legacy para consumidores en modo
+   * editar que no activan `deferAddressSave`).
+   */
+  private persistAddressEdit(
+    edit: PendingCustomerAddressEdit,
+  ): Observable<unknown> {
+    return edit.existingAddressId != null
+      ? this.customersService.updateCustomerAddress(
+          edit.existingAddressId,
+          edit.dto,
+        )
+      : this.customersService.createCustomerAddress(edit.dto);
   }
 
   onSubmit() {
@@ -1293,10 +1632,21 @@ export class CustomerModalComponent {
     // Modo completo: la dirección fiscal con municipio DIAN es obligatoria
     // (sin ella la emisión electrónica falla con CITY_CODE_REQUIRED). El
     // modo rápido no la muestra, así que no la exige.
-    if (isAdvanced && !this.addressValid()) {
+    // QUI-1320 — con `nameOnlyRequired` la dirección es opcional: sólo frena
+    // una dirección empezada y sin completar (vacía, se crea sin dirección).
+    const addressStarted = this.addressFormRef()?.form.dirty ?? false;
+    if (
+      isAdvanced &&
+      !this.addressValid() &&
+      (!this.nameOnlyRequired() || addressStarted)
+    ) {
       this.submitAttempted.set(true);
       this.form.markAllAsTouched();
-      this.toast.error('Completa la dirección fiscal y el municipio DIAN.');
+      this.toast.error(
+        this.nameOnlyRequired()
+          ? 'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.'
+          : 'Completa la dirección fiscal y el municipio DIAN.',
+      );
       return;
     }
 
@@ -1316,33 +1666,72 @@ export class CustomerModalComponent {
     // Modo rápido no expone los campos de documento en el template; si el
     // usuario nunca capturó un número (ni lo arrastró desde modo avanzado),
     // no hay que enviar un `document_type` sin número que lo respalde.
-    if (this.mode() === 'quick' && !data.document_number) {
+    // QUI-1320 — con `nameOnlyRequired` tampoco en modo completo: un tipo sin
+    // número (p. ej. el NIT que pone solo la persona jurídica) no es documento.
+    if (
+      (this.mode() === 'quick' || this.nameOnlyRequired()) &&
+      !data.document_number
+    ) {
       data.document_type = null;
     }
     const customer = this.customer();
 
+    // QUI-1257: solo viaja si cambió. Quien abre el modal con una ficha que no
+    // trae el dato (POS, pedidos, mesas) no lo borra al guardar otra cosa.
+    const whatsappUsername = normalizeWhatsappUsername(raw.whatsapp_username);
+    if (whatsappUsername === (customer?.whatsapp_username ?? null)) {
+      delete data.whatsapp_username;
+    } else {
+      data.whatsapp_username = whatsappUsername;
+    }
+
+    // Permisos: solo viaja el que la persona tocó, al crear y al editar. Un
+    // interruptor sin tocar deja el valor guardado (o «sin dato», que decide
+    // la decisión 7C en el backend) y no registra una respuesta falsa.
+    const contactCtrl = this.form.controls['contact_consent'];
+    const adsCtrl = this.form.controls['smart_ads_consent'];
+    delete data.contact_consent;
+    delete data.smart_ads_consent;
+    if (contactCtrl.dirty) {
+      data.contact_consent = !!contactCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+    if (adsCtrl.dirty) {
+      data.smart_ads_consent = !!adsCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+
     if (customer) {
-      // EDITAR-MODE: el modal persiste la dirección (independiente del update
-      // del cliente que hace el padre). Tras éxito/fracaso de la dirección,
-      // emite `save` para que el padre actualice el cliente + refresque lista.
-      if (this.addressValid() && this.addressPayload()) {
+      const pendingAddressEdit = this.buildPendingAddressEdit(customer.id);
+      if (this.deferAddressSave()) {
+        // EDITAR-MODE coordinado (Clientes y Perfil): emitir el cambio de
+        // dirección (o `null`) antes que `save` para que el padre actualice
+        // primero el cliente y solo después la dirección si cambió.
+        this.addressEdit.emit(pendingAddressEdit);
+        this.save.emit(data);
+        return;
+      }
+
+      // EDITAR-MODE legacy (consumidores que no escuchan `addressEdit`):
+      // solo guarda la dirección si realmente cambió y evita el toast extra.
+      if (pendingAddressEdit) {
         this.internalLoading.set(true);
-        this.saveExistingAddress(customer.id)
+        this.persistAddressEdit(pendingAddressEdit)
           .pipe(
             takeUntilDestroyed(this.destroyRef),
             finalize(() => this.internalLoading.set(false)),
           )
           .subscribe({
             next: () => {
-              this.toast.success('Dirección de envío guardada.');
               this.save.emit(data);
             },
             error: (err: unknown) => {
               console.error('Error saving customer address:', err);
-              this.toast.error(
-                'No se pudo guardar la dirección de envío. El cliente se actualizará igualmente.',
-              );
-              // Igual emitimos para que el cliente se actualice.
+              if (!pendingAddressEdit.municipalityCodeOnly) {
+                this.toast.warning(
+                  'No se pudo guardar la dirección. Se intentarán guardar los datos del cliente.',
+                );
+              }
               this.save.emit(data);
             },
           });
@@ -1382,7 +1771,7 @@ export class CustomerModalComponent {
         case 'legal_name':
           return 'La razón social es obligatoria';
         case 'phone':
-          return 'El teléfono es obligatorio';
+          return 'Escribe el teléfono o el usuario de WhatsApp';
         case 'document_type':
           return 'Elige el tipo de documento';
         case 'document_number':
@@ -1398,6 +1787,10 @@ export class CustomerModalComponent {
       return 'Ingresa un correo válido';
     }
 
+    if (errors['whatsappUsername']) {
+      return WHATSAPP_USERNAME_MESSAGE;
+    }
+
     if (errors['minlength']) {
       switch (field) {
         case 'first_name':
@@ -1409,6 +1802,11 @@ export class CustomerModalComponent {
         default:
           return `Debe tener al menos ${errors['minlength'].requiredLength} caracteres`;
       }
+    }
+
+    const documentFormat = this.selectedDocumentType()?.format;
+    if (field === 'document_number' && documentFormat && (errors['maxlength'] || errors['pattern'])) {
+      return `Número de documento inválido para ${this.selectedDocumentType()?.label}: ${documentFormat}`;
     }
 
     if (errors['maxlength']) {
@@ -1478,6 +1876,7 @@ export class CustomerModalComponent {
       last_name: 'El apellido',
       legal_name: 'La razón social',
       phone: 'El teléfono',
+      whatsapp_username: 'El usuario de WhatsApp',
       document_type: 'El tipo de documento',
       document_number: 'El número de documento',
       verification_digit: 'El dígito de verificación',
@@ -1498,7 +1897,8 @@ export class CustomerModalComponent {
     // Modo completo: la dirección fiscal + municipio DIAN también es
     // obligatoria (la guarda el hijo, no este form), así que Vexi no puede
     // reportar «válido» sin ella.
-    const addressMissing = this.mode() === 'advanced' && !this.addressValid();
+    const addressMissing =
+      this.mode() === 'advanced' && !this.addressValid() && !this.nameOnlyRequired();
     if (addressMissing) {
       validation_errors.push({
         field: 'address',

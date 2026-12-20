@@ -31,12 +31,14 @@ export class SupportService {
 
   /**
    * PQR stats for the sidebar badge. Returns the raw `stats` payload
-   * shaped like { by_status, by_type, by_priority, total, recent_24h } —
-   * the caller picks the counters they need (open count for the badge).
+   * shaped like { by_status, by_type, by_priority, total, recent_24h,
+   * unanswered_count } — the badge uses `unanswered_count` (PQRS addressed
+   * to Vendix without a public answer).
    */
   getPqrStats(): Observable<{
     total: number;
     recent_24h: number;
+    unanswered_count: number;
     by_status: Record<string, number>;
     by_type: Record<string, number>;
     by_priority: Record<string, number>;

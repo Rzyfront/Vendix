@@ -78,7 +78,7 @@ describe('segment filter compiler', () => {
     it('matches the city of any billing or shipping address, case-insensitive', () => {
       const eq = compile(one('city', 'eq', '  Bogotá '));
       expect(eq.text).toContain(
-        `EXISTS (SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND lower(btrim(a."city")) = lower($1::text))`,
+        `EXISTS (SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND (a."store_id" = su."store_id" OR a."store_id" IS NULL) AND lower(btrim(a."city")) = lower($1::text))`,
       );
       expect(eq.values).toEqual(['Bogotá']);
       const list = compile(one('city', 'in', ['Riohacha', 'Maicao']));

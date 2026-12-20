@@ -6,8 +6,9 @@ function setup(env: Record<string, string> = { CRM_UNSUBSCRIBE_SECRET: 'test-sec
   const prisma = {
     store_users: {
       findFirst: jest.fn().mockResolvedValue({ id: 70, email_consent: 'unknown' }),
-      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      update: jest.fn().mockResolvedValue({}),
     },
+    crm_consent_events: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
   };
   const config = { get: jest.fn((key: string) => env[key]) };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -51,18 +52,32 @@ describe('CrmUnsubscribeService', () => {
     expect(prisma.store_users.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { store_id: 1, user_id: 41 } }),
     );
-    expect(prisma.store_users.updateMany).toHaveBeenCalledWith({
+    expect(prisma.store_users.update).toHaveBeenCalledWith({
       where: { id: 70 },
-      data: { email_consent: 'opted_out', consent_updated_at: expect.any(Date) },
+      data: { email_consent: 'opted_out', consent_updated_at: expect.any(Date), consent_source: 'unsubscribe_link' },
+    });
+    // QUI-1217 (8B): the opt-out lands in the consent history.
+    expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          store_id: 1,
+          customer_id: 41,
+          consent: 'email',
+          previous_value: 'unknown',
+          new_value: 'opted_out',
+          source: 'unsubscribe_link',
+          note: 'email_link',
+        }),
+      ],
     });
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ storeId: 1, resource: 'store_users', metadata: { reason: 'crm_marketing_opt_out', source: 'email_link' } }),
     );
 
     prisma.store_users.findFirst.mockResolvedValue({ id: 70, email_consent: 'opted_out' });
-    prisma.store_users.updateMany.mockClear();
+    prisma.store_users.update.mockClear();
     await expect(service.optOut(payload, 'email_link')).resolves.toBe(true);
-    expect(prisma.store_users.updateMany).not.toHaveBeenCalled();
+    expect(prisma.store_users.update).not.toHaveBeenCalled();
   });
 
   it('the public link only asks for confirmation on GET and unsubscribes on POST', async () => {
@@ -70,11 +85,11 @@ describe('CrmUnsubscribeService', () => {
     expect(controller.open('nope')).toContain('Enlace no válido');
     const token = service.token(payload);
     expect(controller.open(token)).toContain('Confirmar baja');
-    expect(prisma.store_users.updateMany).not.toHaveBeenCalled();
+    expect(prisma.store_users.update).not.toHaveBeenCalled();
 
     await expect(controller.confirm('nope')).resolves.toContain('Enlace no válido');
-    expect(prisma.store_users.updateMany).not.toHaveBeenCalled();
+    expect(prisma.store_users.update).not.toHaveBeenCalled();
     await expect(controller.confirm(token)).resolves.toContain('te diste de baja');
-    expect(prisma.store_users.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.store_users.update).toHaveBeenCalledTimes(1);
   });
 });

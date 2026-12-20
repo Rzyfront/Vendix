@@ -73,6 +73,90 @@ describe('writes.tools · upsert_customer JURIDICA (F1)', () => {
   });
 });
 
+/**
+ * QUI-1265 — Como administrador de la tienda B, quiero que el asistente valide
+ * la cédula por tienda, sin enseñarme clientes de otra tienda.
+ */
+describe('writes.tools · upsert_customer documento por tienda (QUI-1265)', () => {
+  const ana = { id: 10, first_name: 'Ana', last_name: 'Pérez' };
+  const customersService = {
+    findOrganizationIdByStoreForAgent: jest.fn(),
+    findUserByEmailInOrganizationForAgent: jest.fn(),
+    findByDocumentInOrganization: jest.fn(),
+    documentConflict: jest.fn(),
+    findOne: jest.fn(),
+  };
+  const [tool] = createCustomerWriteTools({ customersService: customersService as any });
+  const ctx = { store_id: 2, organization_id: 6 } as any;
+  const doc = { document_type: 'CC', document_number: '12345678' };
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    customersService.findOne.mockResolvedValue({
+      id: 20, first_name: 'Luis', last_name: 'Gómez', organization_id: 6,
+      document_type: null, document_number: null,
+    });
+  });
+
+  it('editar: responde el motivo del servicio y no arma uno con los datos del otro cliente', async () => {
+    // El servicio decide si se puede nombrar (ver document-per-store.spec).
+    const reason = 'Este cliente también es de la tienda «Centro», donde otro cliente ya tiene este documento';
+    customersService.findByDocumentInOrganization.mockResolvedValue(ana);
+    customersService.documentConflict.mockResolvedValue(new Error(reason));
+    const preview = await tool.preview!({ customer_id: 20, ...doc }, ctx);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2, 20);
+    expect(customersService.documentConflict).toHaveBeenCalledWith(2, 20, ana);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain(reason);
+    expect(JSON.stringify(preview)).not.toMatch(/Ana|Pérez|\b10\b/);
+  });
+
+  it('crear: busca la cédula solo en esta tienda', async () => {
+    customersService.findByDocumentInOrganization.mockResolvedValue(null);
+    await tool.preview!({ first_name: 'Luis', last_name: 'Gómez', ...doc }, ctx);
+    expect(customersService.findByDocumentInOrganization).toHaveBeenCalledWith(6, '12345678', 'CC', 2);
+  });
+
+  it.each([
+    ['de otra tienda: «Agregar a esta tienda»', 1, 'Agregar a esta tienda', 'find_customer'],
+    ['de esta tienda: find_customer', 2, 'find_customer', 'Agregar a esta tienda'],
+  ])('crear con el correo de un cliente %s', async (_name, store_id, expected, absent) => {
+    customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({
+      ...ana, user_roles: [{ id: 1 }], store_users: [{ store_id }],
+    });
+    const preview = JSON.stringify(
+      await tool.preview!({ first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co' }, ctx),
+    );
+    expect(preview).toContain(expected);
+    expect(preview).not.toContain(absent);
+  });
+
+  describe.each([
+    ['crear', { first_name: 'Luis', last_name: 'Gómez' }],
+    ['editar', { customer_id: 20 }],
+  ])('%s: correo en uso (QUI-1281)', (_name, args) => {
+    const previewWith = async (owner: object) => {
+      customersService.findUserByEmailInOrganizationForAgent.mockResolvedValue({ ...ana, ...owner });
+      const preview = await tool.preview!({ ...args, email: 'uso@x.co' }, ctx);
+      expect(preview.status).toBe('error');
+      return JSON.stringify(preview);
+    };
+
+    it.each([
+      ['cliente de otra tienda', { user_roles: [{ id: 1 }], store_users: [{ store_id: 1 }] }],
+      ['personal', { user_roles: [], store_users: [{ store_id: 2 }] }],
+    ])('%s: responde sin ficha', async (_owner, owner) => {
+      const preview = await previewWith(owner);
+      expect(preview).toContain('uso@x.co');
+      expect(preview).not.toMatch(/Ana|Pérez|usuario 10/);
+    });
+
+    it('cliente de esta tienda: lo nombra', async () => {
+      expect(await previewWith({ user_roles: [{ id: 1 }], store_users: [{ store_id: 2 }] })).toContain('Ana Pérez');
+    });
+  });
+});
+
 describe('writes.tools · adjust_stock pre-verificación guiada del conteo', () => {
   const PRODUCT = {
     id: 9,
@@ -351,5 +435,191 @@ describe('writes.tools · update_product_price compensate (T36)', () => {
     ).rejects.toThrow();
     expect(productsService.update).not.toHaveBeenCalled();
     expect(productsService.updateVariant).not.toHaveBeenCalled();
+  });
+});
+
+describe('writes.tools · create_product insumo y unidad (QUI-1296)', () => {
+  const ctx = { store_id: 10, organization_id: 6, user_id: 1 } as any;
+  const catalog = [
+    { id: 1, code: 'g', name: 'Gramo', is_stock_eligible: true },
+    { id: 2, code: 'kg', name: 'Kilogramo', is_stock_eligible: true },
+    { id: 3, code: 'ml', name: 'Mililitro', is_stock_eligible: true },
+    { id: 4, code: 'L', name: 'Litro', is_stock_eligible: true },
+    { id: 5, code: 'unit', name: 'Unidad', is_stock_eligible: true },
+    { id: 6, code: 'gal', name: 'Galón', is_stock_eligible: false },
+    { id: 7, code: 'mg', name: 'Miligramo', is_stock_eligible: false },
+  ];
+
+  function build() {
+    const productsService = {
+      findProductUniquenessConflictsForAgent: jest.fn(async () => ({
+        slug: null,
+        sku: null,
+        barcodeProduct: null,
+        barcodeVariant: null,
+      })),
+      listActiveStockUomsForAgent: jest.fn(async () => catalog),
+      create: jest.fn(async (dto: any) => ({
+        id: 77,
+        name: dto.name,
+        sku: dto.sku ?? null,
+        is_ingredient: dto.is_ingredient ?? false,
+        is_sellable: dto.is_sellable ?? true,
+        stock_uom_id: dto.stock_uom_id ?? null,
+        stock_unit: null,
+      })),
+    } as any;
+    const tool = createProductWriteTools({ productsService }).find(
+      (t) => t.name === 'create_product',
+    )!;
+    return { productsService, tool };
+  }
+
+  it('crea un insumo para receta con is_ingredient, is_sellable=false y stock_unit válido', async () => {
+    const { tool, productsService } = build();
+    const args = {
+      name: 'Carne de res molida',
+      base_price: 0,
+      cost_price: 18,
+      is_ingredient: true,
+      is_sellable: false,
+      stock_unit: 'g',
+    };
+
+    const preview = await tool.preview!(args, ctx);
+    expect(preview.status).toBe('ok');
+    expect(preview.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'is_ingredient', to: 'Sí' }),
+        expect.objectContaining({ field: 'is_sellable', to: 'No' }),
+        expect.objectContaining({ field: 'stock_uom_id', to: 'Gramo (g)' }),
+      ]),
+    );
+
+    const raw = await tool.handler!(args, ctx);
+    const parsed = JSON.parse(raw);
+    expect(productsService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Carne de res molida',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+        stock_uom_id: 1,
+      }),
+    );
+    expect(parsed.data).toMatchObject({
+      product_id: 77,
+      is_ingredient: true,
+      is_sellable: false,
+      stock_uom_id: 1,
+      stock_unit: 'g',
+    });
+  });
+
+  it('acepta el código sin distinguir mayúsculas o el nombre en español del catálogo', async () => {
+    const { tool, productsService } = build();
+
+    await tool.handler!(
+      {
+        name: 'Pan brioche',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+        stock_unit: 'Unidad',
+      },
+      ctx,
+    );
+    expect(productsService.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stock_uom_id: 5 }),
+    );
+
+    await tool.handler!(
+      {
+        name: 'Aceite vegetal',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+        stock_unit: 'l',
+      },
+      ctx,
+    );
+    expect(productsService.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stock_uom_id: 4 }),
+    );
+  });
+
+  it('rechaza una unidad inexistente en el catálogo e indica las válidas', async () => {
+    const { tool, productsService } = build();
+    const preview = await tool.preview!(
+      {
+        name: 'Sal marina',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+        stock_unit: 'cucharada',
+      },
+      ctx,
+    );
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('no existe en el catálogo');
+    expect(preview.message).toContain('g (Gramo)');
+    expect(productsService.create).not.toHaveBeenCalled();
+  });
+
+  it('rechaza una unidad del catálogo que no es elegible para stock (p. ej. galón)', async () => {
+    const { tool, productsService } = build();
+    const preview = await tool.preview!(
+      {
+        name: 'Salsa BBQ',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+        stock_unit: 'gal',
+      },
+      ctx,
+    );
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('factor de conversión no es entero');
+    expect(productsService.create).not.toHaveBeenCalled();
+  });
+
+  it('rechaza marcar un servicio como insumo', async () => {
+    const { tool } = build();
+    const preview = await tool.preview!(
+      {
+        name: 'Domicilio',
+        base_price: 5000,
+        product_type: 'service',
+        is_ingredient: true,
+      },
+      ctx,
+    );
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('servicio');
+  });
+
+  it('advierte en preview si se crea un insumo sin stock_unit', async () => {
+    const { tool } = build();
+    const preview = await tool.preview!(
+      {
+        name: 'Lechuga',
+        base_price: 0,
+        is_ingredient: true,
+        is_sellable: false,
+      },
+      ctx,
+    );
+    expect(preview.status).toBe('warning');
+    expect(preview.message).toContain('sin unidad de medida');
+  });
+
+  it('producto vendible normal no consulta UoMs si no envía stock_unit (regresión)', async () => {
+    const { tool, productsService } = build();
+    const preview = await tool.preview!(
+      { name: 'Hamburguesa clásica', base_price: 22000, product_type: 'prepared' },
+      ctx,
+    );
+    expect(preview.status).toBe('ok');
+    expect(productsService.listActiveStockUomsForAgent).not.toHaveBeenCalled();
   });
 });

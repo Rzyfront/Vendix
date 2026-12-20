@@ -1,10 +1,12 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
   ElementRef,
   effect,
   inject,
+  Injector,
   input,
   output,
   signal,
@@ -25,8 +27,17 @@ import {
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { ProductsService } from '../../../../products/services/products.service';
+import { CategoriesService } from '../../../../products/services/categories.service';
 import { ProductState } from '../../../../products/interfaces/product.interface';
 import { TablesService } from '../../services/tables.service';
+import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
+import {
+  OPTION_GROUPS_LOAD_FAILED_MESSAGE,
+  PosOptionSelection,
+  PosProductOptionGroup,
+  PosProductOptionsService,
+} from '../../../../pos/services/pos-product-options.service';
+import { optionUnitDelta } from '../../../../../../../shared/utils/option-pricing.util';
 import {
   TableSessionAddItem,
   SellableProductOption,
@@ -87,6 +98,27 @@ export interface AddItemsActivePromotion {
 interface AddItemsProductOption extends SellableProductOption {
   product_variants?: AddItemsVariant[];
   active_promotion?: AddItemsActivePromotion | null;
+}
+
+/**
+ * QUI-1321 — fila de la lista de categorías del modal («Buscar productos por
+ * categorías»). Sale de `GET /store/categories` (categorías con al menos un
+ * producto no archivado, con `product_count`).
+ */
+export interface AddItemsCategory {
+  id: number;
+  name: string;
+  product_count?: number;
+}
+
+/**
+ * QUI-1277 — una combinación de adiciones de un producto: viaja como su propia
+ * línea, así dos pizzas con ingredientes distintos no se mezclan.
+ */
+export interface AddItemsOptionLine {
+  key: string;
+  quantity: number;
+  selection: PosOptionSelection;
 }
 
 /** Línea de la selección para estimar: `gross` = precio final × cantidad. */
@@ -191,6 +223,29 @@ export type AddItemsModalContext = 'table' | 'station';
 /** Filtro opcional del dueño sobre las filas que trae el catálogo. */
 export type AddItemsProductFilter = (row: SellableProductOption) => boolean;
 
+/** QUI-1318 — lo que se lee del `visualViewport` para medir el teclado. */
+export type AddItemsViewportMetrics = Pick<
+  VisualViewport,
+  'height' | 'offsetTop' | 'scale'
+>;
+
+/**
+ * QUI-1318 — alto (px) del viewport de layout que queda debajo de lo que se
+ * ve: el teclado en pantalla. iOS Safari (y Chrome en Android) no achican el
+ * `position: fixed` del modal al abrir el teclado; solo achican el
+ * `visualViewport`, así que el pie quedaba debajo del teclado mientras el
+ * mesero buscaba un plato. Con zoom (`scale` distinto de 1) la diferencia es
+ * el zoom y no un teclado: se ignora para no inflar el pie.
+ */
+export function keyboardInsetPx(
+  layoutHeight: number,
+  viewport: AddItemsViewportMetrics,
+): number {
+  if (Math.abs(viewport.scale - 1) > 0.01) return 0;
+  const covered = layoutHeight - viewport.height - viewport.offsetTop;
+  return covered > 1 ? Math.round(covered) : 0;
+}
+
 export function estimatePromotionDiscounts(
   lines: PromoEstimateLine[],
   accountLines: AddItemsAccountLine[] = [],
@@ -277,18 +332,32 @@ export function estimatePromotionDiscounts(
     SpinnerComponent,
     EmptyStateComponent,
     CurrencyPipe,
+    PosOptionSelectorComponent,
   ],
   templateUrl: './add-items-modal.component.html',
   styleUrl: './add-items-modal.component.scss',
 })
 export class AddItemsModalComponent {
   private readonly productsService = inject(ProductsService);
+  private readonly categoriesService = inject(CategoriesService);
   private readonly tablesService = inject(TablesService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly isOpen = input(false);
   readonly loadingInput = input(false, { alias: 'loading' });
+
+  /**
+   * QUI-1321 — «Buscar productos por categorías» (ajuste de la tienda
+   * `restaurant.table_search_by_categories`). Default `false`: el modal busca y
+   * lista productos como siempre. Encendido, al abrir (sin texto en el
+   * buscador) se ve la lista de categorías de la tienda; tocar una lista sus
+   * productos y al agregar uno se sigue en los productos de esa categoría
+   * (la flecha atrás de la cabecera vuelve a la lista de categorías).
+   */
+  readonly searchByCategories = input(false);
   readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
 
@@ -354,6 +423,29 @@ export class AddItemsModalComponent {
   readonly selectedVariantByProduct = signal<Map<number, number>>(new Map());
   readonly searchTerm = signal('');
 
+  // --- QUI-1321 — «Buscar productos por categorías» -------------------------
+  /** Categorías de la tienda con al menos un producto no archivado. */
+  readonly categories = signal<AddItemsCategory[]>([]);
+  readonly categoriesLoading = signal(false);
+  readonly categoriesError = signal(false);
+  /** Categoría abierta (lista de sus productos) o `null` en la raíz. */
+  readonly selectedCategory = signal<AddItemsCategory | null>(null);
+
+  // --- QUI-1277 — adiciones -----------------------------------------------
+  /**
+   * Combinaciones elegidas por producto. La suma de sus cantidades es la
+   * cantidad del producto en `selectedQty`. Sin adiciones no hay entrada.
+   */
+  readonly optionLinesByProduct = signal<Map<number, AddItemsOptionLine[]>>(new Map());
+  /** Producto cuyo selector de adiciones está abierto. */
+  readonly optionSelector = signal<{
+    product: AddItemsProductOption;
+    groups: PosProductOptionGroup[];
+  } | null>(null);
+  /** Grupos ya consultados en esta apertura; evita repetir la consulta. */
+  private readonly optionGroups = new Map<number, PosProductOptionGroup[]>();
+  private readonly loadingOptionGroups = new Set<number>();
+
   // --- C3 — nota libre del mesero por línea ("sin cebolla", "término medio").
   // Persiste aunque el toggle se cierre para no perder lo escrito. Se envia en
   // TableSessionAddItem.notes solo si trae texto no-vacio (el default del
@@ -370,6 +462,29 @@ export class AddItemsModalComponent {
   private sentinelObserver: IntersectionObserver | null = null;
 
   // --- Derived UI signals ------------------------------------------------
+  /**
+   * QUI-1321 — el flag manda solo mientras no hay texto en el buscador: con
+   * texto se busca por nombre de producto como siempre.
+   */
+  readonly categorySearchActive = computed(
+    () => this.searchByCategories() && !this.searchTerm().trim(),
+  );
+  /** Vista raíz de categorías (flag encendido, sin búsqueda, sin categoría abierta). */
+  readonly showCategories = computed(
+    () => this.categorySearchActive() && this.selectedCategory() === null,
+  );
+  /** Lista de productos de una categoría (muestra la flecha atrás en la cabecera). */
+  readonly showCategoryBack = computed(
+    () => this.categorySearchActive() && this.selectedCategory() !== null,
+  );
+  /** Subtítulo de la cabecera: el nombre de la categoría abierta, o el de siempre. */
+  readonly headerSubtitle = computed(() => {
+    const category = this.selectedCategory();
+    return this.categorySearchActive() && category
+      ? category.name
+      : this.subtitleText();
+  });
+
   readonly selectedCount = computed(
     () =>
       Array.from(this.selectedQty().values()).filter((q) => q > 0).length,
@@ -423,7 +538,64 @@ export class AddItemsModalComponent {
       untracked(() => this.attachSentinelObserver(ref?.nativeElement ?? null));
     });
 
+    // QUI-1318 — mientras el modal está abierto, el pie sigue al teclado.
+    effect((onCleanup) => {
+      if (!this.isOpen()) return;
+      const viewport = untracked(() => this.readVisualViewport());
+      if (!viewport) return;
+      const update = (): void => {
+        const inset = keyboardInsetPx(window.innerHeight, viewport);
+        const grew = inset > this.keyboardInset();
+        this.keyboardInset.set(inset);
+        if (grew) this.revealFocusedField();
+      };
+      viewport.addEventListener('resize', update);
+      viewport.addEventListener('scroll', update);
+      untracked(update);
+      onCleanup(() => {
+        viewport.removeEventListener('resize', update);
+        viewport.removeEventListener('scroll', update);
+        this.keyboardInset.set(0);
+      });
+    });
+
     this.destroyRef.onDestroy(() => this.sentinelObserver?.disconnect());
+  }
+
+  /**
+   * QUI-1318 — el pie crece con el teclado y el cuerpo se acorta desde abajo:
+   * el campo enfocado (p. ej. la nota de un plato al final de la lista) puede
+   * quedar detrás del pie. Ya pintado el nuevo relleno, se trae a la vista.
+   */
+  private revealFocusedField(): void {
+    const host = this.hostRef.nativeElement;
+    afterNextRender(
+      () => {
+        const focused = host.ownerDocument.activeElement;
+        if (!(focused instanceof HTMLElement) || !host.contains(focused)) return;
+        if (focused.closest('.order-summary')) return;
+        focused.scrollIntoView({ block: 'nearest' });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /**
+   * QUI-1318 — «Ver detalle». Con el teclado abierto el detalle no se muestra
+   * (no cabe en un iPhone chico): pedirlo cierra el teclado para que aparezca.
+   */
+  toggleDetails(): void {
+    const open = !this.detailsVisible();
+    this.detailsOpen.set(open);
+    if (!open || this.keyboardInset() === 0) return;
+    const host = this.hostRef.nativeElement;
+    const focused = host.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && host.contains(focused)) focused.blur();
+  }
+
+  /** QUI-1318 — punto único de lectura del viewport (el spec lo sustituye). */
+  protected readVisualViewport(): VisualViewport | null {
+    return typeof window !== 'undefined' ? (window.visualViewport ?? null) : null;
   }
 
   onOpenChange(open: boolean): void {
@@ -442,8 +614,65 @@ export class AddItemsModalComponent {
    */
   onSearchChange(term: string): void {
     this.searchTerm.set(term);
+    if (!this.searchByCategories()) {
+      this.resetBatch();
+      this.loadProducts();
+      return;
+    }
+    // QUI-1321 — con el flag encendido: mientras hay texto se busca por nombre
+    // de producto como hoy (en toda la tienda, sin importar la categoría); al
+    // limpiar se vuelve a la lista de categorías.
+    this.selectedCategory.set(null);
+    this.resetBatch();
+    if (term.trim()) this.loadProducts();
+    else this.loadCategories();
+  }
+
+  /** QUI-1321 — tocar una categoría abre sus productos. */
+  selectCategory(category: AddItemsCategory): void {
+    this.selectedCategory.set(category);
+    this.searchTerm.set('');
     this.resetBatch();
     this.loadProducts();
+  }
+
+  /** QUI-1321 — flecha atrás de la cabecera: vuelve a la lista de categorías. */
+  backToCategories(): void {
+    this.selectedCategory.set(null);
+    this.searchTerm.set('');
+    this.resetBatch();
+    this.loadCategories();
+  }
+
+  /**
+   * QUI-1321 — categorías de la tienda (con conteo de productos) para la vista
+   * inicial del modal cuando el flag está encendido. Solo categorías con
+   * productos: una categoría vacía no sirve para armar la cuenta.
+   */
+  loadCategories(): void {
+    this.categoriesLoading.set(true);
+    this.categoriesError.set(false);
+    this.categoriesService
+      .getAllCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (categories) => {
+          const rows: AddItemsCategory[] = (categories ?? [])
+            .map((category) => ({
+              id: category.id,
+              name: category.name,
+              product_count: category.product_count,
+            }))
+            .filter((category) => (category.product_count ?? 0) > 0);
+          this.categories.set(rows);
+          this.categoriesLoading.set(false);
+        },
+        error: () => {
+          this.categories.set([]);
+          this.categoriesLoading.set(false);
+          this.categoriesError.set(true);
+        },
+      });
   }
 
   trackById(_i: number, row: SellableProductOption): number {
@@ -489,6 +718,82 @@ export class AddItemsModalComponent {
    * QA variantes: producto cuyo picker parpadea pidiendo variante porque se
    * intento agregar sin elegirla (incluso clickeando el cuerpo de la card).
    */
+
+  // ── QUI-1305: barra de resumen con «Ver detalle» ────────────────────
+  readonly detailsOpen = signal(false);
+  readonly detailsLines = computed(() => {
+    const out: Array<{ id: number; name: string; qty: number; total: number; variant: string | null }> = [];
+    for (const [productId, qty] of this.selectedQty()) {
+      if (qty <= 0) continue;
+      const product = this.productById().get(productId);
+      if (!product) continue;
+      const variantId = this.selectedVariantOf(productId);
+      const variant = (product.product_variants ?? []).find((v: any) => v.id === variantId);
+      out.push({
+        id: productId,
+        name: product.name,
+        qty,
+        total: this.rowDisplayPrice(product) * qty,
+        variant: variant ? this.variantLabel(variant as any) : null,
+      });
+    }
+    return out;
+  });
+
+  // ── QUI-1318: pie con el aspecto del carrito del POS y la tienda ─────
+  /** Alto que tapa el teclado; el pie lo suma como relleno inferior. */
+  readonly keyboardInset = signal(0);
+  readonly keyboardInsetCss = computed(() => `${this.keyboardInset()}px`);
+  /**
+   * El detalle se ve solo si se pidió, hay algo que listar y el teclado está
+   * cerrado: con el teclado abierto, detalle + resumen dejaban sin alto al
+   * cuerpo (y al buscador) en un iPhone chico.
+   */
+  readonly detailsVisible = computed(
+    () =>
+      this.detailsOpen() &&
+      this.detailsLines().length > 0 &&
+      this.keyboardInset() === 0,
+  );
+  /** Cuántos productos distintos lleva la selección, en palabras. */
+  readonly itemsLabel = computed(() => {
+    const count = this.selectedCount();
+    if (count === 0) return 'Elige productos de la lista';
+    return count === 1 ? '1 producto' : `${count} productos`;
+  });
+  /** La estación conserva su rótulo corto; la mesa dice adónde van. */
+  readonly submitLabel = computed(() =>
+    this.isStation() ? 'Agregar' : 'Agregar a la mesa',
+  );
+
+  // ── QUI-1306: selector de variantes como modal flotante ─────────────
+  readonly variantModalProductId = signal<number | null>(null);
+  readonly variantModalProduct = computed(() => {
+    const id = this.variantModalProductId();
+    return id != null ? (this.productById().get(id) ?? null) : null;
+  });
+
+  selectedVariantLabel(product: AddItemsProductOption): string {
+    const id = this.selectedVariantOf(product.id);
+    if (id == null) return '';
+    const v = (product.product_variants ?? []).find((x: any) => x.id === id);
+    return v ? this.variantLabel(v as any) : '';
+  }
+
+  openVariantModal(product: AddItemsProductOption): void {
+    this.variantModalProductId.set(product.id);
+  }
+
+  closeVariantModal(): void {
+    this.variantModalProductId.set(null);
+  }
+
+  chooseVariant(variantId: number): void {
+    const product = this.variantModalProduct();
+    if (!product) return;
+    this.selectVariant(product, variantId);
+    this.closeVariantModal();
+  }
   readonly variantAlertId = signal<number | null>(null);
   private variantAlertTimer: number | null = null;
 
@@ -673,6 +978,19 @@ export class AddItemsModalComponent {
     return this.rowPromoPrice(row) ?? this.rowDisplayPrice(row);
   }
 
+  optionLinesOf(productId: number): AddItemsOptionLine[] {
+    return this.optionLinesByProduct().get(productId) ?? [];
+  }
+
+  /** Precio de las adiciones de todas las unidades elegidas del producto. */
+  private optionsTotal(productId: number): number {
+    return this.optionLinesOf(productId).reduce(
+      (sum, line) =>
+        sum + optionUnitDelta(line.selection.delta_parts, line.quantity) * line.quantity,
+      0,
+    );
+  }
+
   /** Selección actual como líneas a estimar (precio final × cantidad). */
   private selectionLines(): PromoEstimateLine[] {
     const byId = this.productById();
@@ -682,7 +1000,7 @@ export class AddItemsModalComponent {
       if (!product || !(qty > 0)) continue;
       lines.push({
         key: id,
-        gross: this.rowDisplayPrice(product) * qty,
+        gross: this.rowDisplayPrice(product) * qty + this.optionsTotal(id),
         promo: product.active_promotion,
       });
     }
@@ -752,10 +1070,13 @@ export class AddItemsModalComponent {
       this.toastService.warning(`"${product.name}": elige una variante primero`);
       return;
     }
-    this.increment(product);
-    this.justAddedId.set(product.id);
-    if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
-    this.justAddedTimer = window.setTimeout(() => this.justAddedId.set(null), 400);
+    // Con adiciones el plato entra al confirmar el selector, no con el toque:
+    // el destello solo se ve cuando la unidad se sumó.
+    this.setQty(product, this.quantityOf(product.id) + 1, () => {
+      this.justAddedId.set(product.id);
+      if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
+      this.justAddedTimer = window.setTimeout(() => this.justAddedId.set(null), 400);
+    });
   }
 
   decrement(product: SellableProductOption): void {
@@ -768,8 +1089,124 @@ export class AddItemsModalComponent {
    * directa del input). Comparte la limpieza de takeaway/variante/nota/
    * exclusiones con `bumpQty` a través de `applyQty`.
    */
-  setQty(product: SellableProductOption, next: number): void {
-    this.applyQty(product, Math.max(0, next));
+  setQty(product: SellableProductOption, next: number, onAdded?: () => void): void {
+    const target = Math.max(0, next);
+    const current = this.quantityOf(product.id);
+    if (target < current) {
+      this.trimOptionLines(product.id, current - target);
+      this.applyQty(product, target);
+      return;
+    }
+    if (target === current) return;
+    this.withOptionGroups(product, (groups) => {
+      if (groups.length > 0) {
+        // Cada unidad lleva sus propias adiciones: una cantidad escrita a mano
+        // agrega solo la unidad que se elige ahora.
+        if (target - current > 1) {
+          this.toastService.info(
+            `"${product.name}": las adiciones se eligen por unidad, se agrega una a la vez.`,
+            undefined,
+            4000,
+          );
+        }
+        this.optionSelector.set({ product: product as AddItemsProductOption, groups });
+        return;
+      }
+      this.applyQty(product, target);
+      onAdded?.();
+    });
+  }
+
+  onOptionSelectorClosed(): void {
+    this.optionSelector.set(null);
+  }
+
+  /** Agrega una unidad con las adiciones elegidas; la misma combinación suma. */
+  onOptionsConfirmed(selection: PosOptionSelection): void {
+    const pending = this.optionSelector();
+    this.optionSelector.set(null);
+    if (!pending) return;
+    const productId = pending.product.id;
+    const key = JSON.stringify([
+      [...selection.option_ids].sort((a, b) => a - b),
+      [...(selection.option_notes ?? [])].sort((a, b) => a.option_id - b.option_id),
+    ]);
+    const lines = this.optionLinesOf(productId);
+    const next = lines.some((line) => line.key === key)
+      ? lines.map((line) =>
+          line.key === key ? { ...line, quantity: line.quantity + 1 } : line,
+        )
+      : [...lines, { key, quantity: 1, selection }];
+    this.setOptionLines(productId, next);
+    this.applyQty(pending.product, this.quantityOf(productId) + 1);
+  }
+
+  /** Quita una unidad de una combinación concreta. */
+  removeOptionLine(product: SellableProductOption, key: string): void {
+    const lines = this.optionLinesOf(product.id);
+    if (!lines.some((line) => line.key === key)) return;
+    this.setOptionLines(
+      product.id,
+      lines
+        .map((line) => (line.key === key ? { ...line, quantity: line.quantity - 1 } : line))
+        .filter((line) => line.quantity > 0),
+    );
+    this.applyQty(product, Math.max(0, this.quantityOf(product.id) - 1));
+  }
+
+  /** Al bajar la cantidad salen primero las últimas combinaciones agregadas. */
+  private trimOptionLines(productId: number, units: number): void {
+    const lines = [...this.optionLinesOf(productId)];
+    let left = units;
+    while (left > 0 && lines.length > 0) {
+      const last = lines[lines.length - 1];
+      const taken = Math.min(left, last.quantity);
+      left -= taken;
+      if (taken === last.quantity) lines.pop();
+      else lines[lines.length - 1] = { ...last, quantity: last.quantity - taken };
+    }
+    this.setOptionLines(productId, lines);
+  }
+
+  private setOptionLines(productId: number, lines: AddItemsOptionLine[]): void {
+    this.optionLinesByProduct.update((prev) => {
+      const next = new Map(prev);
+      if (lines.length > 0) next.set(productId, lines);
+      else next.delete(productId);
+      return next;
+    });
+  }
+
+  /**
+   * Grupos de adiciones del producto (una consulta por apertura). La cuenta de
+   * una estación de servicio no ofrece adiciones.
+   */
+  private withOptionGroups(
+    product: SellableProductOption,
+    done: (groups: PosProductOptionGroup[]) => void,
+  ): void {
+    if (this.isStation()) return done([]);
+    const cached = this.optionGroups.get(product.id);
+    if (cached) return done(cached);
+    if (this.loadingOptionGroups.has(product.id)) return;
+    this.loadingOptionGroups.add(product.id);
+    this.injector
+      .get(PosProductOptionsService)
+      .getGroupsForProduct(product.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (groups) => {
+          this.loadingOptionGroups.delete(product.id);
+          this.optionGroups.set(product.id, groups);
+          done(groups);
+        },
+        // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
+        // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
+        error: () => {
+          this.loadingOptionGroups.delete(product.id);
+          this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+        },
+      });
   }
 
   onSubmit(): void {
@@ -787,7 +1224,7 @@ export class AddItemsModalComponent {
         );
         return;
       }
-      items.push({
+      const line: TableSessionAddItem = {
         product_id: productId,
         quantity: qty,
         // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante elegida viaja a la línea.
@@ -806,7 +1243,26 @@ export class AddItemsModalComponent {
         ...(this.notesFor(productId).trim() && {
           notes: this.notesFor(productId).trim(),
         }),
-      });
+      };
+      // QUI-1277 — una línea por combinación de adiciones; el servidor valida
+      // las reglas y calcula el precio.
+      // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
+      // campo, así un backend que aún no lo conoce (ventana de despliegue) la
+      // acepta. El selector ya exige los grupos obligatorios. La estación no
+      // ofrece adiciones.
+      const optionLines = this.optionLinesOf(productId);
+      if (optionLines.length === 0) {
+        items.push(line);
+        continue;
+      }
+      for (const { quantity, selection } of optionLines) {
+        items.push({
+          ...line,
+          quantity,
+          ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
+          ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
+        });
+      }
     }
     if (items.length === 0) {
       this.toastService.error('Agrega al menos un producto con cantidad > 0');
@@ -851,9 +1307,19 @@ export class AddItemsModalComponent {
     // pedido siguiente sin que nadie la pidiera.
     this.notesByProduct.set(new Map());
     this.showNotesByProduct.set(new Set());
+    this.optionLinesByProduct.set(new Map());
+    this.optionSelector.set(null);
+    this.optionGroups.clear();
     this.recipeProductId.set(null);
     this.searchTerm.set('');
+    // QUI-1321 — cada apertura arranca en la raíz (sin categoría abierta).
+    this.selectedCategory.set(null);
+    this.categoriesError.set(false);
     this.resetBatch();
+    if (this.searchByCategories()) {
+      this.loadCategories();
+      return;
+    }
     this.loadProducts();
   }
 
@@ -866,7 +1332,7 @@ export class AddItemsModalComponent {
 
   private bumpQty(product: SellableProductOption, delta: number): void {
     const current = this.selectedQty().get(product.id) ?? 0;
-    this.applyQty(product, Math.max(0, current + delta));
+    this.setQty(product, current + delta);
   }
 
   /**
@@ -951,6 +1417,12 @@ export class AddItemsModalComponent {
         // platos `prepared`. Sin esto el backend no incluye `product_variants`
         // y el picker no tiene nada que mostrar.
         include_variants: true,
+        // QUI-1321 — dentro de una categoría (flag encendido, sin texto en el
+        // buscador) solo los productos de esa categoría. El backend filtra
+        // por `category_id` (cualquiera de las categorías del producto).
+        ...(this.categorySearchActive() && this.selectedCategory()
+          ? { category_id: this.selectedCategory()!.id }
+          : {}),
         // Dueño: mostrar primero los destacados. El backend desempata por
         // `created_at desc` (agente hermano, en paralelo sobre el mismo
         // endpoint).

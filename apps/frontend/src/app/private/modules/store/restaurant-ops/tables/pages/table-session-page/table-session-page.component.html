@@ -315,7 +315,7 @@
         <!-- ── Items (Main Area) ────────────────────────────────────── -->
         <div class="lg:col-span-8 items-column">
           <app-card [responsivePadding]="true" [showHeader]="true">
-            <!-- Card header: title + "Agregar items" -->
+            <!-- Card header: title + "Agregar producto" -->
             <div slot="header" class="items-card-header">
               <div class="header-title-group">
                 <h3 class="items-card-title">Comanda</h3>
@@ -333,14 +333,17 @@
                     Imprimir comanda
                   </app-button>
                 }
-                @if (canPrintPreCuenta()) {
+                @if (canPrintTicket()) {
                   <app-button
                     variant="outline"
                     size="sm"
-                    (clicked)="printPreCuenta()"
+                    [disabled]="ticketPrinting()"
+                    [loading]="ticketPrinting()"
+                    ariaLabel="Imprimir ticket"
+                    (clicked)="printTicket()"
                   >
                     <app-icon slot="icon" name="printer" [size]="14"></app-icon>
-                    Pre-cuenta
+                    Imprimir ticket
                   </app-button>
                 }
                 <app-button
@@ -352,7 +355,7 @@
                   (clicked)="openAddItems()"
                 >
                   <app-icon slot="icon" name="plus" [size]="14"></app-icon>
-                  Agregar items
+                  Agregar producto
                 </app-button>
               </div>
             </div>
@@ -364,7 +367,7 @@
                 </div>
                 <p class="empty-title">Aún no hay platos en la cuenta</p>
                 <p class="empty-sub">
-                  Agrega items para empezar a tomar el pedido de esta mesa.
+                  Agrega productos para empezar a tomar el pedido de esta mesa.
                 </p>
                 @if (!isClosed() && !hasFinancialSplit()) {
                   <app-button variant="primary" size="md" (clicked)="openAddItems()">
@@ -594,6 +597,12 @@
                             <span class="sr-only">Variante: </span>{{ item.variant_label }}
                           </p>
                         }
+                        <!-- QUI-1277: adiciones debajo de su producto. -->
+                        @for (option of item.order_item_options ?? []; track $index) {
+                          <p class="item-addon">
+                            + {{ option.option_name }}@if (option.note) {<span> · {{ option.note }}</span>}
+                          </p>
+                        }
                         @if (item.notes) {
                           <div
                             class="item-comanda-note"
@@ -649,7 +658,7 @@
                             <app-icon name="rotate-ccw" [size]="11"></app-icon>
                             Entrega reversada
                           </app-badge>
-                        } @else if (isPrepared(item)) {
+                        } @else if (isPrepared(item) || isKdsDelivery(item)) {
                           @if (kitchenStatusFor(item); as status) {
                             @if (status === 'delivered') {
                               <span
@@ -669,7 +678,7 @@
                                 [attr.aria-label]="deliverHint(item)"
                               >
                                 <app-icon name="chef-hat" [size]="11"></app-icon>
-                                {{ kitchenStatusLabel(status) }}
+                                {{ kitchenStatusLabel(status, item) }}
                                 @if (status !== 'cancelled' && status !== 'expired' && ticketNumberFor(item) != null) {
                                   <span class="status-extra">
                                     · #{{ ticketNumberFor(item) }} · {{ firedMinutesFor(item) }} min
@@ -811,7 +820,7 @@
         [variant]="checkoutEnabled() ? 'outline' : 'primary'"
         size="md"
         customClasses="!h-11"
-        [fullWidth]="!checkoutEnabled()"
+        [fullWidth]="true"
         [disabled]="isClosed() || hasFinancialSplit()"
         [attr.title]="hasFinancialSplit() ? splitLockedAddReason : null"
         (clicked)="openAddItems()"
@@ -878,6 +887,7 @@
     [isOpen]="isAddItemsOpen()"
     [loading]="isAddingItems()"
     [accountLines]="accountLines()"
+    [searchByCategories]="searchByCategoriesEnabled()"
     (isOpenChange)="isAddItemsOpen.set($event)"
     (addItems)="onAddItems($event)"
   />
@@ -918,6 +928,7 @@
       [total]="orderTotal()"
       [tipBase]="tipBase()"
       [tableName]="session()?.table?.name ?? ''"
+      [orderId]="session()?.order_id ?? null"
       [isProcessing]="isPaying()"
       (isOpenChange)="isPayOpen.set($event)"
       (pay)="onPay($event)"

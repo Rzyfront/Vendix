@@ -12,6 +12,7 @@ import {
   HttpStatus,
   UseGuards,
   Req,
+  Query,
   BadRequestException,
   Optional,
 } from '@nestjs/common';
@@ -20,6 +21,7 @@ import { ScheduledOrderRetentionService } from './scheduled-order-retention/sche
 import { RefundFlowService } from './services/refund-flow.service';
 import { RefundCoverageService } from './services/refund-coverage.service';
 import { RefundMethodsService } from './services/refund-methods.service';
+import { RefundTicketService } from './services/refund-ticket.service';
 import {
   PayOrderDto,
   ShipOrderDto,
@@ -224,7 +226,9 @@ export class OrderFlowController {
         orderId,
       );
 
-      const result = await this.orderFlowService.payOrder(orderId, dto);
+      const result = dto?.seller_code
+        ? await this.orderFlowService.payOrderWithSeller(orderId, dto, dto.seller_code)
+        : await this.orderFlowService.payOrder(orderId, dto);
       await this.auditService.logCustom(
         ctxUser?.id,
         'payment.succeeded',
@@ -386,7 +390,8 @@ export class OrderFlowController {
     @Body() dto: CancelOrderItemDto,
   ) {
     // QUI-1210 S3.3 — the order detail is the one place that cancels a line
-    // of an order with a partial payment (table/station never do).
+    // of an order with a partial payment (table/station never do). A credit
+    // sale with an abono is refused (ORD_ITEM_CANCEL_CREDIT_PAID_001).
     const order = await this.orderFlowService.cancelOrderItem(
       orderId,
       orderItemId,
@@ -669,6 +674,7 @@ export class OrderFlowController {
 export class OrderRefundsController {
   constructor(
     private readonly refundFlowService: RefundFlowService,
+    private readonly refundTicketService: RefundTicketService,
     private readonly responseService: ResponseService,
   ) {}
 
@@ -677,5 +683,27 @@ export class OrderRefundsController {
   async getOrderRefunds(@Param('orderId', ParseIntPipe) orderId: number) {
     const refunds = await this.refundFlowService.getOrderRefunds(orderId);
     return this.responseService.success(refunds, 'Order refunds retrieved');
+  }
+
+  /**
+   * QUI-1300 — tiquete impreso individual de un reembolso (58 mm / 80 mm).
+   * Hereda el papel configurado de `pos_sale_ticket` de la tienda; opcionalmente
+   * acepta `?format=thermal_58|thermal_80` para pruebas o vistas previas.
+   */
+  @Get(':refundId/ticket')
+  @Permissions('store:orders:order_flow:read')
+  async getRefundTicket(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Param('refundId', ParseIntPipe) refundId: number,
+    @Query('format') format?: string,
+  ) {
+    const paperOverride =
+      format === 'thermal_58' || format === 'thermal_80' ? format : undefined;
+    const ticket = await this.refundTicketService.renderRefundTicket(
+      orderId,
+      refundId,
+      paperOverride,
+    );
+    return this.responseService.success(ticket, 'Refund ticket rendered');
   }
 }

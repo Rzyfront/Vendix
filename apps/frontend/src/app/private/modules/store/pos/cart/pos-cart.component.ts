@@ -3,7 +3,8 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
-import { stationChargeLabel } from '../utils/pos-station-deposit.util';
+import { StationDepositLegendComponent } from '../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
+import { stationChargeLegend } from '../utils/pos-station-deposit.util';
 import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
 import {
   isPerPersonPackageQuantityLine,
@@ -102,6 +103,7 @@ import {
     PriceTierSelectorComponent,
     PosCustomItemModalComponent,
     BookingSchedulerModalComponent,
+    StationDepositLegendComponent,
     PosSessionStatusBarComponent,
   ],
   template: `
@@ -131,7 +133,7 @@ import {
       <div class="flex-none bg-white border-b border-slate-200/80 shadow-2xs">
         <!--
           Stitch paso 3 — cabecera del panel "Carrito Actual": título,
-          conteo de ítems y acciones (Pre-cuenta, Vaciar con confirmación via
+          conteo de ítems y acciones (Imprimir ticket, Vaciar con confirmación via
           clearCart(), Nota interna). Solo presentación: handlers intactos.
         -->
         <div
@@ -191,16 +193,16 @@ import {
               <span>Nota</span>
             </button>
 
-            <!-- Pre-cuenta: icono de impresora compacto h-8 en blue-50 -->
+            <!-- QUI-1324 Imprimir ticket: icono de impresora compacto h-8 en blue-50 -->
             @if (!isEmpty()) {
               <button
                 type="button"
-                (click)="printPreCuenta()"
-                [disabled]="preCuentaPrinting()"
-                [attr.aria-busy]="preCuentaPrinting() ? 'true' : null"
+                (click)="printTicket()"
+                [disabled]="ticketPrinting()"
+                [attr.aria-busy]="ticketPrinting() ? 'true' : null"
                 class="flex items-center justify-center h-8 px-2.5 py-1.5 text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 rounded-lg transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
-                title="Pre-cuenta"
-                aria-label="Imprimir pre-cuenta"
+                title="Imprimir ticket"
+                aria-label="Imprimir ticket"
               >
                 <app-icon name="printer" [size]="14"></app-icon>
               </button>
@@ -652,11 +654,8 @@ import {
                       Re-agendar
                     </button>
                   </div>
-                  @if (stationChargeCaption(item); as caption) {
-                    <div class="flex items-center gap-1.5 px-2 py-1 rounded-md bg-sky-50 border border-sky-200 text-[10px] text-sky-900 mt-0.5" data-testid="station-charge-caption">
-                      <app-icon name="wallet" [size]="12" class="text-sky-600 shrink-0"></app-icon>
-                      <span class="font-medium">{{ caption }}</span>
-                    </div>
+                  @if (stationChargeLegend(item); as legend) {
+                    <app-station-deposit-legend class="mt-1" [legend]="legend" />
                   }
                 } @else if (needsSchedule(item.product)) {
                   <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
@@ -1733,7 +1732,7 @@ private cartService = inject(PosCartService);
   private dialogService = inject(DialogService);
   private currencyService = inject(CurrencyFormatService);
   private scaleService = inject(PosScaleService);
-  private preCuentaPrint = inject(PosPreCuentaPrintService);
+  private ticketPrint = inject(PosPreCuentaPrintService);
   private posApiService = inject(PosApiService);
   private authFacade = inject(AuthFacade);
   private taxesService = inject(TaxesService);
@@ -1777,10 +1776,11 @@ private cartService = inject(PosCartService);
   readonly taxCategories = signal<TaxCategory[]>([]);
   readonly customItemModalOpen = signal(false);
   /**
-   * PSVERSION0001 paso 6 — la pre-cuenta imprime async (iframe + diálogo);
-   * el flag deshabilita el botón y anuncia el estado vía `aria-busy`.
+   * PSVERSION0001 paso 6 / QUI-1324 — «Imprimir ticket» imprime async
+   * (iframe + diálogo); el flag deshabilita el botón y anuncia el estado vía
+   * `aria-busy`.
    */
-  readonly preCuentaPrinting = signal(false);
+  readonly ticketPrinting = signal(false);
   readonly isCouponModalOpen = signal(false);
   readonly canCreateCustomItems = computed(() =>
     this.hasPermission('store:pos:custom_items:create'),
@@ -2774,10 +2774,8 @@ private cartService = inject(PosCartService);
   /**
    * Read accessor for the template — returns booking attached to this cart line.
    */
-  /** QUI-1193 — caption of the station deposit of a scheduled line (not a sale line); null when none. */
-  stationChargeCaption(item: CartItem): string | null {
-    return stationChargeLabel(item, (amount) => this.formatCurrency(amount));
-  }
+  /** QUI-1193 / QUI-1283 — legend of the station deposit of a scheduled line (not a sale line); null when none. */
+  protected readonly stationChargeLegend = stationChargeLegend;
 
   schedulerFor(itemId: string): any {
     const fromMap = this.cartBookingsByItemId().get(itemId);
@@ -2869,26 +2867,26 @@ private cartService = inject(PosCartService);
   }
 
   /**
-   * PSVERSION0001 paso 6 — imprime la Pre-cuenta (snapshot de solo lectura
-   * con leyenda "PRE-CUENTA — documento no fiscal"). No crea orden, no llama
-   * al backend y no muta el carrito: el servicio formatea el estado actual a
-   * HTML local y lo envía por la tubería `DocumentPrintService`.
+   * QUI-1324 — «Imprimir ticket»: lo mismo que el botón del detalle de la
+   * orden. Carrito con orden → la FE o el tiquete POS de esa orden («Pre-cuenta»
+   * pequeño si no está pagada); carrito sin orden → tiquete POS «Pre-cuenta»
+   * con los datos del carrito. No crea orden ni muta el carrito.
    */
-  async printPreCuenta(): Promise<void> {
+  async printTicket(): Promise<void> {
     const currentState = this.cartService.getCurrentState();
     if (currentState.items.length === 0) {
       this.toastService.warning(this.emptyCartMessage);
       return;
     }
-    if (this.preCuentaPrinting()) return;
-    this.preCuentaPrinting.set(true);
+    if (this.ticketPrinting()) return;
+    this.ticketPrinting.set(true);
     try {
-      await this.preCuentaPrint.printPreCuenta(currentState);
+      await this.ticketPrint.printTicket(currentState);
     } catch (error) {
-      console.error('Error al imprimir pre-cuenta:', error);
-      this.toastService.error('No se pudo imprimir la pre-cuenta');
+      console.error('Error al imprimir el ticket:', error);
+      this.toastService.error('No se pudo imprimir el ticket');
     } finally {
-      this.preCuentaPrinting.set(false);
+      this.ticketPrinting.set(false);
     }
   }
 

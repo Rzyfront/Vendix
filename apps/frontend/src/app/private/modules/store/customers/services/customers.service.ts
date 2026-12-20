@@ -4,6 +4,7 @@ import { Observable, catchError, throwError, map, of } from 'rxjs';
 import { tap, shareReplay } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
+import { CustomerConsentSource } from '../../../../../shared/constants/marketing-consent.constants';
 import {
     Customer,
     CustomerAddress,
@@ -46,6 +47,30 @@ export interface CustomerAddressPayload {
     label?: string;
     phone_number?: string;
 }
+
+/**
+ * Cambio pendiente de dirección al editar un cliente. Se emite de forma
+ * síncrona justo antes de `save` cuando `[deferAddressSave]="true"` para que
+ * el padre guarde primero al cliente y luego persista la dirección solo si
+ * cambió.
+ */
+export type PendingCustomerAddressEdit =
+    | {
+          /** Dirección nueva: DTO completo para `createCustomerAddress`. */
+          existingAddressId: null;
+          dto: CustomerAddressPayload;
+          municipalityCodeOnly?: false;
+      }
+    | {
+          /** Dirección existente: DTO para `updateCustomerAddress`. */
+          existingAddressId: number;
+          dto: Partial<CustomerAddressPayload>;
+          /**
+           * La persona no tocó la dirección: solo se completa el código DANE
+           * que le faltaba. Si falla, no se avisa.
+           */
+          municipalityCodeOnly?: boolean;
+      };
 
 /** Payload de `POST /store/customers/:id/locations`. */
 export type CustomerLocationPayload = Omit<
@@ -117,6 +142,13 @@ export interface ResolveCustomerRequest {
     fiscal_responsibilities?: string[];
     ciiu_code?: string | null;
     is_withholding_agent?: boolean;
+    /**
+     * QUI-1217 · permisos que la persona tocó en `app-customer-modal`
+     * (detalle de pedido, división de cuentas). Ausente = sin cambio.
+     */
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
+    consent_source?: CustomerConsentSource;
 }
 
 /** Respuesta desempaquetada de `POST /store/customers/resolve`. */
@@ -234,8 +266,7 @@ export class CustomersService {
 
     /**
      * Paso 5 — `GET /store/customers/lookup?document_number=&document_type=`.
-     * Busca el titular en la organización (el backend lo vincula al store si
-     * falta el link). `null` = sin coincidencia. Los errores resuelven a
+     * Busca el titular solo en la tienda actual (QUI-1265). `null` = sin coincidencia. Los errores resuelven a
      * `null` para que el llamador caiga al `resolve` (mismo patrón que
      * `PosCustomerService.lookupByDocument`).
      */
@@ -293,6 +324,15 @@ export class CustomersService {
                 };
             }),
         );
+    }
+
+    /**
+     * QUI-1265 — «Agregar a esta tienda»: el correo es único en la organización,
+     * así que `resolve` encuentra al cliente de la otra tienda y lo enlaza a
+     * esta sin crear otro ni cambiar sus datos.
+     */
+    addToStoreByEmail(email: string): Observable<Customer> {
+        return this.resolveCustomer({ email }).pipe(map((result) => result.customer));
     }
 
     createCustomer(data: CreateCustomerRequest): Observable<Customer> {

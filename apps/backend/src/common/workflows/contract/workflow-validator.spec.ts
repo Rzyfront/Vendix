@@ -627,9 +627,8 @@ describe('trigger event', () => {
       WORKFLOW_TRIGGER_EVENTS.map((e) => (WORKFLOW_EVENT_CATALOG as any)[e].module),
     );
     for (const m of [
-      'Ventas', 'Facturación', 'Pagos', 'Compras', 'Recepciones', 'Gastos', 'Nómina',
-      'Inventario', 'Contabilidad', 'Caja', 'Clientes', 'Proveedores', 'Empleados',
-      'Reservas', 'PQR',
+      'WhatsApp', 'Ventas', 'Clientes', 'Inventario', 'Reservas', 'Facturación',
+      'Compras y proveedores', 'Caja', 'Gastos', 'Contabilidad', 'Personas y nómina', 'Documentos',
     ]) {
       expect(modules.has(m)).toBe(true);
     }

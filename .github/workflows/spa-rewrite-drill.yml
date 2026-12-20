@@ -1,0 +1,60 @@
+name: Ensayo de vuelta atrás de la función CloudFront
+
+# SEO-TECH-15: ensaya el camino de vuelta atrás del deploy (verify-pages → restore) sin cambiar el
+# tráfico. Inyecta una página inexistente que verify-pages debe marcar como fallo y republica el MISMO
+# código LIVE de vendix-spa-rewrite. Si el fallo no se detecta o LIVE no queda idéntico, el job falla.
+# Solo manual. Detalle: infra/cloudfront/apply-spa-rewrite.sh (modo drill).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Nunca a la vez que un deploy: los dos tocan vendix-spa-rewrite.
+concurrency:
+  group: deploy-frontend-aws
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  CLOUDFRONT_DISTRIBUTION_ID: E1I27OYFJX7VYJ
+
+jobs:
+  drill:
+    name: Ensayo de vuelta atrás (sin cambio de tráfico)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Ensayo (fallo inyectado + restore del mismo código)
+        env:
+          DIST_ID: ${{ env.CLOUDFRONT_DISTRIBUTION_ID }}
+        shell: bash
+        run: |
+          set -o pipefail
+          export STATE_DIR="$RUNNER_TEMP/spa-rewrite"
+          mkdir -p out
+          infra/cloudfront/apply-spa-rewrite.sh drill 2>&1 | tee out/ensayo-vuelta-atras.txt
+          sha256sum "$STATE_DIR/live-backup.js" "$STATE_DIR/live-after-drill.js" | tee -a out/ensayo-vuelta-atras.txt
+
+      - name: Subir registro del ensayo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ensayo-vuelta-atras-${{ github.run_id }}
+          path: out/
+          retention-days: 90
+          if-no-files-found: ignore

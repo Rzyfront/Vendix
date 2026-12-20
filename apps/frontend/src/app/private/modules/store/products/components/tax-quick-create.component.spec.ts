@@ -56,12 +56,12 @@ describe('TaxQuickCreateComponent — sin retenciones (A3/A5)', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('el selector no ofrece withholding, reteiva ni reteica', () => {
+  it('el selector no ofrece withholding, reteiva ni reteica ni ica (C3)', () => {
     const values = component.fiscalTypeOptions.map((o) => o.value);
-    expect(values).toEqual(['iva', 'inc', 'ica']);
+    expect(values).toEqual(['iva', 'inc']);
     // H10: reuses the shared sales-tax options instead of a local copy.
     expect(component.fiscalTypeOptions).toBe(TAX_FISCAL_TYPE_OPTIONS);
-    for (const forbidden of ['withholding', 'reteiva', 'reteica']) {
+    for (const forbidden of ['withholding', 'reteiva', 'reteica', 'ica']) {
       expect(values).not.toContain(forbidden);
     }
   });

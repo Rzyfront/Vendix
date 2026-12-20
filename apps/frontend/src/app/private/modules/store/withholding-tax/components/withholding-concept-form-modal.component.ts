@@ -36,6 +36,12 @@ import {
   CreateConceptDto,
 } from '../interfaces/withholding.interface';
 import { withholdingAccountPrefixesFor } from '../../../../../shared/utils/withholding-account-prefixes.util';
+import { AccountMappingDefaultsService } from '../../../../../shared/services/account-mapping-defaults.service';
+import {
+  defaultAccountProblemFor,
+  inheritedHintFor,
+  withholdingMappingKeyFor,
+} from '../../../../../shared/utils/account-mapping-defaults.util';
 
 interface ConceptFormControls {
   code: FormControl<string>;
@@ -132,14 +138,20 @@ interface ConceptFormControls {
             [options]="supplierTypeOptions"
             formControlName="supplier_type_filter"
           ></app-selector>
-          <app-account-code-select
-            formControlName="account_code"
-            label="Cuenta contable (opcional)"
-            placeholder="Por defecto (mapeo)"
-            ariaLabel="Cuenta contable de la retención del concepto"
-            [allowedPrefixes]="withholdingAccountPrefixes()"
-            helperText="Subcuenta de retenciones por pagar del tipo elegido; vacía en una retefuente, usa la de su tipo de operación si tu plan la tiene con ese significado, o la de Mapeos."
-          ></app-account-code-select>
+          <div>
+            <app-account-code-select
+              formControlName="account_code"
+              [inheritedAccount]="defaultAccount()"
+              label="Cuenta contable (opcional)"
+              placeholder="Por defecto (mapeo)"
+              ariaLabel="Cuenta contable de la retención del concepto"
+              [allowedPrefixes]="withholdingAccountPrefixes()"
+              helperText="Subcuenta de retenciones por pagar del tipo elegido; vacía, una retefuente usa la subcuenta de su tipo de operación si tu plan la tiene con ese significado y, si no, la de Mapeos."
+            ></app-account-code-select>
+            @if (defaultAccountProblem(); as problem) {
+              <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+            }
+          </div>
         </div>
 
         <!-- Active -->
@@ -256,6 +268,28 @@ export class WithholdingConceptFormModalComponent {
    */
   readonly withholdingAccountPrefixes = computed<readonly string[]>(() =>
     withholdingAccountPrefixesFor(this.withholdingType()),
+  );
+
+  /** Filas de Mapeos de la tienda: de ahí sale la cuenta por defecto. */
+  private readonly mappingRows = toSignal(
+    inject(AccountMappingDefaultsService).storeRows(),
+    { initialValue: [] },
+  );
+
+  /** La cuenta que el motor usa cuando el concepto no tiene la suya, según su tipo. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(
+      this.mappingRows(),
+      withholdingMappingKeyFor(this.withholdingType()),
+    ),
+  );
+
+  /** Aviso cuando esa cuenta no sirve y el asiento irá a la transitoria. */
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(
+      this.mappingRows(),
+      withholdingMappingKeyFor(this.withholdingType()),
+    ),
   );
 
   constructor() {

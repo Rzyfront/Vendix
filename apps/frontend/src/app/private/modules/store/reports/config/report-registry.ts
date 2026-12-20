@@ -1,5 +1,5 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
-import { formatPaymentMethods, formatPercentFromFraction, formatStockMoneyCell } from './report-formatters';
+import { formatCollectorMethods, formatPaymentMethods, formatPercentFromFraction, formatStockMoneyCell } from './report-formatters';
 import { acquisitionChannelLabel } from '../../analytics/utils/acquisition-channel.util';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
@@ -456,13 +456,23 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     type: 'list' as ReportType,
-    trackKey: 'product_id',
+    // QUI-1288: con Caja/Sesión hay una fila por producto y variante.
+    trackKey: 'row_key',
     columns: [
       { key: 'product_name', header: 'Producto', type: 'text' },
       { key: 'units_sold', header: 'Cantidad Vendida', type: 'number', footer: 'sum' },
+      // QUI-1288: Devuelto/Neto/Monto neto se llenan al filtrar por Caja o Sesión.
+      { key: 'units_returned', header: 'Devuelto', type: 'number', footer: 'sum' },
+      { key: 'units_net', header: 'Neto', type: 'number', footer: 'sum' },
       { key: 'revenue', header: 'Ingreso Total', type: 'currency', footer: 'sum' },
+      { key: 'net_amount', header: 'Monto Neto', type: 'currency', footer: 'sum' },
       { key: 'average_price', header: 'Precio Promedio', type: 'currency', footer: 'average' },
       { key: 'profit_margin', header: 'Margen', type: 'percentage', footer: 'average' },
+    ],
+    // QUI-1288: misma cifra que «Productos vendidos» del detalle de la sesión.
+    dataFilters: [
+      { key: 'cash_register_id', label: 'Caja', placeholder: 'Todas', optionsSource: 'cash_registers' },
+      { key: 'cash_session_id', label: 'Sesión de caja', placeholder: 'Todas', optionsSource: 'cash_sessions' },
     ],
     exportFilename: 'sales_by_product',
     stats: [
@@ -643,9 +653,10 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'sales-by-user',
     category: 'sales',
     title: 'Por Vendedor',
-    description: 'Ventas desglosadas por vendedor o usuario que registró la orden',
+    description:
+      'Ventas desglosadas por vendedor: el dueño del código de vendedor o, si no hay, quien registró la orden',
     detailedDescription:
-      'Analiza el rendimiento de tus vendedores y cajeros por cantidad de pedidos, unidades vendidas, monto total y ticket promedio. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
+      'Analiza el rendimiento de tus vendedores por cantidad de pedidos, unidades vendidas, total vendido, devuelto y neto, y ticket promedio. «Devuelto» suma los reembolsos de las ventas incluidas; una orden reembolsada por completo sale del reporte y no suma ni en vendido ni en devuelto. El vendedor es el dueño del código registrado en la venta o, si no hay, quien registró la orden. Filtra por vendedor y por quién cobró. Exportable a Excel en 3 hojas: resumen, cruce por marca y cruce por proveedor.',
     icon: 'user-check',
     route: '/admin/reports/sales/sales-by-user',
     requiresDateRange: true,
@@ -658,15 +669,28 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'orders_count', header: 'Órdenes', type: 'number', footer: 'sum' },
       { key: 'items_sold', header: 'Unidades Vendidas', type: 'number', footer: 'sum' },
       { key: 'grand_total', header: 'Total Vendido', type: 'currency', footer: 'sum' },
+      { key: 'refunded_total', header: 'Devuelto', type: 'currency', footer: 'sum' },
+      { key: 'net_total', header: 'Neto', type: 'currency', footer: 'sum' },
       { key: 'avg_order', header: 'Ticket Promedio', type: 'currency', footer: 'average' },
       { key: 'last_order_date', header: 'Última Venta', type: 'date' },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
     ],
     exportFilename: 'ventas_por_vendedor',
     stats: [
       { key: 'grand_total', label: 'Total Vendido', type: 'currency', icon: 'dollar-sign' },
       { key: 'orders_count', label: 'Órdenes Totales', type: 'number', icon: 'shopping-cart' },
       { key: 'items_sold', label: 'Unidades Vendidas', type: 'number', icon: 'package' },
-      { key: 'avg_order', label: 'Ticket Promedio', type: 'currency', icon: 'calculator' },
+      {
+        key: 'avg_order',
+        label: 'Ticket Promedio',
+        type: 'currency',
+        icon: 'calculator',
+        aggregate: 'weighted_avg',
+        weightKey: 'orders_count',
+      },
     ],
     dataEndpoint: 'store/analytics/sales/by-user',
     exportEndpoint: 'store/analytics/sales/by-user/export',
@@ -701,10 +725,45 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     stats: [
       { key: 'total_tips', label: 'Total Propinas', type: 'currency', icon: 'dollar-sign' },
       { key: 'tipped_orders_count', label: 'Órdenes con Propina', type: 'number', icon: 'shopping-cart' },
-      { key: 'avg_tip', label: 'Propina Promedio', type: 'currency', icon: 'calculator' },
+      {
+        key: 'avg_tip',
+        label: 'Propina Promedio',
+        type: 'currency',
+        icon: 'calculator',
+        aggregate: 'weighted_avg',
+        weightKey: 'tipped_orders_count',
+      },
     ],
     dataEndpoint: 'store/analytics/sales/tips-by-waiter',
     exportEndpoint: 'store/analytics/sales/tips-by-waiter/export',
+  },
+
+  {
+    // QUI-1278: productos que no se preparan (agua, gaseosa) entregados desde
+    // el KDS: quién los entregó, cuándo y desde qué estación.
+    id: 'kds-deliveries',
+    category: 'sales',
+    title: 'Entregas por KDS',
+    description: 'Productos entregados desde el KDS: quién, cuándo y desde qué estación',
+    detailedDescription:
+      'Lista cada producto que no se prepara y se entregó desde una estación del KDS en el periodo: fecha, pedido, producto, cantidad, estación y quién lo entregó. Exportable a Excel.',
+    icon: 'package-check',
+    route: '/admin/reports/sales/kds-deliveries',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'delivered_at',
+    columns: [
+      { key: 'delivered_at', header: 'Fecha', type: 'date' },
+      { key: 'order_number', header: 'Pedido', type: 'text' },
+      { key: 'product_name', header: 'Producto', type: 'text' },
+      { key: 'quantity', header: 'Cantidad', type: 'number', footer: 'sum' },
+      { key: 'kds_name', header: 'Estación', type: 'text' },
+      { key: 'delivered_by_name', header: 'Entregó', type: 'text' },
+    ],
+    exportFilename: 'entregas_por_kds',
+    dataEndpoint: 'store/analytics/kitchen/deliveries',
+    exportEndpoint: 'store/analytics/kitchen/deliveries/export',
   },
 
   {
@@ -2128,6 +2187,73 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/analytics/payments',
     exportEndpoint: 'store/analytics/payments/export',
+  },
+
+  {
+    // QUI-1284: cobros agrupados por quien recibió el pago. La API no pagina.
+    id: 'payments-by-collector',
+    category: 'payments',
+    title: 'Cobros por usuario',
+    description: 'Cuánto cobró cada persona y por qué métodos de pago',
+    detailedDescription:
+      'Muestra, por cada persona que recibió pagos, cuántos pagos cobró, el total cobrado y el desglose por método. Los pagos en línea y los que no tienen registro aparecen en filas aparte. Filtra por vendedor y por quién cobró.',
+    icon: 'user-check',
+    route: '/admin/reports/payments/payments-by-collector',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'id',
+    columns: [
+      { key: 'collector_name', header: 'Cobrado por', type: 'text' },
+      { key: 'payments_count', header: 'Pagos', type: 'number', footer: 'sum' },
+      { key: 'total_collected', header: 'Total cobrado', type: 'currency', footer: 'sum' },
+      // Los montos de by_method vienen en `collected_amount`, no en `total`.
+      { key: 'by_method', header: 'Métodos', type: 'text', transform: formatCollectorMethods },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
+    ],
+    exportFilename: 'cobros_por_usuario',
+    stats: [
+      { key: 'total_collected', label: 'Total cobrado', type: 'currency', icon: 'wallet' },
+      { key: 'payments_count', label: 'Pagos', type: 'number', icon: 'credit-card' },
+    ],
+    dataEndpoint: 'store/analytics/payments/by-collector',
+    exportEndpoint: 'store/analytics/payments/by-collector/export',
+  },
+
+  {
+    // QUI-1284: una fila por pago con la orden, el vendedor y quién cobró.
+    id: 'payments-sales-detail',
+    category: 'payments',
+    title: 'Detalle de ventas y cobros',
+    description: 'Cada cobro con su orden, el vendedor, quién cobró, la caja y el método',
+    detailedDescription:
+      'Lista cada pago recibido con el número de orden, la fecha, el vendedor, quién lo cobró, la caja y el método de pago. Filtra por vendedor y por quién cobró; el archivo trae el rango completo.',
+    icon: 'receipt',
+    route: '/admin/reports/payments/payments-sales-detail',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'id',
+    serverPagination: true,
+    columns: [
+      { key: 'order_number', header: '# Orden', type: 'text' },
+      { key: 'effective_date', header: 'Fecha', type: 'date' },
+      { key: 'seller_name', header: 'Vendedor', type: 'text' },
+      { key: 'collector_name', header: 'Cobrado por', type: 'text' },
+      { key: 'register_name', header: 'Caja', type: 'text' },
+      { key: 'method_name', header: 'Método de pago', type: 'text' },
+      { key: 'amount', header: 'Monto', type: 'currency', footer: 'sum' },
+    ],
+    dataFilters: [
+      { key: 'seller_user_id', label: 'Vendedor', placeholder: 'Todos', optionsSource: 'staff' },
+      { key: 'collected_by_user_id', label: 'Cobrado por', placeholder: 'Todos', optionsSource: 'staff' },
+    ],
+    exportFilename: 'detalle_ventas_cobros',
+    dataEndpoint: 'store/analytics/payments/detail',
+    exportEndpoint: 'store/analytics/payments/detail/export',
   },
 
   // ─── HOTELERÍA (5) ───────────────────────────────────────────────────────────────

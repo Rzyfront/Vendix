@@ -100,6 +100,78 @@ export const PENDING_DECISION: Record<string, string[]> = {
     // Exporta la bitácora fiscal de Vex (store/vex-fiscal-log/export).
     'store:accounting:reports:read',
   ],
+  // C5 (Parte C): rol `accountant` (Contador). Lo que NO recibe a propósito
+  // (la lista completa de grupos excluidos está en ACCOUNTANT_PERMISSIONS, seed).
+  // Alcance que SÍ conserva y queda declarado aparte: ACCOUNTANT_DECLARED_SCOPE
+  // (withholding:read abre el Formulario 220 con salarios; withholding:write
+  // fija account_code en conceptos de retención).
+  accountant: [
+    // Reglas de Luna (13-dic): fuera de «contabilidad e impuestos», con datos
+    // personales (nómina) o con efectos de escritura ajenos.
+    'store:payroll:runs:read',
+    'organization:payroll:runs:read',
+    'store:payroll:runs:manage',
+    'organization:payroll:runs:manage',
+    'store:payroll:advances:read',
+    'store:payroll:employees:read',
+    'organization:payroll:employees:read',
+    'store:payroll:read',
+    'payroll:read',
+    'store:accounts_payable:export',
+    'organization:accounts_payable:export',
+    // Escrituras de facturación: el contador lee, no emite ni edita.
+    'invoicing:write',
+    // Identidad y estado fiscal: solo lectura (punto 7, fuera de alcance).
+    'store:settings:fiscal_data:write',
+    'store:settings:fiscal_status:write',
+    // Cuentas por defecto y mapeos: #1836 gobierna quién escribe ahí.
+    'store:accounting:account_mappings:create',
+    'store:accounting:account_mappings:update',
+    'store:accounting:chart_of_accounts:create',
+    'store:accounting:chart_of_accounts:update',
+    // Configuración general de la tienda (decisión del 12-dic): abre métodos de
+    // pago, listado de pagos y cuentas bancarias.
+    'store:settings:read',
+    // Usuarios y roles de la tienda.
+    'store:users:read',
+    'store:users:create',
+    'store:users:update',
+    // Borrados: el contador no borra datos maestros ni fiscales.
+    'withholding:delete',
+    'store:taxes:delete',
+    'store:accounting:journal_entries:delete',
+    'store:accounting:fiscal_periods:delete',
+    // r5 H3 · consolidación: recibe `consolidation:read` (ver y exportar), no
+    // la escritura. `store:accounting:consolidation:write` abre crear, iniciar,
+    // completar y cancelar sesiones, eliminar operaciones entre compañías de
+    // todas las tiendas de la organización y BORRAR ajustes manuales
+    // (store/accounting/consolidation/consolidation.controller.ts:56-175,
+    // DELETE adjustments/:adj_id). Mismo criterio que los borrados de arriba
+    // y efecto sobre otras tiendas: queda para Rafael.
+    'store:accounting:consolidation:write',
+  ],
+};
+
+/**
+ * C5 (Parte C) · alcance declarado del Contador: permisos que el rol SÍ recibe
+ * aunque abren más de lo que su nombre sugiere. Están dentro de «retenciones»
+ * (pedido C5: «ve TODO lo de contabilidad e impuestos: retenciones, …») y se
+ * conservan por decisión registrada; no son exclusiones (no van en
+ * PENDING_DECISION). `accountant-role.spec.ts` comprueba que el seed los da.
+ */
+export const ACCOUNTANT_DECLARED_SCOPE: Record<string, string> = {
+  'withholding:read':
+    'Abre el Formulario 220 por empleado, con salario y deducciones ' +
+    '(store/withholding-tax/withholding-tax.controller.ts:245, ' +
+    'certificates/employee/:employeeId).',
+  'withholding:write':
+    'Abre todas las escrituras de Retenciones (store/withholding-tax/' +
+    'withholding-tax.controller.ts): crear y editar conceptos de retención, ' +
+    'incluido su account_code (:109, :127; la única escritura de cuenta que ' +
+    'conserva, D3: no escribe cuentas ni mapeos), registrar valores UVT ' +
+    '(:159), aplicar retenciones a una factura (:206) y resolver retenciones ' +
+    'tardías (:86); en Vex, la tool ' +
+    'configure_withholding_and_ica (ai-engine/tools/domains/fiscal-vex.tools.ts:748).',
 };
 
 export interface AllowlistEntry {
@@ -124,6 +196,8 @@ const R = {
     'Vendix Platform: solo super_admin y el rol «Comercial Vendix» de la org plataforma (platform-crm-role.seed.ts); no es rol base.',
   SUPPLIER_WRITES_ORG_ADMIN:
     'Escritura de proveedores de tienda movida a ORG_ADMIN: el filtro del manager la excluye a propósito (seed, managerPermissions). Hueco de front: el gerente en alcance STORE ve los botones (suppliers.component.ts:177-179) y recibe 403.',
+  SELLER_CORRECTION_OWNER_ADMIN:
+    'Corregir el vendedor de una orden cambia a quién se atribuye la venta: solo quien administra usuarios (QUI-1284)',
   STORE_USERS_OWNER_ADMIN:
     'Gestión de usuarios de tienda exclusiva de owner/admin por decisión de negocio: el manager no administra usuarios (seed, managerPermissions).',
   CRM_CAMPAIGNS_SPEND_MONEY:
@@ -320,6 +394,10 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
   'store:inventory:suppliers:update': {
     since: SNAPSHOT,
     reason: R.SUPPLIER_WRITES_ORG_ADMIN,
+  },
+  'store:orders:seller:update': {
+    since: '2026-12-17',
+    reason: R.SELLER_CORRECTION_OWNER_ADMIN,
   },
   'store:users:create': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
   'store:users:read': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },

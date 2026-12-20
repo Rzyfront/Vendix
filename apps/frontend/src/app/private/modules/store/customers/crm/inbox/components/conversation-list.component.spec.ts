@@ -1,7 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { InboxAdvancedFilters } from '../crm-inbox.interface';
+import { CrmConversation, InboxAdvancedFilters } from '../crm-inbox.interface';
 import { ConversationListComponent } from './conversation-list.component';
 
 /**
@@ -111,7 +111,7 @@ describe('ConversationListComponent advanced filters', () => {
       }
     ).filters;
     const channel = filters.find((item) => item.key === 'channel');
-    const emailOnly = filters.filter((item) => item.key !== 'channel');
+    const emailOnly = filters.filter((item) => item.key !== 'channel' && item.key !== 'ai');
     expect(channel?.disabled).toBeFalsy();
     expect(emailOnly.map((item) => item.key)).toEqual(['origin', 'message_status', 'date']);
     expect(emailOnly.every((item) => item.disabled === true)).toBeTrue();
@@ -132,6 +132,143 @@ describe('ConversationListComponent advanced filters', () => {
         filters: Array<{ key: string; disabled?: boolean }>;
       }
     ).filters;
-    expect(filters.every((item) => !item.disabled)).toBeTrue();
+    expect(filters.filter((item) => item.key !== 'ai').every((item) => !item.disabled)).toBeTrue();
+  });
+
+  it('r4 H11: with the email channel, «Atención de la IA» is disabled and says why', async () => {
+    await render({ channel: 'email' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean; helpText?: string }>;
+      }
+    ).filters;
+    const ai = filters.find((item) => item.key === 'ai');
+    expect(ai?.disabled).toBeTrue();
+    expect(ai?.helpText).toContain('no atiende correos');
+  });
+
+  it('r4 H11: with WhatsApp or no channel, «Atención de la IA» stays enabled', async () => {
+    await render({ channel: 'whatsapp' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean }>;
+      }
+    ).filters;
+    expect(filters.find((item) => item.key === 'ai')?.disabled).toBeFalsy();
+  });
+});
+
+/** QUI-1215: AI filter, AI chip and blinking «Pide permiso» badge in the list. */
+describe('ConversationListComponent AI agent', () => {
+  let fixture: ComponentFixture<ConversationListComponent>;
+  let host: HTMLElement;
+  let emitted: InboxAdvancedFilters[];
+
+  const row = (extra: Partial<CrmConversation>): CrmConversation => ({
+    id: 1,
+    channel: 'whatsapp',
+    contact_address: '573001112233',
+    status: 'open',
+    customer: null,
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-08T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: null,
+    ...extra,
+  });
+
+  async function render(
+    conversations: CrmConversation[],
+    advanced: InboxAdvancedFilters = {},
+  ): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationListComponent],
+      providers: [provideZonelessChangeDetection()],
+    });
+    TestBed.overrideComponent(ConversationListComponent, {
+      set: { imports: [], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationListComponent);
+    fixture.componentRef.setInput('conversations', conversations);
+    fixture.componentRef.setInput('advanced', advanced);
+    emitted = [];
+    fixture.componentInstance.advancedChange.subscribe((value) => emitted.push(value));
+    host = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const dropdown = () => fixture.debugElement.query(By.css('app-options-dropdown'));
+
+  it('offers the «Atención de la IA» select with its four options', async () => {
+    await render([]);
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; options?: Array<{ label: string; value: string }> }>;
+      }
+    ).filters;
+    const ai = filters.find((item) => item.key === 'ai');
+    expect(ai?.options?.map((o) => o.label)).toEqual([
+      'Atendidos por IA',
+      'IA activa',
+      'IA en pausa',
+      'Pasó a una persona',
+    ]);
+  });
+
+  it('choosing «Atendidos por IA» emits ai=attended; an unknown value is dropped', async () => {
+    await render([]);
+    dropdown().triggerEventHandler('filterChange', { ai: 'attended' });
+    dropdown().triggerEventHandler('filterChange', { ai: 'nope' });
+    expect(emitted).toEqual([{ ai: 'attended' }, {}]);
+  });
+
+  it('a row with an AI state shows the chip; one without does not', async () => {
+    await render([
+      row({
+        id: 1,
+        agent_state: {
+          conversation_id: 1,
+          status: 'active',
+          pause_reason: null,
+          paused_by_user_id: null,
+          paused_at: null,
+          silenced_until: null,
+          human_replied_at: null,
+          resumed_at: null,
+          replies_count: 0,
+          replies_cap: null,
+          definition_id: 1,
+          last_instance_id: null,
+          handoff_summary: null,
+          handoff_to_user_id: null,
+          handed_off_at: null,
+        },
+      }),
+      row({ id: 2, agent_state: null }),
+    ]);
+    expect(host.querySelectorAll('app-crm-agent-status-chip').length).toBe(1);
+  });
+
+  it('a row with pending_actions shows the pulsing «Pide permiso (n)» badge', async () => {
+    await render([row({ id: 1, pending_actions: 2 }), row({ id: 2, pending_actions: 0 })]);
+    const badges = host.querySelectorAll('[data-testid="pending-badge"]');
+    expect(badges.length).toBe(1);
+    expect(badges[0].textContent).toContain('Pide permiso (2)');
+    // r2 H13: an app-badge «warning»; only the icon blinks; no arbitrary sizes.
+    expect(badges[0].tagName).toBe('APP-BADGE');
+    expect(badges[0].getAttribute('variant')).toBe('warning');
+    expect(badges[0].querySelectorAll('.animate-pulse').length).toBe(1);
+    const pulse = badges[0].querySelector('[data-testid="pending-badge-pulse"]')!;
+    expect(pulse.className).toContain('animate-pulse');
+    expect(pulse.className).toContain('motion-reduce:animate-none');
+    expect(badges[0].innerHTML).not.toContain('text-[11px]');
   });
 });

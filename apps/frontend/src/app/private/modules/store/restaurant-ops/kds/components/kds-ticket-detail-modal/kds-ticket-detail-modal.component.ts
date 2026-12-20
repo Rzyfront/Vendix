@@ -34,6 +34,7 @@ import {
   formatAddonQuantity,
   scaleRecipeComponentQty,
 } from '../../utils/kds-addon.util';
+import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -86,6 +87,8 @@ export class KdsTicketDetailModalComponent {
   readonly isOpen = input<boolean>(false);
   readonly ticket = input<KitchenTicket | null>(null);
   readonly isMutating = input<boolean>(false);
+  /** QUI-1327 — platos con una marca en vuelo: solo se bloquea ese plato. */
+  readonly mutatingItemIds = input<ReadonlySet<number>>(new Set<number>());
   /**
    * Determina si el ticket pertenece a una mesa de salón (table_id != null, table != null o dine_in).
    */
@@ -143,6 +146,10 @@ export class KdsTicketDetailModalComponent {
   readonly startClicked = output<KitchenTicket>();
   readonly readyClicked = output<KitchenTicket>();
   readonly deliverClicked = output<KitchenTicket>();
+  /** QUI-1278 — «Entregar» de UNA línea «Por entregar». */
+  readonly deliverItemClicked = output<KitchenTicketItem>();
+  /** QUI-1327 — toque en un plato: marcarlo listo o desmarcarlo. */
+  readonly toggleItemClicked = output<KitchenTicketItem>();
   readonly cancelClicked = output<KitchenTicket>();
   /**
    * Reversa al paso anterior — disponible SOLO en este modal (nunca en
@@ -311,12 +318,57 @@ export class KdsTicketDetailModalComponent {
    * consecuencia.
    */
   readonly canStart = computed(() =>
-    (this.ticketDisplay()?.items ?? []).every((it) => itemHasActiveRecipe(it)),
+    (this.ticketDisplay()?.items ?? []).every(
+      (it) => it.is_delivery_only === true || itemHasActiveRecipe(it),
+    ),
   );
+
+  /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar ni Listo. */
+  readonly isDeliveryOnlyTicket = computed(() => {
+    const items = this.ticketDisplay()?.items ?? [];
+    return items.length > 0 && items.every((it) => it.is_delivery_only === true);
+  });
+
+  canDeliverItem(item: KitchenTicketItem): boolean {
+    const status = this.ticketDisplay()?.status;
+    return (
+      item.is_delivery_only === true &&
+      item.status === 'ready' &&
+      status !== 'cancelled' &&
+      status !== 'expired' &&
+      status !== 'delivered'
+    );
+  }
+
+  /** QUI-1327 — «N de M listos». */
+  readonly dishProgress = computed(() => dishProgress(this.ticketDisplay()));
+  readonly isDishDone = isDishDone;
+
+  itemStatusLabel(item: KitchenTicketItem): string {
+    return KitchenTicketsService.statusLabel(item.status);
+  }
+
+  canToggleItem(item: KitchenTicketItem): boolean {
+    return canToggleDish(this.ticketDisplay(), item);
+  }
+
+  isItemBusy(item: KitchenTicketItem): boolean {
+    return this.isMutating() || this.mutatingItemIds().has(item.id);
+  }
+
+  onToggleItem(item: KitchenTicketItem): void {
+    if (this.isItemBusy(item) || !this.canToggleItem(item)) return;
+    this.toggleItemClicked.emit(item);
+  }
+
+  onDeliverItem(item: KitchenTicketItem): void {
+    if (this.isMutating() || !this.canDeliverItem(item)) return;
+    this.deliverItemClicked.emit(item);
+  }
 
   /** Per-dish recipe presence — drives the "Crear receta" CTA in the modal. */
   itemHasRecipe(item: KitchenTicketItem): boolean {
-    return itemHasActiveRecipe(item);
+    return item.is_delivery_only === true || itemHasActiveRecipe(item);
   }
 
   /** Id de la receta inactiva del par exacto — CTA "Ver receta". */
@@ -387,6 +439,7 @@ export class KdsTicketDetailModalComponent {
       const t = this.ticket();
       if (!open || !t) return;
       for (const item of t.items ?? []) {
+        if (item.is_delivery_only) continue;
         const pid = item.product_id;
         if (typeof pid !== 'number') continue;
         const key = this.recipeKeyFor(item);
@@ -546,6 +599,7 @@ export class KdsTicketDetailModalComponent {
     }
     if (t) {
       for (const item of t.items ?? []) {
+        if (item.is_delivery_only) continue;
         if (typeof item.product_id !== 'number') continue;
         const key = this.recipeKeyFor(item);
         if (this.recipeCache.has(key)) continue;

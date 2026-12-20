@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { ResponseModule } from '../../../../../common/responses/response.module';
 import { EmailModule } from '../../../../../email/email.module';
 import { CrmConversationsController } from './crm-conversations.controller';
-import { CrmConversationsService } from './crm-conversations.service';
+import { CrmAgentModule } from '../agent/crm-agent.module';
 import {
   CrmEmailsController,
   CustomerCrmEmailsController,
@@ -29,7 +29,8 @@ import { CrmChatPaymentListener } from './crm-chat-payment.listener';
  */
 @Module({
   // QUI-1218: payment links and quotations from the composer.
-  imports: [ResponseModule, EmailModule, PaymentRequestsModule, QuotationsModule],
+  // QUI-1215: CrmAgentModule brings the conversations service and the AI state.
+  imports: [ResponseModule, EmailModule, PaymentRequestsModule, QuotationsModule, CrmAgentModule],
   controllers: [
     CrmConversationsController,
     CrmEmailsController,
@@ -39,7 +40,6 @@ import { CrmChatPaymentListener } from './crm-chat-payment.listener';
     CrmChatActionsController,
   ],
   providers: [
-    CrmConversationsService,
     CrmEmailsService,
     CrmEmailResendLimiter,
     CrmEmailReplyReceiverService,

@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
@@ -90,6 +91,8 @@ export function transactionGateRoot(tx: Prisma.TransactionClient) {
 
 @Injectable()
 export class ExpensesService {
+  private readonly logger = new Logger(ExpensesService.name);
+
   constructor(private readonly prisma: StorePrismaService) {}
 
   private getContext() {
@@ -248,7 +251,10 @@ export class ExpensesService {
           });
 
       if (!category) {
-        throw new VendixHttpException(ErrorCodes.INV_FIND_001);
+        throw new VendixHttpException(
+          ErrorCodes.INV_FIND_001,
+          'La categoría elegida ya no existe. Elige otra o deja el gasto sin categoría.',
+        );
       }
     }
 
@@ -305,8 +311,20 @@ export class ExpensesService {
 
     // Flujos P1.3: an expense a flow governs is born held until its request
     // is approved; `ExpenseFlowService.approve` enforces it.
-    const gateInput = await expenseApprovalGateInput(this.prisma, expense.id);
-    if (gateInput) await requestApproval(this.prisma, gateInput);
+    // QUI-1270: the expense is already committed here. Failing the response
+    // would tell the person it was not saved and make them save it twice; the
+    // hold does not depend on this call, `approve` opens the request itself.
+    try {
+      const gateInput = await expenseApprovalGateInput(this.prisma, expense.id);
+      if (gateInput) await requestApproval(this.prisma, gateInput);
+    } catch (error) {
+      this.logger.error(
+        `Expense #${expense.id} was saved but its approval request failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
 
     return expense;
   }

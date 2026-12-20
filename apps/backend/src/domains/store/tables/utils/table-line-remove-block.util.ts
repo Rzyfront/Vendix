@@ -9,18 +9,27 @@ export const LINE_CHARGED_TEXT = 'Ya está cobrado: reembólsalo desde el detall
 export interface TableLineRemoveFacts {
   delivered_at?: Date | string | null;
   inventory_consumed_at_fire?: boolean | null;
-  kitchen_ticket_items?: ReadonlyArray<{ status?: string | null }> | null;
+  kitchen_ticket_items?: ReadonlyArray<{ status?: string | null; is_delivery_only?: boolean | null }> | null;
+}
+
+/**
+ * True when the line already went to the kitchen (or was delivered). QUI-1278: a KDS «Por entregar» row
+ * (`is_delivery_only` still `ready`) is not a preparation — nothing was cooked nor consumed — so on its own it
+ * does not count: the table can still remove the line (its row is cancelled and its reservation released).
+ */
+export function tableLineSentOrDelivered(line: TableLineRemoveFacts): boolean {
+  return (
+    !!line.delivered_at ||
+    line.inventory_consumed_at_fire === true ||
+    (line.kitchen_ticket_items ?? []).some(
+      (kti) => kti.status !== 'cancelled' && !(kti.is_delivery_only === true && kti.status === 'ready'),
+    )
+  );
 }
 
 /** Why a table line cannot be removed (text for the UI and the thrown error), or null when it can. */
 export function tableLineRemoveBlock(line: TableLineRemoveFacts, charged: boolean): string | null {
   if (charged) return LINE_CHARGED_TEXT;
-  if (
-    line.delivered_at ||
-    line.inventory_consumed_at_fire === true ||
-    (line.kitchen_ticket_items ?? []).some((kti) => kti.status !== 'cancelled')
-  ) {
-    return LINE_FIRED_OR_DELIVERED_TEXT;
-  }
+  if (tableLineSentOrDelivered(line)) return LINE_FIRED_OR_DELIVERED_TEXT;
   return null;
 }

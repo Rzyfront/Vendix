@@ -121,7 +121,7 @@ const PURCHASE_FACTOR_DERIVED_MESSAGE =
   'El factor de compra de este producto lo calcula el catálogo de unidades; cambia las unidades en vez del factor.';
 
 const KDS_ONLY_PREPARED_MESSAGE =
-  'La estación de cocina solo aplica a platos preparados.';
+  'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS.';
 
 /** Mismo texto que `assertTiersAllowed()` (tiers-variants-exclusive.util). */
 const tiersOverVariantsMessage = (total: number): string =>
@@ -238,6 +238,7 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'requires_batch_tracking',
   'account_code',
   'kds_id',
+  'kds_delivery',
   'buffer_minutes',
   'is_eligible_for_home_service',
   'offer_loose_unit',
@@ -713,12 +714,18 @@ export class ProductsBulkEditService {
           .filter((c): c is ProductTaxComboCategory => !!c);
         const violation = findProductTaxComboViolation(nextCombo, {
           storeId: product.store_id,
+          // C3 (Parte C): una ICA legada que el producto ya tenía no es nueva.
+          existingTaxCategoryIds: current ? [...current.keys()] : [],
         });
         if (violation) {
           return {
             ...base,
             status: 'error',
-            code: PROD_TAX_COMBO_001.code,
+            // Same code `update()` answers on apply for a new ICA row.
+            code:
+              violation.reason === 'ica_not_assignable'
+                ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.code
+                : PROD_TAX_COMBO_001.code,
             message: violation.message,
           };
         }
@@ -2208,12 +2215,18 @@ export class ProductsBulkEditService {
       );
     }
 
-    // La estación de cocina solo tiene efecto en platos preparados.
+    // La estación de cocina tiene efecto en platos preparados y, desde
+    // QUI-1278, en productos con entrega por KDS (no marcados «No»).
     const effectiveProductType =
       effective.payload.product_type ?? product.product_type;
+    const effectiveKdsDelivery =
+      effective.payload.kds_delivery !== undefined
+        ? effective.payload.kds_delivery
+        : (product.kds_delivery ?? null);
     if (
       effective.payload.kds_id != null &&
-      effectiveProductType !== ProductType.PREPARED
+      effectiveProductType !== ProductType.PREPARED &&
+      (effectiveProductType === ProductType.SERVICE || effectiveKdsDelivery === false)
     ) {
       warnings.push(KDS_ONLY_PREPARED_MESSAGE);
     }

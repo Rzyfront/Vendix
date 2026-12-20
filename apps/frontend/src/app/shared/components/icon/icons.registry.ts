@@ -290,6 +290,7 @@ import {
   ArrowUp,
   Award,
   CalendarPlus,
+  CalendarSearch,
   ChartLine,
   CircleMinus,
   CircleArrowRight,
@@ -374,8 +375,14 @@ import {
   ZoomIn,
   ZoomOut,
   Undo2,
+  // QUI-1222 · rehacer en el diseñador de correo.
+  Redo2,
   // QUI-1200 · contramarca en posición personalizada.
   Move,
+  // QUI-1225 · catálogo de nodos del editor de flujos.
+  Target,
+  MoveRight,
+  TicketPercent,
 } from 'lucide-angular';
 
 /**
@@ -386,6 +393,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'zoom-in': ZoomIn,
   'zoom-out': ZoomOut,
   'undo-2': Undo2,
+  'redo-2': Redo2,
   // Gym Suite (Ola 1) icons
   dumbbell: Dumbbell,
   'door-open': DoorOpen,
@@ -771,6 +779,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'arrow-up': ArrowUp,
   'award': Award,
   'calendar-plus': CalendarPlus,
+  'calendar-search': CalendarSearch,
   'circle-minus': CircleMinus,
   'circle-arrow-right': CircleArrowRight,
   'feather': Feather,
@@ -840,6 +849,10 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'bell-off': BellOff,
   // cuotas-ia-planes: «IA x10 Turbo» badge (R30).
   rocket: Rocket,
+  // QUI-1225 · catálogo de nodos del editor de flujos.
+  target: Target,
+  'move-right': MoveRight,
+  'ticket-percent': TicketPercent,
 } as const;
 
 export type IconName = keyof typeof ICON_REGISTRY;

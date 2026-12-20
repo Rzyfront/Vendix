@@ -18,9 +18,36 @@ describe('product tax combination (P1-4)', () => {
     expect(findProductTaxComboViolation([inc])).toBeNull();
   });
 
-  it('IVA + ICA e INC + ICA conviven', () => {
-    expect(findProductTaxComboViolation([iva, ica], { storeId: 7 })).toBeNull();
-    expect(findProductTaxComboViolation([inc, ica], { storeId: 7 })).toBeNull();
+  // C3 (Parte C): ICA ya no es de venta. Solo se acepta si el producto YA la
+  // tenía asignada (`existingTaxCategoryIds`); una asignación nueva se rechaza.
+  it('C3: una asignación NUEVA de ICA se rechaza con ica_not_assignable', () => {
+    expect(findProductTaxComboViolation([iva, ica], { storeId: 7 })?.reason).toBe(
+      'ica_not_assignable',
+    );
+    expect(
+      findProductTaxComboViolation([iva, ica], {
+        storeId: 7,
+        existingTaxCategoryIds: [1],
+      })?.tax_category_ids,
+    ).toEqual([5]);
+  });
+
+  it('C3: assertProductTaxComboValid lanza TAX_ICA_NOT_SALES_TAX_001 (400) para ICA nueva', () => {
+    try {
+      assertProductTaxComboValid([iva, ica], { storeId: 7 });
+      fail('debía lanzar');
+    } catch (e: any) {
+      expect(e).toBeInstanceOf(VendixHttpException);
+      expect(e.getStatus()).toBe(400);
+      expect(JSON.stringify(e.getResponse())).toContain('TAX_ICA_NOT_SALES_TAX_001');
+    }
+  });
+
+  it('C3: si el producto ya tenía la ICA (editar), se acepta y convive con IVA/INC', () => {
+    const existing = { storeId: 7, existingTaxCategoryIds: new Set([5]) };
+    expect(findProductTaxComboViolation([iva, ica], existing)).toBeNull();
+    expect(findProductTaxComboViolation([inc, ica], existing)).toBeNull();
+    expect(() => assertProductTaxComboValid([iva, ica], existing)).not.toThrow();
   });
 
   it('dos IVA ⇒ duplicate_tax_type con ambos ids', () => {

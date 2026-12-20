@@ -39,6 +39,12 @@ export interface SpeechCacheParams {
    * identifies the provider, and the key must not move when a name is edited.
    */
   provider?: string;
+  /**
+   * QUI-1272 — tenant of a text that can carry personal data (the KDS says
+   * customer names). Part of the key: without it, two stores saying the same
+   * sentence would share an entry. Absent for the assistants' vocabulary.
+   */
+  scope?: string;
 }
 
 interface CacheEntry {
@@ -94,6 +100,7 @@ export class VexiSpeechCache {
           String(params.speed),
           String(params.vol),
           ...(params.configId ? [`config:${params.configId}`] : []),
+          ...(params.scope ? [`scope:${params.scope}`] : []),
         ].join('\0'),
       )
       .digest('hex');

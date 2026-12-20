@@ -211,6 +211,29 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[0].modifiers).toEqual(['SIN cebolla', 'SIN tomate']);
   });
 
+  it('QUI-1277: las adiciones se imprimen debajo de su plato', async () => {
+    const { provider } = build({
+      mode: 'virtual',
+      ticket: ticketRow({
+        items: [
+          item(1, 'pending', {
+            order_item: {
+              is_takeaway: false,
+              order_item_options: [
+                { option_name: 'Tocineta', note: null },
+                { option_name: 'Maíz', note: 'poco' },
+              ],
+            },
+          }),
+          item(2, 'pending'),
+        ],
+      }),
+    });
+    const data = await provider.fetchDocumentData(3, 1);
+    expect(data.items[0].addons).toEqual([{ name: 'Tocineta' }, { name: 'Maíz', note: 'poco' }]);
+    expect(data.items[1].addons).toBeUndefined();
+  });
+
   it('composer: el HTML de la comanda contiene "SIN " y "PARA LLEVAR"', async () => {
     const { provider } = build({
       ticket: ticketRow({

@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { of } from 'rxjs';
-import { map, mergeMap, catchError, tap, withLatestFrom, filter } from 'rxjs/operators';
+import { map, mergeMap, concatMap, catchError, tap, withLatestFrom, filter } from 'rxjs/operators';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { AuthService } from '../../services/auth.service';
@@ -19,6 +19,7 @@ import { ConfigFacade } from '../config';
 import { AuthFacade } from './auth.facade';
 import { isTokenExpired } from '../persistence';
 import { ThemeService } from '../../services/theme.service';
+import { UiScaleService } from '../../services/ui-scale.service';
 import { ManifestService } from '../../services/manifest.service';
 import {
   BrandingConfig,
@@ -60,6 +61,7 @@ export class AuthEffects {
   private authFacade = inject(AuthFacade);
   private appConfigService = inject(AppConfigService);
   private themeService = inject(ThemeService);
+  private uiScaleService = inject(UiScaleService);
   private manifestService = inject(ManifestService);
   private onboardingWizardService = inject(OnboardingWizardService);
   private tokenRefreshTimer = inject(TokenRefreshTimerService);
@@ -602,28 +604,6 @@ export class AuthEffects {
       }),
     ),
   );
-  resetOwnerPasswordSuccess$ = createEffect(
-    () =>
-      this.actions$.pipe(
-        ofType(AuthActions.resetOwnerPasswordSuccess),
-        tap(() => {
-          this.toast.success('Contraseña restablecida con éxito.');
-          this.router.navigateByUrl('/auth/login');
-        }),
-      ),
-    { dispatch: false },
-  );
-  resetCustomerPasswordSuccess$ = createEffect(
-    () =>
-      this.actions$.pipe(
-        ofType(AuthActions.resetCustomerPasswordSuccess),
-        tap(() => {
-          this.toast.success('Contraseña restablecida con éxito.');
-          this.router.navigateByUrl('/');
-        }),
-      ),
-    { dispatch: false },
-  );
   failureToast$ = createEffect(
     () =>
       this.actions$.pipe(
@@ -648,7 +628,9 @@ export class AuthEffects {
   updateUserSettings$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.updateUserSettings),
-      mergeMap(({ user_settings, silent }) =>
+      // En orden: el PUT reemplaza `config` entero, así que el último gana
+      // (p. ej. varios guardados del tamaño desde el menú, QUI-1229).
+      concatMap(({ user_settings, silent }) =>
         this.authService.updateSettings(user_settings).pipe(
           map((response) => {
             if (response.success && response.data) {
@@ -691,6 +673,8 @@ export class AuthEffects {
       this.actions$.pipe(
         ofType(AuthActions.updateUserSettingsFailure),
         tap(({ error }) => {
+          // QUI-1229: el tamaño en vista previa no se guardó; vuelve al anterior.
+          this.uiScaleService.cancelPreview();
           const errorMessage =
             typeof error === 'string' ? error : extractApiErrorMessage(error);
           this.toast.error(errorMessage, 'Error al actualizar configuración');
@@ -753,6 +737,7 @@ export class AuthEffects {
           // estilo 'default' (sin tinte de superficies).
           let mode: 'light' | 'dark' | 'system' = 'light';
           let preset: 'default' | 'aura' | 'monocromo' | 'glass' = 'default';
+          let uiScale: unknown;
 
           if (action.user_settings) {
             const prefs =
@@ -766,9 +751,11 @@ export class AuthEffects {
             if (prefs?.theme) {
               preset = prefs.theme as any;
             }
+            uiScale = prefs?.ui_scale;
           }
 
           this.themeService.applyThemePreferences(mode, preset);
+          this.uiScaleService.setSaved(uiScale);
         }),
       ),
     { dispatch: false },

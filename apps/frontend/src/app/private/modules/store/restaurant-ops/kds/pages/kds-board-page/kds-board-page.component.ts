@@ -14,7 +14,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, Router } from '@angular/router';
-import { catchError, filter } from 'rxjs/operators';
+import { catchError, filter, finalize } from 'rxjs/operators';
 import { forkJoin, of } from 'rxjs';
 import {
   DialogService,
@@ -42,12 +42,14 @@ import type {
   KdsUnattributedConsumption,
 } from '../../interfaces';
 import { KitchenConfirmModalComponent } from '../../components/kitchen-confirm-modal/kitchen-confirm-modal.component';
+import { KdsVoiceBarComponent } from '../../components/kds-voice-bar/kds-voice-bar.component';
 import { KdsSessionStatusBarComponent } from '../../components/kds-session-status-bar/kds-session-status-bar.component';
 import {
   KdsConnectionState,
   KdsDisplayService,
   KdsSseService,
   KdsStationsService,
+  KdsVoiceService,
   KitchenMutationError,
   KitchenTicketsService,
 } from '../../services';
@@ -82,6 +84,14 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
  *    connection indicator + reconnect counter, and toasts when the
  *    stream recovers from a failure.
  */
+/** QUI-1278 — filtro de vista del tablero. */
+export type KdsViewFilter = 'all' | 'prepare' | 'deliver';
+export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string }> = [
+  { id: 'all', label: 'Todo' },
+  { id: 'prepare', label: 'Por preparar' },
+  { id: 'deliver', label: 'Por entregar' },
+];
+
 @Component({
   selector: 'app-kds-board-page',
   standalone: true,
@@ -96,6 +106,7 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
     ButtonComponent,
     KitchenConfirmModalComponent,
     KdsSessionStatusBarComponent,
+    KdsVoiceBarComponent,
   ],
   templateUrl: './kds-board-page.component.html',
   styleUrl: './kds-board-page.component.scss',
@@ -124,6 +135,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   readonly sessionGateOpen = signal(false);
   readonly openingSession = signal(false);
   private readonly toastService = inject(ToastService);
+  private readonly voice = inject(KdsVoiceService);
   private readonly dialogService = inject(DialogService);
   private readonly recipesService = inject(RecipesService);
   private readonly destroyRef = inject(DestroyRef);
@@ -220,22 +232,51 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     });
   });
 
+  // ─── QUI-1278 — filtro Todo / Por preparar / Por entregar ───────────
+  readonly viewFilter = signal<KdsViewFilter>('all');
+  readonly viewFilters = KDS_VIEW_FILTERS;
+  /** El filtro solo aparece si hay líneas «Por entregar»: con el modo «No» no cambia nada. */
+  readonly hasDeliveryItems = computed(() =>
+    this.visibleTickets().some((t) =>
+      (t.items ?? []).some((it) => it.is_delivery_only === true),
+    ),
+  );
+
+  /** `visibleTickets` + filtro de vista. La voz sigue leyendo `visibleTickets` completo. */
+  readonly boardTickets = computed<KitchenTicket[]>(() => {
+    const mode = this.viewFilter();
+    const all = this.visibleTickets();
+    if (mode === 'all') return all;
+    if (mode === 'prepare') {
+      return all.filter((t) => (t.items ?? []).some((it) => !it.is_delivery_only));
+    }
+    return all.filter((t) =>
+      (t.items ?? []).some(
+        (it) => it.is_delivery_only === true && it.status === 'ready',
+      ),
+    );
+  });
+
+  setViewFilter(filter: KdsViewFilter): void {
+    this.viewFilter.set(filter);
+  }
+
   readonly pendingTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'pending'),
+    this.boardTickets().filter((t) => t.status === 'pending'),
   );
   readonly inPreparationTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'in_preparation'),
+    this.boardTickets().filter((t) => t.status === 'in_preparation'),
   );
   readonly readyTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'ready'),
+    this.boardTickets().filter((t) => t.status === 'ready'),
   );
   /** Only delivered tickets — kept separate from cancelled (green column). */
   readonly deliveredTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'delivered'),
+    this.boardTickets().filter((t) => t.status === 'delivered'),
   );
   /** Only cancelled/voided tickets (red column). */
   readonly cancelledTickets = computed(() =>
-    this.visibleTickets().filter((t) => t.status === 'cancelled'),
+    this.boardTickets().filter((t) => t.status === 'cancelled'),
   );
 
   readonly columnCounts = computed<Record<KdsColumn, number>>(() => ({
@@ -248,6 +289,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   /** Track which ticket ids are mid-mutation so cards can disable buttons. */
   readonly mutatingIds = signal<Set<number>>(new Set());
+  /** QUI-1327 — platos con una marca en vuelo (no bloquean a sus hermanos). */
+  readonly mutatingItemIds = signal<ReadonlySet<number>>(new Set<number>());
 
   /**
    * Baseline por ticket capturado al iniciar la mutación. El spinner se
@@ -445,6 +488,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       ticketId != null ? (ticket ? [ticket] : []) : this.tickets();
     const candidates = targetTickets
       .flatMap((t) => t.items ?? [])
+      // QUI-1278 — una línea «Por entregar» no tiene receta que refrescar.
+      .filter((item) => !item.is_delivery_only)
       .filter((item) => ticketId != null || !itemHasActiveRecipe(item));
     if (candidates.length === 0) return;
 
@@ -593,6 +638,22 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   constructor() {
     this.watchFullscreenChanges();
+
+    // QUI-1272 — la voz mira lo MISMO que se ve: los tickets de la estación y
+    // del día que muestra el tablero. Los cambios los deduce `KdsVoiceService`;
+    // aquí solo se le pasa el estado vigente.
+    this.voice.enter(this.kdsSse.snapshotVersion());
+    effect(() => {
+      const view = {
+        stationId: this.stationsService.selectedStationId(),
+        snapshotVersion: this.kdsSse.snapshotVersion(),
+        tickets: this.visibleTickets(),
+        businessDate: this.currentBusinessDate(),
+        now: this.now(),
+        available: this.voice.available(),
+      };
+      untracked(() => this.voice.observe(view));
+    });
 
     // Toast when the stream recovers from a failure. We track the previous
     // state in a signal and only fire on (error|reconnecting) → open, never
@@ -798,6 +859,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.kdsSse.disconnect();
+    this.voice.leave();
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
@@ -984,57 +1046,11 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * turno sigue aplicando: se evalua en `runMutation`, al confirmar.
    */
   startTicket(ticket: KitchenTicket): void {
-    const orderItemIds = (ticket.items ?? [])
-      .map((i) => i.order_item_id)
-      .filter((id): id is number => typeof id === 'number');
-
-    if (orderItemIds.length === 0) {
-      // Sin items no hay receta que confirmar: se avanza directo en vez de abrir un
-      // modal vacio.
-      this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id));
-      return;
-    }
-
-    // Lo que ya venia excluido, indexado por order_item para sembrar el modal.
-    const seed = new Map<number, number[]>();
-    for (const item of ticket.items ?? []) {
-      const ids = (item.exclusions ?? []).map((e) => e.component_product_id);
-      if (ids.length > 0) seed.set(item.order_item_id, ids);
-    }
-
-    this.cookTicketId.set(ticket.id);
-    this.cookSeed.set(seed);
-    this.cookPreview.set(null);
-    this.cookPreviewLoading.set(true);
-    this.cookConfirmOpen.set(true);
-
-    // Verificacion por TICKET: `/preview` filtra por "no consumido todavia" — una
-    // condicion del envio — y al verificar el item ya paso por el fire, asi que el
-    // modal llegaba vacio.
-    this.ticketsService
-      .getTicketVerification(ticket.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (preview) => {
-          this.cookPreview.set(preview);
-          // La exclusion capturada viene EN la respuesta, asi que se siembra desde
-          // ahi en vez de depender de que el payload del ticket la traiga.
-          const seedFromApi = new Map<number, number[]>();
-          for (const it of preview.items ?? []) {
-            const ids = (it as any).excluded_component_ids ?? [];
-            if (ids.length > 0) seedFromApi.set(it.order_item_id, ids);
-          }
-          if (seedFromApi.size > 0) this.cookSeed.set(seedFromApi);
-          this.cookPreviewLoading.set(false);
-        },
-        error: () => {
-          // Si no se pueden leer las recetas NO se avanza a ciegas: el punto del
-          // modal es que nadie cocine sin ver que insumos se van a gastar.
-          this.cookPreviewLoading.set(false);
-          this.cookConfirmOpen.set(false);
-          this.toastService.error('No se pudieron leer las recetas del ticket');
-        },
-      });
+    // HOTFIX 18-dic (Rafael): «Iniciar» cambia el estado al instante, sin abrir
+    // el modal de confirmación de recetas. El gate del servidor sigue igual
+    // (receta activa, turno abierto, etc.). El modal de recetas sigue disponible
+    // para otros flujos que lo usen.
+    this.runMutation(ticket.id, () => this.ticketsService.start(ticket.id));
   }
 
   /** Estado del modal de confirmacion de cocina en el tablero. */
@@ -1249,6 +1265,72 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.runMutation(ticket.id, () =>
       this.ticketsService.markDelivered(ticket.id),
     );
+  }
+
+  /** QUI-1278 — un toque: entrega UNA línea «Por entregar». */
+  deliverTicketItem(item: KitchenTicketItem): void {
+    this.runMutation(item.kitchen_ticket_id, () =>
+      this.ticketsService.deliverItem(item.id),
+    );
+  }
+
+  /** QUI-1327 — toca un plato: queda listo; si ya lo estaba, se desmarca. */
+  toggleTicketItem(item: KitchenTicketItem): void {
+    const ticketId = item.kitchen_ticket_id;
+    const status = this.tickets().find((t) => t.id === ticketId)?.status;
+    const ready = item.status !== 'ready';
+    const request = () => this.ticketsService.setItemReady(item.id, ready);
+    // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
+    // el ticket entero para no iniciarlo dos veces.
+    if (status === 'pending') {
+      this.runMutation(ticketId, request);
+      return;
+    }
+    if (ready || status !== 'ready') {
+      this.runItemMutation(item, request);
+      return;
+    }
+    this.dialogService
+      .confirm({
+        title: 'Desmarcar plato',
+        message: `El ticket #${ticketId} ya está listo. Si desmarcas este plato, todo el ticket vuelve a preparación.`,
+        confirmText: 'Desmarcar plato',
+        cancelText: 'Volver',
+        confirmVariant: 'primary',
+      })
+      .then((confirmed) => {
+        if (confirmed) this.runItemMutation(item, request);
+      });
+  }
+
+  /** QUI-1327 — como `runMutation`, pero bloquea solo el plato tocado. */
+  private runItemMutation(
+    item: KitchenTicketItem,
+    obsFactory: () => import('rxjs').Observable<KitchenTicket>,
+  ): void {
+    if (!this.stationsService.canManageTickets()) {
+      this.sessionGateOpen.set(true);
+      return;
+    }
+    if (this.mutatingItemIds().has(item.id)) return;
+    this.mutatingItemIds.update((ids) => new Set(ids).add(item.id));
+    obsFactory()
+      .pipe(
+        finalize(() =>
+          this.mutatingItemIds.update(
+            (ids) => new Set([...ids].filter((id) => id !== item.id)),
+          ),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (confirmedTicket) => {
+          if (confirmedTicket?.id === item.kitchen_ticket_id) {
+            this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
+          }
+        },
+        error: (err: unknown) => this.onMutationError(err),
+      });
   }
 
   cancelTicket(ticket: KitchenTicket): void {

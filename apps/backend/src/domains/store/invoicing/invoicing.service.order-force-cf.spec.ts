@@ -181,6 +181,31 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
       expect(data.customer_email).toBe('juan@x.co');
     });
 
+    it('QUI-1227 · invitado con NIT y razón social en el checkout: factura a la empresa, sin la ficha vinculada por correo', async () => {
+      const data = await draft(undefined, complete, {
+        is_guest_checkout: true,
+        invoice_data_requests: [
+          {
+            status: 'completed',
+            document_type: 'NIT',
+            document_number: '900123456',
+            legal_name: 'ACME SAS',
+            first_name: 'Ana',
+            last_name: null,
+            email: 'compras@acme.co',
+            phone: '3001234567',
+          },
+        ],
+      });
+      expect(data.customer_name).toBe('ACME SAS');
+      expect(data.customer_tax_id).toBe('900123456');
+      expect(data.customer_document_type).toBe('NIT');
+      expect(data.customer_email).toBe('compras@acme.co');
+      expect(data.customer_person_type).toBe('JURIDICA');
+      expect(data.customer_verification_digit).toBeNull();
+      expect(data.customer_fiscal_responsibilities).toBeUndefined();
+    });
+
     it('cliente con sesión (sin la marca): factura con su ficha como hoy', async () => {
       const data = await draft(undefined, complete, { is_guest_checkout: false });
       expect(data.customer_tax_id).toBe('1020304050');

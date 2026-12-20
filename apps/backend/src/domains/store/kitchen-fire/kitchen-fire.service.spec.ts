@@ -74,6 +74,7 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     const accounting = { onPreparedDishDisposition: jest.fn().mockResolvedValue({ id: 7 }) };
     const orderSync = {
       isOrderPaidForKitchenCancel: jest.fn().mockResolvedValue(false),
+      assertNoCreditAbono: jest.fn().mockResolvedValue(undefined),
       cancelItemsFromKitchenInTx: jest.fn().mockResolvedValue(undefined),
     };
     const moduleRef = { get: jest.fn().mockReturnValue(orderSync) };
@@ -188,6 +189,27 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     expect(stock.updateStock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ya registrado', 0],
+    ['que entra antes del candado', 1],
+  ])('QUI-1210 — crédito con abono %s: rechaza sin tocar ticket, inventario ni orden', async (_label, passes) => {
+    const { service, tx, stock, orderSync } = harness('pending');
+    for (let i = 0; i < passes; i++) orderSync.assertNoCreditAbono.mockResolvedValueOnce(undefined);
+    orderSync.assertNoCreditAbono.mockRejectedValueOnce(
+      new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001),
+    );
+    await expect(service.cancelTicket(55)).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    if (passes) {
+      expect(orderSync.assertNoCreditAbono).toHaveBeenLastCalledWith(tx, 100, 1);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        orderSync.assertNoCreditAbono.mock.invocationCallOrder[1],
+      );
+    }
+    expect(tx.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    expect(orderSync.cancelItemsFromKitchenInTx).not.toHaveBeenCalled();
+  });
+
   it('R1 — OrderFlowService no resoluble: falla cerrado sin abrir transacción', async () => {
     const { service, moduleRef, stock } = harness('pending');
     moduleRef.get.mockImplementation(() => { throw new Error('not found'); });
@@ -220,6 +242,7 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
   it('item cancellation leaves a shared ticket active until its sibling leaves', async () => {
     const { service } = harness('pending');
     const tx: any = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
       kitchen_ticket_items: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         count: jest.fn().mockResolvedValue(1),
@@ -227,10 +250,68 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
       kitchen_tickets: { update: jest.fn() },
     };
     await expect(service.cancelTicketItemInTx(tx, 55, 77)).resolves.toBe('updated');
+    // QUI-1327 — orden de locks ticket → ítem, igual que marcar un plato.
+    expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.kitchen_ticket_items.updateMany.mock.invocationCallOrder[0],
+    );
     expect(tx.kitchen_tickets.update).not.toHaveBeenCalled();
     expect(tx.kitchen_ticket_items.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { kitchen_ticket_id: 55, order_item_id: 77, status: 'pending' },
     }));
+  });
+
+  describe('QUI-1327 — ticket con A entregado y B vivo', () => {
+    const A = 77;
+    const B = 78;
+    /** `late`: el mesero entrega A después de la lectura inicial del ticket. */
+    const withDelivered = (status: 'pending' | 'in_preparation', late = false) => {
+      const h = harness(status);
+      h.prisma.kitchen_tickets.findFirst.mockResolvedValue({
+        id: 55, order_id: 100, store_id: 1, kds_id: 2, status,
+        items: [
+          { id: 501, order_item_id: A, status: late ? status : 'delivered' },
+          { id: 502, order_item_id: B, status },
+        ],
+      });
+      h.tx.kitchen_ticket_items.findMany.mockImplementation(async ({ where }: any) =>
+        where.status === 'delivered' ? [{ id: 501 }] : [],
+      );
+      const leaf = { organization_id: 3, product_variant_id: null, unit_cost: 5 };
+      const consumed: Record<number, any> = {
+        [A]: { ...leaf, product_id: 400, quantity_change: -2, total_cost: 10 },
+        [B]: { ...leaf, product_id: 401, quantity_change: -3, total_cost: 15 },
+      };
+      h.tx.inventory_transactions.findMany.mockImplementation(
+        async ({ where }: any) => [consumed[where.order_item_id]],
+      );
+      h.tx.order_items.findMany.mockImplementation(async ({ where }: any) =>
+        where.id.in.map((id: number) => ({ id })),
+      );
+      return h;
+    };
+
+    it.each([
+      ['in_preparation', 'reuse', false],
+      ['pending', undefined, false],
+      ['in_preparation', 'reuse', true],
+    ] as const)('cancelar desde %s (%s, entrega tardía: %s) devuelve solo los insumos de B', async (status, disposition, late) => {
+      const { service, stock, tx, accounting, orderSync } = withDelivered(status, late);
+      await service.cancelTicket(55, disposition);
+
+      expect(stock.updateStock.mock.calls.map(([p]: any) => [p.product_id, p.quantity_change])).toEqual([[401, 3]]);
+      expect(tx.audit_logs.create).toHaveBeenCalledTimes(1);
+      expect(accounting.onPreparedDishDisposition.mock.calls.map(([e]: any) => [e.order_item_id, e.total_cost])).toEqual([[B, 15]]);
+      expect(orderSync.cancelItemsFromKitchenInTx).toHaveBeenCalledWith(
+        tx, expect.objectContaining({ orderItemIds: [B] }),
+      );
+    });
+
+    it('a merma tampoco reclasifica el costo de A', async () => {
+      const { service, stock, accounting } = withDelivered('in_preparation');
+      await service.cancelTicket(55, 'waste');
+      expect(stock.updateStock).not.toHaveBeenCalled();
+      expect(accounting.onPreparedDishDisposition.mock.calls.map(([e]: any) => e.order_item_id)).toEqual([B]);
+    });
   });
 
   it('H2 — cancelling a remake ticket refunds only its own consumption, not the original ticket\'s', async () => {
@@ -794,6 +875,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       {
         get: jest.fn().mockReturnValue({
           isOrderPaidForKitchenCancel: jest.fn().mockResolvedValue(false),
+          assertNoCreditAbono: jest.fn().mockResolvedValue(undefined),
           cancelItemsFromKitchenInTx: jest.fn().mockResolvedValue(undefined),
         }),
       } as any,
@@ -2117,6 +2199,41 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     expect(remapped).toEqual({ order_item_id: 20, component_product_ids: [99] });
   });
 
+  it('QUI-1277: la parte sin ingrediente conserva sus adiciones por unidad, sin repetir las de la línea', async () => {
+    const option = (over: object) => ({
+      id: 1, order_item_id: 10, option_id: 11, group_name: 'Ingredientes', option_name: 'Tocineta',
+      scope: 'per_unit', price_delta: 5000, component_type: 'ingredient', component_product_id: 500,
+      component_variant_id: null, quantity: 30, uom: 'g', note: null, ...over,
+    });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      {
+        ...makeVariantOrderItem(10, 50, { variantId: null, variantName: null, quantity: 3, variantCount: 0 }),
+        unit_price: 55000,
+        total_price: 165000,
+        order_item_options: [
+          option({}),
+          option({ id: 2, option_id: 12, option_name: 'Salsa para la mesa', scope: 'per_line' }),
+        ],
+      },
+    ]);
+    const splitCreate = jest.fn().mockResolvedValue({ id: 20 });
+    prismaMock.$transaction.mockImplementation(async (cb: any) =>
+      cb({ order_items: { update: jest.fn(), create: splitCreate } }),
+    );
+
+    await (service as any).splitLinesForExclusions({
+      order_id: 100,
+      order_item_ids: [10],
+      exclusions: [{ order_item_id: 10, component_product_ids: [99], applies_to_units: 1 }],
+    });
+
+    const created = splitCreate.mock.calls[0][0].data.order_item_options.create;
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ option_name: 'Tocineta', scope: 'per_unit', component_product_id: 500, quantity: 30 });
+    expect(created[0]).not.toHaveProperty('id');
+    expect(created[0]).not.toHaveProperty('order_item_id');
+  });
+
   // --------------------------------------------------------------------------
   // CP-POLLO-ARABE-727 C.5 — regresión cruzada QUI-655 (exclusiones/split) ×
   // QUI-736 (variantes). Matriz conceptual 2×2×2: {con variante, sin variante}
@@ -2679,6 +2796,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
           inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
           kitchen_ticket_items: {
             updateMany: jest.fn().mockResolvedValue({}),
+            findMany: jest.fn().mockResolvedValue([]),
           },
           order_items: { findMany: jest.fn().mockResolvedValue([]) },
         }),

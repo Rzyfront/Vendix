@@ -3,6 +3,8 @@ import { UsersService } from './users.service';
 import { UsersController } from './users.controller';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
+import { LoginLockoutService } from '../../auth/services/login-lockout.service';
+import { AdminPasswordUnlockService } from '../../auth/services/admin-password-unlock.service';
 import { RolesModule } from '../roles/roles.module';
 
 @Module({
@@ -12,7 +14,7 @@ import { RolesModule } from '../roles/roles.module';
   // depende de UsersModule.
   imports: [PrismaModule, ResponseModule, RolesModule],
   controllers: [UsersController],
-  providers: [UsersService],
+  providers: [UsersService, LoginLockoutService, AdminPasswordUnlockService],
   exports: [UsersService],
 })
 export class UsersModule {}

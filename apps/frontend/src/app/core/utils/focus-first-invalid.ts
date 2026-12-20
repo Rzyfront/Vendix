@@ -49,6 +49,7 @@ export function focusFirstInvalid(
     if (options?.scroll) {
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-    focusable.focus();
+    // Con scroll suave, el foco no debe cortar la animación con un salto seco.
+    focusable.focus({ preventScroll: !!options?.scroll });
   });
 }

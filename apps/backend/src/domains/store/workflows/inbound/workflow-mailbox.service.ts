@@ -2,16 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { emailReceptionLink } from '@common/utils/email-reception-link.util';
 import { WorkflowDefinitionV1 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { declaresTrigger, generateMailboxLocalPart } from './workflow-inbound.rules';
-
-/** Same approved domains as the document inbox (`facturas-` addresses). */
-const APPROVED_DOMAINS = {
-  production: 'recepcion.vendix.online',
-  staging: 'recepcion-stg.vendix.online',
-} as const;
 
 const STATE_SELECT = {
   id: true,
@@ -44,18 +39,9 @@ export class WorkflowMailboxService {
 
   /** Reception domain of the SES pipeline; the mailbox cannot exist without it. */
   private receptionDomain(): string {
-    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
-    if (environment !== 'production' && environment !== 'staging') {
-      throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    }
-    const domain = this.config.get<string>(
-      'EMAIL_RECEPTION_DOMAIN',
-      APPROVED_DOMAINS[environment],
-    );
-    if (domain !== APPROVED_DOMAINS[environment]) {
-      throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    }
-    return domain;
+    const link = emailReceptionLink(this.config);
+    if (!link) throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
+    return link.domain;
   }
 
   private async loadDefinition(storeId: number, id: number, use: 'view' | 'design') {
@@ -85,11 +71,17 @@ export class WorkflowMailboxService {
     const published = version?.definition as WorkflowDefinitionV1 | undefined;
     if (!published || !declaresTrigger(published, 'email')) {
       throw unavailable(
-        'La versión publicada no tiene el disparador "Correo entrante". Agrégalo en Disparadores y publica de nuevo.',
+        'La versión publicada no tiene el disparador "Correo entrante". Agrega un «Disparador» con ese evento en el editor y publica de nuevo.',
       );
     }
   }
 
+  /**
+   * With email reception: the mailbox, or `null` when the flow never had one.
+   * Without it: always an object with `reception_available: false` and no
+   * address (the saved one is dead). `is_active` stays real, so an active
+   * mailbox can still be switched off.
+   */
   private async view(
     storeId: number,
     box: {
@@ -99,8 +91,21 @@ export class WorkflowMailboxService {
       is_active: boolean;
       last_received_at: Date | null;
       created_at: Date;
-    },
+    } | null,
   ) {
+    const reception_available = emailReceptionLink(this.config) !== null;
+    if (!box) {
+      return reception_available
+        ? null
+        : {
+            reception_available,
+            address: null,
+            is_active: false,
+            last_received_at: null,
+            created_at: null,
+            received_24h: 0,
+          };
+    }
     const received_24h = await this.prisma.workflow_mailbox_messages.count({
       where: {
         store_id: storeId,
@@ -109,7 +114,8 @@ export class WorkflowMailboxService {
       },
     });
     return {
-      address: `${box.local_part}@${box.domain}`,
+      reception_available,
+      address: reception_available ? `${box.local_part}@${box.domain}` : null,
       is_active: box.is_active,
       last_received_at: box.last_received_at,
       created_at: box.created_at,
@@ -117,7 +123,7 @@ export class WorkflowMailboxService {
     };
   }
 
-  /** The mailbox of the flow, or null when never activated. */
+  /** The mailbox of the flow (see `view` for the answer without email reception). */
   async state(definitionId: number) {
     const c = this.ctx();
     await this.loadDefinition(c.store_id, definitionId, 'view');
@@ -125,7 +131,7 @@ export class WorkflowMailboxService {
       where: { store_id: c.store_id, definition_id: definitionId },
       select: STATE_SELECT,
     });
-    return box ? this.view(c.store_id, box) : null;
+    return this.view(c.store_id, box);
   }
 
   /** Creates the mailbox, or switches a deactivated one back on (same address). */

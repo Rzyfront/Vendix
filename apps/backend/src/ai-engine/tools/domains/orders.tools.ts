@@ -16,7 +16,11 @@ import {
 } from '../../../domains/store/orders/order-flow/dto/pay-order.dto';
 import { ShipOrderDto } from '../../../domains/store/orders/order-flow/dto/ship-order.dto';
 import { CancelOrderDto } from '../../../domains/store/orders/order-flow/dto/cancel-order.dto';
-import { CreateRefundDto } from '../../../domains/store/orders/order-flow/dto/create-refund.dto';
+import {
+  CreateRefundDto,
+  REFUND_TIP_MODES,
+  type RefundTipMode,
+} from '../../../domains/store/orders/order-flow/dto/create-refund.dto';
 import { DeliverOrderDto } from '../../../domains/store/orders/order-flow/dto/deliver-order.dto';
 import {
   FINISHABLE_STATES,
@@ -323,6 +327,49 @@ function resolveRefundMethodAvailability(order: any): Array<{
           }),
     },
   ];
+}
+
+/**
+ * QUI-1300 — normaliza los parámetros de propina de `preview_refund` / `refund_order`
+ * al contrato del `CreateRefundDto` (`tip_mode` + `tip_amount` + `include_tip`
+ * para compatibilidad). Por defecto devuelve la propina pendiente completa (`full`).
+ */
+function resolveToolRefundTipFields(
+  args: Record<string, any>,
+):
+  | {
+      include_tip: boolean;
+      tip_mode: RefundTipMode;
+      tip_amount?: number;
+    }
+  | { error: string } {
+  const rawMode = validateEnum(args.tip_mode, REFUND_TIP_MODES, 'tip_mode');
+  if (isError(rawMode)) return rawMode;
+
+  const hasAmount = args.tip_amount !== undefined && args.tip_amount !== null && args.tip_amount !== '';
+  let parsedAmount: number | undefined;
+  if (hasAmount) {
+    parsedAmount = Number(args.tip_amount);
+    if (!Number.isFinite(parsedAmount)) {
+      return { error: `tip_amount inválido: "${args.tip_amount}". Debe ser un número en pesos enteros.` };
+    }
+  }
+
+  const tip_mode: RefundTipMode =
+    rawMode ??
+    (hasAmount
+      ? 'amount'
+      : args.include_tip === false
+        ? 'none'
+        : 'full');
+
+  return {
+    include_tip: tip_mode !== 'none',
+    tip_mode,
+    ...(tip_mode === 'amount' && parsedAmount !== undefined
+      ? { tip_amount: parsedAmount }
+      : {}),
+  };
 }
 
 function methodAvailabilityError(
@@ -2179,6 +2226,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             type: 'boolean',
             description: 'Devolver también el costo de envío. Por defecto false.',
           },
+          include_tip: {
+            type: 'boolean',
+            description:
+              'Compatibilidad anterior: true devuelve la propina pendiente completa, false no devuelve propina. Prefiere tip_mode.',
+          },
+          tip_mode: {
+            type: 'string',
+            enum: REFUND_TIP_MODES,
+            description:
+              'Cómo devolver la propina: full (toda la propina pendiente, por defecto), amount (valor exacto en pesos enteros con tip_amount) o none (sin propina). Nunca es proporcional.',
+          },
+          tip_amount: {
+            type: 'number',
+            description:
+              'Valor en pesos enteros (> 0 y <= propina pendiente) a devolver cuando tip_mode es "amount".',
+          },
         },
         required: ['order_id', 'items'],
       },
@@ -2231,9 +2294,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             inventory_action: action,
           });
         }
+        const tipFields = resolveToolRefundTipFields(args);
+        if (isError(tipFields)) {
+          return JSON.stringify({
+            error: tipFields.error,
+            next_step: 'Indica tip_mode (full, amount o none) y tip_amount en pesos enteros si aplica.',
+          });
+        }
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          ...tipFields,
           refund_method: 'original_payment',
           reason: 'Vista previa de reembolso',
         });
@@ -2262,6 +2333,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               total_reembolso: num(calcAny.total_refund),
               techo_maximo: num(calcAny.max_refundable),
               ya_reembolsado: num(calcAny.already_refunded),
+              propina_reembolso: num(calcAny.tip_refund),
+              ...(num(calcAny.tip_total) > 0
+                ? {
+                    propina_cobrada: num(calcAny.tip_total),
+                    propina_ya_devuelta: num(calcAny.tip_already_refunded),
+                    propina_pendiente: num(calcAny.tip_pending),
+                  }
+                : {}),
               es_total: !!calcAny.is_full_refund,
               por_renglon: (calcAny.items ?? []).map((item: any) => ({
                 order_item_id: item.order_item_id,
@@ -2328,6 +2407,22 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           include_shipping: {
             type: 'boolean',
             description: 'Devolver también el costo de envío. Por defecto false.',
+          },
+          include_tip: {
+            type: 'boolean',
+            description:
+              'Compatibilidad anterior: true devuelve la propina pendiente completa, false no devuelve propina. Prefiere tip_mode.',
+          },
+          tip_mode: {
+            type: 'string',
+            enum: REFUND_TIP_MODES,
+            description:
+              'Cómo devolver la propina: full (toda la propina pendiente, por defecto), amount (valor exacto en pesos enteros con tip_amount) o none (sin propina). Nunca es proporcional.',
+          },
+          tip_amount: {
+            type: 'number',
+            description:
+              'Valor en pesos enteros (> 0 y <= propina pendiente) a devolver cuando tip_mode es "amount".',
           },
           refund_method: {
             type: 'string',
@@ -2440,9 +2535,19 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ...(raw.reason ? { reason: String(raw.reason) } : {}),
           });
         }
+        const tipFields = resolveToolRefundTipFields(args);
+        if (isError(tipFields)) {
+          return {
+            status: 'error',
+            target: 'Reembolsar orden',
+            changes: [],
+            message: tipFields.error,
+          };
+        }
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          ...tipFields,
           ...(args.refund_method
             ? { refund_method: String(args.refund_method) }
             : {}),
@@ -2508,6 +2613,16 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               from: null,
               to: total,
             },
+            ...(num(calc.tip_refund) > 0
+              ? [
+                  {
+                    field: 'propina',
+                    label: 'Propina devuelta (incluida en el monto)',
+                    from: null,
+                    to: num(calc.tip_refund),
+                  },
+                ]
+              : []),
             {
               field: 'cobertura',
               label: 'Cobertura (techo / ya reembolsado)',
@@ -2606,9 +2721,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ...(raw.reason ? { reason: String(raw.reason) } : {}),
           });
         }
+        const tipFields = resolveToolRefundTipFields(args);
+        if (isError(tipFields)) {
+          return JSON.stringify({
+            error: tipFields.error,
+            next_step: 'Indica tip_mode (full, amount o none) y tip_amount en pesos enteros si aplica.',
+          });
+        }
         const validated = toValidatedDto(CreateRefundDto, {
           items: normalized,
           include_shipping: args.include_shipping === true,
+          ...tipFields,
           ...(args.refund_method
             ? { refund_method: String(args.refund_method) }
             : {}),

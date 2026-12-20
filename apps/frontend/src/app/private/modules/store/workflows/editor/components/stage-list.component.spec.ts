@@ -4,7 +4,6 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 import { WorkflowEditorStore } from '../workflow-editor.store';
-import { CanvasPaletteComponent } from './canvas/canvas-palette.component';
 import { AI_NODE_PALETTE, STAGE_PALETTE } from './canvas/canvas.utils';
 import { StageListComponent } from './stage-list.component';
 
@@ -21,7 +20,7 @@ describe('QUI-1094 · nodos de IA al agregar etapas', () => {
     };
     paywall = jasmine.createSpyObj('PlanPaywallService', ['requireFeature']);
     TestBed.configureTestingModule({
-      imports: [StageListComponent, CanvasPaletteComponent],
+      imports: [StageListComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
@@ -56,19 +55,6 @@ describe('QUI-1094 · nodos de IA al agregar etapas', () => {
     expect(paywall.requireFeature).not.toHaveBeenCalled();
     expect(store.addStage).toHaveBeenCalledWith('form', undefined);
   });
-
-  it('la paleta muestra los nodos de IA con la marca IA Business cuando el plan no los incluye', () => {
-    const fixture = TestBed.createComponent(CanvasPaletteComponent);
-    fixture.componentRef.setInput('aiLocked', true);
-    fixture.detectChanges();
-    const el: HTMLElement = fixture.nativeElement;
-    const button = el.querySelector('[data-testid="palette-ai:draft"]');
-    expect(button?.textContent).toContain('LLM');
-    expect(button?.textContent).toContain('IA Business');
-    expect(el.querySelector('[data-testid="palette-form"]')?.textContent).not.toContain('IA Business');
-    const emitted: unknown[] = [];
-    fixture.componentInstance.add.subscribe((e) => emitted.push(e));
-    (button as HTMLButtonElement).click();
-    expect(emitted).toEqual([llm]);
-  });
+  // QUI-1225: the AI-plan mark of the old top strip is now covered by
+  // library/workflow-node-library.component.spec.ts (the strip was replaced).
 });

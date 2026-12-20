@@ -5,12 +5,14 @@ import {
   ButtonComponent,
   CardComponent,
   ConfirmationModalComponent,
+  DropdownComponent,
   EmptyStateComponent,
   IconComponent,
   InputsearchComponent,
   SpinnerComponent,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton, StickyHeaderTab } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -23,9 +25,14 @@ import { CampaignWizardModalComponent } from './campaign-wizard-modal.component'
 import { SegmentFormModalComponent } from './segment-form-modal.component';
 import { SegmentMembersModalComponent } from './segment-members-modal.component';
 import { SegmentNameModalComponent } from './segment-name-modal.component';
+import { SegmentRowActionComponent } from './segment-row-action.component';
 import { CAMPAIGN_CHANNEL_ICONS, CAMPAIGN_CHANNEL_LABELS, CAMPAIGN_STATUS_META } from './segments.utils';
 
 type SegmentsTab = 'segments' | 'campaigns';
+
+/** Item of a segment row's «⋯» menu. */
+const MENU_ITEM =
+  'flex w-full min-h-11 items-center gap-2 px-3 py-2 text-left text-sm hover:bg-primary/5 focus-visible:bg-primary/5 focus:outline-none md:min-h-0';
 
 const PAGE_SIZE = 25;
 
@@ -42,16 +49,19 @@ const PAGE_SIZE = 25;
     ButtonComponent,
     CardComponent,
     ConfirmationModalComponent,
+    DropdownComponent,
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
     SpinnerComponent,
     StickyHeaderComponent,
+    TooltipComponent,
     CampaignDetailModalComponent,
     CampaignWizardModalComponent,
     SegmentFormModalComponent,
     SegmentMembersModalComponent,
     SegmentNameModalComponent,
+    SegmentRowActionComponent,
   ],
   template: `
     <section class="w-full">
@@ -67,7 +77,8 @@ const PAGE_SIZE = 25;
         (tabChanged)="tab.set($any($event))"
       ></app-sticky-header>
 
-      <app-card>
+      <!-- visible: the rows' «⋯» menu must not be clipped on the last rows. -->
+      <app-card overflow="visible">
         @if (tab() === 'segments') {
           <div class="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-end">
             <app-inputsearch
@@ -106,8 +117,8 @@ const PAGE_SIZE = 25;
           } @else {
             <ul class="flex flex-col divide-y divide-[var(--color-border)]" role="list">
               @for (segment of visibleSegments(); track segment.id) {
-                <li class="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between">
-                  <div class="min-w-0">
+                <li class="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between md:gap-4">
+                  <div class="min-w-0 md:flex-1">
                     <p class="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
                       {{ segment.name }}
                       @if (!segment.is_dynamic) {
@@ -127,41 +138,82 @@ const PAGE_SIZE = 25;
                       }
                     </p>
                   </div>
-                  <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex shrink-0 items-center justify-end gap-1.5" data-testid="segment-actions">
                     @if (canSend()) {
-                      <app-button variant="primary" size="sm" (clicked)="openCampaign(segment)">
-                        <app-icon name="send" [size]="14" slot="icon"></app-icon>
-                        Nueva campaña
-                      </app-button>
+                      <app-crm-segment-row-action
+                        icon="send"
+                        variant="primary"
+                        [label]="'Nueva campaña para ' + segment.name"
+                        hint="Nueva campaña: envía un mensaje a los clientes de este segmento"
+                        (pressed)="openCampaign(segment)"
+                      ></app-crm-segment-row-action>
                     }
-                    <app-button variant="outline" size="sm" (clicked)="openMembers(segment)">
-                      <app-icon name="users" [size]="14" slot="icon"></app-icon>
-                      Clientes
-                    </app-button>
+                    <app-crm-segment-row-action
+                      icon="users"
+                      [label]="'Clientes de ' + segment.name"
+                      [hint]="
+                        canManage() && !segment.is_dynamic
+                          ? 'Clientes: ver, agregar o quitar clientes del segmento'
+                          : 'Clientes: ver quiénes están en el segmento'
+                      "
+                      (pressed)="openMembers(segment)"
+                    ></app-crm-segment-row-action>
                     @if (canManage()) {
-                      @if (segment.is_dynamic) {
-                        <app-button
-                          variant="outline"
-                          size="sm"
-                          title="Crea un segmento manual con los clientes que tiene ahora"
-                          (clicked)="openFreeze(segment)"
+                      <app-crm-segment-row-action
+                        icon="pencil"
+                        [label]="'Editar ' + segment.name"
+                        [hint]="segment.is_dynamic ? 'Editar el nombre y las reglas' : 'Editar el nombre y la descripción'"
+                        (pressed)="openEdit(segment, false)"
+                      ></app-crm-segment-row-action>
+                      <app-tooltip
+                        content="Más acciones: congelar, duplicar o eliminar"
+                        position="top"
+                        color="default"
+                        [visible]="menu.open() ? false : undefined"
+                      >
+                      <app-dropdown #menu align="right">
+                        <!-- The trigger is the dropdown's real <button>: its name comes from this text. -->
+                        <span dropdown-trigger class="-mx-0.5 inline-flex items-center">
+                          <app-icon name="more-horizontal" [size]="16" aria-hidden="true"></app-icon>
+                          <span class="sr-only">Más acciones de {{ segment.name }}</span>
+                        </span>
+                        @if (segment.is_dynamic) {
+                          <button
+                            dropdown-item
+                            type="button"
+                            role="menuitem"
+                            [class]="menuItem + ' text-text-primary'"
+                            (click)="menu.close(true); openFreeze(segment)"
+                          >
+                            <app-icon name="lock" [size]="15"></app-icon>
+                            <span class="flex flex-col">
+                              Congelar
+                              <span class="text-xs text-[var(--color-text-secondary)]">Copia sus clientes de hoy a un segmento manual</span>
+                            </span>
+                          </button>
+                        }
+                        <button
+                          dropdown-item
+                          type="button"
+                          role="menuitem"
+                          [class]="menuItem + ' text-text-primary'"
+                          (click)="menu.close(true); openEdit(segment, true)"
                         >
-                          <app-icon name="lock" [size]="14" slot="icon"></app-icon>
-                          Congelar
-                        </app-button>
-                      }
-                      <app-button variant="outline" size="sm" (clicked)="openEdit(segment, false)">
-                        <app-icon name="pencil" [size]="14" slot="icon"></app-icon>
-                        Editar
-                      </app-button>
-                      <app-button variant="outline" size="sm" (clicked)="openEdit(segment, true)">
-                        <app-icon name="copy" [size]="14" slot="icon"></app-icon>
-                        Duplicar
-                      </app-button>
-                      <app-button variant="ghost" size="sm" (clicked)="askDelete(segment)">
-                        <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
-                        Eliminar
-                      </app-button>
+                          <app-icon name="copy" [size]="15"></app-icon>
+                          Duplicar
+                        </button>
+                        <button
+                          dropdown-item
+                          type="button"
+                          role="menuitem"
+                          [class]="menuItem + ' text-error'"
+                          (click)="menu.close(true); askDelete(segment)"
+                        >
+                          <app-icon name="trash-2" [size]="15"></app-icon>
+                          Eliminar
+                        </button>
+                      </app-dropdown>
+                      </app-tooltip>
                     }
                   </div>
                 </li>
@@ -311,6 +363,7 @@ export class SegmentsComponent {
   protected readonly channelLabels = CAMPAIGN_CHANNEL_LABELS;
   protected readonly statusMeta = CAMPAIGN_STATUS_META;
   protected readonly dateTime = formatDateTime;
+  protected readonly menuItem = MENU_ITEM;
 
   protected readonly canManage = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_segments:manage'),

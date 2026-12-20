@@ -1,6 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
@@ -65,9 +65,11 @@ const result: SimulationWithSteps = {
 describe('SimulatorPanelComponent', () => {
   let fixture: ComponentFixture<SimulatorPanelComponent>;
   const api = { simulate: jasmine.createSpy('simulate') };
+  let store: { draft: WritableSignal<WorkflowDefinitionV1> };
   const el = () => fixture.nativeElement as HTMLElement;
 
   beforeEach(async () => {
+    store = { draft: signal(draft) };
     api.simulate.and.returnValue(of(result));
     TestBed.configureTestingModule({
       imports: [SimulatorPanelComponent],
@@ -77,7 +79,7 @@ describe('SimulatorPanelComponent', () => {
         provideHttpClientTesting(),
         provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
         { provide: WorkflowsApiService, useValue: api },
-        { provide: WorkflowEditorStore, useValue: { draft: signal(draft) } },
+        { provide: WorkflowEditorStore, useValue: store },
       ],
     });
     fixture = TestBed.createComponent(SimulatorPanelComponent);
@@ -123,5 +125,31 @@ describe('SimulatorPanelComponent', () => {
       { key: 'a', value: '1', changed: true },
       { key: 'b', value: '—', changed: true },
     ]);
+  });
+
+  it('QUI-1258: con varios disparadores deja elegir desde cuál empieza', async () => {
+    expect(el().querySelector('[data-testid="sim-trigger"]')).toBeNull();
+    store.draft.set({
+      ...draft,
+      stages: [{ key: 'solicitud', name: 'Solicitud', type: 'form', start: true }, ...draft.stages],
+      triggers: [
+        { id: 'venta', kind: 'event', event: 'order.paid', to: 'revision' },
+        { id: 'mano', kind: 'manual' },
+      ],
+    } as unknown as WorkflowDefinitionV1);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el().querySelector('[data-testid="sim-trigger"]')).not.toBeNull();
+    const panel = fixture.componentInstance;
+    expect(panel.triggerOptions()).toEqual([
+      { value: 'venta', label: 'Venta pagada → Revisión' },
+      { value: 'mano', label: 'Inicio manual → Solicitud' },
+    ]);
+    panel.start();
+    expect(api.simulate.calls.mostRecent().args[1].trigger_id).toBe('mano');
+    panel.startFrom('venta');
+    expect(api.simulate.calls.mostRecent().args[1].trigger_id).toBe('venta');
+    panel.start();
+    expect(api.simulate.calls.mostRecent().args[1].trigger_id).toBe('venta');
   });
 });

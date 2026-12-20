@@ -11,45 +11,66 @@
       <app-icon name="credit-card" [size]="13"></app-icon>
       Cobro en mesa
     </h4>
-    <div class="setting-row">
-      <div class="setting-row__copy">
-        <p class="setting-row__label">
-          <span>Habilitar cobro desde la mesa</span>
-          <app-tooltip
-            content="Ejemplo: la mesa 4 pidió $85.000 y quiere pagar. Con el cobro en mesa ACTIVO, el mesero cierra la cuenta desde la pantalla de la mesa sin pasar por el POS, y el comensal también puede pagar desde su teléfono. Con el cobro INACTIVO la pantalla de la mesa sólo informa cuánto debe y el pago se registra en el POS."
-            position="top"
-          >
-            <span class="help-icon">
-              <app-icon name="help-circle" [size]="13"></app-icon>
-            </span>
-          </app-tooltip>
-          <app-badge variant="service" size="xs" badgeStyle="outline">
-            Sólo restaurantes
-          </app-badge>
-        </p>
-        <p class="setting-row__desc">
-          Abre dos caminos de pago que van más allá de la pantalla de la mesa:
-        </p>
-        <ul class="setting-row__list">
-          <li>
-            Tu equipo ve el botón <strong>Cobrar</strong> en la pantalla de la
-            mesa y cierra la cuenta desde ahí.
-          </li>
-          <li>
-            El comensal que escaneó el QR puede pagar su cuenta desde su propio
-            teléfono.
-          </li>
-        </ul>
-        <p class="setting-row__desc">
-          Si lo desactivas, la mesa sólo muestra el estado del pago y el cobro
-          se hace únicamente desde el POS.
-        </p>
+    <div class="space-y-4">
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
+            <span>Habilitar cobro desde la mesa</span>
+            <app-tooltip
+              content="Ejemplo: la mesa 4 pidió $85.000 y quiere pagar. Con el cobro en mesa ACTIVO, el mesero cierra la cuenta desde la pantalla de la mesa sin pasar por el POS, y el comensal también puede pagar desde su teléfono. Con el cobro INACTIVO la pantalla de la mesa sólo informa cuánto debe y el pago se registra en el POS."
+              position="top"
+            >
+              <span class="help-icon">
+                <app-icon name="help-circle" [size]="13"></app-icon>
+              </span>
+            </app-tooltip>
+            <app-badge variant="service" size="xs" badgeStyle="outline">
+              Sólo restaurantes
+            </app-badge>
+          </p>
+          <p class="setting-row__desc">
+            Abre dos caminos de pago que van más allá de la pantalla de la mesa:
+          </p>
+          <ul class="setting-row__list">
+            <li>
+              Tu equipo ve el botón <strong>Cobrar</strong> en la pantalla de la
+              mesa y cierra la cuenta desde ahí.
+            </li>
+            <li>
+              El comensal que escaneó el QR puede pagar su cuenta desde su propio
+              teléfono.
+            </li>
+          </ul>
+          <p class="setting-row__desc">
+            Si lo desactivas, la mesa sólo muestra el estado del pago y el cobro
+            se hace únicamente desde el POS.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="enableTableCheckoutControl"
+          ariaLabel="Habilitar cobro desde la mesa"
+          (changed)="onFieldChange()"
+        ></app-toggle>
       </div>
-      <app-toggle
-        [formControl]="enableTableCheckoutControl"
-        ariaLabel="Habilitar cobro desde la mesa"
-        (changed)="onFieldChange()"
-      ></app-toggle>
+
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
+            <span>No permitir cerrar mesa sin pago</span>
+          </p>
+          <p class="setting-row__desc">
+            Si la cuenta tiene saldo por cobrar, la mesa no se puede cerrar ni
+            liberar y se muestra cuánto falta. Las cuentas pagadas o en cero se
+            cierran como siempre. Si lo dejas apagado, la mesa se cierra aunque
+            falte cobrar.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="blockCloseWithoutPaymentControl"
+          ariaLabel="No permitir cerrar mesa sin pago"
+          (changed)="onFieldChange()"
+        ></app-toggle>
+      </div>
     </div>
   </div>
 
@@ -131,6 +152,49 @@
         <app-toggle
           [formControl]="qrAutoFireControl"
           ariaLabel="Auto-disparar a cocina"
+          (changed)="onFieldChange()"
+        ></app-toggle>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
+            <span>Enviar a cocina al agregar productos</span>
+            <app-badge variant="warning" size="xs" badgeStyle="outline">
+              Avanzado
+            </app-badge>
+          </p>
+          <p class="setting-row__desc">
+            Cuando el mesero agrega productos desde «Agregar a la cuenta» en la
+            sesión de la mesa, se envían directo al KDS al confirmar, sin el paso
+            de «Enviar a cocina». Si lo dejas apagado, los productos quedan en la
+            cuenta hasta que tu equipo los envíe.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="tablesAutoFireOnAddControl"
+          ariaLabel="Enviar a cocina al agregar productos"
+          (changed)="onFieldChange()"
+        ></app-toggle>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row__copy">
+          <p class="setting-row__label">
+            <span>Buscar productos por categorías</span>
+          </p>
+          <p class="setting-row__desc">
+            Al agregar productos a la cuenta de una mesa, el modal abre con la
+            lista de categorías de la tienda: tocas una categoría y ves sus
+            productos, donde puedes seguir agregando. Una flecha en la
+            cabecera te devuelve a la lista de categorías. Escribir en el
+            buscador sigue buscando productos por texto. Si lo dejas apagado, el
+            modal busca y lista productos como siempre.
+          </p>
+        </div>
+        <app-toggle
+          [formControl]="tableSearchByCategoriesControl"
+          ariaLabel="Buscar productos por categorías"
           (changed)="onFieldChange()"
         ></app-toggle>
       </div>

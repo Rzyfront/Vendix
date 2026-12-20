@@ -11,7 +11,7 @@ import type { AccountingSubTab } from '../../store/accounting/components/sub-tab
 const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'mappings',
-    label: 'Mapeos',
+    label: 'Cuentas por tipo de movimiento',
     icon: 'arrow-left-right',
     route: '/admin/accounting/configuration/mappings',
   },
@@ -29,13 +29,13 @@ const TAXES_SUB_TABS: AccountingSubTab[] = [
   },
   {
     id: 'exogenous',
-    label: 'Exógena',
+    label: 'Reporte anual a la DIAN (exógena)',
     icon: 'file-spreadsheet',
     route: '/admin/accounting/taxes/exogenous',
   },
   {
     id: 'ica',
-    label: 'ICA Municipal',
+    label: 'Tarifas de industria y comercio (ICA)',
     icon: 'landmark',
     route: '/admin/accounting/taxes/ica',
   },
@@ -107,7 +107,7 @@ export const orgAccountingRoutes: Routes = [
           ).then((c) => c.AccountingSubTabsShellComponent),
         data: {
           subTabs: CONFIGURATION_SUB_TABS,
-          subTabsAriaLabel: 'Configuración contable',
+          subTabsAriaLabel: 'Contabilización automática',
         },
         children: [
           {

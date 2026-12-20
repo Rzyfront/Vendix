@@ -25,6 +25,7 @@ import { SupportService } from '../../modules/super-admin/support/services/suppo
 import { timer } from 'rxjs';
 import { switchMap, filter } from 'rxjs/operators';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 @Component({
   selector: 'app-super-admin-layout',
@@ -499,6 +500,9 @@ export class SuperAdminLayoutComponent {
   }
 
   constructor() {
+    // QUI-1229: tamaño de la interfaz elegido por el usuario, solo en el panel.
+    inject(UiScaleService).applyWhile(this.destroyRef);
+
     // El shell admin scrollea solo en su contenedor interno: se bloquea el
     // scroll de html/body mientras este layout vive (las paginas publicas no
     // pasan por aqui y conservan su scroll de body).

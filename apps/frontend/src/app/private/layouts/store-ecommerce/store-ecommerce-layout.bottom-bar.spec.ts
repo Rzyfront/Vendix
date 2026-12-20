@@ -1,0 +1,270 @@
+import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { provideMockStore } from '@ngrx/store/testing';
+import { EMPTY, of } from 'rxjs';
+
+import { AuthFacade, TenantFacade } from '../../../core/store';
+import { CurrencyFormatService } from '../../../shared/pipes/currency';
+import { StoreBottomBarComponent } from '../../modules/ecommerce/components/store-bottom-bar/store-bottom-bar.component';
+import { CartService } from '../../modules/ecommerce/services/cart.service';
+import { TableContextService } from '../../modules/ecommerce/services/table-context.service';
+import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
+import { StoreEcommerceLayoutComponent } from './store-ecommerce-layout.component';
+
+const notice = signal<string | null>(null);
+
+/** Página con su propia barra fija, como el checkout. */
+@Component({
+  selector: 'app-bar-page',
+  standalone: true,
+  imports: [StoreBottomBarComponent],
+  template: `
+    <div style="height: 900px"></div>
+    <app-store-bottom-bar
+      [itemCount]="1"
+      [total]="3099000"
+      ctaLabel="Continuar"
+      backLabel="Volver al carrito"
+      [linesTemplate]="empty"
+      [breakdownTemplate]="empty"
+    >
+      @if (notice(); as text) {
+        <p barAlert style="flex: 0 0 100%; height: 60px">{{ text }}</p>
+      }
+    </app-store-bottom-bar>
+    <ng-template #empty />
+  `,
+})
+class BarPageComponent {
+  readonly notice = notice;
+}
+
+@Component({
+  selector: 'app-plain-page',
+  standalone: true,
+  template: '<p>Página</p>',
+})
+class PlainPageComponent {}
+
+/** El pie de la tienda se lee entero por encima de la barra fija que haya. */
+describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija', () => {
+  let fixture: ComponentFixture<StoreEcommerceLayoutComponent>;
+  let el: HTMLElement;
+  const frame = window.frameElement as HTMLElement | null;
+  const frameWidth = frame?.style.width ?? '';
+
+  const render = async (url: string, itemCount = 1, atTable = false) => {
+    const cart = {
+      id: 1,
+      currency: 'COP',
+      subtotal: 3099000,
+      item_count: itemCount,
+      items: [],
+    };
+    TestBed.configureTestingModule({
+      imports: [StoreEcommerceLayoutComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([
+          { path: 'checkout', component: BarPageComponent },
+          { path: '**', component: PlainPageComponent },
+        ]),
+        provideMockStore({ initialState: {} }),
+        {
+          provide: CartService,
+          useValue: {
+            cart$: of(cart),
+            itemAdded$: EMPTY,
+            purgeExpiredLocalCart: () => undefined,
+            discardOptions: () => undefined,
+            getMaxQuantityPerItem: () => null,
+          },
+        },
+        {
+          provide: WishlistService,
+          useValue: { wishlist$: of(null), itemAdded$: EMPTY },
+        },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isAuthenticated$: of(false),
+            isAuthenticated: () => false,
+            user$: of(null),
+            authError: signal(null),
+            authLoading: signal(false),
+            passwordResetEmailSent: signal(false),
+            setAuthError: () => undefined,
+            clearPasswordResetState: () => undefined,
+          },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            domainConfig$: of(null),
+            getCurrentDomainConfig: () => null,
+            getCurrentStore: () => null,
+            getCurrentStoreId: () => null,
+            getCurrentTenantConfig: () => null,
+          },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencyCode: signal('COP'),
+            currencySymbol: signal('$'),
+            format: (v: number) => `$${v}`,
+            loadCurrency: () => undefined,
+          },
+        },
+      ],
+    });
+    if (atTable) {
+      Object.assign(TestBed.inject(TableContextService), {
+        isActive: signal(true),
+        identityChosen: signal(true),
+        tableName: signal('4'),
+      });
+    }
+    fixture = TestBed.createComponent(StoreEcommerceLayoutComponent);
+    el = fixture.nativeElement as HTMLElement;
+    await goTo(url);
+  };
+
+  const goTo = async (url: string) => {
+    await TestBed.inject(Router).navigateByUrl(url);
+    await settle();
+  };
+
+  const nextFrame = () =>
+    new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+  /** El alto de la barra llega por ResizeObserver: dos cuadros lo aplican. */
+  const settle = async () => {
+    await fixture.whenStable();
+    await nextFrame();
+    await nextFrame();
+    await fixture.whenStable();
+  };
+
+  const bars = () =>
+    Array.from(el.querySelectorAll<HTMLElement>('.cart-bar, .table-banner')).filter(
+      (bar) => bar.offsetHeight > 0,
+    );
+
+  /** Espacio entre el final del texto del pie y el borde superior de la barra. */
+  const footerGap = () => {
+    const footer = el.querySelector('.ecommerce-footer')!;
+    const content = el.querySelector('.footer-bottom')!;
+    const below =
+      footer.getBoundingClientRect().bottom -
+      content.getBoundingClientRect().bottom;
+    return below - bars()[0].offsetHeight;
+  };
+
+  const setWidth = (width: string) => {
+    if (frame) frame.style.width = width;
+  };
+
+  beforeEach(() => {
+    notice.set(null);
+    setWidth('390px');
+  });
+  afterEach(() => setWidth(frameWidth));
+
+  it('en /checkout hay una sola barra y el pie queda completo por encima', async () => {
+    await render('/checkout');
+    expect(bars().length).toBe(1);
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    expect(footerGap()).toBeLessThan(40);
+  });
+
+  it('si la barra crece con el aviso de bloqueo, el espacio del pie crece igual', async () => {
+    await render('/checkout');
+    const before = bars()[0].offsetHeight;
+    const gap = footerGap();
+    notice.set('Marca tu ubicación en el mapa');
+    await settle();
+    expect(bars()[0].offsetHeight).toBeGreaterThan(before + 50);
+    expect(footerGap()).toBeCloseTo(gap, 0);
+  });
+
+  it('del catálogo al checkout y de vuelta, siempre reserva el alto de la barra viva', async () => {
+    await render('/catalog');
+    expect(el.querySelector('app-cart-bar')).not.toBeNull();
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    await goTo('/checkout');
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    await goTo('/catalog');
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+  });
+
+  it('con la barra de la mesa (QR) el pie también queda completo', async () => {
+    await render('/cartas', 1, true);
+    expect(bars().length).toBe(1);
+    expect(bars()[0].classList).toContain('table-banner');
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    expect(footerGap()).toBeLessThan(40);
+  });
+
+  // QUI-1319: en celular la barra del carrito sale en todas las vistas donde
+  // se compra, también en el detalle del producto (antes se apagaba en
+  // /products/<slug>).
+  it('con productos en el carrito, la barra sale en inicio, catálogo, búsqueda, carta y detalle del producto', async () => {
+    await render('/');
+    for (const url of [
+      '/',
+      '/catalog',
+      '/productos?search=pan',
+      '/cartas',
+      '/products/hamburguesa',
+      '/catalog/hamburguesa',
+      '/productos/hamburguesa',
+    ]) {
+      await goTo(url);
+      expect(el.querySelectorAll('app-cart-bar').length).withContext(url).toBe(1);
+      expect(bars().length).withContext(url).toBe(1);
+      expect(footerGap()).withContext(url).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('en el carrito hay una sola barra y en el checkout solo la suya', async () => {
+    await render('/cart');
+    expect(el.querySelectorAll('app-cart-bar').length).toBe(1);
+    expect(bars().length).toBe(1);
+    await goTo('/products/hamburguesa');
+    expect(bars().length).toBe(1);
+    await goTo('/checkout');
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(1);
+  });
+
+  it('en el detalle con la mesa (QR) activa manda la barra de la mesa, sin la del carrito', async () => {
+    await render('/products/hamburguesa', 1, true);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(1);
+    expect(bars()[0].classList).toContain('table-banner');
+  });
+
+  it('con el carrito vacío el detalle no muestra la barra', async () => {
+    await render('/products/hamburguesa', 0);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+  });
+
+  it('sin barra (carrito vacío) o en escritorio no reserva nada', async () => {
+    await render('/catalog', 0);
+    const padding = () =>
+      getComputedStyle(el.querySelector('.ecommerce-footer')!).paddingBottom;
+    const base = padding();
+    setWidth('1280px');
+    await goTo('/checkout');
+    expect(bars().length).toBe(0);
+    expect(padding()).toBe(base);
+  });
+});

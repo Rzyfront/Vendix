@@ -86,13 +86,14 @@
   }
 
   <div
-    class="max-w-[1600px] mx-auto flex flex-row items-center justify-between gap-2 md:gap-3 p-1.5 md:px-6 md:py-2"
+    class="max-w-[1600px] mx-auto sticky-header-main-row flex flex-row items-center justify-between gap-2 md:gap-3 p-1.5 md:px-6 md:py-2"
   >
     <div class="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
       <!-- Back Button -->
       @if (showBackButton()) {
         <app-button
           variant="ghost"
+          class="relative z-10"
           [routerLink]="backRoute()"
           [queryParams]="backQueryParams()"
           size="xsm"
@@ -193,7 +194,7 @@
       }
 
       <!-- Actions Section - Always visible, compact on mobile -->
-      <div class="flex items-center gap-1.5 md:gap-2 pr-1 md:pr-0">
+      <div class="relative z-10 flex items-center gap-1.5 md:gap-2 pr-1 md:pr-0">
         @for (action of actions(); track action.id) {
           @if (action.visible !== false) {
             <app-button

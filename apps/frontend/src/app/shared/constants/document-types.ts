@@ -20,6 +20,8 @@ export interface DocumentTypeOption {
   placeholder: string;
   maxLength: number;
   regex: RegExp;
+  /** Formato esperado, para el mensaje de error del número. */
+  format?: string;
 }
 
 export const DOCUMENT_TYPES: DocumentTypeOption[] = [
@@ -83,9 +85,11 @@ export const DOCUMENT_TYPES: DocumentTypeOption[] = [
     code: 'PPT',
     label: 'Permiso por Protección Temporal',
     shortLabel: 'PPT',
-    placeholder: '123456789',
-    maxLength: 15,
-    regex: /^\d{9,15}$/,
+    placeholder: '1234567',
+    // Misma regla que el backend (Resolución 572 de 2022, MinSalud).
+    maxLength: 8,
+    regex: /^\d{1,8}$/,
+    format: 'solo números, de 1 a 8 dígitos',
   },
   {
     code: 'DIE',

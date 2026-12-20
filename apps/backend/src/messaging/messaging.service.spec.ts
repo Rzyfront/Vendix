@@ -652,7 +652,6 @@ describe('MessagingService', () => {
 
     it.each([
       ['whatsapp', '+573001234567', { whatsapp_consent: 'opted_out' }],
-      ['whatsapp', '+573001234567', { whatsapp_consent: 'unknown' }],
       ['sms', '+573001234567', { sms_consent: 'opted_out' }],
       ['email', 'ana@shop.co', { email_consent: 'opted_out' }],
     ] as const)(
@@ -686,6 +685,14 @@ describe('MessagingService', () => {
       prisma.store_users.findFirst.mockResolvedValue(
         consents({ whatsapp_consent: 'opted_in' }),
       );
+      const result = await service.send(campaign('whatsapp', '+573001234567'));
+      expect(result.status).toBe('sent');
+      expect(metaCloud.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends WhatsApp marketing to a customer with no recorded answer (decision 7C)', async () => {
+      const { service, prisma, metaCloud } = createService();
+      prisma.store_users.findFirst.mockResolvedValue(consents({}));
       const result = await service.send(campaign('whatsapp', '+573001234567'));
       expect(result.status).toBe('sent');
       expect(metaCloud.send).toHaveBeenCalledTimes(1);
