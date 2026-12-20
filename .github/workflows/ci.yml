@@ -816,6 +816,7 @@ jobs:
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
@@ -824,6 +825,8 @@ jobs:
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
+          src/domains/store/tables/table-sessions.controller.spec.ts
+          src/domains/store/tables/table-sessions.service.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
           src/common/access/home-panels.parity.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts

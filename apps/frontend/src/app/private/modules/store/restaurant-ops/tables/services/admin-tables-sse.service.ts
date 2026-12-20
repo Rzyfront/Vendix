@@ -159,6 +159,13 @@ export type AdminTablesEvent =
       data: Record<string, unknown>;
       ts?: number;
     }
+  | {
+      // QUI-1328 — cambió el total o el saldo de una orden (productos, abonos,
+      // pagos). No muta el map: la floor-page relee sus cuentas ocupadas.
+      type: 'order.list_updated' | 'order.items.updated';
+      data: Record<string, unknown>;
+      ts?: number;
+    }
   | { type: 'session_closed'; data: Record<string, unknown>; ts?: number }
   | {
       // Mesa abierta (POS open / QR `open_tab` / `confirmStaff`). Se

@@ -81,7 +81,8 @@ const KITCHEN_TICKET_EVENTS: ReadonlySet<string> = new Set([
 /**
  * QUI-1328 — todo lo que puede mover una orden de lugar, total o filtro. El
  * stream es el de la tienda, así que también trae los eventos de las mesas
- * (abrir, agregar productos, pagar, cerrar), que cambian su orden abierta.
+ * (abrir, pagar, cerrar), que cambian su orden abierta. Agregar o quitar
+ * productos llega como `order.list_updated` (mesero) o `item_added` (QR).
  */
 const LIST_CHANGE_EVENTS: ReadonlySet<string> = new Set([
   ...KITCHEN_TICKET_EVENTS,

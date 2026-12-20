@@ -12,7 +12,11 @@ import { KdsSseService } from '../../../kds/services/kds-sse.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import { Table } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
-import { TablesFloorPageComponent } from './tables-floor-page.component';
+import {
+  DELIVERIES_LIVE_WINDOW_MS,
+  OCCUPIED_REFRESH_MS,
+  TablesFloorPageComponent,
+} from './tables-floor-page.component';
 
 class EventSourceStub {
   static instances: EventSourceStub[] = [];
@@ -30,6 +34,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
   let fixture: ComponentFixture<TablesFloorPageComponent>;
   let floor: Table[];
   let kdsDisconnect: jasmine.Spy;
+  let reads: number;
   const original = globalThis.EventSource;
   const el = (): HTMLElement => fixture.nativeElement;
   const mesa = (id: number, occupied: boolean): Table =>
@@ -51,6 +56,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
     localStorage.clear();
     EventSourceStub.instances = [];
     (globalThis as { EventSource: unknown }).EventSource = EventSourceStub;
+    reads = 0;
     floor = [mesa(1, false), mesa(2, false)];
     kdsDisconnect = jasmine.createSpy('kdsDisconnect');
     const floorTables = signal<Table[]>([]);
@@ -66,7 +72,10 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
           provide: TablesService,
           useValue: {
             floorTables,
-            getFloorMap: () => of(floor).pipe(tap((list) => floorTables.set(list))),
+            getFloorMap: () => {
+              reads += 1;
+              return of(floor).pipe(tap((list) => floorTables.set(list)));
+            },
           },
         },
         {
@@ -128,5 +137,48 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
     fixture.destroy();
     expect(stream.close).toHaveBeenCalledTimes(1);
     expect(kdsDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  describe('«Ocupadas» incrustada: solo por eventos, sin sondeo', () => {
+    let stream: EventSourceStub;
+    const send = (type: string, data: object = {}): void => {
+      stream.onmessage?.({ data: JSON.stringify({ type, data }) });
+      TestBed.tick();
+      jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 1);
+      TestBed.tick();
+    };
+
+    beforeEach(async () => {
+      localStorage.setItem('vendix:tables-floor-view/v1:7', 'occupied');
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      fixture = TestBed.createComponent(TablesFloorPageComponent);
+      fixture.componentRef.setInput('embedded', true);
+      TestBed.tick();
+      await Promise.resolve();
+      stream = EventSourceStub.instances[0];
+      stream.onopen?.();
+      reads = 0;
+    });
+
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('agregar o quitar un producto relee las cuentas; sin eventos no hay lecturas', () => {
+      expect(fixture.componentInstance.view()).toBe('occupied');
+      jasmine.clock().tick(OCCUPIED_REFRESH_MS * 3);
+      expect(reads).toBe(0);
+
+      send('order.list_updated', { order_id: 100, reason: 'items' });
+      expect(reads).toBe(1);
+      send('order.items.updated', { order_id: 100 });
+      expect(reads).toBe(2);
+      send('comensal_joined', { session_id: 10 });
+      expect(reads).toBe(2);
+    });
+
+    it('al reconectar (snapshot) recupera lo que pasó durante el corte', () => {
+      send('snapshot', { sessions: [] });
+      expect(reads).toBe(1);
+    });
   });
 });

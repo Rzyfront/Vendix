@@ -14,6 +14,13 @@ describe('staff table-session SSE whitelist', () => {
     expect(STAFF_EVENT_WHITELIST('payment.refunded')).toBe(false);
     expect(STAFF_EVENT_WHITELIST('unknown')).toBe(false);
   });
+
+  it('QUI-1328: forwards the events that change an account total, not the other order events', () => {
+    expect(STAFF_EVENT_WHITELIST('order.list_updated')).toBe(true);
+    expect(STAFF_EVENT_WHITELIST('order.items.updated')).toBe(true);
+    expect(STAFF_EVENT_WHITELIST('order.created')).toBe(false);
+    expect(STAFF_EVENT_WHITELIST('order.status_changed')).toBe(false);
+  });
 });
 
 describe('POST /store/table-sessions/reassign', () => {

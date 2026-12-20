@@ -27,10 +27,11 @@ import {
  *   - `order.production_status_changed` — reenvía `production_order.updated`
  *     (crear, iniciar, completar, cancelar, reiniciar o editar una orden de
  *     producción ligada a una venta) para que el chip del detalle se refresque
- *   - `order.list_updated`      — cambió el saldo (pago o abono) o el despacho
- *     de la orden sin cambiar su estado: el listado relee sus filtros «Sin
- *     pagar» y «Para enviar». Solo ids y motivo, sin montos. Es un tipo propio
- *     y no `order.payment_updated` porque ese llega al comensal/invitado.
+ *   - `order.list_updated`      — cambió el saldo (pago o abono), el despacho o
+ *     los productos de la orden (total) sin cambiar su estado: el listado relee
+ *     sus filtros «Sin pagar» y «Para enviar», y Mesas sus cuentas ocupadas.
+ *     Solo ids y motivo, sin montos. Es un tipo propio y no
+ *     `order.payment_updated` porque ese llega al comensal/invitado.
  *
  * Eventos futuros (encargados a otros carriles, no se agregan aquí):
  *   - `order.paid`            — vivirá en `payments.service.ts` (carril lina)
@@ -51,6 +52,12 @@ export type OrderSseKind =
  * entregada, anulada o facturada). Evento interno: aquí se reenvía al SSE.
  */
 export const ORDER_DISPATCH_UPDATED_EVENT = 'order.dispatch_updated';
+
+/**
+ * QUI-1328 — se agregaron o quitaron productos de una orden y su total ya está
+ * guardado. Evento interno post-commit: aquí se reenvía al SSE.
+ */
+export const ORDER_ITEMS_CHANGED_EVENT = 'order.items_changed';
 
 /** Lo mínimo que traen los eventos internos que mueven una fila del listado. */
 interface OrderListUpdatePayload {
@@ -108,10 +115,15 @@ export class OrderSseService {
     this.pushListUpdated(payload, 'dispatch');
   }
 
-  /** Best-effort: un fallo del bus nunca rompe el pago ni el despacho. */
+  @OnEvent(ORDER_ITEMS_CHANGED_EVENT)
+  onOrderItemsChanged(payload: OrderListUpdatePayload): void {
+    this.pushListUpdated(payload, 'items');
+  }
+
+  /** Best-effort: un fallo del bus nunca rompe la operación ya guardada. */
   private pushListUpdated(
     payload: OrderListUpdatePayload | null | undefined,
-    reason: 'payment' | 'dispatch',
+    reason: 'payment' | 'dispatch' | 'items',
   ): void {
     const storeId = Number(payload?.store_id);
     const orderId = Number(payload?.order_id);

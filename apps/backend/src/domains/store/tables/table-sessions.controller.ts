@@ -52,6 +52,10 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   - `kitchen.*`                             (kitchen-fire.service push)
  *   - `table_payment_pending` |
  *     `table_payment_confirmed`               (C5: payment per-table state)
+ *   - `order.list_updated` | `order.items.updated`
+ *                                             (QUI-1328: cambió el total o el
+ *                                             saldo de una cuenta; solo ids y
+ *                                             motivo, sin montos)
  */
 export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
   if (type === 'comensal_joined') return true;
@@ -80,6 +84,9 @@ export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
   if (type === 'table_updated') return true;
   if (type === 'table_created') return true;
   if (type === 'table_deleted') return true;
+  // Productos, abonos y pagos de una orden: «Ocupadas» relee sus totales.
+  if (type === 'order.list_updated') return true;
+  if (type === 'order.items.updated') return true;
   if (type.startsWith('kitchen.')) return true;
   // The synthetic channels emitted by THIS SSE (snapshot / heartbeat) are
   // allowed through here too — they're emitted as their own typed

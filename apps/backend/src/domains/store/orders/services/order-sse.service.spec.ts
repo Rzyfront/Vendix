@@ -67,6 +67,19 @@ describe('OrderSseService', () => {
       });
     });
 
+    it('agregar o quitar productos avisa con su motivo, solo a esa tienda', () => {
+      service.onOrderItemsChanged({ store_id: 27, order_id: 914 });
+
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(
+        27,
+        expect.objectContaining({
+          type: 'order.list_updated',
+          data: { order_id: 914, kind: 'order.list_updated', reason: 'items' },
+        }),
+      );
+    });
+
     it('un pago sin orden o sin tienda no publica, y un fallo del bus no se propaga', () => {
       service.onOrderBalanceChanged({ store_id: 27, order_id: null });
       service.onOrderBalanceChanged({ order_id: 914 });

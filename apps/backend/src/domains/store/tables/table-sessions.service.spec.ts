@@ -954,6 +954,27 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
     });
 
+    it('QUI-1328: agregar un producto avisa en vivo, después del commit y aunque no genere ticket de cocina', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 708 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const emit = (service as any).eventEmitter.emit as jest.Mock;
+      const realTx = prismaMock.$transaction.getMockImplementation();
+      prismaMock.$transaction.mockImplementation(async (...args: any[]) => {
+        const out = await realTx(...args);
+        expect(emit).not.toHaveBeenCalledWith('order.items_changed', expect.anything());
+        return out;
+      });
+
+      await service.addItems(1, { items: [{ product_id: 51, quantity: 1 }] } as any);
+
+      expect(emit).toHaveBeenCalledWith('order.items_changed', {
+        store_id: STORE_ID,
+        order_id: 100,
+      });
+    });
+
     it('QUI-1278: al agregar la línea la envía como «Por entregar» dentro de la misma transacción y emite el ticket después del commit', async () => {
       prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
       prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
@@ -3344,6 +3365,14 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(Number(data.tax_amount)).toBe(4370.37);
       expect(Number(data.grand_total)).toBe(59000);
       expect(Number(data.remaining_balance)).toBe(59000);
+
+      // QUI-1328 — el aviso en vivo sale con el total ya recotizado.
+      const emit = (service as any).eventEmitter.emit as jest.Mock;
+      const call = emit.mock.calls.findIndex(([name]) => name === 'order.items_changed');
+      expect(emit.mock.calls[call][1]).toEqual({ store_id: STORE_ID, order_id: 9001 });
+      expect(emit.mock.invocationCallOrder[call]).toBeGreaterThan(
+        (prismaMock.orders.update as jest.Mock).mock.invocationCallOrder[0],
+      );
     });
 
     it('si la recotización tras cancelar falla, la cancelación no se rompe', async () => {

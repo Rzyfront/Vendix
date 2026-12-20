@@ -69,7 +69,10 @@ import {
   OrderDeliverySyncDirection,
   resolveOrderDeliverySync,
 } from './order-delivery-sync.util';
-import { OrderSseService } from '../services/order-sse.service';
+import {
+  ORDER_ITEMS_CHANGED_EVENT,
+  OrderSseService,
+} from '../services/order-sse.service';
 import {
   Injectable,
   NotFoundException,
@@ -7144,6 +7147,12 @@ export class OrderFlowService {
     effects: OrderItemCancelEffects,
   ): Promise<void> {
     if (effects.alreadyCancelled) return;
+    // QUI-1328 — el total ya cambió: el listado de órdenes y las cuentas de
+    // Mesas lo releen, haya o no ticket de cocina de por medio.
+    this.eventEmitter?.emit?.(ORDER_ITEMS_CHANGED_EVENT, {
+      store_id: storeId,
+      order_id: orderId,
+    });
     const kds = this.kitchenFireService;
     for (const publish of effects.preparedStockAfterCommit) publish();
     if (effects.preparedDisposition) {

@@ -17,6 +17,7 @@ import {
   auditTime,
   catchError,
   concatMap,
+  EMPTY,
   filter,
   forkJoin,
   from,
@@ -125,8 +126,9 @@ const DELIVERIES_TABLE_EVENTS = new Set<string>([
 ]);
 
 /**
- * «Ocupadas» se relee en silencio también a intervalos: agregar un producto que
- * no va a cocina o recibir un abono no emite ningún evento en vivo.
+ * Respaldo de «Ocupadas» en su ruta normal: se relee en silencio también a
+ * intervalos. Incrustada (QUI-1328) no hay sondeo: productos, abonos y pagos
+ * llegan por el stream como `order.list_updated` / `order.items.updated`.
  */
 export const OCCUPIED_REFRESH_MS = 15_000;
 
@@ -143,6 +145,8 @@ const OCCUPIED_TABLE_EVENTS = new Set<string>([
   'payment.confirmed',
   'table_payment_pending',
   'table_payment_confirmed',
+  'order.list_updated',
+  'order.items.updated',
 ]);
 
 interface TablesStats {
@@ -406,14 +410,20 @@ export class TablesFloorPageComponent implements OnInit {
         filter(
           (e) =>
             e != null &&
-            (e.type.startsWith('kitchen.') || OCCUPIED_TABLE_EVENTS.has(e.type)),
+            (e.type.startsWith('kitchen.') ||
+              OCCUPIED_TABLE_EVENTS.has(e.type) ||
+              // Sin sondeo, al reconectar se recupera lo que pasó en el corte.
+              (e.type === 'snapshot' && this.embedded())),
         ),
       ),
       toObservable(this.kdsSse.lastEvent).pipe(
         skip(1),
         filter((e) => e != null && e.type.startsWith('ticket.')),
       ),
-      interval(OCCUPIED_REFRESH_MS).pipe(filter(() => !document.hidden)),
+      toObservable(this.embedded).pipe(
+        switchMap((embedded) => (embedded ? EMPTY : interval(OCCUPIED_REFRESH_MS))),
+        filter(() => !document.hidden),
+      ),
     ).pipe(
       filter(() => this.view() === 'occupied'),
       auditTime(DELIVERIES_LIVE_WINDOW_MS),
