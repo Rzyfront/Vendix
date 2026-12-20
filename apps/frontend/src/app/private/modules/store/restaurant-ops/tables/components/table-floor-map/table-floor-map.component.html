@@ -103,7 +103,21 @@
             </div>
 
             <div class="cell-footer">
-              <span class="status" [attr.title]="cell.statusLabel">
+              <!-- Hotfix: en limpieza, la píldora deja la mesa disponible en un toque. -->
+              <span
+                class="status"
+                [class.is-action]="isCleaningActionable(cell)"
+                [class.is-busy]="releasingTableId() === cell.table.id"
+                [attr.title]="isCleaningActionable(cell) ? 'Marcar disponible' : cell.statusLabel"
+                [attr.role]="isCleaningActionable(cell) ? 'button' : null"
+                [attr.tabindex]="isCleaningActionable(cell) ? 0 : null"
+                [attr.aria-label]="isCleaningActionable(cell) ? 'Marcar disponible ' + cell.table.name : null"
+                [attr.aria-disabled]="isCleaningActionable(cell) ? releasingTableId() === cell.table.id : null"
+                (pointerdown)="onStatusPointerDown($event, cell)"
+                (click)="markCleaningAvailable($event, cell)"
+                (keydown.enter)="markCleaningAvailable($event, cell)"
+                (keydown.space)="markCleaningAvailable($event, cell)"
+              >
                 <span class="status-ico" aria-hidden="true">
                   <app-icon [name]="cell.statusIcon" [size]="15"></app-icon>
                 </span>

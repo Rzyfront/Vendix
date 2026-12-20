@@ -239,6 +239,21 @@
   }
 }
 
+// Hotfix «Limpieza → Disponible»: la píldora de limpieza es un botón.
+.status.is-action {
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--cell-color);
+    outline-offset: 2px;
+  }
+
+  &.is-busy {
+    cursor: progress;
+    opacity: 0.6;
+  }
+}
+
 .table-cell:hover .status,
 .table-cell:focus-within .status {
   background: var(--cell-color);
