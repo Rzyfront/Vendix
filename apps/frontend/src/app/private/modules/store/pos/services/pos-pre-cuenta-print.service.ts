@@ -101,7 +101,7 @@ export class PosPreCuentaPrintService {
     await this.posTicket.printPreBillTicket(this.buildTicketData(state));
   }
 
-  /** Imprime una pre-cuenta armada desde un modelo neutro (p. ej. mesa). */
+  /** Imprime una pre-cuenta armada desde un modelo neutro (estaciones de servicio). */
   async printPreCuentaDoc(doc: PreCuentaDoc): Promise<void> {
     await this.documentPrint.print({
       document: 'pos_ticket',
@@ -204,7 +204,7 @@ export class PosPreCuentaPrintService {
     if (!(amount > 0)) return {};
     const label =
       policy.suggested.type === 'percentage'
-        ? `Propina sugerida (${policy.suggested.value} %)`
+        ? `Propina sugerida (${policy.suggested.value}%)`
         : 'Propina sugerida';
     return { suggestedTip: { label, amount } };
   }
@@ -266,7 +266,7 @@ export class PosPreCuentaPrintService {
     const hasTip = suggestedTip > 0;
     const tipLabel =
       policy.suggested?.type === 'percentage'
-        ? `Propina sugerida (${policy.suggested.value} %)`
+        ? `Propina sugerida (${policy.suggested.value}%)`
         : 'Propina sugerida';
     const tipRows = hasTip
       ? `<tr><td colspan="2">${this.esc(tipLabel)}</td><td class="amount">${this.esc(fmt(suggestedTip))}</td></tr>` +

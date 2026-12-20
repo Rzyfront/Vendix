@@ -555,6 +555,10 @@ export class PosTicketService {
    * tiquete POS (mismo renderer, papel y copias de `pos_ticket`) armado con
    * los datos del carrito y rotulado «Pre-cuenta». No crea orden ni llama al
    * backend: no hay documento que el gateway pueda resolver.
+   *
+   * Limitación conocida: usa el renderer local (`renderTicketBody`), que no
+   * aplica la plantilla del Hub (logo, secciones, columnas, estilos). Las
+   * cifras son las mismas; el diseño puede diferir del tiquete de la orden.
    */
   async printPreBillTicket(ticketData: TicketData): Promise<void> {
     await this.ensureCurrencyLoaded();
@@ -574,9 +578,14 @@ export class PosTicketService {
    * @deprecated [print-fiscal-gate P4] — El motor único de impresión es el
    *   Print Gateway del backend; este helper produce HTML local que se queda
    *   ciego a los `definition.logo`, `company_block`, `sections`, `columns`,
-   *   `styles` y `tokens` configurados en el Hub. Sólo lo invoca el path
-   *   batch >1 de `printTicketsBatch` mientras no exista render por gateway
-   *   que conserve el "una sola diálogo para N tickets" — ver backlog.
+   *   `styles` y `tokens` configurados en el Hub (sí respeta papel y copias
+   *   de `receipts.printing.pos_ticket`). Lo usan dos caminos mientras no
+   *   exista un render por gateway que los cubra — ver backlog:
+   *   - el batch >1 de `printTicketsBatch` («un solo diálogo para N tickets»);
+   *   - QUI-1324: «Imprimir ticket» del carrito sin orden guardada (o con
+   *     cambios sin guardar), vía `printPreBillTicket` → `renderTicketBody`.
+   *     No hay documento persistido que el gateway pueda resolver, así que
+   *     esa pre-cuenta no lleva la plantilla del Hub.
    *   NO borrar (regla del dueño: nada sin permiso explícito).
    */
   async generateTicketHTML(
@@ -659,8 +668,9 @@ export class PosTicketService {
    * the three documents cannot drift apart.
    *
    * @deprecated [print-fiscal-gate P4] — Ver `generateTicketHTML`. El motor
-   *   único es el gateway; este método queda como soporte del batch >1
-   *   mientras no exista render equivalente en backend. NO borrar.
+   *   único es el gateway; este método queda como soporte del batch >1 y de
+   *   la pre-cuenta del carrito sin orden guardada (`printPreBillTicket`,
+   *   QUI-1324) mientras no exista render equivalente en backend. NO borrar.
    */
   private async renderTicketBody(
     ticketData: TicketData,
@@ -1058,7 +1068,7 @@ export class PosTicketService {
         .map(
           (p) => `
           <tr>
-            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${p.date_formatted}</td>
+            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.date_formatted)}</td>
             <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.method)}${p.is_initial ? ' (inicial)' : ''}</td>
             <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.amount)}</td>
           </tr>
@@ -1072,7 +1082,7 @@ export class PosTicketService {
           (p) => `
           <tr>
             <td style="width: 34%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">Cuota ${p.number}${stateLabel(p.state)}</td>
-            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${p.due_date_formatted}</td>
+            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${escapeTicketText(p.due_date_formatted)}</td>
             <td style="width: 33%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.balance)}</td>
           </tr>
         `,
@@ -1100,7 +1110,7 @@ export class PosTicketService {
               ? `
           <tr>
             <td style="text-align: left; padding: 2px;">Último abono:</td>
-            <td style="text-align: right; padding: 2px;">${this.currencyService.format(creditSection.last_payment.amount)} · ${creditSection.last_payment.date_formatted}</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(creditSection.last_payment.amount)} · ${escapeTicketText(creditSection.last_payment.date_formatted)}</td>
           </tr>
           `
               : ''
@@ -1195,12 +1205,17 @@ export class PosTicketService {
            ${ticketData.electronicInvoice.cufe ? `<p style="margin: 2px 0; font-size: 8px; word-break: break-all;">CUFE: ${escapeTicketText(ticketData.electronicInvoice.cufe)}</p>` : ''}`
         : `<p style="margin: 5px 0; font-size: 11px; font-weight: bold;">Este documento no es una factura electrónica</p>`;
 
+      // QUI-1324 — la pre-cuenta todavía no es una compra: sin despedida.
+      const farewell = ticketData.preBill
+        ? ''
+        : `<p style="margin: 5px 0; font-size: 11px;">¡Gracias por su compra!</p>
+          <p style="margin: 5px 0; font-size: 10px;">Vuelva pronto</p>`;
+
       html += `
         <hr style="border: 1px dashed #000; margin: 10px 0;">
         <div style="text-align: center; margin-top: 20px;">
           ${legalNotice}
-          <p style="margin: 5px 0; font-size: 11px;">¡Gracias por su compra!</p>
-          <p style="margin: 5px 0; font-size: 10px;">Vuelva pronto</p>
+          ${farewell}
           <p style="margin: 10px 0 0 0; font-size: 9px; color: ${ink('#666')};">
             ${new Date().toLocaleString('es-CO', TICKET_DATE_TIME_FORMAT)}
           </p>

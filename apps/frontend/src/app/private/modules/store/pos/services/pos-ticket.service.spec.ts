@@ -564,6 +564,26 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).toContain('TOTAL:');
   });
 
+  it('QUI-1324: escapa las fechas del historial, del calendario y del último abono', async () => {
+    const html = await createRenderService().generateTicketHTML(
+      baseTicket({
+        credit: {
+          ...creditSection,
+          last_payment: { amount: 20000, date_formatted: '<b>10/09/2026</b>' },
+          payments: [{ ...creditSection.payments[0], date_formatted: '<i>27/08/2026</i>' }],
+          pending_installments: [{ ...creditSection.pending_installments[0], due_date_formatted: '<u>15/10/2026</u>' }],
+        },
+      }),
+    );
+
+    expect(html).toContain('&lt;b&gt;10/09/2026&lt;/b&gt;');
+    expect(html).toContain('&lt;i&gt;27/08/2026&lt;/i&gt;');
+    expect(html).toContain('&lt;u&gt;15/10/2026&lt;/u&gt;');
+    expect(html).not.toContain('<b>10/09/2026');
+    expect(html).not.toContain('<i>27/08/2026');
+    expect(html).not.toContain('<u>15/10/2026');
+  });
+
   it('payload malformado: sin sección en vez de romper el papel', async () => {
     const html = await createRenderService().generateTicketHTML(
       baseTicket({ credit: { total: NaN, payments: 'x' } }),
@@ -804,9 +824,9 @@ describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
 
     it('mantiene la propina sugerida y el total con propina bajo el TOTAL', async () => {
       const { body } = await printedBody(
-        cartTicket({ suggestedTip: { label: 'Propina sugerida (10 %)', amount: 5000 } }),
+        cartTicket({ suggestedTip: { label: 'Propina sugerida (10%)', amount: 5000 } }),
       );
-      expect(body).toContain('Propina sugerida (10 %):');
+      expect(body).toContain('Propina sugerida (10%):');
       expect(body).toContain('$5000');
       expect(body).toContain('Total con propina:');
       expect(body).toContain('$55000');
@@ -932,5 +952,36 @@ describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
     expect(html).not.toContain('Pre-cuenta');
     expect(html).not.toContain('Propina sugerida');
     expect(html).not.toContain('Retención:');
+  });
+
+  // QUI-1324 c3 — la pre-cuenta todavía no es una compra: sin despedida.
+  describe('pie del tiquete', () => {
+    const renderWithFooter = async (over: Partial<TicketData>): Promise<string> => {
+      const service = Object.create(PosTicketService.prototype) as any;
+      service.authFacade = { printsVatBreakdown: () => false };
+      service.currencyService = { format: (n: number) => `$${n}` };
+      service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+      const printer = { name: 'x', type: 'thermal', paperWidth: 80, printHeader: false, printFooter: true, printBarcode: false, copies: 1, autoPrint: false, format: 'thermal_80' };
+      return service.renderTicketBody(
+        { id: 'POS-1', date: new Date(), items: [], subtotal: 100, tax: 0, discount: 0, total: 100, paymentMethod: 'Efectivo', ...over } as TicketData,
+        printer,
+        {},
+      );
+    };
+
+    it('la pre-cuenta no dice «¡Gracias por su compra!» y conserva el aviso de que no es factura', async () => {
+      const html = await renderWithFooter({ id: '', paymentMethod: '', preBill: true });
+      expect(html).toContain('>Pre-cuenta<');
+      expect(html).toContain('Este documento no es una factura electrónica');
+      expect(html).not.toContain('¡Gracias por su compra!');
+      expect(html).not.toContain('Vuelva pronto');
+    });
+
+    it('no regresión: el tiquete de una venta sigue despidiéndose', async () => {
+      const html = await renderWithFooter({});
+      expect(html).toContain('Este documento no es una factura electrónica');
+      expect(html).toContain('¡Gracias por su compra!');
+      expect(html).toContain('Vuelva pronto');
+    });
   });
 });

@@ -2706,7 +2706,7 @@ export class PosComponent {
         error: (err) => {
           this.loading.set(false);
           this.toastService.error(
-            err?.message || 'Error al agregar items a la mesa',
+            err?.message || 'Error al agregar productos a la mesa',
           );
         },
       });

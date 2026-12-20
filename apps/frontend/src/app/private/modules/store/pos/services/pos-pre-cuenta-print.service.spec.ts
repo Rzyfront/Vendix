@@ -185,7 +185,7 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     it('mantiene la propina sugerida sobre productos brutos (subtotal + impuestos)', () => {
       tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
       const ticket = service.buildTicketData(cart(items, { summary }));
-      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10 %)', amount: 5950 });
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 5950 });
     });
 
     it('descuenta la retención del TOTAL y la imprime aparte', () => {

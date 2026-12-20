@@ -163,6 +163,16 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(more.getAttribute('title')).toBe('Más acciones');
   });
 
+  // QUI-1324 — el botón de la cuenta de la mesa dice «Agregar producto».
+  it('el botón para sumar a la cuenta dice «Agregar producto», no «Agregar items»', async () => {
+    await render([item(1, true)]);
+
+    const [add] = buttons('app-button.items-card-add');
+    expect(add).toBeDefined();
+    expect(accessibleName(add)).toBe('Agregar producto');
+    expect(fixture.nativeElement.textContent).not.toContain('Agregar items');
+  });
+
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {
     await render([item(1, true), item(2, true), item(3, false)]);
 
