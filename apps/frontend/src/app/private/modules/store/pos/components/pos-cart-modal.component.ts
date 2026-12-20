@@ -151,15 +151,15 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
               <span>Nota</span>
             </button>
 
-            <!-- Pre-cuenta -->
+            <!-- QUI-1324 Imprimir ticket -->
             <button
               type="button"
               class="header-action-btn print-btn"
-              (click)="printPreCuenta()"
-              [disabled]="!cartState()?.items?.length || preCuentaPrinting()"
-              [attr.aria-busy]="preCuentaPrinting() ? 'true' : null"
-              title="Imprimir pre-cuenta"
-              aria-label="Imprimir pre-cuenta"
+              (click)="printTicket()"
+              [disabled]="!cartState()?.items?.length || ticketPrinting()"
+              [attr.aria-busy]="ticketPrinting() ? 'true' : null"
+              title="Imprimir ticket"
+              aria-label="Imprimir ticket"
             >
               <app-icon name="printer" [size]="13"></app-icon>
             </button>
@@ -2044,7 +2044,7 @@ export class PosCartModalComponent {
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
-  private readonly preCuentaPrint = inject(PosPreCuentaPrintService);
+  private readonly ticketPrint = inject(PosPreCuentaPrintService);
   private readonly posApiService = inject(PosApiService);
   private readonly dialogService = inject(DialogService);
   private readonly scaleService = inject(PosScaleService);
@@ -2116,8 +2116,8 @@ export class PosCartModalComponent {
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
 
-  // ─── Pre-cuenta impresión ─────────────────────────────────────────────
-  readonly preCuentaPrinting = signal(false);
+  // ─── Imprimir ticket (QUI-1324) ───────────────────────────────────────
+  readonly ticketPrinting = signal(false);
 
   readonly create = output<void>();
   /**
@@ -2976,23 +2976,24 @@ export class PosCartModalComponent {
     this.cartService.updateNotes(target.value);
   }
 
-  // ─── Pre-cuenta ───────────────────────────────────────────────────────
+  // ─── Imprimir ticket (QUI-1324) ───────────────────────────────────────
 
-  async printPreCuenta(): Promise<void> {
+  /** Mismo «Imprimir ticket» que el carrito lateral (ver `PosPreCuentaPrintService.printTicket`). */
+  async printTicket(): Promise<void> {
     const currentState = this.cartService.getCurrentState();
     if (currentState.items.length === 0) {
       this.toastService.warning('Tu carrito está vacío');
       return;
     }
-    if (this.preCuentaPrinting()) return;
-    this.preCuentaPrinting.set(true);
+    if (this.ticketPrinting()) return;
+    this.ticketPrinting.set(true);
     try {
-      await this.preCuentaPrint.printPreCuenta(currentState);
+      await this.ticketPrint.printTicket(currentState);
     } catch (error) {
-      console.error('Error al imprimir pre-cuenta:', error);
-      this.toastService.error('No se pudo imprimir la pre-cuenta');
+      console.error('Error al imprimir el ticket:', error);
+      this.toastService.error('No se pudo imprimir el ticket');
     } finally {
-      this.preCuentaPrinting.set(false);
+      this.ticketPrinting.set(false);
     }
   }
 

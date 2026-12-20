@@ -2706,7 +2706,7 @@ export class PosComponent {
         error: (err) => {
           this.loading.set(false);
           this.toastService.error(
-            err?.message || 'Error al agregar items a la mesa',
+            err?.message || 'Error al agregar productos a la mesa',
           );
         },
       });
@@ -2928,6 +2928,8 @@ export class PosComponent {
     }
     this.readyToPayOrder.set(updatedOrder);
     this.editingOrder.set(updatedOrder);
+    // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+    this.cartService.markSaved();
     this.currentOrderId.set(String(updatedOrder.id));
     this.currentOrderNumber.set(updatedOrder.order_number ?? null);
     // Keep the cart in sync with the persisted order — items/prices/
@@ -4758,6 +4760,8 @@ export class PosComponent {
           // the server's authoritative snapshot.
           this.editingOrder.set(updatedOrder);
           this.readyToPayOrder.set(updatedOrder);
+          // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+          this.cartService.markSaved();
           // Stay in POS and keep the original draft identity. The cashier may
           // keep editing or choose Cobrar separately.
           this.toastService.success(

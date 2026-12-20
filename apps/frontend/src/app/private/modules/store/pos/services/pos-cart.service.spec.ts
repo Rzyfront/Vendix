@@ -28,6 +28,9 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { PosStationBookingService } from './pos-station-booking.service';
 import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../utils/plan-pax.util';
+import { PosPreCuentaPrintService } from './pos-pre-cuenta-print.service';
+import { PosTicketService } from './pos-ticket.service';
+import { DocumentPrintService } from '../../../../../shared/services/print';
 
 /**
  * PosCartService injects PosStationBookingService (HttpClient-backed). These
@@ -2849,6 +2852,185 @@ describe('PosCartService — updateCartItem preserva/borra notas por línea (pas
             });
         });
     });
+  });
+});
+
+/**
+ * QUI-1324 — «Imprimir ticket» del carrito espejo de una orden. Lo guardado
+ * se imprime por el camino del detalle de la orden; un cambio local que el
+ * cajero no guardó (p. ej. la cantidad) imprime la «Pre-cuenta» del carrito,
+ * que es lo que tiene en pantalla.
+ */
+describe('PosCartService — cambios sin guardar del carrito espejo (QUI-1324)', () => {
+  let service: PosCartService;
+  let printer: PosPreCuentaPrintService;
+  let posTicket: jasmine.SpyObj<PosTicketService>;
+
+  const order = () => ({
+    id: 500,
+    order_number: 'ORD202612190001',
+    users: { id: 99, first_name: 'Juan', last_name: 'Pérez' },
+    order_promotions: [],
+    coupon_uses: [],
+    order_items: [
+      {
+        id: 9001,
+        product_id: 21,
+        product_name: 'Hamburguesa',
+        quantity: 2,
+        unit_price: 1000,
+        final_unit_price: 1000,
+        total_price: 2000,
+        tax_amount_item: 0,
+        products: {
+          id: '21',
+          name: 'Hamburguesa',
+          sku: 'HB-21',
+          price: 1000,
+          base_price: 1000,
+          final_price: 1000,
+          track_inventory: false,
+          tax_assignments: [],
+        },
+      },
+    ],
+  });
+
+  beforeEach(() => {
+    posTicket = jasmine.createSpyObj<PosTicketService>('PosTicketService', [
+      'printOrderTicket',
+      'printPreBillTicket',
+    ]);
+    posTicket.printPreBillTicket.and.resolveTo();
+    posTicket.printOrderTicket.and.resolveTo({ documents: 1, pages: 1, copies: 1, format: 'thermal_80' });
+
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PosPreCuentaPrintService,
+        { provide: PosProductService, useValue: { getProductById: () => of(null) } },
+        { provide: PosApiService, useValue: {} },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        {
+          provide: PriceResolverService,
+          useValue: {
+            resolve: (product: any, variant?: any) => ({
+              unitPrice: Number(variant?.price_override ?? product?.base_price ?? 0),
+            }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}` } },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }), user: signal(null) } },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            settings: () => ({ inventory: { allow_negative_stock: true } }),
+            tipPolicy: signal({ suggested: null }),
+          },
+        },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+        { provide: DocumentPrintService, useValue: { print: () => Promise.resolve() } },
+        { provide: PosTicketService, useValue: posTicket },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+    printer = TestBed.inject(PosPreCuentaPrintService);
+  });
+
+  const load = (): Promise<void> =>
+    new Promise((resolve, reject) =>
+      service.loadFromOrder(order()).subscribe({ next: () => resolve(), error: reject }),
+    );
+  const setQuantity = (quantity: number): Promise<void> =>
+    new Promise((resolve, reject) =>
+      service
+        .updateCartItem({ itemId: service.cartState().items[0].id, quantity })
+        .subscribe({ next: () => resolve(), error: reject }),
+    );
+
+  it('sin cambios: imprime la orden guardada (printOrderTicket)', async () => {
+    await load();
+    expect(service.cartState().hasUnsavedChanges).toBeFalsy();
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(500);
+    expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+  });
+
+  it('cantidad editada sin guardar: imprime la pre-cuenta del carrito con la cantidad editada', async () => {
+    await load();
+    await setQuantity(3);
+    expect(service.cartState().hasUnsavedChanges).toBeTrue();
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+    expect(posTicket.printPreBillTicket).toHaveBeenCalledTimes(1);
+    const ticket = posTicket.printPreBillTicket.calls.mostRecent().args[0];
+    expect(ticket.preBill).toBeTrue();
+    expect(ticket.items.length).toBe(1);
+    expect(ticket.items[0].name).toBe('Hamburguesa');
+    expect(ticket.items[0].quantity).toBe(3);
+  });
+
+  it('cambio de cliente sin guardar también imprime la pre-cuenta del carrito', async () => {
+    await load();
+    await new Promise<void>((resolve) =>
+      service
+        .setCustomer({ id: 7, first_name: 'Ana', last_name: 'Gómez', email: '' } as any)
+        .subscribe(() => resolve()),
+    );
+
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+    expect(posTicket.printPreBillTicket.calls.mostRecent().args[0].customer?.name).toBe('Ana Gómez');
+  });
+
+  it('tras guardar (markSaved) vuelve a imprimir la orden', async () => {
+    await load();
+    await setQuantity(3);
+
+    service.markSaved();
+    expect(service.cartState().hasUnsavedChanges).toBeFalse();
+    expect(service.cartState().items[0].quantity).toBe(3);
+    await printer.printTicket(service.cartState());
+
+    expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(500);
+    expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+  });
+
+  it('recargar la orden (loadFromOrder) descarta la marca', async () => {
+    await load();
+    await setQuantity(3);
+
+    await load();
+
+    expect(service.cartState().hasUnsavedChanges).toBeFalsy();
+    expect(service.cartState().items[0].quantity).toBe(2);
+  });
+
+  it('el carrito libre (sin orden) no lleva la marca', async () => {
+    await new Promise<void>((resolve) =>
+      service
+        .addToCart({ product: order().order_items[0].products as any, quantity: 1 })
+        .subscribe(() => resolve()),
+    );
+    await setQuantity(2);
+
+    expect(service.cartState().linkedOrderId).toBeNull();
+    expect(service.cartState().hasUnsavedChanges).toBeUndefined();
   });
 });
 

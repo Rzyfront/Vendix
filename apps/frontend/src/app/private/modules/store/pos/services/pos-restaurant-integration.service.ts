@@ -499,7 +499,7 @@ export class PosRestaurantIntegrationService {
         }),
         catchError((err) =>
           throwError(
-            () => this.toMessage(err, 'No se pudieron agregar items a la mesa'),
+            () => this.toMessage(err, 'No se pudieron agregar productos a la mesa'),
           ),
         ),
       );
