@@ -395,6 +395,15 @@ export interface CartState {
   linkedOrderId: number | null;
   linkedOrderNumber: string | null;
   /**
+   * QUI-1324 — el carrito espejo de una orden (`linkedOrderId`) tiene cambios
+   * locales que el cajero todavía no guardó (cantidad, peso, ítem
+   * personalizado, tarifa, cliente, descuento o cupón). La ponen esas
+   * mutaciones; desaparece con `loadFromOrder` (estado nuevo desde el
+   * servidor) y con `PosCartService.markSaved` tras guardar. Con la marca,
+   * «Imprimir ticket» imprime la pre-cuenta del carrito y no la orden guardada.
+   */
+  hasUnsavedChanges?: boolean;
+  /**
    * Fulfillment snapshot de la orden en edición. Lo escribe
    * `PosCartService.loadFromOrder`; lo consumen el shell (PUT /editor) y
    * `buildEditorRequest`. Undefined = carrito libre (no venimos de una

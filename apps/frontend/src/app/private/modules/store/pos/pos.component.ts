@@ -2928,6 +2928,8 @@ export class PosComponent {
     }
     this.readyToPayOrder.set(updatedOrder);
     this.editingOrder.set(updatedOrder);
+    // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+    this.cartService.markSaved();
     this.currentOrderId.set(String(updatedOrder.id));
     this.currentOrderNumber.set(updatedOrder.order_number ?? null);
     // Keep the cart in sync with the persisted order — items/prices/
@@ -4758,6 +4760,8 @@ export class PosComponent {
           // the server's authoritative snapshot.
           this.editingOrder.set(updatedOrder);
           this.readyToPayOrder.set(updatedOrder);
+          // QUI-1324 — guardado: «Imprimir ticket» vuelve a la orden.
+          this.cartService.markSaved();
           // Stay in POS and keep the original draft identity. The cashier may
           // keep editing or choose Cobrar separately.
           this.toastService.success(

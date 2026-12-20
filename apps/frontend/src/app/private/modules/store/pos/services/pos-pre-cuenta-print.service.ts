@@ -45,7 +45,8 @@ export interface PreCuentaDoc {
  *
  * `printPreCuentaDoc` (modelo neutro) conserva la plantilla propia de
  * pre-cuenta para las estaciones de servicio; la mesa y el carrito con orden
- * imprimen el tiquete de la orden (`PosTicketService.printOrderTicket`).
+ * sin cambios pendientes imprimen el tiquete de la orden
+ * (`PosTicketService.printOrderTicket`).
  */
 const PRE_CUENTA_PRINT_STYLES = `
   .precuenta { font-family: monospace; width: 100%; margin: 0; padding: 0; box-sizing: border-box; overflow-wrap: anywhere; background: #fff; color: #000; font-size: 12px; line-height: 1.45; }
@@ -73,14 +74,18 @@ export class PosPreCuentaPrintService {
   /**
    * QUI-1324 — botón «Imprimir ticket» del carrito del POS.
    *
-   * - Carrito espejo de una orden (`linkedOrderId`): el MISMO camino que el
-   *   detalle de la orden (FE si la tiene; si no, el tiquete POS de la tienda,
-   *   con «Pre-cuenta» pequeño mientras no esté pagada).
+   * - Carrito espejo de una orden (`linkedOrderId`) sin cambios pendientes: el
+   *   MISMO camino que el detalle de la orden (FE si la tiene; si no, el
+   *   tiquete POS de la tienda, con «Pre-cuenta» pequeño mientras no esté
+   *   pagada).
+   * - Carrito espejo con cambios sin guardar (`hasUnsavedChanges`): la
+   *   «Pre-cuenta» del carrito, porque la orden guardada ya no es lo que el
+   *   cajero tiene en pantalla.
    * - Carrito sin orden: el tiquete POS con los datos del carrito y
    *   «Pre-cuenta» (nunca factura: no hay venta).
    */
   async printTicket(state: CartState): Promise<void> {
-    if (state.linkedOrderId != null) {
+    if (state.linkedOrderId != null && !state.hasUnsavedChanges) {
       await this.posTicket.printOrderTicket(state.linkedOrderId);
       return;
     }

@@ -388,10 +388,12 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(sent).not.toContain('Pre-cuenta');
     });
 
-    it('tienda con FE y cuenta sin pagar: «Pre-cuenta» en lugar del recuadro de copia informativa', async () => {
+    it('tienda con FE y cuenta sin pagar: «Pre-cuenta» y además el recuadro de copia informativa', async () => {
       const sent = await printTicket({ payment_pending: true, reason: 'fe_pending_emission', requires_invoice_emission: true });
-      expect(sent).toContain('Pre-cuenta');
-      expect(sent).not.toContain('COPIA INFORMATIVA');
+      expect(sent).toContain(PRE_BILL_NOTICE_HTML);
+      expect(sent).toContain('COPIA INFORMATIVA — NO ES FACTURA ELECTRÓNICA');
+      expect(sent.indexOf('Pre-cuenta')).toBeLessThan(sent.indexOf('COPIA INFORMATIVA'));
+      expect(sent.indexOf('COPIA INFORMATIVA')).toBeLessThan(sent.indexOf('<p>Ticket</p>'));
     });
 
     it('no regresión: tienda con FE y cuenta pagada conserva el recuadro de copia informativa', async () => {

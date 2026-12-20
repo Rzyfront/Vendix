@@ -837,18 +837,18 @@ export class PosTicketService {
         item.saleQuantity != null ? Number(item.saleQuantity) : null;
       const isSaleUnitItem = !isWeightItem && !!saleUnitCode && saleQuantity != null;
       const unitSuffix = isWeightItem
-        ? '/' + (item.weight_unit || 'kg')
+        ? '/' + escapeTicketText(item.weight_unit || 'kg')
         : isSaleUnitItem && item.priceUnitCode
           ? // QUI-1080 — la unidad del PRECIO ($25.000/kg), no la pesada (g).
             // Sin `priceUnitCode` explícito no hay sufijo: caer a la unidad
             // de venta diría "$25.000/g", que es falso. Misma regla que la
             // confirmación (`derivedOrderItems`).
-            '/' + item.priceUnitCode
+            '/' + escapeTicketText(item.priceUnitCode)
           : '';
       const qtyDisplay = isWeightItem
-        ? `${item.weight} ${item.weight_unit || 'kg'}`
+        ? `${item.weight} ${escapeTicketText(item.weight_unit || 'kg')}`
         : isSaleUnitItem
-          ? `${saleQuantity!.toLocaleString('es-CO', { maximumFractionDigits: 3 })} ${saleUnitCode}`
+          ? `${saleQuantity!.toLocaleString('es-CO', { maximumFractionDigits: 3 })} ${escapeTicketText(saleUnitCode)}`
           : `${item.quantity}`;
       // Térmica de 80mm: la jerarquía de estas sublíneas ya no la sostiene el
       // color (se imprime como trama gris sucia), la sostiene el peso.

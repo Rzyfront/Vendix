@@ -162,6 +162,26 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
       expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
     });
 
+    it('carrito espejo con cambios sin guardar: imprime la pre-cuenta del carrito, no la orden guardada', async () => {
+      const edited = [{ ...items[0], quantity: 3, totalPrice: 89250 }];
+      await service.printTicket(cart(edited, { summary, linkedOrderId: 4312, hasUnsavedChanges: true }));
+
+      expect(posTicket.printOrderTicket).not.toHaveBeenCalled();
+      expect(posTicket.printPreBillTicket).toHaveBeenCalledTimes(1);
+      const ticket = posTicket.printPreBillTicket.calls.mostRecent().args[0];
+      expect(ticket.preBill).toBeTrue();
+      expect(ticket.items[0]).toEqual(
+        jasmine.objectContaining({ name: 'Hamburguesa', quantity: 3, totalPrice: 89250 }),
+      );
+    });
+
+    it('carrito espejo guardado (hasUnsavedChanges false): imprime la orden', async () => {
+      await service.printTicket(cart(items, { summary, linkedOrderId: 4312, hasUnsavedChanges: false }));
+
+      expect(posTicket.printOrderTicket).toHaveBeenCalledOnceWith(4312);
+      expect(posTicket.printPreBillTicket).not.toHaveBeenCalled();
+    });
+
     it('mantiene la propina sugerida sobre productos brutos (subtotal + impuestos)', () => {
       tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
       const ticket = service.buildTicketData(cart(items, { summary }));

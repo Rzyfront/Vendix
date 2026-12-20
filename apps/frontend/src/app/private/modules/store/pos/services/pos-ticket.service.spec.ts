@@ -869,6 +869,32 @@ describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
       expect(body).toContain('<strong>Cajero:</strong> &lt;script&gt;x()&lt;/script&gt;');
       expect(body).not.toContain('<script>');
     });
+
+    // Revisión c2 — la unidad de venta, la del precio y la del peso también
+    // son texto interpolado en la columna de cantidad y en el precio.
+    it('escapa la unidad de venta, la unidad del precio y la unidad del peso', async () => {
+      const { body } = await printedBody(
+        cartTicket({
+          items: [
+            {
+              id: 'u', name: 'Queso', sku: '', quantity: 1, unitPrice: 25000, totalPrice: 7500,
+              saleUnitCode: '<b>g</b>', saleQuantity: 300, priceUnitCode: '<i>kg</i>',
+            },
+            {
+              id: 'w', name: 'Carne', sku: '', quantity: 1, unitPrice: 20000, totalPrice: 10000,
+              weight: 0.5, weight_unit: '<u>lb</u>',
+            } as unknown as TicketData['items'][number],
+          ],
+        }),
+      );
+      expect(body).toContain('300 &lt;b&gt;g&lt;/b&gt;');
+      expect(body).toContain('/&lt;i&gt;kg&lt;/i&gt;');
+      expect(body).toContain('0.5 &lt;u&gt;lb&lt;/u&gt;');
+      expect(body).toContain('/&lt;u&gt;lb&lt;/u&gt;');
+      expect(body).not.toContain('<b>g</b>');
+      expect(body).not.toContain('<i>kg</i>');
+      expect(body).not.toContain('<u>lb</u>');
+    });
   });
 
   it('escapa el número de ticket y la transacción', async () => {

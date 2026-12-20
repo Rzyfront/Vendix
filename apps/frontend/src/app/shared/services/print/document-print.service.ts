@@ -710,20 +710,22 @@ export class DocumentPrintService {
       );
     }
 
-    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño en lugar del recuadro
-    // de copia informativa (la FE aún no puede existir y el pie del tiquete ya
-    // declara que no es factura electrónica).
+    if (resolved.reason === 'fe_pending_emission') {
+      // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
+      // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
+      // lo confunda con la factura electrónica que viene después. Se conserva
+      // también en la pre-cuenta: la leyenda del pie que dice que no es FE la
+      // puede apagar el comercio en el Hub.
+      response.html = this.withPendingFeNotice(response.html);
+    }
+    // QUI-1324 — cuenta sin pagar: «Pre-cuenta» pequeño al inicio del tiquete
+    // (encima del recuadro de copia informativa cuando la tienda tiene FE).
     const isPreBill =
       params.markPreBill === true &&
       resolved.payment_pending === true &&
       resolved.format_type === 'pos_sale_ticket';
     if (isPreBill) {
       response.html = this.withPreBillNotice(response.html);
-    } else if (resolved.reason === 'fe_pending_emission') {
-      // Tienda FE-capaz sin factura emitida: el gate devuelve el ticket como
-      // salida honesta (`fe_pending_emission`). Rotularlo evita que el cliente
-      // lo confunda con la factura electrónica que viene después.
-      response.html = this.withPendingFeNotice(response.html);
     }
 
     const requestedFormat = resolved.format_type as unknown as PrintFormat;

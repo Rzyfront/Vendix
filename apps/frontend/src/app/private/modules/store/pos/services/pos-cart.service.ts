@@ -522,7 +522,7 @@ export class PosCartService {
    */
   addCustomItem(request: AddCustomItemRequest): Observable<CartState> {
     return of(request).pipe(
-      map((req) => this.processAddCustomItem(req)),
+      map((req) => this.withUnsavedChanges(this.processAddCustomItem(req))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -532,7 +532,7 @@ export class PosCartService {
    */
   updateCartItem(request: UpdateCartItemRequest): Observable<CartState> {
     return of(request).pipe(
-      map((req) => this.processUpdateCartItem(req)),
+      map((req) => this.withUnsavedChanges(this.processUpdateCartItem(req))),
       tap((newState) => this.cartState.set(newState)),
       tap(() => this.requoteStationLine(request.itemId)),
     );
@@ -577,7 +577,7 @@ export class PosCartService {
     tierOverrides: ProductPriceTierOverride[] = [],
   ): Observable<CartState> {
     return of({ itemId, tier, tierOverrides }).pipe(
-      map((args) => this.processApplyTierToCartItem(args)),
+      map((args) => this.withUnsavedChanges(this.processApplyTierToCartItem(args))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -623,13 +623,15 @@ export class PosCartService {
           }
           const productId = Number(item.product.id);
           this.cartState.set(
-            this.processApplyTierToCartItem({
-              itemId: item.id,
-              tier,
-              tierOverrides: overrides.filter(
-                (override) => override.product_id === productId,
-              ),
-            }),
+            this.withUnsavedChanges(
+              this.processApplyTierToCartItem({
+                itemId: item.id,
+                tier,
+                tierOverrides: overrides.filter(
+                  (override) => override.product_id === productId,
+                ),
+              }),
+            ),
           );
         }
         return this.cartState();
@@ -747,11 +749,11 @@ export class PosCartService {
           };
         }
         const currentState = this.cartState();
-        return {
+        return this.withUnsavedChanges({
           ...currentState,
           customer: normalizedCust,
           updatedAt: new Date(),
-        };
+        });
       }),
       tap((newState) => {
         this.customerSelectionCount.update((count) => count + 1);
@@ -790,7 +792,7 @@ export class PosCartService {
     }
 
     return of(request).pipe(
-      map((req) => this.processApplyDiscount(req)),
+      map((req) => this.withUnsavedChanges(this.processApplyDiscount(req))),
       tap((newState) => this.cartState.set(newState)),
     );
   }
@@ -800,9 +802,31 @@ export class PosCartService {
    */
   removeDiscount(discountId: string): Observable<CartState> {
     return of(discountId).pipe(
-      map((id) => this.processRemoveDiscount(id)),
+      map((id) => this.withUnsavedChanges(this.processRemoveDiscount(id))),
       tap((newState) => this.cartState.set(newState)),
     );
+  }
+
+  /**
+   * QUI-1324 — el editor guardó la orden (`PUT /store/orders/:id/editor`): el
+   * carrito espejo vuelve a coincidir con ella y «Imprimir ticket» imprime de
+   * nuevo la orden guardada.
+   */
+  markSaved(): void {
+    const current = this.cartState();
+    if (!current.hasUnsavedChanges) return;
+    this.cartState.set({ ...current, hasUnsavedChanges: false });
+  }
+
+  /**
+   * QUI-1324 — marca como «sin guardar» el cambio local que el cajero hizo en
+   * el carrito espejo de una orden. El carrito libre no lleva marca. Las
+   * mutaciones que el servidor persiste al instante (agregar, quitar, precio)
+   * se resincronizan con `loadFromOrder` y no la necesitan; las automáticas
+   * (promociones, retención) tampoco la ponen.
+   */
+  private withUnsavedChanges(state: CartState): CartState {
+    return state.linkedOrderId != null ? { ...state, hasUnsavedChanges: true } : state;
   }
 
   /**
@@ -2165,12 +2189,12 @@ export class PosCartService {
       taxAmount: this.calculateItemTaxWithBase(item.product, item.unitPrice, taxMultiplier),
     };
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       items: updatedItems,
       summary: this.calculateSummary(updatedItems, currentState.appliedDiscounts),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     if (unitChanged && unitCode) {
@@ -2724,7 +2748,7 @@ export class PosCartService {
 
     const updatedDiscounts = [...withoutCoupon, newDiscount];
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       appliedDiscounts: updatedDiscounts,
       appliedCoupon: {
@@ -2736,7 +2760,7 @@ export class PosCartService {
       },
       summary: this.calculateSummary(currentState.items, updatedDiscounts),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     return of(newState);
@@ -2749,13 +2773,13 @@ export class PosCartService {
     const currentState = this.cartState();
     const withoutCoupon = currentState.appliedDiscounts.filter(d => !this.isCodeDiscount(d));
 
-    const newState: CartState = {
+    const newState: CartState = this.withUnsavedChanges({
       ...currentState,
       appliedDiscounts: withoutCoupon,
       appliedCoupon: undefined,
       summary: this.calculateSummary(currentState.items, withoutCoupon),
       updatedAt: new Date(),
-    };
+    });
 
     this.cartState.set(newState);
     return of(newState);
