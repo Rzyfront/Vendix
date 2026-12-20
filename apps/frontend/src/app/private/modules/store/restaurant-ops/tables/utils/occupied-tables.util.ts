@@ -46,6 +46,8 @@ export interface OccupiedTableCard {
   openedAt: number | null;
   /** `null` cuando el servidor no envía el resumen de la cuenta. */
   itemCount: number | null;
+  /** Platos pedidos que aún no se envían a cocina. */
+  toFire: number;
   inKitchen: number;
   toDeliver: number;
   /** `null` = el usuario no puede ver montos (cocina). */
@@ -60,6 +62,8 @@ export interface OccupiedZoneGroup {
   zone: string | null;
   label: string;
   cards: OccupiedTableCard[];
+  /** Cuántas mesas hay en cada estado presente en la zona. */
+  statuses: Array<{ id: OccupiedStatus; count: number }>;
 }
 
 export interface OccupiedStatusFilter {
@@ -109,6 +113,7 @@ export function buildOccupiedCards(tables: readonly Table[]): OccupiedTableCard[
       guestCount: session.guest_count,
       openedAt: Number.isNaN(openedAt) ? null : openedAt,
       itemCount: session.account?.item_count ?? null,
+      toFire: session.account?.to_fire_count ?? 0,
       inKitchen: session.account?.in_kitchen_count ?? 0,
       toDeliver: session.account?.to_deliver_count ?? 0,
       money: session.account?.money ?? null,
@@ -132,13 +137,23 @@ export function searchOccupiedCards(
 export function groupOccupiedCardsByZone(
   cards: readonly OccupiedTableCard[],
 ): OccupiedZoneGroup[] {
-  const groups = new Map<string | null, OccupiedZoneGroup>();
+  const groups = new Map<string | null, OccupiedTableCard[]>();
   for (const card of cards) {
     const group = groups.get(card.zone);
-    if (group) group.cards.push(card);
-    else groups.set(card.zone, { zone: card.zone, label: card.zone ?? 'Sin zona', cards: [card] });
+    if (group) group.push(card);
+    else groups.set(card.zone, [card]);
   }
-  return [...groups.values()].sort((a, b) => Number(a.zone === null) - Number(b.zone === null));
+  return [...groups]
+    .map(([zone, zoneCards]) => ({
+      zone,
+      label: zone ?? 'Sin zona',
+      cards: zoneCards,
+      statuses: STATUS_ORDER.map((id) => ({
+        id,
+        count: zoneCards.filter((card) => card.status === id).length,
+      })).filter((status) => status.count > 0),
+    }))
+    .sort((a, b) => Number(a.zone === null) - Number(b.zone === null));
 }
 
 /** «Todas (N)» y un filtro por cada estado presente (o el que esté elegido). */

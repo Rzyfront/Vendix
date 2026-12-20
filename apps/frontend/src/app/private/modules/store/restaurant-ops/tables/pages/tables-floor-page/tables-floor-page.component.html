@@ -142,6 +142,7 @@
         [loading]="isLoading()"
         [failed]="floorFailed()"
         (tableClicked)="onTableClick($event)"
+        (tableOptions)="openTableOptions($event)"
         (retry)="loadFloor()"
       />
     } @else if (isLoading()) {
@@ -183,6 +184,31 @@
     [table]="seatTable()"
     (isOpenChange)="closeSeatModal()"
     (seated)="onBookingSeated()"
+  />
+
+  <!-- QUI-1326 — engranaje de «Ocupadas»: acciones que ya existen para la mesa. -->
+  <app-modal
+    [isOpen]="isTableOptionsOpen()"
+    (isOpenChange)="isTableOptionsOpen.set($event)"
+    size="sm"
+    [title]="'Opciones de ' + (optionsTable()?.name ?? 'la mesa')"
+  >
+    <div class="flex flex-col gap-2">
+      <button type="button" class="flex w-full min-h-11 items-center gap-2.5 px-3 rounded-lg border border-border bg-surface text-left text-sm font-semibold text-text-primary hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" (click)="openTransfer()">
+        <app-icon name="arrow-right-left" [size]="16" /> Cambiar de mesa
+      </button>
+      <button type="button" class="flex w-full min-h-11 items-center gap-2.5 px-3 rounded-lg border border-border bg-surface text-left text-sm font-semibold text-text-primary hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" (click)="openOptionsStatus()">
+        <app-icon name="table" [size]="16" /> Cambiar estado de mesa
+      </button>
+    </div>
+  </app-modal>
+
+  <app-transfer-table-modal
+    [isOpen]="isTransferOpen()"
+    [table]="optionsTable()"
+    [tables]="tables()"
+    (isOpenChange)="isTransferOpen.set($event)"
+    (confirmed)="onTransferConfirmed($event)"
   />
 
   <app-quick-status-modal

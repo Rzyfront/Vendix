@@ -34,6 +34,7 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
+  ModalComponent,
   SpinnerComponent,
   StatsComponent,
   StickyHeaderActionButton,
@@ -47,6 +48,7 @@ import {
   TableStatus,
   OpenTableSessionDto,
   TableSession,
+  TransferResult,
 } from '../../interfaces';
 import { TablesService } from '../../services/tables.service';
 import {
@@ -58,6 +60,7 @@ import { OpenTableModalComponent } from '../../components/open-table-modal/open-
 import { SeatBookingModalComponent } from '../../components/seat-booking-modal/seat-booking-modal.component';
 import { QuickStatusModalComponent } from '../../components/quick-status-modal/quick-status-modal.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { TransferTableModalComponent } from '../../components/transfer-table-modal/transfer-table-modal.component';
 import { OccupiedTablesBoardComponent } from '../../components/occupied-tables-board/occupied-tables-board.component';
 import { buildOccupiedCards } from '../../utils/occupied-tables.util';
 import { tablesOpenedBy } from '../../utils/my-tables.util';
@@ -172,6 +175,8 @@ interface TablesStats {
     OpenTableModalComponent,
     SeatBookingModalComponent,
     QuickStatusModalComponent,
+    ModalComponent,
+    TransferTableModalComponent,
   ],
   templateUrl: './tables-floor-page.component.html',
   styleUrl: './tables-floor-page.component.scss',
@@ -286,6 +291,10 @@ export class TablesFloorPageComponent implements OnInit {
   readonly seatTable = signal<Table | null>(null);
   readonly isQuickStatusOpen = signal(false);
   readonly quickStatusTable = signal<Table | null>(null);
+  /** Mesa del engranaje de «Ocupadas» (menú de opciones y cambio de mesa). */
+  readonly optionsTable = signal<Table | null>(null);
+  readonly isTableOptionsOpen = signal(false);
+  readonly isTransferOpen = signal(false);
 
   /**
    * Live counts de mesas con sesión abierta, alimentados por el SSE
@@ -719,6 +728,34 @@ export class TablesFloorPageComponent implements OnInit {
     // Modal already closed itself; reload the floor map to reflect the
     // new status on every cell.
     this.closeQuickStatus();
+    this.loadFloor();
+  }
+
+  /** Engranaje de «Ocupadas»: las mismas acciones del menú «Opciones» de la cuenta. */
+  openTableOptions(t: Table): void {
+    this.optionsTable.set(t);
+    this.isTableOptionsOpen.set(true);
+  }
+
+  openTransfer(): void {
+    this.isTableOptionsOpen.set(false);
+    this.isTransferOpen.set(true);
+  }
+
+  openOptionsStatus(): void {
+    const t = this.optionsTable();
+    this.isTableOptionsOpen.set(false);
+    if (t) this.openQuickStatus(t);
+  }
+
+  /** El modal ya hizo el traslado y avisa sus propios errores. */
+  onTransferConfirmed(result: TransferResult): void {
+    this.isTransferOpen.set(false);
+    this.toastService.success(
+      result.mode === 'swap'
+        ? 'Cuentas intercambiadas entre mesas'
+        : 'Cuenta trasladada a la mesa de destino',
+    );
     this.loadFloor();
   }
 

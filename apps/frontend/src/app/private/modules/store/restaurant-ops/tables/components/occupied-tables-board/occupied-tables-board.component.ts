@@ -25,7 +25,7 @@ import {
 /**
  * QUI-1326 — «Ocupadas»: las mesas con cuenta abierta en tarjetas, con el
  * lenguaje visual de Servicios › Estaciones (filtros por estado, secciones por zona y
- * tarjetas con «Ver cuenta»).
+ * tarjetas con «Ver cuenta» y engranaje).
  */
 @Component({
   selector: 'app-occupied-tables-board',
@@ -47,7 +47,10 @@ export class OccupiedTablesBoardComponent {
   readonly loading = input(false);
   readonly failed = input(false);
 
+  /** Abrir la cuenta: tocar la tarjeta o «Ver cuenta». */
   readonly tableClicked = output<Table>();
+  /** Engranaje: opciones rápidas de la mesa. */
+  readonly tableOptions = output<Table>();
   readonly retry = output<void>();
 
   /** Un solo reloj por segundo para los cronómetros de todas las tarjetas. */
@@ -83,6 +86,12 @@ export class OccupiedTablesBoardComponent {
 
   elapsed(openedAt: number): string {
     return formatClockDuration(this.now() - openedAt);
+  }
+
+  /** Teclado sobre la tarjeta; sin `preventDefault`, Espacio desplaza la página. */
+  openFromKeyboard(event: Event, table: Table): void {
+    event.preventDefault();
+    this.tableClicked.emit(table);
   }
 
   clearFilters(): void {

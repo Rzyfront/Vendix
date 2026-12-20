@@ -101,7 +101,7 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     expect(cards.length).toBe(3);
     for (const piece of [
       'Mesa 2', 'Terraza', 'Señora de rojo', 'Mesero: Luisa Pérez', 'Lista para cobrar',
-      'Personas2', 'Productos3', 'Total$50000', 'Saldo pendiente$50000',
+      'Personas2/4', 'Productos3', 'Total$50000', 'Saldo pendiente$50000',
     ]) {
       expect(cards[0]).toContain(piece);
     }
@@ -176,18 +176,21 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     const zones = () =>
       Array.from(el().querySelectorAll('[data-testid="occupied-zone"]')).map((node) => [
         node.querySelector('h2')?.textContent?.trim(),
-        node.querySelector('app-badge')?.textContent?.replace(/\s+/g, ' ').trim(),
+        node.querySelector('h2 + p')?.textContent?.replace(/\s+/g, ' ').trim(),
+        Array.from(node.querySelectorAll('[data-testid="occupied-zone-status"]')).map((chip) =>
+          chip.textContent?.replace(/\s+/g, ' ').trim(),
+        ),
         node.querySelectorAll('[data-testid="occupied-card"]').length,
       ]);
     expect(zones()).toEqual([
-      ['Terraza', '1 mesa', 1],
-      ['Salón', '2 mesas', 2],
-      ['Sin zona', '2 mesas', 2],
+      ['Terraza', '1 mesa', ['1 Lista para cobrar'], 1],
+      ['Salón', '2 mesas', ['1 En cocina', '1 Pago parcial'], 2],
+      ['Sin zona', '2 mesas', ['2 Lista para cobrar'], 2],
     ]);
 
     fixture.componentInstance.search.set('mesa 3');
     await fixture.whenStable();
-    expect(zones()).toEqual([['Salón', '1 mesa', 1]]);
+    expect(zones()).toEqual([['Salón', '1 mesa', ['1 En cocina'], 1]]);
   });
 
   it('el buscador sigue a la vista con su texto aunque se cierre la última mesa', async () => {
@@ -233,15 +236,75 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     expect(meta.partial.variant).toBe('warning');
   });
 
-  it('el pie «Ver cuenta» es el único botón de la tarjeta y emite su mesa', async () => {
-    await show(TABLES);
-    const buttons = el().querySelectorAll('[data-testid="occupied-card"] button');
-    expect(buttons.length).toBe(3);
-    expect(buttons[0].textContent).toContain('Ver cuenta');
-    const clicked: number[] = [];
-    fixture.componentInstance.tableClicked.subscribe((t) => clicked.push(t.id));
-    (el().querySelector('[aria-label="Ver cuenta de Mesa 2"]') as HTMLElement).click();
-    expect(clicked).toEqual([2]);
+  describe('abrir la cuenta y opciones', () => {
+    let opened: number[];
+    let options: number[];
+    const find = (selector: string) => el().querySelector(selector) as HTMLElement;
+
+    beforeEach(async () => {
+      await show(TABLES);
+      opened = [];
+      options = [];
+      fixture.componentInstance.tableClicked.subscribe((t) => opened.push(t.id));
+      fixture.componentInstance.tableOptions.subscribe((t) => options.push(t.id));
+    });
+
+    it('el pie lleva «Ver cuenta» y el engranaje de opciones', () => {
+      const buttons = find('[data-testid="occupied-card"]').querySelectorAll('button');
+      expect(Array.from(buttons).map((b) => b.getAttribute('aria-label'))).toEqual([
+        'Ver cuenta de Mesa 2',
+        'Opciones de Mesa 2',
+      ]);
+      expect(buttons[0].textContent).toContain('Ver cuenta');
+    });
+
+    it('tocar la tarjeta abre la cuenta una sola vez, por dentro o por el borde', () => {
+      find('[data-testid="occupied-card-open"] span').click();
+      expect(opened).toEqual([2]);
+      find('[data-testid="occupied-card"]').click();
+      expect(opened).toEqual([2, 2]);
+    });
+
+    it('«Ver cuenta» abre la cuenta una sola vez', () => {
+      find('[aria-label="Ver cuenta de Mesa 2"]').click();
+      expect(opened).toEqual([2]);
+      expect(options).toEqual([]);
+    });
+
+    it('el engranaje pide las opciones y no abre la cuenta', () => {
+      find('[aria-label="Opciones de Mesa 2"]').click();
+      expect(options).toEqual([2]);
+      expect(opened).toEqual([]);
+    });
+
+    it('con el teclado, Enter y Espacio abren la cuenta; en los botones del pie no', () => {
+      const card = find('[data-testid="occupied-card-open"]');
+      expect(card.getAttribute('role')).toBe('button');
+      expect(card.tabIndex).toBe(0);
+      expect(card.querySelector('button')).toBeNull();
+      const press = (target: HTMLElement, key: string) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(press(card, 'Enter')).toBeTrue();
+      expect(press(card, ' ')).toBeTrue();
+      expect(opened).toEqual([2, 2]);
+      press(find('[aria-label="Opciones de Mesa 2"]'), 'Enter');
+      expect(opened).toEqual([2, 2]);
+    });
+  });
+
+  it('muestra personas sobre capacidad y lo que falta enviar a cocina', async () => {
+    await show([
+      table(2, {}, { account: account({ to_fire_count: 2 }) }),
+      table(3, { capacity: null }, { guest_count: null }),
+    ]);
+    const cards = texts('occupied-card');
+    expect(cards[0]).toContain('Personas2/4');
+    expect(cards[0]).toContain('Sin enviar a cocina2');
+    expect(cards[1]).toContain('Personas—/∞');
+    expect(cards[1]).not.toContain('Sin enviar a cocina');
   });
 
   it('sin permiso para ver montos, la tarjeta no pinta total ni saldo', async () => {

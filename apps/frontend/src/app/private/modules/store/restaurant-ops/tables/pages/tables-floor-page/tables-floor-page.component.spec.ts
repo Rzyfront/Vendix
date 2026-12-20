@@ -395,6 +395,36 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
     expect(page.visibleTables().map((t) => t.id)).toEqual([2, 5]);
   });
 
+  it('el engranaje de «Ocupadas» ofrece cambiar de mesa o de estado, sin abrir la cuenta', () => {
+    const page = fixture.componentInstance;
+    const navigate = spyOn(TestBed.inject(Router), 'navigate');
+
+    page.openTableOptions(FLOOR[2]);
+    expect(page.isTableOptionsOpen()).toBeTrue();
+    page.openOptionsStatus();
+    expect(page.isTableOptionsOpen()).toBeFalse();
+    expect(page.isQuickStatusOpen()).toBeTrue();
+    expect(page.quickStatusTable()?.id).toBe(3);
+
+    page.openTableOptions(FLOOR[1]);
+    page.openTransfer();
+    expect(page.isTableOptionsOpen()).toBeFalse();
+    expect(page.isTransferOpen()).toBeTrue();
+    expect(page.optionsTable()?.id).toBe(2);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('al confirmar el cambio de mesa, avisa y relee el plano', () => {
+    const page = fixture.componentInstance;
+    const reload = spyOn(tablesService, 'getFloorMap').and.callThrough();
+    page.openTableOptions(FLOOR[1]);
+    page.openTransfer();
+    page.onTransferConfirmed({ mode: 'swap', source_session: MY_SESSION, target_session: null });
+    expect(page.isTransferOpen()).toBeFalse();
+    expect(toast.success).toHaveBeenCalledWith('Cuentas intercambiadas entre mesas');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it('recuerda la pestaña al volver a entrar', () => {
     fixture.componentInstance.onTabChanged('mine');
     const again = TestBed.createComponent(TablesFloorPageComponent);
