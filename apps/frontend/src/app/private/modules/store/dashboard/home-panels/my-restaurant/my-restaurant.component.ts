@@ -42,14 +42,16 @@ type RestaurantHalf = 'tables' | 'orders';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (split()) {
-      <app-scrollable-tabs
-        class="mb-2 block shrink-0 lg:hidden"
-        size="sm"
-        ariaLabel="Mesas u órdenes"
-        [tabs]="halves"
-        [activeTab]="half()"
-        (tabChange)="selectHalf($event)"
-      />
+      <!-- El display va en este div: el host de las pestañas fija el suyo. -->
+      <div class="mb-2 shrink-0 lg:hidden" data-testid="my-restaurant-tabs">
+        <app-scrollable-tabs
+          size="sm"
+          ariaLabel="Mesas u órdenes"
+          [tabs]="halves"
+          [activeTab]="half()"
+          (tabChange)="selectHalf($event)"
+        />
+      </div>
     }
     <div
       class="grid min-h-0 flex-1 grid-cols-1 gap-3"

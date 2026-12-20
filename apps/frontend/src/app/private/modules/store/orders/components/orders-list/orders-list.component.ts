@@ -260,8 +260,10 @@ export class OrdersListComponent {
   private readonly hydrationRetries = new Map<number, number>();
   private readonly hydrationRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private listLoadGeneration = 0;
-  /** QUI-1328 — llegó un evento durante una carga visible. */
+  /** QUI-1328 — llegó un evento durante otra carga: se relee al terminar. */
   private liveReloadPending = false;
+  /** QUI-1328 — hay una relectura en vivo en curso; nunca dos a la vez. */
+  private liveReloadInFlight = false;
   readonly canShowKitchenFire = computed(
     () =>
       this.isRestaurant() &&
@@ -697,21 +699,37 @@ export class OrdersListComponent {
   /**
    * QUI-1328 — columnas de la tabla incrustada: las que sirven para atender el
    * servicio. Todas con prioridad 1 para que `app-table` no oculte ninguna en
-   * pantallas angostas (ahí se desplaza la tabla por dentro).
+   * pantallas angostas (ahí se desplaza la tabla por dentro). Orden y montos
+   * nunca se parten: el ancho que sobra o falta lo absorbe Cliente, que corta
+   * con puntos suspensivos.
    */
   readonly embeddedColumns = computed<TableColumn[]>(() => {
-    const labels: Record<string, string> = {
-      order_number: 'Orden',
-      customer_name: 'Cliente',
-      mesa: 'Mesa',
-      list_state: 'Estado',
-      net_total: 'Total',
-      pending_balance: 'Saldo',
+    const money = 'whitespace-nowrap tabular-nums';
+    const overrides: Record<string, Partial<TableColumn>> = {
+      order_number: { label: 'Orden', cellClass: () => 'whitespace-nowrap' },
+      customer_name: {
+        label: 'Cliente',
+        width: '100%', // `app-table` lo pinta como la clase w-[100%].
+        cellClass: () => 'w-20 !min-w-full truncate',
+      },
+      mesa: {
+        label: 'Mesa',
+        // La zona se corta solo donde la mitad es angosta.
+        cellClass: () => 'max-w-20 truncate sm:max-w-40 lg:max-w-20 2xl:max-w-40',
+      },
+      list_state: { label: 'Estado' },
+      net_total: { label: 'Total', align: 'right', cellClass: () => money },
+      pending_balance: {
+        label: 'Saldo',
+        align: 'right',
+        cellClass: (value: unknown) =>
+          `${money} ${Number(value) > 0 ? 'font-semibold text-warning' : 'text-text-secondary'}`,
+      },
     };
     const byKey = new Map(this.columns().map((column) => [column.key, column]));
-    return Object.keys(labels).flatMap((key) => {
+    return Object.keys(overrides).flatMap((key) => {
       const column = byKey.get(key);
-      return column ? [{ ...column, label: labels[key], priority: 1 }] : [];
+      return column ? [{ ...column, ...overrides[key], priority: 1 }] : [];
     });
   });
 
@@ -1147,7 +1165,7 @@ export class OrdersListComponent {
    * curso pudo salir antes del evento: se relee al terminar.
    */
   private reloadLive(): void {
-    if (this.loading()) {
+    if (this.loading() || this.liveReloadInFlight) {
       this.liveReloadPending = true;
       return;
     }
@@ -1650,15 +1668,15 @@ export class OrdersListComponent {
   loadOrders(opts: { silent?: boolean } = {}): void {
     const silent = opts.silent === true;
     const generation = ++this.listLoadGeneration;
-    if (!silent) this.loading.set(true);
+    if (silent) this.liveReloadInFlight = true;
+    else this.loading.set(true);
 
     this.ordersService
       .getOrders(this._filters)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
-          // Una carga posterior (filtro, página) ya reemplazó esta relectura.
-          if (silent && generation !== this.listLoadGeneration) return;
+          if (this.isStaleLoad(generation, silent)) return;
           this.loadedAt = Date.now();
           // Unwrap ResponseService wrapper if present
           const paginatedData = response.data || response;
@@ -1755,8 +1773,12 @@ export class OrdersListComponent {
           this.flushLiveReload();
         },
         error: (error: any) => {
+          if (this.isStaleLoad(generation, silent)) return;
           // Relectura en vivo: queda lo que ya se veía y el próximo evento reintenta.
-          if (silent) return;
+          if (silent) {
+            this.flushLiveReload();
+            return;
+          }
           console.error('Error loading orders:', error);
           this.toastService.error('Failed to load orders. Please try again.');
           this.loading.set(false);
@@ -1764,6 +1786,17 @@ export class OrdersListComponent {
           this.flushLiveReload();
         },
       });
+  }
+
+  /**
+   * Cierra una carga y dice si ya la reemplazó otra más nueva (filtro, página):
+   * su respuesta o su error se descartan, aunque llegue de última.
+   */
+  private isStaleLoad(generation: number, silent: boolean): boolean {
+    if (silent) this.liveReloadInFlight = false;
+    if (generation === this.listLoadGeneration) return false;
+    this.flushLiveReload();
+    return true;
   }
 
   private flushLiveReload(): void {

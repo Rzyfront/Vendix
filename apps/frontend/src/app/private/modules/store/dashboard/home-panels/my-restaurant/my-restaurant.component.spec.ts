@@ -60,6 +60,18 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
     await fixture.whenStable();
   });
 
+  /** `display` calculado con la ventana a ese ancho (el marco de Karma). */
+  const frame = window.frameElement as HTMLElement | null;
+  const frameWidth = frame?.style.width ?? '';
+  const displayAt = (width: number, id: string): string => {
+    frame!.style.width = `${width}px`;
+    expect(window.innerWidth).toBe(width);
+    return getComputedStyle(q(id)!).display;
+  };
+  afterEach(() => {
+    if (frame) frame.style.width = frameWidth;
+  });
+
   const child = <T>(type: new () => T): T =>
     fixture.debugElement.query((el) => el.componentInstance instanceof type)
       .componentInstance as T;
@@ -72,6 +84,15 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
     expect(child(OrdersStubComponent).embedded).toBeTrue();
     expect(child(OrdersStubComponent).canCreateKitchenFire()).toBeTrue();
     expect(child(OrdersStubComponent).canBulkOperations()).toBeFalse();
+  });
+
+  it('la barra de pestañas solo se ve por debajo de 1024 px (display calculado)', () => {
+    expect(displayAt(1024, 'tabs')).toBe('none');
+    expect(displayAt(1440, 'tabs')).toBe('none');
+    expect(displayAt(1023, 'tabs')).toBe('block');
+    // Con las pestañas ocultas se ven las dos mitades; si no, solo la elegida.
+    expect(displayAt(1024, 'orders')).toBe('flex');
+    expect(displayAt(1023, 'orders')).toBe('none');
   });
 
   it('en angosto cambia de mitad con las pestañas sin desmontar la otra', async () => {

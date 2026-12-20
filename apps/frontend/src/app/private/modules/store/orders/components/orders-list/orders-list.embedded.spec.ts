@@ -236,6 +236,51 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     expect(component.orders().map((o) => o.id)).toEqual([8]);
   });
 
+  it('al cambiar rápido de chip descarta la respuesta vieja, también si falla', () => {
+    for (const settle of [
+      (r: Subject<unknown>) => r.next({ data: { data: [row(1)], pagination: { total: 1 } } }),
+      (r: Subject<unknown>) => r.error(new Error('offline')),
+    ]) {
+      const slow = new Subject<unknown>();
+      getOrders.and.returnValue(slow);
+      component.setQuickFilter('unpaid');
+      const current = new Subject<unknown>();
+      getOrders.and.returnValue(current);
+      component.setQuickFilter('all');
+
+      settle(slow);
+      expect(component.loading()).toBeTrue();
+      expect(toast.error).not.toHaveBeenCalled();
+
+      current.next({ data: { data: [row(8), row(9)], pagination: { total: 2 } } });
+      expect(component.loading()).toBeFalse();
+      expect(component.orders().map((o) => o.id)).toEqual([8, 9]);
+      expect(component.totalItems()).toBe(2);
+    }
+  });
+
+  it('con eventos seguidos y red lenta hay una sola relectura en vuelo, se aplica y luego otra', () => {
+    getOrders.calls.reset();
+    const first = new Subject<unknown>();
+    getOrders.and.returnValue(first);
+    liveEvent();
+    liveEvent();
+    liveEvent();
+    expect(getOrders).toHaveBeenCalledTimes(1);
+
+    const second = new Subject<unknown>();
+    getOrders.and.returnValue(second);
+    first.next({ data: { data: [row(3)], pagination: { total: 1 } } });
+    expect(component.orders().map((o) => o.id)).toEqual([3]);
+    expect(getOrders).toHaveBeenCalledTimes(2);
+
+    second.error(new Error('offline'));
+    getOrders.and.callFake(() => page([row(4)]));
+    liveEvent();
+    expect(getOrders).toHaveBeenCalledTimes(3);
+    expect(component.orders().map((o) => o.id)).toEqual([4]);
+  });
+
   it('si la relectura falla conserva lo visible, sin avisos', () => {
     getOrders.and.returnValue(throwError(() => new Error('offline')));
     liveEvent();
@@ -262,5 +307,123 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
     expect(getOrders).toHaveBeenCalledTimes(1);
     fixture.destroy();
     expect(sse.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  describe('medidas de la mitad angosta', () => {
+    const el = (): HTMLElement => fixture.nativeElement;
+    const lines = (node: Element): number => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set(Array.from(range.getClientRects(), (r) => Math.round(r.top))).size;
+    };
+    const cells = (column: number): HTMLElement[] =>
+      Array.from(el().querySelectorAll(`tbody td:nth-child(${column}) .cell-content`));
+
+    // Karma carga como global la hoja sin encapsular del listado de la
+    // organización (`.bg-surface { width: 100% }`, `* { overflow-x: hidden }`);
+    // el panel de la tienda no la trae y deformaría las medidas.
+    let foreign: CSSStyleSheet[] = [];
+    const isForeign = (sheet: CSSStyleSheet): boolean =>
+      Array.from(sheet.cssRules).some(
+        (rule) =>
+          rule instanceof CSSStyleRule &&
+          rule.selectorText === '.bg-surface' &&
+          rule.style.width === '100%',
+      );
+
+    const LONG_NAME = 'Distribuidora Internacional de Alimentos del Caribe S.A.S.';
+
+    beforeEach(async () => {
+      getOrders.and.callFake(() =>
+        page(
+          Array.from({ length: 20 }, (_, i) => ({
+            ...row(i + 1, 1250000),
+            order_number: `ORD-2026-00${i + 10}`,
+            net_total: 1250000,
+            users: { legal_name: LONG_NAME },
+          })),
+          60,
+        ),
+      );
+      foreign = Array.from(document.styleSheets).filter(isForeign);
+      for (const sheet of foreign) sheet.disabled = true;
+      component.loadOrders();
+      const currency = TestBed.inject(CurrencyFormatService) as unknown as {
+        format: (v: number) => string;
+      };
+      currency.format = () => '$1.250.000';
+      // 398 px: una mitad de «Mi restaurante» con la ventana en 1024 px.
+      Object.assign(el().style, { width: '398px', height: '420px' });
+      TestBed.tick();
+      for (let i = 0; i < 60 && cells(1).length === 0; i++) {
+        await new Promise((done) => requestAnimationFrame(done));
+        TestBed.tick();
+      }
+    });
+
+    afterEach(() => {
+      for (const sheet of foreign) sheet.disabled = false;
+    });
+
+    it('orden, total y saldo van en una línea, los montos a la derecha; cede Cliente', () => {
+      expect(cells(1).length).toBe(20);
+      for (const column of [1, 2, 5, 6]) {
+        for (const cell of cells(column)) expect(lines(cell)).toBe(1);
+      }
+      for (const column of [5, 6]) {
+        const cell = cells(column)[0];
+        expect(cell.textContent?.trim()).toBe('$1.250.000');
+        expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
+        expect(getComputedStyle(cell).textAlign).toBe('right');
+        expect(getComputedStyle(cell).fontVariantNumeric).toContain('tabular-nums');
+      }
+      const client = cells(2)[0];
+      expect(client.textContent?.trim()).toBe(LONG_NAME);
+      expect(client.scrollWidth).toBeGreaterThan(client.clientWidth);
+      expect(getComputedStyle(client).textOverflow).toBe('ellipsis');
+    });
+
+    it('un solo contenedor se desplaza en los dos ejes y los títulos quedan fijos', () => {
+      const scroller = el().querySelector<HTMLElement>('.table-container')!;
+      const top = scroller.getBoundingClientRect().top;
+      expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+      expect(scroller.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        el().getBoundingClientRect().bottom,
+      );
+      scroller.scrollTop = 300;
+      expect(scroller.scrollTop).toBe(300);
+      expect(
+        Math.abs(el().querySelector('thead th')!.getBoundingClientRect().top - top),
+      ).toBeLessThanOrEqual(2);
+      // Ningún ancestro dentro del listado se desplaza también.
+      for (let p = scroller.parentElement!; p !== el(); p = p.parentElement!) {
+        expect(p.scrollHeight).toBeLessThanOrEqual(p.clientHeight + 1);
+      }
+    });
+
+    it('la barra queda en una línea, con todos los controles del mismo alto', () => {
+      const bar = el().querySelector('[data-testid="orders-embedded-bar"]')!;
+      const controls = [
+        ...chips(),
+        bar.querySelector('.inputsearch-wrapper')!,
+        ...Array.from(bar.querySelectorAll('.options-dropdown-trigger')),
+      ].map((node) => node.getBoundingClientRect());
+      expect(controls.length).toBe(6);
+      expect(new Set(controls.map((r) => Math.round(r.height))).size).toBe(1);
+      expect(new Set(controls.map((r) => Math.round(r.top))).size).toBe(1);
+      expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth);
+    });
+
+    it('en tablet el panel de Filtros se ancla a la derecha y no se sale', () => {
+      Object.assign(el().style, { position: 'fixed', right: '0', top: '0' });
+      spyOnProperty(window, 'innerWidth', 'get').and.returnValue(800);
+      el().querySelector<HTMLElement>('.filters-trigger')!.click();
+      TestBed.tick();
+      const panel = el().querySelector<HTMLElement>('.filters-dropdown')!;
+      expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(
+        el().getBoundingClientRect().right,
+      );
+      expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+    });
   });
 });

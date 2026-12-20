@@ -256,7 +256,7 @@
   font-weight: var(--fw-medium);
   border-radius: var(--radius-pill);
   text-align: center;
-  white-space: normal; // Long multi-word badges may wrap between words...
+  white-space: var(--table-badge-white-space, normal); // Long multi-word badges may wrap between words...
   // ...but never inside a word: `break-word` let the table shrink the column
   // to one letter and split "Publicado" into "Publicad / o".
   word-break: normal;

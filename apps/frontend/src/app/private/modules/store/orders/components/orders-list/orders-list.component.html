@@ -1,9 +1,12 @@
 @if (embedded) {
 <!-- QUI-1328 — incrustado («Mi restaurante»): una barra y siempre tabla. -->
 <div class="flex h-full min-h-0 flex-col" data-testid="orders-embedded">
-  <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1.5">
+  <div
+    class="orders-embedded-bar flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5 sm:flex-nowrap"
+    data-testid="orders-embedded-bar"
+  >
     <div
-      class="flex max-w-full items-center gap-1 overflow-x-auto"
+      class="scrollbar-none flex min-w-0 max-w-full basis-full items-center gap-1 overflow-x-auto sm:basis-auto"
       role="group"
       aria-label="Filtros rápidos de órdenes"
     >
@@ -11,7 +14,7 @@
         <button
           type="button"
           data-testid="orders-quick-filter"
-          class="inline-flex min-h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:min-h-8"
+          class="inline-flex h-[var(--orders-control-h)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
           [class]="quickFilter() === option.id
             ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
             : 'border-border bg-surface text-text-secondary hover:text-text-primary'"
@@ -26,9 +29,9 @@
       }
     </div>
     <app-inputsearch
-      class="min-w-40 flex-1 basis-40"
+      class="min-w-24 flex-1 basis-24"
       size="sm"
-      placeholder="Buscar órdenes..."
+      placeholder="Buscar..."
       ariaLabel="Buscar órdenes"
       [debounceTime]="500"
       [ngModel]="searchTerm()"
@@ -36,6 +39,8 @@
     ></app-inputsearch>
     <app-options-dropdown
       class="shrink-0"
+      [iconOnly]="true"
+      [panelFit]="true"
       [filters]="filterConfigs()"
       [filterValues]="filterValues()"
       [actions]="dropdownActions()"
@@ -46,14 +51,15 @@
     ></app-options-dropdown>
   </div>
 
-  <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+  <div class="min-h-0 flex-1">
     @if (loading()) {
-      <div class="p-6 text-center" role="status">
+      <div class="h-full overflow-y-auto p-6 text-center" role="status">
         <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
         <p class="mt-2 text-sm text-text-secondary">Cargando órdenes...</p>
       </div>
     } @else if (orders().length === 0) {
       <app-empty-state
+        class="block h-full overflow-y-auto"
         icon="shopping-bag"
         size="sm"
         [title]="getEmptyStateTitle()"
@@ -63,13 +69,16 @@
         (clearFiltersClick)="clearFilters()"
       ></app-empty-state>
     } @else {
-      <div class="orders-embedded-table p-2">
+      <!-- Un solo contenedor se desplaza en los dos ejes (el de `app-table`):
+           los títulos quedan fijos y la barra horizontal siempre a la vista. -->
+      <div class="orders-embedded-table h-full">
         <app-table
+          class="block h-full"
           [data]="orders()"
           [columns]="embeddedColumns()"
           [actions]="actions"
           size="sm"
-          customClasses="table-scrollable"
+          customClasses="table-scrollable max-h-full !overflow-auto !rounded-none !border-0 !shadow-none"
           rowLabelKey="order_number"
           [sortable]="true"
           [rowClass]="rowClassFn"
