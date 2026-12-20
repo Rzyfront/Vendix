@@ -1681,6 +1681,11 @@ export class PosComponent {
       return true;
     }
 
+    // Selector de adiciones: vive en el catálogo y no usa app-modal.
+    if (this.productSelectionList().some((c) => c.optionSelector() !== null)) {
+      return true;
+    }
+
     // Inspección en el DOM para modales hijos o modales globales:
     if (typeof document !== 'undefined') {
       // Modales con app-modal (notas de orden, notas de ítem, cupones, etc.)
