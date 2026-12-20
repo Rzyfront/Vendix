@@ -13,6 +13,7 @@ import {
 } from '../../bulk-import/handlers/product-tree.util';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import type { ProductsBulkService } from '../../products/products-bulk.service';
+import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import {
@@ -176,7 +177,7 @@ const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
   { key: 'brand_name', label: 'Marca', type: 'reference', max_length: 100 },
   { key: 'category_names', label: 'Categorías', type: 'reference', description: 'Varias separadas por coma.' },
   { key: 'description', label: 'Descripción', type: 'text' },
-  { key: 'product_type', label: 'Tipo de producto', type: 'string', description: '«Servicio» crea un servicio; cualquier otro valor, un producto físico.' },
+  { key: 'product_type', label: 'Tipo de producto', type: 'string', description: '«Servicio» crea un servicio y «Preparado», un plato (solo restaurantes); cualquier otro valor, un producto físico.' },
   { key: 'track_inventory', label: 'Controla inventario', type: 'boolean' },
   { key: 'is_on_sale', label: 'En oferta', type: 'boolean' },
   { key: 'sale_price', label: 'Precio de oferta', type: 'money' },
@@ -220,7 +221,7 @@ export const PRODUCTS_IMPORT_RELATIONS: readonly RelationSpec[] = [
   { field: 'category_names', target: 'categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'ask_create' },
   { field: 'brand_name', target: 'brands', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
   { field: 'tax_category_names', target: 'tax_categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'error' },
-  { field: 'supplier_name', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'create' },
+  { field: 'supplier_name', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
 ];
 
 /** Movements of the products target (u0-03 catalogue). */
@@ -498,7 +499,7 @@ function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]
 }
 
 /** Variant label of a message: its attribute values («XL»), else SKU or name. */
-function variantLabel(variant: { attributes?: unknown; sku?: unknown; name?: unknown }): string {
+function variantLabel(variant: Record<string, unknown>): string {
   const attrs = variant.attributes;
   if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
     const values = Object.values(attrs as Record<string, unknown>)
@@ -2353,6 +2354,10 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     delete payload.brand_name;
     delete payload.category_names;
     delete payload.tax_category_names;
+    // The writer rejects a type it does not know (QUI-1274). Files of other
+    // systems bring their own («simple», «variable»): as before, the row loads
+    // without it (new product: physical; existing one: keeps its type).
+    if (parseProductTypeCell(payload.product_type) === null) delete payload.product_type;
     if (Array.isArray(payload.variants)) {
       payload.variants = (payload.variants as Record<string, unknown>[]).map((v) => {
         const { stock_quantity: _stock, ...rest } = v;
