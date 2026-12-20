@@ -63,3 +63,73 @@ describe('PrintFiscalGateService.resolvePosPrintTarget — order → document', 
     expect(findFirst).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * QUI-1324 — «Imprimir ticket» rotula «Pre-cuenta» el tiquete POS de una
+ * cuenta que todavía no se ha pagado; pagada (o a crédito) sale sin rótulo.
+ */
+describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
+  const STORE = 3;
+  const ORDER = 4312;
+
+  function build(order: Record<string, unknown> | null | Error) {
+    const findFirst =
+      order instanceof Error
+        ? jest.fn().mockRejectedValue(order)
+        : jest.fn().mockResolvedValue(order);
+    const storePrisma = { orders: { findFirst } } as any;
+    const orgPrisma = { withoutScope: () => ({ dian_configurations: { findMany: jest.fn() } }) } as any;
+    const readiness = { resolveOwnSoftwareConfig: jest.fn() } as any;
+    return { service: new PrintFiscalGateService(storePrisma, orgPrisma, readiness), findFirst };
+  }
+
+  const openOrder = (payments: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) => ({
+    state: 'created',
+    payment_form: '1',
+    grand_total: '58000.00',
+    payments,
+    ...extra,
+  });
+
+  it('is pending when the account has no settled payment', async () => {
+    const { service, findFirst } = build(openOrder([]));
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
+    const args = findFirst.mock.calls[0][0];
+    expect(args.where).toEqual({ id: ORDER, store_id: STORE });
+    expect(args.select.payments.where).toEqual({
+      state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
+    });
+  });
+
+  it('is pending while a partial payment leaves balance', async () => {
+    const { service } = build(openOrder([{ amount: '20000.00', withheld_amount: '0' }]));
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(true);
+  });
+
+  it('is not pending once the settled payments cover the total', async () => {
+    const { service } = build(openOrder([{ amount: '58000.00', withheld_amount: '0' }], { state: 'finished' }));
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+
+  it('counts the withholding the customer practiced as paid', async () => {
+    const { service } = build(openOrder([{ amount: '56550.00', withheld_amount: '1450.00' }]));
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+
+  it('never marks a credit sale, a cancelled or refunded order, or a missing order', async () => {
+    for (const order of [
+      openOrder([], { payment_form: '2' }),
+      openOrder([], { state: 'cancelled' }),
+      openOrder([], { state: 'refunded' }),
+      null,
+    ]) {
+      const { service } = build(order);
+      await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+    }
+  });
+
+  it('prints without the label when the payment read fails', async () => {
+    const { service } = build(new Error('db down'));
+    await expect(service.isOrderPaymentPending(STORE, ORDER)).resolves.toBe(false);
+  });
+});

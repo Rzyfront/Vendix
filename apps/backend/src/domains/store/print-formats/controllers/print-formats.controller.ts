@@ -271,12 +271,21 @@ export class PrintFormatsController {
             orderId: dto.document_id,
           });
 
+    // QUI-1324 — sólo el tiquete POS de una orden puede ser pre-cuenta; la FE
+    // nunca se rotula.
+    const paymentPending =
+      dto.document_type !== ResolveDocumentTypeEnum.POS_INVOICE &&
+      target.formatType === ('pos_sale_ticket' as print_format_type_enum)
+        ? await this.fiscalGate.isOrderPaymentPending(storeId, dto.document_id)
+        : false;
+
     const payload: ResolvedPrintDocumentDto = {
       format_type: target.formatType,
       document_id: target.documentId,
       engine: dto.engine ?? 'html',
       reason: target.reason,
       requires_invoice_emission: target.requiresInvoiceEmission,
+      payment_pending: paymentPending,
     };
     return this.responseService.success(payload);
   }

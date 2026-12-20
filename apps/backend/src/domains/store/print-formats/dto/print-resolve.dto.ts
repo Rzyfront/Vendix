@@ -54,4 +54,12 @@ export class ResolvedPrintDocumentDto {
    * orquestador del flujo que primero debe gatillar la emisión.
    */
   requires_invoice_emission: boolean;
+  /**
+   * QUI-1324 — TRUE cuando el destino es el tiquete POS de una orden que
+   * todavía no está pagada (sin crédito, ni cancelada ni reembolsada). El
+   * botón «Imprimir ticket» (detalle de la orden, POS y mesa) rotula ese
+   * tiquete con un «Pre-cuenta» pequeño. Ausente/false = cuenta pagada o
+   * destino FE: el tiquete sale como siempre.
+   */
+  payment_pending?: boolean;
 }
