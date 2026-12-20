@@ -813,6 +813,8 @@ export interface AssignOrderToTableDto {
   order_id: number;
   target_table_id: number;
   expected_shipping_cost?: number;
+  /** Total mostrado en la confirmación; si cambió, el backend responde 409. */
+  expected_grand_total?: number;
 }
 
 export interface AssignOrderToTableResult {

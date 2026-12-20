@@ -71,6 +71,7 @@ import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
 import type { CancellationType } from './dto';
 import { AssignOrderToTableDto, ReassignTableSessionDto } from './dto/table-session.dto';
 import {
+  isOrderFullyPaid,
   planOrderTableAssignment,
   type OrderTableAssignmentPlan,
 } from './order-table-assignment.policy';
@@ -1984,6 +1985,15 @@ export class TableSessionsService {
               'El envío de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
             );
           }
+          if (
+            dto.expected_grand_total != null &&
+            Math.abs(Number(dto.expected_grand_total) - plan.new_grand_total) >= 0.01
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'El total de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
+            );
+          }
 
           const target = await tx.tables.findFirst({
             where: { id: dto.target_table_id, store_id: storeId },
@@ -2071,9 +2081,9 @@ export class TableSessionsService {
               sourceTable = source;
               mode = 'moved';
             } else {
-              const fullyPaid =
-                Number(order.total_paid ?? 0) > 0 &&
-                Number(order.remaining_balance ?? 0) <= 0;
+              // Misma definición que la política: la única orden con pagos
+              // que llega aquí es la cobrada por completo.
+              const fullyPaid = isOrderFullyPaid(order);
               const session = await tx.table_sessions.create({
                 data: {
                   store_id: storeId,
@@ -2173,7 +2183,16 @@ export class TableSessionsService {
                 to_label: null,
               });
             }
+            if (order.shipping_rate_id != null) {
+              changes.push({
+                field: 'shipping_rate_id',
+                from: order.shipping_rate_id,
+                to: null,
+              });
+            }
             if (plan.remove_shipping) {
+              const moneyOrNull = (v: unknown): number | null =>
+                v == null ? null : Number(v);
               changes.push(
                 { field: 'shipping_cost', from: plan.shipping_cost, to: 0 },
                 {
@@ -2181,7 +2200,29 @@ export class TableSessionsService {
                   from: plan.current_grand_total,
                   to: plan.new_grand_total,
                 },
+                {
+                  field: 'shipping_tax_amount',
+                  from: moneyOrNull(order.shipping_tax_amount),
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_amount,
+                },
+                {
+                  field: 'shipping_tax_type',
+                  from: order.shipping_tax_type ?? null,
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_type,
+                },
+                {
+                  field: 'shipping_tax_is_inclusive',
+                  from: order.shipping_tax_is_inclusive ?? null,
+                  to: null,
+                },
               );
+              if (plan.new_remaining_balance != null) {
+                changes.push({
+                  field: 'remaining_balance',
+                  from: moneyOrNull(order.remaining_balance),
+                  to: plan.new_remaining_balance,
+                });
+              }
             }
             if (plan.clear_shipping_address && order.shipping_address_id != null) {
               changes.push({
@@ -2287,6 +2328,20 @@ export class TableSessionsService {
     };
   }
 
+  /**
+   * Quitar el envío baja el total de la orden: exige `store:orders:update`,
+   * igual que `PATCH /orders/:id/shipping`. Permisos del contexto (nombres
+   * activos, `RequestContextInterceptor`); sin contexto ⇒ no (fail-closed).
+   */
+  private canEditOrderShipping(): boolean {
+    const ctx = RequestContextService.getContext();
+    if (!ctx) return false;
+    if (ctx.is_super_admin === true || (ctx.roles ?? []).includes('super_admin')) {
+      return true;
+    }
+    return (ctx.permissions ?? []).includes('store:orders:update');
+  }
+
   /** Lectura única (preview y escritura bajo lock) de lo que decide la política. */
   private async loadOrderTableAssignmentSnapshot(
     client: Prisma.TransactionClient,
@@ -2313,12 +2368,25 @@ export class TableSessionsService {
         shipping_method_id: true,
         shipping_rate_id: true,
         shipping_address_id: true,
+        shipping_tax_amount: true,
+        shipping_tax_type: true,
+        shipping_tax_is_inclusive: true,
+        dispatch_pool_at: true,
+        claimed_by_carrier_user_id: true,
         shipping_method: { select: { name: true } },
       },
     });
     if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
 
-    const [payments, dispatchNotes, paymentLinks, invoiceLocked, sessions] = await Promise.all([
+    const [
+      payments,
+      dispatchNotes,
+      paymentLinks,
+      invoiceLocked,
+      invoiceDraft,
+      openReceivable,
+      sessions,
+    ] = await Promise.all([
       client.payments.findMany({
         where: { order_id: order.id },
         select: { state: true },
@@ -2335,6 +2403,30 @@ export class TableSessionsService {
         client as unknown as Pick<StorePrismaService, 'invoices'>,
         order.id,
       ),
+      // Borrador de factura: ya tiene consecutivo y copia el envío; quitarlo
+      // lo dejaría desfasado (mismo set de tipos que `isOrderInvoiceLocked`).
+      client.invoices.findFirst({
+        where: {
+          order_id: order.id,
+          invoice_type: {
+            in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
+          },
+          status: 'draft',
+          financial_account_id: null,
+        },
+        select: { id: true },
+      }),
+      // Cartera abierta (mismo filtro que el cambio de titular en órdenes).
+      client.accounts_receivable.findFirst({
+        where: {
+          store_id: storeId,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+          balance: { gt: 0 },
+          status: { notIn: ['paid', 'cancelled', 'written_off'] },
+        },
+        select: { id: true },
+      }),
       client.table_sessions.findMany({
         where: { order_id: order.id, store_id: storeId },
         orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
@@ -2348,13 +2440,18 @@ export class TableSessionsService {
       }),
     ]);
 
-    const plan = planOrderTableAssignment({
-      ...order,
-      payments,
-      dispatch_notes: dispatchNotes,
-      payment_links: paymentLinks,
-      invoice_locked: invoiceLocked,
-    });
+    const plan = planOrderTableAssignment(
+      {
+        ...order,
+        payments,
+        dispatch_notes: dispatchNotes,
+        payment_links: paymentLinks,
+        invoice_locked: invoiceLocked,
+        invoice_draft: invoiceDraft != null,
+        open_receivable: openReceivable != null,
+      },
+      { can_remove_shipping: this.canEditOrderShipping() },
+    );
     const open = sessions.find((s) => s.closed_at == null) ?? null;
     return {
       order: { ...order, shipping_method_name: order.shipping_method?.name ?? null },

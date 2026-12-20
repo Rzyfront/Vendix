@@ -568,19 +568,23 @@ export class TablesService {
 
   /**
    * Pasa la orden a consumo en el local sobre la mesa elegida. El backend
-   * re-evalúa el dinero bajo lock; `expectedShippingCost` es el envío que
-   * se mostró en la confirmación (si cambió, responde 409).
+   * re-evalúa el dinero bajo lock; `expected.shipping_cost` y
+   * `expected.grand_total` son el envío y el total que se mostraron en la
+   * confirmación (si alguno cambió, responde 409).
    */
   assignOrderToTable(
     orderId: number,
     targetTableId: number,
-    expectedShippingCost?: number,
+    expected?: { shipping_cost: number; grand_total: number },
   ): Observable<AssignOrderToTableResult> {
     const dto: AssignOrderToTableDto = {
       order_id: orderId,
       target_table_id: targetTableId,
-      ...(expectedShippingCost != null
-        ? { expected_shipping_cost: expectedShippingCost }
+      ...(expected
+        ? {
+            expected_shipping_cost: expected.shipping_cost,
+            expected_grand_total: expected.grand_total,
+          }
         : {}),
     };
     return this.http

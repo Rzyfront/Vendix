@@ -39,9 +39,15 @@ const baseSnapshot = (
   ...over,
 });
 
+const ALL_PERMS = { can_remove_shipping: true };
+const decide = (
+  snapshot: OrderTableAssignmentSnapshot,
+  options = ALL_PERMS,
+) => planOrderTableAssignment(snapshot, options);
+
 describe('planOrderTableAssignment (política de dinero)', () => {
   it('con envío y sin pagos: quita el envío y recalcula total y saldo con la fórmula única', () => {
-    const plan = planOrderTableAssignment(baseSnapshot());
+    const plan = decide(baseSnapshot());
     expect(plan).toEqual({
       allowed: true,
       remove_shipping: true,
@@ -53,20 +59,20 @@ describe('planOrderTableAssignment (política de dinero)', () => {
     });
   });
 
-  it('la propina y el descuento se conservan al quitar el envío', () => {
-    const plan = planOrderTableAssignment(
-      baseSnapshot({ discount_amount: 5000, tip_amount: 2000, grand_total: 53000 }),
+  it('el descuento se conserva al quitar el envío', () => {
+    const plan = decide(
+      baseSnapshot({ discount_amount: 5000, grand_total: 51000 }),
     );
-    expect(plan).toMatchObject({ allowed: true, new_grand_total: 47000 });
+    expect(plan).toMatchObject({ allowed: true, new_grand_total: 45000 });
   });
 
   it('si la cabecera no cuadra con la fórmula, solo resta el envío (nunca mueve otro concepto)', () => {
-    const plan = planOrderTableAssignment(baseSnapshot({ grand_total: 56500 }));
+    const plan = decide(baseSnapshot({ grand_total: 56500 }));
     expect(plan).toMatchObject({ allowed: true, new_grand_total: 50500 });
   });
 
   it('sin envío: no toca montos, solo método y mesa', () => {
-    const plan = planOrderTableAssignment(
+    const plan = decide(
       baseSnapshot({ shipping_cost: 0, grand_total: 50000, delivery_type: 'pickup' }),
     );
     expect(plan).toMatchObject({
@@ -78,8 +84,8 @@ describe('planOrderTableAssignment (política de dinero)', () => {
   });
 
   it('sin envío pero con pagos: permite, no toca montos y conserva la dirección', () => {
-    const plan = planOrderTableAssignment(
-      baseSnapshot({ shipping_cost: 0, grand_total: 50000, total_paid: 50000, payments: [{ state: 'succeeded' }] }),
+    const plan = decide(
+      baseSnapshot({ shipping_cost: 0, grand_total: 50000, total_paid: 50000, remaining_balance: 0, payments: [{ state: 'succeeded' }] }),
     );
     expect(plan).toMatchObject({
       allowed: true,
@@ -89,36 +95,38 @@ describe('planOrderTableAssignment (política de dinero)', () => {
   });
 
   it.each([
-    ['pagos aplicados', { total_paid: 10000, payments: [{ state: 'succeeded' }] }, 'shipping_with_payments'],
-    ['pago pendiente (pasarela)', { payments: [{ state: 'pending' }] }, 'shipping_with_payments'],
+    ['pago completo', { total_paid: 56000, remaining_balance: 0, payments: [{ state: 'succeeded' }] }, 'shipping_with_payments'],
+    ['abono parcial', { total_paid: 10000, payments: [{ state: 'succeeded' }] }, 'partial_payment'],
+    ['pago pendiente (pasarela)', { payments: [{ state: 'pending' }] }, 'pending_payment'],
     ['factura emitida', { invoice_locked: true }, 'shipping_with_invoice'],
-    ['cuentas divididas', { active_financial_split_id: 9 }, 'shipping_with_split'],
-    ['crédito', { payment_form: '2' }, 'shipping_with_credit'],
-    ['link de pago activo', { payment_links: [{ status: 'active' }] }, 'shipping_with_payment_link'],
+    ['factura en borrador', { invoice_draft: true }, 'shipping_with_invoice'],
+    ['cuentas divididas', { active_financial_split_id: 9 }, 'split'],
+    ['crédito', { payment_form: '2' }, 'credit'],
+    ['link de pago activo', { payment_links: [{ status: 'active' }] }, 'payment_link'],
   ])('con envío y %s: bloquea sin tocar montos', (_label, over, reason) => {
-    const plan = planOrderTableAssignment(baseSnapshot(over as Partial<OrderTableAssignmentSnapshot>));
+    const plan = decide(baseSnapshot(over as Partial<OrderTableAssignmentSnapshot>));
     expect(plan).toMatchObject({ allowed: false, reason, shipping_cost: 6000 });
   });
 
   it('saldo en 0 sin pagos (checkout sin contraentrega): sigue en 0, baja solo por delta', () => {
-    const plan = planOrderTableAssignment(baseSnapshot({ remaining_balance: 0 }));
+    const plan = decide(baseSnapshot({ remaining_balance: 0 }));
     expect(plan).toMatchObject({ allowed: true, new_grand_total: 50000, new_remaining_balance: 0 });
   });
 
   it('remisión confirmada (en ruta): bloquea aunque el envío sea $0', () => {
     expect(
-      planOrderTableAssignment(baseSnapshot({ shipping_cost: 0, grand_total: 50000, dispatch_notes: [{ status: 'confirmed' }] })),
+      decide(baseSnapshot({ shipping_cost: 0, grand_total: 50000, dispatch_notes: [{ status: 'confirmed' }] })),
     ).toMatchObject({ allowed: false, reason: 'in_dispatch' });
   });
 
   it('links de pago vencidos o cancelados no bloquean', () => {
     expect(
-      planOrderTableAssignment(baseSnapshot({ payment_links: [{ status: 'expired' }, { status: 'cancelled' }] })),
+      decide(baseSnapshot({ payment_links: [{ status: 'expired' }, { status: 'cancelled' }] })),
     ).toMatchObject({ allowed: true, remove_shipping: true });
   });
 
   it('pagos fallidos o cancelados no cuentan como actividad financiera', () => {
-    const plan = planOrderTableAssignment(
+    const plan = decide(
       baseSnapshot({ payments: [{ state: 'failed' }, { state: 'cancelled' }] }),
     );
     expect(plan).toMatchObject({ allowed: true, remove_shipping: true });
@@ -127,16 +135,113 @@ describe('planOrderTableAssignment (política de dinero)', () => {
   it.each(['shipped', 'pending_delivery', 'delivered', 'finished', 'cancelled', 'refunded'])(
     'orden %s: rechaza',
     (state) => {
-      expect(planOrderTableAssignment(baseSnapshot({ state }))).toMatchObject({
+      expect(decide(baseSnapshot({ state }))).toMatchObject({
         allowed: false,
         reason: 'order_closed',
       });
     },
   );
 
+  describe('MAJOR-1 · envío $0 con dinero en proceso o parcial', () => {
+    const noShip = (over: Partial<OrderTableAssignmentSnapshot> = {}) =>
+      baseSnapshot({ shipping_cost: 0, grand_total: 50000, remaining_balance: 50000, delivery_type: 'pickup', ...over });
+
+    it.each([
+      ['pago pendiente (comprobante/pasarela)', { payments: [{ state: 'pending' }] }, 'pending_payment', 'Tiene un pago pendiente'],
+      ['pago autorizado sin capturar', { payments: [{ state: 'authorized' }] }, 'pending_payment', 'Tiene un pago pendiente'],
+      ['link de pago activo', { payment_links: [{ status: 'active' }] }, 'payment_link', 'link de pago activo'],
+      ['abono parcial', { total_paid: 20000, remaining_balance: 30000, payments: [{ state: 'succeeded' }] }, 'partial_payment', 'abono parcial'],
+      ['pago reembolsado', { payments: [{ state: 'partially_refunded' }] }, 'refunded_payment', 'reembolsados'],
+      ['venta a crédito', { payment_form: '2' }, 'credit', 'crédito'],
+      ['cuenta por cobrar abierta', { open_receivable: true }, 'credit', 'cuenta por cobrar'],
+      ['cuentas divididas', { active_financial_split_id: 3 }, 'split', 'cuentas divididas'],
+    ])('envío $0 con %s: bloquea con mensaje claro', (_label, over, reason, text) => {
+      const plan = decide(noShip(over as Partial<OrderTableAssignmentSnapshot>));
+      expect(plan).toMatchObject({ allowed: false, reason });
+      expect(plan.allowed === false && plan.message).toContain(text);
+    });
+
+    it('pagada pero con un pago pendiente adicional: bloquea (no hay doble cobro)', () => {
+      expect(
+        decide(noShip({ total_paid: 50000, remaining_balance: 0, payments: [{ state: 'succeeded' }, { state: 'pending' }] })),
+      ).toMatchObject({ allowed: false, reason: 'pending_payment' });
+    });
+
+    it('saldo en 0 pero lo pagado no cubre el total: es abono parcial, bloquea', () => {
+      expect(
+        decide(noShip({ total_paid: 20000, remaining_balance: 0, payments: [{ state: 'succeeded' }] })),
+      ).toMatchObject({ allowed: false, reason: 'partial_payment' });
+    });
+
+    it('totalmente pagada sin envío ni pendientes: permite sin tocar montos', () => {
+      expect(
+        decide(noShip({ total_paid: 50000, remaining_balance: 0, payments: [{ state: 'succeeded' }], payment_links: [{ status: 'paid' }] })),
+      ).toMatchObject({ allowed: true, remove_shipping: false, new_grand_total: 50000, new_remaining_balance: null });
+    });
+
+    it('sin actividad financiera: permite', () => {
+      expect(decide(noShip())).toMatchObject({ allowed: true, remove_shipping: false });
+    });
+  });
+
+  describe('MAJOR-2 · remisión en borrador y pool de repartidores', () => {
+    it.each([
+      ['con envío', {}],
+      ['con envío $0', { shipping_cost: 0, grand_total: 50000 }],
+    ])('remisión en borrador %s: bloquea', (_label, over) => {
+      const plan = decide(baseSnapshot({ ...over, dispatch_notes: [{ status: 'draft' }] }));
+      expect(plan).toMatchObject({ allowed: false, reason: 'in_dispatch' });
+      expect(plan.allowed === false && plan.message).toContain('borrador');
+    });
+
+    it('remisión anulada: no bloquea', () => {
+      expect(decide(baseSnapshot({ dispatch_notes: [{ status: 'voided' }] }))).toMatchObject({ allowed: true });
+    });
+
+    it('orden publicada en el pool de repartidores: bloquea', () => {
+      const plan = decide(baseSnapshot({ dispatch_pool_at: new Date('2026-12-20T10:00:00Z') }));
+      expect(plan).toMatchObject({ allowed: false, reason: 'in_carrier_pool' });
+      expect(plan.allowed === false && plan.message).toContain('pool');
+    });
+
+    it('orden reclamada por un repartidor: bloquea', () => {
+      const plan = decide(baseSnapshot({ claimed_by_carrier_user_id: 77 }));
+      expect(plan).toMatchObject({ allowed: false, reason: 'in_carrier_pool' });
+      expect(plan.allowed === false && plan.message).toContain('repartidor');
+    });
+  });
+
+  describe('MINOR-1 · quitar el envío exige store:orders:update', () => {
+    it('con envío y sin el permiso: bloquea con el motivo', () => {
+      const plan = decide(baseSnapshot(), { can_remove_shipping: false });
+      expect(plan).toMatchObject({ allowed: false, reason: 'shipping_needs_permission' });
+    });
+
+    it('sin envío y sin el permiso: permite (no toca montos)', () => {
+      expect(
+        decide(baseSnapshot({ shipping_cost: 0, grand_total: 50000 }), { can_remove_shipping: false }),
+      ).toMatchObject({ allowed: true, remove_shipping: false });
+    });
+  });
+
+  it.each([
+    ['con envío', {}],
+    ['sin envío y pagada', { shipping_cost: 0, grand_total: 52000, total_paid: 52000, remaining_balance: 0, payments: [{ state: 'succeeded' }] }],
+  ])('propina > 0 %s: bloquea (el cobro de mesa recalcularía sin ella)', (_label, over) => {
+    expect(
+      decide(baseSnapshot({ tip_amount: 2000, grand_total: 58000, ...over })),
+    ).toMatchObject({ allowed: false, reason: 'tip' });
+  });
+
+  it('factura en borrador sin envío: permite (no hay monto que quitar)', () => {
+    expect(
+      decide(baseSnapshot({ shipping_cost: 0, grand_total: 50000, invoice_draft: true })),
+    ).toMatchObject({ allowed: true, remove_shipping: false, clear_shipping_address: false });
+  });
+
   it('orden de estación de servicio: rechaza', () => {
     expect(
-      planOrderTableAssignment(baseSnapshot({ service_session_id: 5 })),
+      decide(baseSnapshot({ service_session_id: 5 })),
     ).toMatchObject({ allowed: false, reason: 'service_order' });
   });
 });
@@ -167,6 +272,11 @@ describe('TableSessionsService.assignOrderToTable', () => {
     shipping_method_id: 3,
     shipping_rate_id: 8,
     shipping_address_id: 55,
+    shipping_tax_amount: new Prisma.Decimal(958.4),
+    shipping_tax_type: 'iva',
+    shipping_tax_is_inclusive: true,
+    dispatch_pool_at: null,
+    claimed_by_carrier_user_id: null,
     shipping_method: { name: 'Domicilio' },
     ...over,
   });
@@ -208,6 +318,7 @@ describe('TableSessionsService.assignOrderToTable', () => {
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       payment_links: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn() },
+      accounts_receivable: { findFirst: jest.fn().mockResolvedValue(null) },
       tables: {
         findFirst: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -239,6 +350,7 @@ describe('TableSessionsService.assignOrderToTable', () => {
       organization_id: 1,
       user_id: USER_ID,
       is_super_admin: false,
+      permissions: ['store:table_sessions:update', 'store:orders:update'],
     } as any);
 
     push = jest.fn();
@@ -284,6 +396,7 @@ describe('TableSessionsService.assignOrderToTable', () => {
       order_id: ORDER_ID,
       target_table_id: 39,
       expected_shipping_cost: 6000,
+      expected_grand_total: 50000,
     });
 
     expect(result.mode).toBe('opened');
@@ -503,6 +616,106 @@ describe('TableSessionsService.assignOrderToTable', () => {
         service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
       ).rejects.toMatchObject({ errorCode: ErrorCodes.SYS_CONFLICT_001.code });
     });
+  });
+
+  it('MINOR-2 · auditoría: guarda saldo, impuesto y tarifa del envío antes/después', async () => {
+    arrange();
+    await service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 });
+    const changes = orderHistory.record.mock.calls[0][1].payload.changes;
+    expect(changes).toEqual(
+      expect.arrayContaining([
+        { field: 'shipping_cost', from: 6000, to: 0 },
+        { field: 'grand_total', from: 56000, to: 50000 },
+        { field: 'remaining_balance', from: 56000, to: 50000 },
+        { field: 'shipping_tax_amount', from: 958.4, to: 0 },
+        { field: 'shipping_tax_type', from: 'iva', to: null },
+        { field: 'shipping_tax_is_inclusive', from: true, to: null },
+        { field: 'shipping_rate_id', from: 8, to: null },
+      ]),
+    );
+  });
+
+  it('MINOR-3 · el total cambió entre la vista previa y la confirmación: 409 sin escribir', async () => {
+    arrange();
+    await expect(
+      service.assignOrderToTable({
+        order_id: ORDER_ID,
+        target_table_id: 39,
+        expected_shipping_cost: 6000,
+        expected_grand_total: 47000,
+      }),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.SYS_CONFLICT_001.code });
+    expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('MINOR-1 · sin store:orders:update no quita el envío (y la vista previa lo dice)', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: STORE_ID,
+      organization_id: 1,
+      user_id: USER_ID,
+      is_super_admin: false,
+      permissions: ['store:table_sessions:update'],
+    } as any);
+    arrange();
+    await expect(
+      service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
+    ).rejects.toMatchObject({
+      errorCode: ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001.code,
+    });
+    expect(prismaMock.orders.update).not.toHaveBeenCalled();
+
+    prismaMock.orders.findFirst.mockReset().mockResolvedValueOnce(orderRow());
+    const preview = await service.previewOrderTableAssignment(ORDER_ID);
+    expect(preview.plan).toMatchObject({ allowed: false, reason: 'shipping_needs_permission' });
+  });
+
+  it('MAJOR-1 · envío $0 con pago pendiente: bloquea sin tocar mesas ni montos', async () => {
+    arrange({
+      order: { delivery_type: 'pickup', shipping_cost: new Prisma.Decimal(0), grand_total: new Prisma.Decimal(50000), remaining_balance: new Prisma.Decimal(50000), shipping_method_id: null, shipping_rate_id: null, shipping_address_id: null },
+      payments: [{ state: 'pending' }],
+    });
+    await expect(
+      service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
+    ).rejects.toMatchObject({
+      errorCode: ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001.code,
+      message: expect.stringContaining('pago pendiente'),
+    });
+    expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+    expect(prismaMock.table_sessions.create).not.toHaveBeenCalled();
+  });
+
+  it('MAJOR-2 · remisión en borrador o pool: bloquea en la escritura', async () => {
+    arrange();
+    prismaMock.dispatch_notes.findMany.mockResolvedValueOnce([{ status: 'draft' }]);
+    await expect(
+      service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001.code });
+
+    arrange({ order: { dispatch_pool_at: new Date('2026-12-20T10:00:00Z') } });
+    await expect(
+      service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001.code });
+    expect(prismaMock.orders.update).not.toHaveBeenCalled();
+    expect(prismaMock.tables.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('cartera abierta o factura en borrador se leen con el scope de la orden', async () => {
+    arrange();
+    prismaMock.accounts_receivable.findFirst.mockResolvedValueOnce({ id: 4 });
+    await expect(
+      service.assignOrderToTable({ order_id: ORDER_ID, target_table_id: 39 }),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001.code });
+    expect(prismaMock.accounts_receivable.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ store_id: STORE_ID, source_id: ORDER_ID }),
+      }),
+    );
+    expect(prismaMock.invoices.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ order_id: ORDER_ID, status: 'draft' }),
+      }),
+    );
   });
 
   it('vista previa: devuelve la misma decisión que aplicará la escritura', async () => {

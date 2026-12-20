@@ -129,7 +129,7 @@ describe('TransferTableModalComponent assign mode (asignar mesa desde la orden)'
     expect(c.visibleTables().map((t: Table) => t.id)).toEqual([39]);
   });
 
-  it('confirms with the shipping it showed and emits the result (no source table needed)', async () => {
+  it('confirms with the shipping and total it showed and emits the result (no source table needed)', async () => {
     await setup(allowedPreview);
     const result = { mode: 'opened', order_id: 41, table_session: { id: 1 }, plan: allowedPreview.plan };
     api.assignOrderToTable.and.returnValue(of(result as any));
@@ -138,7 +138,10 @@ describe('TransferTableModalComponent assign mode (asignar mesa desde la orden)'
     fixture.componentInstance.select(table(39, 'available'));
     expect(fixture.componentInstance.canConfirm()).toBeTrue();
     fixture.componentInstance.confirm();
-    expect(api.assignOrderToTable).toHaveBeenCalledOnceWith(41, 39, 6000);
+    expect(api.assignOrderToTable).toHaveBeenCalledOnceWith(41, 39, {
+      shipping_cost: 6000,
+      grand_total: 50000,
+    });
     expect(api.transferSession).not.toHaveBeenCalled();
     expect(emitted).toHaveBeenCalledOnceWith(result);
   });

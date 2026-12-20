@@ -136,7 +136,7 @@ export class TransferTableModalComponent {
     return plan && plan.allowed ? plan : null;
   });
 
-  /** Modo `assign`: mensaje de bloqueo del backend (pagos/factura con envío). */
+  /** Modo `assign`: mensaje de bloqueo del backend (dinero, despacho o permiso). */
   readonly assignBlockMessage = computed(() => {
     const plan = this.assignPreview()?.plan;
     return plan && !plan.allowed ? plan.message : null;
@@ -293,7 +293,8 @@ export class TransferTableModalComponent {
   /**
    * Modo `assign`: pide al backend la decisión de dinero (una vez por
    * apertura). La escritura la re-evalúa bajo lock; si el envío cambió
-   * entretanto, responde 409 gracias a `expected_shipping_cost`.
+   * entretanto, responde 409 gracias a `expected_shipping_cost` y
+   * `expected_grand_total`.
    */
   private loadAssignPreview(): void {
     const orderId = this.orderId();
@@ -460,7 +461,10 @@ export class TransferTableModalComponent {
     }
     this.isConfirming.set(true);
     this.tablesService
-      .assignOrderToTable(orderId, t.id, plan.shipping_cost)
+      .assignOrderToTable(orderId, t.id, {
+        shipping_cost: plan.shipping_cost,
+        grand_total: plan.new_grand_total,
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

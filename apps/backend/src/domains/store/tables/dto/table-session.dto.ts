@@ -229,9 +229,9 @@ export class ReassignTableSessionDto {
 /**
  * Hotfix «asignar mesa desde el detalle de la orden»: pasa una orden abierta
  * (cualquier canal) a consumo en el local sobre una mesa disponible.
- * `expected_shipping_cost` es el envío que la persona vio en la
- * confirmación: si cambió entretanto, el servidor responde 409 en vez de
- * quitar un monto distinto al mostrado.
+ * `expected_shipping_cost` y `expected_grand_total` son el envío y el total
+ * que la persona vio en la confirmación: si cambiaron entretanto, el
+ * servidor responde 409 en vez de aplicar montos distintos a los mostrados.
  */
 export class AssignOrderToTableDto {
   @IsInt()
@@ -249,6 +249,16 @@ export class AssignOrderToTableDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   expected_shipping_cost?: number;
+
+  /**
+   * Total que la persona vio en la confirmación («nuevo total $Y» o «el
+   * total no cambia»). Si cambió (platos agregados o cancelados), 409.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  expected_grand_total?: number;
 }
 
 /**
