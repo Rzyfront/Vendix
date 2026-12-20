@@ -50,7 +50,8 @@ describe('RestaurantSettingsForm · No permitir cerrar mesa sin pago', () => {
     expect(emitted[0].block_close_without_payment).toBeFalse();
     // Las demás claves siguen viajando como hoy.
     expect(emitted[0].enable_table_checkout).toBeFalse();
-    expect(emitted[0].kitchen_mode).toBe('virtual');
+    // QUI-1301 — el modo de cocina lo edita la sección «Cocina»: no se inventa.
+    expect(emitted[0].kitchen_mode).toBeUndefined();
   });
 });
 
@@ -95,5 +96,41 @@ describe('RestaurantSettingsForm · Buscar productos por categorías', () => {
     // Las demás claves siguen viajando como hoy.
     expect(emitted[0].enable_table_checkout).toBeFalse();
     expect(emitted[0].block_close_without_payment).toBeFalse();
+  });
+});
+
+/** QUI-1301 — el modo de cocina salió de esta sección y no se pisa desde aquí. */
+describe('RestaurantSettingsForm · conserva el modo de cocina', () => {
+  it('ya no muestra el interruptor «KDS físico» y reenvía kitchen_mode/hybrid_printing intactos', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        provideMockStore({ initialState: {} }),
+      ],
+    });
+    const fixture = TestBed.createComponent(RestaurantSettingsForm);
+    fixture.componentRef.setInput('settings', {
+      enable_table_checkout: false,
+      kitchen_mode: 'hybrid',
+      hybrid_printing: { print_trigger: 'on_preparation', screen_only_kds_ids: [3] },
+    } as RestaurantSettings);
+    const emitted: RestaurantSettings[] = [];
+    fixture.componentInstance.settingsChange.subscribe((v) => emitted.push(v));
+    fixture.detectChanges();
+
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).not.toContain('KDS físico');
+
+    fixture.componentInstance.enableTableCheckoutControl.setValue(true);
+    fixture.componentInstance.onFieldChange();
+
+    expect(emitted[0].kitchen_mode).toBe('hybrid');
+    expect(emitted[0].hybrid_printing).toEqual({
+      print_trigger: 'on_preparation',
+      screen_only_kds_ids: [3],
+    });
+    expect(emitted[0].enable_table_checkout).toBeTrue();
   });
 });

@@ -12,6 +12,7 @@ import {
 import { of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import {
   DialogService,
   ToastService,
@@ -123,6 +124,10 @@ describe('KdsBoardPageComponent · plato por plato', () => {
         { provide: DialogService, useValue: { confirm } },
         { provide: RecipesService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        {
+          provide: KitchenTicketPrintService,
+          useValue: { canPrintTickets: () => false, printOnPreparation: () => {}, printTickets: () => {} },
+        },
         { provide: AuthFacade, useValue: { hasPermission: () => false } },
         KdsDisplayService,
       ],

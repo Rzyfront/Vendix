@@ -1558,7 +1558,7 @@ export class MenuFilterService {
           visible: false,
           blockedBy: 'store_panel_ui',
           detail:
-            'La tienda usa KDS físico (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede volver al KDS virtual en Configuración > Mesas.',
+            'La tienda usa cocina física (comandas impresas), por eso la pantalla de Comandas está oculta. Se puede cambiar a cocina virtual o híbrida en Configuración > Mesas > Cocina.',
           fixPath: '/admin/settings/general/mesas',
         };
       }

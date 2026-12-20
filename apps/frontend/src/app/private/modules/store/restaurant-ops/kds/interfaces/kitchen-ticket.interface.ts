@@ -263,6 +263,14 @@ export interface KitchenTicket {
    */
   business_date?: string | Date | null;
   ready_at?: string | Date | null;
+  /** QUI-1301 — cuándo se imprimió SOLA la comanda (cocina híbrida). */
+  auto_printed_at?: string | Date | null;
+  /**
+   * QUI-1301 — solo en la respuesta de la acción que inició el ticket (cocina
+   * híbrida «Al pasar a preparación»): este equipo debe imprimir la comanda.
+   * El backend lo entrega una sola vez por ticket; nunca llega por SSE.
+   */
+  print_comanda?: boolean;
   created_at?: string | Date | null;
   updated_at?: string | Date | null;
   items: KitchenTicketItem[];

@@ -158,6 +158,12 @@ export class KdsTicketDetailModalComponent {
    */
   readonly revertClicked = output<KitchenTicket>();
   /**
+   * QUI-1301 — «Reimprimir comanda» (cocina híbrida o física). Manual: siempre
+   * imprime en este equipo, sin tocar la marca de impresión automática.
+   */
+  readonly canReprint = input<boolean>(false);
+  readonly reprintClicked = output<KitchenTicket>();
+  /**
    * "Crear receta" para un plato sin receta — re-emitido al board, que
    * deep-linkea a `recipes/new?product_id=…`. Mismo CTA que la card.
    */
@@ -719,6 +725,15 @@ export class KdsTicketDetailModalComponent {
       roles.includes('SUPER_ADMIN')
     );
   }
+  onReprint(): void {
+    const t = this.ticketDisplay();
+    if (t && this.canReprint()) this.reprintClicked.emit(t);
+  }
+  /** La comanda de un ticket cancelado o vencido no se reimprime. */
+  readonly showReprint = computed(() => {
+    const t = this.ticketDisplay();
+    return this.canReprint() && !!t && t.status !== 'cancelled' && t.status !== 'expired';
+  });
   onRevert(): void {
     const t = this.ticketDisplay();
     if (t) this.revertClicked.emit(t);

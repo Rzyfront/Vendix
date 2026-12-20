@@ -322,7 +322,8 @@
                 <span class="items-count-badge">{{ items().length }}</span>
               </div>
               <div class="flex items-center gap-2">
-                @if (kitchenTicketPrint.isPhysicalKitchen()) {
+                <!-- Cocina física o híbrida (QUI-1301). -->
+                @if (kitchenTicketPrint.canPrintTickets()) {
                   <app-button
                     variant="outline"
                     size="sm"
