@@ -86,10 +86,13 @@ export class CategoriesService {
   /**
    * QUI-1315 — Categorías principales de la tienda (por ventas de los últimos
    * 90 días; sin ventas, por número de productos) para los filtros rápidos de
-   * la lista de productos.
+   * la lista de productos. Sin `limit` pide todas las categorías de la tienda.
    */
-  getTopSellingCategories(limit: number): Observable<TopSellingCategory[]> {
-    const params = new HttpParams().set('limit', String(limit));
+  getTopSellingCategories(limit?: number): Observable<TopSellingCategory[]> {
+    const params =
+      limit === undefined
+        ? new HttpParams()
+        : new HttpParams().set('limit', String(limit));
     return this.http
       .get<
         ApiResponse<TopSellingCategory[]>

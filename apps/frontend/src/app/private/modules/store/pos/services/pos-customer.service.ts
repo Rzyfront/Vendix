@@ -398,18 +398,14 @@ export class PosCustomerService {
   ): CustomerValidationError[] {
     const errors: CustomerValidationError[] = [];
 
-    if (!request.email?.trim()) {
-      errors.push({ field: 'email', message: 'Email es requerido' });
-    } else if (!this.isValidEmail(request.email)) {
+    // QUI-1320 — only the name is required; the email is checked if given.
+    const email = request.email?.trim() ?? '';
+    if (email && !this.isValidEmail(email)) {
       errors.push({ field: 'email', message: 'Email no es válido' });
     }
 
     if (!request.first_name?.trim()) {
       errors.push({ field: 'firstName', message: 'Nombre es requerido' });
-    }
-
-    if (!request.last_name?.trim()) {
-      errors.push({ field: 'lastName', message: 'Apellido es requerido' });
     }
 
     // Document fields are optional for quick POS customer creation
@@ -423,9 +419,11 @@ export class PosCustomerService {
     }
 
     // Check for duplicate email
-    const existingCustomer = this.customers().find(
-      (c) => c.email.toLowerCase() === request.email.toLowerCase(),
-    );
+    const existingCustomer = email
+      ? this.customers().find(
+          (c) => c.email?.toLowerCase() === email.toLowerCase(),
+        )
+      : undefined;
     if (existingCustomer) {
       errors.push({
         field: 'email',
@@ -456,7 +454,7 @@ export class PosCustomerService {
 
     return {
       id: this.generateCustomerId(),
-      email: request.email.trim().toLowerCase(),
+      email: request.email?.trim().toLowerCase() ?? '',
       first_name: firstName,
       last_name: lastName,
       name: name,

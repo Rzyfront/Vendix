@@ -1,4 +1,5 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
@@ -26,6 +27,7 @@ import {
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { ProductsService } from '../../../../products/services/products.service';
+import { CategoriesService } from '../../../../products/services/categories.service';
 import { ProductState } from '../../../../products/interfaces/product.interface';
 import { TablesService } from '../../services/tables.service';
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
@@ -96,6 +98,17 @@ export interface AddItemsActivePromotion {
 interface AddItemsProductOption extends SellableProductOption {
   product_variants?: AddItemsVariant[];
   active_promotion?: AddItemsActivePromotion | null;
+}
+
+/**
+ * QUI-1321 — fila de la lista de categorías del modal («Buscar productos por
+ * categorías»). Sale de `GET /store/categories` (categorías con al menos un
+ * producto no archivado, con `product_count`).
+ */
+export interface AddItemsCategory {
+  id: number;
+  name: string;
+  product_count?: number;
 }
 
 /**
@@ -210,6 +223,29 @@ export type AddItemsModalContext = 'table' | 'station';
 /** Filtro opcional del dueño sobre las filas que trae el catálogo. */
 export type AddItemsProductFilter = (row: SellableProductOption) => boolean;
 
+/** QUI-1318 — lo que se lee del `visualViewport` para medir el teclado. */
+export type AddItemsViewportMetrics = Pick<
+  VisualViewport,
+  'height' | 'offsetTop' | 'scale'
+>;
+
+/**
+ * QUI-1318 — alto (px) del viewport de layout que queda debajo de lo que se
+ * ve: el teclado en pantalla. iOS Safari (y Chrome en Android) no achican el
+ * `position: fixed` del modal al abrir el teclado; solo achican el
+ * `visualViewport`, así que el pie quedaba debajo del teclado mientras el
+ * mesero buscaba un plato. Con zoom (`scale` distinto de 1) la diferencia es
+ * el zoom y no un teclado: se ignora para no inflar el pie.
+ */
+export function keyboardInsetPx(
+  layoutHeight: number,
+  viewport: AddItemsViewportMetrics,
+): number {
+  if (Math.abs(viewport.scale - 1) > 0.01) return 0;
+  const covered = layoutHeight - viewport.height - viewport.offsetTop;
+  return covered > 1 ? Math.round(covered) : 0;
+}
+
 export function estimatePromotionDiscounts(
   lines: PromoEstimateLine[],
   accountLines: AddItemsAccountLine[] = [],
@@ -303,13 +339,25 @@ export function estimatePromotionDiscounts(
 })
 export class AddItemsModalComponent {
   private readonly productsService = inject(ProductsService);
+  private readonly categoriesService = inject(CategoriesService);
   private readonly tablesService = inject(TablesService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   readonly isOpen = input(false);
   readonly loadingInput = input(false, { alias: 'loading' });
+
+  /**
+   * QUI-1321 — «Buscar productos por categorías» (ajuste de la tienda
+   * `restaurant.table_search_by_categories`). Default `false`: el modal busca y
+   * lista productos como siempre. Encendido, al abrir (sin texto en el
+   * buscador) se ve la lista de categorías de la tienda; tocar una lista sus
+   * productos y al agregar uno se sigue en los productos de esa categoría
+   * (la flecha atrás de la cabecera vuelve a la lista de categorías).
+   */
+  readonly searchByCategories = input(false);
   readonly internalLoading = signal(false);
   readonly loading = computed(() => this.loadingInput() || this.internalLoading());
 
@@ -375,6 +423,14 @@ export class AddItemsModalComponent {
   readonly selectedVariantByProduct = signal<Map<number, number>>(new Map());
   readonly searchTerm = signal('');
 
+  // --- QUI-1321 — «Buscar productos por categorías» -------------------------
+  /** Categorías de la tienda con al menos un producto no archivado. */
+  readonly categories = signal<AddItemsCategory[]>([]);
+  readonly categoriesLoading = signal(false);
+  readonly categoriesError = signal(false);
+  /** Categoría abierta (lista de sus productos) o `null` en la raíz. */
+  readonly selectedCategory = signal<AddItemsCategory | null>(null);
+
   // --- QUI-1277 — adiciones -----------------------------------------------
   /**
    * Combinaciones elegidas por producto. La suma de sus cantidades es la
@@ -406,6 +462,29 @@ export class AddItemsModalComponent {
   private sentinelObserver: IntersectionObserver | null = null;
 
   // --- Derived UI signals ------------------------------------------------
+  /**
+   * QUI-1321 — el flag manda solo mientras no hay texto en el buscador: con
+   * texto se busca por nombre de producto como siempre.
+   */
+  readonly categorySearchActive = computed(
+    () => this.searchByCategories() && !this.searchTerm().trim(),
+  );
+  /** Vista raíz de categorías (flag encendido, sin búsqueda, sin categoría abierta). */
+  readonly showCategories = computed(
+    () => this.categorySearchActive() && this.selectedCategory() === null,
+  );
+  /** Lista de productos de una categoría (muestra la flecha atrás en la cabecera). */
+  readonly showCategoryBack = computed(
+    () => this.categorySearchActive() && this.selectedCategory() !== null,
+  );
+  /** Subtítulo de la cabecera: el nombre de la categoría abierta, o el de siempre. */
+  readonly headerSubtitle = computed(() => {
+    const category = this.selectedCategory();
+    return this.categorySearchActive() && category
+      ? category.name
+      : this.subtitleText();
+  });
+
   readonly selectedCount = computed(
     () =>
       Array.from(this.selectedQty().values()).filter((q) => q > 0).length,
@@ -459,7 +538,64 @@ export class AddItemsModalComponent {
       untracked(() => this.attachSentinelObserver(ref?.nativeElement ?? null));
     });
 
+    // QUI-1318 — mientras el modal está abierto, el pie sigue al teclado.
+    effect((onCleanup) => {
+      if (!this.isOpen()) return;
+      const viewport = untracked(() => this.readVisualViewport());
+      if (!viewport) return;
+      const update = (): void => {
+        const inset = keyboardInsetPx(window.innerHeight, viewport);
+        const grew = inset > this.keyboardInset();
+        this.keyboardInset.set(inset);
+        if (grew) this.revealFocusedField();
+      };
+      viewport.addEventListener('resize', update);
+      viewport.addEventListener('scroll', update);
+      untracked(update);
+      onCleanup(() => {
+        viewport.removeEventListener('resize', update);
+        viewport.removeEventListener('scroll', update);
+        this.keyboardInset.set(0);
+      });
+    });
+
     this.destroyRef.onDestroy(() => this.sentinelObserver?.disconnect());
+  }
+
+  /**
+   * QUI-1318 — el pie crece con el teclado y el cuerpo se acorta desde abajo:
+   * el campo enfocado (p. ej. la nota de un plato al final de la lista) puede
+   * quedar detrás del pie. Ya pintado el nuevo relleno, se trae a la vista.
+   */
+  private revealFocusedField(): void {
+    const host = this.hostRef.nativeElement;
+    afterNextRender(
+      () => {
+        const focused = host.ownerDocument.activeElement;
+        if (!(focused instanceof HTMLElement) || !host.contains(focused)) return;
+        if (focused.closest('.order-summary')) return;
+        focused.scrollIntoView({ block: 'nearest' });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /**
+   * QUI-1318 — «Ver detalle». Con el teclado abierto el detalle no se muestra
+   * (no cabe en un iPhone chico): pedirlo cierra el teclado para que aparezca.
+   */
+  toggleDetails(): void {
+    const open = !this.detailsVisible();
+    this.detailsOpen.set(open);
+    if (!open || this.keyboardInset() === 0) return;
+    const host = this.hostRef.nativeElement;
+    const focused = host.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && host.contains(focused)) focused.blur();
+  }
+
+  /** QUI-1318 — punto único de lectura del viewport (el spec lo sustituye). */
+  protected readVisualViewport(): VisualViewport | null {
+    return typeof window !== 'undefined' ? (window.visualViewport ?? null) : null;
   }
 
   onOpenChange(open: boolean): void {
@@ -478,8 +614,65 @@ export class AddItemsModalComponent {
    */
   onSearchChange(term: string): void {
     this.searchTerm.set(term);
+    if (!this.searchByCategories()) {
+      this.resetBatch();
+      this.loadProducts();
+      return;
+    }
+    // QUI-1321 — con el flag encendido: mientras hay texto se busca por nombre
+    // de producto como hoy (en toda la tienda, sin importar la categoría); al
+    // limpiar se vuelve a la lista de categorías.
+    this.selectedCategory.set(null);
+    this.resetBatch();
+    if (term.trim()) this.loadProducts();
+    else this.loadCategories();
+  }
+
+  /** QUI-1321 — tocar una categoría abre sus productos. */
+  selectCategory(category: AddItemsCategory): void {
+    this.selectedCategory.set(category);
+    this.searchTerm.set('');
     this.resetBatch();
     this.loadProducts();
+  }
+
+  /** QUI-1321 — flecha atrás de la cabecera: vuelve a la lista de categorías. */
+  backToCategories(): void {
+    this.selectedCategory.set(null);
+    this.searchTerm.set('');
+    this.resetBatch();
+    this.loadCategories();
+  }
+
+  /**
+   * QUI-1321 — categorías de la tienda (con conteo de productos) para la vista
+   * inicial del modal cuando el flag está encendido. Solo categorías con
+   * productos: una categoría vacía no sirve para armar la cuenta.
+   */
+  loadCategories(): void {
+    this.categoriesLoading.set(true);
+    this.categoriesError.set(false);
+    this.categoriesService
+      .getAllCategories()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (categories) => {
+          const rows: AddItemsCategory[] = (categories ?? [])
+            .map((category) => ({
+              id: category.id,
+              name: category.name,
+              product_count: category.product_count,
+            }))
+            .filter((category) => (category.product_count ?? 0) > 0);
+          this.categories.set(rows);
+          this.categoriesLoading.set(false);
+        },
+        error: () => {
+          this.categories.set([]);
+          this.categoriesLoading.set(false);
+          this.categoriesError.set(true);
+        },
+      });
   }
 
   trackById(_i: number, row: SellableProductOption): number {
@@ -546,6 +739,32 @@ export class AddItemsModalComponent {
     }
     return out;
   });
+
+  // ── QUI-1318: pie con el aspecto del carrito del POS y la tienda ─────
+  /** Alto que tapa el teclado; el pie lo suma como relleno inferior. */
+  readonly keyboardInset = signal(0);
+  readonly keyboardInsetCss = computed(() => `${this.keyboardInset()}px`);
+  /**
+   * El detalle se ve solo si se pidió, hay algo que listar y el teclado está
+   * cerrado: con el teclado abierto, detalle + resumen dejaban sin alto al
+   * cuerpo (y al buscador) en un iPhone chico.
+   */
+  readonly detailsVisible = computed(
+    () =>
+      this.detailsOpen() &&
+      this.detailsLines().length > 0 &&
+      this.keyboardInset() === 0,
+  );
+  /** Cuántos productos distintos lleva la selección, en palabras. */
+  readonly itemsLabel = computed(() => {
+    const count = this.selectedCount();
+    if (count === 0) return 'Elige productos de la lista';
+    return count === 1 ? '1 producto' : `${count} productos`;
+  });
+  /** La estación conserva su rótulo corto; la mesa dice adónde van. */
+  readonly submitLabel = computed(() =>
+    this.isStation() ? 'Agregar' : 'Agregar a la mesa',
+  );
 
   // ── QUI-1306: selector de variantes como modal flotante ─────────────
   readonly variantModalProductId = signal<number | null>(null);
@@ -1093,7 +1312,14 @@ export class AddItemsModalComponent {
     this.optionGroups.clear();
     this.recipeProductId.set(null);
     this.searchTerm.set('');
+    // QUI-1321 — cada apertura arranca en la raíz (sin categoría abierta).
+    this.selectedCategory.set(null);
+    this.categoriesError.set(false);
     this.resetBatch();
+    if (this.searchByCategories()) {
+      this.loadCategories();
+      return;
+    }
     this.loadProducts();
   }
 
@@ -1191,6 +1417,12 @@ export class AddItemsModalComponent {
         // platos `prepared`. Sin esto el backend no incluye `product_variants`
         // y el picker no tiene nada que mostrar.
         include_variants: true,
+        // QUI-1321 — dentro de una categoría (flag encendido, sin texto en el
+        // buscador) solo los productos de esa categoría. El backend filtra
+        // por `category_id` (cualquiera de las categorías del producto).
+        ...(this.categorySearchActive() && this.selectedCategory()
+          ? { category_id: this.selectedCategory()!.id }
+          : {}),
         // Dueño: mostrar primero los destacados. El backend desempata por
         // `created_at desc` (agente hermano, en paralelo sobre el mismo
         // endpoint).

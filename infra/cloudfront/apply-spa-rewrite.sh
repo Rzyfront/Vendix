@@ -20,7 +20,9 @@
 #                                         Si DEVELOPMENT cambió desde las pruebas, no publica. No toca la distribución.
 #   ./apply-spa-rewrite.sh verify-pages   confirma que LIVE es CODE, espera la propagación y exige varias pasadas
 #                                         seguidas con MARKETING_PAGES en 200 y la ruta inexistente en 404
-#                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online).
+#                                         (solo el PoP del runner, sobre VERIFY_HOST=vendix.online). Con
+#                                         VERIFY_STORE_HOST también una tienda: rutas de la app en 200 y la
+#                                         inexistente en 404 si STORE_UNKNOWN_404 está encendido (SEO-TECH-03).
 #   ./apply-spa-rewrite.sh restore        republica el respaldo LIVE de prepare (o CODE=<archivo>) sin pruebas.
 #   ./apply-spa-rewrite.sh drill          ensayo de la vuelta atrás sin riesgo (.github/workflows/spa-rewrite-drill.yml):
 #                                         respalda LIVE, corre verify-pages con una página inexistente inyectada
@@ -91,6 +93,9 @@ verify_pages() {
   local host="${VERIFY_HOST:-vendix.online}" initial="${VERIFY_INITIAL_SLEEP:-60}" pause="${VERIFY_SLEEP:-30}"
   local need="${VERIFY_PASSES:-3}" deadline="${VERIFY_DEADLINE:-600}" pages i=0 passes=0 start bad code p
   pages=$(marketing_pages "$CODE")
+  local store_unknown=200
+  grep -q '^var STORE_UNKNOWN_404 = true;' "$CODE" && store_unknown=404
+  local STORE_VERIFY_PAGES="${STORE_VERIFY_PAGES:-/ /catalog /cart /checkout /account /auth/login}"
   # Ensayo (drill): páginas extra que deben responder 200; una inexistente fuerza el fallo inyectado.
   if [ -n "${VERIFY_EXTRA_PAGES:-}" ]; then
     pages="$pages"$'\n'"$(printf '%s\n' $VERIFY_EXTRA_PAGES)"
@@ -112,6 +117,16 @@ verify_pages() {
     done <<< "$pages"
     code=$(http_code "https://$host/ruta-que-no-existe-seo-smoke")
     [ "$code" = "404" ] || bad="$bad /ruta-que-no-existe-seo-smoke=$code(esperado 404)"
+    # SEO-TECH-03: con VERIFY_STORE_HOST también se vigila una tienda real: sus rutas de la app en 200 y,
+    # si el código publicado tiene STORE_UNKNOWN_404 encendido, la ruta inexistente en 404 (si no, en 200).
+    if [ -n "${VERIFY_STORE_HOST:-}" ]; then
+      for p in $STORE_VERIFY_PAGES; do
+        code=$(http_code "https://$VERIFY_STORE_HOST$p")
+        [ "$code" = "200" ] || bad="$bad $VERIFY_STORE_HOST$p=$code"
+      done
+      code=$(http_code "https://$VERIFY_STORE_HOST/ruta-que-no-existe-seo-smoke")
+      [ "$code" = "$store_unknown" ] || bad="$bad $VERIFY_STORE_HOST/ruta-que-no-existe-seo-smoke=$code(esperado $store_unknown)"
+    fi
     if [ -z "$bad" ]; then
       passes=$((passes + 1))
       echo "  Intento $i: OK ($passes/$need pasadas limpias seguidas)."
@@ -200,8 +215,8 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /.well-known/apple-app-site-association /.well-known/apple-app-site-association
 /precios 301:https://vendix.online/pricing
 /pricing 301:https://vendix.online/pricing www.vendix.online
-/precios /index.html tienda-demo.vendix.online
-/precios /index.html midominio.com
+/precios /precios tienda-demo.vendix.online
+/precios /precios midominio.com
 / 301:https://mesura.beauty/ www.mesura.beauty
 /productos/labial-rojo 301:https://mesura.beauty/productos/labial-rojo www.mesura.beauty
 / /index.html mesura.beauty
@@ -211,7 +226,7 @@ print("%s:%s" % (r["statusCode"], r["headers"]["location"]["value"]) if r else o
 /auth/login /noindex/index.html
 /pqr/consultar/T-123 /noindex/index.html
 /super-admin/dashboard /noindex/index.html
-/ruta-que-no-existe-seo-smoke /index.html tienda-demo.vendix.online
+/ruta-que-no-existe-seo-smoke /ruta-que-no-existe-seo-smoke tienda-demo.vendix.online
 /cart /noindex/index.html tienda-demo.vendix.online
 /checkout /noindex/index.html mesura.beauty
 /pedido/0b6f5c1e-2d3a-4e5f-8a9b-1c2d3e4f5a6b /noindex/index.html tienda-demo.vendix.online

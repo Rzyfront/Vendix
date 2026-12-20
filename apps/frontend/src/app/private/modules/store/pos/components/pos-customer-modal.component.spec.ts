@@ -644,12 +644,18 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(service.updateCustomer).toHaveBeenCalled();
   });
 
-  it('al crear, correo y teléfono siguen siendo obligatorios', () => {
+  it('QUI-1320: al crear, correo, teléfono y apellido son opcionales pero se validan si se escriben', () => {
     openCreateStep();
-    component.customerForm.patchValue({ email: '', phone: '' });
+    component.customerForm.patchValue({ email: '', phone: '', lastName: '' });
 
-    expect(component.customerForm.controls['email'].hasError('required')).toBeTrue();
-    expect(component.customerForm.controls['phone'].hasError('required')).toBeTrue();
+    expect(component.customerForm.controls['email'].valid).toBeTrue();
+    expect(component.customerForm.controls['phone'].valid).toBeTrue();
+    expect(component.customerForm.controls['lastName'].valid).toBeTrue();
+
+    component.customerForm.patchValue({ email: 'no-es-correo', phone: '123', lastName: 'P' });
+    expect(component.customerForm.controls['email'].hasError('email')).toBeTrue();
+    expect(component.customerForm.controls['phone'].hasError('pattern')).toBeTrue();
+    expect(component.customerForm.controls['lastName'].hasError('minlength')).toBeTrue();
   });
 
   // QUI-1255 (adenda Rafael 18:30) — el pie distingue crear de editar: editar
@@ -1137,6 +1143,204 @@ describe('PosCustomerModalComponent — corregir y volver a buscar (QUI-1266)', 
       fixture.detectChanges();
       expect(text()).not.toContain('Buscando clientes…');
       expect(text()).toContain('ana@test.co');
+    });
+  });
+});
+
+/**
+ * QUI-1320 — Como cajero en el POS, quiero crear un cliente escribiendo solo su
+ * nombre (lo demás recomendado), con los botones en el pie del modal, para no
+ * frenar la venta pidiendo datos que el cliente no quiere dar. Si el cliente es
+ * para factura electrónica y faltan datos, veo un aviso de que sale a
+ * Consumidor final (CF).
+ */
+describe('PosCustomerModalComponent — cliente solo con el nombre (QUI-1320)', () => {
+  let fixture: ComponentFixture<PosCustomerModalComponent>;
+  let component: PosCustomerModalComponent;
+  let service: jasmine.SpyObj<PosCustomerService>;
+  const settings = signal<{ invoicing?: { pos?: { auto_emit?: boolean } } } | null>(null);
+  const created: PosCustomer = {
+    id: 51, email: '', first_name: 'Ana', last_name: '',
+    created_at: new Date(), updated_at: new Date(),
+  };
+
+  beforeEach(() => {
+    settings.set(null);
+    service = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', [
+      'searchCustomers',
+      'createCustomer',
+    ]);
+    service.createCustomer.and.returnValue(of(created));
+    TestBed.configureTestingModule({
+      imports: [PosCustomerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({ initialState: { tenant: {} } }),
+        { provide: PosCustomerService, useValue: service },
+        { provide: CustomersService, useValue: {} },
+        { provide: PosQueueService, useValue: {} },
+        { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreContextService, useValue: {} },
+        { provide: DialogService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings } },
+        {
+          provide: ToastService,
+          useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']),
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(PosCustomerModalComponent);
+    component = fixture.componentInstance;
+  });
+
+  const openCreateStep = () => {
+    fixture.componentRef.setInput('isOpen', true);
+    component.currentStep.set('create');
+    fixture.detectChanges();
+  };
+  const host = () => fixture.nativeElement as HTMLElement;
+  const warning = () =>
+    host().querySelector('[data-testid="pos-customer-invoice-warning"]')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+  const type = (values: Record<string, unknown>) => {
+    component.customerForm.patchValue(values);
+    fixture.detectChanges();
+  };
+
+  it('crea el cliente solo con el nombre: el resto no viaja y el cliente queda elegido', () => {
+    const emitted: PosCustomer[] = [];
+    component.customerCreated.subscribe((c) => emitted.push(c));
+    openCreateStep();
+    type({ firstName: 'Ana' });
+
+    expect(component.customerForm.valid).toBeTrue();
+    component.onSave();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.first_name).toBe('Ana');
+    expect(payload.email).toBeUndefined();
+    expect(payload.last_name).toBeUndefined();
+    expect(payload.phone).toBeUndefined();
+    expect(payload.document_type).toBeUndefined();
+    expect(payload.document_number).toBeUndefined();
+    expect(emitted).toEqual([created]);
+  });
+
+  it('sin nombre no guarda: el nombre sigue siendo obligatorio', () => {
+    openCreateStep();
+    type({ firstName: '' });
+
+    component.onSave();
+
+    expect(component.customerForm.controls['firstName'].hasError('required')).toBeTrue();
+    expect(service.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it('persona jurídica: basta la razón social; el NIT que pone solo no exige número ni viaja', () => {
+    openCreateStep();
+    type({ personType: 'JURIDICA' });
+    type({ legalName: 'Acme SAS' });
+
+    expect(component.customerForm.controls['documentNumber'].valid).toBeTrue();
+    expect(component.customerForm.valid).toBeTrue();
+    component.onSave();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.legal_name).toBe('Acme SAS');
+    expect(payload.document_type).toBeUndefined();
+    expect(payload.document_number).toBeUndefined();
+  });
+
+  it('elegir el tipo de documento sin número no bloquea y el tipo no viaja', () => {
+    openCreateStep();
+    type({ firstName: 'Ana', documentType: 'CC' });
+
+    expect(component.customerForm.valid).toBeTrue();
+    component.onSave();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.document_type).toBeUndefined();
+    expect(payload.document_number).toBeUndefined();
+  });
+
+  it('un documento escrito se sigue validando con el formato de su tipo', () => {
+    openCreateStep();
+    type({ firstName: 'Ana', documentType: 'CC', documentNumber: '12' });
+
+    expect(component.customerForm.controls['documentNumber'].hasError('pattern')).toBeTrue();
+  });
+
+  it('los botones Cancelar y Crear viven en el pie del modal', () => {
+    openCreateStep();
+
+    const footer = host().querySelector('[slot="footer"]');
+    expect(footer).not.toBeNull();
+    const submit = host().querySelector('[data-testid="pos-customer-modal-submit"]');
+    expect(submit).not.toBeNull();
+    expect(footer!.contains(submit)).toBeTrue();
+    expect(footer!.textContent).toContain('Cancelar');
+  });
+
+  it('sin facturación automática ni datos fiscales no hay aviso', () => {
+    openCreateStep();
+    type({ firstName: 'Ana' });
+
+    expect(warning()).toBeNull();
+  });
+
+  it('con facturación automática y solo el nombre avisa que sale a Consumidor final (CF)', () => {
+    settings.set({ invoicing: { pos: { auto_emit: true } } });
+    openCreateStep();
+    type({ firstName: 'Ana' });
+
+    expect(warning()).toContain('faltan el número de documento y el apellido');
+    expect(warning()).toContain('Consumidor final (CF)');
+  });
+
+  it('al empezar a llenar el documento avisa lo que falta y desaparece con los datos completos', () => {
+    openCreateStep();
+    type({ firstName: 'Ana', documentType: 'CC', documentNumber: '1020304050' });
+    expect(warning()).toContain('falta el apellido');
+
+    type({ lastName: 'Pérez' });
+    expect(warning()).toBeNull();
+  });
+
+  it('el aviso no bloquea: con datos incompletos igual crea el cliente', () => {
+    settings.set({ invoicing: { pos: { auto_emit: true } } });
+    openCreateStep();
+    type({ firstName: 'Ana' });
+
+    component.onSave();
+
+    expect(service.createCustomer).toHaveBeenCalled();
+  });
+
+  describe('«Cambiar a consumidor final» (detalle de la orden)', () => {
+    const finalConsumerButton = () =>
+      host().querySelector('[data-testid="pos-customer-modal-final-consumer"] button') as HTMLButtonElement | null;
+
+    it('el POS no lo muestra', () => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+
+      expect(finalConsumerButton()).toBeNull();
+    });
+
+    it('con canUseFinalConsumer lo muestra en la búsqueda, lo emite y cierra', () => {
+      let used = 0;
+      let closed = 0;
+      component.useFinalConsumer.subscribe(() => used++);
+      component.closed.subscribe(() => closed++);
+      fixture.componentRef.setInput('canUseFinalConsumer', true);
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+
+      finalConsumerButton()!.click();
+
+      expect(used).toBe(1);
+      expect(closed).toBe(1);
     });
   });
 });

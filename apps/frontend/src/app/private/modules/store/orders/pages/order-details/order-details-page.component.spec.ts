@@ -695,6 +695,50 @@ describe('Cambiar a consumidor final desde el cambio de titular', () => {
   });
 });
 
+/**
+ * QUI-1320 — Como administrador en Órdenes › detalle, quiero elegir o crear el
+ * titular con el mismo modal del POS (solo el nombre obligatorio), para que
+ * cambiar o asignar el cliente siga funcionando igual.
+ */
+describe('Cambiar titular con el modal del POS (QUI-1320)', () => {
+  const proto = OrderDetailsPageComponent.prototype as any;
+  const build = () => {
+    const updateOrderCustomer = jasmine
+      .createSpy('updateOrderCustomer')
+      .and.returnValue(of({}));
+    const self: any = {
+      order: () => ({ id: 7, customer_id: 42 }),
+      showTitularSearchModal: signal(true),
+      changingCustomer: signal(false),
+      ordersService: { updateOrderCustomer },
+      destroyRef: { onDestroy: () => () => undefined },
+      toastService: jasmine.createSpyObj('ToastService', ['success', 'error']),
+      refreshOrder: jasmine.createSpy('refreshOrder'),
+      offerCustomerTier: jasmine.createSpy('offerCustomerTier'),
+      handleChangeCustomerError: jasmine.createSpy('handleChangeCustomerError'),
+    };
+    return self;
+  };
+
+  it('el cliente elegido o recién creado (solo con nombre) queda como titular', () => {
+    const self = build();
+    proto.onTitularSearchSelected.call(self, { id: 51, first_name: 'Ana', email: '' });
+
+    expect(self.ordersService.updateOrderCustomer).toHaveBeenCalledWith('7', 51);
+    expect(self.showTitularSearchModal()).toBeFalse();
+    expect(self.toastService.success).toHaveBeenCalledWith('Titular de la orden actualizado');
+    expect(self.refreshOrder).toHaveBeenCalled();
+    expect(self.offerCustomerTier).toHaveBeenCalledWith(42, 51);
+  });
+
+  it('un cliente sin id (entrada de cola) no cambia el titular', () => {
+    const self = build();
+    proto.onTitularSearchSelected.call(self, { id: 0 });
+
+    expect(self.ordersService.updateOrderCustomer).not.toHaveBeenCalled();
+  });
+});
+
 describe('Facturar una orden de comprador no identificado nunca queda bloqueado', () => {
   const proto = OrderDetailsPageComponent.prototype as any;
   const build = () => {
@@ -805,7 +849,6 @@ describe('S4 — factura revertida por completo libera el cambio de titular', ()
     const self: any = {
       order: () => ({ id: 7, active_sales_invoice: active }),
       showTitularSearchModal: signal(false),
-      pendingChangeCustomerAddress: signal<unknown>('x'),
       notifyTitularLocked: jasmine.createSpy('notifyTitularLocked').and.resolveTo(),
     };
     self.hasActiveSalesInvoice = proto.hasActiveSalesInvoice.bind(self);

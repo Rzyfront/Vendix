@@ -280,6 +280,8 @@ export const confirmProposalSuccess = createAction(
     /** Set in voice mode, so the acknowledgement is heard and not only read. */
     audioBase64?: string;
     contentType?: string;
+    /** Server voice notice when the acknowledgement came back without audio. */
+    voiceNotice?: string;
     /** The applied proposal belonged to an active plan: reopen a turn. */
     planActive?: boolean;
     /** Mode of the approval, reused for the continuation turn. */

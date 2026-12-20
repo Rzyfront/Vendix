@@ -122,6 +122,26 @@ describe('PublicPlansService', () => {
 
       expect(plan.ai_features).toEqual({ text_generation: true });
     });
+
+    it('QUI-1297: exposes voice_monthly_minutes and realtime_voice cap when plan declares voice_readout', async () => {
+      prisma.subscription_plans.findMany.mockResolvedValue([
+        planRow({
+          ai_tier: 'potenciada',
+          ai_feature_flags: { text_generation: { enabled: true } },
+          ai_entitlements: [
+            { capability_key: 'voice_readout', enabled: true, cap_value: BigInt(9000) },
+          ],
+        }),
+      ]);
+
+      const [plan] = await service.findAll();
+
+      expect(plan.voice_monthly_minutes).toBe(150);
+      expect(plan.ai_features['realtime_voice']).toEqual({
+        enabled: true,
+        monthly_voice_seconds_cap: 9000,
+      });
+    });
   });
 
   describe('parseFeatureMatrix — canonical ARRAY shape', () => {
