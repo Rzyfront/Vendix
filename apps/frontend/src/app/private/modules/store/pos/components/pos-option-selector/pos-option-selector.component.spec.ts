@@ -344,6 +344,14 @@ describe('PosOptionSelectorComponent — buscador de adiciones (QUI-1325)', () =
 
     await type('limon');
     expect(optionButton('Limón').disabled).toBeTrue();
+    expect(el.textContent).toContain('Opcional: hasta 2 · 2 de 2 elegidas');
+  });
+
+  it('mientras queda cupo no muestra la pista de elegidas', async () => {
+    await render([sauces({ max_select: 2 }), extras()]);
+    await pick('Piña');
+
+    expect(el.textContent).not.toContain('elegidas');
   });
 
   it('un grupo sin límite sigue sin límite al filtrar', async () => {
@@ -377,5 +385,69 @@ describe('PosOptionSelectorComponent — buscador de adiciones (QUI-1325)', () =
     expect(isCheckoutShortcutTarget(searchInput())).toBeTrue();
     expect(event.defaultPrevented).toBeTrue();
     host.remove();
+  });
+
+  const clearButton = () =>
+    el.querySelector<HTMLButtonElement>('button[aria-label="Limpiar búsqueda"]');
+
+  it('tras pulsar la «X» el foco vuelve al buscador de adiciones', async () => {
+    await render([sauces(), extras()]);
+    await type('queso');
+
+    clearButton()!.focus();
+    expect(document.activeElement).toBe(clearButton());
+    clearButton()!.click();
+    await settle();
+
+    expect(clearButton()).toBeNull();
+    expect(visibleNames().length).toBe(6);
+    expect(document.activeElement).toBe(searchInput());
+  });
+
+  it('Enter sobre la «X» limpia: no se cancela su clic nativo', async () => {
+    await render([sauces(), extras()]);
+    await type('queso');
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    // Un evento sintético no genera el clic nativo: se emula como el navegador,
+    // que solo lo dispara si nadie canceló el keydown.
+    if (clearButton()!.dispatchEvent(event)) clearButton()!.click();
+    await settle();
+
+    expect(event.defaultPrevented).toBeFalse();
+    expect(searchInput()!.value).toBe('');
+    expect(visibleNames().length).toBe(6);
+    expect(document.activeElement).toBe(searchInput());
+  });
+
+  it('con puntero fino el buscador toma el foco al abrir', async () => {
+    spyOn(window, 'matchMedia').and.returnValue({ matches: true } as MediaQueryList);
+    await render([sauces(), extras()]);
+    await settle();
+
+    expect(window.matchMedia).toHaveBeenCalledWith('(pointer: fine)');
+    expect(document.activeElement).toBe(searchInput());
+  });
+
+  it('en celular no toma el foco al abrir (no despliega el teclado)', async () => {
+    spyOn(window, 'matchMedia').and.returnValue({ matches: false } as MediaQueryList);
+    await render([sauces(), extras()]);
+    await settle();
+
+    expect(document.activeElement).not.toBe(searchInput());
+  });
+
+  it('la región viva de «Sin resultados» existe antes de tener texto', async () => {
+    await render([sauces(), extras()]);
+    const status = el.querySelector<HTMLElement>('[role="status"]')!;
+    expect(status.textContent).toBe('');
+
+    await type('chocolate');
+    expect(el.querySelector('[role="status"]')).toBe(status);
+    expect(status.textContent).toBe('Sin resultados');
   });
 });

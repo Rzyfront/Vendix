@@ -67,16 +67,24 @@ interface VisibleOptionGroup {
         </div>
 
         @if (showSearch()) {
-          <!-- Sin preventDefault, el Enter llegaría al atajo del POS que abre
-               el cobro desde un app-inputsearch vacío (isCheckoutShortcutTarget). -->
           <div class="shrink-0 px-4 pt-4">
             <app-inputsearch
+              #search
               placeholder="Buscar adición…"
               ariaLabel="Buscar adición"
               [debounceTime]="0"
+              [autofocus]="focusSearchOnOpen"
               (searchChange)="searchQuery.set($event)"
-              (keydown.enter)="$event.preventDefault()"
+              (clear)="search.focusInput()"
+              (keydown.enter)="onSearchEnter($event)"
             />
+            <!-- Siempre presente: un lector de pantalla no anuncia de forma
+                 fiable una región viva que aparece junto con su texto. -->
+            <p
+              class="text-center text-sm text-text-secondary"
+              [class.py-6]="noResults()"
+              role="status"
+            >{{ noResults() ? 'Sin resultados' : '' }}</p>
           </div>
         }
 
@@ -167,12 +175,6 @@ interface VisibleOptionGroup {
                 }
               </div>
             </section>
-          } @empty {
-            @if (showSearch()) {
-              <p class="py-6 text-center text-sm text-text-secondary" role="status">
-                Sin resultados
-              </p>
-            }
           }
         </div>
 
@@ -222,6 +224,13 @@ export class PosOptionSelectorComponent {
 
   readonly searchQuery = signal('');
 
+  /**
+   * Con puntero fino el buscador toma el foco al abrir; en pantalla táctil no,
+   * para no desplegar el teclado virtual.
+   */
+  readonly focusSearchOnOpen =
+    typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches;
+
   readonly showSearch = computed(
     () =>
       this.groups().reduce((total, group) => total + group.options.length, 0) >
@@ -246,6 +255,18 @@ export class PosOptionSelectorComponent {
       }))
       .filter((view) => view.options.length > 0);
   });
+
+  readonly noResults = computed(
+    () => this.showSearch() && this.visibleGroups().length === 0,
+  );
+
+  /**
+   * Enter en el campo no debe llegar al atajo del POS que abre el cobro. Solo en
+   * el campo: cancelarlo sobre la «X» anularía su clic nativo.
+   */
+  onSearchEnter(event: Event): void {
+    if (event.target instanceof HTMLInputElement) event.preventDefault();
+  }
 
   imageOf(option: PosProductOption): string | null {
     return option.component_product?.image_url || null;
@@ -310,9 +331,10 @@ export class PosOptionSelectorComponent {
     const min = this.minRequired(group);
     const max = this.maxAllowed(group);
     const unitHint = group.scope === 'per_line' ? ' · una vez por línea' : '';
-    if (min > 0 && min === max) return `Obligatorio: ${min}${unitHint}`;
-    if (min > 0) return `Obligatorio: ${min} a ${max}${unitHint}`;
-    return `Opcional: hasta ${max}${unitHint}`;
+    const hint = unitHint + this.fullHint(group);
+    if (min > 0 && min === max) return `Obligatorio: ${min}${hint}`;
+    if (min > 0) return `Obligatorio: ${min} a ${max}${hint}`;
+    return `Opcional: hasta ${max}${hint}`;
   }
 
   toggle(group: PosProductOptionGroup, option: PosProductOption): void {
@@ -359,6 +381,13 @@ export class PosOptionSelectorComponent {
 
   onBackdropClick(event: MouseEvent): void {
     if (event.target === event.currentTarget) this.onClose();
+  }
+
+  /** Explica por qué las demás salen deshabilitadas, aunque el filtro oculte las elegidas. */
+  private fullHint(group: PosProductOptionGroup): string {
+    const max = group.max_select;
+    if (max <= 1 || this.countIn(group) < max) return '';
+    return ` · ${max} de ${max} elegidas`;
   }
 
   private minRequired(group: PosProductOptionGroup): number {

@@ -1397,6 +1397,7 @@ jobs:
           --include='**/pos/components/pos-holder-warning.component.spec.ts'
           --include='**/pos/pos.component.customer-edit.spec.ts'
           --include='**/pos/pos.component.mark-saved.spec.ts'
+          --include='**/pos/pos-checkout-shortcut.spec.ts'
           --include='**/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts'
           --include='**/core/utils/backend-availability.util.spec.ts'
           --include='**/store/scheduling/utils/scheduling-calendar.util.spec.ts'
