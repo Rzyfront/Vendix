@@ -14,23 +14,17 @@ import {
   resolveSaleQuantity,
 } from '../utils/line-units.util';
 
-/** Modelo neutro de pre-cuenta (POS o mesa). */
+/** Pre-cuenta de las estaciones de servicio (`buildSessionPreBill`). */
 export interface PreCuentaDoc {
   title?: string;
   customerName?: string | null;
   customerDocument?: string | null;
-  /**
-   * `qty` es siempre numérico (la cantidad de la línea, sin tocar). QUI-1080 —
-   * `qtyLabel` es solo el texto a imprimir ("300 g"); cuando falta se imprime
-   * `qty`. No hacer cuentas con `qtyLabel`.
-   */
-  lines: { qty: number; qtyLabel?: string; name: string; total: number; addons?: string[] }[];
+  lines: { qty: number; name: string; total: number; addons?: string[] }[];
   subtotal: number;
   discount: number;
   taxAmount: number;
   withholding: number;
   total: number;
-  tipAlreadyCharged?: boolean;
   /**
    * QUI-1169 — lo ya pagado (anticipo, abonos) con su método de pago. Sin
    * pagos ni `due` la pre-cuenta se imprime igual que siempre (POS y mesa).
@@ -237,7 +231,7 @@ export class PosPreCuentaPrintService {
     const lines = doc.lines
       .map((line) => {
         return (
-          `<tr><td class="qty">${this.esc(line.qtyLabel ?? String(line.qty))} x</td>` +
+          `<tr><td class="qty">${this.esc(String(line.qty))} x</td>` +
           `<td>${this.esc(line.name)}` +
           // QUI-1277 — adiciones debajo de su producto.
           `${(line.addons ?? []).map((a) => `<div class="meta">+ ${this.esc(a)}</div>`).join('')}</td>` +
@@ -261,7 +255,7 @@ export class PosPreCuentaPrintService {
     const policy = this.storeSettings.tipPolicy();
     const grossBase = doc.subtotal + doc.taxAmount;
     const suggestedTip =
-      !doc.tipAlreadyCharged && policy.suggested && grossBase > 0
+      policy.suggested && grossBase > 0
         ? computeSuggestedTip(policy, grossBase)
         : 0;
     const hasTip = suggestedTip > 0;

@@ -189,7 +189,7 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     });
   });
 
-  it('una pre-cuenta neutra (mesa) sin qtyLabel imprime la cantidad numérica', async () => {
+  it('la pre-cuenta de estaciones imprime la cantidad numérica', async () => {
     const spy = spyOn(TestBed.inject(DocumentPrintService), 'print').and.resolveTo(
       undefined as never,
     );

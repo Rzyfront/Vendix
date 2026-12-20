@@ -228,8 +228,13 @@ interface ClientTicketCreditSection {
 /** Fecha corta + hora con a. m./p. m., sin segundos (QUI-997). */
 const TICKET_DATE_TIME_FORMAT = POS_DATE_TIME_FORMAT;
 
-/** QUI-1324 — texto libre del cajero (adiciones, etiquetas) dentro del HTML. */
-function escapeTicketText(value: string): string {
+/**
+ * QUI-1324 — todo dato de usuario que el tiquete interpola en su HTML (cliente,
+ * ítems, cajero, adiciones, etiquetas). El tiquete se escribe en un iframe de
+ * impresión del mismo origen: sin escapar, un nombre de cliente con
+ * `<img onerror>` corre en la sesión del cajero.
+ */
+function escapeTicketText(value: string | number | null | undefined): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -749,17 +754,17 @@ export class PosTicketService {
         <div style="text-align: center; margin-bottom: 20px; border-bottom: 2px solid ${ink('#333')}; padding-bottom: 10px;">
       `;
       if (store.logo) {
-        html += `<img src="${store.logo}" style="max-width: min(100px, 100%); height: auto; margin-bottom: 10px;" alt="Logo" />`;
+        html += `<img src="${escapeTicketText(store.logo)}" style="max-width: min(100px, 100%); height: auto; margin-bottom: 10px;" alt="Logo" />`;
       }
       if (heading) {
         html += `
-          <h2 style="margin: 0; font-size: 18px; font-weight: bold;">${heading}</h2>
+          <h2 style="margin: 0; font-size: 18px; font-weight: bold;">${escapeTicketText(heading)}</h2>
         `;
       }
       html += lines
         .map(
           (line) =>
-            `<p style="margin: 2px 0; font-size: 12px;">${line}</p>`,
+            `<p style="margin: 2px 0; font-size: 12px;">${escapeTicketText(line)}</p>`,
         )
         .join('');
       html += `
@@ -769,10 +774,10 @@ export class PosTicketService {
 
     html += `
       <div style="margin-bottom: 15px;">
-        ${ticketData.id ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Ticket:</strong> #${ticketData.id}</p>` : ''}
+        ${ticketData.id ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Ticket:</strong> #${escapeTicketText(ticketData.id)}</p>` : ''}
         <p style="margin: 2px 0; font-size: 12px;"><strong>Fecha:</strong> ${date}</p>
-        <p style="margin: 2px 0; font-size: 12px;"><strong>Cajero:</strong> ${ticketData.cashier || 'N/A'}</p>
-        ${ticketData.transactionId ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Transacción:</strong> ${ticketData.transactionId}</p>` : ''}
+        <p style="margin: 2px 0; font-size: 12px;"><strong>Cajero:</strong> ${escapeTicketText(ticketData.cashier || 'N/A')}</p>
+        ${ticketData.transactionId ? `<p style="margin: 2px 0; font-size: 12px;"><strong>Transacción:</strong> ${escapeTicketText(ticketData.transactionId)}</p>` : ''}
       </div>
       <hr style="border: 1px dashed #000; margin: 10px 0;">
     `;
@@ -792,16 +797,22 @@ export class PosTicketService {
       const customerFinalBadge = 'Consumidor Final';
       const isAliasPlaceholder =
         alias.length > 0 && alias.toLowerCase() === customerFinalBadge.toLowerCase();
-      const primaryName = alias || name || customerFinalBadge;
+      // Escapado ANTES de componer el distintivo: el nombre y el documento
+      // los escribe el propio cliente al registrarse en la tienda online.
+      const primaryName = escapeTicketText(alias || name || customerFinalBadge);
       const showFinalBadge = isAliasPlaceholder;
       const displayName = showFinalBadge
         ? `${primaryName} <span style="font-size: 10px; font-weight: 600; color: ${ink('#6b7280')};">(${customerFinalBadge})</span>`
         : primaryName;
       // For anonymous sales (empty name), show "000" as tax ID
-      const displayTaxId = name ? ticketData.customer.taxId || '' : '000';
+      const displayTaxId = escapeTicketText(
+        name ? ticketData.customer.taxId || '' : '000',
+      );
       // Delivery address line, only rendered when present (counter POS sales
       // have no shipping address and must not show an empty line).
-      const shippingAddress = ticketData.customer.shippingAddress;
+      const shippingAddress = escapeTicketText(
+        ticketData.customer.shippingAddress || '',
+      );
       html += `
         <div style="margin-bottom: 15px;">
           <p style="margin: 2px 0; font-size: 12px;"><strong>Cliente:</strong> ${displayName}</p>
@@ -842,7 +853,7 @@ export class PosTicketService {
       // Térmica de 80mm: la jerarquía de estas sublíneas ya no la sostiene el
       // color (se imprime como trama gris sucia), la sostiene el peso.
       const tierLine = item.appliedPriceTierName
-        ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#92400e')};">Tarifa: ${item.appliedPriceTierName}</span>`
+        ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#92400e')};">Tarifa: ${escapeTicketText(item.appliedPriceTierName)}</span>`
         : '';
       const packageLine =
         item.isPackageUnit && item.unitsPerPackage
@@ -850,7 +861,7 @@ export class PosTicketService {
           : '';
       const serialLine =
         Array.isArray(item.serials) && item.serials.length
-          ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#6b7280')};">Serial: ${item.serials.join(', ')}</span>`
+          ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#6b7280')};">Serial: ${escapeTicketText(item.serials.join(', '))}</span>`
           : '';
       // QUI-653 — un pedido de mesa puede ser MIXTO: parte se consume ahí y
       // parte se empaca. El tiquete tiene que distinguir las dos partes, porque
@@ -900,7 +911,7 @@ export class PosTicketService {
         const taxPercent = item.totalPrice
           ? ((taxAmount / item.totalPrice) * 100).toFixed(2)
           : '0.00';
-        html += `<p style="margin: 2px 0; font-size: 11px;">A${index + 1}. ${item.name} - Imp: ${taxPercent}% - ${this.currencyService.format(taxAmount)}</p>`;
+        html += `<p style="margin: 2px 0; font-size: 11px;">A${index + 1}. ${escapeTicketText(item.name)} - Imp: ${taxPercent}% - ${this.currencyService.format(taxAmount)}</p>`;
       });
 
       if (taxedItems.length) {
@@ -1002,7 +1013,7 @@ export class PosTicketService {
         .map(
           (line) => `
           <tr>
-            <td style="width: 44%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${line.product_name}</td>
+            <td style="width: 44%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(line.product_name)}</td>
             <td style="width: 28%; text-align: center; padding: 2px; overflow-wrap: anywhere;">Devueltos: ${line.refunded_qty}</td>
             <td style="width: 28%; text-align: right; padding: 2px; overflow-wrap: anywhere;">-${this.currencyService.format(line.refunded_amount)}</td>
           </tr>
@@ -1048,7 +1059,7 @@ export class PosTicketService {
           (p) => `
           <tr>
             <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${p.date_formatted}</td>
-            <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${p.method}${p.is_initial ? ' (inicial)' : ''}</td>
+            <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.method)}${p.is_initial ? ' (inicial)' : ''}</td>
             <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.amount)}</td>
           </tr>
         `,
@@ -1126,9 +1137,12 @@ export class PosTicketService {
     const paymentMethodLine =
       ticketData.paymentBreakdown && ticketData.paymentBreakdown.length > 0
         ? ticketData.paymentBreakdown
-            .map((leg) => `${leg.label} ${this.currencyService.format(leg.amount)}`)
+            .map(
+              (leg) =>
+                `${escapeTicketText(leg.label)} ${this.currencyService.format(leg.amount)}`,
+            )
             .join(' · ')
-        : ticketData.paymentMethod;
+        : escapeTicketText(ticketData.paymentMethod);
     // QUI-1324 — una pre-cuenta todavía no tiene pago.
     if (!ticketData.preBill) html += `
       <div style="margin-bottom: 15px;">
@@ -1156,7 +1170,7 @@ export class PosTicketService {
             <p style="margin: 2px 0; font-size: 11px; font-weight: bold;">Solicite su factura electrónica</p>
             <img src="${qrDataUrl}" style="width: min(160px, 100%); height: auto; margin: 8px auto;" />
             <p style="margin: 2px 0; font-size: 10px;">Escanee el código QR o visite:</p>
-            <p style="margin: 4px 0; font-size: 9px; word-break: break-all;">${qrUrl}</p>
+            <p style="margin: 4px 0; font-size: 9px; word-break: break-all;">${escapeTicketText(qrUrl)}</p>
           </div>
         `;
       } catch (err) {
@@ -1166,7 +1180,7 @@ export class PosTicketService {
           <div style="text-align: center; margin: 10px 0;">
             <p style="margin: 2px 0; font-size: 11px; font-weight: bold;">Solicite su factura electrónica</p>
             <p style="margin: 2px 0; font-size: 10px;">Visite:</p>
-            <p style="margin: 4px 0; font-size: 9px; word-break: break-all;">${qrUrl}</p>
+            <p style="margin: 4px 0; font-size: 9px; word-break: break-all;">${escapeTicketText(qrUrl)}</p>
           </div>
         `;
       }
@@ -1177,8 +1191,8 @@ export class PosTicketService {
       // por la DIAN", which is false when the sale did produce a validated
       // invoice: then the ticket is an informative copy and must point at it.
       const legalNotice = ticketData.electronicInvoice
-        ? `<p style="margin: 5px 0; font-size: 11px; font-weight: bold;">Copia informativa. Factura electrónica No. ${ticketData.electronicInvoice.number} validada por la DIAN</p>
-           ${ticketData.electronicInvoice.cufe ? `<p style="margin: 2px 0; font-size: 8px; word-break: break-all;">CUFE: ${ticketData.electronicInvoice.cufe}</p>` : ''}`
+        ? `<p style="margin: 5px 0; font-size: 11px; font-weight: bold;">Copia informativa. Factura electrónica No. ${escapeTicketText(ticketData.electronicInvoice.number)} validada por la DIAN</p>
+           ${ticketData.electronicInvoice.cufe ? `<p style="margin: 2px 0; font-size: 8px; word-break: break-all;">CUFE: ${escapeTicketText(ticketData.electronicInvoice.cufe)}</p>` : ''}`
         : `<p style="margin: 5px 0; font-size: 11px; font-weight: bold;">Este documento no es una factura electrónica</p>`;
 
       html += `
