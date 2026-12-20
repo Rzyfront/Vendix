@@ -6,8 +6,9 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { IconComponent } from '../../../../../../shared/components';
+import { IconComponent, InputsearchComponent } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { normalizeText, searchTokens } from '../../../../../../shared/utils/highlight-parts';
 import { sumOptionDeltaParts } from '../../../../../../shared/utils/option-pricing.util';
 import {
   PosOptionNote,
@@ -15,6 +16,15 @@ import {
   PosProductOption,
   PosProductOptionGroup,
 } from '../../services/pos-product-options.service';
+
+/** Con más adiciones que estas (sumando todos los grupos) aparece el buscador. */
+const SEARCH_THRESHOLD = 5;
+
+/** Grupo en pantalla: el original (reglas min/max) y sus opciones visibles. */
+interface VisibleOptionGroup {
+  group: PosProductOptionGroup;
+  options: PosProductOption[];
+}
 
 /**
  * Add-on (adiciones) selector shown after the product / variant is chosen.
@@ -25,7 +35,7 @@ import {
   selector: 'app-pos-option-selector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, CurrencyPipe],
+  imports: [IconComponent, InputsearchComponent, CurrencyPipe],
   template: `
     <div
       class="fixed inset-0 z-[10000] flex items-center justify-center p-4"
@@ -35,6 +45,7 @@ import {
 
       <div
         class="relative bg-surface rounded-2xl shadow-2xl border border-border w-full max-w-md max-h-[85vh] flex flex-col overflow-hidden z-10"
+        [class.h-full]="showSearch()"
         role="dialog"
         aria-modal="true"
         aria-label="Elegir adiciones"
@@ -55,15 +66,30 @@ import {
           </button>
         </div>
 
+        @if (showSearch()) {
+          <!-- Sin preventDefault, el Enter llegaría al atajo del POS que abre
+               el cobro desde un app-inputsearch vacío (isCheckoutShortcutTarget). -->
+          <div class="shrink-0 px-4 pt-4">
+            <app-inputsearch
+              placeholder="Buscar adición…"
+              ariaLabel="Buscar adición"
+              [debounceTime]="0"
+              (searchChange)="searchQuery.set($event)"
+              (keydown.enter)="$event.preventDefault()"
+            />
+          </div>
+        }
+
         <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-5">
-          @for (group of groups(); track group.id) {
+          @for (view of visibleGroups(); track view.group.id) {
+            @let group = view.group;
             <section>
               <div class="flex items-baseline justify-between gap-2 mb-2">
                 <h4 class="text-sm font-bold text-text-primary">{{ group.name }}</h4>
                 <span class="text-xs text-text-secondary">{{ ruleLabel(group) }}</span>
               </div>
               <div class="flex flex-col gap-2">
-                @for (option of group.options; track option.id) {
+                @for (option of view.options; track option.id) {
                   <div
                     class="rounded-xl border transition-all"
                     [class]="
@@ -141,6 +167,12 @@ import {
                 }
               </div>
             </section>
+          } @empty {
+            @if (showSearch()) {
+              <p class="py-6 text-center text-sm text-text-secondary" role="status">
+                Sin resultados
+              </p>
+            }
           }
         </div>
 
@@ -187,6 +219,33 @@ export class PosOptionSelectorComponent {
 
   private readonly selectedIds = signal<ReadonlySet<number>>(new Set());
   private readonly notes = signal<Readonly<Record<number, string>>>({});
+
+  readonly searchQuery = signal('');
+
+  readonly showSearch = computed(
+    () =>
+      this.groups().reduce((total, group) => total + group.options.length, 0) >
+      SEARCH_THRESHOLD,
+  );
+
+  /**
+   * Solo cambia lo que se ve: la selección, el precio y las reglas del grupo
+   * se calculan siempre sobre `groups()` completo.
+   */
+  readonly visibleGroups = computed<VisibleOptionGroup[]>(() => {
+    const tokens = this.showSearch() ? searchTokens(this.searchQuery()) : [];
+    const views = this.groups().map((group) => ({ group, options: group.options }));
+    if (!tokens.length) return views;
+    return views
+      .map(({ group, options }) => ({
+        group,
+        options: options.filter((option) => {
+          const name = normalizeText(option.name);
+          return tokens.every((token) => name.includes(token));
+        }),
+      }))
+      .filter((view) => view.options.length > 0);
+  });
 
   imageOf(option: PosProductOption): string | null {
     return option.component_product?.image_url || null;

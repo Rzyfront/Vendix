@@ -2,9 +2,11 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
+  PosOptionSelection,
   PosProductOption,
   PosProductOptionGroup,
 } from '../../services/pos-product-options.service';
+import { isCheckoutShortcutTarget } from '../../utils/pos-checkout-keys.util';
 import { PosOptionSelectorComponent } from './pos-option-selector.component';
 
 /**
@@ -160,5 +162,220 @@ describe('PosOptionSelectorComponent — miniatura de la adición', () => {
     expect(img!.getAttribute('src')).toBe('https://cdn.example/vela.webp');
     expect(img!.getAttribute('alt')).toBe('Vela de número');
     expect(thumb.querySelector('app-icon')).toBeNull();
+  });
+});
+
+/**
+ * QUI-1325 — Como cajero o mesero, quiero buscar por nombre dentro de las
+ * adiciones de un producto cuando son muchas, para encontrar rápido la que
+ * pide el cliente.
+ */
+describe('PosOptionSelectorComponent — buscador de adiciones (QUI-1325)', () => {
+  const group = (
+    id: number,
+    name: string,
+    names: string[],
+    rules: Partial<PosProductOptionGroup> = {},
+  ): PosProductOptionGroup => ({
+    id,
+    name,
+    min_select: 0,
+    max_select: 0,
+    is_required: false,
+    scope: 'per_unit',
+    options: names.map((optionName, index) => ({
+      id: id * 100 + index,
+      name: optionName,
+      price_delta: 1000,
+    })),
+    ...rules,
+  });
+
+  const sauces = (rules: Partial<PosProductOptionGroup> = {}) =>
+    group(1, 'Salsas', ['Piña', 'Ají dulce', 'Limón'], rules);
+  const extras = (rules: Partial<PosProductOptionGroup> = {}) =>
+    group(2, 'Extras', ['Queso', 'Tocineta', 'Maíz dulce'], rules);
+
+  let fixture: ComponentFixture<PosOptionSelectorComponent>;
+  let el: HTMLElement;
+  let confirmed: PosOptionSelection[];
+
+  const render = async (groups: PosProductOptionGroup[]): Promise<void> => {
+    TestBed.configureTestingModule({
+      imports: [PosOptionSelectorComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            loadCurrency: () => undefined,
+            format: (value: number) => `$${value}`,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(PosOptionSelectorComponent);
+    fixture.componentRef.setInput('productName', 'Hamburguesa');
+    fixture.componentRef.setInput('groups', groups);
+    fixture.componentRef.setInput('basePrice', 20000);
+    confirmed = [];
+    fixture.componentInstance.confirmed.subscribe((value) => confirmed.push(value));
+    el = fixture.nativeElement as HTMLElement;
+    await fixture.whenStable();
+  };
+
+  const searchInput = () => el.querySelector<HTMLInputElement>('app-inputsearch input');
+
+  /** Espera el debounce (0 ms) del buscador compartido y el repintado. */
+  const settle = async (): Promise<void> => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fixture.whenStable();
+  };
+
+  const type = async (text: string): Promise<void> => {
+    const input = searchInput()!;
+    input.value = text;
+    input.dispatchEvent(new Event('input'));
+    await settle();
+  };
+
+  const optionButtons = () =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'));
+  const optionButton = (name: string) =>
+    optionButtons().find((b) => b.textContent?.includes(name))!;
+  const visibleNames = () =>
+    optionButtons().map((b) => b.querySelector('span.flex-1')!.textContent!.trim());
+  const visibleGroups = () =>
+    Array.from(el.querySelectorAll('section h4')).map((h) => h.textContent!.trim());
+  const pick = async (name: string): Promise<void> => {
+    optionButton(name).click();
+    await fixture.whenStable();
+  };
+  const confirmButton = () =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Agregar'),
+    )!;
+
+  it('con 5 adiciones en total no muestra el buscador', async () => {
+    await render([sauces(), group(2, 'Extras', ['Queso', 'Tocineta'])]);
+
+    expect(searchInput()).toBeNull();
+    expect(visibleNames().length).toBe(5);
+  });
+
+  it('con 6 adiciones sumando todos los grupos muestra el buscador', async () => {
+    await render([sauces(), extras()]);
+
+    expect(searchInput()).not.toBeNull();
+    expect(searchInput()!.getAttribute('aria-label')).toBe('Buscar adición');
+    expect(visibleNames().length).toBe(6);
+  });
+
+  it('filtra sin distinguir mayúsculas ni tildes y oculta los grupos sin coincidencias', async () => {
+    await render([sauces(), extras()]);
+
+    await type('LIMON');
+    expect(visibleNames()).toEqual(['Limón']);
+    expect(visibleGroups()).toEqual(['Salsas']);
+
+    await type('dúlce');
+    expect(visibleNames()).toEqual(['Ají dulce', 'Maíz dulce']);
+    expect(visibleGroups()).toEqual(['Salsas', 'Extras']);
+  });
+
+  it('sin coincidencias muestra «Sin resultados» y al limpiar vuelven todas', async () => {
+    await render([sauces(), extras()]);
+
+    await type('chocolate');
+    expect(visibleNames()).toEqual([]);
+    expect(el.textContent).toContain('Sin resultados');
+
+    el.querySelector<HTMLButtonElement>('button[aria-label="Limpiar búsqueda"]')!.click();
+    await settle();
+    expect(visibleNames().length).toBe(6);
+    expect(el.textContent).not.toContain('Sin resultados');
+  });
+
+  it('conserva lo elegido, su nota y el precio al filtrar y al limpiar', async () => {
+    await render([sauces(), extras()]);
+    await pick('Piña');
+    const note = el.querySelector<HTMLInputElement>('input[aria-label="Nota para Piña"]')!;
+    note.value = 'poca';
+    note.dispatchEvent(new Event('input'));
+
+    await type('queso');
+    await pick('Queso');
+    expect(visibleNames()).toEqual(['Queso']);
+    expect(el.textContent).toContain('$22000');
+
+    await type('');
+    expect(optionButton('Piña').getAttribute('aria-pressed')).toBe('true');
+    expect(optionButton('Queso').getAttribute('aria-pressed')).toBe('true');
+    expect(
+      el.querySelector<HTMLInputElement>('input[aria-label="Nota para Piña"]')!.value,
+    ).toBe('poca');
+
+    await type('tocineta');
+    confirmButton().click();
+    expect(confirmed).toEqual([
+      {
+        option_ids: [100, 200],
+        option_notes: [{ option_id: 100, note: 'poca' }],
+        labels: ['Piña', 'Queso'],
+        delta: 2000,
+        delta_parts: { per_unit: 2000, per_line: 0 },
+      },
+    ]);
+  });
+
+  it('el mínimo de un grupo oculto por el filtro sigue bloqueando', async () => {
+    await render([sauces({ is_required: true, min_select: 1 }), extras()]);
+
+    await type('queso');
+    expect(visibleGroups()).toEqual(['Extras']);
+    expect(confirmButton().disabled).toBeTrue();
+    expect(el.textContent).toContain('Elige 1 opción en Salsas');
+  });
+
+  it('el máximo cuenta las elegidas que el filtro oculta', async () => {
+    await render([sauces({ max_select: 2 }), extras()]);
+    await pick('Piña');
+    await pick('Ají dulce');
+
+    await type('limon');
+    expect(optionButton('Limón').disabled).toBeTrue();
+  });
+
+  it('un grupo sin límite sigue sin límite al filtrar', async () => {
+    await render([sauces(), extras()]);
+    await pick('Piña');
+
+    await type('limon');
+    expect(optionButton('Limón').disabled).toBeFalse();
+    expect(el.textContent).toContain('Opcional: hasta 3');
+    await pick('Limón');
+
+    await type('');
+    expect(optionButton('Piña').getAttribute('aria-pressed')).toBe('true');
+    expect(optionButton('Limón').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('Enter en el buscador vacío no dispara el atajo de cobro del POS', async () => {
+    await render([sauces(), extras()]);
+    // Como en el POS: el modal vive dentro de app-pos-product-selection.
+    const host = document.createElement('app-pos-product-selection');
+    document.body.appendChild(host);
+    host.appendChild(el);
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    searchInput()!.dispatchEvent(event);
+
+    expect(isCheckoutShortcutTarget(searchInput())).toBeTrue();
+    expect(event.defaultPrevented).toBeTrue();
+    host.remove();
   });
 });
