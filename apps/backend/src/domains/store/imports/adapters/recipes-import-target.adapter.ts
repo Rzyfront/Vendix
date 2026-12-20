@@ -727,15 +727,17 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   /** The runner's `tx` with the run's store explicit, or the scoped client. */
-  private applyClient(ctx?: ApplyCtx): RecipesClient {
+  protected override applyClient(
+    ctx?: ApplyCtx,
+  ): RecipesClient & Record<string, unknown> {
     if (!ctx?.tx) return this.client();
     return this.tenantClient(ctx.tx as unknown as Record<string, unknown>, {
       store_id: ctx.snapshot.store_id,
-    }) as unknown as RecipesClient;
+    }) as unknown as RecipesClient & Record<string, unknown>;
   }
 
-  private client(): RecipesClient {
-    return this.prisma as unknown as RecipesClient;
+  private client(): RecipesClient & Record<string, unknown> {
+    return this.prisma as unknown as RecipesClient & Record<string, unknown>;
   }
 }
 

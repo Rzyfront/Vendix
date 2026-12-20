@@ -253,7 +253,7 @@ export class ImportStagingWriterService {
           await this.prisma.import_staging_rows.updateMany({
             where: { id: r.id, run_id: run.id },
             data: {
-              raw: { ...newRaw, edits: oldRaw.edits ?? {} } as Prisma.InputJsonValue,
+              raw: { ...newRaw, edits: oldRaw.edits ?? {} } as unknown as Prisma.InputJsonValue,
               edited: old.edited,
               excluded: old.excluded,
               ...(old.excluded ? { status: 'excluded' } : {}),

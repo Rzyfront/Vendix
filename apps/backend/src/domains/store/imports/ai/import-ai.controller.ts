@@ -11,8 +11,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { ResponseService } from '@common/responses/response.service';
-import { Permissions } from '../../auth/decorators/permissions.decorator';
-import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import { Permissions } from '../../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_AI_READ_MODES,

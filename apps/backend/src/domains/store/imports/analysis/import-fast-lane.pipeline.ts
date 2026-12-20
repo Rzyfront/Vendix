@@ -259,7 +259,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       lane: 'fast',
     };
     let aiWork: ImportAiWork | null = null;
-    let problem = verification.error
+    let problem: { code: string; message: string } | null = verification.error
       ? { code: verification.error.code, message: verification.error.message }
       : null;
 

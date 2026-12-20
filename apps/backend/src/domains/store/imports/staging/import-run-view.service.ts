@@ -45,7 +45,7 @@ import {
   type MovementKind,
   type RelationSpec,
 } from '../contracts/imports-contract';
-import type { ApplyCtx } from '../contracts/import-target-handler.types';
+import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -472,7 +472,8 @@ export class ImportRunViewService {
   /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */
   headerCovered(table: Pick<StagingTableRecord, 'target_key' | 'document_header' | 'column_map'>): Set<string> {
     if (!table.target_key || !isImportTargetKey(table.target_key)) return new Set();
-    const handler = this.registry.get(table.target_key);
+    // Optional hook of the v2 handler; F0 handlers never declare it.
+    const handler = this.registry.get(table.target_key) as Partial<ImportTargetHandler> | undefined;
     return new Set(handler?.headerCoveredFields?.(table) ?? []);
   }
 

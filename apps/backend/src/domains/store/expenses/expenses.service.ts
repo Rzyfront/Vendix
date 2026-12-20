@@ -279,7 +279,7 @@ export class ExpensesService {
                 })),
               }
             : undefined,
-        },
+        } as Prisma.expensesUncheckedCreateInput,
         include: {
           expense_categories: true,
           expense_items: { orderBy: { line_index: 'asc' } },

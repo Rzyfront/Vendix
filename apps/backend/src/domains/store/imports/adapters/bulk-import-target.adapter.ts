@@ -1262,7 +1262,7 @@ export class BulkImportTargetAdapter
   }
 
   /** Client of the capture: the runner's `tx` with the run store, or scoped. */
-  private applyClient(ctx?: ApplyCtx): ScopedClient {
+  protected applyClient(ctx?: ApplyCtx): ScopedClient {
     if (!ctx?.tx) return this.scopedClient();
     return this.tenantClient(ctx.tx as unknown as ScopedClient, {
       store_id: ctx.snapshot.store_id,
