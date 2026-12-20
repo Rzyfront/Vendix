@@ -16,6 +16,7 @@ import { OpportunityDetailModalComponent } from './opportunity-detail-modal.comp
 import { OpportunityFormModalComponent } from './opportunity-form-modal.component';
 import { OpportunityQuickActionsComponent } from './opportunity-quick-actions.component';
 import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
+import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { PipelineComponent } from './pipeline.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
@@ -120,7 +121,16 @@ describe('PipelineComponent — header selector, filters and pin', () => {
         { provide: ToastService, useValue: toast },
         { provide: StoreUserLookupService, useValue: staff },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) } },
-        { provide: AuthFacade, useValue: { isOwner: () => owner, hasPermission: () => owner } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => owner,
+            hasPermission: () => owner,
+            userStore: () => ({ id: 5 }),
+            userId: () => 1,
+          },
+        },
+        { provide: HOME_PANEL_ID, useValue: 'crm_pipeline' },
       ],
     })
       .overrideComponent(PipelineComponent, {
@@ -305,6 +315,41 @@ describe('PipelineComponent — header selector, filters and pin', () => {
     await setup(2);
     const row: HTMLElement = fixture.nativeElement.querySelector('[cdkDropListGroup]');
     expect(row.parentElement!.classList).toContain('pt-6');
+  });
+
+  it('keeps pipeline, view, filters and search when the Panel Principal is reopened', async () => {
+    await setup(2);
+    fixture.componentInstance.onPipelineSelect(2);
+    fixture.componentInstance.onFilterChange({ view: 'list', owner: 'me', stale: 'true' });
+    fixture.componentInstance['search'].set('ana');
+    await fixture.whenStable();
+    fixture.destroy();
+    crm.board.calls.reset();
+
+    fixture = TestBed.createComponent(PipelineComponent);
+    await fixture.whenStable();
+    expect(crm.board.calls.allArgs()).toEqual([
+      [jasmine.objectContaining({ pipeline_id: 2, owner: 'me', stale: 'true', q: 'ana' })],
+    ]);
+    expect(fixture.componentInstance['view']()).toBe('list');
+    expect(fixture.nativeElement.querySelector('app-inputsearch input').value).toBe('ana');
+  });
+
+  it('opens the default pipeline when the remembered one was deleted', async () => {
+    await setup(2);
+    fixture.componentInstance.onPipelineSelect(2);
+    await fixture.whenStable();
+    fixture.destroy();
+    crm.board.and.callFake((query) =>
+      query?.pipeline_id === 2
+        ? throwError(() => ({ status: 404, error: { error_code: 'CRM_PIPELINE_001' } }))
+        : of(board(1)),
+    );
+
+    fixture = TestBed.createComponent(PipelineComponent);
+    await fixture.whenStable();
+    expect(fixture.componentInstance['board']()?.pipeline.id).toBe(1);
+    expect(fixture.componentInstance['error']()).toBeNull();
   });
 });
 

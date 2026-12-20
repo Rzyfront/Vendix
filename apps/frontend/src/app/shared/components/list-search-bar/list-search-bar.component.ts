@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input, output, viewChild } from '@angular/core';
 
+import { FormsModule } from '@angular/forms';
+
 import { InputsearchComponent } from '../inputsearch/inputsearch.component';
 import { OptionsDropdownComponent } from '../options-dropdown/options-dropdown.component';
 import type {
@@ -31,7 +33,7 @@ const OFFSET_CLASSES: Record<ListSearchBarOffset, string> = {
 @Component({
   selector: 'app-list-search-bar',
   standalone: true,
-  imports: [InputsearchComponent, OptionsDropdownComponent],
+  imports: [FormsModule, InputsearchComponent, OptionsDropdownComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   // The host itself is the sticky element: a sticky child of an inline host
   // would have no room to stick.
@@ -52,6 +54,7 @@ const OFFSET_CLASSES: Record<ListSearchBarOffset, string> = {
             size="sm"
             [placeholder]="placeholder()"
             [debounceTime]="debounceTime()"
+            [ngModel]="searchValue()"
             (searchChange)="searchChange.emit($event)"
           ></app-inputsearch>
 
@@ -77,6 +80,8 @@ export class ListSearchBarComponent {
   readonly title = input('');
   readonly placeholder = input('Buscar...');
   readonly debounceTime = input(300);
+  /** Current term of the page, so a restored search shows in the box. */
+  readonly searchValue = input('');
   readonly offset = input<ListSearchBarOffset>('stats');
   /**
    * `true` (default) keeps the desktop row styles (padding + bottom border,

@@ -1,6 +1,7 @@
 import { NgClass } from '@angular/common';
 import { Component, computed, input, output, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
 import { interval } from 'rxjs';
 import {
   BadgeComponent,
@@ -21,6 +22,7 @@ import {
   occupiedStatusFilters,
   searchOccupiedCards,
 } from '../../utils/occupied-tables.util';
+import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
 
 /**
  * QUI-1326 — «Ocupadas»: las mesas con cuenta abierta en tarjetas, con el
@@ -36,6 +38,7 @@ import {
     ButtonComponent,
     CurrencyPipe,
     EmptyStateComponent,
+    FormsModule,
     IconComponent,
     InputsearchComponent,
     SpinnerComponent,
@@ -81,6 +84,10 @@ export class OccupiedTablesBoardComponent {
   readonly groups = computed(() => groupOccupiedCardsByZone(this.visibleCards()));
 
   constructor() {
+    rememberInHomePanel('occupied', {
+      search: this.search,
+      statusFilter: this.statusFilter,
+    });
     interval(1000)
       .pipe(takeUntilDestroyed())
       .subscribe(() => this.now.set(Date.now()));

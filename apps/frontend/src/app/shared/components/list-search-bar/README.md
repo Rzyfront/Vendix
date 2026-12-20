@@ -34,6 +34,7 @@ Es el mismo estilo que tenía a mano `/admin/customers/all`. Las pantallas que a
 | `title`              | `string`                                | `''`          | Título del listado; vacío lo oculta                                         |
 | `placeholder`        | `string`                                | `'Buscar...'` | Placeholder del buscador                                                    |
 | `debounceTime`       | `number`                                | `300`         | Debounce del buscador (ms)                                                  |
+| `searchValue`        | `string`                                | `''`          | Término actual de la página: una búsqueda restaurada se ve en la caja       |
 | `offset`             | `'stats' \| 'header' \| 'header-tabs'`  | `'stats'`     | Dónde se fija en móvil: bajo stats (99px), bajo sticky-header (52px) o con pestañas (token) |
 | `desktopRow`         | `boolean`                               | `true`        | Estilos de fila de escritorio (padding + borde); `false` si solo se muestra en móvil |
 | `filters`            | `FilterConfig[]`                        | `[]`          | Filtros del menú de opciones                                                |

@@ -17,6 +17,7 @@ import { TablesService } from '../../../restaurant-ops/tables/services/tables.se
 import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { HOME_PANEL_ID } from '../../../dashboard/home-panels/home-panel-memory.service';
 import { DialogService, ToastService } from '../../../../../../shared/components/index';
 
 describe('OrdersListComponent incrustado (QUI-1328)', () => {
@@ -86,6 +87,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: ORDERS_LIST_EMBEDDED, useValue: true },
+        { provide: HOME_PANEL_ID, useValue: 'my_restaurant' },
         {
           provide: StoreOrdersService,
           useValue: {
@@ -115,6 +117,7 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
             isServiceIndustry: signal(false),
             isModuleVisible: () => true,
             userStore: signal({ id: 5 }),
+            userId: signal(1),
           },
         },
         {
@@ -517,6 +520,63 @@ describe('OrdersListComponent incrustado (QUI-1328)', () => {
         el().getBoundingClientRect().right,
       );
       expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('al cambiar de módulo y volver', () => {
+    const comeBack = (): void => {
+      TestBed.tick();
+      fixture.destroy();
+      getOrders.calls.reset();
+      fixture = TestBed.createComponent(OrdersListComponent);
+      component = fixture.componentInstance;
+      TestBed.tick();
+    };
+
+    it('sigue con chip, búsqueda, filtros, orden y página, en una sola carga', () => {
+      getOrders.and.callFake(() => page([row(1)], 90));
+      component.setQuickFilter('to_ship');
+      component.onSearchChange('ana');
+      component.onFilterChange({ channel: ['pos'], date_range: 'today' });
+      component.onSort({ column: 'order_number', direction: 'asc' });
+      component.onPageChange(3);
+      const before = lastQuery();
+      comeBack();
+
+      expect(getOrders).toHaveBeenCalledTimes(1);
+      expect(lastQuery()).toEqual(before);
+      expect(lastQuery()).toEqual(
+        jasmine.objectContaining({
+          dispatchable: true,
+          search: 'ana',
+          channel: ['pos'],
+          date_range: 'today',
+          sort_by: 'order_number',
+          sort_order: 'asc',
+          page: 3,
+        }),
+      );
+      expect(chips()[2].getAttribute('aria-pressed')).toBe('true');
+      expect(component.searchTerm()).toBe('ana');
+      expect(component.filterValues()['channel']).toEqual(['pos']);
+    });
+
+    it('«Limpiar» también se recuerda', () => {
+      component.setQuickFilter('unpaid');
+      component.clearFilters();
+      comeBack();
+      expect(component.quickFilter()).toBe('all');
+      expect(component.hasFilters()).toBeFalse();
+    });
+
+    it('si la página recordada ya no existe muestra la última que queda', () => {
+      getOrders.and.callFake(() => page([row(1)], 90));
+      component.onPageChange(5);
+      getOrders.and.callFake((q: { page: number }) => page(q.page > 2 ? [] : [row(1)], 25));
+      comeBack();
+      expect(lastQuery().page).toBe(2);
+      expect(component.orders().length).toBe(1);
+      expect(component.loading()).toBeFalse();
     });
   });
 });

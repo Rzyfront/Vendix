@@ -16,6 +16,7 @@ import {
 } from '../../../orders/components/orders-list/orders-list.component';
 import { TablesFloorPageComponent } from '../../../restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component';
 import { HomePanelService } from '../home-panel.service';
+import { rememberInHomePanel } from '../home-panel-memory.service';
 
 type RestaurantHalf = 'tables' | 'orders';
 
@@ -163,6 +164,10 @@ export class MyRestaurantComponent {
   readonly canCreateKitchenFire = computed(() =>
     this.auth.hasPermission('store:kitchen_fire:create'),
   );
+
+  constructor() {
+    rememberInHomePanel('view', { half: this.half });
+  }
 
   selectHalf(id: string): void {
     this.half.set(id === 'orders' ? 'orders' : 'tables');

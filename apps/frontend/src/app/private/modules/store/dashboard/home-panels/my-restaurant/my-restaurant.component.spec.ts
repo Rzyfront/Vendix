@@ -15,6 +15,7 @@ import {
   OrdersListComponent,
 } from '../../../orders/components/orders-list/orders-list.component';
 import { TablesFloorPageComponent } from '../../../restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component';
+import { HOME_PANEL_ID } from '../home-panel-memory.service';
 import { HomePanelService } from '../home-panel.service';
 import { MyRestaurantComponent } from './my-restaurant.component';
 
@@ -58,8 +59,13 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
         { provide: HomePanelService, useValue: { visibleSectionIds: () => sections() } },
         {
           provide: AuthFacade,
-          useValue: { hasPermission: (p: string) => p === 'store:kitchen_fire:create' },
+          useValue: {
+            hasPermission: (p: string) => p === 'store:kitchen_fire:create',
+            userStore: signal({ id: 5 }),
+            userId: signal(1),
+          },
         },
+        { provide: HOME_PANEL_ID, useValue: 'my_restaurant' },
       ],
     })
       .overrideComponent(MyRestaurantComponent, {
@@ -143,5 +149,15 @@ describe('MyRestaurantComponent (QUI-1328)', () => {
     child(OrdersStubComponent).viewOrder.emit('12');
     child(OrdersStubComponent).create.emit();
     expect(navigate.calls.allArgs()).toEqual([[['/admin/orders', '12']], [['/admin/pos']]]);
+  });
+
+  it('al volver recuerda la mitad que se veía en angosto', async () => {
+    expect(fixture.componentInstance.half()).toBe('tables');
+    fixture.componentInstance.selectHalf('orders');
+    await fixture.whenStable();
+    fixture.destroy();
+    fixture = TestBed.createComponent(MyRestaurantComponent);
+    await fixture.whenStable();
+    expect(fixture.componentInstance.half()).toBe('orders');
   });
 });
