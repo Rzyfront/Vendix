@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { Observable, of, Subject, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -20,6 +20,7 @@ import {
 } from '../../utils/my-deliveries.util';
 import {
   DELIVERIES_LIVE_WINDOW_MS,
+  OCCUPIED_REFRESH_MS,
   TablesFloorPageComponent,
 } from './tables-floor-page.component';
 import { KitchenTicketsService } from '../../../kds/services/kitchen-tickets.service';
@@ -381,6 +382,7 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
       'Todas',
       'Mis mesas (1)',
       'Mis entregas',
+      'Ocupadas (3)',
     ]);
   });
 
@@ -598,6 +600,73 @@ describe('TablesFloorPageComponent · Mis mesas y Mis entregas', () => {
 
       // A los 1,2 s ya se releyó una vez, aunque los eventos no pararon.
       expect(tablesService.getSession).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('«Ocupadas» (QUI-1326)', () => {
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('recuerda la pestaña, conecta la cocina y la cuenta sigue al plano', () => {
+      fixture.componentInstance.onTabChanged('occupied');
+      const page = TestBed.createComponent(TablesFloorPageComponent).componentInstance;
+      expect(page.view()).toBe('occupied');
+      expect(kdsConnect).toHaveBeenCalled();
+
+      floorTables.set([table(1), table(2, USER_ID)]);
+      expect(page.headerTabs()[3].label).toBe('Ocupadas (1)');
+    });
+
+    it('tocar una mesa abre su cuenta', () => {
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      fixture.componentInstance.onTableClick(FLOOR[1]);
+      expect(navigate).toHaveBeenCalledOnceWith(['/admin/restaurant-ops/tables/session', 20]);
+    });
+
+    it('relee el plano en silencio con productos, cocina y pagos; en otra vista no', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      const read = spyOn(tablesService, 'getFloorMap').and.callThrough();
+      const page = fixture.componentInstance;
+      const settle = () => {
+        TestBed.tick();
+        jasmine.clock().tick(DELIVERIES_LIVE_WINDOW_MS + 100);
+      };
+
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
+      settle();
+      expect(read).not.toHaveBeenCalled();
+
+      page.onTabChanged('occupied');
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Una ráfaga se junta en una sola lectura.
+      tablesLastEvent.set({ type: 'item_added', data: { session_id: 30 } });
+      TestBed.tick();
+      kdsLastEvent.set({ type: 'ticket.ready', ts: 1 });
+      settle();
+      expect(read).toHaveBeenCalledTimes(2);
+
+      tablesLastEvent.set({ type: 'session_paid', data: { session_id: 30 } });
+      settle();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(page.isLoading()).toBeFalse();
+    });
+
+    it('sin eventos, se relee sola a intervalos y un fallo no avisa ni vacía la lista', () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
+      localStorage.setItem(`vendix:tables-floor-view/v1:${USER_ID}`, 'occupied');
+      const page = TestBed.createComponent(TablesFloorPageComponent).componentInstance;
+      TestBed.tick(); // Carga inicial del plano, antes de que falle la red.
+      const read = spyOn(tablesService, 'getFloorMap').and.returnValue(throwError(() => 'sin red'));
+
+      jasmine.clock().tick(OCCUPIED_REFRESH_MS + DELIVERIES_LIVE_WINDOW_MS + 100);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(page.occupiedCount()).toBe(3);
+      expect(toast.error).not.toHaveBeenCalled();
+
+      jasmine.clock().tick(OCCUPIED_REFRESH_MS);
+      expect(read).toHaveBeenCalledTimes(2);
     });
   });
 

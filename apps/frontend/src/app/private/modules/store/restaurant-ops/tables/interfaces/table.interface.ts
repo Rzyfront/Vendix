@@ -109,6 +109,24 @@ export interface TableSessionSummary {
    * en `GET /store/tables/floor-map`. `null` = consumidor final.
    */
   customer_label?: string | null;
+  /** QUI-1326 — cómo va la cuenta; solo en `GET /store/tables/floor-map`. */
+  account?: TableAccountSummary | null;
+}
+
+export interface TableAccountMoney {
+  grand_total: number;
+  balance_due: number;
+  payment_state: 'unpaid' | 'partial' | 'paid' | 'credit';
+}
+
+/** Cantidades en unidades, sin las líneas canceladas. */
+export interface TableAccountSummary {
+  item_count: number;
+  to_fire_count: number;
+  in_kitchen_count: number;
+  to_deliver_count: number;
+  /** `null` para el rol cocina, que no recibe montos. */
+  money: TableAccountMoney | null;
 }
 
 export interface TableSession {

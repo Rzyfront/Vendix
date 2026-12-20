@@ -1,0 +1,199 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { Table, TableAccountSummary, TableSessionSummary } from '../../interfaces';
+import { OccupiedTablesBoardComponent } from './occupied-tables-board.component';
+
+const NOW = new Date('2026-12-20T18:00:00.000Z').getTime();
+
+function account(patch: Partial<TableAccountSummary> = {}): TableAccountSummary {
+  return {
+    item_count: 3,
+    to_fire_count: 0,
+    in_kitchen_count: 0,
+    to_deliver_count: 0,
+    money: { grand_total: 50000, balance_due: 50000, payment_state: 'unpaid' },
+    ...patch,
+  };
+}
+
+function table(
+  id: number,
+  patch: Partial<Table> = {},
+  session: Partial<TableSessionSummary> | null = {},
+): Table {
+  return {
+    id,
+    store_id: 1,
+    name: `Mesa ${id}`,
+    zone: 'Salón',
+    capacity: 4,
+    status: 'occupied',
+    pos_x: null,
+    pos_y: null,
+    created_at: '',
+    updated_at: '',
+    active_session: session && {
+      id: id * 10,
+      order_id: id * 100,
+      opened_by: 7,
+      waiter: { id: 7, first_name: 'Luisa', last_name: 'Pérez' },
+      opened_at: '2026-12-20T16:48:00.000Z',
+      closed_at: null,
+      guest_count: 2,
+      customer_label: null,
+      account: account(),
+      ...session,
+    },
+    ...patch,
+  };
+}
+
+/** 1 libre; 9 marcada ocupada por el QR pero sin cuenta; las demás, abiertas. */
+const TABLES = [
+  table(1, { status: 'available' }, null),
+  table(9, { status: 'occupied', effective_status: 'occupied' }, null),
+  table(2, { zone: 'Terraza' }, { customer_label: 'Señora de rojo' }),
+  table(3, {}, { account: account({ in_kitchen_count: 2, to_deliver_count: 1 }) }),
+  table(4, {}, {
+    waiter: { id: 8, first_name: 'Andrés', last_name: 'Núñez' },
+    account: account({ money: { grand_total: 50000, balance_due: 20000, payment_state: 'partial' } }),
+  }),
+];
+
+describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
+  let fixture: ComponentFixture<OccupiedTablesBoardComponent>;
+
+  const el = () => fixture.nativeElement as HTMLElement;
+  const texts = (id: string) =>
+    Array.from(el().querySelectorAll(`[data-testid="${id}"]`)).map((node) =>
+      (node.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    );
+  const names = () => fixture.componentInstance.visibleCards().map((card) => card.name);
+  const show = async (tables: Table[], inputs: Record<string, unknown> = {}) => {
+    fixture.componentRef.setInput('tables', tables);
+    fixture.componentRef.setInput('now', NOW);
+    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    await fixture.whenStable();
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [OccupiedTablesBoardComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            loadCurrency: () => undefined,
+            format: (value: number) => `$${value}`,
+          },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(OccupiedTablesBoardComponent);
+  });
+
+  it('muestra solo las mesas con cuenta abierta, con todos sus datos', async () => {
+    await show(TABLES);
+    const cards = texts('occupied-card');
+    expect(cards.length).toBe(3);
+    for (const piece of [
+      'Mesa 2', 'Terraza', 'Señora de rojo', 'Mesero: Luisa Pérez', 'Lista para cobrar',
+      'Abierta hace 1 h 12 min', 'Personas2', 'Productos3', 'Total$50000', 'Saldo pendiente$50000',
+    ]) {
+      expect(cards[0]).toContain(piece);
+    }
+    expect(cards[1]).toContain('En cocina2');
+    expect(cards[1]).toContain('Por entregar1');
+    expect(cards[2]).toContain('Pago parcial');
+    expect(cards[2]).toContain('Saldo pendiente$20000');
+  });
+
+  it('deriva el estado de la cuenta', async () => {
+    const cases: Array<[Partial<TableSessionSummary>, string]> = [
+      [{ account: account({ item_count: 0 }) }, 'ordering'],
+      [{ account: account({ to_fire_count: 1, to_deliver_count: 1 }) }, 'ordering'],
+      [{ account: account({ to_fire_count: 1, in_kitchen_count: 1 }) }, 'in_kitchen'],
+      [{ account: account({ to_deliver_count: 1 }) }, 'to_deliver'],
+      [{ account: account() }, 'to_charge'],
+      [{ account: account({ in_kitchen_count: 1, money: { grand_total: 1, balance_due: 0, payment_state: 'paid' } }) }, 'paid'],
+      [{ account: account({ money: { grand_total: 1, balance_due: 0, payment_state: 'credit' } }) }, 'credit'],
+      [{ account: account({ money: null }), paid_at: '2026-12-20T17:00:00.000Z' }, 'paid'],
+    ];
+    await show(cases.map(([session], i) => table(i + 1, {}, session)));
+    expect(fixture.componentInstance.cards().map((card) => String(card.status))).toEqual(
+      cases.map(([, status]) => status),
+    );
+  });
+
+  it('busca por mesa, zona, mesero, cliente o alias sin distinguir tildes ni mayúsculas', async () => {
+    await show(TABLES);
+    const page = fixture.componentInstance;
+    const expected: Array<[string, string[]]> = [
+      ['MESA 3', ['Mesa 3']],
+      ['terraza', ['Mesa 2']],
+      ['SALON', ['Mesa 3', 'Mesa 4']],
+      ['nunez', ['Mesa 4']],
+      ['senora rojo', ['Mesa 2']],
+      ['no existe', []],
+    ];
+    for (const [term, found] of expected) {
+      page.search.set(term);
+      expect(names()).withContext(term).toEqual(found);
+    }
+  });
+
+  it('el buscador de la pantalla filtra, y «Limpiar filtros» lo vacía', async () => {
+    await show(TABLES);
+    const box = el().querySelector('input') as HTMLInputElement;
+    box.value = 'zzz';
+    box.dispatchEvent(new Event('input'));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await fixture.whenStable();
+    expect(texts('occupied-card')).toEqual([]);
+    expect(el().textContent).toContain('Ninguna mesa ocupada coincide');
+
+    fixture.componentInstance.clearFilters();
+    await fixture.whenStable();
+    expect(box.value).toBe('');
+    expect(texts('occupied-card').length).toBe(3);
+  });
+
+  it('filtra por estado con sus cantidades, como Estaciones', async () => {
+    await show(TABLES);
+    expect(texts('occupied-filter')).toEqual([
+      'Todas (3)', 'En cocina (1)', 'Lista para cobrar (1)', 'Pago parcial (1)',
+    ]);
+    (el().querySelectorAll('[data-testid="occupied-filter"]')[1] as HTMLElement).click();
+    await fixture.whenStable();
+    expect(names()).toEqual(['Mesa 3']);
+  });
+
+  it('tocar la tarjeta emite su mesa', async () => {
+    await show(TABLES);
+    const clicked: number[] = [];
+    fixture.componentInstance.tableClicked.subscribe((t) => clicked.push(t.id));
+    (el().querySelector('[aria-label="Abrir la cuenta de Mesa 2"]') as HTMLElement).click();
+    expect(clicked).toEqual([2]);
+  });
+
+  it('sin permiso para ver montos, la tarjeta no pinta total ni saldo', async () => {
+    await show([table(2, {}, { account: account({ money: null }) })]);
+    expect(texts('occupied-card')[0]).not.toContain('Total');
+    expect(texts('occupied-card')[0]).not.toContain('Saldo');
+  });
+
+  it('distingue carga, error y vacío, y recargar no borra lo que ya se ve', async () => {
+    await show([], { loading: true });
+    expect(el().textContent).toContain('Cargando mesas ocupadas');
+    await show([], { loading: false, failed: true });
+    expect(el().textContent).toContain('No se pudo cargar el mapa de mesas');
+    await show([TABLES[0]], { failed: false });
+    expect(el().textContent).toContain('No hay mesas ocupadas');
+    await show(TABLES, { loading: true });
+    expect(texts('occupied-card').length).toBe(3);
+  });
+});

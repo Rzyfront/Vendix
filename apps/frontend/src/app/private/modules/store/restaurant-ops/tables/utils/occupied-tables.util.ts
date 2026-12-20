@@ -1,0 +1,133 @@
+import { searchTokens, normalizeText } from '../../../../../../shared/utils/highlight-parts';
+import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import { Table, TableAccountMoney, TableSessionSummary } from '../interfaces';
+
+/** QUI-1326 — «Ocupadas»: tarjetas de las mesas con cuenta abierta. */
+
+export type OccupiedStatus =
+  | 'ordering'
+  | 'in_kitchen'
+  | 'to_deliver'
+  | 'to_charge'
+  | 'partial'
+  | 'paid'
+  | 'credit';
+
+export interface OccupiedStatusMeta {
+  label: string;
+  variant: BadgeVariant;
+  /** Borde de la tarjeta, como los estados de las estaciones. */
+  border: string;
+}
+
+export const OCCUPIED_STATUS_META: Record<OccupiedStatus, OccupiedStatusMeta> = {
+  ordering: { label: 'Pidiendo', variant: 'primary', border: 'border-primary/25 hover:border-primary' },
+  in_kitchen: { label: 'En cocina', variant: 'warning', border: 'border-warning/25 hover:border-warning' },
+  to_deliver: { label: 'Por entregar', variant: 'service', border: 'border-primary/25 hover:border-primary' },
+  to_charge: { label: 'Lista para cobrar', variant: 'success', border: 'border-success/25 hover:border-success' },
+  partial: { label: 'Pago parcial', variant: 'error', border: 'border-error/25 hover:border-error' },
+  paid: { label: 'Pagada', variant: 'neutral', border: 'border-border hover:border-primary' },
+  credit: { label: 'A crédito', variant: 'neutral', border: 'border-border hover:border-primary' },
+};
+
+const STATUS_ORDER = Object.keys(OCCUPIED_STATUS_META) as OccupiedStatus[];
+
+export interface OccupiedTableCard {
+  table: Table;
+  sessionId: number;
+  name: string;
+  zone: string | null;
+  waiter: string | null;
+  customer: string | null;
+  guestCount: number | null;
+  /** Apertura de la cuenta (ms); `null` si la fecha no es válida. */
+  openedAt: number | null;
+  /** `null` cuando el servidor no envía el resumen de la cuenta. */
+  itemCount: number | null;
+  inKitchen: number;
+  toDeliver: number;
+  /** `null` = el usuario no puede ver montos (cocina). */
+  money: TableAccountMoney | null;
+  status: OccupiedStatus;
+  /** Texto buscable, sin tildes ni mayúsculas. */
+  haystack: string;
+}
+
+export interface OccupiedStatusFilter {
+  id: OccupiedStatus | 'all';
+  label: string;
+  count: number;
+}
+
+/**
+ * El dinero recibido manda sobre la cocina; después, lo que falta para servir.
+ * Sin productos, o con platos sin enviar, la mesa sigue «Pidiendo».
+ */
+export function occupiedStatusOf(session: TableSessionSummary): OccupiedStatus {
+  const account = session.account;
+  const payment = account?.money?.payment_state;
+  if (payment && payment !== 'unpaid') return payment;
+  if (!account?.money && session.paid_at) return 'paid';
+  if (!account || account.item_count === 0) return 'ordering';
+  if (account.in_kitchen_count > 0) return 'in_kitchen';
+  if (account.to_fire_count > 0) return 'ordering';
+  if (account.to_deliver_count > 0) return 'to_deliver';
+  return 'to_charge';
+}
+
+/** Solo mesas con cuenta abierta, en el orden del plano (zona y nombre). */
+export function buildOccupiedCards(tables: readonly Table[]): OccupiedTableCard[] {
+  const cards: OccupiedTableCard[] = [];
+  for (const table of tables) {
+    const session = table.active_session;
+    if (!session || session.closed_at) continue;
+    const waiter =
+      [session.waiter?.first_name, session.waiter?.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim() || null;
+    const customer = session.customer_label?.trim() || null;
+    const openedAt = new Date(session.opened_at).getTime();
+    cards.push({
+      table,
+      sessionId: session.id,
+      name: table.name,
+      zone: table.zone,
+      waiter,
+      customer,
+      guestCount: session.guest_count,
+      openedAt: Number.isNaN(openedAt) ? null : openedAt,
+      itemCount: session.account?.item_count ?? null,
+      inKitchen: session.account?.in_kitchen_count ?? 0,
+      toDeliver: session.account?.to_deliver_count ?? 0,
+      money: session.account?.money ?? null,
+      status: occupiedStatusOf(session),
+      haystack: normalizeText([table.name, table.zone, waiter, customer].filter(Boolean).join(' ')),
+    });
+  }
+  return cards;
+}
+
+/** Todas las palabras deben aparecer en mesa, zona, mesero, cliente o alias. */
+export function searchOccupiedCards(
+  cards: readonly OccupiedTableCard[],
+  term: string,
+): OccupiedTableCard[] {
+  const tokens = searchTokens(term);
+  return cards.filter((card) => tokens.every((token) => card.haystack.includes(token)));
+}
+
+/** «Todas (N)» y un filtro por cada estado presente (o el que esté elegido). */
+export function occupiedStatusFilters(
+  cards: readonly OccupiedTableCard[],
+  selected: OccupiedStatus | 'all',
+): OccupiedStatusFilter[] {
+  return [
+    { id: 'all', label: 'Todas', count: cards.length },
+    ...STATUS_ORDER.map((id) => ({
+      id,
+      label: OCCUPIED_STATUS_META[id].label,
+      count: cards.filter((card) => card.status === id).length,
+    })).filter((option) => option.count > 0 || option.id === selected),
+  ];
+}

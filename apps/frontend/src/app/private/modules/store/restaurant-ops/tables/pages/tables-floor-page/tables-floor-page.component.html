@@ -136,6 +136,15 @@
           </ul>
         }
       </div>
+    } @else if (view() === 'occupied') {
+      <app-occupied-tables-board
+        [tables]="tables()"
+        [loading]="isLoading()"
+        [failed]="floorFailed()"
+        [now]="deliveriesNow()"
+        (tableClicked)="onTableClick($event)"
+        (retry)="loadFloor()"
+      />
     } @else if (isLoading()) {
       <div class="loading">
         <app-spinner size="md"></app-spinner>
