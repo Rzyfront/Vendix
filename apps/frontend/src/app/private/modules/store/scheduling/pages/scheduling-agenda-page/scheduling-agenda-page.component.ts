@@ -69,6 +69,7 @@ import {
   withCancelledVisibility,
 } from '../../utils/cancelled-visibility.util';
 import { AgendaCancelledPreferenceService } from '../../services/agenda-cancelled-preference.service';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 /** Key of the mobile view switch inside the filters dropdown (not a data filter). */
 const VIEW_FILTER_KEY = 'vista';
@@ -303,6 +304,8 @@ export class SchedulingAgendaPageComponent {
   /** «Hoy» vuelve a enfocar la hora actual aunque la semana no cambie. */
   readonly focusToken = signal(0);
   readonly anchor = signal(this.today());
+  /** Fecha elegida para recordarla; `null` = hoy, que cambia con el día. */
+  private readonly pickedAnchor = signal<string | null>(null);
   readonly view = signal<AgendaView>('week');
   readonly isMobile = signal(false);
 
@@ -397,6 +400,19 @@ export class SchedulingAgendaPageComponent {
   });
 
   constructor() {
+    const showCancelled = this.filterValues()[SHOW_CANCELLED_KEY];
+    rememberInHomePanel('filters', {
+      search: this.search,
+      filterValues: this.filterValues,
+      view: this.view,
+      pickedAnchor: this.pickedAnchor,
+    });
+    // «Mostrar canceladas» ya se guarda por usuario: manda esa preferencia.
+    this.filterValues.update((values) => {
+      const next: FilterValues = { ...values };
+      delete next[SHOW_CANCELLED_KEY];
+      return showCancelled ? { ...next, [SHOW_CANCELLED_KEY]: showCancelled } : next;
+    });
     effect(() => {
       if (!this.embedded()) return;
       this.shellActions.set(
@@ -423,7 +439,7 @@ export class SchedulingAgendaPageComponent {
         next: (sources) => {
           this.sources.set(sources);
           this.today.set(sources.today);
-          this.anchor.set(sources.today);
+          this.anchor.set(this.pickedAnchor() ?? sources.today);
           this.sourcesLoaded.set(true);
           this.startLiveSources();
           this.load();
@@ -535,19 +551,24 @@ export class SchedulingAgendaPageComponent {
     this.load();
   }
 
+  private setAnchor(day: string): void {
+    this.anchor.set(day);
+    this.pickedAnchor.set(day === this.today() ? null : day);
+  }
+
   move(direction: 1 | -1): void {
-    this.anchor.set(shiftAnchor(this.effectiveView(), this.anchor(), direction));
+    this.setAnchor(shiftAnchor(this.effectiveView(), this.anchor(), direction));
     this.load();
   }
 
   goToday(): void {
-    this.anchor.set(this.today());
+    this.setAnchor(this.today());
     this.focusToken.update((n) => n + 1);
     this.load();
   }
 
   openDay(day: string): void {
-    this.anchor.set(day);
+    this.setAnchor(day);
     this.view.set('day');
     this.load();
   }

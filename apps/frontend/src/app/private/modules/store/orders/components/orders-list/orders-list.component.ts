@@ -67,6 +67,7 @@ import {
 } from '../../utils/cancel-credit-note.util';
 import { environment } from '../../../../../../../environments/environment';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 /**
  * QUI-1328 — listado incrustado en otra vista («Mi restaurante»): barra
@@ -742,6 +743,9 @@ export class OrdersListComponent {
   /** Orden elegido en los títulos; `null` = lo más reciente primero. */
   private readonly columnSort = signal<{ column: string; direction: 'asc' | 'desc' } | null>(null);
 
+  /** Última consulta del listado incrustado: la recuerda el Panel principal. */
+  private readonly embeddedQuery = signal<OrderQuery | null>(null);
+
   /** QUI-1328 — chip activo; las dos opciones son excluyentes. */
   readonly quickFilter = computed<OrdersQuickFilter>(() =>
     this.pendingBalanceFilter()
@@ -954,26 +958,7 @@ export class OrdersListComponent {
 
         // Sincronizar signals + _filters
         this._filters = { ...this._filters, ...incoming };
-        this.searchTerm.set(this._filters.search ?? '');
-        this.selectedStatus.set(this.asArray(this._filters.status));
-        this.selectedChannel.set(this.asArray(this._filters.channel));
-        this.selectedPaymentStatus.set(
-          this.asArray(this._filters.payment_status),
-        );
-        this.selectedPaymentMethod.set(
-          this._filters.payment_method_id != null
-            ? String(this._filters.payment_method_id)
-            : '',
-        );
-        this.selectedDateRange.set(this._filters.date_range ?? '');
-        this.selectedTable.set(
-          this._filters.table_id != null
-            ? String(this._filters.table_id)
-            : '',
-        );
-        this.dispatchableFilter.set(!!this._filters.dispatchable);
-        this.pendingBalanceFilter.set(!!this._filters.pending_balance);
-        this.filterValues.set(this.filtersToFilterValues(this._filters));
+        this.syncSignalsFromFilters();
         if (pinRestored) {
           // El pin restaurado se marca en el round-trip (QUI-744: la key
           // viaja junto al resto de la forma) y se refleja en la URL para
@@ -1164,9 +1149,42 @@ export class OrdersListComponent {
     });
   }
 
+  /** Lleva `_filters` a las señales que pintan la barra y el dropdown. */
+  private syncSignalsFromFilters(): void {
+    this.searchTerm.set(this._filters.search ?? '');
+    this.selectedStatus.set(this.asArray(this._filters.status));
+    this.selectedChannel.set(this.asArray(this._filters.channel));
+    this.selectedPaymentStatus.set(
+      this.asArray(this._filters.payment_status),
+    );
+    this.selectedPaymentMethod.set(
+      this._filters.payment_method_id != null
+        ? String(this._filters.payment_method_id)
+        : '',
+    );
+    this.selectedDateRange.set(this._filters.date_range ?? '');
+    this.selectedTable.set(
+      this._filters.table_id != null
+        ? String(this._filters.table_id)
+        : '',
+    );
+    this.dispatchableFilter.set(!!this._filters.dispatchable);
+    this.pendingBalanceFilter.set(!!this._filters.pending_balance);
+    this.filterValues.set(this.filtersToFilterValues(this._filters));
+  }
+
   /** QUI-1328 — arranque del listado incrustado: sin URL, con relectura en vivo. */
   private startEmbedded(): void {
     this._filters = { ...this._filters, limit: EMBEDDED_PAGE_SIZE };
+    rememberInHomePanel('orders', {
+      query: this.embeddedQuery,
+      columnSort: this.columnSort,
+    });
+    const remembered = this.embeddedQuery();
+    if (remembered) {
+      this._filters = { ...remembered };
+      this.syncSignalsFromFilters();
+    }
     toObservable(this.ordersListSse.listChanged)
       .pipe(
         // El valor que ya tenía la señal al entrar no es un evento nuevo.
@@ -1687,6 +1705,7 @@ export class OrdersListComponent {
   loadOrders(opts: { silent?: boolean } = {}): void {
     const silent = opts.silent === true;
     const generation = ++this.listLoadGeneration;
+    if (this.embedded) this.embeddedQuery.set({ ...this._filters });
     if (silent) this.liveReloadInFlight = true;
     else {
       this.loading.set(true);
@@ -1769,10 +1788,11 @@ export class OrdersListComponent {
           };
           this.totalItems.set(paginationInfo.total || 0);
           const lastPage = Math.max(1, this.totalPages());
-          if (silent && rawOrders.length === 0 && (this._filters.page ?? 1) > lastPage) {
-            // La página visible se vació en vivo: se muestra la última que queda.
+          if (this.embedded && rawOrders.length === 0 && (this._filters.page ?? 1) > lastPage) {
+            // La página visible se vació en vivo, o la recordada ya no existe:
+            // se muestra la última que queda.
             this._filters.page = lastPage;
-            this.loadOrders({ silent: true });
+            this.loadOrders({ silent });
             return;
           }
 

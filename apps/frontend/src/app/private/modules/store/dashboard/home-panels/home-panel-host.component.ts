@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  Injector,
   Type,
   computed,
   effect,
@@ -13,11 +14,13 @@ import { RouterLink } from '@angular/router';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { HomePanelId } from '../../../../../shared/constants/home-panels';
 import { HomePanelService } from './home-panel.service';
+import { HOME_PANEL_ID, HomePanelMemoryService } from './home-panel-memory.service';
 
 /**
  * QUI-967 — host of `/admin/dashboard`. Shows the tabs resolved by
  * `HomePanelService` (bar only when there is more than one), loads lazily the
- * active panel only and never persists the tab the user picks.
+ * active panel only and never persists the tab the user picks: it is only kept
+ * in memory, so coming back from another module shows the same tab.
  */
 @Component({
   selector: 'app-home-panel-host',
@@ -62,7 +65,7 @@ import { HomePanelService } from './home-panel.service';
 
     @if (activeComponent(); as component) {
       <ng-container
-        *ngComponentOutlet="component; inputs: activeInputs()"
+        *ngComponentOutlet="component; inputs: activeInputs(); injector: activeInjector()"
       />
     } @else if (loadFailed()) {
       <p class="py-8 text-center text-sm text-text-secondary">
@@ -98,10 +101,11 @@ import { HomePanelService } from './home-panel.service';
 })
 export class HomePanelHostComponent {
   private readonly panels = inject(HomePanelService);
+  private readonly injector = inject(Injector);
 
   readonly tabs = this.panels.visibleTabs;
 
-  /** Tab picked by the user in this visit; local state, never saved. */
+  /** Tab picked by the user; kept in memory while the app is open, never saved. */
   private readonly selectedId = signal<HomePanelId | null>(null);
 
   /** Active tab; falls back to the first one when the picked tab vanishes. */
@@ -138,12 +142,24 @@ export class HomePanelHostComponent {
     this.activeId() === 'scheduling_agenda' ? { embedded: true } : {},
   );
 
+  /** Tells the panel (and its children) where it lives, so it keeps its filters. */
+  readonly activeInjector = computed<Injector | undefined>(() => {
+    const id = this.activeId();
+    return id
+      ? Injector.create({
+          providers: [{ provide: HOME_PANEL_ID, useValue: id }],
+          parent: this.injector,
+        })
+      : undefined;
+  });
+
   readonly loadFailed = computed(() => {
     const id = this.activeId();
     return !!id && !!this.failed()[id];
   });
 
   constructor() {
+    inject(HomePanelMemoryService).remember('host', { selectedId: this.selectedId });
     effect(() => {
       const tab = this.active();
       if (!tab) return;

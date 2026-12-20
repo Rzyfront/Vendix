@@ -1308,6 +1308,8 @@ jobs:
           --include='**/core/guards/store-dashboard.guard.spec.ts'
           --include='**/dashboard/home-panels/home-panel.service.spec.ts'
           --include='**/dashboard/home-panels/home-panel-host.component.spec.ts'
+          --include='**/dashboard/home-panels/home-panel-memory.service.spec.ts'
+          --include='**/rack-page/rack-page.memory.spec.ts'
           --include='**/dashboard/home-panels/my-restaurant/my-restaurant.component.spec.ts'
           --include='**/home-panel-settings-form/home-panel-settings-form.component.spec.ts'
           --include='**/provider-day-agenda/provider-day-agenda.component.spec.ts'

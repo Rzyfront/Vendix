@@ -22,6 +22,7 @@ import { WorkflowLiveService } from '../../services/workflow-live.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import { dueText } from '../../utils/workflow-labels.util';
 import { ALL_OPTION, appendColumnPage, assigneeText, buildBoardQuery, roleName } from './board-all.utils';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 const toOptions = (all: string, rows: BoardFilterOption[]) => [
   { value: ALL_OPTION, label: all },
@@ -190,6 +191,15 @@ export class BoardAllPageComponent implements OnInit {
   readonly definitionOptions = signal(toOptions('Todos los flujos', []));
   readonly roleOptions = signal(toOptions('Todos los roles', []));
   readonly locationOptions = signal(toOptions('Todas las sedes', []));
+
+  constructor() {
+    rememberInHomePanel('filters', {
+      definition: this.definition,
+      role: this.role,
+      location: this.location,
+      overdue: this.overdue,
+    });
+  }
 
   ngOnInit(): void {
     this.api

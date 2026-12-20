@@ -51,6 +51,7 @@ import {
 import { ChannelsLogCardComponent } from './components/channels-log-card/channels-log-card.component';
 import { IncompleteCostNoticeComponent } from './components/incomplete-cost-notice/incomplete-cost-notice.component';
 import { FiscalSetupBannerComponent } from './components/fiscal-setup-banner/fiscal-setup-banner.component';
+import { rememberInHomePanel } from './home-panels/home-panel-memory.service';
 
 // Channel → CSS variable mapping for the pie chart
 const CHANNEL_COLOR_VAR: Record<string, string> = {
@@ -485,6 +486,23 @@ export class DashboardComponent {
 
   constructor() {
     this.currencyService.loadCurrency();
+
+    // El período elegido sin «Fijar» se recuerda solo en memoria; si hay uno
+    // fijado, `restoreFixedPeriod` lo aplica encima.
+    rememberInHomePanel('period', {
+      preset: this.selectedPreset,
+      range: this.customRange,
+      values: this._dateFilterValues,
+    });
+    const { start_date, end_date } = this.customRange();
+    if (
+      this.selectedPreset() === 'custom' &&
+      (!start_date || !end_date || isInvertedDateRange(start_date, end_date))
+    ) {
+      // Rango a medias o invertido: no es consultable, se abre en el de siempre.
+      this.selectedPreset.set('today');
+      this._dateFilterValues.set({ preset: 'today', [FIXED_PERIOD_FILTER_KEY]: null });
+    }
 
     // Bootstrap: al conocer el store, hidrata el período fijado (si lo hay) y
     // carga una sola vez. Hidratar ANTES del fetch evita el flash del rango

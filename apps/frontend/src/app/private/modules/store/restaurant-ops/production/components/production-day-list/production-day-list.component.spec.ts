@@ -12,6 +12,7 @@ import {
   ProductionSessionService,
   ProductionSseService,
 } from '../../services';
+import { HOME_PANEL_ID } from '../../../../dashboard/home-panels/home-panel-memory.service';
 import { ProductionDayListComponent } from './production-day-list.component';
 
 const TZ = 'America/Bogota';
@@ -26,7 +27,7 @@ const EMPTY_DAY = {
 function setup(
   data: Record<string, unknown>,
   date: string | null,
-  sessionOpts: { canProduce?: boolean; startFails?: boolean } = {},
+  sessionOpts: { canProduce?: boolean; startFails?: boolean; inPanel?: boolean } = {},
 ) {
   const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
   const service = { getDay: jasmine.createSpy('getDay').and.returnValue(of(EMPTY_DAY)) };
@@ -50,7 +51,8 @@ function setup(
   TestBed.configureTestingModule({
     providers: [
       // La sesión de planta (QUI-1013) lee la tienda activa del AuthFacade.
-      { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+      { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }), userId: () => 1 } },
+      ...(sessionOpts.inPanel ? [{ provide: HOME_PANEL_ID, useValue: 'production' }] : []),
       { provide: Router, useValue: router },
       {
         provide: ActivatedRoute,
@@ -185,6 +187,29 @@ describe('ProductionDayListComponent', () => {
       component.goToToday();
       expect(component.date()).toBe(today);
       expect(router.navigate).not.toHaveBeenCalled();
+    });
+
+    it('in the Panel Principal the picked day is still there when coming back; «Hoy» is not pinned', () => {
+      const { component, fixture, service } = setup({}, null, { inPanel: true });
+      const today = storeToday(TZ);
+      const comeBack = () => {
+        const next = TestBed.createComponent(ProductionDayListComponent);
+        next.detectChanges();
+        return next;
+      };
+      component.goToDay(1);
+      fixture.detectChanges();
+      fixture.destroy();
+
+      const second = comeBack();
+      expect(second.componentInstance.date()).toBe(addDays(today, 1));
+      expect(service.getDay.calls.mostRecent().args[0]).toBe(addDays(today, 1));
+      second.componentInstance.goToToday();
+      second.detectChanges();
+      second.destroy();
+
+      // Not stored as a date: the next day it opens on that day.
+      expect(comeBack().componentInstance['localDate']()).toBeNull();
     });
 
     it('inputs take precedence over route data and `embedded` forces local date', () => {

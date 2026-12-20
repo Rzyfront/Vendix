@@ -7,6 +7,7 @@
       placeholder="Buscar mesa, zona, mesero o cliente"
       ariaLabel="Buscar mesas ocupadas"
       [debounceTime]="150"
+      [ngModel]="search()"
       (searchChange)="search.set($event)"
     />
     <div

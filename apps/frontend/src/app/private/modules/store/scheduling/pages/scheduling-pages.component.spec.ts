@@ -17,6 +17,7 @@ import { ProductionSseService } from '../../restaurant-ops/production/services/p
 import { RescheduleRequestsCounterService } from '../services/reschedule-requests-counter.service';
 import { EventCalendarComponent } from '../components/event-calendar/event-calendar.component';
 import { storeClock } from '../utils/scheduling-calendar.util';
+import { HOME_PANEL_ID } from '../../dashboard/home-panels/home-panel-memory.service';
 import { addDays } from '../../scheduled-orders/utils/ymd.util';
 
 /** Sustituye los modales de las fuentes: aquí solo importa la pantalla. */
@@ -78,7 +79,7 @@ const EVENT: SchedulingEvent = {
 let sse: { listenForStore: jasmine.Spy };
 let counter: { count: ReturnType<typeof signal<number>>; watch: jasmine.Spy };
 
-function setup(sources: SchedulingSources = SOURCES) {
+function setup(sources: SchedulingSources = SOURCES, inPanel = false) {
   // QUI-1001: the pages listen on the stream of the store industry (`listenForStore`).
   sse = { listenForStore: jasmine.createSpy('listenForStore').and.returnValue(true) };
   counter = { count: signal(3), watch: jasmine.createSpy('watch') };
@@ -108,12 +109,15 @@ function setup(sources: SchedulingSources = SOURCES) {
       provideHttpClient(),
       provideHttpClientTesting(),
       { provide: SchedulingApiService, useValue: api },
+      ...(inPanel ? [{ provide: HOME_PANEL_ID, useValue: 'scheduling_agenda' }] : []),
       {
         provide: AuthFacade,
         useValue: {
           isServiceIndustry: signal(true),
           // Sin preferencia guardada: canceladas ocultas por defecto.
           userSettings: signal(null),
+          userStore: signal({ id: 5 }),
+          userId: signal(1),
           updateUserSettings: () => undefined,
           hasPermission: () => true,
           // Sin permiso de producción: el SSE no se abre en las pruebas.
@@ -500,5 +504,28 @@ describe('Agenda 24 h — rejilla completa, línea de ahora y reservas nocturnas
     const blocks = Array.from(el.querySelectorAll('[data-day] .ev-block'));
     expect(blocks.map((b) => b.closest('[data-day]')?.getAttribute('data-day'))).toEqual(['2026-11-24', '2026-11-25']);
     expect(blocks[1].getAttribute('data-continued')).toBe('true');
+  });
+});
+
+describe('Agenda en el Panel principal', () => {
+  it('al volver conserva vista, fecha, filtros y búsqueda', () => {
+    const api = setup(SOURCES, true);
+    const first = TestBed.createComponent(SchedulingAgendaPageComponent);
+    first.detectChanges();
+    first.componentInstance.setView('month');
+    first.componentInstance.move(1);
+    first.componentInstance.onFilterChange({ types: ['booking'] });
+    first.componentInstance.onSearch('ana');
+    first.detectChanges();
+    const before = api.getCalendar.calls.mostRecent().args[0];
+    const anchor = first.componentInstance.anchor();
+    first.destroy();
+
+    const back = TestBed.createComponent(SchedulingAgendaPageComponent);
+    back.detectChanges();
+    expect(back.componentInstance.view()).toBe('month');
+    expect(back.componentInstance.anchor()).toBe(anchor);
+    expect(api.getCalendar.calls.mostRecent().args[0]).toEqual(before);
+    expect(before).toEqual(jasmine.objectContaining({ types: ['booking'], search: 'ana' }));
   });
 });

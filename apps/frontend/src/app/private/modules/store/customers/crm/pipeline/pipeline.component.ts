@@ -80,6 +80,7 @@ import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
+import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
 
 type PipelineView = 'board' | 'list';
 
@@ -242,6 +243,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
           [desktopRow]="false"
           placeholder="Buscar oportunidad o cliente..."
           [debounceTime]="350"
+          [searchValue]="search()"
           [filters]="filterConfigs()"
           [filterValues]="filterValues()"
           [isLoading]="loading()"
@@ -325,6 +327,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
               class="min-w-0 flex-1 sm:w-64 sm:flex-none"
               placeholder="Buscar oportunidad o cliente..."
               [debounceTime]="350"
+              [ngModel]="search()"
               (searchChange)="search.set($event)"
             ></app-inputsearch>
             <app-options-dropdown
@@ -1024,6 +1027,17 @@ export class PipelineComponent {
   });
 
   constructor() {
+    rememberInHomePanel('filters', {
+      view: this.view,
+      pipelineId: this.pipelineId,
+      owner: this.owner,
+      tagId: this.tagId,
+      source: this.source,
+      closeFrom: this.closeFrom,
+      closeTo: this.closeTo,
+      staleOnly: this.staleOnly,
+      search: this.search,
+    });
     effect(() => {
       this.pipelineId();
       this.owner();
@@ -1249,6 +1263,11 @@ export class PipelineComponent {
       this.board.set(board);
     } catch (error) {
       if (request !== this.loadRequest) return;
+      if (!this.board() && this.pipelineId() && parseApiError(error).errorCode === 'CRM_PIPELINE_001') {
+        // The pipeline remembered by the Panel Principal was deleted: open the default one.
+        this.pipelineId.set(null);
+        return;
+      }
       this.error.set(parseApiError(error).userMessage);
       if (this.board()) this.toast.error(parseApiError(error).userMessage);
     } finally {

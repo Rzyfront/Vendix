@@ -57,6 +57,7 @@ import { ProductionOrderDetailModalComponent } from '../production-order-detail/
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
 import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
 import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
+import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -594,6 +595,7 @@ export class ProductionDayListComponent {
   }
 
   constructor() {
+    rememberInHomePanel('filters', { localDate: this.localDate });
     // QUI-1013 r1: only Planta makes the operator choose the plant to start.
     this.productionSession.useSite(this.apiScope === 'manufacturing' ? 'plant' : 'kitchen');
     this.destroyRef.onDestroy(() => this.pager.cancel());
@@ -644,7 +646,8 @@ export class ProductionDayListComponent {
   // --- navigation -------------------------------------------------------
   private setDate(ymd: string): void {
     if (this.embedded()) {
-      this.localDate.set(ymd);
+      // «Hoy» no fija la fecha: al volver otro día se ve el día actual.
+      this.localDate.set(ymd === this.today() ? null : ymd);
       return;
     }
     void this.router.navigate([], {

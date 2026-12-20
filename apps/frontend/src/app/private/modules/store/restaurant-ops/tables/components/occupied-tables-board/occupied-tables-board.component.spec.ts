@@ -3,6 +3,8 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { Table, TableAccountSummary, TableSessionSummary } from '../../interfaces';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { HOME_PANEL_ID } from '../../../../dashboard/home-panels/home-panel-memory.service';
 import { OccupiedTablesBoardComponent } from './occupied-tables-board.component';
 
 const NOW = new Date('2026-12-20T18:00:00.000Z').getTime();
@@ -82,6 +84,8 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
       imports: [OccupiedTablesBoardComponent],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: HOME_PANEL_ID, useValue: 'my_restaurant' },
+        { provide: AuthFacade, useValue: { userStore: signal({ id: 5 }), userId: signal(1) } },
         {
           provide: CurrencyFormatService,
           useValue: {
@@ -332,5 +336,19 @@ describe('OccupiedTablesBoardComponent (QUI-1326)', () => {
     await show(TABLES, { compact: true });
     expect(grid().classList).not.toContain('xl:grid-cols-4');
     expect(grid().style.gridTemplateColumns).toContain('auto-fill');
+  });
+
+  it('en el Panel principal recuerda la búsqueda y el estado al volver', async () => {
+    await show(TABLES);
+    fixture.componentInstance.search.set('terraza');
+    fixture.componentInstance.statusFilter.set('to_charge');
+    await fixture.whenStable();
+    fixture.destroy();
+    fixture = TestBed.createComponent(OccupiedTablesBoardComponent);
+    await show(TABLES);
+    expect(texts('occupied-card').length).toBe(1);
+    expect(fixture.componentInstance.statusFilter()).toBe('to_charge');
+    // El texto se ve en el buscador: no queda un filtro invisible.
+    expect(fixture.nativeElement.querySelector('app-inputsearch input').value).toBe('terraza');
   });
 });
