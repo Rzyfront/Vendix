@@ -328,7 +328,14 @@ export class TablesService {
   cancelOrderItem(
     sessionId: number,
     orderItemId: number,
-    body: { reason: string; cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste' },
+    body: {
+      reason: string;
+      cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste';
+      /** QUI-1333 — unidades a cancelar (ausente = la línea entera). */
+      quantity?: number;
+      /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
+      expected_quantity?: number;
+    },
   ): Observable<TableSession> {
     return this.http
       .post<ApiResponse<TableSession>>(

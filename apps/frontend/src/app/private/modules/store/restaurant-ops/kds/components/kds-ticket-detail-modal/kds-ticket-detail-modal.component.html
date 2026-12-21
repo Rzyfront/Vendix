@@ -96,6 +96,11 @@
               <div class="flex-1 min-w-0">
                 <p class="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-1.5 flex-wrap">
                   <span [class.line-through]="isDishDone(item) || item.status === 'cancelled'" [class.opacity-60]="isDishDone(item)">×{{ item.quantity }} {{ item.product?.name || ('Producto #' + item.product_id) }}</span>
+                  @if (item.status !== 'cancelled' && (item.cancelled_quantity ?? 0) > 0) {
+                    <app-badge variant="error" size="xs" data-testid="kds-detail-cancelled-units">
+                      −{{ item.cancelled_quantity }} {{ item.cancelled_quantity === 1 ? 'cancelada' : 'canceladas' }}
+                    </app-badge>
+                  }
                   @if (itemDeliveryBadge(item); as label) {
                     <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">
                       <app-icon [name]="label === 'DOMICILIO' ? 'bike' : 'shopping-bag'" [size]="10" /> {{ label }}

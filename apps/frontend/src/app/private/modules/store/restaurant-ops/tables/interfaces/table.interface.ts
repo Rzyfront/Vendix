@@ -259,8 +259,12 @@ export interface TableSessionOrderItem {
     option_id: number | null;
     group_name: string;
     option_name: string;
+    /** QUI-1333 — `per_line` no admite cancelar solo parte de las unidades. */
+    scope?: string | null;
     note: string | null;
   }>;
+  /** Línea por peso: solo se cancela entera (QUI-1333). */
+  weight?: number | string | null;
   /**
    * QUI-653 — el item se empaca y el cliente se lo lleva, aunque siga
    * perteneciendo a la cuenta de esta mesa. La cabecera marca "pedido mixto"

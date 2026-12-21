@@ -22,6 +22,8 @@ export type ItemCancellationDestination = 'waste' | 'reuse';
 /** Mínimo que el preview necesita de cada línea (ambos carriles la cumplen). */
 export interface CancellationPreviewLine {
   id: number;
+  /** QUI-1333 — unidades de la línea (para la cancelación parcial). */
+  quantity?: number | string | null;
   total_price: number | string;
   cancelled_at?: string | null;
   order_item_taxes?: Array<{ tax_amount?: number | string | null } | null> | null;
@@ -78,16 +80,29 @@ export function previewItemCancellation(
   lines: CancellationPreviewLine[],
   targetItemId: number,
   order: CancellationPreviewOrder,
+  /**
+   * QUI-1333 — unidades canceladas de la línea objetivo. Ausente o ≥ su
+   * cantidad = la línea entera. Menos: la línea sigue con la parte de las
+   * unidades restantes, redondeada a centavos igual que el backend
+   * (`splitLineForPartialCancel`).
+   */
+  cancelUnits?: number | null,
 ): ItemCancellationPreview | null {
   if (!lines.some((line) => line.id === targetItemId)) return null;
   let liveSubtotal = 0;
   let liveTax = 0;
+  const round2 = (n: number) => Math.round(n * 100) / 100; // = roundMoney2 del backend
   for (const line of lines) {
-    if (line.id === targetItemId) continue;
     if (line.cancelled_at != null) continue;
-    liveSubtotal += toNum(line.total_price);
+    let keep = 1;
+    if (line.id === targetItemId) {
+      const qty = Math.floor(toNum(line.quantity));
+      if (cancelUnits == null || !(qty > 1) || cancelUnits >= qty) continue;
+      keep = (qty - Math.max(1, Math.floor(cancelUnits))) / qty;
+    }
+    liveSubtotal += keep === 1 ? toNum(line.total_price) : round2(toNum(line.total_price) * keep);
     for (const row of line.order_item_taxes ?? []) {
-      liveTax += toNum(row?.tax_amount);
+      liveTax += keep === 1 ? toNum(row?.tax_amount) : round2(toNum(row?.tax_amount) * keep);
     }
   }
   const currentTip = toNum(order.tip_amount);

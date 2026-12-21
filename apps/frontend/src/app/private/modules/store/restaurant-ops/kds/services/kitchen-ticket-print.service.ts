@@ -116,6 +116,24 @@ export class KitchenTicketPrintService {
     );
   }
 
+  /**
+   * QUI-1333 — comanda de corrección tras cancelar solo parte de las unidades
+   * de un plato. El backend devuelve solo las comandas que ya salieron en papel
+   * (física, o híbrida ya impresa); se reimprimen con la cantidad nueva y la
+   * marca «CORRECCIÓN: −N CANCELADAS». Sin dedupe: es otra hoja, no un
+   * reintento. Cocina virtual nunca imprime.
+   */
+  printCorrection(ticketIds: Array<number | null | undefined> | null | undefined): void {
+    if (!ticketIds?.length || !this.canPrintTickets()) return;
+    for (const id of this.collapseForMode(ticketIds)) {
+      this.enqueue(id, 'automatic', () =>
+        this.toast.warning(
+          'Se canceló, pero no se pudo imprimir la comanda de corrección. Reimprímela con «Imprimir comanda».',
+        ),
+      );
+    }
+  }
+
   /** Impresion manual (boton "Imprimir comanda"): siempre imprime. */
   printTickets(ticketIds: number[]): void {
     if (!ticketIds?.length) return;

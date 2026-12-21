@@ -163,6 +163,8 @@ export interface TableSessionView {
         option_id: number | null;
         group_name: string;
         option_name: string;
+        /** QUI-1333 — `per_line` no admite cancelación parcial. */
+        scope?: string;
         note: string | null;
       }>;
       unit_price: Prisma.Decimal | number;
@@ -3273,7 +3275,9 @@ export class TableSessionsService {
                 // esta vista también la lee cocina); ya va en la línea.
                 order_item_options: {
                   orderBy: { id: 'asc' },
-                  select: { option_id: true, group_name: true, option_name: true, note: true },
+                  // QUI-1333 — `scope`: una adición por línea no admite
+                  // cancelar solo una parte de las unidades.
+                  select: { option_id: true, group_name: true, option_name: true, scope: true, note: true },
                 },
                 // QUI-653 — el item se empaca y el cliente se lo lleva. El
                 // derivado "pedido mixto" se calcula sobre estas lineas, no se

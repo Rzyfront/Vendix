@@ -200,15 +200,19 @@ export class OrdersService {
         | 'before_fire'
         | 'after_fire_waste'
         | 'after_fire_reused';
+      /** QUI-1333 — unidades a cancelar (ausente = la línea entera). */
+      quantity?: number;
+      /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
+      expected_quantity?: number;
     },
-  ): Observable<Order> {
+  ): Observable<Order & { kitchen_correction_ticket_ids?: number[] }> {
     return this.http
       .patch<Order>(
         `${this.api_url}/store/orders/${orderId}/flow/items/${itemId}/cancel`,
         body,
       )
       .pipe(
-        map((res) => unwrap<Order>(res)),
+        map((res) => unwrap<Order & { kitchen_correction_ticket_ids?: number[] }>(res)),
         catchError((error) => {
           console.error('Error cancelling order item:', error);
           throw error;

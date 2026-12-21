@@ -3,6 +3,7 @@ import { Component, computed, effect, input, model, output, signal } from '@angu
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { ReasonChipsComponent } from '../reason-chips/reason-chips.component';
+import { QuantityControlComponent } from '../quantity-control/quantity-control.component';
 import { CurrencyPipe } from '../../pipes/currency/currency.pipe';
 import type {
   ItemCancellationDestination,
@@ -12,6 +13,11 @@ import type {
 export interface ItemCancellationSubmit {
   reason: string;
   destination: ItemCancellationDestination;
+  /**
+   * QUI-1333 — unidades a cancelar (1…`maxQuantity`; = todas sin selector).
+   * El modal siempre la emite; opcional para quien arma el submit a mano.
+   */
+  quantity?: number;
 }
 
 /**
@@ -30,7 +36,7 @@ export interface ItemCancellationSubmit {
 @Component({
   selector: 'app-item-cancellation-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent, CurrencyPipe, ReasonChipsComponent],
+  imports: [ModalComponent, ButtonComponent, CurrencyPipe, ReasonChipsComponent, QuantityControlComponent],
   templateUrl: './item-cancellation-modal.component.html',
 })
 export class ItemCancellationModalComponent {
@@ -56,6 +62,19 @@ export class ItemCancellationModalComponent {
    */
   readonly preview = input<ItemCancellationPreview | null>(null);
 
+  /** Título del modal (los productos que no son platos usan su propio texto). */
+  readonly title = input('Destino del plato');
+  /**
+   * QUI-1333 — unidades de la línea que se pueden elegir. 1 = sin selector
+   * (flujo de siempre); más de 1 = selector de 1 a este valor con «Cancelar
+   * todas», como el selector de cantidad del reembolso.
+   */
+  readonly maxQuantity = input(1);
+  /** Unidades elegidas; el padre la lee para su preview de totales. */
+  readonly quantity = model(1);
+  readonly showQuantity = computed(() => this.maxQuantity() > 1);
+  readonly cancelsAll = computed(() => this.quantity() >= this.maxQuantity());
+
   readonly confirmed = output<ItemCancellationSubmit>();
 
   readonly reason = signal('');
@@ -73,6 +92,9 @@ export class ItemCancellationModalComponent {
       () => {
         const open = this.isOpen();
         if (open && !wasOpen) {
+          // QUI-1333 — arranca en 1 unidad: cancelar todas es una decisión
+          // explícita («Cancelar todas»).
+          this.quantity.set(1);
           this.reason.set('');
           this.destination.set(this.canReuse() ? 'reuse' : 'waste');
           this.localError.set(null);
@@ -88,6 +110,18 @@ export class ItemCancellationModalComponent {
     if (!open && !this.inFlight()) this.isOpen.set(false);
   }
 
+  /** QUI-1333 — selector de cantidad: siempre entre 1 y `maxQuantity`. */
+  setQuantity(value: number): void {
+    const max = Math.max(1, this.maxQuantity());
+    const n = Math.floor(Number(value));
+    this.quantity.set(Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : 1);
+  }
+
+  cancelAllUnits(): void {
+    if (this.inFlight()) return;
+    this.quantity.set(Math.max(1, this.maxQuantity()));
+  }
+
   close(): void {
     if (this.inFlight()) return;
     this.isOpen.set(false);
@@ -101,6 +135,10 @@ export class ItemCancellationModalComponent {
       return;
     }
     this.localError.set(null);
-    this.confirmed.emit({ reason, destination: this.destination() });
+    const max = Math.max(1, this.maxQuantity());
+    const quantity = this.showQuantity()
+      ? Math.min(max, Math.max(1, Math.floor(this.quantity())))
+      : max;
+    this.confirmed.emit({ reason, destination: this.destination(), quantity });
   }
 }

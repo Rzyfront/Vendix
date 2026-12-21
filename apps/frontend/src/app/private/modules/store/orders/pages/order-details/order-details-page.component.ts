@@ -300,6 +300,8 @@ import {
 } from '../../../../../../shared/pipes/currency';
 import {
   ItemCancellationModalComponent,
+  partialCancelFields,
+  partialCancelMaxUnits,
   previewItemCancellation,
   type ItemCancellationSubmit,
 } from '../../../../../../shared/components';
@@ -8063,6 +8065,20 @@ export class OrderDetailsPageComponent {
   readonly cancellationModalOpen = computed(
     () => this.cancellationTarget() !== null,
   );
+  /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
+  readonly cancellationMaxUnits = computed(() => {
+    const target = this.cancellationTarget();
+    return target?.mode === 'cancel' ? partialCancelMaxUnits(target.item) : 1;
+  });
+  /** QUI-1333 — unidades elegidas en el modal (dos vías con su selector). */
+  readonly cancellationQuantity = signal(1);
+  /** Platos: «Destino del plato»; el resto de productos: «Cancelar ítem». */
+  readonly cancellationTitle = computed(() =>
+    this.cancellationTarget()?.item?.products?.product_type === 'prepared' ||
+    this.cancellationTarget()?.mode === 'reverse'
+      ? 'Destino del plato'
+      : 'Cancelar ítem',
+  );
   readonly cancellationPaid = computed(() =>
     isOrderItemCancellationPaid(this.order()),
   );
@@ -8102,6 +8118,7 @@ export class OrderDetailsPageComponent {
       order.order_items ?? [],
       target.item.id,
       order,
+      this.cancellationMaxUnits() > 1 ? this.cancellationQuantity() : null,
     );
   });
 
@@ -8156,7 +8173,11 @@ export class OrderDetailsPageComponent {
     if (!this.canCancelItem(item)) return;
     const orderId = this.order()?.id;
     if (!orderId) return;
-    if (item.products?.product_type === 'prepared') {
+    // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
+    if (
+      item.products?.product_type === 'prepared' ||
+      partialCancelMaxUnits(item) > 1
+    ) {
       this.openItemCancellationModal(item, 'cancel');
       return;
     }
@@ -8300,7 +8321,10 @@ export class OrderDetailsPageComponent {
       );
       return;
     }
-    let body: ReturnType<typeof cancellationBody>;
+    let body: ReturnType<typeof cancellationBody> & {
+      quantity?: number;
+      expected_quantity?: number;
+    };
     try {
       body = cancellationBody(
         target.mode,
@@ -8312,6 +8336,14 @@ export class OrderDetailsPageComponent {
       this.cancellationError.set((err as Error).message);
       return;
     }
+    // QUI-1333 — N de las unidades + la cantidad vista (idempotencia).
+    const lineQuantity = Number(target.item.quantity) || 1;
+    const units =
+      this.cancellationMaxUnits() > 1 ? (result.quantity ?? lineQuantity) : lineQuantity;
+    if (this.cancellationMaxUnits() > 1) {
+      body = { ...body, ...partialCancelFields(lineQuantity, units) };
+    }
+    const partial = units < lineQuantity;
     const request: Observable<unknown> =
       target.mode === 'reverse'
         ? this.http.post(
@@ -8324,11 +8356,20 @@ export class OrderDetailsPageComponent {
     inFlight.set(target.item.id);
     this.cancellationError.set(null);
     request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
+      next: (response: unknown) => {
         inFlight.set(null);
         this.closeItemCancellationModal();
         this.toastService.success(
-          target.mode === 'reverse' ? 'Entrega reversada' : 'Plato cancelado',
+          target.mode === 'reverse'
+            ? 'Entrega reversada'
+            : partial
+              ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`
+              : 'Plato cancelado',
+        );
+        // QUI-1333 — la comanda ya impresa cambió: sale la de corrección.
+        this.kitchenTicketPrint.printCorrection(
+          (response as { kitchen_correction_ticket_ids?: number[] } | null)
+            ?.kitchen_correction_ticket_ids,
         );
         this.refreshOrder();
       },

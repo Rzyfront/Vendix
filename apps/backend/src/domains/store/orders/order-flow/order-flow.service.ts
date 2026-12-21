@@ -7342,6 +7342,7 @@ export class OrderFlowService {
         reason,
         cancellation_type: resolvedType,
         partial: true,
+        product_name: classification.orderItem.product_name,
         quantity_before: line.quantity,
         quantity_cancelled: units,
         quantity_after: split.keepUnits,

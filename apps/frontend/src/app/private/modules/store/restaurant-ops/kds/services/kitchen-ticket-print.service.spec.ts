@@ -119,6 +119,45 @@ describe('KitchenTicketPrintService', () => {
     }
   });
 
+  describe('QUI-1333 — comanda de corrección tras cancelar unidades', () => {
+    it('físico: reimprime la hoja de la orden aunque se acabe de imprimir al enviar', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().printAfterFire([10]);
+      service().printCorrection([10]);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(2);
+      expect(printViaGateway.calls.argsFor(1)[0]).toEqual(
+        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: 10, trigger: 'automatic' }),
+      );
+    });
+
+    it('híbrido: imprime las comandas que devuelve el backend, sin reclamar', async () => {
+      restaurant({ kitchen_mode: 'hybrid', hybrid_printing: { print_trigger: 'on_fire' } });
+      service().printCorrection([20]);
+      await flush();
+      expect(claimFirePrint).not.toHaveBeenCalled();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: 20 }));
+    });
+
+    it('virtual o sin comandas: no imprime nada', async () => {
+      restaurant({ kitchen_mode: 'virtual' });
+      service().printCorrection([30]);
+      restaurant({ kitchen_mode: 'physical' });
+      service().printCorrection(undefined);
+      service().printCorrection([]);
+      await flush();
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('si la impresora falla, avisa sin relanzar', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      printViaGateway.and.resolveTo(null);
+      service().printCorrection([40]);
+      await flush();
+      expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('comanda de corrección'));
+    });
+  });
+
   it('virtual: enviar a cocina es un no-op', async () => {
     restaurant({ kitchen_mode: 'virtual', hybrid_printing: { print_trigger: 'on_fire' } });
     service().printAfterFire([10]);

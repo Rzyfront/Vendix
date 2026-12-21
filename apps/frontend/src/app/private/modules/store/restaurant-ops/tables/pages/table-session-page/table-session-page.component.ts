@@ -30,6 +30,8 @@ import {
   ItemCancellationModalComponent,
   AlertBannerComponent,
   cancellationTypeForDestination,
+  partialCancelFields,
+  partialCancelMaxUnits,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
 import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
@@ -284,6 +286,15 @@ export class TableSessionPageComponent implements OnInit {
   /** Error de red del último submit; se muestra dentro del modal sin cerrarlo. */
   readonly cancellationError = signal<string | null>(null);
   readonly cancellationModalOpen = computed(() => this.cancellationTarget() !== null);
+  /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
+  readonly cancellationMaxUnits = computed(() =>
+    partialCancelMaxUnits(this.cancellationTarget()),
+  );
+  readonly cancellationQuantity = signal(1);
+  readonly cancellationTitle = computed(() => {
+    const item = this.cancellationTarget();
+    return item && this.isPrepared(item) ? 'Destino del plato' : 'Cancelar ítem';
+  });
   readonly cancellationPreparedFired = computed(
     () => this.cancellationTarget()?.inventory_consumed_at_fire === true,
   );
@@ -1347,7 +1358,8 @@ export class TableSessionPageComponent implements OnInit {
     // Un plato a la vez: con una cancelación en vuelo no se abre otro flujo.
     if (this.removingItemId() !== null) return;
     if (!this.canRemoveItem(item)) return;
-    if (this.isPrepared(item)) {
+    // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
+    if (this.isPrepared(item) || partialCancelMaxUnits(item) > 1) {
       this.openItemCancellationModal(item);
       return;
     }
@@ -1644,14 +1656,21 @@ export class TableSessionPageComponent implements OnInit {
     const autoRestorePending = this.cancellationAutoRestorePending();
     const needsDisposition = this.cancellationNeedsDisposition();
     const cancellation_type = cancellationTypeForDestination(result.destination, needsDisposition);
+    // QUI-1333 — N de las unidades + la cantidad vista (idempotencia).
+    const lineQuantity = Number(item.quantity) || 1;
+    const units =
+      this.cancellationMaxUnits() > 1 ? (result.quantity ?? lineQuantity) : lineQuantity;
+    const unitFields =
+      this.cancellationMaxUnits() > 1 ? partialCancelFields(lineQuantity, units) : {};
+    const partial = units < lineQuantity;
     this.removingItemId.set(item.id);
     this.cancellationError.set(null);
     this.tablesService
-      .cancelOrderItem(
-        sessionId,
-        item.id,
-        cancellation_type ? { reason, cancellation_type } : { reason },
-      )
+      .cancelOrderItem(sessionId, item.id, {
+        reason,
+        ...(cancellation_type ? { cancellation_type } : {}),
+        ...unitFields,
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
@@ -1660,7 +1679,9 @@ export class TableSessionPageComponent implements OnInit {
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
           this.toastService.success(
-            autoRestorePending || (needsDisposition && result.destination === 'reuse')
+            partial
+              ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`
+              : autoRestorePending || (needsDisposition && result.destination === 'reuse')
               ? 'Plato cancelado; insumos reintegrados al inventario'
               : needsDisposition
                 ? 'Plato cancelado como merma'
