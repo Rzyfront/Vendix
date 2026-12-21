@@ -3681,6 +3681,31 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.addresses.findFirst).not.toHaveBeenCalled();
     });
 
+    it('r5 n1: la dirección elegida por id se busca solo entre las de ENVÍO', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address_id: CHOSEN.id,
+      } as any);
+
+      expect(prisma.addresses.findFirst).toHaveBeenCalledWith({
+        where: { id: CHOSEN.id, type: 'shipping' },
+      });
+    });
+
+    it('r5 n1: una dirección de facturación elegida por id → error, sin crear la orden', async () => {
+      prisma.addresses.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.id === 50 && where.type !== 'shipping' ? { ...CHOSEN, id: 50 } : null),
+      );
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          shipping_address_id: 50,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
     it('dirección guardada ajena o inexistente → error, sin crear la orden', async () => {
       await expect(
         service.whatsappCheckout({

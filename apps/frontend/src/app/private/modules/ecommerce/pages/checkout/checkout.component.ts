@@ -164,6 +164,10 @@ import { homeDeliveryRequiresLocation } from '../../../../../shared/utils/home-d
 const PLAN_NEEDS_BOOKING_MESSAGE =
   'Elige personas y fecha del plan antes de pagar.';
 
+/** PR #2011 r5 m1: pedido por WhatsApp a una dirección sin envío. */
+const WHATSAPP_NO_COVERAGE_MESSAGE =
+  'Sin cobertura de envío a esa dirección: elige Recoger en tienda o cambia la dirección.';
+
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
@@ -3892,8 +3896,31 @@ export class CheckoutComponent implements OnInit {
         }
       }
       if (this.selected_shipping_method_id == null) {
+        // r5 m1: el calculador respondió que NO hay envío a esa dirección
+        // (o solo retiro). Como el checkout normal, se avisa y no se crea una
+        // orden para una dirección que la tienda no cubre. «Envío por
+        // asignar» queda solo para cuando la tarifa aún no se puede saber.
+        const coverage = this.shipping_coverage();
+        if (coverage === 'none' || coverage === 'pickup_only') {
+          this.step.set(1);
+          this.error_message.set(WHATSAPP_NO_COVERAGE_MESSAGE);
+          this.toast.error(WHATSAPP_NO_COVERAGE_MESSAGE, 'Sin cobertura de envío');
+          return;
+        }
         this.submitWhatsappFallbackOrder();
         return;
+      }
+    }
+    // r5 n2: recoger con la cotización del retiro aún en vuelo → esperarla,
+    // así la orden lleva la tarifa de retiro si la tienda la cobra.
+    if (physical && delivery === 'pickup') {
+      if (this.loading_shipping() && this.shipping_fetch_promise) {
+        this.is_submitting.set(true);
+        try {
+          await this.shipping_fetch_promise;
+        } finally {
+          this.is_submitting.set(false);
+        }
       }
     }
     const inlineAddress = address.shipping_address;

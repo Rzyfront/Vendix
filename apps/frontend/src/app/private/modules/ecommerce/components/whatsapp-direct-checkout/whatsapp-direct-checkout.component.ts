@@ -6,7 +6,6 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Observable, catchError, map, of, switchMap } from 'rxjs';
 
@@ -52,7 +51,12 @@ import { toWhatsappItems } from '../../utils/whatsapp-items.util';
   selector: 'app-whatsapp-direct-checkout',
   standalone: true,
   imports: [GuestCheckoutDataModalComponent],
-  template: `<app-guest-checkout-data-modal (completed)="onGuestData($event)" />`,
+  // r5 M1: el servidor exige el celular del invitado; la ventana no deja
+  // confirmar sin uno utilizable.
+  template: `<app-guest-checkout-data-modal
+    [requirePhone]="true"
+    (completed)="onGuestData($event)"
+  />`,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class WhatsappDirectCheckoutComponent {
@@ -69,6 +73,7 @@ export class WhatsappDirectCheckoutComponent {
 
   private readonly guestModal = viewChild(GuestCheckoutDataModalComponent);
   private awaitingGuestData = false;
+  private destroyed = false;
 
   /** Orden en curso (evita doble pedido por doble toque). */
   readonly busy = signal(false);
@@ -77,6 +82,7 @@ export class WhatsappDirectCheckoutComponent {
     // La instancia viva (layout, o la página en `/cart`) atiende también la
     // barra del carrito (r4 n2).
     this.destroyRef.onDestroy(this.storeUi.registerWhatsappDirect(this));
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
   }
 
   async start(): Promise<void> {
@@ -175,6 +181,11 @@ export class WhatsappDirectCheckoutComponent {
         )
       : of(null);
 
+    // r5 m2: la orden NO se ata al ciclo de vida del componente. Si el
+    // comprador sale de `/cart` con la orden en vuelo, la petición termina
+    // igual: se abre WhatsApp, se vacía el carrito y se navega al pedido
+    // (los servicios son de raíz). Abortarla dejaba una orden creada en el
+    // servidor sin chat ni carrito limpio.
     pickupOnly$
       .pipe(
         switchMap((pickup) =>
@@ -192,7 +203,6 @@ export class WhatsappDirectCheckoutComponent {
             })
             .pipe(map((response) => ({ response, pickup }))),
         ),
-        takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
         next: ({ response, pickup }) => {
@@ -210,10 +220,15 @@ export class WhatsappDirectCheckoutComponent {
         },
         error: (err) => {
           this.busy.set(false);
-          this.toast.error(
-            extractApiErrorMessage(err),
-            'No se pudo procesar tu pedido',
-          );
+          const message = extractApiErrorMessage(err);
+          this.toast.error(message, 'No se pudo procesar tu pedido');
+          // r5 M1: si el servidor rechaza los datos del invitado, la ventana
+          // se reabre con lo escrito y el motivo, para corregir y reintentar.
+          const modal = this.destroyed ? undefined : this.guestModal();
+          if (guest && modal) {
+            this.awaitingGuestData = true;
+            modal.showServerError(message, guest);
+          }
         },
       });
   }
@@ -253,7 +268,7 @@ export class WhatsappDirectCheckoutComponent {
   private afterOrder(order: WhatsappCheckoutResponse): void {
     // El backend ya vació el carrito con sesión; aquí se refleja localmente.
     const cleared = this.cartService.clearAllCart() as Observable<unknown> | void;
-    cleared?.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    cleared?.subscribe({
       error: () => undefined,
     });
     if (!this.auth.isAuthenticated() && order.public_order_token) {

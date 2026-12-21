@@ -907,6 +907,48 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(whatsappCheckoutSpy.calls.mostRecent().args[0].shipping_address_id).toBeUndefined();
       });
 
+      for (const coverage of ['none', 'pickup_only'] as const) {
+        it(`r5 m1 · domicilio sin cobertura (${coverage}): avisa y NO crea la orden`, async () => {
+          await setup({ shipping: false });
+          refreshQuote.and.callFake(async () => cmp.shipping_coverage.set(coverage));
+          cmp.continueViaWhatsapp();
+          await settle();
+
+          expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+          expect(checkoutSpy).not.toHaveBeenCalled();
+          expect(cmp.step()).toBe(1);
+          expect(cmp.error_message()).toContain('Sin cobertura de envío a esa dirección');
+        });
+      }
+
+      it('r5 n2 · recoger con la cotización del retiro en vuelo: la espera y viaja su tarifa', async () => {
+        await setup({ shipping: false });
+        cmp.selected_delivery.set('pickup');
+        cmp.selected_shipping_method_id = null;
+        let finish!: () => void;
+        const internals = cmp as unknown as { shipping_fetch_promise: Promise<void> | null };
+        internals.shipping_fetch_promise = new Promise<void>((resolve) => {
+          finish = () => {
+            cmp.selected_shipping_method_id = 5;
+            cmp.selected_shipping_option_id = 55;
+            cmp.loading_shipping.set(false);
+            resolve();
+          };
+        });
+        cmp.loading_shipping.set(true);
+        await settle();
+        cmp.continueViaWhatsapp();
+        await settle();
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+
+        finish();
+        await settle();
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        expect(whatsappCheckoutSpy.calls.mostRecent().args[0]).toEqual(
+          jasmine.objectContaining({ shipping_method_id: 5, shipping_rate_id: 55 }),
+        );
+      });
+
       it('M2 · domicilio sin dirección: no crea la orden y lleva a completar la dirección', async () => {
         await setup({ shipping: true });
         cmp.selected_address_id.set(null);

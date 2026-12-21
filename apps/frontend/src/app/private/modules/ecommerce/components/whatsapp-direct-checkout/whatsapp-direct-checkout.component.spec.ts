@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
@@ -483,6 +483,120 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     void cmp.start();
     expect(whatsappCheckout).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith(['/checkout'], { queryParams: { channel: 'whatsapp' } });
+  });
+
+  describe('r5 M1 · la ventana «Tus datos» exige un celular válido', () => {
+    const modalEl = () => fixture.nativeElement as HTMLElement;
+    const confirmButton = () =>
+      Array.from(modalEl().querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Guardar y continuar'),
+      ) as HTMLButtonElement;
+
+    it('sin celular: «Guardar y continuar» deshabilitado y no se crea la orden', async () => {
+      await render();
+      void cmp.start();
+      await fixture.whenStable();
+      expect(guestModal().requirePhone()).toBeTrue();
+
+      guestModal().form.patchValue({ first_name: 'Luis' });
+      await fixture.whenStable();
+      expect(confirmButton().disabled).toBeTrue();
+
+      guestModal().continueWithData();
+      await fixture.whenStable();
+      await flush();
+      expect(guestModal().isOpen()).toBeTrue();
+      expect(guestModal().phoneError()).toBe('El celular es obligatorio para pedir por WhatsApp');
+      expect(whatsappCheckout).not.toHaveBeenCalled();
+    });
+
+    it('celular inválido: el error se ve en el campo y no se crea la orden', async () => {
+      await render();
+      void cmp.start();
+      await fixture.whenStable();
+
+      guestModal().form.patchValue({ first_name: 'Luis', phone: '300 12' });
+      await fixture.whenStable();
+      expect(modalEl().textContent).toContain('Escribe un celular válido (al menos 7 dígitos)');
+      expect(confirmButton().disabled).toBeTrue();
+
+      guestModal().continueWithData();
+      await flush();
+      expect(whatsappCheckout).not.toHaveBeenCalled();
+    });
+
+    it('celular válido: confirma y crea el pedido con ese celular', async () => {
+      okClipboard();
+      await render();
+      void cmp.start();
+      await fixture.whenStable();
+
+      guestModal().form.patchValue({ first_name: 'Luis', phone: '300 111 2233' });
+      await fixture.whenStable();
+      expect(confirmButton().disabled).toBeFalse();
+      confirmButton().click();
+      await flush();
+
+      expect(whatsappCheckout.calls.mostRecent().args[0].guest_customer).toEqual(
+        jasmine.objectContaining({ first_name: 'Luis', phone: '300 111 2233' }),
+      );
+      expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-abc']);
+    });
+
+    it('si el servidor aun así rechaza: mensaje claro y la ventana se reabre con lo escrito', async () => {
+      await render();
+      whatsappCheckout.and.returnValue(
+        throwError(() => ({ error: { message: 'El número es obligatorio para comprar sin registro' } })),
+      );
+      void cmp.start();
+      await fixture.whenStable();
+      guestModal().form.patchValue({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' });
+      guestModal().contactConsent.set(false);
+      guestModal().continueWithData();
+      await flush();
+      await fixture.whenStable();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'El número es obligatorio para comprar sin registro',
+        'No se pudo procesar tu pedido',
+      );
+      expect(guestModal().isOpen()).toBeTrue();
+      expect(guestModal().serverError()).toBe('El número es obligatorio para comprar sin registro');
+      expect(modalEl().textContent).toContain('El número es obligatorio para comprar sin registro');
+      expect(guestModal().form.controls.last_name.value).toBe('Gómez');
+      expect(guestModal().form.controls.phone.value).toBe('3001112233');
+      expect(guestModal().contactConsent.value()).toBeFalse();
+
+      // Corrige y reintenta desde la misma ventana.
+      whatsappCheckout.and.returnValue(of({ success: true, data: order }));
+      okClipboard();
+      guestModal().continueWithData();
+      await flush();
+      expect(whatsappCheckout).toHaveBeenCalledTimes(2);
+      expect(guestModal().isOpen()).toBeFalse();
+    });
+  });
+
+  it('r5 m2 · si el componente se destruye con la orden en vuelo, la orden termina: abre WhatsApp y navega', async () => {
+    okClipboard();
+    await render({ authenticated: true });
+    let respond!: (value: unknown) => void;
+    whatsappCheckout.and.returnValue(
+      new Observable((sub) => {
+        respond = (v) => {
+          sub.next(v);
+          sub.complete();
+        };
+      }),
+    );
+    void cmp.start();
+    await flush();
+    fixture.destroy();
+    respond({ success: true, data: order });
+    await flush();
+    expect(openSpy).toHaveBeenCalled();
+    expect(clearAllCart).toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/account/orders', 41]);
   });
 
   it('error del servidor: avisa, no abre WhatsApp y permite reintentar', async () => {

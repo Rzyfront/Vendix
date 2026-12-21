@@ -3809,9 +3809,10 @@ export class CheckoutService {
       // en línea y, solo sin ninguna de las dos, la principal. Un pedido de
       // retiro en tienda no lleva la principal (PR #2011 r4 n3).
       // addresses is scoped by store_id + user_id automatically
+      // r5 n1: solo una dirección de ENVÍO del comprador, nunca la de facturación.
       const saved_address = dto.shipping_address_id
         ? await this.prisma.addresses.findFirst({
-            where: { id: dto.shipping_address_id },
+            where: { id: dto.shipping_address_id, type: 'shipping' },
           })
         : dto.shipping_address || (await this.isPickupShippingRequest(dto))
           ? null
