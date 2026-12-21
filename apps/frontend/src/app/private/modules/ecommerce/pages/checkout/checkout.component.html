@@ -1500,11 +1500,15 @@
               "
             >
               @if (!is_submitting() && !wompiWidgetLoading()) {
-                <app-icon
-                  slot="icon"
-                  [name]="primaryAction().icon"
-                  [size]="16"
-                ></app-icon>
+                @if (primaryAction().whatsappLogo) {
+                  <app-whatsapp-logo slot="icon" [size]="16" />
+                } @else {
+                  <app-icon
+                    slot="icon"
+                    [name]="primaryAction().icon"
+                    [size]="16"
+                  ></app-icon>
+                }
               }
               {{ primaryAction().label }}
             </app-button>
@@ -1616,6 +1620,7 @@
       [ctaLabel]="primaryAction().label"
       [ctaShortLabel]="primaryAction().shortLabel"
       [ctaIcon]="primaryAction().icon"
+      [ctaWhatsappLogo]="primaryAction().whatsappLogo"
       [ctaLoading]="primaryAction().loading"
       [ctaDisabled]="primaryAction().disabled"
       [backLabel]="step() > 1 ? 'Anterior' : 'Volver al carrito'"

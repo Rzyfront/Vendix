@@ -20,6 +20,7 @@ import {
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
 import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 
 /**
  * Chasis de la barra fija inferior de la tienda en línea (`<1024px`): cantidad,
@@ -38,6 +39,7 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
     CurrencyPipe,
     NgTemplateOutlet,
     BottomBarClearanceDirective,
+    WhatsappLogoComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(document:keydown.escape)': 'closeDetail()' },
@@ -106,7 +108,11 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
           } @else {
             {{ ctaLabel() }}
           }
-          <app-icon [name]="ctaIcon()" [size]="16" />
+          @if (ctaWhatsappLogo()) {
+            <app-whatsapp-logo [size]="16" />
+          } @else {
+            <app-icon [name]="ctaIcon()" [size]="16" />
+          }
         }
       </button>
     </div>
@@ -160,7 +166,11 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
             [disabled]="ctaDisabled() || ctaLoading()"
           >
             {{ ctaLabel() }}
-            <app-icon [name]="ctaIcon()" [size]="16" />
+            @if (ctaWhatsappLogo()) {
+              <app-whatsapp-logo [size]="16" />
+            } @else {
+              <app-icon [name]="ctaIcon()" [size]="16" />
+            }
           </button>
 
           <ng-container [ngTemplateOutlet]="footerTemplate()" />
@@ -415,7 +425,8 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
           font-size: 14px;
         }
 
-        .cart-bar--nav .cart-bar__cta app-icon {
+        .cart-bar--nav .cart-bar__cta app-icon,
+        .cart-bar--nav .cart-bar__cta app-whatsapp-logo {
           display: none;
         }
       }
@@ -607,6 +618,8 @@ export class StoreBottomBarComponent {
   /** Rótulo para celular angosto; sin él se usa siempre `ctaLabel`. */
   readonly ctaShortLabel = input<string | null>(null);
   readonly ctaIcon = input<string>('arrow-right');
+  /** Logo oficial de WhatsApp en lugar de `ctaIcon` (p. ej. «Confirmar por WhatsApp»). */
+  readonly ctaWhatsappLogo = input<boolean>(false);
   readonly ctaDisabled = input<boolean>(false);
   readonly ctaLoading = input<boolean>(false);
 

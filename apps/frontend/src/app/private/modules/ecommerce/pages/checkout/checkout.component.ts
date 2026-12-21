@@ -3644,6 +3644,8 @@ export class CheckoutComponent implements OnInit {
     label: string;
     shortLabel: string | null;
     icon: string;
+    /** Logo de marca de WhatsApp en lugar de `icon` (canal WhatsApp). */
+    whatsappLogo: boolean;
     loading: boolean;
     disabled: boolean;
   } {
@@ -3656,6 +3658,7 @@ export class CheckoutComponent implements OnInit {
         label: 'Continuar',
         shortLabel: null,
         icon: 'arrow-right',
+        whatsappLogo: false,
         loading: this.crossSellChecking(),
         // Si al comprador le falta algo, el botón sigue activo: `nextStep` le
         // dice qué es y lo lleva ahí.
@@ -3685,7 +3688,8 @@ export class CheckoutComponent implements OnInit {
             ? 'Confirmar por WhatsApp'
             : confirmLabel,
       shortLabel: busy ? null : wompi ? 'Pagar' : 'Confirmar',
-      icon: wompi ? 'shield-check' : whatsapp ? 'message-circle' : 'check',
+      icon: wompi ? 'shield-check' : 'check',
+      whatsappLogo: whatsapp,
       loading: busy,
       disabled: busy || !this.canConfirmOrder(),
     };
@@ -3706,8 +3710,11 @@ export class CheckoutComponent implements OnInit {
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
+    // Wompi cobra en su widget y no abre WhatsApp: se le dice qué cambiar.
     this.toast.success(
-      'Al confirmar, tu pedido se abrirá en WhatsApp.',
+      this.isWompiPayment()
+        ? 'Elige un método de pago distinto de Wompi para enviar tu pedido por WhatsApp.'
+        : 'Al confirmar, tu pedido se abrirá en WhatsApp.',
       'Continúas por WhatsApp',
       3000,
     );

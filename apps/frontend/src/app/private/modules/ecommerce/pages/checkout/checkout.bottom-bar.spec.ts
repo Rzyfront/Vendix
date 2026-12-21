@@ -470,6 +470,67 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       expect(cta().getAttribute('aria-label')).toBe('Confirmar por WhatsApp');
     });
 
+    // Botón principal de la botonera de escritorio (el que dice el rótulo).
+    const deskConfirm = (label: string) =>
+      Array.from(
+        el.querySelectorAll<HTMLButtonElement>('.checkout-actions button'),
+      ).find((button) => text(button).includes(label)) ?? null;
+
+    it('«Confirmar por WhatsApp» lleva el logo de marca en la barra, su cajón y la botonera', async () => {
+      await render([line()], { whatsapp: waOn, channel: 'whatsapp', atConfirm: true });
+      query('.cart-bar__summary')!.click();
+      await settle();
+      const sheetCta = query<HTMLButtonElement>('.sheet-footer .cart-bar__cta');
+      const desk = deskConfirm('Confirmar por WhatsApp');
+      for (const [where, button] of [
+        ['barra', cta()],
+        ['cajón', sheetCta],
+        ['escritorio', desk],
+      ] as const) {
+        expect(button).withContext(where).not.toBeNull();
+        expect(button!.querySelector('app-whatsapp-logo svg'))
+          .withContext(where)
+          .not.toBeNull();
+        expect(button!.querySelector('svg.lucide')).withContext(where).toBeNull();
+      }
+    });
+
+    it('fuera del canal WhatsApp «Confirmar Pedido» sigue con su ícono de check', async () => {
+      await render([line()], { whatsapp: waOn, atConfirm: true });
+      const desk = deskConfirm('Confirmar Pedido');
+      for (const button of [cta(), desk]) {
+        expect(button).not.toBeNull();
+        expect(button!.querySelector('app-whatsapp-logo')).toBeNull();
+        expect(button!.querySelector('app-icon')).not.toBeNull();
+      }
+    });
+
+    it('el aviso al cambiar de canal dice que el pedido se abrirá en WhatsApp', async () => {
+      await render([line()], { whatsapp: waOn });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      const success = spyOn(TestBed.inject(ToastService), 'success');
+      cmp.continueViaWhatsapp();
+      expect(success).toHaveBeenCalledWith(
+        'Al confirmar, tu pedido se abrirá en WhatsApp.',
+        'Continúas por WhatsApp',
+        3000,
+      );
+    });
+
+    it('con Wompi elegido el aviso pide otro método de pago y no promete abrir WhatsApp', async () => {
+      await render([line()], { whatsapp: waOn });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      const success = spyOn(TestBed.inject(ToastService), 'success');
+      cmp.isWompiPayment.set(true);
+      cmp.continueViaWhatsapp();
+      expect(cmp.is_whatsapp_channel()).toBeTrue();
+      const [message] = success.calls.mostRecent().args;
+      expect(message).toBe(
+        'Elige un método de pago distinto de Wompi para enviar tu pedido por WhatsApp.',
+      );
+      expect(message).not.toContain('se abrirá en WhatsApp');
+    });
+
     it('al tocarla entra al canal WhatsApp sin perder lo llenado y el pedido sale por WhatsApp', async () => {
       await render([line()], { whatsapp: waOn, authenticated: true });
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
