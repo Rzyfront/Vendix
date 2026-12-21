@@ -2,7 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 
@@ -59,7 +59,16 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
 
   const render = async (
     items: CartItem[] = [line()],
-    opts: { authenticated?: boolean; showTaxes?: boolean; cart?: Partial<Cart>; atConfirm?: boolean } = {},
+    opts: {
+      authenticated?: boolean;
+      showTaxes?: boolean;
+      cart?: Partial<Cart>;
+      atConfirm?: boolean;
+      /** Ajustes de WhatsApp de `ecommerce.checkout`. */
+      whatsapp?: { whatsapp_checkout?: boolean; whatsapp_number?: string };
+      /** `?channel=` con el que se entra al checkout. */
+      channel?: string;
+    } = {},
   ) => {
     const cart = {
       id: 1,
@@ -80,7 +89,11 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         provideMockStore({ initialState: {} }),
         {
           provide: ActivatedRoute,
-          useValue: { queryParamMap: of(convertToParamMap({})) },
+          useValue: {
+            queryParamMap: of(
+              convertToParamMap(opts.channel ? { channel: opts.channel } : {}),
+            ),
+          },
         },
         {
           provide: CartService,
@@ -107,6 +120,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
             getDeliveryOptions: () => of({ success: true, data: [] }),
             getAddressScope: () => of({ success: true, data: null }),
             requiresPaymentReceiptFor: () => false,
+            checkout: checkoutSpy,
             previewCouponDiscount: () =>
               of({ data: { valid: true, discount_amount: 99000 } }),
           },
@@ -133,7 +147,10 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
             getCurrentDomainConfig: () => ({
               customConfig: {
                 ecommerce: {
-                  checkout: { show_tax_breakdown: opts.showTaxes === true },
+                  checkout: {
+                    show_tax_breakdown: opts.showTaxes === true,
+                    ...opts.whatsapp,
+                  },
                 },
               },
             }),
@@ -181,7 +198,13 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     cmp.shipping_cost.set(cost);
   };
 
-  beforeEach(() => spyOn(window, 'scrollTo'));
+  let checkoutSpy: jasmine.Spy;
+  beforeEach(() => {
+    spyOn(window, 'scrollTo');
+    checkoutSpy = jasmine
+      .createSpy('checkout')
+      .and.returnValue(of({ success: true, data: { order_id: 99 } }));
+  });
 
   it('plegada muestra cantidad, total, «Ver detalle», la acción y la flecha de volver', async () => {
     await render();
@@ -396,5 +419,147 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     cmp.step.set(cmp.confirmStep);
     await settle();
     expect(cta().getAttribute('aria-label')).toBe('Pagar con Wompi');
+  });
+  // Hotfix: «Continuar por WhatsApp» también dentro del checkout (#2009 solo
+  // lo puso en la barra del carrito). Misma regla: activo Y con número.
+  describe('«Continuar por WhatsApp»', () => {
+    const waOn = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+    const barWa = () =>
+      query<HTMLButtonElement>('.cart-bar [data-testid="checkout-bar-whatsapp"]');
+    const deskWa = () => query('.checkout-actions [data-testid="checkout-whatsapp"]');
+
+    it('activo y con número: aparece en la barra y en la botonera en todos los pasos', async () => {
+      await render([line()], { whatsapp: waOn });
+      withShipping(0);
+      for (const step of [1, cmp.paymentStep, cmp.confirmStep]) {
+        cmp.step.set(step);
+        await settle();
+        expect(barWa()).withContext(`paso ${step}`).not.toBeNull();
+        expect(barWa()!.getAttribute('aria-label')).toBe('Continuar por WhatsApp');
+        expect(deskWa()).withContext(`paso ${step}`).not.toBeNull();
+        expect(text(deskWa())).toContain('Continuar por WhatsApp');
+        // El botón principal sigue ahí.
+        expect(cta()).not.toBeNull();
+      }
+    });
+
+    for (const [name, whatsapp] of [
+      ['activo sin número', { whatsapp_checkout: true }],
+      ['activo con el número en blanco', { whatsapp_checkout: true, whatsapp_number: '  ' }],
+      ['con número pero sin activar', { whatsapp_checkout: false, whatsapp_number: '3001234567' }],
+      ['sin configuración', undefined],
+    ] as const) {
+      it(`${name}: no aparece`, async () => {
+        await render([line()], { whatsapp });
+        expect(cmp.canSwitchToWhatsapp()).toBeFalse();
+        expect(barWa()).toBeNull();
+        expect(deskWa()).toBeNull();
+        expect(text(el)).not.toContain('Continuar por WhatsApp');
+      });
+    }
+
+    it('ya en el canal WhatsApp: no se duplica y «Confirmar» dice que va por WhatsApp', async () => {
+      await render([line()], { whatsapp: waOn, channel: 'whatsapp', atConfirm: true });
+      expect(barWa()).toBeNull();
+      expect(deskWa()).toBeNull();
+      expect(cta().getAttribute('aria-label')).toBe('Confirmar por WhatsApp');
+    });
+
+    it('al tocarla entra al canal WhatsApp sin perder lo llenado y el pedido sale por WhatsApp', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      const openWa = spyOn(cmp as never, 'openWhatsAppFromResponse');
+      spyOn(cmp, 'canConfirmOrder' as never).and.returnValue(true as never);
+      withShipping(5000);
+      cmp.notes.set('Sin cebolla');
+      cmp.selected_payment_method_id.set(3);
+      cmp.step.set(cmp.paymentStep);
+      await settle();
+
+      barWa()!.click();
+      await settle();
+
+      const [commands, extras] = navigate.calls.mostRecent().args;
+      expect(commands).toEqual([]);
+      expect(extras).toEqual(
+        jasmine.objectContaining({
+          queryParams: { channel: 'whatsapp' },
+          queryParamsHandling: 'merge',
+          replaceUrl: true,
+        }),
+      );
+      expect(cmp.is_whatsapp_channel()).toBeTrue();
+      // Se queda en el mismo paso con lo ya elegido.
+      expect(cmp.step()).toBe(cmp.paymentStep);
+      expect(cmp.selected_delivery()).toBe('pickup');
+      expect(cmp.selected_shipping_method_id).toBe(1);
+      expect(cmp.shipping_cost()).toBe(5000);
+      expect(cmp.notes()).toBe('Sin cebolla');
+      expect(barWa()).toBeNull();
+      expect(deskWa()).toBeNull();
+
+      cmp.step.set(cmp.confirmStep);
+      await settle();
+      expect(text(cta())).toContain('Confirmar por WhatsApp');
+      cta().click();
+      await settle();
+
+      expect(checkoutSpy).toHaveBeenCalled();
+      const request = checkoutSpy.calls.mostRecent().args[0];
+      expect(request).toEqual(
+        jasmine.objectContaining({
+          channel: 'whatsapp',
+          payment_method_id: 3,
+          shipping_method_id: 1,
+          shipping_rate_id: 1,
+          notes: 'Sin cebolla',
+        }),
+      );
+      expect(openWa).toHaveBeenCalled();
+    });
+
+    it('el botón de escritorio hace lo mismo', async () => {
+      await render([line()], { whatsapp: waOn });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      (deskWa()!.querySelector('button') as HTMLButtonElement).click();
+      await settle();
+      expect(cmp.is_whatsapp_channel()).toBeTrue();
+      expect(deskWa()).toBeNull();
+    });
+
+    describe('celular angosto', () => {
+      const frame = window.frameElement as HTMLElement | null;
+      const frameWidth = frame?.style.width ?? '';
+      afterEach(() => {
+        if (frame) frame.style.width = frameWidth;
+      });
+
+      for (const width of [360, 390]) {
+        for (const atConfirm of [false, true]) {
+          const mode = atConfirm ? 'Confirmar' : 'Continuar';
+          it(`a ${width} px con «${mode}» ni el total ni el botón principal se cortan`, async () => {
+            if (!frame) {
+              pending('Karma no corre en iframe: no se puede fijar el ancho');
+              return;
+            }
+            frame.style.width = `${width}px`;
+            await render([line()], { whatsapp: waOn, atConfirm });
+            await new Promise<void>((r) => requestAnimationFrame(() => r()));
+            const total = query('.cart-bar__total')!;
+            const button = cta();
+            expect(window.innerWidth).toBe(width);
+            expect(barWa()).not.toBeNull();
+            expect(text(button)).toContain(mode);
+            expect(total.scrollWidth).toBeLessThanOrEqual(total.clientWidth);
+            expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+            for (const node of [button, barWa()!, total]) {
+              expect(node.getBoundingClientRect().right).toBeLessThanOrEqual(
+                bar().getBoundingClientRect().right + 0.5,
+              );
+            }
+          });
+        }
+      }
+    });
   });
 });

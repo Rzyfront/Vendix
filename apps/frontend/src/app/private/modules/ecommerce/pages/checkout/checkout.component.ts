@@ -135,6 +135,7 @@ import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { PaymentInstructionsModalComponent } from '../../components/payment-instructions-modal/payment-instructions-modal.component';
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';
+import { WhatsappBarButtonComponent } from '../../components/whatsapp-bar-button/whatsapp-bar-button.component';
 import { AddressMapPickerComponent } from '../../components/address-map-picker/address-map-picker.component';
 import {
   GeolocationError,
@@ -185,6 +186,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     StoreBottomBarComponent,
     LocationPermissionModalComponent,
     WhatsappFallbackModalComponent,
+    WhatsappBarButtonComponent,
     AddressMapPickerComponent,
     OrderLineItemComponent,
   ],
@@ -589,6 +591,15 @@ export class CheckoutComponent implements OnInit {
         ?.checkout;
     return !!checkout?.whatsapp_checkout && !!checkout?.whatsapp_number?.trim();
   });
+
+  /**
+   * «Continuar por WhatsApp» dentro del checkout (barra en celular, botonera
+   * en escritorio): misma regla que «Finalizar por WhatsApp» del carrito
+   * (activo + número) y oculto si ya se está en el canal WhatsApp.
+   */
+  readonly canSwitchToWhatsapp = computed<boolean>(
+    () => this.canUseWhatsappFallback() && !this.is_whatsapp_channel(),
+  );
 
   // Wompi Widget
   readonly isWompiPayment = signal(false);
@@ -3661,13 +3672,43 @@ export class CheckoutComponent implements OnInit {
       this.cartHasOnlyServices && this.cartHasBookableServices
         ? 'Confirmar Reserva'
         : 'Confirmar Pedido';
+    // Canal WhatsApp: el botón principal dice a dónde va el pedido.
+    const whatsapp = this.is_whatsapp_channel() && !wompi;
     return {
-      label: busy ? 'Procesando...' : wompi ? 'Pagar con Wompi' : confirmLabel,
+      label: busy
+        ? 'Procesando...'
+        : wompi
+          ? 'Pagar con Wompi'
+          : whatsapp
+            ? 'Confirmar por WhatsApp'
+            : confirmLabel,
       shortLabel: busy ? null : wompi ? 'Pagar' : 'Confirmar',
-      icon: wompi ? 'shield-check' : 'check',
+      icon: wompi ? 'shield-check' : whatsapp ? 'message-circle' : 'check',
       loading: busy,
       disabled: busy || !this.canConfirmOrder(),
     };
+  }
+
+  /**
+   * Pasa el pedido en curso al flujo WhatsApp existente, igual que entrar con
+   * `?channel=whatsapp` desde «Finalizar por WhatsApp»: solo cambia el query
+   * param (misma ruta, mismo componente), así que datos, entrega, dirección y
+   * envío ya llenados se conservan. Al confirmar se abre WhatsApp con el pedido.
+   */
+  continueViaWhatsapp(): void {
+    if (!this.canSwitchToWhatsapp()) return;
+    this.is_whatsapp_channel.set(true);
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { channel: 'whatsapp' },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+    this.toast.success(
+      'Al confirmar, tu pedido se abrirá en WhatsApp.',
+      'Continúas por WhatsApp',
+      3000,
+    );
   }
 
   /** Lo mismo que hacen «Continuar» y «Confirmar» en escritorio. */

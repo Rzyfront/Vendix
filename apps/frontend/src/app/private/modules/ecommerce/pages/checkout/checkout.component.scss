@@ -1294,6 +1294,14 @@
     }
 }
 
+// «Continuar por WhatsApp» bajo Volver/Continuar (escritorio). Verde de marca
+// de WhatsApp (tercero, no es token del tema), como en la barra del carrito.
+.checkout-actions__whatsapp {
+    --wa-green: #25d366;
+    --wa-green-hover: #1da851;
+    margin-top: 12px;
+}
+
 // Botonera debajo de la card de resumen: vive en la columna sticky de 360px.
 // Volver/Anterior y Continuar/Confirmar reparten 50/50 a lo ancho, en tamaño
 // grande (size lg + fullWidth en el template) para quedar simétricos.

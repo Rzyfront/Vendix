@@ -1510,6 +1510,25 @@
             </app-button>
           }
           </div>
+
+          <!-- «Continuar por WhatsApp»: mismo flujo que entrar con
+               ?channel=whatsapp, conservando lo ya llenado. -->
+          @if (canSwitchToWhatsapp()) {
+            <div class="checkout-actions__whatsapp">
+              <app-button
+                variant="outline"
+                size="lg"
+                [fullWidth]="true"
+                data-testid="checkout-whatsapp"
+                customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
+                [disabled]="primaryAction().loading"
+                (clicked)="continueViaWhatsapp()"
+              >
+                <app-icon slot="icon" name="message-circle" [size]="18"></app-icon>
+                Continuar por WhatsApp
+              </app-button>
+            </div>
+          }
         </div>
       </div>
     </div>
@@ -1617,6 +1636,15 @@
           <app-icon name="alert-circle" [size]="13"></app-icon>
           {{ blockReason }}
         </p>
+      }
+      @if (canSwitchToWhatsapp()) {
+        <app-whatsapp-bar-button
+          barAction
+          label="Continuar por WhatsApp"
+          testId="checkout-bar-whatsapp"
+          [disabled]="primaryAction().loading"
+          (pressed)="continueViaWhatsapp()"
+        />
       }
     </app-store-bottom-bar>
 
