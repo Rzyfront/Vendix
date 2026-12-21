@@ -3,10 +3,15 @@ import {
   Component,
   computed,
   input,
+  linkedSignal,
   output,
   signal,
 } from '@angular/core';
-import { IconComponent, InputsearchComponent } from '../../../../../../shared/components';
+import {
+  IconComponent,
+  InputsearchComponent,
+  QuantityControlComponent,
+} from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { normalizeText, searchTokens } from '../../../../../../shared/utils/highlight-parts';
 import { sumOptionDeltaParts } from '../../../../../../shared/utils/option-pricing.util';
@@ -35,7 +40,7 @@ interface VisibleOptionGroup {
   selector: 'app-pos-option-selector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, InputsearchComponent, CurrencyPipe],
+  imports: [IconComponent, InputsearchComponent, QuantityControlComponent, CurrencyPipe],
   template: `
     <div
       class="fixed inset-0 z-[10000] flex items-center justify-center p-4"
@@ -182,6 +187,18 @@ interface VisibleOptionGroup {
           @if (firstMissing(); as missing) {
             <p class="text-xs text-warning" role="status">{{ missing }}</p>
           }
+          @if (showQuantity()) {
+            <div class="flex items-center justify-between text-sm" data-testid="option-quantity">
+              <span class="text-text-secondary">Cantidad</span>
+              <app-quantity-control
+                size="sm"
+                [min]="1"
+                [value]="quantity()"
+                [editable]="true"
+                (valueChange)="quantity.set($event)"
+              ></app-quantity-control>
+            </div>
+          }
           <div class="flex items-center justify-between text-sm">
             <span class="text-text-secondary">Precio base + adiciones</span>
             <span class="font-bold text-text-primary">
@@ -215,6 +232,15 @@ export class PosOptionSelectorComponent {
   readonly groups = input.required<PosProductOptionGroup[]>();
   /** Unit price of the product/variant, for the preview only. */
   readonly basePrice = input<number>(0);
+  /**
+   * Muestra un control de cantidad y la emite en `quantity` (cuenta de la mesa).
+   * Apagado por defecto: el POS sigue agregando una unidad por confirmación.
+   */
+  readonly showQuantity = input(false);
+  /** Cantidad con la que abre el control (solo con `showQuantity`). */
+  readonly initialQuantity = input(1);
+
+  readonly quantity = linkedSignal(() => Math.max(1, this.initialQuantity()));
 
   readonly confirmed = output<PosOptionSelection>();
   readonly closed = output<void>();
@@ -372,6 +398,7 @@ export class PosOptionSelectorComponent {
       labels: chosen.map((o) => o.name),
       delta: this.totalDelta(),
       delta_parts,
+      ...(this.showQuantity() ? { quantity: Math.max(1, this.quantity()) } : {}),
     });
   }
 
