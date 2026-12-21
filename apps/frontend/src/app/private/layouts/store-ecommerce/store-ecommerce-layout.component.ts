@@ -239,7 +239,8 @@ export class StoreEcommerceLayoutComponent {
   // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
   // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
   // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
-  // barra (`--store-bottom-bar-height`) en vez de quedar tapada.
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada. Hotfix 21-dic:
+  // en el detalle la barra sale siempre (carrito vacío y escritorio incluidos).
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
     '/checkout',
@@ -250,15 +251,31 @@ export class StoreEcommerceLayoutComponent {
     '/fila',
     '/preconsulta',
   ];
+  private static readonly PRODUCT_DETAIL_PATH = /^\/(products|productos|catalog)\/[^/]+$/;
+  private readonly current_path = computed<string>(
+    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/',
+  );
+  /** Detalle de producto de la tienda (`/products|productos|catalog/<slug>`). */
+  readonly is_product_detail = computed<boolean>(() =>
+    StoreEcommerceLayoutComponent.PRODUCT_DETAIL_PATH.test(this.current_path()),
+  );
   readonly show_cart_mini_bar = computed<boolean>(() => {
+    // La mesa por QR usa su propia barra (sin duplicar agregados).
+    if (this.table_context.isActive()) return false;
+    // Detalle de producto: la barra del pedido sale SIEMPRE, también con el
+    // carrito vacío y en escritorio, para que se sepa dónde ir a pagar.
+    if (this.is_product_detail()) return true;
     // Desde el primer producto (QUI-1227).
     if ((this.cart()?.item_count ?? 0) < 1) return false;
-    if (this.table_context.isActive()) return false;
-    const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+    const path = this.current_path();
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+  /** En escritorio la barra solo se muestra en el detalle de producto. */
+  readonly cart_bar_on_desktop = computed<boolean>(
+    () => this.show_cart_mini_bar() && this.is_product_detail(),
+  );
 
   /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
   readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;

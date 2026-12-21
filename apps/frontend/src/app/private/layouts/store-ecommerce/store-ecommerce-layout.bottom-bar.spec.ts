@@ -257,9 +257,33 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(bars()[0].classList).toContain('table-banner');
   });
 
-  it('con el carrito vacío el detalle no muestra la barra', async () => {
+  // Hotfix 21-dic (Rafael): en el detalle la barra del pedido sale SIEMPRE,
+  // aun con el carrito vacío, para que se sepa dónde ir a pagar.
+  it('con el carrito vacío el detalle igual muestra la barra, con «Pedir» deshabilitado', async () => {
     await render('/products/hamburguesa', 0);
+    expect(el.querySelectorAll('app-cart-bar').length).toBe(1);
+    expect(bars().length).toBe(1);
+    const cta = el.querySelector<HTMLButtonElement>('.cart-bar .cart-bar__cta')!;
+    expect(cta.disabled).toBeTrue();
+    await goTo('/catalog');
     expect(el.querySelector('app-cart-bar')).toBeNull();
+  });
+
+  it('en el detalle, «Pedir» de la barra lleva al checkout', async () => {
+    await render('/products/hamburguesa');
+    el.querySelector<HTMLButtonElement>('.cart-bar .cart-bar__cta')!.click();
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/checkout');
+  });
+
+  it('en escritorio la barra sale en el detalle (no en el catálogo) y el pie le deja espacio', async () => {
+    setWidth('1280px');
+    await render('/products/hamburguesa');
+    expect(bars().length).toBe(1);
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    await goTo('/catalog/hamburguesa');
+    expect(bars().length).toBe(1);
+    await goTo('/catalog');
     expect(bars().length).toBe(0);
   });
 

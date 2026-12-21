@@ -33,7 +33,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
  * si la tienda activa `show_tax_breakdown`) y total.
  *
  * Solo celular/tablet (`<1024px`); en escritorio manda la columna lateral
- * del carrito y del checkout. Las intenciones de compra salen por outputs;
+ * del carrito y del checkout, salvo con `showOnDesktop` (detalle de producto). Las intenciones de compra salen por outputs;
  * editar cantidad o quitar usa `CartLineEditService`, igual que la página
  * del carrito.
  *
@@ -59,6 +59,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       [ctaLabel]="checkoutLabel()"
       [ctaShortLabel]="ctaShortLabel()"
       [ctaDisabled]="itemCount() === 0"
+      [showOnDesktop]="showOnDesktop()"
       [(detailOpen)]="detailOpen"
       [linesTemplate]="linesTpl"
       [breakdownTemplate]="breakdownTpl"
@@ -274,6 +275,8 @@ export class CartBarComponent {
   readonly showTaxes = input<boolean>(false);
   /** Tope por producto de la tienda (`null` = sin tope). */
   readonly maxQuantity = input<number | null>(null);
+  /** También en escritorio (≥1024 px); hoy solo en el detalle de producto. */
+  readonly showOnDesktop = input<boolean>(false);
 
   /** Botón principal («Pedir»). */
   readonly checkout = output<void>();

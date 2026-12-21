@@ -40,7 +40,10 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
     BottomBarClearanceDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '(document:keydown.escape)': 'closeDetail()' },
+  host: {
+    '(document:keydown.escape)': 'closeDetail()',
+    '[class.store-bottom-bar--desktop]': 'showOnDesktop()',
+  },
   template: `
     <div
       class="cart-bar"
@@ -578,8 +581,24 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
       }
 
       @media (min-width: 1024px) {
-        :host {
+        :host(:not(.store-bottom-bar--desktop)) {
           display: none;
+        }
+
+        /* Escritorio (solo con showOnDesktop): el contenido se alinea con el
+           ancho de la tienda y el cajón queda centrado. */
+        :host(.store-bottom-bar--desktop) .cart-bar {
+          padding-inline: max(24px, calc((100% - 1200px) / 2));
+        }
+
+        :host(.store-bottom-bar--desktop) .cart-bar__summary {
+          flex: 0 1 auto;
+          margin-right: auto;
+        }
+
+        :host(.store-bottom-bar--desktop) .sheet-drawer {
+          width: min(560px, calc(100% - 48px));
+          margin-inline: auto;
         }
       }
 
@@ -609,6 +628,9 @@ export class StoreBottomBarComponent {
   readonly ctaIcon = input<string>('arrow-right');
   readonly ctaDisabled = input<boolean>(false);
   readonly ctaLoading = input<boolean>(false);
+
+  /** Visible también en escritorio (≥1024 px); por defecto solo celular/tablet. */
+  readonly showOnDesktop = input<boolean>(false);
 
   /** Con rótulo, la barra muestra la flecha de volver. */
   readonly backLabel = input<string | null>(null);
