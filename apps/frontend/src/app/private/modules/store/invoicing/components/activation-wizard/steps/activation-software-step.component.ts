@@ -90,10 +90,8 @@ const MASKED_SECRET = '****';
               </p>
             </div>
             <app-button variant="outline" size="sm" [disabled]="saving()" (clicked)="scannerOpen.set(true)">
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="sparkles" [size]="14"></app-icon>
-                Escanear con IA
-              </span>
+              <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+              Escanear con IA
             </app-button>
           </section>
           <app-dian-habilitation-scanner-modal

@@ -106,10 +106,8 @@ export function legalDataWarnings(
             [disabled]="submitting()"
             (clicked)="openScanner()"
           >
-            <span class="inline-flex items-center gap-2">
-              <app-icon name="sparkles" [size]="16" />
-              Escanear RUT
-            </span>
+            <app-icon name="sparkles" [size]="16" slot="icon"></app-icon>
+            Escanear RUT
           </app-button>
         </div>
       }
