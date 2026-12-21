@@ -5012,7 +5012,7 @@ export class KitchenFireService {
     // de todas las tiendas dentro de la tx con locks. El audit se escribe así
     // en `disposePartialConsumedPreparedLeavesInTx`.
     const orderId =
-      rows.length > 0 && tx.audit_logs?.findMany
+      rows.length > 0 && typeof tx.audit_logs?.findMany === 'function'
         ? (
             await tx.order_items.findFirst({
               where: { id: orderItemId },
