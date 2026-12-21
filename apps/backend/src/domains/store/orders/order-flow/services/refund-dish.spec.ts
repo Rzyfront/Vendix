@@ -194,6 +194,72 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
     });
   });
 
+  describe('QUI-1333 — reembolso tras cancelación parcial', () => {
+    // Línea de 4 disparada (400 g, $20.000); antes se cancelaron 2 (reuso de
+    // 200 g, $10.000 en el audit parcial). Quedan 2 vendidas y se reembolsan.
+    const partialAudit = {
+      metadata: {
+        order_item_id: 11,
+        leaves: [{ product_id: 7, product_variant_id: null, quantity: 200, total_cost: 10000 }],
+      },
+    };
+    const ledger = () =>
+      jest.fn().mockResolvedValue([
+        consumedLeaf({ quantity_change: -400, total_cost: new Prisma.Decimal(-20000) }),
+      ]);
+
+    it('reuso: devuelve solo lo consumido por las unidades que quedan (sin doble retorno)', async () => {
+      const auditFind = jest.fn().mockResolvedValue([partialAudit]);
+      const t = tx({
+        inventory_transactions: { findMany: ledger() },
+        refund_items: { findMany: jest.fn().mockResolvedValue([{ quantity: 2 }]) },
+        audit_logs: { create: jest.fn().mockResolvedValue({ id: 1 }), findMany: auditFind },
+      });
+      const i = input({ fired: true });
+
+      await run(t, i);
+
+      expect(auditFind).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            action: 'order_item.prepared_disposition_partial',
+            resource_id: 1,
+          }),
+        }),
+      );
+      expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+      expect(stockLevelManager.updateStock).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 7, quantity_change: 200, movement_unit_cost: 50 }),
+        t,
+      );
+      expect(i.postCommit.reclassJobs).toEqual([
+        expect.objectContaining({ order_item_id: 11, disposition: 'reuse', total_cost: 10000 }),
+      ]);
+    });
+
+    it('merma: no mueve stock y reclasifica solo el costo neto', async () => {
+      const t = tx({
+        inventory_transactions: { findMany: ledger() },
+        refund_items: { findMany: jest.fn().mockResolvedValue([{ quantity: 2 }]) },
+        audit_logs: {
+          create: jest.fn().mockResolvedValue({ id: 1 }),
+          findMany: jest.fn().mockResolvedValue([partialAudit]),
+        },
+      });
+      const i = input({
+        fired: true,
+        item: dishItem({ inventory_action: 'write_off', reason: 'se cayó' }),
+      });
+
+      await run(t, i);
+
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(i.postCommit.reclassJobs).toEqual([
+        expect.objectContaining({ order_item_id: 11, disposition: 'waste', total_cost: 10000 }),
+      ]);
+    });
+  });
+
   describe('restock no disparado (reversa sourcing-ledger)', () => {
     it('revierte EXACTO el consumo registrado a costo histórico + recrea la capa', async () => {
       const t = tx({

@@ -48,6 +48,11 @@ import {
   restockStockLineAddons,
   restockedRefundUnitsBefore,
 } from '../../../kitchen-fire/addon-return';
+import {
+  PARTIAL_DISPOSITION_ACTION,
+  disposedLeavesFromAudits,
+  netConsumedOfPartialDispositions,
+} from '../../../kitchen-fire/partial-disposition.util';
 import { KitchenFireService } from '../../../kitchen-fire/kitchen-fire.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '@common/audit/audit.service';
@@ -2232,7 +2237,7 @@ export class RefundFlowService {
     // 2. Recorded consumption for this line (fire leaves, or the own-stock
     // sale for non-restaurant/legacy paths). Empty for recipe-less fires
     // and never-consumed lines: both correctly reverse to nothing.
-    const consumed = await tx.inventory_transactions.findMany({
+    const consumedRows = await tx.inventory_transactions.findMany({
       where: { order_item_id: orderItemId, quantity_change: { lt: 0 } },
       select: {
         product_id: true,
@@ -2242,6 +2247,23 @@ export class RefundFlowService {
         total_cost: true,
       },
     });
+    // QUI-1333 — unidades canceladas antes (cancelación parcial) ya
+    // reutilizaron o mermaron su parte: lo consumido que corresponde a las
+    // unidades que quedan en la línea (`soldQuantity`) es el neto.
+    const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
+      ? await tx.audit_logs.findMany({
+          where: {
+            action: PARTIAL_DISPOSITION_ACTION,
+            resource_id: orderId,
+            metadata: { path: ['order_item_id'], equals: orderItemId },
+          },
+          select: { metadata: true },
+        })
+      : [];
+    const consumed = netConsumedOfPartialDispositions(
+      consumedRows,
+      disposedLeavesFromAudits(partialAudits ?? []),
+    );
     const fullConsumedCost = consumed.reduce(
       (sum, ct) => sum + Math.abs(Number(ct.total_cost ?? 0)),
       0,
