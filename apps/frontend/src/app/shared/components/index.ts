@@ -52,6 +52,11 @@ export { SpinnerComponent } from './spinner/spinner.component';
 export { ModalComponent } from './modal/modal.component';
 export { ItemCancellationModalComponent } from './item-cancellation-modal/item-cancellation-modal.component';
 export type { ItemCancellationSubmit } from './item-cancellation-modal/item-cancellation-modal.component';
+export {
+  partialCancelFields,
+  partialCancelMaxUnits,
+  partialCancelPromoNotice,
+} from './item-cancellation-modal/item-cancellation-units';
 export type {
   ItemCancellationDestination,
   ItemCancellationPreview,

@@ -211,6 +211,70 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[0].modifiers).toEqual(['SIN cebolla', 'SIN tomate']);
   });
 
+  const correctionTicket = () =>
+    ticketRow({
+      items: [
+        item(1, 'pending', {
+          quantity: 2,
+          cancelled_quantity: 2,
+          exclusions: [{ component_product: { id: 1, name: 'cebolla' } }],
+        }),
+        item(2, 'pending', { quantity: 3, cancelled_quantity: 1 }),
+        item(3, 'pending', { quantity: 1, cancelled_quantity: 0 }),
+        item(4, 'cancelled', { quantity: 1, cancelled_quantity: 1 }),
+      ],
+    });
+
+  it('QUI-1333 M1: la comanda de corrección lleva SOLO el plato de esta cancelación con «−n (antes ×Q, quedan ×K)»', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    // El plato 1 acumula 2 canceladas (dos cancelaciones de 1); esta vez se canceló 1.
+    const data = await provider.fetchDocumentData(3, '1:correction:1:1');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 1']);
+    expect(data.items[0].quantity).toBe(2);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×3, quedan ×2)', 'SIN cebolla']);
+    expect(data.document.notes).toMatch(/^COMANDA DE CORRECCIÓN/);
+  });
+
+  it('QUI-1333 M1: no repite correcciones viejas de otros platos (ni de tickets hermanos en modo físico)', async () => {
+    const { provider } = build({
+      mode: 'physical',
+      ticket: correctionTicket(),
+      siblings: [correctionTicket()],
+    });
+    const data = await provider.fetchDocumentData(3, '1:correction:2:1');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 2']);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×4, quedan ×3)']);
+  });
+
+  it('QUI-1333 NIT: «antes/quedan» salen del id fijado al cancelar, aunque después entre otra cancelación', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    // Se canceló 1 de 5 (quedaban 4); antes de imprimir otra cancelación bajó el plato 2 a 3.
+    const data = await provider.fetchDocumentData(3, '1:correction:2:1:5');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 2']);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×5, quedan ×4)']);
+    expect(data.items[0].quantity).toBe(4);
+  });
+
+  it('QUI-1333 M1: un plato ya cancelado entero no sale en la hoja de corrección', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    const data = await provider.fetchDocumentData(3, '1:correction:4:1');
+    expect(data.items).toEqual([]);
+  });
+
+  it('QUI-1333 M1: el sufijo viejo sin plato ni unidades no es un id válido', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    await expect(provider.fetchDocumentData(3, '1:correction')).rejects.toThrow();
+  });
+
+  it('QUI-1333: la reimpresión normal muestra la cantidad vigente sin la marca de corrección', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    const data = await provider.fetchDocumentData(3, 1);
+    expect(data.items[0].quantity).toBe(2);
+    expect(data.items[0].modifiers).toEqual(['SIN cebolla']);
+    expect(data.items[1].modifiers).toBeUndefined();
+    expect(data.document.notes ?? '').not.toMatch(/CORRECCIÓN/);
+  });
+
   it('QUI-1277: las adiciones se imprimen debajo de su plato', async () => {
     const { provider } = build({
       mode: 'virtual',

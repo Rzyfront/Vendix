@@ -11,6 +11,9 @@ import { CurrencyFormatService } from '../../../shared/pipes/currency';
 import { StoreBottomBarComponent } from '../../modules/ecommerce/components/store-bottom-bar/store-bottom-bar.component';
 import { CartService } from '../../modules/ecommerce/services/cart.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
+import { CheckoutService } from '../../modules/ecommerce/services/checkout.service';
+import { GuestCheckoutDataModalComponent } from '../../modules/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { By } from '@angular/platform-browser';
 import { TableContextService } from '../../modules/ecommerce/services/table-context.service';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreEcommerceLayoutComponent } from './store-ecommerce-layout.component';
@@ -86,6 +89,13 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
             purgeExpiredLocalCart: () => undefined,
             discardOptions: () => undefined,
             getMaxQuantityPerItem: () => null,
+            // Lo que lee el pedido directo por WhatsApp.
+            cart: signal({
+              items: [{ product_id: 10, quantity: 1, product: { product_type: 'physical' } }],
+            }),
+            hasBookableServices: () => false,
+            hasPhysicalItems: () => true,
+            clearAllCart: () => undefined,
           },
         },
         {
@@ -371,6 +381,67 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
       await render('/catalog');
       expect(fixture.componentInstance.cart_bar_whatsapp_enabled()).toBeFalse();
       expect(waButton()).toBeNull();
+    });
+
+    it('al tocarlo (invitado) pide sus datos, crea la orden directa y abre el chat de la tienda, sin ir al checkout', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      localStorage.removeItem('vendix_guest_contact');
+      await render('/catalog');
+      const router = TestBed.inject(Router);
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      spyOn(TestBed.inject(CheckoutService), 'getDeliveryOptions').and.returnValue(
+        of({ success: true, data: [] }),
+      );
+      const whatsappCheckout = spyOn(TestBed.inject(CheckoutService), 'whatsappCheckout').and.returnValue(
+        of({
+          success: true,
+          data: {
+            order_id: 5,
+            order_number: 'ORD-5',
+            total: 1000,
+            state: 'pending_payment',
+            message: 'ok',
+            public_order_token: 'tok-5',
+            items: [{ name: 'Pan', variant_sku: null, quantity: 1, unit_price: 1000, total_price: 1000 }],
+          },
+        }),
+      );
+      spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+        writeText: () => Promise.resolve(),
+      } as unknown as Clipboard);
+      const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+
+      (waButton() as HTMLButtonElement).click();
+      await settle();
+
+      const modal = fixture.debugElement.query(By.directive(GuestCheckoutDataModalComponent))
+        .componentInstance as GuestCheckoutDataModalComponent;
+      expect(modal.isOpen()).toBeTrue();
+      expect(whatsappCheckout).not.toHaveBeenCalled();
+
+      modal.completed.emit({ first_name: 'Ana' });
+      await settle();
+
+      expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+      expect(whatsappCheckout.calls.mostRecent().args[0].guest_customer?.first_name).toBe('Ana');
+      const url = String(openSpy.calls.mostRecent().args[0]);
+      expect(url.startsWith('https://wa.me/3001234567?text=')).toBeTrue();
+      expect(decodeURIComponent(url)).toContain('*Pedido:* ORD-5');
+      expect(navigate).not.toHaveBeenCalledWith(['/checkout'], jasmine.anything());
+      expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-5']);
+    });
+
+    it('r4 n2: en /cart el layout no monta su pedido directo (la página ya tiene el suyo)', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      await render('/cart');
+      expect(waButton()).not.toBeNull();
+      expect(el.querySelector('app-whatsapp-direct-checkout')).toBeNull();
+    });
+
+    it('r4 n2: fuera de /cart el layout sí lo monta (atiende la barra)', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      await render('/catalog');
+      expect(el.querySelectorAll('app-whatsapp-direct-checkout').length).toBe(1);
     });
 
     it('con número pero sin activar: no aparece', async () => {

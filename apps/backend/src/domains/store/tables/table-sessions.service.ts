@@ -144,6 +144,8 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
+    order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
       id: number;
       product_id: number | null;
@@ -163,6 +165,8 @@ export interface TableSessionView {
         option_id: number | null;
         group_name: string;
         option_name: string;
+        /** QUI-1333 — `per_line` no admite cancelación parcial. */
+        scope?: string;
         note: string | null;
       }>;
       unit_price: Prisma.Decimal | number;
@@ -1497,7 +1501,11 @@ export class TableSessionsService {
     orderItemId: number,
     reason: string,
     cancellationType?: CancellationType,
-  ): Promise<TableSessionView> {
+    /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
+    units: { quantity?: number; expectedQuantity?: number } = {},
+  ): Promise<
+    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
+  > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
     const { storeId } = this.requireStoreContext();
@@ -1552,22 +1560,40 @@ export class TableSessionsService {
       );
     }
 
-    // Delegar al seam compartido. Su return es la vista de la orden (forma
-    // `getOrder`), que descartamos — al caller de mesa le interesa la vista
-    // de la sesión, que recargamos para que vea el `cancelled_at` nuevo.
-    await this.orderFlowService.cancelOrderItem(
+    // Delegar al seam compartido. De su return (forma `getOrder`) solo se
+    // conservan las comandas de corrección (QUI-1333): al caller de mesa le
+    // interesa la vista de la sesión, que recargamos para que vea el
+    // `cancelled_at` nuevo.
+    const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
       reason,
       cancellationType,
       // Re-checked under the order lock: a fire may land after the read above.
-      { rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT },
+      {
+        rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT,
+        quantity: units.quantity,
+        expectedQuantity: units.expectedQuantity,
+      },
     );
     await this.repriceOpenAccountAfterItemChange(session.order_id);
     // El seam ya avisó, pero antes de recotizar la promo: este total es el final.
     this.announceAccountItemsChanged(storeId, session.order_id);
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    // QUI-1333 — comandas ya impresas que piden hoja de corrección.
+    const correctionIds: string[] | undefined =
+      cancelled && 'kitchen_correction_document_ids' in cancelled
+        ? cancelled.kitchen_correction_document_ids
+        : undefined;
+    // y petición vieja (doble clic u otro equipo): no se canceló nada.
+    const stale = !!cancelled && 'item_cancel_stale' in cancelled;
+    if (!correctionIds?.length && !stale) return view;
+    return {
+      ...view,
+      ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
+      ...(stale ? { item_cancel_stale: true as const } : {}),
+    };
   }
 
   /**
@@ -3208,6 +3234,13 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
+            // QUI-1333 r4 — promociones con dinero: el modal de cancelación
+            // decide si ofrece la parcial con el mismo criterio que el backend
+            // (`partial-cancel-discount.ts`). Las de $0 no se proyectan.
+            order_promotions: {
+              where: { discount_amount: { gt: 0 } },
+              select: { discount_amount: true },
+            },
             // QUI-1210: solo el estado de los pagos (sin montos: la vista la lee cocina) para saber si la cuenta está cobrada.
             payments: { select: { state: true } },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
@@ -3267,7 +3300,9 @@ export class TableSessionsService {
                 // esta vista también la lee cocina); ya va en la línea.
                 order_item_options: {
                   orderBy: { id: 'asc' },
-                  select: { option_id: true, group_name: true, option_name: true, note: true },
+                  // QUI-1333 — `scope`: una adición por línea no admite
+                  // cancelar solo una parte de las unidades.
+                  select: { option_id: true, group_name: true, option_name: true, scope: true, note: true },
                 },
                 // QUI-653 — el item se empaca y el cliente se lo lleva. El
                 // derivado "pedido mixto" se calcula sobre estas lineas, no se
@@ -3467,6 +3502,7 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,
               product_id: it.product_id,

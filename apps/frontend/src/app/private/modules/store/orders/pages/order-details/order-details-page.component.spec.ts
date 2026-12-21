@@ -897,6 +897,8 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
       cancellationTarget: signal<unknown>(null),
       cancellationError: signal<string | null>(null),
       cancellationNeedsDisposition: () => false,
+      cancellationMaxUnits: () => 1,
+      kitchenTicketPrint: { printCorrection: jasmine.createSpy('printCorrection') },
       cancellingItemId: signal<number | null>(null),
       reversingItemId: signal<number | null>(null),
       dialogService: {

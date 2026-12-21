@@ -130,6 +130,11 @@ export interface KitchenTicketItem {
   variant_label?: string | null;
   quantity: number;
   /**
+   * QUI-1333 — unidades canceladas desde la orden mientras la comanda sigue
+   * viva: `quantity` ya es lo que queda; el tablero muestra «−N canceladas».
+   */
+  cancelled_quantity?: number;
+  /**
    * QUI-1278 — producto que no se prepara: nace `ready` («Por entregar») y se
    * cierra con «Entregar» (`delivered`). Sin receta ni preparación.
    */

@@ -1458,7 +1458,12 @@ export class ServiceSessionsService {
    * same row the attention shows («Cancelado · No se cobra»); this leaves it on the timeline and tells the open
    * screens (attention page, board) live. Called after the order commit (`order.item_cancelled`).
    */
-  async announceItemCancelledFromOrder(orderId: number, orderItemId: number): Promise<number | null> {
+  async announceItemCancelledFromOrder(
+    orderId: number,
+    orderItemId: number,
+    /** QUI-1333 — cancelación parcial: unidades canceladas (ausente = línea entera). */
+    unitsCancelled?: number,
+  ): Promise<number | null> {
     const { storeId, userId } = this.requireContext();
     const session = await this.prisma.service_sessions.findFirst({
       where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
@@ -1466,8 +1471,13 @@ export class ServiceSessionsService {
     });
     if (!session) return null;
     const item = await this.prisma.order_items.findFirst({ where: { id: orderItemId, order_id: orderId }, select: { product_name: true } });
+    const productName = item?.product_name ?? 'un ítem';
+    const message =
+      unitsCancelled != null && unitsCancelled > 0
+        ? `Se cancel${unitsCancelled === 1 ? 'ó' : 'aron'} ${unitsCancelled} de ${productName} desde la orden`
+        : `Se canceló ${productName} desde la orden`;
     await this.prisma.$transaction((tx) =>
-      this.writeProgress(tx, storeId, session.id, 'item_cancelled', userId ?? null, `Se canceló ${item?.product_name ?? 'un ítem'} desde la orden`),
+      this.writeProgress(tx, storeId, session.id, 'item_cancelled', userId ?? null, message),
     );
     this.emit(storeId, session.id, 'item_cancelled', { order_id: orderId, item_id: orderItemId });
     return session.id;

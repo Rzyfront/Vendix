@@ -310,6 +310,12 @@
       <span class="kds-card__name">
         {{ item.product?.name || ('Producto #' + item.product_id) }}
       </span>
+      <!-- QUI-1333 — unidades canceladas desde la orden: la cantidad ya es la nueva. -->
+      @if (item.status !== 'cancelled' && (item.cancelled_quantity ?? 0) > 0) {
+        <app-badge variant="error" size="xs" data-testid="kds-item-cancelled-units">
+          −{{ item.cancelled_quantity }} {{ item.cancelled_quantity === 1 ? 'cancelada' : 'canceladas' }}
+        </app-badge>
+      }
       <!-- El rótulo de empaque respeta el plato individual en mesa y la orden en mostrador/envío. -->
       @if (itemDeliveryBadge(item); as label) {
         <app-badge variant="info" size="xs" [title]="label === 'DOMICILIO' ? 'Pedido para envío a domicilio' : 'Pedido para llevar'">

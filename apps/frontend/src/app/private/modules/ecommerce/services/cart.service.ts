@@ -20,6 +20,7 @@ import { PriceResolverService } from '../../../../shared/services/pricing';
 import { StoreAvailabilityService } from '../../../../core/services/store-availability.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { forgetGuestContact } from '../utils/guest-contact-memory.util';
 
 export interface CartItem {
   id: number;
@@ -511,6 +512,9 @@ export class CartService {
     this.auth_facade.isAuthenticated$
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe((isAuthenticated) => {
+        // Datos recordados del invitado: se olvidan al iniciar o cerrar
+        // sesión para que el siguiente comprador no pida a nombre de otro.
+        if (isAuthenticated || this.is_authenticated) forgetGuestContact();
         this.is_authenticated = isAuthenticated;
 
         if (isAuthenticated) {
@@ -695,13 +699,17 @@ export class CartService {
    * Rellena `line_key` en todas las líneas del carrito y suma el valor de las
    * adiciones.
    *
-   * Se aplica UNA vez por carrito recibido (API y localStorage): ambos traen el
-   * precio del producto sin adiciones y aquí es el único punto que las suma,
-   * repartidas con la cantidad real de la línea, como el servidor.
+   * Se aplica UNA vez por carrito recibido (API y localStorage): ambas líneas
+   * traen el precio del producto sin adiciones y aquí es el único punto que
+   * las suma, repartidas con la cantidad real de la línea, como el servidor.
+   * El `subtotal` NO se toma del origen cuando hay adiciones: el del servidor
+   * (con sesión) ya las incluye y el local no, así que sumarle el delta
+   * contaba dos veces la adición con sesión. Se recalcula como la suma de las
+   * líneas ya normalizadas, que es lo que el comprador ve.
    */
   private normalizeCart(cart: Cart): Cart {
     if (!cart?.items?.length) return cart;
-    let extraSubtotal = 0;
+    let hasOptions = false;
     const items = cart.items.map((item) => {
       const selection = item.options?.option_ids?.length ? item.options : null;
       const line_key = cartLineKey(
@@ -711,8 +719,8 @@ export class CartService {
         selection?.option_ids,
       );
       if (!selection) return { ...item, line_key };
+      hasOptions = true;
       const delta = this.optionsDelta(selection, item.quantity);
-      extraSubtotal += delta * item.quantity;
       return {
         ...item,
         line_key,
@@ -723,7 +731,9 @@ export class CartService {
     return {
       ...cart,
       // Sin adiciones el subtotal queda intacto (mismo valor y tipo que hoy).
-      ...(extraSubtotal ? { subtotal: Number(cart.subtotal) + extraSubtotal } : {}),
+      ...(hasOptions
+        ? { subtotal: items.reduce((sum, i) => sum + Number(i.total_price), 0) }
+        : {}),
       items,
     };
   }

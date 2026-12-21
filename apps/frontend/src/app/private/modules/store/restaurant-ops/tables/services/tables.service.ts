@@ -328,10 +328,17 @@ export class TablesService {
   cancelOrderItem(
     sessionId: number,
     orderItemId: number,
-    body: { reason: string; cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste' },
-  ): Observable<TableSession> {
+    body: {
+      reason: string;
+      cancellation_type?: 'before_fire' | 'after_fire_reused' | 'after_fire_waste';
+      /** QUI-1333 — unidades a cancelar (ausente = la línea entera). */
+      quantity?: number;
+      /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
+      expected_quantity?: number;
+    },
+  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }> {
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )

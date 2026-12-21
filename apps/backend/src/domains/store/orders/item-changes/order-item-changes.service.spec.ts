@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { OrderItemChangesService } from './order-item-changes.service';
 import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
+import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
 
 const ORDER_ID = 100;
 const VERSION = '2026-10-25T10:00:00.000Z';
@@ -678,6 +679,40 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(Number(upd[0].data.tax_amount_item)).toBeCloseTo(taxRow, 2);
   });
 
+  it('QUI-1333 paridad) bajar 4→2 con descuento fijo: «Modificar orden» y «Cancelar unidades» dan los mismos números', async () => {
+    const cases = [
+      // con filas de impuesto
+      mkLine(1, {
+        quantity: 4, unit_price: 25000, total_price: 100000, discount_amount: 10000, tax_amount_item: 4275,
+        order_item_taxes: [{ id: 100, tax_rate_id: 1, tax_name: 'IVA', tax_rate: 0.19, tax_amount: 17100, tax_type: 'iva', is_compound: false, is_inclusive: false }],
+      }),
+      // custom del POS sin filas: tax_amount_item × unidades
+      mkLine(1, {
+        quantity: 4, unit_price: 33.33, total_price: 133.32, discount_amount: 10, tax_rate: null,
+        tax_amount_item: 2.36, order_item_taxes: [],
+      }),
+    ];
+    for (const line of cases) {
+      const ctx = build([line], { discount_amount: Number(line.discount_amount) });
+      await applyV(ctx, { update: [{ order_item_id: 1, quantity: 2 }] });
+      const editor = ctx.db.order_items.update.mock.calls[0][0].data;
+      const editorRows = ctx.db.order_item_taxes.update.mock.calls.map((c: any) => ({
+        id: c[0].where.id,
+        tax_amount: Number(c[0].data.tax_amount),
+      }));
+
+      const split = splitLineForPartialCancel(line, 2);
+      expect(split.newTotalPrice).toBe(Number(editor.total_price));
+      expect(split.newDiscount).toBe(Number(editor.discount_amount));
+      expect(split.newTaxAmountItem).toBe(Number(editor.tax_amount_item));
+      expect(split.newTaxRows).toEqual(editorRows);
+    }
+    // el descuento es un monto absoluto (no proporcional): 50.000 − 10.000, IVA 19 %
+    const fixed = splitLineForPartialCancel(cases[0], 2);
+    expect(fixed.newDiscount).toBe(10000);
+    expect(fixed.newTaxRows).toEqual([{ id: 100, tax_amount: 7600 }]);
+  });
+
   it('1) línea custom sin order_item_taxes: su impuesto (tax_amount_item × unidades) cuenta en el preview', async () => {
     const custom = mkLine(1, {
       product_id: null, products: null, quantity: 2, unit_price: 10, total_price: 20,
@@ -808,7 +843,7 @@ describe('OrderItemChangesService (QUI-650)', () => {
         shortages: [{ product_id: 900, product_variant_id: null, product_name: 'Queso', kind: 'ingredient', requested: 200, available: 50, used_by: ['Pizza'] }],
       });
       ctx.db.inventory_transactions.findMany.mockResolvedValue([
-        { product_id: 900, product_variant_id: null, quantity_change: -returnedQty },
+        { order_item_id: 1, product_id: 900, product_variant_id: null, quantity_change: -returnedQty, unit_cost: 10, total_cost: 10 * returnedQty },
       ]);
       return ctx;
     };
@@ -818,6 +853,53 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const partial = await mkCtx(100).service.preview(ORDER_ID, dto);
     expect(partial.can_apply).toBe(false); // 50 + 100 < 200
     expect(partial.lines.find((l) => l.action === 'add')!.blocked_reason).toContain('Faltan insumos para Pizza');
+  });
+
+  it('QUI-1333 C2) tras una parcial con reuso, el preview acredita solo lo que sigue consumido (no lo devuelve dos veces)', async () => {
+    const fired = mkLine(1, {
+      inventory_consumed_at_fire: true,
+      products: { id: 11, name: 'Pizza', product_type: 'prepared', track_inventory: false },
+      kitchen_ticket_items: [{ id: 5, status: 'in_preparation', kitchen_ticket_id: 7, kitchen_ticket: { id: 7, status: 'in_preparation', daily_number: 3 } }],
+    });
+    const mkCtx = (partialAudits: any[]) => {
+      const ctx: any = build([fired, mkLine(2)]);
+      ctx.orderFlow.classifyOrderItemCancellation.mockResolvedValue({
+        blocked: null, requiresCancellationType: false, wasFired: true, preparedFired: true, resolvedType: 'after_fire_reused',
+      });
+      ctx.db.products.findMany.mockResolvedValue([
+        sellable({ id: 50, name: 'Pizza', base_price: 10000, product_type: 'prepared', track_inventory: false }),
+      ]);
+      ctx.kitchen.previewIngredientShortfall.mockResolvedValue({
+        allowIngredientOveruse: false,
+        shortages: [{ product_id: 900, product_variant_id: null, product_name: 'Queso', kind: 'ingredient', requested: 200, available: 50, used_by: ['Pizza'] }],
+      });
+      // El fire consumió 200 g; una cancelación parcial ya reutilizó 100 g.
+      ctx.db.inventory_transactions.findMany.mockResolvedValue([
+        { order_item_id: 1, product_id: 900, product_variant_id: null, quantity_change: -200, unit_cost: 10, total_cost: 2000 },
+      ]);
+      ctx.db.audit_logs = { findMany: jest.fn().mockResolvedValue(partialAudits) };
+      return ctx;
+    };
+    const dto = { remove: [{ order_item_id: 1, cancellation_type: 'after_fire_reused' as const }], add: [{ product_id: 50, quantity: 1 }] };
+    // Sin parcial previa: 50 + 200 ≥ 200 → se puede.
+    expect((await mkCtx([]).service.preview(ORDER_ID, dto)).can_apply).toBe(true);
+    // Con la parcial (100 g ya devueltos): 50 + 100 < 200 → faltan insumos.
+    const ctx = mkCtx([
+      { metadata: { order_item_id: 1, ticket_id: 7, leaves: [{ product_id: 900, product_variant_id: null, quantity: 100, total_cost: 1000 }] } },
+      // audit de otra línea: no se descuenta de esta
+      { metadata: { order_item_id: 99, ticket_id: 8, leaves: [{ product_id: 900, product_variant_id: null, quantity: 100 }] } },
+    ]);
+    const p = await ctx.service.preview(ORDER_ID, dto);
+    expect(p.can_apply).toBe(false);
+    expect(p.lines.find((l: any) => l.action === 'add')!.blocked_reason).toContain('hay 150');
+    expect(ctx.db.audit_logs.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({
+        // r3 MAJOR-2 — acotado a la orden (índice [resource, resource_id, created_at]).
+        resource: 'orders',
+        resource_id: ORDER_ID,
+        action: 'order_item.prepared_disposition_partial',
+      }) }),
+    );
   });
 
   it('D) la línea nueva persiste el tax_amount_item de su plan fiscal', async () => {

@@ -208,7 +208,7 @@ export interface EcommerceSettings {
     whatsapp_checkout?: boolean;
     // Número destino del pedido por WhatsApp (formato libre E.164-ish).
     whatsapp_number?: string;
-    // Pitch que encabeza el mensaje de pedido. Acepta {tienda} y {web}.
+    // Pitch de bienvenida para compartir (no va en el mensaje del pedido). Acepta {tienda} y {web}.
     whatsapp_pitch?: string;
     // Opt-in: comprobante obligatorio para bank_transfer en el checkout
     // ecommerce (voucher no recibe comprobante). Ausente ⇒ opcional (default `false`).

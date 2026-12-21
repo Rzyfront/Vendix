@@ -5,13 +5,56 @@
   [closeOnBackdrop]="false"
   [closeOnEscape]="!inFlight()"
   [showCloseButton]="!inFlight()"
-  title="Destino del plato"
+  [title]="title()"
   [subtitle]="itemName()"
   size="md"
 >
   <div class="space-y-4 p-1">
+    @if (partialBlockedNotice(); as notice) {
+      <p
+        role="status"
+        class="rounded-lg bg-warning-light p-3 text-sm text-warning"
+        data-testid="item-cancellation-partial-blocked"
+      >{{ notice }}. Se cancelarán todas las unidades.</p>
+    }
+    @if (showQuantity()) {
+      <section class="rounded-lg border border-border p-3 space-y-2" data-testid="item-cancellation-quantity">
+        <div class="flex items-center justify-between gap-3">
+          <span id="item-cancellation-quantity-label" class="text-sm font-semibold text-gray-900">
+            ¿Cuántas unidades cancelar?
+          </span>
+          <app-button
+            variant="outline-danger"
+            size="sm"
+            [disabled]="inFlight() || cancelsAll()"
+            (clicked)="cancelAllUnits()"
+            data-testid="item-cancellation-cancel-all"
+          >Cancelar todas ({{ maxQuantity() }})</app-button>
+        </div>
+        <div class="flex items-center gap-3" aria-labelledby="item-cancellation-quantity-label">
+          <app-quantity-control
+            size="md"
+            [value]="quantity()"
+            [min]="1"
+            [max]="maxQuantity()"
+            [disabled]="inFlight()"
+            (valueChange)="setQuantity($event)"
+          />
+          <span class="text-sm text-text-secondary" data-testid="item-cancellation-quantity-summary">
+            {{ quantity() }} de {{ maxQuantity() }}
+            @if (!cancelsAll()) {
+              · quedan {{ maxQuantity() - quantity() }}
+            }
+          </span>
+        </div>
+      </section>
+    }
     <p class="text-sm text-text-secondary">
+      @if (showQuantity() && !cancelsAll()) {
+        Se cancelarán {{ quantity() }} de {{ maxQuantity() }} unidades; el resto sigue en la cuenta (y en cocina) y el motivo quedará registrado.
+      } @else {
       Este plato se excluirá de la cuenta y el motivo quedará registrado.
+      }
       @if (showDestination()) {
         También se registrará si decidiste desechar o reutilizar sus insumos.
       }

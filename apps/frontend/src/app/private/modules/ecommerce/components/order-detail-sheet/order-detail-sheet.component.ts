@@ -18,6 +18,7 @@ import {
   OrderLineItemComponent,
   OrderLineItemView,
 } from '../order-line-item/order-line-item.component';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 
 /** Línea del cajón cuando el padre la entrega como datos (no como plantilla). */
 export interface OrderDetailSheetLine {
@@ -60,7 +61,13 @@ export function orderDetailItemCount(
 @Component({
   selector: 'app-order-detail-sheet',
   standalone: true,
-  imports: [IconComponent, CurrencyPipe, NgTemplateOutlet, OrderLineItemComponent],
+  imports: [
+    IconComponent,
+    CurrencyPipe,
+    NgTemplateOutlet,
+    OrderLineItemComponent,
+    WhatsappLogoComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="sheet-overlay" (click)="closed.emit()" aria-hidden="true"></div>
@@ -137,7 +144,11 @@ export function orderDetailItemCount(
           [disabled]="ctaDisabled() || ctaLoading()"
         >
           {{ ctaLabel() }}
-          <app-icon [name]="ctaIcon()" [size]="16" />
+          @if (ctaWhatsappLogo()) {
+            <app-whatsapp-logo [size]="16" />
+          } @else {
+            <app-icon [name]="ctaIcon()" [size]="16" />
+          }
         </button>
 
         @if (footerTemplate(); as tpl) {
@@ -406,6 +417,8 @@ export class OrderDetailSheetComponent {
 
   readonly ctaLabel = input.required<string>();
   readonly ctaIcon = input<string>('arrow-right');
+  /** Logo oficial de WhatsApp en lugar de `ctaIcon` (p. ej. «Confirmar por WhatsApp»). */
+  readonly ctaWhatsappLogo = input<boolean>(false);
   readonly ctaDisabled = input<boolean>(false);
   readonly ctaLoading = input<boolean>(false);
   /** Acciones extra bajo el botón principal. */

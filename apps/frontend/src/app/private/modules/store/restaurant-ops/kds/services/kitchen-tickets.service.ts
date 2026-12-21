@@ -168,6 +168,23 @@ export class KitchenTicketsService {
       );
   }
 
+  /**
+   * QUI-1333 — la comanda se imprimió a mano («Imprimir comanda»): el backend
+   * deja `manual_printed_at`, así en híbrida una cancelación parcial posterior
+   * genera la hoja de corrección. Devuelve los ids marcados ahora.
+   */
+  markManualPrint(ticketIds: number[]): Observable<number[]> {
+    return this.http
+      .post<ApiResponse<{ ticket_ids: number[] }>>(
+        `${this.apiUrl}${this.basePath}/tickets/print-mark`,
+        { ticket_ids: ticketIds },
+      )
+      .pipe(
+        map((res) => res.data?.ticket_ids ?? []),
+        catchError(this.handleError),
+      );
+  }
+
   cancel(ticketId: number, disposition?: 'reuse' | 'waste'): Observable<KitchenTicket> {
     return this.mutateTicket(ticketId, 'cancel', disposition ? { disposition } : {});
   }

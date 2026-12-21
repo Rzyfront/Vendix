@@ -31,7 +31,7 @@ describe('ItemCancellationModalComponent — reusar por defecto', () => {
     const emitted: ItemCancellationSubmit[] = [];
     component.confirmed.subscribe((value) => emitted.push(value));
     component.onConfirm();
-    expect(emitted).toEqual([{ reason: 'Plato aprovechable', destination: 'reuse' }]);
+    expect(emitted).toEqual([{ reason: 'Plato aprovechable', destination: 'reuse', quantity: 1 }]);
   });
 
   it('respeta desechar cuando el usuario lo elige durante la apertura actual', () => {
@@ -98,6 +98,6 @@ describe('ItemCancellationModalComponent — reusar por defecto', () => {
 
     component.onConfirm();
     expect(emitted).toHaveSize(2);
-    expect(emitted[1]).toEqual({ reason: 'Cliente se fue', destination: 'reuse' });
+    expect(emitted[1]).toEqual({ reason: 'Cliente se fue', destination: 'reuse', quantity: 1 });
   });
 });

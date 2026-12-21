@@ -26,6 +26,11 @@ import { FireOrderItemsDto, KitchenTicketQueryDto, ResendOrderItemsDto } from '.
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { KdsSessionsService } from '../kds/sessions/kds-sessions.service';
 import { roundMoney2 } from '../taxes/utils/final-price.util';
+import {
+  PARTIAL_DISPOSITION_ACTION,
+  disposedLeavesFromAudits,
+  netConsumedOfPartialDispositions,
+} from './partial-disposition.util';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '../../../common/audit/audit.service';
@@ -4459,6 +4464,29 @@ export class KitchenFireService {
   }
 
   /**
+   * QUI-1333 — «Imprimir comanda» (impresión manual): deja la marca
+   * `manual_printed_at` (la primera vez) para que una cancelación parcial en
+   * cocina híbrida sepa que la comanda está en papel y mande la hoja de
+   * corrección. Columna aparte: no toca el candado `auto_printed_at` de la
+   * impresión automática. Devuelve los ids marcados ahora.
+   */
+  async markManualPrint(ticketIds: number[]): Promise<number[]> {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const ids = [...new Set(ticketIds)].filter((id) => Number.isInteger(id) && id > 0);
+    if (ids.length === 0) return [];
+    const marked: number[] = [];
+    for (const id of ids) {
+      const res = await this.prisma.kitchen_tickets.updateMany({
+        where: { id, store_id, manual_printed_at: null },
+        data: { manual_printed_at: new Date() },
+      });
+      if (res.count === 1) marked.push(id);
+    }
+    return marked;
+  }
+
+  /**
    * QUI-1301 — marca persistente `auto_printed_at`: el `UPDATE … WHERE
    * auto_printed_at IS NULL` es el candado, así una comanda se imprime sola a lo
    * sumo una vez aunque el ticket vuelva a espera y se inicie otra vez. La
@@ -4959,7 +4987,7 @@ export class KitchenFireService {
     const lowerBoundExclusive =
       priorFiredAtMs.length > 0 ? new Date(Math.max(...priorFiredAtMs)) : null;
 
-    return tx.inventory_transactions.findMany({
+    const rows = await tx.inventory_transactions.findMany({
       where: {
         order_item_id: orderItemId,
         quantity_change: { lt: 0 },
@@ -4977,6 +5005,36 @@ export class KitchenFireService {
         total_cost: true,
       },
     });
+    // QUI-1333 — lo que una cancelación parcial ya reutilizó o mermó de este
+    // ticket no vuelve a disponerse: se descuenta de lo consumido.
+    // r3 MAJOR-2 — acotado por `resource` + `resource_id` (la orden): usa el
+    // índice `[resource, resource_id, created_at]` y no recorre `audit_logs`
+    // de todas las tiendas dentro de la tx con locks. El audit se escribe así
+    // en `disposePartialConsumedPreparedLeavesInTx`.
+    const orderId =
+      rows.length > 0 && typeof tx.audit_logs?.findMany === 'function'
+        ? (
+            await tx.order_items.findFirst({
+              where: { id: orderItemId },
+              select: { order_id: true },
+            })
+          )?.order_id
+        : undefined;
+    const partialAudits = orderId != null
+      ? await tx.audit_logs.findMany({
+          where: {
+            resource: AuditResource.ORDERS,
+            resource_id: orderId,
+            action: PARTIAL_DISPOSITION_ACTION,
+            AND: [
+              { metadata: { path: ['order_item_id'], equals: orderItemId } },
+              { metadata: { path: ['ticket_id'], equals: ticketId } },
+            ],
+          },
+          select: { metadata: true },
+        })
+      : [];
+    return netConsumedOfPartialDispositions(rows, disposedLeavesFromAudits(partialAudits ?? []));
   }
 
   /**

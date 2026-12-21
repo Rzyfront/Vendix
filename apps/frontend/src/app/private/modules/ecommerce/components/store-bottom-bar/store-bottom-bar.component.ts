@@ -20,6 +20,7 @@ import {
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
 import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sheet.component';
 
 /**
@@ -39,6 +40,7 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
     IconComponent,
     CurrencyPipe,
     BottomBarClearanceDirective,
+    WhatsappLogoComponent,
     OrderDetailSheetComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -111,7 +113,11 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
           } @else {
             {{ ctaLabel() }}
           }
-          <app-icon [name]="ctaIcon()" [size]="16" />
+          @if (ctaWhatsappLogo()) {
+            <app-whatsapp-logo [size]="16" />
+          } @else {
+            <app-icon [name]="ctaIcon()" [size]="16" />
+          }
         }
       </button>
     </div>
@@ -124,6 +130,7 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
         [footerTemplate]="footerTemplate()"
         [ctaLabel]="ctaLabel()"
         [ctaIcon]="ctaIcon()"
+        [ctaWhatsappLogo]="ctaWhatsappLogo()"
         [ctaDisabled]="ctaDisabled()"
         [ctaLoading]="ctaLoading()"
         (closed)="closeDetail()"
@@ -374,7 +381,8 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
           font-size: 14px;
         }
 
-        .cart-bar--nav .cart-bar__cta app-icon {
+        .cart-bar--nav .cart-bar__cta app-icon,
+        .cart-bar--nav .cart-bar__cta app-whatsapp-logo {
           display: none;
         }
       }
@@ -450,6 +458,8 @@ export class StoreBottomBarComponent {
   /** Rótulo para celular angosto; sin él se usa siempre `ctaLabel`. */
   readonly ctaShortLabel = input<string | null>(null);
   readonly ctaIcon = input<string>('arrow-right');
+  /** Logo oficial de WhatsApp en lugar de `ctaIcon` (p. ej. «Confirmar por WhatsApp»). */
+  readonly ctaWhatsappLogo = input<boolean>(false);
   readonly ctaDisabled = input<boolean>(false);
   readonly ctaLoading = input<boolean>(false);
 

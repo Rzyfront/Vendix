@@ -60,7 +60,12 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
         // El candado: solo escribe si la marca está vacía.
         updateMany: jest.fn(async ({ where, data }: any) => {
           const row = rowById(where.id);
-          if (!row || (where.auto_printed_at === null && row.auto_printed_at)) {
+          if (
+            !row ||
+            where.store_id !== 1 ||
+            (where.auto_printed_at === null && row.auto_printed_at) ||
+            (where.manual_printed_at === null && row.manual_printed_at)
+          ) {
             return { count: 0 };
           }
           Object.assign(row, data);
@@ -207,6 +212,25 @@ describe('KitchenFireService — impresión de la cocina híbrida (QUI-1301)', (
     ])('%s: no reclama nada', async (_label, restaurant) => {
       const t = build(restaurant as Restaurant);
       await expect(t.service.claimFirePrint([40, 41])).resolves.toEqual([]);
+      expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1333 — impresión manual («Imprimir comanda»)', () => {
+    it('marca manual_printed_at una vez por ticket y no consume el candado automático', async () => {
+      const t = build(hybrid('on_fire'));
+      await expect(t.service.markManualPrint([40, 40, 0])).resolves.toEqual([40]);
+      expect((t.ticket as any).manual_printed_at).toBeInstanceOf(Date);
+      expect(t.ticket.auto_printed_at).toBeNull();
+      // Una reimpresión conserva la primera marca.
+      await expect(t.service.markManualPrint([40])).resolves.toEqual([]);
+      // La impresión automática sigue disponible.
+      await expect(t.service.claimFirePrint([40])).resolves.toEqual([40]);
+    });
+
+    it('sin ids válidos no escribe', async () => {
+      const t = build(hybrid('on_fire'));
+      await expect(t.service.markManualPrint([])).resolves.toEqual([]);
       expect(t.prisma.kitchen_tickets.updateMany).not.toHaveBeenCalled();
     });
   });
