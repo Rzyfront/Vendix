@@ -699,13 +699,17 @@ export class CartService {
    * Rellena `line_key` en todas las líneas del carrito y suma el valor de las
    * adiciones.
    *
-   * Se aplica UNA vez por carrito recibido (API y localStorage): ambos traen el
-   * precio del producto sin adiciones y aquí es el único punto que las suma,
-   * repartidas con la cantidad real de la línea, como el servidor.
+   * Se aplica UNA vez por carrito recibido (API y localStorage): ambas líneas
+   * traen el precio del producto sin adiciones y aquí es el único punto que
+   * las suma, repartidas con la cantidad real de la línea, como el servidor.
+   * El `subtotal` NO se toma del origen cuando hay adiciones: el del servidor
+   * (con sesión) ya las incluye y el local no, así que sumarle el delta
+   * contaba dos veces la adición con sesión. Se recalcula como la suma de las
+   * líneas ya normalizadas, que es lo que el comprador ve.
    */
   private normalizeCart(cart: Cart): Cart {
     if (!cart?.items?.length) return cart;
-    let extraSubtotal = 0;
+    let hasOptions = false;
     const items = cart.items.map((item) => {
       const selection = item.options?.option_ids?.length ? item.options : null;
       const line_key = cartLineKey(
@@ -715,8 +719,8 @@ export class CartService {
         selection?.option_ids,
       );
       if (!selection) return { ...item, line_key };
+      hasOptions = true;
       const delta = this.optionsDelta(selection, item.quantity);
-      extraSubtotal += delta * item.quantity;
       return {
         ...item,
         line_key,
@@ -727,7 +731,9 @@ export class CartService {
     return {
       ...cart,
       // Sin adiciones el subtotal queda intacto (mismo valor y tipo que hoy).
-      ...(extraSubtotal ? { subtotal: Number(cart.subtotal) + extraSubtotal } : {}),
+      ...(hasOptions
+        ? { subtotal: items.reduce((sum, i) => sum + Number(i.total_price), 0) }
+        : {}),
       items,
     };
   }
