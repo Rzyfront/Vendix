@@ -45,15 +45,16 @@ export class StoreUiService {
     );
 
     /**
-     * Hotfix 21-dic: el detalle abierto es un servicio con reserva. Con el
-     * carrito vacío la barra del pedido no sale en ese detalle (se agenda, no
-     * se pide), como antes del hotfix. Lo escribe el detalle al cargar el
-     * producto y lo limpia al salir.
+     * ¿El detalle abierto es un servicio con reserva? Con el carrito vacío la
+     * barra del pedido no sale en ese detalle (se agenda, no se pide).
+     * `null` = aún no se sabe (el producto está cargando o no hay detalle):
+     * con el carrito vacío la barra espera, para no aparecer y desaparecer.
+     * Lo escribe el detalle al cargar el producto y lo limpia al salir.
      */
-    private readonly product_detail_bookable_state = signal(false);
+    private readonly product_detail_bookable_state = signal<boolean | null>(null);
     readonly product_detail_bookable = this.product_detail_bookable_state.asReadonly();
 
-    setProductDetailBookable(bookable: boolean): void {
+    setProductDetailBookable(bookable: boolean | null): void {
         this.product_detail_bookable_state.set(bookable);
     }
 

@@ -203,7 +203,7 @@ describe('HomeComponent · plantilla con bloques diferidos (QUI-1291)', () => {
     expect(count(host, 'app-menus-showcase')).toBe(1);
   });
 
-  // Hotfix 21-dic (Rafael): «Descubre más productos» es un botón SÓLIDO con el
+  // «Descubre más productos» es un botón SÓLIDO con el
   // color de la tienda (variante primary de app-button), nunca outline.
   it('«Descubre más productos» usa la variante sólida (primary) del botón', async () => {
     const fixture = await renderHome();

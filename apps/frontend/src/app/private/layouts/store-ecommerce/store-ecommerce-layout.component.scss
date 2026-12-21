@@ -2141,8 +2141,8 @@
   }
 }
 
-// Escritorio: en el detalle de producto la barra del pedido también se ve
-// (hotfix 21-dic); el pie deja su alto real para no quedar tapado.
+// Escritorio: en el detalle de producto la barra del pedido también se ve;
+// el pie deja su alto real para no quedar tapado.
 @media (min-width: 1024px) {
   .ecommerce-layout--desktop-bar .ecommerce-footer {
     padding-bottom: calc(var(--store-bottom-bar-height, 0px) + 1rem);

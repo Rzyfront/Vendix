@@ -1967,10 +1967,11 @@ export class ProductDetailComponent implements OnInit {
   private readonly storeSeoCleanup = inject(DestroyRef).onDestroy(() =>
     this.storeSeo.release(this.storeSeoOwner),
   );
-  // Hotfix 21-dic: el layout oculta la barra vacía en servicios con reserva.
+  // El layout oculta la barra vacía en servicios con reserva (y mientras el
+  // producto carga, para que no parpadee).
   private readonly storeUi = inject(StoreUiService);
   private readonly storeUiCleanup = inject(DestroyRef).onDestroy(() =>
-    this.storeUi.setProductDetailBookable(false),
+    this.storeUi.setProductDetailBookable(null),
   );
 
   private route = inject(ActivatedRoute);
@@ -2782,6 +2783,8 @@ export class ProductDetailComponent implements OnInit {
     this.isLoading.set(true);
     this.hasError.set(false);
     this.notFound.set(false);
+    // Aún no se sabe si es un servicio con reserva: la barra vacía espera.
+    this.storeUi.setProductDetailBookable(null);
     this.resetReviewsState();
     this.catalogService.getProductBySlug(slug).subscribe({
       next: (response) => {
@@ -2820,6 +2823,8 @@ export class ProductDetailComponent implements OnInit {
         } else {
           // success:false or empty payload → treat as not available.
           this.notFound.set(true);
+          // Sin producto no hay reserva: la barra se comporta como siempre.
+          this.storeUi.setProductDetailBookable(false);
         }
         this.isLoading.set(false);
       },
@@ -2839,6 +2844,7 @@ export class ProductDetailComponent implements OnInit {
         } else {
           this.hasError.set(true);
         }
+        this.storeUi.setProductDetailBookable(false);
         this.isLoading.set(false);
       },
     });

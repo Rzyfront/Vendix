@@ -10,11 +10,11 @@ import { BrandsShowcaseComponent } from './brands-showcase/brands-showcase.compo
 import { CategoriesShowcaseComponent } from './categories-showcase/categories-showcase.component';
 
 /**
- * Hotfix 21-dic (Rafael): los botones tipo «Ver todas» de la tienda en línea
+ * Los botones tipo «Ver todas» de la tienda en línea
  * son SÓLIDOS con el color de la tienda (variante `primary` de app-button,
  * `bg-[var(--color-primary)]`), nunca outline, ghost ni fondo blanco.
  *
- * Hotfix 21-dic, 03:00 (Rafael): la flecha va por la propiedad del botón
+ * La flecha va por la propiedad del botón
  * (`slot="icon"` + `iconPosition="right"`), no metida como texto.
  */
 describe('Tienda en línea — botones «Ver todas» sólidos', () => {
@@ -61,7 +61,7 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
       expect(host.querySelector('.btn-text app-icon')).withContext(name).toBeNull();
       expect(getComputedStyle(iconSlot).order).toBe('1');
 
-      // Hotfix 21-dic, 03:00: texto y flecha en UNA línea, también en un hueco
+      // Texto y flecha en UNA línea, también en un hueco
       // estrecho (la flecha no baja a una segunda línea).
       host.style.width = '90px';
       const content = host.querySelector<HTMLElement>('.btn-content')!;

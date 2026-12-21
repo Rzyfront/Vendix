@@ -258,10 +258,13 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(bars()[0].classList).toContain('table-banner');
   });
 
-  // Hotfix 21-dic (Rafael): en el detalle la barra del pedido sale SIEMPRE,
+  // En el detalle la barra del pedido sale SIEMPRE,
   // aun con el carrito vacío, para que se sepa dónde ir a pagar.
   it('con el carrito vacío el detalle igual muestra la barra, con «Pedir» deshabilitado', async () => {
     await render('/products/hamburguesa', 0);
+    // El detalle avisa al cargar el producto que NO es un servicio con reserva.
+    TestBed.inject(StoreUiService).setProductDetailBookable(false);
+    await settle();
     expect(el.querySelectorAll('app-cart-bar').length).toBe(1);
     expect(bars().length).toBe(1);
     const cta = el.querySelector<HTMLButtonElement>('.cart-bar .cart-bar__cta')!;
@@ -270,8 +273,8 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(el.querySelector('app-cart-bar')).toBeNull();
   });
 
-  // Hotfix 21-dic, 03:00 (Rafael): en un servicio con reserva la barra vacía
-  // NO sale (se agenda, no se pide), como antes; con algo en el pedido sí.
+  // En un servicio con reserva la barra vacía NO sale (se agenda, no se
+  // pide), como antes; con algo en el pedido sí.
   it('servicio con reserva: sin pedido no hay barra; con pedido sí', async () => {
     await render('/products/masaje-relajante', 0);
     // El detalle avisa al cargar el producto que es un servicio con reserva.
@@ -279,7 +282,33 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     await settle();
     expect(el.querySelector('app-cart-bar')).toBeNull();
     expect(bars().length).toBe(0);
-    TestBed.inject(StoreUiService).setProductDetailBookable(false);
+  });
+
+  // Sin parpadeo: mientras el producto carga aún no se sabe si es un servicio
+  // con reserva, así que la barra vacía espera en vez de aparecer y esconderse.
+  it('con el carrito vacío, mientras el producto carga la barra no aparece', async () => {
+    // Estado inicial (`null`): el detalle aún no dijo qué producto es.
+    await render('/products/masaje-relajante', 0);
+    const ui = TestBed.inject(StoreUiService);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+    // Llega el producto: es un servicio con reserva → sigue sin barra.
+    ui.setProductDetailBookable(true);
+    await settle();
+    expect(bars().length).toBe(0);
+    // Otro detalle empieza a cargar y resulta ser un producto normal → barra.
+    ui.setProductDetailBookable(null);
+    await goTo('/products/hamburguesa');
+    expect(bars().length).toBe(0);
+    ui.setProductDetailBookable(false);
+    await settle();
+    expect(bars().length).toBe(1);
+  });
+
+  it('con algo en el pedido la barra sale aunque el producto siga cargando', async () => {
+    await render('/products/hamburguesa', 1);
+    expect(TestBed.inject(StoreUiService).product_detail_bookable()).toBeNull();
+    expect(bars().length).toBe(1);
   });
 
   it('servicio con reserva con algo en el pedido: la barra sí sale', async () => {
@@ -287,7 +316,6 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     TestBed.inject(StoreUiService).setProductDetailBookable(true);
     await settle();
     expect(bars().length).toBe(1);
-    TestBed.inject(StoreUiService).setProductDetailBookable(false);
   });
 
   it('en el detalle, «Pedir» de la barra lleva al checkout', async () => {

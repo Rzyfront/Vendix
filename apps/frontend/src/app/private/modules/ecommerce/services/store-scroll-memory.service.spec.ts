@@ -38,7 +38,7 @@ class DetailPageComponent {}
 class HostComponent {}
 
 /**
- * Hotfix 21-dic (Rafael): al agregar desde el detalle (o con «atrás» del
+ * Al agregar desde el detalle (o con «atrás» del
  * navegador) la tienda vuelve a la MISMA vista (misma URL con sus query
  * params) y a la MISMA altura, aunque la lista se vuelva a cargar por partes.
  */

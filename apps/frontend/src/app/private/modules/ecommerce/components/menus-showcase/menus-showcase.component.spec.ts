@@ -386,7 +386,7 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     expect(dishCards()).toBe(45);
   });
 
-  // Hotfix 21-dic (Rafael): «Ver nuestras cartas» es sólido con el color de
+  // «Ver nuestras cartas» es sólido con el color de
   // la tienda (variante primary de app-button), nunca outline ni blanco.
   it('«Ver nuestras cartas» usa la variante sólida (primary) del botón', async () => {
     await render([makeBigMenu(1, 2, 2)]);

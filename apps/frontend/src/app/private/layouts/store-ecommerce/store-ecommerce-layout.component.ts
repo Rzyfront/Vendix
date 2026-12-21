@@ -132,8 +132,8 @@ interface FooterSettings {
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
   ],
-  // Hotfix 21-dic: «atrás» (y «Agregar a la orden» del detalle) vuelve a la
-  // misma altura de la pantalla anterior.
+  // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
+  // la pantalla anterior.
   providers: [StoreScrollMemoryService],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
@@ -244,8 +244,9 @@ export class StoreEcommerceLayoutComponent {
   // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
   // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
   // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
-  // barra (`--store-bottom-bar-height`) en vez de quedar tapada. Hotfix 21-dic:
-  // en el detalle la barra sale siempre (carrito vacío y escritorio incluidos).
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada. En el detalle
+  // la barra sale siempre (carrito vacío y escritorio incluidos), para que se
+  // sepa dónde ir a pagar.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
     '/checkout',
@@ -271,8 +272,10 @@ export class StoreEcommerceLayoutComponent {
     // Detalle de producto: la barra del pedido sale SIEMPRE, también con el
     // carrito vacío y en escritorio, para que se sepa dónde ir a pagar. Salvo
     // un servicio con reserva con el carrito vacío: ahí se agenda, no se pide.
+    // Mientras el producto carga (`null`) la barra vacía espera, para no
+    // aparecer y desaparecer al abrir un servicio.
     if (this.is_product_detail()) {
-      return !empty || !this.store_ui_service.product_detail_bookable();
+      return !empty || this.store_ui_service.product_detail_bookable() === false;
     }
     // Desde el primer producto (QUI-1227).
     if (empty) return false;

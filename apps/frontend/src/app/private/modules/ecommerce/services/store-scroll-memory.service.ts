@@ -7,7 +7,7 @@ import { NavigationEnd, NavigationStart, Router } from '@angular/router';
 const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 /**
- * Hotfix 21-dic (Rafael): memoria de desplazamiento de la tienda por URL.
+ * Memoria de desplazamiento de la tienda por URL.
  *
  * Al salir de una pantalla guarda su altura (clave = URL completa, con query
  * params). Al volver con «atrás» (el del navegador o el `location.back()` de

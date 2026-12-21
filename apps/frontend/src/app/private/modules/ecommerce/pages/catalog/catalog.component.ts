@@ -367,7 +367,7 @@ export class CatalogComponent implements OnInit {
         this.selected_brand_ids.set(this.parseIdsParam(brandParam));
         this.min_price.set(this.parsePriceParam(params['min_price']));
         this.max_price.set(this.parsePriceParam(params['max_price']));
-        // Hotfix 21-dic: orden y página también viven en la URL, así «atrás»
+        // Orden y página también viven en la URL, así «atrás»
         // desde un producto vuelve a la misma página del catálogo.
         this.sort_by.set(this.parseSortParam(params['sort']) ?? this.defaultSort());
         this.current_page.set(this.parsePageParam(params['page']));
