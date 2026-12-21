@@ -22,7 +22,10 @@ import {
 } from '../../services/checkout.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
-import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import {
+  ConfirmOutcome,
+  DialogService,
+} from '../../../../../shared/components/dialog/dialog.service';
 import { WhatsappOrderMessageService } from '../../services/whatsapp-order-message.service';
 import {
   GuestCheckoutData,
@@ -76,6 +79,12 @@ export class WhatsappDirectCheckoutComponent {
   private readonly guestModal = viewChild(GuestCheckoutDataModalComponent);
   private awaitingGuestData = false;
   private destroyed = false;
+  /**
+   * r8 M1: «¿Pedir con estos datos?» abierta. Frena un segundo toque sin
+   * marcar `busy` (sin spinner mientras el comprador decide) y se suelta en
+   * cualquier salida de la ventana, también al cerrarla con X o Escape.
+   */
+  private confirmingKnown = false;
 
   /** Orden en curso (evita doble pedido por doble toque). */
   readonly busy = signal(false);
@@ -90,7 +99,13 @@ export class WhatsappDirectCheckoutComponent {
   async start(): Promise<void> {
     // r6 m2: también si otra instancia (o una ya destruida) tiene una orden
     // en vuelo: el «en curso» vive en StoreUiService.
-    if (this.busy() || this.storeUi.whatsappOrderInFlight()) return;
+    if (
+      this.busy() ||
+      this.confirmingKnown ||
+      this.storeUi.whatsappOrderInFlight()
+    ) {
+      return;
+    }
     const authenticated = this.auth.isAuthenticated();
     const checkout =
       this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce
@@ -128,15 +143,22 @@ export class WhatsappDirectCheckoutComponent {
       }
       const known = readGuestContact();
       if (hasGuestNameAndPhone(known)) {
-        this.busy.set(true);
-        const itsMe = await this.dialog.confirm({
-          title: '¿Pedir con estos datos?',
-          message: `Enviaremos tu pedido por WhatsApp a nombre de ${describeGuestContact(known)}.`,
-          confirmText: 'Sí, soy yo',
-          cancelText: `No soy ${known.first_name}`,
-        });
-        this.busy.set(false);
-        if (itsMe) {
+        // r8 M1: cerrar sin elegir (X, Escape) no es «No soy …»: no se
+        // olvida nada ni se abre otra ventana; el botón queda listo.
+        this.confirmingKnown = true;
+        let choice: ConfirmOutcome;
+        try {
+          choice = await this.dialog.confirmChoice({
+            title: '¿Pedir con estos datos?',
+            message: `Enviaremos tu pedido por WhatsApp a nombre de ${describeGuestContact(known)}.`,
+            confirmText: 'Sí, soy yo',
+            cancelText: `No soy ${known.first_name}`,
+          });
+        } finally {
+          this.confirmingKnown = false;
+        }
+        if (choice === 'dismiss') return;
+        if (choice === 'confirm') {
           this.placeOrder(known);
           return;
         }

@@ -74,6 +74,8 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     customer?: unknown;
     physical?: boolean;
     itsMe?: boolean;
+    /** r8 M1: resultado explícito de la confirmación (gana sobre `itsMe`). */
+    choice?: Promise<'confirm' | 'cancel' | 'dismiss'>;
     deliveryOptions?: unknown[];
     /** Cotización del retiro con la dirección de la tienda (r6 m1). */
     pickupEstimates?: unknown[];
@@ -85,7 +87,9 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
       .and.returnValue(of({ success: true, data: { ...order, customer: opts.customer ?? null } }));
     clearAllCart = jasmine.createSpy('clearAllCart').and.returnValue(undefined);
     openLoginModal = jasmine.createSpy('openLoginModal');
-    confirm = jasmine.createSpy('confirm').and.resolveTo(opts.itsMe ?? true);
+    confirm = jasmine.createSpy('confirmChoice').and.callFake(
+      () => opts.choice ?? Promise.resolve(opts.itsMe === false ? 'cancel' : 'confirm'),
+    );
     getDeliveryOptions = jasmine.createSpy('getDeliveryOptions').and.returnValue(
       of({
         success: true,
@@ -149,7 +153,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
             return service;
           },
         },
-        { provide: DialogService, useValue: { confirm } },
+        { provide: DialogService, useValue: { confirmChoice: confirm } },
         {
           provide: CurrencyFormatService,
           useValue: {
@@ -261,6 +265,49 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
     expect(guestModal().isOpen()).toBeTrue();
     expect(guestModal().form.controls.first_name.value || '').toBe('');
+  });
+
+  describe('r8 M1 · cerrar «¿Pedir con estos datos?» sin elegir', () => {
+    it('con X o Escape: el botón vuelve a su estado normal, nada se olvida ni se pide', async () => {
+      remember({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' });
+      let close!: (choice: 'dismiss') => void;
+      await render({ choice: new Promise((r) => (close = r)) });
+      void cmp.start();
+      await flush();
+
+      // Mientras decide: sin spinner y un segundo toque no abre otra ventana.
+      expect(cmp.busy()).toBeFalse();
+      expect(storeUi.whatsappDirectBusy()).toBeFalse();
+      void cmp.start();
+      await flush();
+      expect(confirm).toHaveBeenCalledTimes(1);
+
+      close('dismiss');
+      await flush();
+
+      expect(cmp.busy()).toBeFalse();
+      expect(storeUi.whatsappDirectBusy()).toBeFalse();
+      expect(whatsappCheckout).not.toHaveBeenCalled();
+      expect(guestModal().isOpen()).toBeFalse();
+      expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).not.toBeNull();
+    });
+
+    it('tras cerrarla, el botón se puede usar de nuevo y crea UNA sola orden', async () => {
+      okClipboard();
+      remember({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' });
+      await render();
+      confirm.and.returnValues(Promise.resolve('dismiss'), Promise.resolve('confirm'));
+      void cmp.start();
+      await flush();
+      expect(whatsappCheckout).not.toHaveBeenCalled();
+
+      void cmp.start();
+      await flush();
+
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-abc']);
+    });
   });
 
   it('r3 m3 · lo recordado vence a los 90 días: se borra y se piden los datos', async () => {

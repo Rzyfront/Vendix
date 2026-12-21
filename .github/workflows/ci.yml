@@ -1150,6 +1150,7 @@ jobs:
           --include='**/ecommerce/pages/checkout/checkout.guest-inline.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.bottom-bar.spec.ts'
           --include='**/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component.spec.ts'
+          --include='**/shared/components/dialog/dialog.service.confirm-choice.spec.ts'
           --include='**/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component.spec.ts'
           --include='**/ecommerce/pages/cart/cart.whatsapp-direct.spec.ts'
           --include='**/ecommerce/services/whatsapp-order-message.service.spec.ts'

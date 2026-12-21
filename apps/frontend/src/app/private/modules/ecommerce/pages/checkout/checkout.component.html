@@ -1547,7 +1547,7 @@
                 [fullWidth]="true"
                 data-testid="checkout-whatsapp"
                 customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
-                [disabled]="primaryAction().loading"
+                [disabled]="primaryAction().loading || is_submitting()"
                 [loading]="whatsappSubmitting()"
                 (clicked)="continueViaWhatsapp()"
               >
@@ -1670,7 +1670,7 @@
           barAction
           label="Continuar por WhatsApp"
           testId="checkout-bar-whatsapp"
-          [disabled]="primaryAction().loading"
+          [disabled]="primaryAction().loading || is_submitting()"
           [loading]="whatsappSubmitting()"
           (pressed)="continueViaWhatsapp()"
         />

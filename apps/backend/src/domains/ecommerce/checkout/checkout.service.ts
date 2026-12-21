@@ -3726,8 +3726,16 @@ export class CheckoutService {
     dto: Pick<WhatsappCheckoutDto, 'shipping_rate_id' | 'shipping_method_id'>,
   ): Promise<boolean> {
     if (dto.shipping_rate_id) {
+      // r8 n3: solo tarifas de la tienda en curso (más abajo se vuelve a
+      // validar `shipping_zone.store_id` y se rechaza; aquí ni se considera).
+      const store_id = RequestContextService.getStoreId();
+      if (!store_id) return false;
       const rate = await this.store_prisma.shipping_rates.findFirst({
-        where: { id: dto.shipping_rate_id, is_active: true },
+        where: {
+          id: dto.shipping_rate_id,
+          is_active: true,
+          shipping_zone: { store_id },
+        },
         include: { shipping_method: true },
       });
       return (

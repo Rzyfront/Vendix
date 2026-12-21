@@ -628,8 +628,16 @@ export class CheckoutComponent implements OnInit {
    * crearlo): los botones «Continuar por WhatsApp» muestran carga.
    */
   readonly whatsappSubmitting = computed<boolean>(
-    () => this.is_submitting() || this.whatsapp_fallback_submitting(),
+    // r8 n1: solo el pedido por WhatsApp (recotización previa incluida), no
+    // un «Confirmar Pedido» normal: ese ya los deshabilita sin spinner.
+    () =>
+      this.whatsapp_direct_pending() ||
+      this.whatsapp_fallback_submitting() ||
+      this.store_ui.whatsappOrderInFlight(),
   );
+
+  /** r8 n1: `submitDirectWhatsappOrder` en curso (validación y recotización). */
+  private readonly whatsapp_direct_pending = signal(false);
 
   // Wompi Widget
   readonly isWompiPayment = signal(false);
@@ -3814,7 +3822,10 @@ export class CheckoutComponent implements OnInit {
       this.toast.warning(message, 'Revisa tus datos');
       return;
     }
-    void this.submitDirectWhatsappOrder();
+    this.whatsapp_direct_pending.set(true);
+    void this.submitDirectWhatsappOrder().finally(() =>
+      this.whatsapp_direct_pending.set(false),
+    );
   }
 
   /** El pedido en curso cabe en el pedido directo (`POST /whatsapp`). */

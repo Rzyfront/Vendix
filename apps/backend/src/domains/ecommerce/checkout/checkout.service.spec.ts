@@ -3666,6 +3666,19 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create.mock.calls[0][0].data.shipping_address_id).toBe(PRIMARY.id);
     });
 
+    it('r8 n3: para saber si es retiro, la tarifa se busca solo en la tienda en curso', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+      } as any);
+
+      expect(storePrisma.shipping_rates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 31, is_active: true, shipping_zone: { store_id: STORE_ID } },
+        }),
+      );
+    });
+
     it('r4 n3: con sesión, retiro en tienda sin dirección → no pega la principal', async () => {
       storePrisma.shipping_methods.findFirst.mockResolvedValue({
         id: 9, type: 'pickup', store_id: STORE_ID, is_active: true,

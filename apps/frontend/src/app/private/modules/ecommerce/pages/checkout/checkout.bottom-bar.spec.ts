@@ -900,10 +900,21 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       expect(desk.disabled).toBeTrue();
       expect(desk.querySelector('svg.animate-spin')).withContext('escritorio en carga').not.toBeNull();
 
+      // r8 n1: un «Confirmar Pedido» normal (pago) los deshabilita, pero sin
+      // spinner: no es un pedido por WhatsApp.
       cmp.whatsapp_fallback_submitting.set(false);
       cmp.is_submitting.set(true);
       await settle();
+      expect(barWa()!.getAttribute('aria-busy')).toBeNull();
+      expect(barWa()!.disabled).toBeTrue();
+      expect(deskWa()!.querySelector('svg.animate-spin')).toBeNull();
+
+      // Una orden por WhatsApp en vuelo (de cualquier instancia) sí la muestra.
+      cmp.is_submitting.set(false);
+      TestBed.inject(StoreUiService).setWhatsappOrderInFlight(true);
+      await settle();
       expect(barWa()!.getAttribute('aria-busy')).toBe('true');
+      TestBed.inject(StoreUiService).setWhatsappOrderInFlight(false);
     });
 
     /**

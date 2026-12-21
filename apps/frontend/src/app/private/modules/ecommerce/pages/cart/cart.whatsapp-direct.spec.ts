@@ -121,7 +121,7 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
             openLoginModal,
             registerWhatsappDirect: () => () => undefined,
             // PR #2011 r6 m2: el «en curso» de la orden vive en el servicio.
-            whatsappOrderInFlight: signal(false),
+            whatsappOrderInFlight: inFlight,
             setWhatsappOrderInFlight: () => undefined,
           },
         },
@@ -143,6 +143,9 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
     fixture.detectChanges();
     await fixture.whenStable();
   };
+
+  const inFlight = signal(false);
+  beforeEach(() => inFlight.set(false));
 
   const waButton = () =>
     el.querySelector<HTMLButtonElement>('[data-testid="cart-whatsapp"] button');
@@ -172,6 +175,26 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
     expect(message).not.toContain('*Total:*');
     expect(message).not.toContain('*Motivo:*');
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalledWith(['/checkout'], jasmine.anything());
+  });
+
+  it('el logo de WhatsApp va en el slot de ícono del botón, no dentro del texto', async () => {
+    await render({ authenticated: true });
+    const host = el.querySelector('[data-testid="cart-whatsapp"]')!;
+    expect(host.querySelector('.btn-icon app-whatsapp-logo')).not.toBeNull();
+    expect(host.querySelector('.btn-text app-whatsapp-logo')).toBeNull();
+    expect(host.querySelector('.btn-text')!.textContent!.trim()).toBe('Finalizar por WhatsApp');
+  });
+
+  it('r8 n2 · con una orden por WhatsApp en vuelo (de otra instancia), el botón se ve ocupado y no crea otra', async () => {
+    await render({ authenticated: true });
+    inFlight.set(true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(waButton()!.disabled).toBeTrue();
+    waButton()!.click();
+    await fixture.whenStable();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
   });
 
   it('registro obligatorio sin sesión: abre el login y no crea la orden', async () => {

@@ -355,9 +355,14 @@ export class CartComponent implements OnInit {
     this.whatsappDirect()?.start();
   }
 
-  /** Pedido por WhatsApp en curso (deshabilita el botón). */
+  /**
+   * Pedido por WhatsApp en curso (deshabilita el botón). r8 n2: también si
+   * la orden la envió otra instancia (el «en vuelo» vive en el servicio).
+   */
   readonly whatsappBusy = computed(
-    () => this.whatsappDirect()?.busy() ?? false,
+    () =>
+      this.store_ui_service.whatsappOrderInFlight() ||
+      (this.whatsappDirect()?.busy() ?? false),
   );
 
   onQuickView(product: EcommerceProduct): void {
