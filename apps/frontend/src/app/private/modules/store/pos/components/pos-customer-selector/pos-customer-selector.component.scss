@@ -426,6 +426,35 @@
   overflow: visible;
 }
 
+/* Hotfix pos-cliente — dirección de entrega dentro de «Crear cliente». */
+.delivery-address-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}
+
+.delivery-address-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-primary);
+}
+
+.delivery-address-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.delivery-address-optional {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-neutral-600);
+}
+
 .form-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

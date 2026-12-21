@@ -145,6 +145,8 @@ import {
   GeocodePrecision,
 } from '../../services/geocoding.service';
 
+import { homeDeliveryRequiresLocation } from '../../../../../shared/utils/home-delivery-location.util';
+
 /** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
 const PLAN_NEEDS_BOOKING_MESSAGE =
   'Elige personas y fecha del plan antes de pagar.';
@@ -152,19 +154,8 @@ const PLAN_NEEDS_BOOKING_MESSAGE =
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
 
-/**
- * Hotfix envío tarifa fija (2026-12-10): el domicilio necesita el punto del
- * comprador solo si algún método de entrega no-recogida cobra por distancia.
- * Un `requires_location` ausente (respuesta vieja) cuenta como «sí»: conserva
- * la conducta previa. Tienda mixta (fijo + distancia) también pide el punto.
- */
-export function homeDeliveryRequiresLocation(
-  options: ReadonlyArray<Pick<DeliveryOption, 'delivery_type' | 'requires_location'>>,
-): boolean {
-  const home = options.filter((o) => o.delivery_type !== 'pickup');
-  if (home.length === 0) return true;
-  return home.some((o) => o.requires_location !== false);
-}
+// Regla compartida con el POS (hotfix pos-cliente): vive en shared/utils.
+export { homeDeliveryRequiresLocation };
 
 /** Result of one line quote: its price, a plan quote error, or nothing to show. */
 type QuoteOutcome = [string, number] | { key: string; error: string } | null;

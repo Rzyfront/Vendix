@@ -2918,42 +2918,57 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       }));
     });
 
-    it('going back to edit the address (or confirm a pin) re-quotes and never leaves a stale or $0 cost', () => {
+    // Hotfix pos-cliente (Rafael, 2026-12-20): «si la tienda tiene tarifa
+    // fija, que no la calcule: que de una vez me diga el valor». La tarifa
+    // fija depende de la zona (ciudad/departamento/código postal) y del
+    // carrito, no de la calle ni del punto: editar la calle o confirmar un pin
+    // en la misma ciudad conserva el valor al instante; otra ciudad recotiza.
+    it('editing the street or confirming a pin keeps the fixed price instantly; another city re-quotes, never a stale or $0 cost', () => {
       mount(freshState(), [fixedMethod]);
       fixture.detectChanges();
       latestQuote().next([quote(75, 8000, 301)]);
       fixture.detectChanges();
       expect(component.shippingCost()).toBe(8000);
 
-      // Cashier returns to Cliente and edits the street.
+      // Cashier returns to Cliente and edits the street: same zone, same price.
       component.onAddressChange({
         address_line1: 'CALLE 15#10-20', address_line2: null, city: 'Riohacha',
         state_province: 'La Guajira', country_code: 'CO', postal_code: null,
         phone_number: '3001234567', latitude: null, longitude: null,
       }, true);
+      expect(component.isCalculatingShipping()).toBeFalse();
       fixture.detectChanges();
-      expect(calculate).toHaveBeenCalledTimes(2);
-      // While the new quote is in flight the sale cannot be charged with the old price.
-      expect(component.canConfirm()).toBeFalse();
-      latestQuote().next([quote(75, 9000, 303)]);
-      fixture.detectChanges();
-      expect(component.shippingRateId()).toBe(303);
-      expect(component.shippingCost()).toBe(9000);
+      expect(calculate).toHaveBeenCalledTimes(1);
+      expect(component.shippingRateId()).toBe(301);
+      expect(component.shippingCost()).toBe(8000);
       expect(component.canConfirm()).toBeTrue();
 
-      // Then confirms a point on the map: another fresh quote, still the configured price.
+      // Then confirms a point on the map: still the configured price, no request.
       component.onAddressChange({
         address_line1: 'CALLE 15#10-20', address_line2: null, city: 'Riohacha',
         state_province: 'La Guajira', country_code: 'CO', postal_code: null,
         phone_number: '3001234567', latitude: 11.54, longitude: -72.91, pin_confirmed: true,
       }, true);
       fixture.detectChanges();
-      expect(calculate).toHaveBeenCalledTimes(3);
+      expect(calculate).toHaveBeenCalledTimes(1);
+      expect(component.shippingCost()).toBe(8000);
+      expect(component.buildShippingContext()?.shippingCost).toBe(8000);
+
+      // Another city is another zone: fresh quote, never charged with the old price.
+      component.onAddressChange({
+        address_line1: 'Carrera 7 # 32-16', address_line2: null, city: 'Cali',
+        state_province: 'Valle del Cauca', country_code: 'CO', postal_code: null,
+        phone_number: '3001234567', latitude: null, longitude: null,
+      }, true);
+      fixture.detectChanges();
+      expect(calculate).toHaveBeenCalledTimes(2);
+      expect(component.canConfirm()).toBeFalse();
       latestQuote().next([quote(75, 9000, 303)]);
       fixture.detectChanges();
+      expect(component.shippingRateId()).toBe(303);
       expect(component.shippingCost()).toBe(9000);
       expect(component.totalWithShipping()).toBe(10000);
-      expect(component.buildShippingContext()?.shippingCost).toBe(9000);
+      expect(component.canConfirm()).toBeTrue();
     });
 
     it('a store rate that charges $0 is labelled as free shipping, not as an automatic $0', () => {
