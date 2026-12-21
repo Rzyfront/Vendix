@@ -311,15 +311,25 @@
     [class.order-summary--compact]="keyboardInset() > 0"
     [style.--add-items-keyboard-inset]="keyboardInsetCss()"
   >
+    <!-- «Ver detalle»: el mismo cajón «Tu pedido» de la tienda en línea
+         (`app-order-detail-sheet`), que sube desde abajo sobre el modal. -->
     @if (detailsVisible()) {
-      <ul class="details-lines" data-testid="add-items-details">
-        @for (line of detailsLines(); track line.id) {
-          <li class="details-lines__row">
-            <span>{{ line.qty }} × {{ line.name }}@if (line.variant) { ({{ line.variant }}) }</span>
-            <span>{{ line.total | currency }}</span>
-          </li>
-        }
-      </ul>
+      <app-order-detail-sheet
+        class="add-items-sheet"
+        data-testid="add-items-details"
+        [itemCount]="selectedCount()"
+        [lines]="detailSheetLines()"
+        totalLabel="Subtotal estimado"
+        [total]="totalPreview()"
+        [ctaLabel]="submitLabel()"
+        ctaIcon="plus"
+        [ctaLoading]="loading()"
+        [ctaDisabled]="!hasItems() || hasMissingVariant()"
+        (quantityChange)="onDetailQuantity($event)"
+        (remove)="onDetailRemove($event)"
+        (closed)="closeDetails()"
+        (cta)="submitFromDetails()"
+      />
     }
     <div class="order-summary__bar">
       <div class="order-summary__info">

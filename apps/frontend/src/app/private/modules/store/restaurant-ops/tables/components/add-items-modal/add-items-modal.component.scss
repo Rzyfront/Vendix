@@ -892,34 +892,17 @@
   margin-right: 0.25rem;
 }
 
-/* QUI-1305 — detalle de la selección que abre «Ver detalle» (QUI-1318: con el
-   borde y el radio de los controles del resumen). */
-.details-lines {
-  width: 100%;
-  list-style: none;
-  margin: 0;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg, 0.75rem);
-  background: var(--color-surface-secondary, var(--color-background));
-  font-size: var(--fs-sm, 0.875rem);
-  color: var(--color-text-primary);
-  max-height: 9rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* «Ver detalle» — cajón compartido con la tienda (`app-order-detail-sheet`).
+   Dentro de `app-modal` su `position: fixed` se ancla al panel del modal (el
+   contenedor tiene `transform`): en celular es la pantalla completa; en tablet
+   y escritorio sube desde el borde inferior del panel y respeta su radio. */
+.add-items-sheet {
+  --order-sheet-max-height: 88%;
 }
 
-.details-lines__row {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.2rem 0;
-
-  span:last-child {
-    flex-shrink: 0;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+@media (min-width: 768px) {
+  .add-items-sheet {
+    --order-sheet-edge-radius: var(--radius-lg, 0.75rem);
   }
 }
 

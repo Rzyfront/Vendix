@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import {
@@ -428,7 +428,7 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
         { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
         {
           provide: CurrencyFormatService,
-          useValue: { format: (n: number) => `$${n}`, loadCurrency: () => Promise.resolve() },
+          useValue: { format: (n: number) => `$${n}`, loadCurrency: () => Promise.resolve(), currencyCode: signal('COP') },
         },
       ],
     }).compileComponents();
@@ -485,24 +485,118 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     ]);
   });
 
-  it('«Ver detalle» despliega las líneas de la selección y se vuelve a plegar', async () => {
+  it('«Ver detalle» abre el cajón «Tu pedido» de la tienda con las líneas y los montos de siempre', async () => {
     const host = await open();
-    await choose([[pizza, 2]]);
+    await choose([[{ ...pizza, image_url: 'https://cdn/pizza.jpg' }, 2]]);
     const toggle = byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!;
     expect(text(host, 'add-items-items')).toBe('1 producto');
 
     toggle.click();
     await fixture.whenStable();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    const cells = Array.from(
-      byTestId(host, 'add-items-details')!.querySelectorAll('.details-lines__row span'),
-    ).map((cell) => cell.textContent!.trim());
-    expect(cells).toEqual(['2 × Pizza', '$90000']);
+    const sheet = byTestId(host, 'add-items-details')!;
+    const drawer = sheet.querySelector('.sheet-drawer')!;
+    expect(drawer).not.toBeNull();
+    expect(sheet.querySelector('.sheet-overlay')).not.toBeNull();
+    const title = (drawer.querySelector('.sheet-title')!.textContent ?? '').replace(/\s+/g, ' ').trim();
+    expect(title).toBe('Tu pedido (1 producto)');
+    const lines = drawer.querySelectorAll('app-order-line-item');
+    expect(lines.length).toBe(1);
+    const line = lines[0] as HTMLElement;
+    expect(line.querySelector('h4')!.textContent!.trim()).toBe('Pizza');
+    expect(line.querySelector('img')!.getAttribute('src')).toBe('https://cdn/pizza.jpg');
+    expect(line.textContent).toContain('$45000 c/u');
+    expect(line.textContent).toContain('$90000');
+    expect(line.querySelector('[aria-label="Aumentar cantidad"]')).not.toBeNull();
+    expect(line.querySelector('[aria-label="Eliminar Pizza"]')).not.toBeNull();
+    expect(text(host, 'order-sheet-total')).toBe('$90000');
+    expect(text(host, 'order-sheet-cta')).toBe('Agregar a la mesa');
 
-    toggle.click();
+    // Cerrar con la X del cajón.
+    (drawer.querySelector('.sheet-close') as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(byTestId(host, 'add-items-details')).toBeNull();
     expect(toggle.textContent!.trim()).toBe('Ver detalle');
+
+    // Y también al tocar fuera (velo) o con el mismo botón del pie.
+    toggle.click();
+    await fixture.whenStable();
+    (host.querySelector('.sheet-overlay') as HTMLElement).click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+  });
+
+  it('en el cajón, −/+ cambian la cantidad de la selección y eliminar la quita (se cierra al quedar vacía)', async () => {
+    const host = await open();
+    await choose([[pizza, 2], [soda, 1]]);
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    const c = fixture.componentInstance;
+    const lineOf = (name: string): HTMLElement =>
+      Array.from(host.querySelectorAll<HTMLElement>('.sheet-drawer app-order-line-item')).find(
+        (el) => el.querySelector('h4')!.textContent!.trim() === name,
+      )!;
+
+    (lineOf('Pizza').querySelector('[aria-label="Aumentar cantidad"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(c.quantityOf(70)).toBe(3);
+    expect(text(host, 'add-items-subtotal')).toBe('$140000');
+    expect(text(host, 'order-sheet-total')).toBe('$140000');
+
+    (lineOf('Pizza').querySelector('[aria-label="Disminuir cantidad"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(c.quantityOf(70)).toBe(2);
+
+    (lineOf('Gaseosa').querySelector('[aria-label="Eliminar Gaseosa"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(c.quantityOf(71)).toBe(0);
+    expect(host.querySelectorAll('.sheet-drawer app-order-line-item').length).toBe(1);
+
+    (lineOf('Pizza').querySelector('[aria-label="Eliminar Pizza"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+    expect(c.detailsOpen()).toBeFalse();
+  });
+
+  it('el cajón muestra variante, adiciones, nota y «Para llevar» de la línea', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const burger: any = {
+      id: 72,
+      name: 'Hamburguesa',
+      final_price: 20000,
+      active_promotion: null,
+      product_variants: [{ id: 9, name: 'Doble', final_price: 20000, attributes: [] }],
+    };
+    await choose([[burger, 2]]);
+    c.selectedVariantByProduct.set(new Map([[72, 9]]));
+    c.takeawayIds.set(new Set([72]));
+    c.notesByProduct.set(new Map([[72, 'sin cebolla']]));
+    c.optionLinesByProduct.set(
+      new Map([[72, [{ key: 'k', quantity: 2, selection: { labels: ['Queso extra'], option_ids: [1], delta_parts: [] } as any }]]]),
+    );
+    await fixture.whenStable();
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    const line = host.querySelector('.sheet-drawer app-order-line-item') as HTMLElement;
+    expect(line.textContent).toContain('Doble');
+    expect(line.textContent).toContain('+ 2 × Queso extra');
+    expect(line.textContent).toContain('sin cebolla');
+    expect(line.textContent).toContain('Para llevar');
+  });
+
+  it('el botón del cajón cierra el detalle y agrega a la cuenta', async () => {
+    const host = await open();
+    const sent: any[] = [];
+    fixture.componentInstance.addItems.subscribe((items) => sent.push(...items));
+    await choose([[pizza, 2]]);
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+
+    byTestId<HTMLButtonElement>(host, 'order-sheet-cta')!.click();
+    await fixture.whenStable();
+    expect(sent).toEqual([{ product_id: 70, quantity: 2 }]);
+    expect(byTestId(host, 'add-items-details')).toBeNull();
   });
 
   it('en una estación de servicio conserva el rótulo corto «Agregar»', async () => {

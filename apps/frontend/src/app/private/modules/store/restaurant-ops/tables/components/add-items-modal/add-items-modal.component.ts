@@ -32,6 +32,10 @@ import { ProductState } from '../../../../products/interfaces/product.interface'
 import { TablesService } from '../../services/tables.service';
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import {
+  OrderDetailSheetComponent,
+  OrderDetailSheetLine,
+} from '../../../../../ecommerce/components/order-detail-sheet/order-detail-sheet.component';
+import {
   OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   PosOptionSelection,
   PosProductOptionGroup,
@@ -333,6 +337,7 @@ export function estimatePromotionDiscounts(
     EmptyStateComponent,
     CurrencyPipe,
     PosOptionSelectorComponent,
+    OrderDetailSheetComponent,
   ],
   templateUrl: './add-items-modal.component.html',
   styleUrl: './add-items-modal.component.scss',
@@ -559,6 +564,12 @@ export class AddItemsModalComponent {
       });
     });
 
+    // Sin productos el cajón del detalle se cierra (no reaparece solo al
+    // volver a elegir algo).
+    effect(() => {
+      if (this.detailsLines().length === 0) untracked(() => this.detailsOpen.set(false));
+    });
+
     this.destroyRef.onDestroy(() => this.sentinelObserver?.disconnect());
   }
 
@@ -739,6 +750,58 @@ export class AddItemsModalComponent {
     }
     return out;
   });
+
+  /**
+   * «Ver detalle» con el mismo cajón «Tu pedido» de la tienda en línea
+   * (`app-order-detail-sheet`): miniatura, variante, adiciones, nota y «Para
+   * llevar» como etiqueta. Montos y cantidades salen de `detailsLines` (los de
+   * siempre); este computed solo los presenta.
+   */
+  readonly detailSheetLines = computed<OrderDetailSheetLine[]>(() =>
+    this.detailsLines().map((line) => {
+      const product = this.productById().get(line.id);
+      const addOns = this.optionLinesOf(line.id)
+        .filter((option) => option.selection.labels.length > 0)
+        .map((option) => `${option.quantity} × ${option.selection.labels.join(', ')}`);
+      const badges = !this.isStation() && this.isTakeaway(line.id) ? ['Para llevar'] : [];
+      return {
+        key: String(line.id),
+        view: {
+          image: product?.image_url ?? null,
+          title: line.name,
+          variantLabel: line.variant,
+          unitPrice: product ? this.rowDisplayPrice(product) : 0,
+          quantity: line.qty,
+          lineTotal: line.total,
+          note: this.notesFor(line.id).trim() || null,
+          badges,
+          addOns,
+        },
+      };
+    }),
+  );
+
+  /** −/+ del cajón: la misma regla que el control de cantidad de la fila. */
+  onDetailQuantity(change: { key: string; quantity: number }): void {
+    const product = this.productById().get(Number(change.key));
+    if (product) this.setQty(product, change.quantity);
+  }
+
+  /** Eliminar del cajón: deja el producto en cero, como bajar la cantidad. */
+  onDetailRemove(key: string): void {
+    const product = this.productById().get(Number(key));
+    if (product) this.setQty(product, 0);
+  }
+
+  closeDetails(): void {
+    this.detailsOpen.set(false);
+  }
+
+  /** Botón principal del cajón: lo cierra y agrega a la cuenta. */
+  submitFromDetails(): void {
+    this.detailsOpen.set(false);
+    this.onSubmit();
+  }
 
   // ── QUI-1318: pie con el aspecto del carrito del POS y la tienda ─────
   /** Alto que tapa el teclado; el pie lo suma como relleno inferior. */
