@@ -1684,7 +1684,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       it('la cuenta devuelve las adiciones de cada línea sin su precio (la lee cocina)', async () => {
         await service.findOne(1);
         const { select } = prismaMock.table_sessions.findFirst.mock.calls.at(-1)[0].include.order.select.order_items;
-        expect(select.order_item_options.select).toEqual({ option_id: true, group_name: true, option_name: true, note: true });
+        expect(select.order_item_options.select).toEqual({ option_id: true, group_name: true, option_name: true, note: true, scope: true });
       });
     });
 
@@ -3331,6 +3331,36 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       ).not.toHaveBeenCalled();
       // El resto del payload de cocina sigue igual.
       expect(Number(item.unit_price)).toBe(50000);
+    });
+
+    it('QUI-1333: cancelOrderItem pasa a la mesa las comandas de corrección del seam', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
+      (orderFlowService as any).cancelOrderItem = jest
+        .fn()
+        .mockResolvedValue({ id: 9001, kitchen_correction_ticket_ids: [77] });
+
+      const view = await service.cancelOrderItem(83, 501, 'cliente pidió menos', undefined, {
+        quantity: 2,
+        expectedQuantity: 4,
+      });
+
+      expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalledWith(
+        9001,
+        501,
+        'cliente pidió menos',
+        undefined,
+        expect.objectContaining({ quantity: 2, expectedQuantity: 4 }),
+      );
+      expect(view.kitchen_correction_ticket_ids).toEqual([77]);
+    });
+
+    it('QUI-1333: sin comandas de corrección la vista de la mesa no cambia de forma', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
+      (orderFlowService as any).cancelOrderItem = jest.fn().mockResolvedValue({ id: 9001 });
+
+      const view = await service.cancelOrderItem(83, 501, 'cliente se arrepintió');
+
+      expect('kitchen_correction_ticket_ids' in view).toBe(false);
     });
 
     it('cancelOrderItem recotiza la promo de la cuenta tras quitar la línea y ajusta la cabecera', async () => {

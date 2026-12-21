@@ -1026,6 +1026,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.onCancellationConfirmed({ reason: 'Cliente se fue', destination: 'reuse' });
       expect(api.cancelOrderItem).toHaveBeenCalledTimes(2);
     });
+
+    it('QUI-1333: imprime la comanda de corrección que devuelve el backend tras cancelar', () => {
+      const prepared = item(1, false);
+      component.session.set(session([prepared]));
+      component.openItemCancellationModal(prepared);
+      const printCorrection = spyOn((component as any).kitchenTicketPrint, 'printCorrection');
+      api.cancelOrderItem.and.returnValue(
+        of({ ...session([prepared]), kitchen_correction_ticket_ids: [55] }),
+      );
+
+      component.onCancellationConfirmed({ reason: 'Cliente pidió menos', destination: 'reuse' });
+
+      expect(printCorrection).toHaveBeenCalledOnceWith([55]);
+    });
   });
 
   describe('QUI-1303: después de cobrar desde la mesa', () => {

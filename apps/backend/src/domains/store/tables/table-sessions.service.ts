@@ -1501,7 +1501,7 @@ export class TableSessionsService {
     cancellationType?: CancellationType,
     /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
     units: { quantity?: number; expectedQuantity?: number } = {},
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { kitchen_correction_ticket_ids?: number[] }> {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
     const { storeId } = this.requireStoreContext();
@@ -1556,10 +1556,11 @@ export class TableSessionsService {
       );
     }
 
-    // Delegar al seam compartido. Su return es la vista de la orden (forma
-    // `getOrder`), que descartamos — al caller de mesa le interesa la vista
-    // de la sesión, que recargamos para que vea el `cancelled_at` nuevo.
-    await this.orderFlowService.cancelOrderItem(
+    // Delegar al seam compartido. De su return (forma `getOrder`) solo se
+    // conservan las comandas de corrección (QUI-1333): al caller de mesa le
+    // interesa la vista de la sesión, que recargamos para que vea el
+    // `cancelled_at` nuevo.
+    const cancelled = await this.orderFlowService.cancelOrderItem(
       session.order_id,
       orderItemId,
       reason,
@@ -1575,7 +1576,15 @@ export class TableSessionsService {
     // El seam ya avisó, pero antes de recotizar la promo: este total es el final.
     this.announceAccountItemsChanged(storeId, session.order_id);
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    // QUI-1333 — comandas ya impresas que piden hoja de corrección.
+    const correctionIds: number[] | undefined =
+      cancelled && 'kitchen_correction_ticket_ids' in cancelled
+        ? cancelled.kitchen_correction_ticket_ids
+        : undefined;
+    return correctionIds?.length
+      ? { ...view, kitchen_correction_ticket_ids: correctionIds }
+      : view;
   }
 
   /**

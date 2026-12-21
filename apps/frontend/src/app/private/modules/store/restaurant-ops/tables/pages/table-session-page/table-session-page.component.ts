@@ -1678,6 +1678,7 @@ export class TableSessionPageComponent implements OnInit {
           this.cancellationTarget.set(null);
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
+          this.kitchenTicketPrint.printCorrection(s.kitchen_correction_ticket_ids);
           this.toastService.success(
             partial
               ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`

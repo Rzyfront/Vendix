@@ -336,9 +336,9 @@ export class TablesService {
       /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
       expected_quantity?: number;
     },
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { kitchen_correction_ticket_ids?: number[] }> {
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_ticket_ids?: number[] }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )
