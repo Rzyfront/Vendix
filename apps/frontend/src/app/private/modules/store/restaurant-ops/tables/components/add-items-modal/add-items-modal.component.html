@@ -164,12 +164,15 @@
             </div>
           </div>
           <div class="qty-controls" (click)="$event.stopPropagation()">
+            <!-- DV1: con variantes o adiciones el «+» abre su selector y no
+                 suma; el control vuelve a la cantidad real de la fila. -->
             <app-quantity-control
+              #rowQty
               size="sm"
               [min]="0"
               [value]="quantityOf(row.id)"
               [editable]="true"
-              (valueChange)="setQty(row, $event)"
+              (valueChange)="setQty(row, $event); rowQty.syncToValue()"
             ></app-quantity-control>
           </div>
 

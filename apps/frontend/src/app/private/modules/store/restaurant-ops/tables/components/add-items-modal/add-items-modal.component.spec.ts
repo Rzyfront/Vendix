@@ -1420,6 +1420,69 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     expect(text(host, 'add-items-variant-chosen')).toBe('Sencilla');
     expect(text(host, 'add-items-variant-button')).toBe('+ Otra variante');
   });
+
+  it('«+» con variantes y cerrar el selector sin agregar: la fila vuelve a 0 y el siguiente «+» abre con 1 (DV1)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const burger: any = {
+      id: 92,
+      name: 'Hamburguesa',
+      final_price: 20000,
+      active_promotion: null,
+      product_variants: [
+        { id: 1, name: 'Sencilla', final_price: 20000 },
+        { id: 2, name: 'Doble', final_price: 28000 },
+      ],
+    };
+    c.currentProducts.set([burger]);
+    c.productById.set(new Map([[92, burger]]));
+    await fixture.whenStable();
+    const rowQty = (): HTMLInputElement =>
+      host.querySelector('.qty-controls input[aria-label="Cantidad"]') as HTMLInputElement;
+    const rowPlus = (): HTMLButtonElement =>
+      host.querySelector('.qty-controls button[aria-label="Aumentar cantidad"]') as HTMLButtonElement;
+
+    rowPlus().click();
+    await fixture.whenStable();
+    expect(c.variantModal()?.quantity).toBe(1);
+    // Con el selector abierto la fila no marca 1 detrás: aún no hay nada.
+    expect(rowQty().value).toBe('0');
+
+    (host.querySelector('.variant-modal__close') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(c.variantModal()).toBeNull();
+    expect(c.quantityOf(92)).toBe(0);
+    expect(rowQty().value).toBe('0');
+
+    rowPlus().click();
+    await fixture.whenStable();
+    expect(c.variantModal()?.quantity).toBe(1);
+    expect(rowQty().value).toBe('0');
+  });
+
+  it('producto simple: el «+» y el «−» de la fila siguen sumando y restando directo (DV1)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    c.currentProducts.set([soda]);
+    c.productById.set(new Map([[soda.id, soda]]));
+    await fixture.whenStable();
+    const rowQty = (): HTMLInputElement =>
+      host.querySelector('.qty-controls input[aria-label="Cantidad"]') as HTMLInputElement;
+    const rowButton = (label: string): HTMLButtonElement =>
+      host.querySelector(`.qty-controls button[aria-label="${label}"]`) as HTMLButtonElement;
+
+    rowButton('Aumentar cantidad').click();
+    await fixture.whenStable();
+    rowButton('Aumentar cantidad').click();
+    await fixture.whenStable();
+    expect(c.quantityOf(soda.id)).toBe(2);
+    expect(rowQty().value).toBe('2');
+
+    rowButton('Disminuir cantidad').click();
+    await fixture.whenStable();
+    expect(c.quantityOf(soda.id)).toBe(1);
+    expect(rowQty().value).toBe('1');
+  });
 });
 
 /**
