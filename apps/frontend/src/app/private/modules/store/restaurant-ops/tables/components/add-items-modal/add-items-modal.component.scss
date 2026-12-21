@@ -952,6 +952,12 @@
   background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface, #fff));
 }
 
+/* Mientras «Agregar» consulta las adiciones, la elección queda fija. */
+.variant-modal__option:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
 .variant-modal__foot {
   display: flex;
   flex-direction: column;

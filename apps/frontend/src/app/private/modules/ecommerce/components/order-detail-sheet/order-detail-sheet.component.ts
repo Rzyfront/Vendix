@@ -27,6 +27,17 @@ export interface OrderDetailSheetLine {
 }
 
 /**
+ * N de «Tu pedido (N productos)»: unidades, no líneas distintas. Es la misma
+ * regla del carrito de la tienda (`item_count = Σ quantity`); la mesa la usa
+ * sobre sus líneas para mostrar el mismo número.
+ */
+export function orderDetailItemCount(
+  lines: readonly { view: Pick<OrderLineItemView, 'quantity'> }[],
+): number {
+  return lines.reduce((sum, line) => sum + line.view.quantity, 0);
+}
+
+/**
  * Cajón «Tu pedido (N productos)» que sube desde abajo: velo, asa, encabezado
  * con cerrar, líneas editables (cantidad con −/+ y eliminar), desglose y el
  * botón principal al pie.

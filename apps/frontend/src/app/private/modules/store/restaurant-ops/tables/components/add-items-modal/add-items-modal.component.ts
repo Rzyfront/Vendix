@@ -34,6 +34,7 @@ import { PosOptionSelectorComponent } from '../../../../pos/components/pos-optio
 import {
   OrderDetailSheetComponent,
   OrderDetailSheetLine,
+  orderDetailItemCount,
 } from '../../../../../ecommerce/components/order-detail-sheet/order-detail-sheet.component';
 import {
   OPTION_GROUPS_LOAD_FAILED_MESSAGE,
@@ -478,13 +479,27 @@ export class AddItemsModalComponent {
   } | null>(null);
   /** Grupos ya consultados en esta apertura; evita repetir la consulta. */
   private readonly optionGroups = new Map<number, PosProductOptionGroup[]>();
-  private readonly loadingOptionGroups = new Set<number>();
+  /**
+   * Productos con su consulta de grupos en curso y quién espera la respuesta:
+   * un segundo pedido se encola en vez de perderse en silencio.
+   */
+  private readonly loadingOptionGroups = new Map<
+    number,
+    { done: (groups: PosProductOptionGroup[]) => void; failed?: () => void }[]
+  >();
+  /** Productos que ya se sabe que tienen adiciones (rótulo accesible de la fila). */
+  readonly productsWithOptions = signal<ReadonlySet<number>>(new Set());
   /**
    * Producto cuyos grupos de adiciones se consultan tras «Agregar» en el
    * selector de variante: el selector sigue abierto con el botón cargando y
    * el «+» de la fila no lo reabre hasta tener respuesta.
    */
   readonly confirmingVariantFor = signal<number | null>(null);
+  /**
+   * Cada apertura, cierre o confirmación del selector de variante lo avanza;
+   * una respuesta de grupos que llega para una confirmación vieja se ignora.
+   */
+  private variantConfirmSeq = 0;
   /** Botón que abrió el selector de variante: recibe el foco al cerrarlo. */
   private variantModalOpener: HTMLElement | null = null;
   private readonly variantDialog = viewChild<ElementRef<HTMLElement>>('variantDialog');
@@ -534,6 +549,14 @@ export class AddItemsModalComponent {
   );
 
   readonly hasItems = computed(() => this.selectedCount() > 0);
+
+  /**
+   * «Tu pedido (N productos)» cuenta unidades, como en la tienda en línea
+   * (misma regla compartida: `orderDetailItemCount`).
+   */
+  readonly detailItemCount = computed(() =>
+    orderDetailItemCount(this.detailSheetLines()),
+  );
 
   /**
    * CP-POLLO-ARABE-727 C.4 (QUI-736) — ¿algún producto VARIANTIZADO en la
@@ -874,7 +897,7 @@ export class AddItemsModalComponent {
   /**
    * Escape cierra solo lo que está encima (selector de adiciones, de variante
    * o el cajón), como en la tienda; el modal de la mesa no se cierra mientras
-   * haya algo encima (`modalClosesOnEscape`).
+   * haya algo encima (`modalEscapeSuspended`, solo para este modal).
    */
   onEscape(): void {
     if (this.optionSelector()) {
@@ -888,8 +911,8 @@ export class AddItemsModalComponent {
     if (this.detailsVisible()) this.closeDetails();
   }
 
-  readonly modalClosesOnEscape = computed(
-    () => !this.detailsVisible() && !this.variantModal() && !this.optionSelector(),
+  readonly modalEscapeSuspended = computed(
+    () => this.detailsVisible() || this.variantModal() !== null || this.optionSelector() !== null,
   );
 
   closeDetails(): void {
@@ -954,6 +977,7 @@ export class AddItemsModalComponent {
     const variants = product.product_variants ?? [];
     const active = this.hostRef.nativeElement.ownerDocument.activeElement;
     this.variantModalOpener = active instanceof HTMLElement ? active : null;
+    this.variantConfirmSeq++;
     this.variantModal.set({
       product,
       // Con una sola variante ya queda marcada: solo falta la cantidad.
@@ -968,6 +992,7 @@ export class AddItemsModalComponent {
   }
 
   closeVariantModal(): void {
+    this.variantConfirmSeq++;
     this.variantModal.set(null);
     this.confirmingVariantFor.set(null);
     const opener = this.variantModalOpener;
@@ -1009,10 +1034,13 @@ export class AddItemsModalComponent {
 
   /** Marca la variante en el selector (todavía no agrega nada). */
   chooseVariant(variantId: number): void {
+    // Mientras «Agregar» carga, la elección queda fija (opciones deshabilitadas).
+    if (this.confirmingVariantFor() !== null) return;
     this.variantModal.update((modal) => (modal ? { ...modal, variantId } : modal));
   }
 
   setVariantModalQty(quantity: number): void {
+    if (this.confirmingVariantFor() !== null) return;
     this.variantModal.update((modal) =>
       modal ? { ...modal, quantity: Math.max(1, quantity) } : modal,
     );
@@ -1025,16 +1053,22 @@ export class AddItemsModalComponent {
   confirmVariant(): void {
     const modal = this.variantModal();
     if (!modal || modal.variantId == null || this.confirmingVariantFor() !== null) return;
-    const { product, variantId, quantity } = modal;
-    // El selector sigue abierto (botón cargando) hasta tener los grupos: si la
-    // consulta falla, el toast avisa y la elección queda intacta para reintentar.
+    const { product } = modal;
+    // El selector sigue abierto (botón cargando, opciones y cantidad fijas)
+    // hasta tener los grupos: si la consulta falla, el toast avisa y la
+    // elección queda intacta para reintentar. Un solo toque basta: si ya había
+    // una consulta en curso, este pedido se encola y responde al llegar.
+    const seq = ++this.variantConfirmSeq;
     this.confirmingVariantFor.set(product.id);
     this.withOptionGroups(
       product,
       (groups) => {
+        // Cerrado (X, fondo, Escape) o reabierto mientras cargaba: cancelado.
+        if (seq !== this.variantConfirmSeq) return;
         this.confirmingVariantFor.set(null);
-        // Cerrado mientras cargaba (X, fondo, Escape): el mesero lo canceló.
-        if (this.variantModal() !== modal) return;
+        const current = this.variantModal();
+        if (!current || current.product.id !== product.id || current.variantId == null) return;
+        const { variantId, quantity } = current;
         this.closeVariantModal();
         if (groups.length > 0) {
           this.openOptionSelector(product, groups, variantId, quantity);
@@ -1042,8 +1076,17 @@ export class AddItemsModalComponent {
         }
         this.addOptionLine(product, variantId, NO_OPTIONS, quantity);
       },
-      () => this.confirmingVariantFor.set(null),
+      () => {
+        if (seq === this.variantConfirmSeq) this.confirmingVariantFor.set(null);
+      },
     );
+  }
+
+  /** Rótulo accesible de la fila según lo que hace al tocarla. */
+  rowAriaLabel(row: AddItemsProductOption): string {
+    if (this.hasVariants(row)) return 'Elegir variante de ' + row.name;
+    if (this.productsWithOptions().has(row.id)) return 'Elegir adiciones de ' + row.name;
+    return 'Agregar uno de ' + row.name;
   }
 
   /**
@@ -1529,24 +1572,34 @@ export class AddItemsModalComponent {
     if (this.isStation()) return done([]);
     const cached = this.optionGroups.get(product.id);
     if (cached) return done(cached);
-    if (this.loadingOptionGroups.has(product.id)) return;
-    this.loadingOptionGroups.add(product.id);
+    const waiting = this.loadingOptionGroups.get(product.id);
+    if (waiting) {
+      waiting.push({ done, failed });
+      return;
+    }
+    this.loadingOptionGroups.set(product.id, [{ done, failed }]);
+    const settle = (): { done: (groups: PosProductOptionGroup[]) => void; failed?: () => void }[] => {
+      const queued = this.loadingOptionGroups.get(product.id) ?? [];
+      this.loadingOptionGroups.delete(product.id);
+      return queued;
+    };
     this.injector
       .get(PosProductOptionsService)
       .getGroupsForProduct(product.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (groups) => {
-          this.loadingOptionGroups.delete(product.id);
           this.optionGroups.set(product.id, groups);
-          done(groups);
+          if (groups.length > 0) {
+            this.productsWithOptions.update((ids) => new Set(ids).add(product.id));
+          }
+          for (const waiter of settle()) waiter.done(groups);
         },
         // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
         // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
         error: () => {
-          this.loadingOptionGroups.delete(product.id);
           this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
-          failed?.();
+          for (const waiter of settle()) waiter.failed?.();
         },
       });
   }

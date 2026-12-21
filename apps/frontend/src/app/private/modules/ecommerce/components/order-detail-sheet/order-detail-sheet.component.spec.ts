@@ -10,6 +10,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   OrderDetailSheetComponent,
   OrderDetailSheetLine,
+  orderDetailItemCount,
 } from './order-detail-sheet.component';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 
@@ -131,5 +132,12 @@ describe('OrderDetailSheetComponent — cajón «Tu pedido» compartido (tienda 
     fixture.componentInstance.disabled.set(true);
     await fixture.whenStable();
     expect(cta.disabled).toBeTrue();
+  });
+});
+
+describe('orderDetailItemCount (regla de «Tu pedido (N productos)»)', () => {
+  it('suma unidades como el carrito de la tienda (item_count = Σ quantity), no líneas', () => {
+    expect(orderDetailItemCount([])).toBe(0);
+    expect(orderDetailItemCount([line('a', 'Sencilla', 2, 1000), line('b', 'Doble', 1, 2000)])).toBe(3);
   });
 });

@@ -386,6 +386,9 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
   });
 });
 
+/** Fila del modal (el tipo interno no se exporta). */
+type RowOption = Parameters<AddItemsModalComponent['openVariantModal']>[0];
+
 describe('AddItemsModalComponent — «+» con variantes o adiciones abre su selector (FIX1)', () => {
   let fixture: ComponentFixture<AddItemsModalComponent>;
   const getGroupsForProduct = jasmine.createSpy('getGroupsForProduct');
@@ -570,21 +573,21 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
 
   it('Escape cierra solo lo que está encima (selector de variante, cajón), no el modal de la mesa', () => {
     const c = fixture.componentInstance;
-    expect(c.modalClosesOnEscape()).toBeTrue();
+    expect(c.modalEscapeSuspended()).toBeFalse();
     c.setQty(burger, 1);
-    expect(c.modalClosesOnEscape()).toBeFalse();
+    expect(c.modalEscapeSuspended()).toBeTrue();
     c.onEscape();
     expect(c.variantModal()).toBeNull();
-    expect(c.modalClosesOnEscape()).toBeTrue();
+    expect(c.modalEscapeSuspended()).toBeFalse();
 
     c.setQty(soda, 1);
     c.detailsOpen.set(true);
     expect(c.detailsVisible()).toBeTrue();
-    expect(c.modalClosesOnEscape()).toBeFalse();
+    expect(c.modalEscapeSuspended()).toBeTrue();
     c.onEscape();
     expect(c.detailsVisible()).toBeFalse();
     expect(c.quantityOf(81)).toBe(1);
-    expect(c.modalClosesOnEscape()).toBeTrue();
+    expect(c.modalEscapeSuspended()).toBeFalse();
   });
 
   // FIX2 — confirmar una variante mientras cargan sus adiciones no se pierde.
@@ -640,6 +643,54 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
       expect(c.optionSelector()?.quantity).toBe(3);
     });
 
+    it('mientras carga, la variante y la cantidad quedan fijas y un solo toque basta (FIX3)', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      // Toques sobre las opciones o la cantidad mientras carga: no cambian nada.
+      c.chooseVariant(1);
+      c.setVariantModalQty(5);
+      expect(c.variantModal()?.variantId).toBe(2);
+      expect(c.variantModal()?.quantity).toBe(2);
+
+      pending.next(groups);
+      expect(c.confirmingVariantFor()).toBeNull();
+      expect(c.variantModal()).toBeNull();
+      expect(c.optionSelector()?.variantId).toBe(2);
+      expect(c.optionSelector()?.quantity).toBe(2);
+    });
+
+    it('cerrado y reabierto con «Variante» mientras cargaba: el nuevo «Agregar» espera la misma consulta y responde al primer toque (FIX3)', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      c.closeVariantModal();
+      expect(c.confirmingVariantFor()).toBeNull();
+
+      c.openVariantModal(burger as RowOption);
+      pickVariant(1, 3);
+      expect(c.confirmingVariantFor()).toBe(80);
+      expect(getGroupsForProduct).toHaveBeenCalledTimes(1);
+
+      pending.next(groups);
+      expect(c.confirmingVariantFor()).toBeNull();
+      expect(c.variantModal()).toBeNull();
+      expect(c.optionSelector()?.variantId).toBe(1);
+      expect(c.optionSelector()?.quantity).toBe(3);
+    });
+
+    it('cerrado y reabierto sin confirmar: la respuesta vieja no agrega ni cierra nada (FIX3)', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      c.closeVariantModal();
+      c.openVariantModal(burger as RowOption);
+      pending.next(groups);
+      expect(c.variantModal()?.product.id).toBe(80);
+      expect(c.optionSelector()).toBeNull();
+      expect(c.quantityOf(80)).toBe(0);
+    });
+
     it('cerrado mientras cargaba: no abre las adiciones ni agrega nada', () => {
       const c = fixture.componentInstance;
       c.setQty(burger, 1);
@@ -650,6 +701,28 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
       expect(c.optionSelector()).toBeNull();
       expect(c.quantityOf(80)).toBe(0);
     });
+  });
+
+  it('«Tu pedido (N productos)» cuenta unidades, como la tienda en línea (FIX3)', () => {
+    const c = fixture.componentInstance;
+    c.setQty(burger, 1);
+    pickVariant(1, 2);
+    c.setQty(burger, 3);
+    pickVariant(2, 1);
+    c.setQty(soda, 1);
+    // 3 líneas (Sencilla, Doble, Gaseosa) con 4 unidades: dice «4 productos».
+    expect(c.detailSheetLines().length).toBe(3);
+    expect(c.detailItemCount()).toBe(4);
+  });
+
+  it('el rótulo accesible de la fila dice «Elegir adiciones» cuando ya se sabe que las tiene (FIX3)', () => {
+    getGroupsForProduct.and.returnValue(of(groups));
+    const c = fixture.componentInstance;
+    const row = soda as RowOption;
+    expect(c.rowAriaLabel(row)).toBe('Agregar uno de Gaseosa');
+    c.setQty(soda, 1);
+    expect(c.rowAriaLabel(row)).toBe('Elegir adiciones de Gaseosa');
+    expect(c.rowAriaLabel(burger as RowOption)).toBe('Elegir variante de Hamburguesa');
   });
 
   it('dos variantes distintas: precio de la fila «desde» la menor; los totales no cambian (FIX2)', () => {
@@ -785,7 +858,8 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     expect(drawer).not.toBeNull();
     expect(sheet.querySelector('.sheet-overlay')).not.toBeNull();
     const title = (drawer.querySelector('.sheet-title')!.textContent ?? '').replace(/\s+/g, ' ').trim();
-    expect(title).toBe('Tu pedido (1 producto)');
+    // Como en la tienda, el cajón cuenta unidades (2 pizzas); el pie sigue con productos distintos.
+    expect(title).toBe('Tu pedido (2 productos)');
     const lines = drawer.querySelectorAll('app-order-line-item');
     expect(lines.length).toBe(1);
     const line = lines[0] as HTMLElement;

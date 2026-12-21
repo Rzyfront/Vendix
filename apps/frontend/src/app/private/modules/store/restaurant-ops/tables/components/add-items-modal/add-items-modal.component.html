@@ -6,7 +6,7 @@
   [fullScreenOnMobile]="true"
   [title]="'Agregar a la cuenta'"
   [dialog]="true"
-  [closeOnEscape]="modalClosesOnEscape()"
+  [escapeSuspended]="modalEscapeSuspended()"
   [subtitle]="headerSubtitle()"
 >
   <!--
@@ -124,11 +124,7 @@
           role="button"
           tabindex="0"
           (keydown.enter)="onRowBodyClick(row)"
-          [attr.aria-label]="
-            hasVariants(row)
-              ? 'Elegir variante de ' + row.name
-              : 'Agregar uno de ' + row.name
-          "
+          [attr.aria-label]="rowAriaLabel(row)"
         >
           <div class="product-thumb">
             @if (row.image_url) {
@@ -321,7 +317,7 @@
       <app-order-detail-sheet
         class="add-items-sheet"
         data-testid="add-items-details"
-        [itemCount]="selectedCount()"
+        [itemCount]="detailItemCount()"
         [lines]="detailSheetLines()"
         totalLabel="Subtotal estimado"
         [total]="totalPreview()"
@@ -439,6 +435,7 @@
             class="variant-modal__option"
             [class.is-on]="modal.variantId === variant.id"
             [attr.aria-pressed]="modal.variantId === variant.id"
+            [disabled]="confirmingVariantFor() === product.id"
             (click)="chooseVariant(variant.id)"
           >
             <span>{{ variantLabel(variant) }}</span>
@@ -462,6 +459,7 @@
             [min]="1"
             [value]="modal.quantity"
             [editable]="true"
+            [disabled]="confirmingVariantFor() === product.id"
             (valueChange)="setVariantModalQty($event)"
           ></app-quantity-control>
         </div>
