@@ -928,55 +928,9 @@ export class CheckoutComponent implements OnInit {
     this.initForm();
     this.watchRentalQuotes();
 
-    // CP-tienda-checkout-whatsapp (C.2): recotización de fondo del domicilio.
-    // Cuando el modo es domicilio y hay una dirección válida, cotiza con
-    // debounce para detectar cobertura en el paso 1; la elección explícita
-    // vive en el paso Pago junto al total. Lee como deps reactivas
-    // solo signals; el valor del formulario se lee untracked vía la clave.
-    // H2 (paso 2): `coords_version` es dep para que el pin movido y el
-    // forward-geocode tardío invaliden la cotización sellada sin coords.
-    effect(() => {
-      const mode = this.selected_delivery();
-      const valid = this.addressFormValid();
-      const savedId = this.selected_address_id();
-      const fresh = this.use_new_address();
-      const onStep1 = this.step() === 1;
-      const coordsV = this.coords_version();
-      // Hotfix envío tarifa fija: si las formas de entrega llegan después,
-      // se re-evalúa si hace falta el punto para cotizar.
-      const needsPoint = this.homeRequiresLocation();
-      untracked(() => {
-        if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
-        void valid;
-        void savedId;
-        void fresh;
-        void coordsV;
-        if (!needsPoint) {
-          this.addressWarning.set(null);
-          this.pendingAddressWarning = false;
-        }
-        // H2: la guardada sin coords dispara su geocode; al resolver, el bump
-        // re-ejecuta este effect con la clave ya versionada por coords.
-        const activeSavedId = this.selected_address_id();
-        if (!this.use_new_address() && activeSavedId != null) {
-          this.ensureSavedAddressCoords(activeSavedId);
-        }
-        // Owner directive (change #2): no coords yet → no auto-quote, no
-        // auto-selected/zone-default rate. `hasResolvedCoords` itself reads
-        // `coords_version` so this re-evaluates the instant a pin/GPS/geocode
-        // resolves.
-        if (!this.hasQuotableLocation()) return;
-        const key = this.currentAddressKey();
-        if (!key || key === this.shipping_quote_key()) return;
-        // Anti-carrera A→B→A (auditoría D.3): solo la última clave programa;
-        // al disparar se revalida que siga vigente antes de cotizar.
-        if (this.shipping_fetch_timer) clearTimeout(this.shipping_fetch_timer);
-        this.shipping_fetch_timer = setTimeout(() => {
-          if (this.currentAddressKey() !== key) return;
-          void this.refreshShippingQuote(key);
-        }, 600);
-      });
-    });
+    // CP-tienda-checkout-whatsapp (C.2): recotización de fondo del domicilio
+    // (ver `runHomeQuoteEffect`).
+    effect(() => this.runHomeQuoteEffect());
 
     // Owner directive: whenever the "Solo encontramos la calle/el barrio"
     // badge shows (warning tone) and no pin is confirmed, ask for the device
@@ -2622,6 +2576,20 @@ export class CheckoutComponent implements OnInit {
   /** True mientras se están recalculando las opciones de envío. */
   readonly loading_shipping = signal(false);
 
+  /**
+   * Hotfix checkout «Calculando…»: la última cotización falló (red/servidor).
+   * La clave no se sella y el comprador ve un motivo accionable («Continuar»
+   * reintenta) en vez de «Calculando…» sin fin.
+   */
+  readonly shipping_quote_failed = signal(false);
+  /** Clave de la dirección cuya cotización falló (para limpiar el aviso al editarla). */
+  private shipping_quote_failed_key: string | null = null;
+  /**
+   * Token de la última llamada a `fetchShipping`: solo la más nueva apaga
+   * `loading_shipping` (una respuesta vieja no la apaga con otra en vuelo).
+   */
+  private shipping_request_seq = 0;
+
   /** True cuando la única forma de entrega es retirar en tienda. */
   readonly isPickupOnlyCoverage = computed(
     () => this.shipping_coverage() === 'pickup_only',
@@ -2705,6 +2673,75 @@ export class CheckoutComponent implements OnInit {
   >({});
   /** Guard single-flight por dirección mientras su forward-geocode vuela. */
   private savedGeocodeInFlight = new Set<number>();
+
+  /**
+   * Cuerpo del effect de recotización de fondo del domicilio (constructor).
+   * Cuando el modo es domicilio y hay una dirección válida, cotiza con
+   * debounce para detectar cobertura en el paso 1; la elección explícita
+   * vive en el paso Pago junto al total. H2 (paso 2): `coords_version` es dep
+   * para que el pin movido y el forward-geocode tardío invaliden la
+   * cotización sellada sin coords; la clave de la dirección es dep para que
+   * cada edición (debounced) reprograme la cotización.
+   */
+  private runHomeQuoteEffect(): void {
+    const mode = this.selected_delivery();
+    const valid = this.addressFormValid();
+    const savedId = this.selected_address_id();
+    const fresh = this.use_new_address();
+    const onStep1 = this.step() === 1;
+    const coordsV = this.coords_version();
+    // Hotfix envío tarifa fija: si las formas de entrega llegan después,
+    // se re-evalúa si hace falta el punto para cotizar.
+    const needsPoint = this.homeRequiresLocation();
+    // Hotfix checkout «Calculando…» (2026-12-20): la clave de la dirección
+    // también es dep. Antes solo `addressFormValid` re-ejecutaba el effect:
+    // el formulario queda válido con la primera letra de la calle, el timer
+    // se programaba con esa clave y, al seguir escribiendo, se descartaba sin
+    // reprogramar. Con tarifa fija nada más (geocode/GPS) re-dispara: nunca
+    // se cotizaba y «Continuar» quedaba en «Calculando…» para siempre.
+    const addressKey = this.currentAddressKey();
+    untracked(() => {
+      // Hotfix «Calculando…»: al editar la dirección que falló, el aviso de
+      // error se limpia ya (durante el debounce se ve «Calculando…»). Se usa
+      // la clave en campo plano para no hacer del flag una dependencia.
+      if (
+        this.shipping_quote_failed_key !== null &&
+        addressKey !== this.shipping_quote_failed_key
+      ) {
+        this.shipping_quote_failed_key = null;
+        this.shipping_quote_failed.set(false);
+      }
+      if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
+      void valid;
+      void savedId;
+      void fresh;
+      void coordsV;
+      if (!needsPoint) {
+        this.addressWarning.set(null);
+        this.pendingAddressWarning = false;
+      }
+      // H2: la guardada sin coords dispara su geocode; al resolver, el bump
+      // re-ejecuta este effect con la clave ya versionada por coords.
+      const activeSavedId = this.selected_address_id();
+      if (!this.use_new_address() && activeSavedId != null) {
+        this.ensureSavedAddressCoords(activeSavedId);
+      }
+      // Owner directive (change #2): no coords yet → no auto-quote, no
+      // auto-selected/zone-default rate. `hasResolvedCoords` itself reads
+      // `coords_version` so this re-evaluates the instant a pin/GPS/geocode
+      // resolves.
+      if (!this.hasQuotableLocation()) return;
+      const key = this.currentAddressKey();
+      if (!key || key === this.shipping_quote_key()) return;
+      // Anti-carrera A→B→A (auditoría D.3): solo la última clave programa;
+      // al disparar se revalida que siga vigente antes de cotizar.
+      if (this.shipping_fetch_timer) clearTimeout(this.shipping_fetch_timer);
+      this.shipping_fetch_timer = setTimeout(() => {
+        if (this.currentAddressKey() !== key) return;
+        void this.refreshShippingQuote(key);
+      }, 600);
+    });
+  }
 
   /** Identidad de la dirección activa de domicilio, o null si no hay. */
   private currentAddressKey(): string | null {
@@ -2814,6 +2851,9 @@ export class CheckoutComponent implements OnInit {
     }
     const key = this.currentAddressKey();
     const quoteFresh = !!key && key === this.shipping_quote_key();
+    if (!quoteFresh && !this.loading_shipping() && this.shipping_quote_failed()) {
+      return 'No pudimos calcular el envío. Toca Continuar para reintentar.';
+    }
     if (!quoteFresh || this.loading_shipping()) {
       return 'Calculando la tarifa de envío para tu ubicación…';
     }
@@ -2840,7 +2880,9 @@ export class CheckoutComponent implements OnInit {
   private buyerCanFixAddressStep(): boolean {
     return (
       this.selected_delivery() === 'home' &&
-      (this.homeAddressIncomplete() || !this.hasQuotableLocation())
+      (this.homeAddressIncomplete() ||
+        !this.hasQuotableLocation() ||
+        (this.shipping_quote_failed() && !this.loading_shipping()))
     );
   }
 
@@ -2983,6 +3025,7 @@ export class CheckoutComponent implements OnInit {
     this.error_message.set('');
     // Toda selección de envío anterior queda obsoleta al cambiar de modo.
     this.shipping_quote_key.set(null);
+    this.shipping_quote_failed.set(false);
     this.shipping_options.set([]);
     this.selected_shipping_method_id = null;
     this.selected_shipping_option_id = null;
@@ -3166,7 +3209,8 @@ export class CheckoutComponent implements OnInit {
     const p = this.fetchShipping(address, false, true, key).then(() => {
       // Solo sella si la dirección no cambió durante el vuelo (la respuesta
       // lenta de una clave vieja nunca pisa la cotización vigente).
-      if (this.currentAddressKey() === key) {
+      // Una cotización fallida no se sella: «Continuar» la reintenta.
+      if (this.currentAddressKey() === key && !this.shipping_quote_failed()) {
         this.shipping_quote_key.set(key);
       }
     });
@@ -3296,17 +3340,31 @@ export class CheckoutComponent implements OnInit {
     // pantalla con el spinner global ni spamea toasts (el estado vive en
     // `loading_shipping()` junto a la lista de opciones).
     if (!quiet) this.is_loading.set(true);
+    const seq = ++this.shipping_request_seq;
+    const stopLoading = () => {
+      if (!quiet) this.is_loading.set(false);
+      if (seq === this.shipping_request_seq) this.loading_shipping.set(false);
+    };
+    // Una respuesta para una dirección que ya cambió no toca el estado.
+    const isStale = () => !!quoteKey && this.currentAddressKey() !== quoteKey;
     this.loading_shipping.set(true);
+    this.shipping_quote_failed.set(false);
+    this.shipping_quote_failed_key = null;
 
     return new Promise<void>((resolve) => {
       this.cart_service.getShippingEstimates(address).subscribe({
         next: (options) => {
           // Anti-carrera: la respuesta lenta de una dirección vieja se
           // descarta antes de tocar signals (auditoría D.3).
-          if (quoteKey && this.currentAddressKey() !== quoteKey) {
+          // Hotfix «Calculando…»: el descarte también apaga los indicadores
+          // de carga; si no, `loading_shipping` quedaba en true para siempre.
+          if (isStale()) {
+            stopLoading();
             resolve();
             return;
           }
+          this.shipping_quote_failed.set(false);
+          this.shipping_quote_failed_key = null;
           this.shipping_options.set(options);
 
           if (options.length > 0) {
@@ -3380,14 +3438,20 @@ export class CheckoutComponent implements OnInit {
             }
           }
 
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
           resolve();
         },
         error: () => {
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
+          // El fallo de una cotización vieja no marca error a la vigente
+          // (que sigue en vuelo o ya respondió bien).
+          if (isStale()) {
+            resolve();
+            return;
+          }
           this.shipping_coverage.set('unknown');
+          this.shipping_quote_failed.set(true);
+          this.shipping_quote_failed_key = quoteKey ?? null;
           if (!quiet) {
             this.toast.error(
               'No pudimos cargar las opciones de envío. Intenta de nuevo.',
@@ -3721,6 +3785,12 @@ export class CheckoutComponent implements OnInit {
           this.selected_shipping_option_id == null)
       ) {
         await this.refreshShippingQuote(key);
+        if (this.shipping_quote_failed()) {
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
+          return;
+        }
         if (this.shippableOptions().length === 0) {
           // Sin despacho a domicilio no hay a dónde avanzar: el paso 1
           // muestra el estado vacío accionable (otra dirección o recoger).
@@ -4312,6 +4382,13 @@ export class CheckoutComponent implements OnInit {
         // Cerró con la X mientras se recotizaba: se queda donde estaba.
         if (!this.crossSellOpen()) {
           this.crossSellPaymentStepAtOpen = null;
+          return;
+        }
+        if (this.shipping_quote_failed()) {
+          this.closeCrossSell();
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
           return;
         }
         if (this.shippableOptions().length === 0) {
