@@ -7,7 +7,6 @@ import {
   PLATFORM_ID,
   effect,
   computed,
-  viewChild,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
 import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
@@ -744,15 +743,27 @@ export class StoreEcommerceLayoutComponent {
     }
   }
 
-  private readonly whatsappDirect = viewChild(WhatsappDirectCheckoutComponent);
-
   /**
    * Botón de WhatsApp de la barra del carrito: pedido DIRECTO, igual que el
    * de la página del carrito (crea la orden, copia el pedido y abre el chat).
+   * Lo atiende el `app-whatsapp-direct-checkout` registrado en
+   * `StoreUiService`: el de este layout o, en `/cart`, el de la página (r4 n2:
+   * un solo pedido directo y un solo modal de datos montados a la vez).
    */
   onCartBarWhatsapp(): void {
-    this.whatsappDirect()?.start();
+    this.store_ui_service.startWhatsappDirect();
   }
+
+  /**
+   * En `/cart` la página monta su propio pedido directo (también la usa el
+   * layout de reservas, que no tiene este): el layout no monta el suyo.
+   */
+  readonly on_cart_page = computed(
+    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') === '/cart',
+  );
+
+  /** Pedido por WhatsApp en curso: la barra muestra carga y no repite (r4 n1). */
+  readonly cart_bar_whatsapp_busy = this.store_ui_service.whatsappDirectBusy;
 
   private previous_path: string | null = null;
 

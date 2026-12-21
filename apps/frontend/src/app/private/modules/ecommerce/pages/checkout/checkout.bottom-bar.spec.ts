@@ -737,8 +737,14 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         phone_number: '3000000002', is_primary: false, type: 'shipping',
       };
       let openSpy: jasmine.Spy;
+      let refreshQuote: jasmine.Spy;
       const sentText = () =>
         decodeURIComponent(String(openSpy.calls.mostRecent().args[0]).split('?text=')[1]);
+      const quoteKey = () =>
+        (cmp as unknown as { shipping_quote_key: { (): string | null; set(v: string | null): void } })
+          .shipping_quote_key;
+      const addressKey = () =>
+        (cmp as unknown as { currentAddressKey: () => string | null }).currentAddressKey();
 
       const setup = async (opts: { shipping: boolean }) => {
         await render([line()], { whatsapp: waOn, authenticated: true });
@@ -747,6 +753,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
           writeText: () => Promise.resolve(),
         } as unknown as Clipboard);
         openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+        refreshQuote = spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
         cmp.addresses.set([PRIMARY, CHOSEN] as never);
         cmp.use_new_address.set(false);
         cmp.selected_address_id.set(CHOSEN.id);
@@ -754,6 +761,8 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         if (opts.shipping) {
           cmp.selected_shipping_method_id = 2;
           cmp.selected_shipping_option_id = 21;
+          // La tarifa elegida es la de ESTA dirección (ya cotizada).
+          quoteKey().set(addressKey());
         } else {
           cmp.selected_shipping_method_id = null;
           cmp.selected_shipping_option_id = null;
@@ -808,6 +817,62 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(message).toContain('*Total (sin envío):* $3099000');
         expect(message).not.toContain('*Total:*');
         expect(message).not.toContain('*Motivo:*');
+      });
+
+      it('r4 m1 · la dirección cambió tras cotizar: recotiza ANTES de crear la orden y usa la tarifa nueva', async () => {
+        await setup({ shipping: true });
+        quoteKey().set('clave-de-otra-direccion');
+        refreshQuote.and.callFake(async (key: string) => {
+          // La nueva cotización elige otra tarifa para la dirección actual.
+          cmp.selected_shipping_method_id = 3;
+          cmp.selected_shipping_option_id = 33;
+          quoteKey().set(key);
+        });
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(refreshQuote).toHaveBeenCalledOnceWith(addressKey() as never);
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        expect(whatsappCheckoutSpy.calls.mostRecent().args[0]).toEqual(
+          jasmine.objectContaining({ shipping_method_id: 3, shipping_rate_id: 33 }),
+        );
+      });
+
+      it('r4 m1 · cotización al día: no recotiza', async () => {
+        await setup({ shipping: true });
+        cmp.continueViaWhatsapp();
+        await settle();
+        expect(refreshQuote).not.toHaveBeenCalled();
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('r4 m1 · si la recotización falla: no crea la orden y lo dice', async () => {
+        await setup({ shipping: true });
+        quoteKey().set('clave-de-otra-direccion');
+        refreshQuote.and.callFake(async () => cmp.shipping_quote_failed.set(true));
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.error_message()).toContain('No pudimos calcular el envío');
+      });
+
+      it('r4 n3 · recoger sin método cotizado: viaja el método de retiro de la tienda', async () => {
+        await setup({ shipping: false });
+        cmp.delivery_options.set([
+          { method_id: 1, method_name: 'Domicilio', delivery_type: 'home_delivery' },
+          { method_id: 5, method_name: 'Recoger', delivery_type: 'pickup' },
+        ]);
+        cmp.selected_delivery.set('pickup');
+        cmp.selected_shipping_method_id = null;
+        await settle();
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        expect(whatsappCheckoutSpy.calls.mostRecent().args[0].shipping_method_id).toBe(5);
+        expect(whatsappCheckoutSpy.calls.mostRecent().args[0].shipping_address_id).toBeUndefined();
       });
 
       it('M2 · domicilio sin dirección: no crea la orden y lleva a completar la dirección', async () => {

@@ -313,9 +313,12 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     it('al tocarlo (invitado) pide sus datos, crea la orden directa y abre el chat de la tienda, sin ir al checkout', async () => {
       checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
       localStorage.removeItem('vendix_guest_contact');
-      await render('/cart');
+      await render('/catalog');
       const router = TestBed.inject(Router);
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      spyOn(TestBed.inject(CheckoutService), 'getDeliveryOptions').and.returnValue(
+        of({ success: true, data: [] }),
+      );
       const whatsappCheckout = spyOn(TestBed.inject(CheckoutService), 'whatsappCheckout').and.returnValue(
         of({
           success: true,
@@ -353,6 +356,19 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
       expect(decodeURIComponent(url)).toContain('*Pedido:* ORD-5');
       expect(navigate).not.toHaveBeenCalledWith(['/checkout'], jasmine.anything());
       expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-5']);
+    });
+
+    it('r4 n2: en /cart el layout no monta su pedido directo (la página ya tiene el suyo)', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      await render('/cart');
+      expect(waButton()).not.toBeNull();
+      expect(el.querySelector('app-whatsapp-direct-checkout')).toBeNull();
+    });
+
+    it('r4 n2: fuera de /cart el layout sí lo monta (atiende la barra)', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      await render('/catalog');
+      expect(el.querySelectorAll('app-whatsapp-direct-checkout').length).toBe(1);
     });
 
     it('con número pero sin activar: no aparece', async () => {

@@ -1,4 +1,4 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { Injectable, Signal, computed, signal, untracked } from '@angular/core';
 import { Subject } from 'rxjs';
 
 /**
@@ -6,6 +6,12 @@ import { Subject } from 'rxjs';
  * «Agregar a la orden», en restaurantes y en comercios.
  */
 export const ADD_TO_ORDER_LABEL = 'Agregar a la orden';
+
+/** El pedido directo por WhatsApp vivo (`app-whatsapp-direct-checkout`). */
+export interface WhatsappDirectHost {
+    start(): void | Promise<void>;
+    readonly busy: Signal<boolean>;
+}
 
 /**
  * Coordina interacciones de UI globales del layout store-ecommerce.
@@ -43,6 +49,34 @@ export class StoreUiService {
     readonly bottom_bar_height = computed(() =>
         Math.max(0, ...this.bottom_bars().values()),
     );
+
+    /**
+     * PR #2011 r4 n2: un solo pedido directo por WhatsApp (y un solo modal
+     * de datos del invitado) montado a la vez: el del layout o, en `/cart`,
+     * el de la página. El vivo se registra aquí y la barra del carrito lo
+     * usa por este medio.
+     */
+    private readonly whatsapp_direct = signal<WhatsappDirectHost | null>(null);
+
+    /** Hay un pedido por WhatsApp en curso (deshabilita sus botones). */
+    readonly whatsappDirectBusy = computed(
+        () => this.whatsapp_direct()?.busy() ?? false,
+    );
+
+    /** Registra el pedido directo vivo; devuelve cómo darlo de baja. */
+    registerWhatsappDirect(host: WhatsappDirectHost): () => void {
+        untracked(() => this.whatsapp_direct.set(host));
+        return () => {
+            if (untracked(this.whatsapp_direct) === host) {
+                this.whatsapp_direct.set(null);
+            }
+        };
+    }
+
+    /** «Finalizar por WhatsApp»: crea la orden y abre el chat de la tienda. */
+    startWhatsappDirect(): void {
+        void this.whatsapp_direct()?.start();
+    }
 
     setBottomBarHeight(bar: object, height: number): void {
         if ((this.bottom_bars().get(bar) ?? 0) === height) return;

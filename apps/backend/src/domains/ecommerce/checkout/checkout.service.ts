@@ -3708,6 +3708,33 @@ export class CheckoutService {
     return { url, expires_at, content_type: head?.contentType ?? null };
   }
 
+  /**
+   * El pedido directo por WhatsApp pide retiro en tienda (su tarifa o su
+   * método es `pickup`). Solo decide si se omite la dirección principal; la
+   * validación de tarifa/método por tienda sigue más abajo.
+   */
+  private async isPickupShippingRequest(
+    dto: Pick<WhatsappCheckoutDto, 'shipping_rate_id' | 'shipping_method_id'>,
+  ): Promise<boolean> {
+    if (dto.shipping_rate_id) {
+      const rate = await this.store_prisma.shipping_rates.findFirst({
+        where: { id: dto.shipping_rate_id, is_active: true },
+        include: { shipping_method: true },
+      });
+      return (
+        !!rate?.shipping_method &&
+        deriveDeliveryType(rate.shipping_method.type) === 'pickup'
+      );
+    }
+    if (dto.shipping_method_id) {
+      const method = await this.store_prisma.shipping_methods.findFirst({
+        where: { id: dto.shipping_method_id, is_active: true },
+      });
+      return !!method && deriveDeliveryType(method.type) === 'pickup';
+    }
+    return false;
+  }
+
   async whatsappCheckout(dto: WhatsappCheckoutDto) {
     await this.assertGuestCheckoutAllowed();
 
@@ -3770,13 +3797,14 @@ export class CheckoutService {
 
       // La dirección del pedido es la que eligió el comprador (el envío por
       // distancia se cotiza hasta ella): la guardada elegida, si no la nueva
-      // en línea y, solo sin ninguna de las dos, la principal.
+      // en línea y, solo sin ninguna de las dos, la principal. Un pedido de
+      // retiro en tienda no lleva la principal (PR #2011 r4 n3).
       // addresses is scoped by store_id + user_id automatically
       const saved_address = dto.shipping_address_id
         ? await this.prisma.addresses.findFirst({
             where: { id: dto.shipping_address_id },
           })
-        : dto.shipping_address
+        : dto.shipping_address || (await this.isPickupShippingRequest(dto))
           ? null
           : await this.prisma.addresses.findFirst({
               where: { is_primary: true, type: 'shipping' },

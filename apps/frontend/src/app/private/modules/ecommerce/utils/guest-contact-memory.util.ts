@@ -8,7 +8,9 @@ import type { GuestCheckoutData } from '../components/guest-checkout-data-modal/
  *
  * Vence a los {@link GUEST_CONTACT_TTL_DAYS} días desde que se guardó y se
  * borra al iniciar o cerrar sesión (`CartService`). Antes de pedir con lo
- * recordado, el botón de WhatsApp pregunta «¿Eres tú?» (equipo compartido).
+ * recordado, el botón de WhatsApp lo muestra y pregunta «¿Eres tú?» (equipo
+ * compartido); «No soy <nombre>» lo olvida. Cada vez que alguien escribe sus
+ * datos, lo recordado se reemplaza entero por lo suyo.
  */
 export const GUEST_CONTACT_STORAGE_KEY = 'vendix_guest_contact';
 
@@ -63,21 +65,25 @@ export function readGuestContact(now: number = Date.now()): GuestContact {
   }
 }
 
-/** Recuerda lo que el comprador escribió; lo vacío no borra lo anterior. */
+/**
+ * Recuerda lo que el comprador escribió, y SOLO eso (PR #2011 r4 M1).
+ *
+ * Lo guardado se REEMPLAZA completo, nunca se funde con lo anterior: en un
+ * equipo compartido, si B escribe su nombre y teléfono sin correo, el correo
+ * (o el apellido) de A no puede quedar pegado a los datos de B, porque el
+ * servidor asocia la orden al cliente por correo. Lo escrito siempre manda.
+ * Si no se escribió nada utilizable, lo recordado no se toca.
+ */
 export function rememberGuestContact(
   data: GuestCheckoutData | null | undefined,
 ): void {
   if (!data) return;
-  const next: GuestContact = { ...readGuestContact() };
-  let changed = false;
+  const next: GuestContact = {};
   for (const key of FIELDS) {
     const value = data[key]?.trim();
-    if (value) {
-      next[key] = value;
-      changed = true;
-    }
+    if (value) next[key] = value;
   }
-  if (!changed) return;
+  if (Object.keys(next).length === 0) return;
   try {
     localStorage.setItem(
       GUEST_CONTACT_STORAGE_KEY,
@@ -97,11 +103,23 @@ export function forgetGuestContact(): void {
   }
 }
 
-/** «Ana Pérez · 300•••4567» para confirmar sin mostrar el número completo. */
+/**
+ * «Ana Pérez · 300•••4567 · a•••@correo.com» para confirmar sin mostrar los
+ * datos completos. Incluye TODO lo que viajaría en el pedido (r4 M1): nada
+ * recordado se envía sin que el comprador lo haya visto.
+ */
 export function describeGuestContact(data: GuestContact): string {
   const name = `${data.first_name ?? ''} ${data.last_name ?? ''}`.trim();
   const digits = (data.phone ?? '').replace(/\D/g, '');
   const phone =
     digits.length >= 7 ? `${digits.slice(0, 3)}•••${digits.slice(-4)}` : '';
-  return [name, phone].filter(Boolean).join(' · ');
+  return [name, phone, maskEmail(data.email)].filter(Boolean).join(' · ');
+}
+
+/** «ana@correo.com» → «a•••@correo.com». */
+function maskEmail(email: string | null | undefined): string {
+  const value = (email ?? '').trim();
+  const at = value.indexOf('@');
+  if (at < 1) return '';
+  return `${value[0]}•••${value.slice(at)}`;
 }

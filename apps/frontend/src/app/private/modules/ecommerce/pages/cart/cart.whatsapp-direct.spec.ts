@@ -111,8 +111,14 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
           },
         },
         { provide: StoreSettingsService, useValue: { getSettings: () => of({ data: {} }) } },
-        { provide: CheckoutService, useValue: { whatsappCheckout } },
-        { provide: StoreUiService, useValue: { openLoginModal } },
+        {
+          provide: CheckoutService,
+          useValue: { whatsappCheckout, getDeliveryOptions: () => of({ success: true, data: [] }) },
+        },
+        {
+          provide: StoreUiService,
+          useValue: { openLoginModal, registerWhatsappDirect: () => () => undefined },
+        },
         {
           provide: CurrencyFormatService,
           useValue: {

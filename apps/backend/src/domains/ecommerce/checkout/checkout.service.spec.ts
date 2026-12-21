@@ -3666,6 +3666,21 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create.mock.calls[0][0].data.shipping_address_id).toBe(PRIMARY.id);
     });
 
+    it('r4 n3: con sesión, retiro en tienda sin dirección → no pega la principal', async () => {
+      storePrisma.shipping_methods.findFirst.mockResolvedValue({
+        id: 9, type: 'pickup', store_id: STORE_ID, is_active: true,
+      });
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_method_id: 9,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBeNull();
+      expect(data.shipping_address_snapshot ?? null).toBeNull();
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalled();
+    });
+
     it('dirección guardada ajena o inexistente → error, sin crear la orden', async () => {
       await expect(
         service.whatsappCheckout({

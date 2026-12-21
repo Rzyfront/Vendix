@@ -75,6 +75,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
           label="Finalizar por WhatsApp"
           testId="cart-bar-whatsapp"
           [disabled]="itemCount() === 0"
+          [loading]="whatsappBusy()"
           (pressed)="onWhatsapp()"
         />
       }
@@ -127,7 +128,8 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
         <app-button
           variant="success"
           [fullWidth]="true"
-          [disabled]="itemCount() === 0"
+          [disabled]="itemCount() === 0 || whatsappBusy()"
+          [loading]="whatsappBusy()"
           data-testid="cart-bar-sheet-whatsapp"
           customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
           (clicked)="closeDetail(); onWhatsapp()"
@@ -202,6 +204,8 @@ export class CartBarComponent {
   readonly requiresRegistration = input<boolean>(false);
   /** La tienda permite terminar el pedido por WhatsApp. */
   readonly whatsappEnabled = input<boolean>(false);
+  /** Pedido por WhatsApp en curso: carga visible y sin repetir (r4 n1). */
+  readonly whatsappBusy = input<boolean>(false);
   /** Ajuste `ecommerce.checkout.show_tax_breakdown` (oculto por defecto). */
   readonly showTaxes = input<boolean>(false);
   /** Tope por producto de la tienda (`null` = sin tope). */

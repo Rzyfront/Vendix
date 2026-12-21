@@ -27,10 +27,16 @@ import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component'
       [attr.data-testid]="testId()"
       [attr.aria-label]="label()"
       [title]="label()"
-      [disabled]="disabled()"
+      [disabled]="disabled() || loading()"
+      [attr.aria-busy]="loading() ? 'true' : null"
+      [class.wa-bar-button--loading]="loading()"
       (click)="pressed.emit()"
     >
-      <app-whatsapp-logo [size]="20" />
+      @if (loading()) {
+        <span class="wa-bar-button__spinner" aria-hidden="true"></span>
+      } @else {
+        <app-whatsapp-logo [size]="20" />
+      }
       <span class="wa-bar-button__label">WhatsApp</span>
     </button>
   `,
@@ -88,6 +94,33 @@ import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component'
         box-shadow: none;
       }
 
+      /* En curso: se ve ocupado, no apagado como «deshabilitado». */
+      .wa-bar-button--loading:disabled {
+        opacity: 0.85;
+        cursor: progress;
+      }
+
+      .wa-bar-button__spinner {
+        width: 20px;
+        height: 20px;
+        border: 2px solid currentColor;
+        border-right-color: transparent;
+        border-radius: 50%;
+        animation: wa-bar-spin 0.8s linear infinite;
+      }
+
+      @keyframes wa-bar-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .wa-bar-button__spinner {
+          animation-duration: 2.4s;
+        }
+      }
+
       .wa-bar-button__label {
         display: none;
       }
@@ -112,5 +145,7 @@ export class WhatsappBarButtonComponent {
   readonly label = input.required<string>();
   readonly testId = input<string | null>(null);
   readonly disabled = input(false);
+  /** Pedido en curso: spinner, `aria-busy` y sin nuevos toques. */
+  readonly loading = input(false);
   readonly pressed = output<void>();
 }

@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { Observable } from 'rxjs';
+import { Observable, catchError, map, of, switchMap } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
@@ -17,6 +17,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CartService } from '../../services/cart.service';
 import {
   CheckoutService,
+  DeliveryOption,
   GuestCheckoutCustomer,
   WhatsappCheckoutResponse,
 } from '../../services/checkout.service';
@@ -71,6 +72,12 @@ export class WhatsappDirectCheckoutComponent {
   /** Orden en curso (evita doble pedido por doble toque). */
   readonly busy = signal(false);
 
+  constructor() {
+    // La instancia viva (layout, o la página en `/cart`) atiende también la
+    // barra del carrito (r4 n2).
+    this.destroyRef.onDestroy(this.storeUi.registerWhatsappDirect(this));
+  }
+
   async start(): Promise<void> {
     if (this.busy()) return;
     const authenticated = this.auth.isAuthenticated();
@@ -90,8 +97,10 @@ export class WhatsappDirectCheckoutComponent {
     if (!authenticated) {
       // Rafael 23:44: si ya dio nombre y teléfono (compra anterior, el modal
       // de esta sesión o «Tus datos» del checkout), no se vuelve a preguntar.
-      // r3 m3: antes de pedir con lo recordado, un toque «¿Eres tú?» (equipo
-      // compartido). «No soy yo» lo olvida y pide los datos en blanco.
+      // r3 m3 / r4 M1: antes de pedir con lo recordado se MUESTRA todo lo
+      // que viajaría (nombre, teléfono y correo enmascarados) y se pregunta
+      // «¿Eres tú?» (equipo compartido). «No soy <nombre>» lo olvida y pide
+      // los datos en blanco: nunca se pide con datos de otro sin verlos.
       const known = readGuestContact();
       if (hasGuestNameAndPhone(known)) {
         this.busy.set(true);
@@ -99,7 +108,7 @@ export class WhatsappDirectCheckoutComponent {
           title: '¿Pedir con estos datos?',
           message: `Enviaremos tu pedido por WhatsApp a nombre de ${describeGuestContact(known)}.`,
           confirmText: 'Sí, soy yo',
-          cancelText: 'No soy yo',
+          cancelText: `No soy ${known.first_name}`,
         });
         this.busy.set(false);
         if (itsMe) {
@@ -139,31 +148,53 @@ export class WhatsappDirectCheckoutComponent {
   private placeOrder(guest: GuestCheckoutData | null): void {
     const items = toWhatsappItems(this.cartService.cart()?.items);
     if (items.length === 0) return;
-    // Sin dirección ni tarifa (pedido directo desde el carrito/su barra):
-    // con productos para enviar, el chat dice «Envío por definir» y «Total
-    // (sin envío)»; nunca un «Total» que parezca final (r3 M2).
-    const pendingShipping = this.cartService.hasPhysicalItems();
+    const physical = this.cartService.hasPhysicalItems();
 
     this.busy.set(true);
-    this.checkoutService
-      .whatsappCheckout({
-        items,
-        guest_customer: this.toGuestCustomer(guest),
-        ...(guest?.contact_consent !== undefined
-          ? { contact_consent: guest.contact_consent }
-          : {}),
-        ...(guest?.smart_ads_consent !== undefined
-          ? { smart_ads_consent: guest.smart_ads_consent }
-          : {}),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    // r4 m3: si la tienda SOLO ofrece recoger en tienda, el pedido sale con
+    // ese método y el chat dice «Recoger en tienda» con su total. Si no (o si
+    // no se pudo saber), sin dirección ni tarifa: con productos para enviar,
+    // «Envío por definir» y «Total (sin envío)»; nunca un «Total» que parezca
+    // final (r3 M2).
+    const pickupOnly$ = physical
+      ? this.checkoutService.getDeliveryOptions().pipe(
+          map((response) =>
+            response.success ? onlyPickupMethod(response.data) : null,
+          ),
+          catchError(() => of(null)),
+        )
+      : of(null);
+
+    pickupOnly$
+      .pipe(
+        switchMap((pickup) =>
+          this.checkoutService
+            .whatsappCheckout({
+              items,
+              ...(pickup ? { shipping_method_id: pickup.method_id } : {}),
+              guest_customer: this.toGuestCustomer(guest),
+              ...(guest?.contact_consent !== undefined
+                ? { contact_consent: guest.contact_consent }
+                : {}),
+              ...(guest?.smart_ads_consent !== undefined
+                ? { smart_ads_consent: guest.smart_ads_consent }
+                : {}),
+            })
+            .pipe(map((response) => ({ response, pickup }))),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (response) => {
+        next: ({ response, pickup }) => {
           this.busy.set(false);
           if (!response.success) return;
+          const options = this.messageOptions(response.data, guest);
           this.message.send(response.data, {
-            ...this.messageOptions(response.data, guest),
-            pendingShipping,
+            ...options,
+            ...(pickup
+              ? { deliveryLines: ['*Entrega:* Recoger en tienda'] }
+              : {}),
+            pendingShipping: physical && !pickup,
           });
           this.afterOrder(response.data);
         },
@@ -235,4 +266,15 @@ export class WhatsappDirectCheckoutComponent {
       document_number: data.document_number,
     };
   }
+}
+
+/** El único modo de entrega de la tienda es recoger: su método; si no, null. */
+function onlyPickupMethod(
+  options: DeliveryOption[] | null | undefined,
+): DeliveryOption | null {
+  const list = options ?? [];
+  if (list.length === 0 || list.some((o) => o.delivery_type !== 'pickup')) {
+    return null;
+  }
+  return list[0];
 }

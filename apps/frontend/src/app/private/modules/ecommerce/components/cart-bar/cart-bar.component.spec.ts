@@ -206,6 +206,21 @@ describe('CartBarComponent', () => {
     expect(buttons[0]!.getAttribute('aria-label')).toBe('Finalizar por WhatsApp');
   });
 
+  it('r4 n1: con un pedido por WhatsApp en curso el botón de la barra se ve cargando y no emite otro', async () => {
+    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true, whatsappBusy: true });
+    const emitted: string[] = [];
+    fixture.componentInstance.whatsapp.subscribe(() => emitted.push('whatsapp'));
+    const button = fixture.nativeElement.querySelector(
+      '[data-testid="cart-bar-whatsapp"]',
+    ) as HTMLButtonElement;
+
+    expect(button.disabled).toBeTrue();
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.querySelector('.wa-bar-button__spinner')).not.toBeNull();
+    button.click();
+    expect(emitted).toEqual([]);
+  });
+
   it('sin WhatsApp activo no hay botón de WhatsApp ni en la barra ni en el detalle', async () => {
     const fixture = await render({ cart: cart([item()]), whatsappEnabled: false });
     expect(fixture.nativeElement.querySelector('[data-testid="cart-bar-whatsapp"]')).toBeNull();

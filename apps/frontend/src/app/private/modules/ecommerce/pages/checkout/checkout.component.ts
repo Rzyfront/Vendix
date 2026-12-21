@@ -3790,7 +3790,7 @@ export class CheckoutComponent implements OnInit {
       this.toast.warning(message, 'Revisa tus datos');
       return;
     }
-    this.submitDirectWhatsappOrder();
+    void this.submitDirectWhatsappOrder();
   }
 
   /** El pedido en curso cabe en el pedido directo (`POST /whatsapp`). */
@@ -3836,8 +3836,13 @@ export class CheckoutComponent implements OnInit {
    *   envío)»: nunca un total que parezca final sin el domicilio.
    * - Recoger: viaja el método de retiro.
    * - Sin modo de entrega elegido: se pide antes de crear la orden.
+   *
+   * r4 m1: como «Continuar» (`nextStep`), si la dirección cambió desde la
+   * última cotización (o no hay tarifa elegida) se recotiza ANTES de decidir
+   * entre tarifa y «envío por asignar»: la orden nunca sale con la tarifa o
+   * zona de la dirección anterior.
    */
-  private submitDirectWhatsappOrder(): void {
+  private async submitDirectWhatsappOrder(): Promise<void> {
     const physical = !this.cartHasOnlyServices;
     const delivery = this.selected_delivery();
     if (physical && delivery !== 'home' && delivery !== 'pickup') {
@@ -3864,12 +3869,38 @@ export class CheckoutComponent implements OnInit {
         return;
       }
       address = resolved;
+      const key = this.currentAddressKey();
+      if (
+        key &&
+        (key !== this.shipping_quote_key() ||
+          this.selected_shipping_option_id == null)
+      ) {
+        this.is_submitting.set(true);
+        try {
+          await this.refreshShippingQuote(key);
+        } finally {
+          this.is_submitting.set(false);
+        }
+        if (this.shipping_quote_failed()) {
+          this.error_message.set(
+            'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.',
+          );
+          return;
+        }
+      }
       if (this.selected_shipping_method_id == null) {
         this.submitWhatsappFallbackOrder();
         return;
       }
     }
     const inlineAddress = address.shipping_address;
+    // r4 n3: recoger sin método cotizado aún → el método de retiro de la
+    // tienda, para que la orden nunca salga sin forma de entrega.
+    const pickupMethodId =
+      physical && delivery === 'pickup' && this.selected_shipping_method_id == null
+        ? (this.delivery_options().find((o) => o.delivery_type === 'pickup')
+            ?.method_id ?? null)
+        : null;
 
     const request: WhatsappCheckoutRequest = {
       notes: this.notes() || undefined,
@@ -3879,7 +3910,9 @@ export class CheckoutComponent implements OnInit {
             shipping_method_id: this.selected_shipping_method_id,
             shipping_rate_id: this.selected_shipping_option_id ?? undefined,
           }
-        : {}),
+        : pickupMethodId != null
+          ? { shipping_method_id: pickupMethodId }
+          : {}),
       ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
       ...(address.shipping_address_id != null
         ? { shipping_address_id: address.shipping_address_id }

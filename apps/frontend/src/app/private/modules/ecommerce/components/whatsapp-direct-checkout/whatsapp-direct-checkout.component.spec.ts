@@ -13,7 +13,10 @@ import { StoreUiService } from '../../services/store-ui.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { GuestCheckoutDataModalComponent } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { WhatsappDirectCheckoutComponent } from './whatsapp-direct-checkout.component';
-import { GUEST_CONTACT_STORAGE_KEY } from '../../utils/guest-contact-memory.util';
+import {
+  GUEST_CONTACT_STORAGE_KEY,
+  rememberGuestContact,
+} from '../../utils/guest-contact-memory.util';
 
 /**
  * Como comprador de la tienda en línea, al tocar el botón de WhatsApp del
@@ -29,6 +32,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
   let clearAllCart: jasmine.Spy;
   let openLoginModal: jasmine.Spy;
   let confirm: jasmine.Spy;
+  let getDeliveryOptions: jasmine.Spy;
   let toast: ToastService;
 
   const order = {
@@ -64,6 +68,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     customer?: unknown;
     physical?: boolean;
     itsMe?: boolean;
+    deliveryOptions?: unknown[];
   } = {}) => {
     const authenticated = opts.authenticated ?? false;
     const cart = { id: 1, items: opts.items ?? [line()] };
@@ -73,6 +78,15 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     clearAllCart = jasmine.createSpy('clearAllCart').and.returnValue(undefined);
     openLoginModal = jasmine.createSpy('openLoginModal');
     confirm = jasmine.createSpy('confirm').and.resolveTo(opts.itsMe ?? true);
+    getDeliveryOptions = jasmine.createSpy('getDeliveryOptions').and.returnValue(
+      of({
+        success: true,
+        data: opts.deliveryOptions ?? [
+          { method_id: 1, method_name: 'Domicilio', delivery_type: 'home_delivery' },
+          { method_id: 2, method_name: 'Recoger', delivery_type: 'pickup' },
+        ],
+      }),
+    );
     TestBed.configureTestingModule({
       imports: [WhatsappDirectCheckoutComponent],
       providers: [
@@ -109,8 +123,11 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
             clearAllCart,
           },
         },
-        { provide: CheckoutService, useValue: { whatsappCheckout } },
-        { provide: StoreUiService, useValue: { openLoginModal } },
+        { provide: CheckoutService, useValue: { whatsappCheckout, getDeliveryOptions } },
+        {
+          provide: StoreUiService,
+          useValue: { openLoginModal, registerWhatsappDirect: () => () => undefined },
+        },
         { provide: DialogService, useValue: { confirm } },
         {
           provide: CurrencyFormatService,
@@ -171,6 +188,39 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     );
     expect(sentText().startsWith('Hola, soy *Luis Gómez*!')).toBeTrue();
     expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-abc']);
+  });
+
+  it('r4 M1 · la confirmación muestra el correo recordado y ofrece «No soy <nombre>»', async () => {
+    okClipboard();
+    remember({ first_name: 'Luis', phone: '3001112233', email: 'luis@correo.com' });
+    await render();
+    void cmp.start();
+    await flush();
+
+    const args = confirm.calls.mostRecent().args[0];
+    expect(args.message).toContain('Luis · 300•••2233 · l•••@correo.com');
+    expect(args.message).not.toContain('luis@correo.com');
+    expect(args.cancelText).toBe('No soy Luis');
+  });
+
+  it('r4 M1 · dos personas en el mismo celular: el pedido de la segunda va SOLO con sus datos', async () => {
+    okClipboard();
+    // A compró con correo y apellido.
+    rememberGuestContact({ first_name: 'Ana', last_name: 'Pérez', phone: '3001111111', email: 'a@x.com' });
+    // B llena «Tus datos» con su nombre y teléfono, sin correo ni apellido.
+    rememberGuestContact({ first_name: 'Beto', phone: '3002222222', email: '', last_name: '' });
+    await render();
+    void cmp.start();
+    await flush();
+
+    expect(confirm.calls.mostRecent().args[0].message).toContain('Beto · 300•••2222');
+    expect(confirm.calls.mostRecent().args[0].message).not.toContain('@');
+    const guest = whatsappCheckout.calls.mostRecent().args[0].guest_customer;
+    expect(guest).toEqual(
+      jasmine.objectContaining({ first_name: 'Beto', phone: '3002222222' }),
+    );
+    expect(guest.email).toBeUndefined();
+    expect(guest.last_name).toBeUndefined();
   });
 
   it('r3 m3 · «No soy yo»: olvida lo recordado, abre la ventana en blanco y no crea la orden', async () => {
@@ -269,6 +319,33 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(navigate).toHaveBeenCalledWith(['/account/orders', 41]);
   });
 
+  it('r4 m3 · tienda solo con retiro: el pedido va con ese método y dice «Recoger en tienda» con su total', async () => {
+    okClipboard();
+    await render({
+      authenticated: true,
+      deliveryOptions: [{ method_id: 7, method_name: 'Recoger', delivery_type: 'pickup' }],
+    });
+    void cmp.start();
+    await flush();
+
+    expect(whatsappCheckout.calls.mostRecent().args[0].shipping_method_id).toBe(7);
+    const text = sentText();
+    expect(text).toContain('*Entrega:* Recoger en tienda');
+    expect(text).toContain('*Total:* $3104000');
+    expect(text).not.toContain('por definir');
+  });
+
+  it('r4 m3 · si no se pueden leer las formas de entrega, sigue como «Envío por definir»', async () => {
+    okClipboard();
+    await render({ authenticated: true });
+    getDeliveryOptions.and.returnValue(throwError(() => new Error('offline')));
+    void cmp.start();
+    await flush();
+
+    expect(whatsappCheckout.calls.mostRecent().args[0].shipping_method_id).toBeUndefined();
+    expect(sentText()).toContain('*Envío:* por definir con la tienda');
+  });
+
   it('r3 M2 · solo servicios (sin envío): el total sí es final', async () => {
     okClipboard();
     await render({ authenticated: true, physical: false });
@@ -276,6 +353,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     await flush();
     expect(sentText()).toContain('*Total:* $3104000');
     expect(sentText()).not.toContain('por definir');
+    expect(getDeliveryOptions).not.toHaveBeenCalled();
   });
 
   it('invitado: primero pide sus datos; con ellos crea la orden, abre WhatsApp y lo lleva a su pedido', async () => {
