@@ -65,6 +65,18 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
     expect(self.refreshOrder).toHaveBeenCalled();
   });
 
+  it('petición vieja (la línea ya cambió): avisa que no se canceló nada, sin éxito ni comanda', () => {
+    const { self, pending } = build(4);
+    self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });
+    proto.submitItemCancellation.call(self, { reason: 'Eran 2', destination: 'waste', quantity: 2 });
+    pending[0].next({ id: 30, item_cancel_stale: true });
+
+    expect(self.toastService.success).not.toHaveBeenCalled();
+    expect(self.toastService.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('no se canceló nada'));
+    expect(self.kitchenTicketPrint.printCorrection).not.toHaveBeenCalled();
+    expect(self.refreshOrder).toHaveBeenCalled();
+  });
+
   it('doble clic: con una cancelación en vuelo no se envía otra', () => {
     const { self } = build(4);
     self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });

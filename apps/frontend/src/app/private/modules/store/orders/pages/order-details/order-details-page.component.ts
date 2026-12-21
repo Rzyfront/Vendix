@@ -8359,6 +8359,16 @@ export class OrderDetailsPageComponent {
       next: (response: unknown) => {
         inFlight.set(null);
         this.closeItemCancellationModal();
+        const result = response as {
+          kitchen_correction_ticket_ids?: number[];
+          item_cancel_stale?: boolean;
+        } | null;
+        // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
+        if (result?.item_cancel_stale) {
+          this.toastService.warning('La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.');
+          this.refreshOrder();
+          return;
+        }
         this.toastService.success(
           target.mode === 'reverse'
             ? 'Entrega reversada'
@@ -8367,10 +8377,7 @@ export class OrderDetailsPageComponent {
               : 'Plato cancelado',
         );
         // QUI-1333 — la comanda ya impresa cambió: sale la de corrección.
-        this.kitchenTicketPrint.printCorrection(
-          (response as { kitchen_correction_ticket_ids?: number[] } | null)
-            ?.kitchen_correction_ticket_ids,
-        );
+        this.kitchenTicketPrint.printCorrection(result?.kitchen_correction_ticket_ids);
         this.refreshOrder();
       },
       error: (err: unknown) => {

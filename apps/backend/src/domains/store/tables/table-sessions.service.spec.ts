@@ -3354,6 +3354,21 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(view.kitchen_correction_ticket_ids).toEqual([77]);
     });
 
+    it('QUI-1333: una petición vieja llega a la mesa marcada (no se canceló nada)', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
+      (orderFlowService as any).cancelOrderItem = jest
+        .fn()
+        .mockResolvedValue({ id: 9001, item_cancel_stale: true });
+
+      const view = await service.cancelOrderItem(83, 501, 'doble clic', undefined, {
+        quantity: 2,
+        expectedQuantity: 4,
+      });
+
+      expect(view.item_cancel_stale).toBe(true);
+      expect('kitchen_correction_ticket_ids' in view).toBe(false);
+    });
+
     it('QUI-1333: sin comandas de corrección la vista de la mesa no cambia de forma', async () => {
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
       (orderFlowService as any).cancelOrderItem = jest.fn().mockResolvedValue({ id: 9001 });

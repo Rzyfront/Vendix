@@ -404,8 +404,11 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
 
   it('idempotencia: doble clic con la misma cantidad vista cancela una sola vez', async () => {
     const ctx = build();
-    await cancel(ctx, 2, 4);
-    await cancel(ctx, 2, 4); // la línea ya tiene 2, no 4
+    const first: any = await cancel(ctx, 2, 4);
+    const second: any = await cancel(ctx, 2, 4); // la línea ya tiene 2, no 4
+    expect(first.item_cancel_stale).toBeUndefined();
+    // La segunda no hizo nada: el cliente lo sabe y no anuncia otro éxito.
+    expect(second.item_cancel_stale).toBe(true);
     expect(ctx.line.quantity).toBe(2);
     expect(ctx.tx.order_items.update).toHaveBeenCalledTimes(1);
     expect(ctx.history.record).toHaveBeenCalledTimes(1);
@@ -421,14 +424,16 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       reason: 'motivo',
     });
     expect(effects.alreadyCancelled).toBe(true);
+    expect(effects.stale).toBe(true);
     expect(ctx.tx.order_items.update).not.toHaveBeenCalled();
   });
 
   it('«Cancelar todas» con una cantidad vista que ya cambió no cancela la línea', async () => {
     const ctx = build();
     ctx.line.quantity = 2; // otro equipo ya canceló 2
-    await cancel(ctx, 4, 4);
+    const view: any = await cancel(ctx, 4, 4);
     expect(ctx.line.cancelled_at).toBeNull();
+    expect(view.item_cancel_stale).toBe(true);
   });
 
   it('parcial sin la cantidad vista se rechaza (un reintento cancelaría de más)', async () => {

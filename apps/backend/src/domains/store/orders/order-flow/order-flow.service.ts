@@ -334,6 +334,8 @@ export interface OrderItemCancelEffects {
   correctionTicketIds?: number[];
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
+  /** QUI-1333 — la línea cambió antes de aplicar la petición: nada se escribió. */
+  stale?: boolean;
 }
 
 export type ConsumedLeafDisposition = {
@@ -6718,7 +6720,9 @@ export class OrderFlowService {
       opts.quantity,
       opts.expectedQuantity,
     );
-    if (partialUnits === 'stale') return this.getOrder(orderId);
+    if (partialUnits === 'stale') {
+      return { ...(await this.getOrder(orderId)), item_cancel_stale: true as const };
+    }
 
     // 3b/4. Entregado, organización, motivo y tipo de cancelación (mismo
     //    orden de guardas que siempre).
@@ -6781,7 +6785,13 @@ export class OrderFlowService {
       return result;
     }, { timeout: 20_000, maxWait: 5_000 });
 
-    if (effects.alreadyCancelled) return this.getOrder(orderId);
+    if (effects.alreadyCancelled) {
+      // QUI-1333 — petición vieja (doble clic u otro equipo): el cliente
+      // avisa que no se canceló nada en vez de dar el éxito por hecho.
+      return effects.stale
+        ? { ...(await this.getOrder(orderId)), item_cancel_stale: true as const }
+        : this.getOrder(orderId);
+    }
     await this.runOrderItemCancelEffectsAfterCommit(
       orderId,
       orderItemId,
@@ -7143,6 +7153,7 @@ export class OrderFlowService {
       preparedDisposition: null,
       preparedLeaves: [],
       preparedStockAfterCommit: [],
+      stale: true,
     };
   }
 

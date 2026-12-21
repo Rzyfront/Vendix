@@ -1040,6 +1040,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
 
       expect(printCorrection).toHaveBeenCalledOnceWith([55]);
     });
+
+    it('QUI-1333: petición vieja: avisa que no se canceló nada y no imprime', () => {
+      const prepared = item(1, false);
+      component.session.set(session([prepared]));
+      component.openItemCancellationModal(prepared);
+      const printCorrection = spyOn((component as any).kitchenTicketPrint, 'printCorrection');
+      api.cancelOrderItem.and.returnValue(of({ ...session([prepared]), item_cancel_stale: true }));
+
+      component.onCancellationConfirmed({ reason: 'Cliente pidió menos', destination: 'reuse' });
+
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('no se canceló nada'));
+      expect(printCorrection).not.toHaveBeenCalled();
+    });
   });
 
   describe('QUI-1303: después de cobrar desde la mesa', () => {

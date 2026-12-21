@@ -1678,6 +1678,11 @@ export class TableSessionPageComponent implements OnInit {
           this.cancellationTarget.set(null);
           this.applyServerSession(s);
           this.seedKitchenStateFromOrder(s);
+          // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
+          if (s.item_cancel_stale) {
+            this.toastService.warning('La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.');
+            return;
+          }
           this.kitchenTicketPrint.printCorrection(s.kitchen_correction_ticket_ids);
           this.toastService.success(
             partial
