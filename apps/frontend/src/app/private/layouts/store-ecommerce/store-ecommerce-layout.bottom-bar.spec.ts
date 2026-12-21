@@ -10,6 +10,7 @@ import { AuthFacade, TenantFacade } from '../../../core/store';
 import { CurrencyFormatService } from '../../../shared/pipes/currency';
 import { StoreBottomBarComponent } from '../../modules/ecommerce/components/store-bottom-bar/store-bottom-bar.component';
 import { CartService } from '../../modules/ecommerce/services/cart.service';
+import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
 import { TableContextService } from '../../modules/ecommerce/services/table-context.service';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreEcommerceLayoutComponent } from './store-ecommerce-layout.component';
@@ -267,6 +268,26 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(cta.disabled).toBeTrue();
     await goTo('/catalog');
     expect(el.querySelector('app-cart-bar')).toBeNull();
+  });
+
+  // Hotfix 21-dic, 03:00 (Rafael): en un servicio con reserva la barra vacía
+  // NO sale (se agenda, no se pide), como antes; con algo en el pedido sí.
+  it('servicio con reserva: sin pedido no hay barra; con pedido sí', async () => {
+    await render('/products/masaje-relajante', 0);
+    // El detalle avisa al cargar el producto que es un servicio con reserva.
+    TestBed.inject(StoreUiService).setProductDetailBookable(true);
+    await settle();
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+    TestBed.inject(StoreUiService).setProductDetailBookable(false);
+  });
+
+  it('servicio con reserva con algo en el pedido: la barra sí sale', async () => {
+    await render('/products/masaje-relajante', 1);
+    TestBed.inject(StoreUiService).setProductDetailBookable(true);
+    await settle();
+    expect(bars().length).toBe(1);
+    TestBed.inject(StoreUiService).setProductDetailBookable(false);
   });
 
   it('en el detalle, «Pedir» de la barra lleva al checkout', async () => {

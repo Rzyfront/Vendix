@@ -61,6 +61,20 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
       expect(host.querySelector('.btn-text app-icon')).withContext(name).toBeNull();
       expect(getComputedStyle(iconSlot).order).toBe('1');
 
+      // Hotfix 21-dic, 03:00: texto y flecha en UNA línea, también en un hueco
+      // estrecho (la flecha no baja a una segunda línea).
+      host.style.width = '90px';
+      const content = host.querySelector<HTMLElement>('.btn-content')!;
+      expect(getComputedStyle(content).flexWrap).toBe('nowrap');
+      expect(getComputedStyle(content).whiteSpace).toBe('nowrap');
+      const text = host.querySelector('.btn-text')!.getBoundingClientRect();
+      const icon = iconSlot.getBoundingClientRect();
+      expect(icon.left).withContext(name).toBeGreaterThanOrEqual(text.right - 1);
+      expect(Math.abs(icon.top + icon.height / 2 - (text.top + text.height / 2)))
+        .withContext(name)
+        .toBeLessThan(4);
+      host.style.width = '';
+
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
       inner.click();
       expect(navigate).toHaveBeenCalledWith(['/catalog']);

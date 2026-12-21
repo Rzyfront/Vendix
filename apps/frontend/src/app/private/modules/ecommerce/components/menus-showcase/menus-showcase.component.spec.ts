@@ -398,6 +398,8 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     expect(inner.className).not.toContain('btn-outline-border');
     // La flecha va por la propiedad del botón (slot de icono, a la derecha).
     expect((cta.componentInstance as ButtonComponent).iconPosition()).toBe('right');
+    // Misma altura que «Ver todas»: tamaño sm.
+    expect((cta.componentInstance as ButtonComponent).size()).toBe('sm');
     expect((cta.nativeElement as HTMLElement).querySelector('.btn-icon app-icon')).not.toBeNull();
     expect((cta.nativeElement as HTMLElement).querySelector('.btn-text app-icon')).toBeNull();
   });

@@ -267,11 +267,15 @@ export class StoreEcommerceLayoutComponent {
   readonly show_cart_mini_bar = computed<boolean>(() => {
     // La mesa por QR usa su propia barra (sin duplicar agregados).
     if (this.table_context.isActive()) return false;
+    const empty = (this.cart()?.item_count ?? 0) < 1;
     // Detalle de producto: la barra del pedido sale SIEMPRE, también con el
-    // carrito vacío y en escritorio, para que se sepa dónde ir a pagar.
-    if (this.is_product_detail()) return true;
+    // carrito vacío y en escritorio, para que se sepa dónde ir a pagar. Salvo
+    // un servicio con reserva con el carrito vacío: ahí se agenda, no se pide.
+    if (this.is_product_detail()) {
+      return !empty || !this.store_ui_service.product_detail_bookable();
+    }
     // Desde el primer producto (QUI-1227).
-    if ((this.cart()?.item_count ?? 0) < 1) return false;
+    if (empty) return false;
     const path = this.current_path();
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),

@@ -37,6 +37,7 @@ import {
 import { formatNextAvailableDetailed } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../../components/next-available-notice';
 import { AddProductOptions, CartService } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
 import { EcommerceReviewsService } from '../../services/reviews.service';
 import { TableContextService } from '../../services/table-context.service';
 import { PromotionsAnalyticsService } from '../../services/promotions-analytics.service';
@@ -1966,6 +1967,11 @@ export class ProductDetailComponent implements OnInit {
   private readonly storeSeoCleanup = inject(DestroyRef).onDestroy(() =>
     this.storeSeo.release(this.storeSeoOwner),
   );
+  // Hotfix 21-dic: el layout oculta la barra vacía en servicios con reserva.
+  private readonly storeUi = inject(StoreUiService);
+  private readonly storeUiCleanup = inject(DestroyRef).onDestroy(() =>
+    this.storeUi.setProductDetailBookable(false),
+  );
 
   private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -2782,6 +2788,7 @@ export class ProductDetailComponent implements OnInit {
         if (response.success && response.data) {
           const product = response.data;
           this.product.set(product);
+          this.storeUi.setProductDetailBookable(isBookableService(product));
           this.activeImageUrl.set(product.image_url);
           // Preselección de presentación AQUÍ, en el `next` de la carga, y no
           // en un `effect()`: escribir la señal desde un effect alimentaría

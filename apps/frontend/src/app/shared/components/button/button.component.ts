@@ -77,8 +77,12 @@ export type ButtonIconPosition = 'left' | 'right';
       }
 
       /* Contenido del botón - adaptativo */
+      /* Texto e icono SIEMPRE en una sola línea (sin salto): la altura queda
+         la del tamaño (h-8/h-9 en sm) aunque el ancho apriete. */
       .btn-content {
         display: flex;
+        flex-wrap: nowrap;
+        white-space: nowrap;
         align-items: center;
         justify-content: center;
         gap: 0.375rem;

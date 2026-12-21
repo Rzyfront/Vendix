@@ -326,6 +326,7 @@ export const LOADING_SKELETON_CARDS = 8;
           <div class="carta-cta">
             <app-button
               variant="primary"
+              size="sm"
               iconPosition="right"
               data-testid="carta-cta-btn"
               [routerLink]="['/cartas']"
@@ -356,6 +357,7 @@ export const LOADING_SKELETON_CARDS = 8;
             <div class="carta-cta">
               <app-button
                 variant="primary"
+                size="sm"
                 iconPosition="right"
                 data-testid="carta-cta-btn"
                 [routerLink]="['/cartas']"
