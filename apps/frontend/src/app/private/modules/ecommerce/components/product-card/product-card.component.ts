@@ -884,6 +884,14 @@ export class ProductCardComponent {
   readonly adding = signal(false);
 
   /**
+   * Momento del último agregado desde el botón. El carrito del invitado es
+   * local y termina en el acto, así que `adding` no alcanza a frenar un doble
+   * toque: un segundo toque dentro de `ADD_DEBOUNCE_MS` se ignora.
+   */
+  private last_add_at = Number.NEGATIVE_INFINITY;
+  private static readonly ADD_DEBOUNCE_MS = 400;
+
+  /**
    * Detailed `next_available` (label + delta + target Date) for the off-schedule
    * inline notice. Reads the store TZ from `domainConfig.customConfig.general`.
    * Returns null when the product has no `next_available` (legacy backend or
@@ -1219,6 +1227,9 @@ export class ProductCardComponent {
       this.selectorOpen.set(true);
       return;
     }
+    const now = Date.now();
+    if (now - this.last_add_at < ProductCardComponent.ADD_DEBOUNCE_MS) return;
+    this.last_add_at = now;
     // Chokepoint (D3): mesa-vs-cart routing + mesa success/error toast live in
     // `cartService.addProduct`. We keep only the local qty-stepper reset here
     // (the qty signal is component-local, can't live in the service).

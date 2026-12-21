@@ -1771,9 +1771,15 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.75rem;
           margin-bottom: 1.25rem;
         }
+        /* La caja de compra (sticky abajo) no puede subir por encima del
+           borde superior de su panel. En tableta vertical una foto cuadrada a
+           todo el ancho empuja el panel tan abajo que la caja quedaba bajo la
+           barra al abrir el detalle: la foto se limita a 55vh y se centra. En
+           celular el ancho manda y no cambia nada. */
         .main-image-wrapper {
           aspect-ratio: 1 / 1;
-          width: 100%;
+          width: min(100%, 55vh);
+          margin-inline: auto;
         }
         .main-image-wrapper img.main-image {
           width: 100%;

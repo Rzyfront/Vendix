@@ -330,6 +330,28 @@ describe('ProductCardComponent — botón «Agregar» en píldora (QUI-1290)', (
     expect(toastSuccess).toHaveBeenCalledTimes(1);
   });
 
+  it('invitado (carrito local, termina en el acto): un doble toque rápido agrega una sola vez', async () => {
+    addProduct.and.returnValue(undefined);
+    jasmine.clock().install();
+    try {
+      jasmine.clock().mockDate(new Date(2026, 0, 1, 12, 0, 0));
+      const el = await render(makeProduct());
+
+      quickBtn(el)!.click();
+      jasmine.clock().tick(150);
+      quickBtn(el)!.click();
+      expect(addProduct).toHaveBeenCalledTimes(1);
+      expect(toastSuccess).toHaveBeenCalledTimes(1);
+
+      // Pasado el freno, un toque nuevo sí vuelve a agregar.
+      jasmine.clock().tick(400);
+      quickBtn(el)!.click();
+      expect(addProduct).toHaveBeenCalledTimes(2);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('si el agregado falla, la píldora vuelve a quedar disponible', async () => {
     addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
     const el = await render(makeProduct());

@@ -7,6 +7,9 @@ import {
   inject,
   signal,
   effect,
+  ElementRef,
+  afterNextRender,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -51,6 +54,7 @@ import {
   PromotionScope,
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { StoreSeoService, catalogCanonicalPath } from '../../services/store-seo';
+import { StoreScrollMemoryService } from '../../services/store-scroll-memory.service';
 
 interface CatalogSettings {
   products_per_page: number;
@@ -253,6 +257,18 @@ export class CatalogComponent implements OnInit {
   });
 
   private destroyRef = inject(DestroyRef);
+
+  // En computador la lista desplaza dentro de `.catalog-main`, no en la
+  // ventana: se registra para que «atrás» vuelva a su misma altura.
+  private readonly scroll_memory = inject(StoreScrollMemoryService, { optional: true });
+  private readonly catalog_main = viewChild<ElementRef<HTMLElement>>('catalogMain');
+  private readonly scrollContainerRegistration = afterNextRender(() => {
+    const element = this.catalog_main()?.nativeElement;
+    if (!element || !this.scroll_memory) return;
+    const unregister = this.scroll_memory.registerScrollContainer(element);
+    this.destroyRef.onDestroy(unregister);
+  });
+
   private search_subject = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
 
   // Wishlist state

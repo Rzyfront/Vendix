@@ -2,7 +2,12 @@ import { Location } from '@angular/common';
 import { provideLocationMocks } from '@angular/common/testing';
 import {
   Component,
+  DestroyRef,
+  ElementRef,
   EnvironmentInjector,
+  afterNextRender,
+  inject,
+  viewChild,
   createEnvironmentInjector,
   provideZonelessChangeDetection,
   signal,
@@ -23,6 +28,32 @@ const listHeight = signal(4000);
 class ListPageComponent {
   readonly listHeight = listHeight;
 }
+
+/** Alto del contenido de la columna desplazable (catálogo en computador). */
+const columnContentHeight = signal(4000);
+/** Servicio del alcance de la prueba (lo provee el layout en la app). */
+let activeMemory: StoreScrollMemoryService | null = null;
+
+@Component({
+  selector: 'app-test-column-list',
+  template: `
+    <div #column class="column" style="height: 300px; overflow-y: auto">
+      <div [style.height.px]="columnContentHeight()"></div>
+    </div>
+  `,
+})
+class ColumnListPageComponent {
+  readonly columnContentHeight = columnContentHeight;
+  readonly column = viewChild.required<ElementRef<HTMLElement>>('column');
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly register = afterNextRender(() => {
+    const unregister = activeMemory?.registerScrollContainer(this.column().nativeElement);
+    if (unregister) this.destroyRef.onDestroy(unregister);
+  });
+}
+
+/** Columna desplazable visible en la pantalla actual. */
+const column = (): HTMLElement => document.querySelector('.column') as HTMLElement;
 
 @Component({
   selector: 'app-test-detail',
@@ -58,6 +89,7 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
 
   beforeEach(async () => {
     listHeight.set(4000);
+    columnContentHeight.set(4000);
     scopeDestroyed = false;
     history.scrollRestoration = 'auto';
     TestBed.configureTestingModule({
@@ -67,6 +99,7 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
         provideRouter([
           { path: '', component: ListPageComponent },
           { path: 'catalog', component: ListPageComponent },
+          { path: 'column', component: ColumnListPageComponent },
           { path: 'products/:slug', component: DetailPageComponent },
         ]),
       ],
@@ -78,6 +111,7 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
       TestBed.inject(EnvironmentInjector),
     );
     memory = scope.get(StoreScrollMemoryService);
+    activeMemory = memory;
     router.events
       .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
       .subscribe((e) => {
@@ -96,6 +130,7 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
     if (scopeDestroyed) return;
     scopeDestroyed = true;
     scope.destroy();
+    activeMemory = null;
   };
 
   afterEach(() => {
@@ -176,5 +211,74 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
     expect(history.scrollRestoration).toBe('manual');
     destroyScope();
     expect(history.scrollRestoration).toBe('auto');
+  });
+
+  it('al llegar a la altura suelta la restauración: un cambio de alto posterior no devuelve la página', async () => {
+    await router.navigateByUrl('/catalog');
+    await settle();
+    window.scrollTo({ top: 1200, behavior: 'instant' });
+    await router.navigateByUrl('/products/x');
+    await settle();
+
+    await back();
+    expect(window.scrollY).toBe(1200);
+
+    // La persona arrastra la barra de scroll (sin wheel ni pointerdown).
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    listHeight.set(5000); // carga una imagen o el pie
+    await settle();
+    expect(window.scrollY).toBe(0);
+  });
+
+  describe('lista que desplaza en su propia columna (catálogo en computador)', () => {
+    it('guarda la altura de la columna con la misma clave y la restaura al volver, aunque cargue por partes', async () => {
+      const listUrl = '/column?sort=name&page=2';
+      await router.navigateByUrl(listUrl);
+      await settle();
+      column().scrollTop = 1100;
+
+      await router.navigateByUrl('/products/x');
+      await settle();
+      expect(memory.savedContainerPosition(listUrl)).toBe(1100);
+
+      columnContentHeight.set(500); // la lista recién recreada aún sin productos
+      await back();
+      expect(router.url).toBe(listUrl);
+      expect(restoredOnLastEnd).toBeTrue();
+      expect(column().scrollTop).toBeLessThan(1100);
+
+      columnContentHeight.set(4000); // llegan los productos
+      await settle();
+      expect(column().scrollTop).toBe(1100);
+    });
+
+    it('si la persona desplaza mientras carga, no se le fuerza la altura de la columna', async () => {
+      await router.navigateByUrl('/column');
+      await settle();
+      column().scrollTop = 900;
+      await router.navigateByUrl('/products/x');
+      await settle();
+
+      columnContentHeight.set(500);
+      await back();
+      window.dispatchEvent(new Event('wheel'));
+      const where_user_left_it = column().scrollTop;
+      expect(where_user_left_it).toBeLessThan(900);
+      columnContentHeight.set(4000);
+      await settle();
+      expect(column().scrollTop).toBe(where_user_left_it);
+    });
+
+    it('una navegación hacia adelante no restaura la columna', async () => {
+      await router.navigateByUrl('/column');
+      await settle();
+      column().scrollTop = 700;
+      await router.navigateByUrl('/products/x');
+      await settle();
+      await router.navigateByUrl('/column');
+      await settle();
+      expect(restoredOnLastEnd).toBeFalse();
+      expect(column().scrollTop).toBe(0);
+    });
   });
 });

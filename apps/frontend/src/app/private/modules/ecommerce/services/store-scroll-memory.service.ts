@@ -6,6 +6,12 @@ import { NavigationEnd, NavigationStart, Router } from '@angular/router';
 /** Gestos con los que la persona toma el control del desplazamiento. */
 const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
+/** Altura guardada de una pantalla: la de la ventana y la de su contenedor. */
+interface SavedScroll {
+  window: number;
+  container: number;
+}
+
 /**
  * Memoria de desplazamiento de la tienda por URL.
  *
@@ -18,6 +24,15 @@ const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as 
  * la siguiente navegación. Sin temporizadores: la altura se alcanza en cuanto
  * el contenido la permite.
  *
+ * En computador el catálogo no desplaza la ventana sino su propia columna
+ * (`.catalog-main` con `overflow-y: auto`). Esa pantalla registra el contenedor
+ * con `registerScrollContainer()` y su altura se guarda y restaura igual que la
+ * de la ventana, con la misma clave. En celular la columna no desplaza
+ * (`overflow: visible`), su altura es 0 y solo cuenta la de la ventana.
+ *
+ * La restauración se suelta en cuanto la altura se alcanza, para que cambios
+ * de alto posteriores (imágenes, pie de página) no devuelvan a la persona.
+ *
  * Se provee en el layout de la tienda (`StoreEcommerceLayoutComponent`) y vive
  * con él: no toca el router global ni las demás apps. Mientras vive pone
  * `history.scrollRestoration = 'manual'` para que el navegador no salte a una
@@ -29,10 +44,14 @@ export class StoreScrollMemoryService {
   private readonly document = inject(DOCUMENT);
   private readonly is_browser = isPlatformBrowser(inject(PLATFORM_ID));
 
-  private readonly positions = new Map<string, number>();
+  private readonly positions = new Map<string, SavedScroll>();
   private current_url: string = this.router.url;
   private popstate_pending = false;
-  private stop_current: (() => void) | null = null;
+  private container: HTMLElement | null = null;
+  /** Altura del contenedor pendiente de aplicar cuando la pantalla lo registre. */
+  private pending_container_top: number | null = null;
+  private stop_window: (() => void) | null = null;
+  private stop_container: (() => void) | null = null;
 
   constructor() {
     const win = this.document.defaultView;
@@ -44,6 +63,7 @@ export class StoreScrollMemoryService {
     history.scrollRestoration = 'manual';
     destroy_ref.onDestroy(() => {
       this.stopRestore();
+      this.container = null;
       history.scrollRestoration = previous_restoration;
     });
 
@@ -52,12 +72,33 @@ export class StoreScrollMemoryService {
       .subscribe((event) => {
         if (event instanceof NavigationStart) {
           this.stopRestore();
-          this.positions.set(this.current_url, win.scrollY);
+          this.positions.set(this.current_url, {
+            window: win.scrollY,
+            container: this.container?.scrollTop ?? 0,
+          });
           this.popstate_pending = event.navigationTrigger === 'popstate';
         } else if (event instanceof NavigationEnd) {
           this.current_url = event.urlAfterRedirects;
         }
       });
+  }
+
+  /**
+   * Registra el contenedor que desplaza la lista cuando no es la ventana.
+   * Devuelve la función que lo da de baja (llamarla al destruir la pantalla).
+   * Si hay una altura pendiente para la URL actual, se aplica en ese momento.
+   */
+  registerScrollContainer(element: HTMLElement): () => void {
+    if (!this.is_browser) return () => undefined;
+    this.container = element;
+    const pending = this.pending_container_top;
+    this.pending_container_top = null;
+    if (pending !== null) this.restoreContainer(element, pending);
+    return () => {
+      if (this.container !== element) return;
+      this.stopContainerRestore();
+      this.container = null;
+    };
   }
 
   /**
@@ -68,44 +109,114 @@ export class StoreScrollMemoryService {
   restoreOnNavigationEnd(url: string): boolean {
     const was_popstate = this.popstate_pending;
     this.popstate_pending = false;
-    const top = this.positions.get(url);
-    if (!this.is_browser || !was_popstate || top === undefined) return false;
-    this.restore(top);
+    const saved = this.positions.get(url);
+    if (!this.is_browser || !was_popstate || saved === undefined) return false;
+    this.restoreWindow(saved.window);
+    if (saved.container > 0) {
+      if (this.container) this.restoreContainer(this.container, saved.container);
+      else this.pending_container_top = saved.container;
+    }
     return true;
   }
 
-  /** Altura guardada de una URL (para pruebas y diagnóstico). */
+  /** Altura de ventana guardada de una URL (para pruebas y diagnóstico). */
   savedPosition(url: string): number | undefined {
-    return this.positions.get(url);
+    return this.positions.get(url)?.window;
   }
 
-  private restore(top: number): void {
+  /** Altura del contenedor guardada de una URL (para pruebas y diagnóstico). */
+  savedContainerPosition(url: string): number | undefined {
+    return this.positions.get(url)?.container;
+  }
+
+  private restoreWindow(top: number): void {
     const win = this.document.defaultView;
     const body = this.document.body;
     if (!win || !body) return;
-    this.stopRestore();
+    this.stopWindowRestore();
 
     const apply = (): void => {
       win.scrollTo({ top, left: 0, behavior: 'instant' });
+      if (Math.abs(win.scrollY - top) < 2) this.stopWindowRestore();
     };
-    const release = (): void => this.stopRestore();
     const observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply);
     observer?.observe(body);
+    this.stop_window = this.withUserRelease(win, () => {
+      observer?.disconnect();
+    });
+    apply();
+  }
+
+  /**
+   * El contenedor tiene alto fijo: lo que crece es su contenido, que además
+   * cambia de nodos (esqueleto → rejilla). Se observan sus hijos directos y se
+   * vuelven a observar cuando cambian.
+   */
+  private restoreContainer(element: HTMLElement, top: number): void {
+    const win = this.document.defaultView;
+    if (!win) return;
+    this.stopContainerRestore();
+
+    const apply = (): void => {
+      element.scrollTop = top;
+      if (Math.abs(element.scrollTop - top) < 2) this.stopContainerRestore();
+    };
+    const resize =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply);
+    const observeChildren = (): void => {
+      resize?.disconnect();
+      resize?.observe(element);
+      for (const child of Array.from(element.children)) resize?.observe(child);
+    };
+    const mutation =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => {
+            observeChildren();
+            apply();
+          });
+    observeChildren();
+    mutation?.observe(element, { childList: true });
+    this.stop_container = this.withUserRelease(win, () => {
+      resize?.disconnect();
+      mutation?.disconnect();
+    });
+    apply();
+  }
+
+  /**
+   * Suelta la restauración en cuanto la persona desplaza, toca o teclea.
+   * Devuelve la función que desconecta todo (observadores y escuchas).
+   */
+  private withUserRelease(win: Window, disconnect: () => void): () => void {
+    const release = (): void => this.stopRestore();
     for (const type of USER_SCROLL_EVENTS) {
       win.addEventListener(type, release, { capture: true, passive: true });
     }
-    this.stop_current = () => {
-      observer?.disconnect();
+    return () => {
+      disconnect();
       for (const type of USER_SCROLL_EVENTS) {
         win.removeEventListener(type, release, { capture: true });
       }
     };
-    apply();
+  }
+
+  private stopWindowRestore(): void {
+    const stop = this.stop_window;
+    this.stop_window = null;
+    stop?.();
+  }
+
+  private stopContainerRestore(): void {
+    const stop = this.stop_container;
+    this.stop_container = null;
+    stop?.();
   }
 
   private stopRestore(): void {
-    this.stop_current?.();
-    this.stop_current = null;
+    this.stopWindowRestore();
+    this.stopContainerRestore();
+    this.pending_container_top = null;
   }
 }
