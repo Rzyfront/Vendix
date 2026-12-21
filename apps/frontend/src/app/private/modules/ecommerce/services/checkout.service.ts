@@ -222,9 +222,45 @@ export interface CheckoutResponse {
   channel?: 'ecommerce' | 'whatsapp';
 }
 
-// ELIMINADO en CP-tienda-checkout-whatsapp: `WhatsappCheckoutResponse` vivía
-// para el POST directo a /whatsapp que el storefront ya no llama. La
-// respuesta de `checkout()` (canal 'whatsapp') trae `items` + `channel`.
+/**
+ * Pedido directo por WhatsApp (`POST /ecommerce/checkout/whatsapp`): el botón
+ * de WhatsApp del carrito y de su barra crea la orden sin pasar por el
+ * checkout, como antes de CP-tienda-checkout-whatsapp. Mismo contrato que el
+ * endpoint (sin pago, sin adiciones ni reservas).
+ */
+export interface WhatsappCheckoutRequest {
+  notes?: string;
+  items?: Array<{
+    product_id: number;
+    product_variant_id?: number;
+    quantity: number;
+    /** Ver `CheckoutRequest.items.price_tier_id`. */
+    price_tier_id?: number;
+    notes?: string;
+  }>;
+  shipping_method_id?: number;
+  shipping_rate_id?: number;
+  shipping_address?: CheckoutShippingAddress;
+  guest_customer?: GuestCheckoutCustomer;
+  coupon_code?: string;
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+}
+
+export interface WhatsappCheckoutResponse extends CheckoutResponse {
+  item_count?: number;
+  customer?: {
+    first_name: string;
+    last_name: string;
+    phone: string | null;
+    address: {
+      address_line1: string;
+      address_line2: string | null;
+      city: string;
+      state_province: string | null;
+    } | null;
+  } | null;
+}
 
 export interface DeliveryOption {
   method_id: number;
@@ -542,9 +578,22 @@ export class CheckoutService {
     );
   }
 
-  // `whatsappCheckout` eliminado en CP-tienda-checkout-whatsapp: "Finalizar
-  // por WhatsApp" recorre `checkout()` con `channel='whatsapp'`. El endpoint
-  // legacy `POST /whatsapp` sigue vivo en el backend por compatibilidad.
+  /**
+   * Pedido directo por WhatsApp: crea la orden (canal `whatsapp`) con el
+   * endpoint `POST /whatsapp` y el comprador sigue la conversación en el chat
+   * de la tienda. Lo usan el botón de WhatsApp del carrito/su barra y
+   * «Continuar por WhatsApp» del checkout.
+   */
+  whatsappCheckout(
+    request: WhatsappCheckoutRequest,
+  ): Observable<{ success: boolean; data: WhatsappCheckoutResponse }> {
+    return this.http.post<{ success: boolean; data: WhatsappCheckoutResponse }>(
+      `${this.api_url}/whatsapp`,
+      request,
+      { headers: this.getHeaders() },
+    );
+  }
+
   getGuestOrderSummary(
     token: string,
   ): Observable<{ success: boolean; data: any }> {

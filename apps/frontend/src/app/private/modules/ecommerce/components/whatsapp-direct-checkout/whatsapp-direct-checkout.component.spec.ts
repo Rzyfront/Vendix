@@ -1,0 +1,276 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { of, throwError } from 'rxjs';
+
+import { AuthFacade } from '../../../../../core/store';
+import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { CartService } from '../../services/cart.service';
+import { CheckoutService } from '../../services/checkout.service';
+import { StoreUiService } from '../../services/store-ui.service';
+import { GuestCheckoutDataModalComponent } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { WhatsappDirectCheckoutComponent } from './whatsapp-direct-checkout.component';
+
+/**
+ * Como comprador de la tienda en línea, al tocar el botón de WhatsApp del
+ * carrito (o de su barra) quiero que mi pedido quede creado y se abra el chat
+ * de la tienda con el pedido ya escrito (y copiado), sin pasar por el checkout.
+ */
+describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () => {
+  let fixture: ComponentFixture<WhatsappDirectCheckoutComponent>;
+  let cmp: WhatsappDirectCheckoutComponent;
+  let whatsappCheckout: jasmine.Spy;
+  let openSpy: jasmine.Spy;
+  let navigate: jasmine.Spy;
+  let clearAllCart: jasmine.Spy;
+  let openLoginModal: jasmine.Spy;
+  let toast: ToastService;
+
+  const order = {
+    order_id: 41,
+    order_number: 'ORD-2001',
+    total: 3104000,
+    shipping_cost: 0,
+    state: 'pending_payment',
+    message: 'ok',
+    public_order_token: 'tok-abc',
+    items: [
+      { name: 'Xbox Series X 1TB', variant_sku: null, quantity: 2, unit_price: 1549500, total_price: 3099000 },
+    ],
+    customer: null,
+  };
+
+  const line = (extra: Record<string, unknown> = {}) => ({
+    id: 1,
+    product_id: 10,
+    product_variant_id: null,
+    quantity: 2,
+    price_tier: { id: 67 },
+    notes: ' sin caja ',
+    product: { product_type: 'physical' },
+    ...extra,
+  });
+
+  const render = async (opts: {
+    authenticated?: boolean;
+    requireRegistration?: boolean;
+    items?: unknown[];
+    bookable?: boolean;
+    customer?: unknown;
+  } = {}) => {
+    const authenticated = opts.authenticated ?? false;
+    const cart = { id: 1, items: opts.items ?? [line()] };
+    whatsappCheckout = jasmine
+      .createSpy('whatsappCheckout')
+      .and.returnValue(of({ success: true, data: { ...order, customer: opts.customer ?? null } }));
+    clearAllCart = jasmine.createSpy('clearAllCart').and.returnValue(undefined);
+    openLoginModal = jasmine.createSpy('openLoginModal');
+    TestBed.configureTestingModule({
+      imports: [WhatsappDirectCheckoutComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        {
+          provide: AuthFacade,
+          useValue: { isAuthenticated: () => authenticated },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            getCurrentDomainConfig: () => ({
+              customConfig: {
+                branding: { name: 'Roku Shop' },
+                ecommerce: {
+                  checkout: {
+                    whatsapp_checkout: true,
+                    whatsapp_number: '+57 300 123 4567',
+                    whatsapp_pitch: 'Bienvenido a {tienda}, pide por {web}',
+                    require_registration: opts.requireRegistration === true,
+                  },
+                },
+              },
+            }),
+          },
+        },
+        {
+          provide: CartService,
+          useValue: {
+            cart: signal(cart),
+            hasBookableServices: () => opts.bookable === true,
+            clearAllCart,
+          },
+        },
+        { provide: CheckoutService, useValue: { whatsappCheckout } },
+        { provide: StoreUiService, useValue: { openLoginModal } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencyCode: signal('COP'),
+            currencySymbol: signal('$'),
+            currencyDecimals: signal(0),
+            format: (v: number) => `$${v}`,
+            loadCurrency: () => undefined,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(WhatsappDirectCheckoutComponent);
+    cmp = fixture.componentInstance;
+    navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    toast = TestBed.inject(ToastService);
+    spyOn(toast, 'success');
+    spyOn(toast, 'warning');
+    spyOn(toast, 'error');
+    openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+
+  const guestModal = () =>
+    fixture.debugElement.children[0].componentInstance as GuestCheckoutDataModalComponent;
+  const sentUrl = () => String(openSpy.calls.mostRecent().args[0]);
+  const sentText = () => decodeURIComponent(sentUrl().split('?text=')[1]);
+  const okClipboard = () => {
+    const writeText = jasmine.createSpy('writeText').and.resolveTo();
+    spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({ writeText } as unknown as Clipboard);
+    return writeText;
+  };
+  const flush = () => new Promise<void>((r) => setTimeout(r));
+
+  it('con sesión: crea la orden por el endpoint, copia el pedido y abre wa.me de la tienda con ese texto', async () => {
+    const writeText = okClipboard();
+    await render({
+      authenticated: true,
+      customer: {
+        first_name: 'Ana',
+        last_name: 'Pérez',
+        phone: '3109876543',
+        address: { address_line1: 'Calle 10', address_line2: null, city: 'Bogotá', state_province: null },
+      },
+    });
+
+    cmp.start();
+    await flush();
+
+    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+    expect(whatsappCheckout.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({
+        items: [
+          { product_id: 10, product_variant_id: undefined, quantity: 2, price_tier_id: 67, notes: 'sin caja' },
+        ],
+        guest_customer: undefined,
+      }),
+    );
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(sentUrl().startsWith('https://wa.me/573001234567?text=')).toBeTrue();
+    expect(openSpy.calls.mostRecent().args[1]).toBe('_blank');
+    const text = sentText();
+    expect(writeText).toHaveBeenCalledOnceWith(text);
+    expect(toast.success).toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
+    expect(text.startsWith('Hola, soy *Ana Pérez*! Acabo de comprar en *Roku Shop* 🛒')).toBeTrue();
+    expect(text).not.toContain('Bienvenido');
+    expect(text).toContain('*Pedido:* ORD-2001');
+    expect(text).toContain('  - Xbox Series X 1TB x2 — $3099000');
+    expect(text).toContain('*Teléfono:* 3109876543');
+    expect(text).toContain('*Dirección de envío:* Calle 10, Bogotá');
+    expect(text).toContain('*Total:* $3104000');
+    expect(clearAllCart).toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/account/orders', 41]);
+  });
+
+  it('invitado: primero pide sus datos; con ellos crea la orden, abre WhatsApp y lo lleva a su pedido', async () => {
+    okClipboard();
+    await render();
+    cmp.start();
+    await fixture.whenStable();
+
+    expect(guestModal().isOpen()).toBeTrue();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+
+    guestModal().completed.emit({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233', contact_consent: true });
+    await flush();
+
+    expect(whatsappCheckout.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({
+        guest_customer: jasmine.objectContaining({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' }),
+        contact_consent: true,
+      }),
+    );
+    expect(sentText().startsWith('Hola, soy *Luis Gómez*!')).toBeTrue();
+    expect(sentText()).toContain('*Teléfono:* 3001112233');
+    expect(clearAllCart).toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-abc']);
+  });
+
+  it('invitado que cierra el modal sin datos: no se crea nada', async () => {
+    await render();
+    cmp.start();
+    guestModal().cancel();
+    await flush();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('registro obligatorio sin sesión: abre el login y no crea la orden', async () => {
+    await render({ requireRegistration: true });
+    cmp.start();
+    await flush();
+    expect(openLoginModal).toHaveBeenCalled();
+    expect(guestModal().isOpen()).toBeFalse();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+  });
+
+  it('si el portapapeles falla, igual abre WhatsApp con el texto (sin «Pedido copiado»)', async () => {
+    spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+      writeText: () => Promise.reject(new Error('NotAllowedError')),
+    } as unknown as Clipboard);
+    spyOn(document, 'execCommand').and.returnValue(false);
+    await render({ authenticated: true });
+    cmp.start();
+    await flush();
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(sentText()).toContain('*Pedido:* ORD-2001');
+    expect(toast.success).not.toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
+  });
+
+  it('si el navegador bloquea la ventana, avisa con el botón «Abrir WhatsApp» que la abre', async () => {
+    okClipboard();
+    await render({ authenticated: true });
+    openSpy.and.returnValue(null);
+    cmp.start();
+    await flush();
+    const [, options] = (toast.warning as jasmine.Spy).calls.mostRecent().args;
+    expect(options.title).toBe('Pedido creado');
+    expect(options.action.label).toBe('Abrir WhatsApp');
+    const url = sentUrl();
+    options.action.onClick();
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(String(openSpy.calls.mostRecent().args[0])).toBe(url);
+  });
+
+  it('con adiciones sigue al checkout por el canal WhatsApp: el endpoint directo no las cobra', async () => {
+    await render({ authenticated: true, items: [line({ options: { option_ids: [5] } })] });
+    cmp.start();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/checkout'], { queryParams: { channel: 'whatsapp' } });
+  });
+
+  it('con servicios por reservar también sigue al checkout por el canal WhatsApp', async () => {
+    await render({ authenticated: true, bookable: true });
+    cmp.start();
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/checkout'], { queryParams: { channel: 'whatsapp' } });
+  });
+
+  it('error del servidor: avisa, no abre WhatsApp y permite reintentar', async () => {
+    await render({ authenticated: true });
+    whatsappCheckout.and.returnValue(throwError(() => ({ error: { message: 'Sin stock' } })));
+    cmp.start();
+    await flush();
+    expect(toast.error).toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(cmp.busy()).toBeFalse();
+  });
+});

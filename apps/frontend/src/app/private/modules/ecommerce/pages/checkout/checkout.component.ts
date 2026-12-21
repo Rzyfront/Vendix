@@ -55,7 +55,6 @@ import {
   isDateOnlyBookingService,
   type ServiceDurationInfo,
 } from '../../../store/reservations/utils/service-duration.util';
-import { sumGrossSubtotal } from '../../utils/gross-subtotal.util';
 import { TableContextService } from '../../services/table-context.service';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -70,7 +69,14 @@ import {
   BankAccountOption,
   DeliveryOption,
   AddressScope,
+  WhatsappCheckoutRequest,
+  WhatsappCheckoutResponse,
 } from '../../services/checkout.service';
+import {
+  WhatsappOrderMessageOptions,
+  WhatsappOrderMessageService,
+  WhatsappOrderSummary,
+} from '../../services/whatsapp-order-message.service';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { WompiService } from '../../../../../shared/services/wompi.service';
 import { AccountService, Address } from '../../services/account.service';
@@ -872,6 +878,7 @@ export class CheckoutComponent implements OnInit {
   private countryService = inject(CountryService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
+  private whatsappMessage = inject(WhatsappOrderMessageService);
   private wompiService = inject(WompiService);
   private auth_facade = inject(AuthFacade);
   private tenant_facade = inject(TenantFacade);
@@ -3734,13 +3741,50 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
-   * Pasa el pedido en curso al flujo WhatsApp existente, igual que entrar con
-   * `?channel=whatsapp` desde «Finalizar por WhatsApp»: solo cambia el query
-   * param (misma ruta, mismo componente), así que datos, entrega, dirección y
-   * envío ya llenados se conservan. Al confirmar se abre WhatsApp con el pedido.
+   * «Continuar por WhatsApp» dentro del checkout: igual que el botón de
+   * WhatsApp del carrito (pedido DIRECTO), pero con lo ya llenado —datos del
+   * invitado, entrega, dirección, envío, notas y cupón— sin pedirlo de nuevo.
+   * Crea la orden con `POST /whatsapp`, copia el pedido y abre el chat de la
+   * tienda. Sin método de pago: se acuerda en el chat.
+   *
+   * Adiciones, reservas y pedido programado no caben en ese endpoint: con
+   * ellas se sigue en el checkout por el canal WhatsApp (confirmar → wa.me),
+   * así el precio y la cita nunca se pierden.
    */
   continueViaWhatsapp(): void {
-    if (!this.canSwitchToWhatsapp()) return;
+    if (!this.canSwitchToWhatsapp() || this.is_submitting()) return;
+    if (!this.canSendDirectWhatsapp()) {
+      this.switchToWhatsappChannel();
+      return;
+    }
+    if (!this.collectGuestData()) return;
+    if (!this.is_authenticated() && !this.guest_checkout_data?.first_name?.trim()) {
+      const message = 'Escribe tu nombre para enviar el pedido por WhatsApp.';
+      this.step.set(1);
+      this.error_message.set(message);
+      this.toast.warning(message, 'Revisa tus datos');
+      return;
+    }
+    this.submitDirectWhatsappOrder();
+  }
+
+  /** El pedido en curso cabe en el pedido directo (`POST /whatsapp`). */
+  private canSendDirectWhatsapp(): boolean {
+    const items = this.cart()?.items ?? [];
+    return (
+      items.length > 0 &&
+      !this.cartHasBookableServices &&
+      !this.scheduled_slot() &&
+      !items.some((i) => i.options?.option_ids?.length)
+    );
+  }
+
+  /**
+   * Pasa el pedido en curso al canal WhatsApp del checkout, igual que entrar
+   * con `?channel=whatsapp`: solo cambia el query param, así que lo llenado
+   * se conserva. Al confirmar se abre WhatsApp con el pedido.
+   */
+  private switchToWhatsappChannel(): void {
     this.is_whatsapp_channel.set(true);
     void this.router.navigate([], {
       relativeTo: this.route,
@@ -3755,6 +3799,82 @@ export class CheckoutComponent implements OnInit {
       'Continúas por WhatsApp',
       3000,
     );
+  }
+
+  /**
+   * Arma el pedido directo con lo ya llenado. La dirección nueva viaja en
+   * línea (la guardada la resuelve el servidor: con sesión toma la principal);
+   * el envío elegido solo viaja con dirección o al recoger, porque una tarifa
+   * por distancia sin coordenadas no se puede cotizar.
+   */
+  private submitDirectWhatsappOrder(): void {
+    const physical = !this.cartHasOnlyServices;
+    const home = physical && this.selected_delivery() === 'home';
+    const pickup = physical && this.selected_delivery() === 'pickup';
+    const resolved = physical ? this.resolveShippingAddressForRequest() : {};
+    const inlineAddress = home ? resolved.shipping_address : undefined;
+    const sendShipping =
+      this.selected_shipping_method_id != null &&
+      (pickup || (home && (!!inlineAddress || resolved.shipping_address_id != null)));
+
+    const request: WhatsappCheckoutRequest = {
+      notes: this.notes() || undefined,
+      items: (this.cart()?.items ?? []).map((item: CartItem) => ({
+        product_id: item.product_id,
+        product_variant_id: item.product_variant_id || undefined,
+        quantity: item.quantity,
+        price_tier_id: item.price_tier?.id ?? undefined,
+        notes: item.notes?.trim() || undefined,
+      })),
+      ...(sendShipping
+        ? {
+            shipping_method_id: this.selected_shipping_method_id ?? undefined,
+            shipping_rate_id: this.selected_shipping_option_id ?? undefined,
+          }
+        : {}),
+      ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
+      guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
+      coupon_code: this.coupon_code().trim() || undefined,
+    };
+
+    this.is_submitting.set(true);
+    this.error_message.set('');
+    this.checkout_service.whatsappCheckout(request).subscribe({
+      next: (response) => {
+        this.is_submitting.set(false);
+        if (!response.success) return;
+        this.orderPlaced = true;
+        this.openWhatsAppFromResponse(response.data, {
+          pendingShipping: false,
+          contactPhone:
+            this.resolveFallbackContact(inlineAddress).phone ||
+            this.guest_checkout_data?.phone ||
+            undefined,
+          deliveryLines: this.whatsappDeliveryLines(inlineAddress),
+        });
+        this.finishDirectWhatsappOrder(response.data);
+      },
+      error: (err) => {
+        this.is_submitting.set(false);
+        const msg = extractApiErrorMessage(err);
+        this.error_message.set(msg);
+        this.toast.error(msg, 'No se pudo procesar tu pedido');
+      },
+    });
+  }
+
+  private finishDirectWhatsappOrder(data: WhatsappCheckoutResponse): void {
+    if (!this.is_authenticated() && data.public_order_token) {
+      this.cart_service.clearAllCart();
+      this.navigateAfterSuccessOverlay(['/pedido', data.public_order_token], {
+        success: true,
+      });
+    } else {
+      this.navigateAfterSuccessOverlay(['/account/orders', data.order_id], {
+        success: true,
+      });
+    }
   }
 
   /** Lo mismo que hacen «Continuar» y «Confirmar» en escritorio. */
@@ -5120,42 +5240,10 @@ export class CheckoutComponent implements OnInit {
   copyStoreAddress(): void {
     const text = this.storeAddressText();
     if (!text) return;
-    this.writeClipboard(text).then(
+    this.whatsappMessage.writeClipboard(text).then(
       () => this.toast.success('Dirección copiada', 'Listo'),
       () => this.toast.warning(text, 'Copia la dirección'),
     );
-  }
-
-  /**
-   * Copia texto al portapapeles, best-effort: con Clipboard API (contexto
-   * seguro) se intenta y, si la niega, `execCommand('copy')`; sin ella (o en
-   * contexto no seguro) `execCommand('copy')` corre SÍNCRONO, así queda hecho
-   * antes de un `window.open` posterior. Rechaza solo si todo falla. En el
-   * pedido por WhatsApp la copia es un extra: el texto va igual en `?text=`.
-   */
-  private writeClipboard(text: string): Promise<void> {
-    const legacyCopy = (): void => {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      try {
-        ta.select();
-        if (!document.execCommand('copy')) throw new Error('copy failed');
-      } finally {
-        document.body.removeChild(ta);
-      }
-    };
-    if (window.isSecureContext !== false && navigator.clipboard?.writeText) {
-      return navigator.clipboard.writeText(text).catch(() => legacyCopy());
-    }
-    try {
-      legacyCopy();
-      return Promise.resolve();
-    } catch (err) {
-      return Promise.reject(err);
-    }
   }
 
   /**
@@ -5204,166 +5292,21 @@ export class CheckoutComponent implements OnInit {
 
   /**
    * CP-tienda-checkout-whatsapp (anotación 2): automensaje con TODOS los datos
-   * de la compra recién creada. Se arma desde la respuesta del backend (lo
-   * realmente comprado), nunca desde el carrito local. Si el navegador
-   * bloquea el popup, se informa para que el comprador lo abra manualmente
-   * (la orden YA existe: nunca se pierde la venta por un popup bloqueado).
+   * de la compra recién creada (desde la respuesta del backend). El armado, la
+   * copia y la apertura de `wa.me` viven en `WhatsappOrderMessageService`,
+   * compartido con el botón directo del carrito. Aquí solo se agrega el nombre
+   * del invitado para el saludo.
    */
   private openWhatsAppFromResponse(
-    order: {
-      order_number: string;
-      total: number;
-      subtotal?: number;
-      tax_amount?: number;
-      discount_amount?: number;
-      shipping_cost?: number;
-      subtotal_gross?: number;
-      items?: Array<{
-        name: string;
-        variant_sku: string | null;
-        quantity: number;
-        total_price: number;
-        unit_price_gross?: number;
-        total_price_gross?: number;
-        cancelled_at?: string | null;
-      }>;
-    },
-    /**
-     * checkout-whatsapp-location-fallback: extends the message with the
-     * pending-shipping context when the order was created via
-     * `submitWhatsappFallbackOrder()`. Omitted (or `pendingShipping: false`)
-     * on the normal `?channel=whatsapp` flow, where the message lists the gross
-     * lines, then `*Envío:*` / `*Descuento:*` when present, then the Total.
-     */
-    opts?: {
-      pendingShipping: boolean;
-      contactName?: string;
-      contactPhone?: string;
-      address?: { line1: string; line2?: string; city: string; state: string };
-      notes?: string;
-      /** Flujo normal: entrega/dirección (`whatsappDeliveryLines`). */
-      deliveryLines?: string[];
-    },
+    order: WhatsappOrderSummary,
+    opts?: Omit<WhatsappOrderMessageOptions, 'customerName'>,
   ): void {
-    const config = this.tenant_facade.getCurrentDomainConfig();
-    const phone = (
-      config?.customConfig?.ecommerce?.checkout?.whatsapp_number || ''
-    ).replace(/\D/g, '');
-    if (!phone) {
-      this.toast.warning(
-        'La tienda no tiene un WhatsApp configurado. Tu pedido quedó registrado.',
-        'Pedido creado',
-      );
-      return;
-    }
-    const storeName =
-      config?.customConfig?.branding?.name || config?.store_name || 'la tienda';
-    const fmt = (v: number) => this.currencyService.format(v);
-    const itemLines = (order.items ?? [])
-      .map(
-        (i) =>
-          `  - ${i.name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity} — ${fmt(Number(i.total_price_gross ?? i.total_price))}`,
-      )
-      .join('\n');
-    // Subtotal con impuesto incluido (lo que vio el cliente). Nunca neto.
-    const grossSubtotal =
-      order.subtotal_gross != null
-        ? Number(order.subtotal_gross)
-        : order.items?.length
-          ? sumGrossSubtotal(order.items)
-          : Number(order.subtotal ?? 0) + Number(order.tax_amount ?? 0);
-    const shippingCost = Number(order.shipping_cost ?? 0);
-    const discountAmount = Number(order.discount_amount ?? 0);
-    // Flujo normal: productos + envío − descuento = Total.
-    const totalsLines = opts?.pendingShipping
-      ? ''
-      : [
-          shippingCost > 0 ? `*Envío:* ${fmt(shippingCost)}` : '',
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
     const guest = this.guest_checkout_data;
     const customerName =
       this.is_authenticated() || !guest
         ? ''
         : `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim();
-    // Siempre el saludo del cliente: el «Pitch recomendado» de la tienda
-    // (`ecommerce.checkout.whatsapp_pitch`) NO va en el mensaje del pedido
-    // (decisión de Rafael); se usa para otros fines de la tienda.
-    const header = customerName
-      ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
-      : `Hola! Acabo de comprar en *${storeName}* 🛒`;
-    // Flujo normal: teléfono del comprador (si hay) y entrega, como el
-    // mensaje antiguo del carrito. En el fallback va en `pendingLines`.
-    const deliveryLines = opts?.pendingShipping
-      ? ''
-      : [
-          opts?.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
-          ...(opts?.deliveryLines ?? []),
-        ]
-          .filter(Boolean)
-          .join('\n');
-    // checkout-whatsapp-location-fallback: extra block with contact/address/
-    // notes/pending-shipping totals, only when the order was created via the
-    // location fallback. Empty string when `opts` is omitted; the normal flow
-    // then shows gross lines, `*Envío:*`/`*Descuento:*` and the Total.
-    const pendingLines = opts?.pendingShipping
-      ? [
-          opts.contactName ? `*Cliente:* ${opts.contactName}` : '',
-          opts.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
-          opts.address
-            ? `*Dirección:* ${[
-                opts.address.line1,
-                opts.address.line2,
-                opts.address.city,
-                opts.address.state,
-              ]
-                .filter(Boolean)
-                .join(', ')}`
-            : '',
-          opts.notes ? `*Notas:* ${opts.notes}` : '',
-          `*Envío:* por definir con la tienda`,
-          `*Subtotal:* ${fmt(grossSubtotal)}`,
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : '';
-    const text =
-      `${header}\n\n` +
-        `*Pedido:* ${order.order_number}\n\n` +
-        (itemLines ? `*Productos:*\n${itemLines}\n\n` : '') +
-        (deliveryLines ? `${deliveryLines}\n\n` : '') +
-        (pendingLines ? `${pendingLines}\n\n` : '') +
-        (totalsLines ? `${totalsLines}\n\n` : '') +
-        `${opts?.pendingShipping ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}\n\n` +
-        (opts?.pendingShipping
-          ? `*Motivo:* No pudimos ubicarme en el mapa\n\n`
-          : '') +
-        `Quedo atento para coordinar el pago y la entrega!`;
-    // Copia best-effort ANTES de abrir la pestaña (necesita la página con
-    // foco): sin Clipboard API el `execCommand` ya corrió síncrono al volver
-    // de `writeClipboard`. Si falla, WhatsApp se abre igual: el texto va en
-    // `?text=`.
-    this.writeClipboard(text).then(
-      () =>
-        this.toast.success(
-          'Si WhatsApp no lo muestra escrito, pégalo en el chat.',
-          'Pedido copiado',
-        ),
-      () => undefined,
-    );
-    const popup = window.open(
-      `https://wa.me/${phone}?text=${encodeURIComponent(text)}`,
-      '_blank',
-    );
-    if (!popup) {
-      this.toast.warning(
-        'Tu pedido quedó registrado. Permite ventanas emergentes para abrir WhatsApp.',
-        'Pedido creado',
-      );
-    }
+    this.whatsappMessage.send(order, { ...opts, customerName });
   }
 
   private toGuestCustomer(

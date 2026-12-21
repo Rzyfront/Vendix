@@ -7,8 +7,10 @@ import {
   PLATFORM_ID,
   effect,
   computed,
+  viewChild,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
+import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { canonicalStoreLinkUrl } from './store-footer-links';
 import { StoreSeoService } from '../../modules/ecommerce/services/store-seo';
 import { isPlatformBrowser, ViewportScroller } from '@angular/common';
@@ -123,6 +125,7 @@ interface FooterSettings {
     CurrencyPipe,
     CartPromotionsComponent,
     CartBarComponent,
+    WhatsappDirectCheckoutComponent,
     BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
@@ -741,15 +744,14 @@ export class StoreEcommerceLayoutComponent {
     }
   }
 
-  /** Replica `finalizeViaWhatsApp` del carrito: mismo checkout, canal WhatsApp. */
+  private readonly whatsappDirect = viewChild(WhatsappDirectCheckoutComponent);
+
+  /**
+   * Botón de WhatsApp de la barra del carrito: pedido DIRECTO, igual que el
+   * de la página del carrito (crea la orden, copia el pedido y abre el chat).
+   */
   onCartBarWhatsapp(): void {
-    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
-      this.store_ui_service.openLoginModal();
-      return;
-    }
-    this.router.navigate(['/checkout'], {
-      queryParams: { channel: 'whatsapp' },
-    });
+    this.whatsappDirect()?.start();
   }
 
   private previous_path: string | null = null;

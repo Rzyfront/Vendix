@@ -126,6 +126,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
             getAddressScope: () => of({ success: true, data: null }),
             requiresPaymentReceiptFor: () => false,
             checkout: checkoutSpy,
+            whatsappCheckout: whatsappCheckoutSpy,
             previewCouponDiscount: () =>
               of({ data: { valid: true, discount_amount: 99000 } }),
           },
@@ -204,8 +205,25 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
   };
 
   let checkoutSpy: jasmine.Spy;
+  let whatsappCheckoutSpy: jasmine.Spy;
   beforeEach(() => {
     spyOn(window, 'scrollTo');
+    whatsappCheckoutSpy = jasmine.createSpy('whatsappCheckout').and.returnValue(
+      of({
+        success: true,
+        data: {
+          order_id: 77,
+          order_number: 'ORD-0077',
+          total: 3104000,
+          shipping_cost: 5000,
+          state: 'pending_payment',
+          message: 'ok',
+          items: [
+            { name: 'Xbox Series X 1TB', variant_sku: null, quantity: 2, unit_price: 1549500, total_price: 3099000 },
+          ],
+        },
+      }),
+    );
     checkoutSpy = jasmine
       .createSpy('checkout')
       .and.returnValue(of({ success: true, data: { order_id: 99 } }));
@@ -505,8 +523,11 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       }
     });
 
-    it('el aviso al cambiar de canal dice que el pedido se abrirá en WhatsApp', async () => {
-      await render([line()], { whatsapp: waOn });
+    /** Línea con adiciones: no cabe en el pedido directo, sigue por el canal. */
+    const withOptions = () => line({ options: { option_ids: [5] } });
+
+    it('con adiciones, el aviso al cambiar de canal dice que el pedido se abrirá en WhatsApp', async () => {
+      await render([withOptions()], { whatsapp: waOn });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
       const success = spyOn(TestBed.inject(ToastService), 'success');
       cmp.continueViaWhatsapp();
@@ -534,8 +555,8 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         await settle();
       };
 
-      it('con Wompi elegido, «Continuar por WhatsApp» limpia la selección y muestra el aviso fijo, sin toast-callejón', async () => {
-        await render([line()], { whatsapp: waOn });
+      it('con Wompi elegido, «Continuar por WhatsApp» (pedido con adiciones) limpia la selección y muestra el aviso fijo, sin toast-callejón', async () => {
+        await render([withOptions()], { whatsapp: waOn });
         spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
         const success = spyOn(TestBed.inject(ToastService), 'success');
         await atPayment();
@@ -598,66 +619,82 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       });
     });
 
-    it('al tocarla entra al canal WhatsApp sin perder lo llenado y el pedido sale por WhatsApp', async () => {
+    it('al tocarla crea el pedido directo con lo ya llenado, copia el pedido y abre WhatsApp, sin pedir pago', async () => {
       await render([line()], { whatsapp: waOn, authenticated: true });
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
-      const openWa = spyOn(cmp as never, 'openWhatsAppFromResponse');
-      spyOn(cmp, 'canConfirmOrder' as never).and.returnValue(true as never);
+      const writeText = jasmine.createSpy('writeText').and.resolveTo();
+      spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({ writeText } as unknown as Clipboard);
+      const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
       withShipping(5000);
       cmp.notes.set('Sin cebolla');
-      cmp.selected_payment_method_id.set(3);
       cmp.step.set(cmp.paymentStep);
       await settle();
 
       barWa()!.click();
       await settle();
 
-      const [commands, extras] = navigate.calls.mostRecent().args;
-      expect(commands).toEqual([]);
-      expect(extras).toEqual(
-        jasmine.objectContaining({
-          queryParams: { channel: 'whatsapp' },
-          queryParamsHandling: 'merge',
-          replaceUrl: true,
-        }),
-      );
-      expect(cmp.is_whatsapp_channel()).toBeTrue();
-      // Se queda en el mismo paso con lo ya elegido.
-      expect(cmp.step()).toBe(cmp.paymentStep);
-      expect(cmp.selected_delivery()).toBe('pickup');
-      expect(cmp.selected_shipping_method_id).toBe(1);
-      expect(cmp.shipping_cost()).toBe(5000);
-      expect(cmp.notes()).toBe('Sin cebolla');
-      expect(barWa()).toBeNull();
-      expect(deskWa()).toBeNull();
-
-      cmp.step.set(cmp.confirmStep);
-      await settle();
-      expect(text(cta())).toContain('Confirmar por WhatsApp');
-      cta().click();
-      await settle();
-
-      expect(checkoutSpy).toHaveBeenCalled();
-      const request = checkoutSpy.calls.mostRecent().args[0];
+      expect(checkoutSpy).not.toHaveBeenCalled();
+      expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+      const request = whatsappCheckoutSpy.calls.mostRecent().args[0];
       expect(request).toEqual(
         jasmine.objectContaining({
-          channel: 'whatsapp',
-          payment_method_id: 3,
           shipping_method_id: 1,
           shipping_rate_id: 1,
           notes: 'Sin cebolla',
+          items: [jasmine.objectContaining({ product_id: 10, quantity: 2 })],
         }),
       );
-      expect(openWa).toHaveBeenCalled();
+      expect(request.payment_method_id).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      const url = String(openSpy.calls.mostRecent().args[0]);
+      expect(url.startsWith('https://wa.me/3001234567?text=')).toBeTrue();
+      const message = decodeURIComponent(url.split('?text=')[1]);
+      expect(writeText).toHaveBeenCalledOnceWith(message);
+      expect(message).toContain('*Pedido:* ORD-0077');
+      expect(message).toContain('*Entrega:* Recoger en tienda');
+      expect(message).toContain('*Envío:* $5000');
+      expect(message).toContain('*Total:* $3104000');
+      // No cambia de canal: el pedido ya salió.
+      expect(navigate).not.toHaveBeenCalledWith(
+        [],
+        jasmine.objectContaining({ queryParams: { channel: 'whatsapp' } }),
+      );
+    });
+
+    it('invitado: usa los datos ya escritos para el pedido y el saludo', async () => {
+      await render([line()], { whatsapp: waOn });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+        writeText: () => Promise.resolve(),
+      } as unknown as Clipboard);
+      const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+      spyOn(cmp, 'collectGuestData').and.callFake(() => {
+        (cmp as unknown as { guest_checkout_data: unknown }).guest_checkout_data = {
+          first_name: 'Luis',
+          last_name: 'Gómez',
+          phone: '3001112233',
+        };
+        return true;
+      });
+      withShipping(0);
+      cmp.continueViaWhatsapp();
+      await settle();
+
+      expect(whatsappCheckoutSpy.calls.mostRecent().args[0].guest_customer).toEqual(
+        jasmine.objectContaining({ first_name: 'Luis', phone: '3001112233' }),
+      );
+      const message = decodeURIComponent(String(openSpy.calls.mostRecent().args[0]).split('?text=')[1]);
+      expect(message.startsWith('Hola, soy *Luis Gómez*!')).toBeTrue();
     });
 
     it('el botón de escritorio hace lo mismo', async () => {
-      await render([line()], { whatsapp: waOn });
+      await render([line()], { whatsapp: waOn, authenticated: true });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      spyOn(window, 'open').and.returnValue({} as Window);
       (deskWa()!.querySelector('button') as HTMLButtonElement).click();
       await settle();
-      expect(cmp.is_whatsapp_channel()).toBeTrue();
-      expect(deskWa()).toBeNull();
+      expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+      expect(window.open).toHaveBeenCalled();
     });
 
     it('los botones de WhatsApp muestran el logo de marca (no el ícono genérico)', async () => {

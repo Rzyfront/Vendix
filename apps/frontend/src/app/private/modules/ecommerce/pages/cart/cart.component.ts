@@ -6,6 +6,7 @@ import {
   signal,
   computed,
   ChangeDetectionStrategy,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
@@ -25,6 +26,7 @@ import {
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
+import { WhatsappDirectCheckoutComponent } from '../../components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ProductCarouselComponent } from '../../components/product-carousel/product-carousel.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
@@ -54,6 +56,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     RouterModule,
     IconComponent,
     WhatsappLogoComponent,
+    WhatsappDirectCheckoutComponent,
     ButtonComponent,
     ProductCarouselComponent,
     ProductQuickViewModalComponent,
@@ -113,9 +116,6 @@ export class CartComponent implements OnInit {
   recommendedProducts = signal<EcommerceProduct[]>([]);
   readonly quickViewOpen = signal(false);
   readonly selectedProductSlug = signal<string | null>(null);
-
-  // `is_whatsapp_loading` eliminado en CP-tienda-checkout-whatsapp: ya no hay
-  // POST directo a /whatsapp desde el cart (ver `finalizeViaWhatsApp`).
 
   /** Misma regla que la barra del carrito: activo Y con número configurado. */
   whatsappEnabled(): boolean {
@@ -344,22 +344,20 @@ export class CartComponent implements OnInit {
     this.router.navigate(['/catalog']);
   }
 
+  private readonly whatsappDirect = viewChild(WhatsappDirectCheckoutComponent);
+
   /**
-   * CP-tienda-checkout-whatsapp (anotación 2): "Finalizar por WhatsApp" YA NO
-   * crea la orden aquí. Navega al checkout con `?channel=whatsapp`, que
-   * recorre EXACTAMENTE el mismo flujo que "Finalizar compra" (entrega,
-   * dirección, pago) y al finalizar muestra el resumen + abre el WhatsApp de
-   * la tienda con el automensaje. El endpoint legacy `POST /whatsapp` queda
-   * solo por compatibilidad y el storefront no lo llama.
+   * «Finalizar por WhatsApp»: pedido DIRECTO, como antes (registro
+   * obligatorio → login; invitado → datos cortos; crea la orden, copia el
+   * pedido y abre el chat de la tienda). Ver `WhatsappDirectCheckoutComponent`.
    */
   finalizeViaWhatsApp(): void {
-    if (this.requiresRegistration() && !this.is_authenticated()) {
-      this.store_ui_service.openLoginModal();
-      return;
-    }
-    this.router.navigate(['/checkout'], {
-      queryParams: { channel: 'whatsapp' },
-    });
+    this.whatsappDirect()?.start();
+  }
+
+  /** Pedido por WhatsApp en curso (deshabilita el botón). */
+  whatsappBusy(): boolean {
+    return this.whatsappDirect()?.busy() ?? false;
   }
 
   onQuickView(product: EcommerceProduct): void {
