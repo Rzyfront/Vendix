@@ -114,6 +114,7 @@ import {
 } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import {
   SelectorComponent,
@@ -175,6 +176,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     CurrencyPipe,
     ButtonComponent,
     IconComponent,
+    WhatsappLogoComponent,
     SelectorComponent,
     BookingSlotPickerComponent,
     FulfillmentSlotPickerComponent,
@@ -4457,11 +4459,17 @@ export class CheckoutComponent implements OnInit {
    * navegación al detalle. Lo usan el flujo normal y el pedido de $0 que
    * salta Wompi (QUI-1160).
    */
-  private completePlacedOrder(data: CheckoutResponse): void {
-    // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
-    // y abre el WhatsApp de la tienda con el automensaje de la compra.
+  private completePlacedOrder(
+    data: CheckoutResponse,
+    resolvedNewAddress?: CheckoutShippingAddress,
+  ): void {
+    // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen,
+    // copia el pedido y abre el WhatsApp de la tienda con ese texto.
     if (this.is_whatsapp_channel()) {
-      this.openWhatsAppFromResponse(data);
+      this.openWhatsAppFromResponse(data, {
+        pendingShipping: false,
+        deliveryLines: this.whatsappDeliveryLines(resolvedNewAddress),
+      });
     }
     if (!this.is_authenticated() && data.public_order_token) {
       this.cart_service.clearAllCart();
@@ -4714,7 +4722,10 @@ export class CheckoutComponent implements OnInit {
               // un pedido de $0 con productos (cupón 100 %) sigue como antes.
               if (isFreeServiceOnlyOrder(response.data.total, cartLines)) {
                 this.wompiWidgetLoading.set(false);
-                this.completePlacedOrder(response.data);
+                this.completePlacedOrder(
+                  response.data,
+                  shippingAddress.shipping_address,
+                );
                 return;
               }
 
@@ -4760,7 +4771,10 @@ export class CheckoutComponent implements OnInit {
           if (response.success) {
             this.orderPlaced = true;
             this.is_submitting.set(false);
-            this.completePlacedOrder(response.data);
+            this.completePlacedOrder(
+              response.data,
+              shippingAddress.shipping_address,
+            );
           }
         },
         error: (err) => {
@@ -5054,27 +5068,65 @@ export class CheckoutComponent implements OnInit {
   copyStoreAddress(): void {
     const text = this.storeAddressText();
     if (!text) return;
-    const done = () => this.toast.success('Dirección copiada', 'Listo');
-    const fallback = () => {
+    this.writeClipboard(text).then(
+      () => this.toast.success('Dirección copiada', 'Listo'),
+      () => this.toast.warning(text, 'Copia la dirección'),
+    );
+  }
+
+  /**
+   * Copia texto al portapapeles: Clipboard API y, si no existe o la niega
+   * (permiso, navegador), el `execCommand('copy')` de siempre. Rechaza solo
+   * si ambos fallan.
+   */
+  private writeClipboard(text: string): Promise<void> {
+    const legacyCopy = (): void => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
       try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
         ta.select();
-        document.execCommand('copy');
+        if (!document.execCommand('copy')) throw new Error('copy failed');
+      } finally {
         document.body.removeChild(ta);
-        done();
-      } catch {
-        this.toast.warning(text, 'Copia la dirección');
       }
     };
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(done, fallback);
-    } else {
-      fallback();
+      return navigator.clipboard.writeText(text).catch(() => legacyCopy());
     }
+    try {
+      legacyCopy();
+      return Promise.resolve();
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  /**
+   * Entrega del pedido para el mensaje de WhatsApp (como el mensaje de antes,
+   * que llevaba la dirección de envío): «Domicilio» + dirección, o «Recoger
+   * en tienda». Vacío en carritos solo de servicios.
+   */
+  private whatsappDeliveryLines(
+    resolvedNewAddress?: CheckoutShippingAddress,
+  ): string[] {
+    if (this.cartHasOnlyServices) return [];
+    if (this.selected_delivery() === 'pickup') {
+      return ['*Entrega:* Recoger en tienda'];
+    }
+    if (this.selected_delivery() !== 'home') return [];
+    const { address } = this.resolveFallbackContact(resolvedNewAddress);
+    const addressText = address
+      ? [address.line1, address.line2, address.city, address.state]
+          .filter(Boolean)
+          .join(', ')
+      : '';
+    return [
+      '*Entrega:* Domicilio',
+      addressText ? `*Dirección:* ${addressText}` : '',
+    ].filter(Boolean);
   }
 
   /**
@@ -5135,6 +5187,8 @@ export class CheckoutComponent implements OnInit {
       contactPhone?: string;
       address?: { line1: string; line2?: string; city: string; state: string };
       notes?: string;
+      /** Flujo normal: entrega/dirección (`whatsappDeliveryLines`). */
+      deliveryLines?: string[];
     },
   ): void {
     const config = this.tenant_facade.getCurrentDomainConfig();
@@ -5180,21 +5234,15 @@ export class CheckoutComponent implements OnInit {
       this.is_authenticated() || !guest
         ? ''
         : `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim();
-    // Pitch configurable por la tienda (admin ecommerce): reemplaza el
-    // saludo por defecto. `{tienda}`/`{web}` se sustituyen (compat con
-    // plantillas guardadas; el admin ya prellena resuelto).
-    const shopUrl = typeof window !== 'undefined' ? window.location.origin : '';
-    const pitch = (
-      config?.customConfig?.ecommerce?.checkout?.whatsapp_pitch || ''
-    )
-      .trim()
-      .replaceAll('{tienda}', storeName)
-      .replaceAll('{web}', shopUrl);
-    const header = pitch
-      ? pitch
-      : customerName
-        ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
-        : `Hola! Acabo de comprar en *${storeName}* 🛒`;
+    // Siempre el saludo del cliente: el «Pitch recomendado» de la tienda
+    // (`ecommerce.checkout.whatsapp_pitch`) NO va en el mensaje del pedido
+    // (decisión de Rafael); se usa para otros fines de la tienda.
+    const header = customerName
+      ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
+      : `Hola! Acabo de comprar en *${storeName}* 🛒`;
+    const deliveryLines = opts?.pendingShipping
+      ? ''
+      : (opts?.deliveryLines ?? []).join('\n');
     // checkout-whatsapp-location-fallback: extra block with contact/address/
     // notes/pending-shipping totals, only when the order was created via the
     // location fallback. Empty string when `opts` is omitted; the normal flow
@@ -5221,20 +5269,30 @@ export class CheckoutComponent implements OnInit {
           .filter(Boolean)
           .join('\n')
       : '';
-    const message = encodeURIComponent(
+    const text =
       `${header}\n\n` +
         `*Pedido:* ${order.order_number}\n\n` +
         (itemLines ? `*Productos:*\n${itemLines}\n\n` : '') +
+        (deliveryLines ? `${deliveryLines}\n\n` : '') +
         (pendingLines ? `${pendingLines}\n\n` : '') +
         (totalsLines ? `${totalsLines}\n\n` : '') +
         `${opts?.pendingShipping ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}\n\n` +
         (opts?.pendingShipping
           ? `*Motivo:* No pudimos ubicarme en el mapa\n\n`
           : '') +
-        `Quedo atento para coordinar el pago y la entrega!`,
+        `Quedo atento para coordinar el pago y la entrega!`;
+    // Se copia ANTES de abrir la pestaña (la copia necesita la página con
+    // foco). Si el portapapeles falla, WhatsApp se abre igual con el texto.
+    this.writeClipboard(text).then(
+      () =>
+        this.toast.success(
+          'Si WhatsApp no lo muestra escrito, pégalo en el chat.',
+          'Pedido copiado',
+        ),
+      () => undefined,
     );
     const popup = window.open(
-      `https://wa.me/${phone}?text=${message}`,
+      `https://wa.me/${phone}?text=${encodeURIComponent(text)}`,
       '_blank',
     );
     if (!popup) {

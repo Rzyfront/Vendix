@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 
-import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { CartPromotionsComponent } from '../cart-promotions/cart-promotions.component';
 import {
@@ -17,6 +16,7 @@ import {
 } from '../order-line-item/order-line-item.component';
 import { StoreBottomBarComponent } from '../store-bottom-bar/store-bottom-bar.component';
 import { WhatsappBarButtonComponent } from '../whatsapp-bar-button/whatsapp-bar-button.component';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { Cart, CartItem } from '../../services/cart.service';
 import { CartLineEditService } from '../../services/cart-line-edit.service';
@@ -45,12 +45,12 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
   selector: 'app-cart-bar',
   standalone: true,
   imports: [
-    IconComponent,
     ButtonComponent,
     CartPromotionsComponent,
     OrderLineItemComponent,
     StoreBottomBarComponent,
     WhatsappBarButtonComponent,
+    WhatsappLogoComponent,
     CurrencyPipe,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -128,10 +128,11 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
           variant="success"
           [fullWidth]="true"
           [disabled]="itemCount() === 0"
+          data-testid="cart-bar-sheet-whatsapp"
           customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
           (clicked)="closeDetail(); onWhatsapp()"
         >
-          <app-icon slot="icon" name="message-circle" [size]="18" />
+          <app-whatsapp-logo slot="icon" [size]="18" />
           Finalizar por WhatsApp
         </app-button>
       }

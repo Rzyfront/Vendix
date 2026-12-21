@@ -6,6 +6,7 @@ import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angul
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CountryService } from '../../../../../services/country.service';
 import { AuthFacade, TenantFacade } from '../../../../../core/store';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -65,7 +66,11 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       cart?: Partial<Cart>;
       atConfirm?: boolean;
       /** Ajustes de WhatsApp de `ecommerce.checkout`. */
-      whatsapp?: { whatsapp_checkout?: boolean; whatsapp_number?: string };
+      whatsapp?: {
+        whatsapp_checkout?: boolean;
+        whatsapp_number?: string;
+        whatsapp_pitch?: string;
+      };
       /** `?channel=` con el que se entra al checkout. */
       channel?: string;
     } = {},
@@ -525,6 +530,123 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       await settle();
       expect(cmp.is_whatsapp_channel()).toBeTrue();
       expect(deskWa()).toBeNull();
+    });
+
+    it('los botones de WhatsApp muestran el logo de marca (no el ícono genérico)', async () => {
+      await render([line()], { whatsapp: waOn });
+      for (const button of [barWa()!, deskWa()!]) {
+        const logo = button.querySelector('app-whatsapp-logo svg');
+        expect(logo).not.toBeNull();
+        expect(logo!.getAttribute('aria-hidden')).toBe('true');
+        expect(button.querySelector('svg.lucide')).toBeNull();
+      }
+      expect(barWa()!.getAttribute('aria-label')).toBe('Continuar por WhatsApp');
+    });
+
+    describe('al confirmar por WhatsApp', () => {
+      const order = {
+        order_id: 99,
+        order_number: 'ORD-1001',
+        total: 3104000,
+        shipping_cost: 5000,
+        items: [
+          { name: 'Xbox Series X 1TB', variant_sku: null, quantity: 2, total_price: 3099000 },
+        ],
+      };
+      let openSpy: jasmine.Spy;
+      let toast: ToastService;
+
+      const confirmOrder = async (
+        whatsapp: { whatsapp_checkout?: boolean; whatsapp_number?: string; whatsapp_pitch?: string } = waOn,
+      ) => {
+        checkoutSpy.and.returnValue(of({ success: true, data: order }));
+        await render([line()], { whatsapp, channel: 'whatsapp', authenticated: true });
+        spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+        toast = TestBed.inject(ToastService);
+        spyOn(toast, 'success');
+        spyOn(toast, 'warning');
+        openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+        spyOn(cmp, 'canConfirmOrder' as never).and.returnValue(true as never);
+        withShipping(5000);
+        cmp.selected_payment_method_id.set(3);
+        cmp.step.set(cmp.confirmStep);
+        await settle();
+        cta().click();
+        await settle();
+      };
+      const sentText = () => {
+        const url = String(openSpy.calls.mostRecent().args[0]);
+        return decodeURIComponent(url.split('?text=')[1]);
+      };
+
+      it('crea la orden por WhatsApp, copia el pedido y abre wa.me al número de la tienda con el mismo texto', async () => {
+        const writeText = jasmine.createSpy('writeText').and.resolveTo();
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({ writeText } as unknown as Clipboard);
+        await confirmOrder();
+
+        expect(checkoutSpy).toHaveBeenCalledTimes(1);
+        expect(checkoutSpy.calls.mostRecent().args[0]).toEqual(
+          jasmine.objectContaining({ channel: 'whatsapp', payment_method_id: 3 }),
+        );
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        const [url, target] = openSpy.calls.mostRecent().args;
+        expect(String(url).startsWith('https://wa.me/3001234567?text=')).toBeTrue();
+        expect(target).toBe('_blank');
+
+        const message = sentText();
+        expect(writeText).toHaveBeenCalledOnceWith(message);
+        expect(message.startsWith('Hola! Acabo de comprar en *la tienda* 🛒')).toBeTrue();
+        expect(message).toContain('*Pedido:* ORD-1001');
+        expect(message).toContain('  - Xbox Series X 1TB x2 — $3099000');
+        expect(message).toContain('*Entrega:* Recoger en tienda');
+        expect(message).toContain('*Envío:* $5000');
+        expect(message).toContain('*Total:* $3104000');
+        expect(toast.success).toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
+      });
+
+      it('con «Pitch recomendado» configurado, el mensaje del pedido NO lo usa y empieza con el saludo del cliente', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.resolve(),
+        } as unknown as Clipboard);
+        const pitch = 'Hola, bienvenido a {tienda} 🛍️ pide por {web}';
+        await confirmOrder({ ...waOn, whatsapp_pitch: pitch });
+        const message = sentText();
+        expect(message).not.toContain('bienvenido');
+        expect(message.startsWith('Hola! Acabo de comprar en')).toBeTrue();
+      });
+
+      it('si el portapapeles falla, igual abre WhatsApp con el texto (sin «Pedido copiado»)', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.reject(new Error('NotAllowedError')),
+        } as unknown as Clipboard);
+        spyOn(document, 'execCommand').and.returnValue(false);
+        await confirmOrder();
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        expect(sentText()).toContain('*Pedido:* ORD-1001');
+        expect(toast.success).not.toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
+      });
+
+      it('a domicilio el mensaje lleva la dirección de entrega', async () => {
+        await render([line()], { whatsapp: waOn, channel: 'whatsapp', authenticated: true });
+        cmp.selected_delivery.set('home');
+        cmp.use_new_address.set(false);
+        cmp.addresses.set([
+          {
+            id: 7,
+            address_line1: 'Calle 10 # 5-20',
+            address_line2: 'Apto 301',
+            city: 'Bogotá',
+            state_province: 'Cundinamarca',
+          } as never,
+        ]);
+        cmp.selected_address_id.set(7);
+        const lines = (cmp as unknown as { whatsappDeliveryLines: () => string[] })
+          .whatsappDeliveryLines();
+        expect(lines).toEqual([
+          '*Entrega:* Domicilio',
+          '*Dirección:* Calle 10 # 5-20, Apto 301, Bogotá, Cundinamarca',
+        ]);
+      });
     });
 
     describe('celular angosto', () => {

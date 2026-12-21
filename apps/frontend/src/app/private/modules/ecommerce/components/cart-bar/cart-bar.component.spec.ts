@@ -187,6 +187,25 @@ describe('CartBarComponent', () => {
     expect(fixture.componentInstance.detailOpen()).toBeFalse();
   });
 
+  it('los botones de WhatsApp (barra y detalle) muestran el logo de marca', async () => {
+    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
+    fixture.componentInstance.openDetail();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    const buttons = [
+      el.querySelector('[data-testid="cart-bar-whatsapp"]'),
+      el.querySelector('[data-testid="cart-bar-sheet-whatsapp"]'),
+    ];
+    for (const button of buttons) {
+      expect(button).not.toBeNull();
+      const logo = button!.querySelector('app-whatsapp-logo svg');
+      expect(logo).not.toBeNull();
+      expect(logo!.getAttribute('aria-hidden')).toBe('true');
+      expect(button!.querySelector('svg.lucide')).toBeNull();
+    }
+    expect(buttons[0]!.getAttribute('aria-label')).toBe('Finalizar por WhatsApp');
+  });
+
   it('sin WhatsApp activo no hay botón de WhatsApp ni en la barra ni en el detalle', async () => {
     const fixture = await render({ cart: cart([item()]), whatsappEnabled: false });
     expect(fixture.nativeElement.querySelector('[data-testid="cart-bar-whatsapp"]')).toBeNull();

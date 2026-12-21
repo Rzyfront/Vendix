@@ -24,6 +24,7 @@ import {
 } from '../../services/catalog.service';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ProductCarouselComponent } from '../../components/product-carousel/product-carousel.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
@@ -52,6 +53,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     CommonModule,
     RouterModule,
     IconComponent,
+    WhatsappLogoComponent,
     ButtonComponent,
     ProductCarouselComponent,
     ProductQuickViewModalComponent,

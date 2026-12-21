@@ -5,7 +5,7 @@ import {
   output,
 } from '@angular/core';
 
-import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 
 /**
  * Botón verde de WhatsApp para la acción secundaria (`[barAction]`) de
@@ -18,7 +18,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 @Component({
   selector: 'app-whatsapp-bar-button',
   standalone: true,
-  imports: [IconComponent],
+  imports: [WhatsappLogoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <button
@@ -30,7 +30,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
       [disabled]="disabled()"
       (click)="pressed.emit()"
     >
-      <app-icon name="message-circle" [size]="20" />
+      <app-whatsapp-logo [size]="20" />
       <span class="wa-bar-button__label">WhatsApp</span>
     </button>
   `,
