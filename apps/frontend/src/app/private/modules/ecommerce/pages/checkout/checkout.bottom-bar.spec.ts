@@ -509,7 +509,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       await render([line()], { whatsapp: waOn, channel: 'whatsapp', atConfirm: true });
       query('.cart-bar__summary')!.click();
       await settle();
-      const sheetCta = query<HTMLButtonElement>('.sheet-footer .cart-bar__cta');
+      const sheetCta = query<HTMLButtonElement>('[data-testid="order-sheet-cta"]');
       const desk = deskConfirm('Confirmar por WhatsApp');
       for (const [where, button] of [
         ['barra', cta()],
