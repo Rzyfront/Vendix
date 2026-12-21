@@ -1138,6 +1138,7 @@ jobs:
           --include='**/ecommerce/pages/checkout/checkout.delivery-scroll.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.fixed-rate-shipping.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.fixed-rate-typing.spec.ts'
+          --include='**/ecommerce/pages/checkout/checkout.cross-sell.spec.ts'
           --include='**/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts'
           --include='**/ecommerce/components/product-card/product-card.component.spec.ts'
           --include='**/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts'

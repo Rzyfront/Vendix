@@ -4,7 +4,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
-import { Observable, of, throwError } from 'rxjs';
+import { Observable, of, Subject, throwError } from 'rxjs';
 
 import { AuthFacade, TenantFacade } from '../../../../../core/store';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -227,6 +227,55 @@ describe('CheckoutComponent — tarifa fija: escribir la dirección cotiza y dej
     await settle();
 
     expect(estimates).toHaveBeenCalledTimes(2);
+    expect(cmp.shippingBlockedReason()).toBeNull();
+  });
+
+  it('si falla una cotización vieja mientras la nueva sigue en vuelo, se sella la nueva sin aviso de error', async () => {
+    const quoteA = new Subject<unknown>();
+    const quoteB = new Subject<unknown>();
+    estimates.and.returnValues(quoteA, quoteB);
+
+    await typeStreet(RIOHACHA.address_line1);
+    await afterDebounce(); // A en vuelo
+    expect(estimates).toHaveBeenCalledTimes(1);
+
+    await typeStreet('Carrera 7 # 3-40');
+    await afterDebounce(); // B en vuelo
+    expect(estimates).toHaveBeenCalledTimes(2);
+
+    quoteA.error(new Error('502'));
+    await settle();
+    expect(cmp.shipping_quote_failed()).toBeFalse();
+    // A ya no es la última petición: no apaga la carga de B.
+    expect(cmp.loading_shipping()).toBeTrue();
+
+    quoteB.next(QUOTE);
+    quoteB.complete();
+    await wait(0);
+    await settle();
+
+    expect(cmp.loading_shipping()).toBeFalse();
+    expect(cmp.shipping_quote_failed()).toBeFalse();
+    expect(cmp.shippingBlockedReason()).toBeNull();
+    expect(cmp.shippingCost()).toBe(5000);
+    expect(cmp.primaryAction().disabled).toBeFalse();
+  });
+
+  it('tras un fallo, al editar la dirección el aviso de error se limpia sin esperar el debounce', async () => {
+    estimates.and.returnValue(throwError(() => new Error('502')));
+    await typeStreet(RIOHACHA.address_line1);
+    await afterDebounce();
+    expect(cmp.shipping_quote_failed()).toBeTrue();
+
+    estimates.and.returnValue(of(QUOTE));
+    cmp.address_form.get('address_line1')!.setValue('Carrera 7 # 3-40');
+    await settle();
+    expect(cmp.shipping_quote_failed()).toBeFalse();
+    expect(cmp.shippingBlockedReason()).not.toBe(
+      'No pudimos calcular el envío. Toca Continuar para reintentar.',
+    );
+
+    await afterDebounce();
     expect(cmp.shippingBlockedReason()).toBeNull();
   });
 });
