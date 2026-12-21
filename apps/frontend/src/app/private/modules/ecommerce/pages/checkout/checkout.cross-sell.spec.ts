@@ -51,6 +51,7 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       crossSellChecking: signal(false),
       crossSellContinuing: signal(false),
       crossSellPaymentStepAtOpen: null,
+      shipping_quote_failed: signal(false),
       catalogService: { getProducts },
       tenant_facade: {
         getCurrentDomainConfig: () => ({
@@ -181,7 +182,20 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       expect(host.error_message()).toContain('No hay envío a domicilio');
     });
 
-    it('sin agregar nada no recotiza', async () => {
+    it('si la recotización falla, se queda en la entrega con el aviso y no avanza con la tarifa vieja', async () => {
+      const { host, refreshShippingQuote } = await openWithAdded([{ id: 1 }]);
+      refreshShippingQuote.and.callFake(() => {
+        host.shipping_quote_failed.set(true);
+        return Promise.resolve();
+      });
+      await host.onCrossSellContinue();
+      expect(refreshShippingQuote).toHaveBeenCalledOnceWith('saved:7@4.6,-74.1');
+      expect(host.crossSellOpen()).toBe(false);
+      expect(host.step()).toBe(1);
+      expect(host.error_message()).toContain('No pudimos calcular el envío');
+    });
+
+        it('sin agregar nada no recotiza', async () => {
       const { host, refreshShippingQuote } = await openWithAdded([{ id: 1 }]);
       host.crossSellAddedIds.set([]);
       await host.onCrossSellContinue();

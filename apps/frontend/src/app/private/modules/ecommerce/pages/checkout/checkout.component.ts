@@ -2582,6 +2582,13 @@ export class CheckoutComponent implements OnInit {
    * reintenta) en vez de «Calculando…» sin fin.
    */
   readonly shipping_quote_failed = signal(false);
+  /** Clave de la dirección cuya cotización falló (para limpiar el aviso al editarla). */
+  private shipping_quote_failed_key: string | null = null;
+  /**
+   * Token de la última llamada a `fetchShipping`: solo la más nueva apaga
+   * `loading_shipping` (una respuesta vieja no la apaga con otra en vuelo).
+   */
+  private shipping_request_seq = 0;
 
   /** True cuando la única forma de entrega es retirar en tienda. */
   readonly isPickupOnlyCoverage = computed(
@@ -2694,6 +2701,16 @@ export class CheckoutComponent implements OnInit {
     // se cotizaba y «Continuar» quedaba en «Calculando…» para siempre.
     const addressKey = this.currentAddressKey();
     untracked(() => {
+      // Hotfix «Calculando…»: al editar la dirección que falló, el aviso de
+      // error se limpia ya (durante el debounce se ve «Calculando…»). Se usa
+      // la clave en campo plano para no hacer del flag una dependencia.
+      if (
+        this.shipping_quote_failed_key !== null &&
+        addressKey !== this.shipping_quote_failed_key
+      ) {
+        this.shipping_quote_failed_key = null;
+        this.shipping_quote_failed.set(false);
+      }
       if (mode !== 'home' || this.cartHasOnlyServices || !onStep1) return;
       void valid;
       void savedId;
@@ -3323,8 +3340,16 @@ export class CheckoutComponent implements OnInit {
     // pantalla con el spinner global ni spamea toasts (el estado vive en
     // `loading_shipping()` junto a la lista de opciones).
     if (!quiet) this.is_loading.set(true);
+    const seq = ++this.shipping_request_seq;
+    const stopLoading = () => {
+      if (!quiet) this.is_loading.set(false);
+      if (seq === this.shipping_request_seq) this.loading_shipping.set(false);
+    };
+    // Una respuesta para una dirección que ya cambió no toca el estado.
+    const isStale = () => !!quoteKey && this.currentAddressKey() !== quoteKey;
     this.loading_shipping.set(true);
     this.shipping_quote_failed.set(false);
+    this.shipping_quote_failed_key = null;
 
     return new Promise<void>((resolve) => {
       this.cart_service.getShippingEstimates(address).subscribe({
@@ -3333,12 +3358,13 @@ export class CheckoutComponent implements OnInit {
           // descarta antes de tocar signals (auditoría D.3).
           // Hotfix «Calculando…»: el descarte también apaga los indicadores
           // de carga; si no, `loading_shipping` quedaba en true para siempre.
-          if (quoteKey && this.currentAddressKey() !== quoteKey) {
-            if (!quiet) this.is_loading.set(false);
-            this.loading_shipping.set(false);
+          if (isStale()) {
+            stopLoading();
             resolve();
             return;
           }
+          this.shipping_quote_failed.set(false);
+          this.shipping_quote_failed_key = null;
           this.shipping_options.set(options);
 
           if (options.length > 0) {
@@ -3412,15 +3438,20 @@ export class CheckoutComponent implements OnInit {
             }
           }
 
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
           resolve();
         },
         error: () => {
-          if (!quiet) this.is_loading.set(false);
-          this.loading_shipping.set(false);
+          stopLoading();
+          // El fallo de una cotización vieja no marca error a la vigente
+          // (que sigue en vuelo o ya respondió bien).
+          if (isStale()) {
+            resolve();
+            return;
+          }
           this.shipping_coverage.set('unknown');
           this.shipping_quote_failed.set(true);
+          this.shipping_quote_failed_key = quoteKey ?? null;
           if (!quiet) {
             this.toast.error(
               'No pudimos cargar las opciones de envío. Intenta de nuevo.',
