@@ -1138,6 +1138,7 @@ jobs:
           --include='**/ecommerce/utils/online-product-options.util.spec.ts'
           --include='**/ecommerce/utils/service-booking-cta.util.spec.ts'
           --include='**/ecommerce/utils/cart-tax.util.spec.ts'
+          --include='**/ecommerce/utils/guest-contact-memory.util.spec.ts'
           --include='**/ecommerce/components/cart-bar/cart-bar.component.spec.ts'
           --include='**/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts'
           --include='**/ecommerce/services/cart-line-edit.service.spec.ts'
