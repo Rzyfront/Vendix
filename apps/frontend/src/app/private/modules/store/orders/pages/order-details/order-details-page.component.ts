@@ -7600,7 +7600,7 @@ export class OrderDetailsPageComponent {
     return Array.from(ids);
   });
 
-  /** Boton "Imprimir comanda" (solo cocina fisica). */
+  /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301). */
   printKitchenTickets(): void {
     this.kitchenTicketPrint.printTickets(this.printableTicketIds());
   }

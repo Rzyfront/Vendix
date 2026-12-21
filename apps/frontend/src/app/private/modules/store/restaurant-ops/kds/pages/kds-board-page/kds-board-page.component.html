@@ -253,6 +253,8 @@
     (toggleItemClicked)="toggleTicketItem($event)"
     (cancelClicked)="cancelTicket($event)"
     (revertClicked)="revertTicket($event)"
+    [canReprint]="kitchenTicketPrint.canPrintTickets()"
+    (reprintClicked)="reprintTicket($event)"
     (createRecipeClicked)="onCreateRecipe($event)"
     (viewRecipeClicked)="onViewRecipe($event)"
     (closed)="closeDetail()"

@@ -814,6 +814,9 @@ jobs:
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
+          src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
+          src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
@@ -1072,6 +1075,9 @@ jobs:
           --include='**/restaurant-ops/kds/components/kds-item-ready.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.item-ready.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts'
+          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts'
+          --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
+          --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
           --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
           --include='**/restaurant-ops/recipes/pages/recipe-form-page/recipe-form-page.component.spec.ts'

@@ -151,6 +151,23 @@ export class KitchenTicketsService {
       );
   }
 
+  /**
+   * QUI-1301 — cocina híbrida «Al enviar a cocina»: pide al backend qué
+   * comandas debe imprimir ESTE equipo. El reclamo es atómico por ticket, así
+   * un doble clic, un reintento u otra pantalla no imprimen dos veces.
+   */
+  claimFirePrint(ticketIds: number[]): Observable<number[]> {
+    return this.http
+      .post<ApiResponse<{ ticket_ids: number[] }>>(
+        `${this.apiUrl}${this.basePath}/tickets/print-claim`,
+        { ticket_ids: ticketIds },
+      )
+      .pipe(
+        map((res) => res.data?.ticket_ids ?? []),
+        catchError(this.handleError),
+      );
+  }
+
   cancel(ticketId: number, disposition?: 'reuse' | 'waste'): Observable<KitchenTicket> {
     return this.mutateTicket(ticketId, 'cancel', disposition ? { disposition } : {});
   }

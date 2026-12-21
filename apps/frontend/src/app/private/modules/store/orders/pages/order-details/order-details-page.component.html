@@ -1147,8 +1147,8 @@
                     </app-button>
                   </app-tooltip>
                 }
-                <!-- Cocina física: reimpresión de comanda. -->
-                @if (kitchenTicketPrint.isPhysicalKitchen() && printableTicketIds().length > 0) {
+                <!-- Cocina física o híbrida (QUI-1301): reimpresión de comanda. -->
+                @if (kitchenTicketPrint.canPrintTickets() && printableTicketIds().length > 0) {
                   <app-tooltip
                     [content]="printableTicketIds().length === 0 ? 'Aún no hay comandas para imprimir' : 'Vuelve a imprimir las comandas de cocina de esta orden'"
                     color="default"

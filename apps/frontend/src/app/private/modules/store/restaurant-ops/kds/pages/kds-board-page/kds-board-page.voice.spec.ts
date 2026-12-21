@@ -4,6 +4,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { RecipesService } from '../../../recipes/services/recipes.service';
 import type { KitchenTicket } from '../../interfaces';
@@ -75,6 +76,10 @@ describe('KdsBoardPageComponent · voz (QUI-1272)', () => {
         { provide: DialogService, useValue: {} },
         { provide: RecipesService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        {
+          provide: KitchenTicketPrintService,
+          useValue: { canPrintTickets: () => false, printOnPreparation: () => {}, printTickets: () => {} },
+        },
         { provide: AuthFacade, useValue: {} },
       ],
     });

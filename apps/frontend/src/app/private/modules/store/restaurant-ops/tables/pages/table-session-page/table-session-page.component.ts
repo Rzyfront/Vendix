@@ -1082,7 +1082,7 @@ export class TableSessionPageComponent implements OnInit {
     return Array.from(ids);
   });
 
-  /** Boton "Imprimir comanda" (solo cocina fisica): reimprime los tickets de la cuenta. */
+  /** Boton "Imprimir comanda" (cocina fisica o hibrida, QUI-1301): reimprime los tickets de la cuenta. */
   /** Hay orden con al menos una línea activa: habilita «Imprimir ticket». */
   readonly canPrintTicket = computed(
     () =>

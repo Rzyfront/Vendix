@@ -565,6 +565,9 @@ export function getDefaultStoreSettings(): StoreSettings {
       qr_auto_fire: false,
       tables_auto_fire_on_add: false,
       kitchen_mode: 'virtual',
+      // QUI-1301 — solo aplica en cocina híbrida: nada se imprime solo y
+      // todas las estaciones imprimen cuando se pide.
+      hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
       kds_voice_enabled: false,
       kds_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.

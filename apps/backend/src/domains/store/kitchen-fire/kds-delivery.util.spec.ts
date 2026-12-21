@@ -42,6 +42,15 @@ describe('kds-delivery.util (QUI-1278)', () => {
       ).toEqual({ enabled: true, mode: 'selected' });
     });
 
+    it('activo también en cocina híbrida (QUI-1301)', () => {
+      expect(
+        resolveKdsDeliveryStorePolicy({
+          industries: ['restaurant'],
+          settings: settingsWith('all', 'hybrid'),
+        }),
+      ).toEqual({ enabled: true, mode: 'all' });
+    });
+
     it('no aplica con cocina física', () => {
       expect(
         resolveKdsDeliveryStorePolicy({

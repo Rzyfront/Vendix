@@ -83,7 +83,7 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
             tipPolicy: () => null,
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,
           useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null) },
