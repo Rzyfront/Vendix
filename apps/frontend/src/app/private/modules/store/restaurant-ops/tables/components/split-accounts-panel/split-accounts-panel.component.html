@@ -156,10 +156,8 @@
         <div class="mt-3 flex items-center justify-between gap-2">
           <h4 class="text-sm font-bold text-[var(--color-text-primary)]">Cuentas ({{ accountCount() }})</h4>
           <app-button variant="outline" size="sm" class="whitespace-nowrap" [disabled]="busy() || accountCount() >= 20" (clicked)="addAccount()">
-            <span class="inline-flex items-center gap-1 whitespace-nowrap">
-              <app-icon name="plus" [size]="14" />
-              Agregar cuenta
-            </span>
+            <app-icon name="plus" [size]="14" slot="icon"></app-icon>
+            Agregar cuenta
           </app-button>
         </div>
 

@@ -385,7 +385,7 @@ const MODE_LABELS: Record<PlanDepartureMode, string> = {
                           (clicked)="startEdit(dep)"
                           ariaLabel="Editar evento"
                         >
-                          <app-icon name="edit" [size]="14"></app-icon>
+                          <app-icon name="edit" [size]="14" slot="icon"></app-icon>
                         </app-button>
                       </div>
                     }

@@ -388,10 +388,8 @@ interface ReviewSection {
               [disabled]="files().length === 0"
               (clicked)="startScan()"
             >
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="sparkles" [size]="16"></app-icon>
-                Analizar con IA
-              </span>
+              <app-icon name="sparkles" [size]="16" slot="icon"></app-icon>
+              Analizar con IA
             </app-button>
           }
           @if (currentStep() === 3) {
