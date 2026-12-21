@@ -86,14 +86,18 @@ describe('QUI-1333 — reparto de la línea al cancelar unidades', () => {
     order_item_taxes: [{ id: 1, tax_amount: 19000 }, { id: 2, tax_amount: 8000 }],
   };
 
-  it('4 → 2: importes de línea a la mitad, reserva de 2 unidades', () => {
+  it('4 → 2: base a la mitad, descuento propio absoluto (como el editor), impuesto sobre la base neta, reserva de 2 unidades', () => {
+    // Sin unit_price: base = total × 2/4. El descuento de línea es un monto
+    // absoluto con tope la nueva base (mismo `repriceLineForQuantity` del editor).
     expect(splitLineForPartialCancel(line, 2)).toEqual({
       keepUnits: 2,
       newTotalPrice: 50000,
-      newDiscount: 2000,
+      newDiscount: 4000,
       newStockUnits: null,
       releaseStockUnits: 2,
-      newTaxRows: [{ id: 1, tax_amount: 9500 }, { id: 2, tax_amount: 4000 }],
+      // (50.000 − 4.000) × 0,19 y × 0,08
+      newTaxRows: [{ id: 1, tax_amount: 8740 }, { id: 2, tax_amount: 3680 }],
+      newTaxAmountItem: null,
     });
   });
 
@@ -132,14 +136,24 @@ describe('QUI-1333 — reparto de la línea al cancelar unidades', () => {
     expect(s.newTaxRows[0].tax_amount).toBe(2345.68);
   });
 
-  it('M2 · descuento propio proporcional a la nueva base e impuesto sobre la base neta', () => {
+  it('M2 · descuento propio absoluto (como el editor) e impuesto sobre la base neta', () => {
     const s = splitLineForPartialCancel(
       { quantity: 4, unit_price: 25000, total_price: 100000, discount_amount: 4000, order_item_taxes: [{ id: 1, tax_amount: 18240, tax_rate: 0.19 }] },
       1,
     );
     expect(s.newTotalPrice).toBe(75000);
-    expect(s.newDiscount).toBe(3000);
-    expect(s.newTaxRows[0].tax_amount).toBe(13680); // (75.000 − 3.000) × 0,19
+    expect(s.newDiscount).toBe(4000);
+    expect(s.newTaxRows[0].tax_amount).toBe(13490); // (75.000 − 4.000) × 0,19
+  });
+
+  it('M2 · el descuento propio no supera la nueva base', () => {
+    const s = splitLineForPartialCancel(
+      { quantity: 4, unit_price: 1000, total_price: 4000, discount_amount: 2500, order_item_taxes: [{ id: 1, tax_amount: 285, tax_rate: 0.19 }] },
+      3,
+    );
+    expect(s.newTotalPrice).toBe(1000);
+    expect(s.newDiscount).toBe(1000);
+    expect(s.newTaxRows[0].tax_amount).toBe(0);
   });
 
   it('M3 · empaque 1 stock : 4 venta: el stock no baja a 0 con unidades vivas y la última cancelación libera el resto', () => {
