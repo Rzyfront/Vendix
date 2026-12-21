@@ -87,6 +87,24 @@ describe('order-history-audit.util', () => {
       ).toBe('Ítem modificado — Hamburguesa');
     });
 
+    it('QUI-1333: la cancelación parcial dice cuántas de cuántas; la entera conserva su título', () => {
+      expect(
+        auditEventLabel(
+          evt({
+            event_type: 'item_cancelled',
+            payload: {
+              reason: 'Eran 2', partial: true, product_name: 'Bandeja paisa',
+              quantity_before: 4, quantity_cancelled: 2, quantity_after: 2,
+            },
+          }),
+          orderStateLabel,
+        ),
+      ).toBe('Ítem cancelado parcialmente — 2 de 4 × Bandeja paisa (quedan 2)');
+      expect(
+        auditEventLabel(evt({ event_type: 'item_cancelled', payload: { reason: 'Cliente se fue' } }), orderStateLabel),
+      ).toBeNull();
+    });
+
     it('los tipos previos conservan su título de siempre', () => {
       expect(auditEventLabel(evt({ event_type: 'payment_registered' }), orderStateLabel)).toBeNull();
       expect(orderEventLabel(evt({ event_type: 'customer_changed' }), money)).toBe('Cliente cambiado');

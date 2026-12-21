@@ -9657,6 +9657,20 @@ export const ErrorCodes = {
     devMessage:
       'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
   },
+  // QUI-1333 — cancelación parcial (N de Q unidades) que la línea no admite.
+  ORD_ITEM_PARTIAL_CANCEL_001: {
+    code: 'ORD_ITEM_PARTIAL_CANCEL_001',
+    httpStatus: 409,
+    devMessage:
+      'Este ítem no admite cancelar solo una parte de sus unidades: cancélalo completo y vuelve a agregar las que sí van.',
+  },
+  // QUI-1333 — la cantidad a cancelar de una parcial no es válida para la línea.
+  ORD_ITEM_PARTIAL_CANCEL_QTY_001: {
+    code: 'ORD_ITEM_PARTIAL_CANCEL_QTY_001',
+    httpStatus: 400,
+    devMessage:
+      'La cantidad a cancelar no es válida para este ítem. Actualiza la orden y vuelve a elegir cuántas unidades cancelar.',
+  },
   // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
   ORD_EDIT_CREDIT_PAID_001: {
     code: 'ORD_EDIT_CREDIT_PAID_001',

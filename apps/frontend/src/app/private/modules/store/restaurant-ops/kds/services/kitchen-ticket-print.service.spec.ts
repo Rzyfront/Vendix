@@ -1,10 +1,13 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { defer, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
-import { KitchenTicketPrintService } from './kitchen-ticket-print.service';
+import {
+  KitchenTicketPrintService,
+  kitchenManualPrintMarkFailed,
+} from './kitchen-ticket-print.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /** QUI-1301 — impresión de comandas por modo de cocina. */
@@ -12,6 +15,7 @@ describe('KitchenTicketPrintService', () => {
   const settings = signal<Record<string, unknown> | null>(null);
   let printViaGateway: jasmine.Spy;
   let claimFirePrint: jasmine.Spy;
+  let markManualPrint: jasmine.Spy;
   let toast: { error: jasmine.Spy; warning: jasmine.Spy };
 
   const ok = { documents: 1, pages: 1, copies: 1, format: 'kitchen_ticket' };
@@ -29,13 +33,14 @@ describe('KitchenTicketPrintService', () => {
     settings.set(null);
     printViaGateway = jasmine.createSpy('printViaGateway').and.resolveTo(ok);
     claimFirePrint = jasmine.createSpy('claimFirePrint');
+    markManualPrint = jasmine.createSpy('markManualPrint').and.returnValue(of([]));
     toast = { error: jasmine.createSpy('error'), warning: jasmine.createSpy('warning') };
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: DocumentPrintService, useValue: { printViaGateway } },
-        { provide: KitchenTicketsService, useValue: { claimFirePrint } },
+        { provide: KitchenTicketsService, useValue: { claimFirePrint, markManualPrint } },
         { provide: ToastService, useValue: toast },
       ],
     });
@@ -119,6 +124,70 @@ describe('KitchenTicketPrintService', () => {
     }
   });
 
+  describe('QUI-1333 — comanda de corrección tras cancelar unidades', () => {
+    it('físico: imprime la hoja de corrección de la orden aunque se acabe de imprimir al enviar', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().printAfterFire([10]);
+      service().printCorrection(['10:correction:101:1']);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledTimes(2);
+      expect(printViaGateway.calls.argsFor(1)[0]).toEqual(
+        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: '10:correction:101:1', title: 'Comanda #10', trigger: 'explicit' }),
+      );
+    });
+
+    it('híbrido: imprime las comandas que devuelve el backend, sin reclamar', async () => {
+      restaurant({ kitchen_mode: 'hybrid', hybrid_printing: { print_trigger: 'on_fire' } });
+      service().printCorrection(['20:correction:201:2']);
+      await flush();
+      expect(claimFirePrint).not.toHaveBeenCalled();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '20:correction:201:2' }));
+    });
+
+    it('virtual o sin comandas: no imprime nada', async () => {
+      restaurant({ kitchen_mode: 'virtual' });
+      service().printCorrection(['30:correction:301:1']);
+      restaurant({ kitchen_mode: 'physical' });
+      service().printCorrection(undefined);
+      service().printCorrection([]);
+      await flush();
+      expect(printViaGateway).not.toHaveBeenCalled();
+    });
+
+    it('ignora ids que no son de corrección (sin plato ni unidades) y no repite el mismo', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().printCorrection(['50:correction', '51', null, '52:correction:5:1', '52:correction:5:1']);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '52:correction:5:1' }));
+    });
+
+    it('si la impresora falla, avisa sin relanzar', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      printViaGateway.and.resolveTo(null);
+      service().printCorrection(['40:correction:401:1']);
+      await flush();
+      expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('No se pudo imprimir la corrección para cocina'));
+    });
+
+    it('MINOR-3: sale como impresión explícita (no depende de la autoimpresión del formato) y acepta el id con «antes»', async () => {
+      restaurant({ kitchen_mode: 'hybrid' });
+      service().printCorrection(['60:correction:601:2:5']);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ documentId: '60:correction:601:2:5', trigger: 'explicit' }),
+      );
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('MINOR-3: si aun así no sale ninguna hoja (documents 0), avisa al cajero', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      printViaGateway.and.resolveTo({ ...ok, documents: 0 });
+      service().printCorrection(['70:correction:701:1:3']);
+      await flush();
+      expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('No se pudo imprimir la corrección para cocina'));
+    });
+  });
+
   it('virtual: enviar a cocina es un no-op', async () => {
     restaurant({ kitchen_mode: 'virtual', hybrid_printing: { print_trigger: 'on_fire' } });
     service().printAfterFire([10]);
@@ -148,5 +217,71 @@ describe('KitchenTicketPrintService', () => {
       [10, 'explicit'],
       [11, 'explicit'],
     ]);
+  });
+
+  describe('MINOR-4 — marca de impresión manual', () => {
+    it('híbrida: cada comanda impresa a mano queda marcada en el backend', async () => {
+      restaurant({ kitchen_mode: 'hybrid' });
+      service().printTickets([10, 11]);
+      await flush();
+      expect(markManualPrint.calls.allArgs()).toEqual([[[10]], [[11]]]);
+    });
+
+    it('híbrida: si la hoja no sale, no se marca', async () => {
+      restaurant({ kitchen_mode: 'hybrid' });
+      printViaGateway.and.resolveTo(null);
+      service().printTickets([10]);
+      await flush();
+      expect(markManualPrint).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it('física: no marca (la corrección sale siempre)', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().printTickets([10]);
+      await flush();
+      expect(markManualPrint).not.toHaveBeenCalled();
+    });
+
+    describe('r4 MINOR-3 — la marca falla', () => {
+      const delay = KitchenTicketPrintService.MANUAL_MARK_RETRY_DELAY_MS;
+      beforeEach(() => jasmine.clock().install());
+      afterEach(() => jasmine.clock().uninstall());
+
+      it('reintenta y, si al segundo intento queda, no avisa', async () => {
+        restaurant({ kitchen_mode: 'hybrid' });
+        let calls = 0;
+        markManualPrint.and.returnValue(
+          defer(() => (++calls === 1 ? throwError(() => new Error('red')) : of([10]))),
+        );
+        service().printTickets([10]);
+        await flush();
+        jasmine.clock().tick(delay);
+        expect(calls).toBe(2);
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+
+      it('agotados los reintentos, avisa con un toast visible (sin bloquear ni marcar error de impresión)', async () => {
+        restaurant({ kitchen_mode: 'hybrid' });
+        let calls = 0;
+        markManualPrint.and.returnValue(
+          defer(() => {
+            calls++;
+            return throwError(() => new Error('500'));
+          }),
+        );
+        spyOn(console, 'error');
+        service().printTickets([10]);
+        await flush();
+        expect(toast.warning).not.toHaveBeenCalled();
+        jasmine.clock().tick(delay);
+        jasmine.clock().tick(delay);
+        expect(calls).toBe(1 + KitchenTicketPrintService.MANUAL_MARK_RETRIES);
+        expect(toast.warning).toHaveBeenCalledOnceWith(kitchenManualPrintMarkFailed(10));
+        expect(toast.warning.calls.mostRecent().args[0]).toContain('#10');
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalled();
+      });
+    });
   });
 });

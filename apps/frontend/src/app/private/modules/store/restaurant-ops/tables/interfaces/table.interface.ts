@@ -176,6 +176,12 @@ export interface TableSessionOrder {
   subtotal_amount: number | string;
   tax_amount: number | string;
   discount_amount: number | string;
+  /**
+   * QUI-1333 r4 — promociones con monto > 0 de la orden: junto con
+   * `discount_amount` deciden si se ofrece la cancelación parcial (mismo
+   * criterio compartido que el backend).
+   */
+  order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
   /**
@@ -259,8 +265,12 @@ export interface TableSessionOrderItem {
     option_id: number | null;
     group_name: string;
     option_name: string;
+    /** QUI-1333 — `per_line` no admite cancelar solo parte de las unidades. */
+    scope?: string | null;
     note: string | null;
   }>;
+  /** Línea por peso: solo se cancela entera (QUI-1333). */
+  weight?: number | string | null;
   /**
    * QUI-653 — el item se empaca y el cliente se lo lleva, aunque siga
    * perteneciendo a la cuenta de esta mesa. La cabecera marca "pedido mixto"

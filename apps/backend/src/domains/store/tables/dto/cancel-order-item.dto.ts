@@ -1,6 +1,9 @@
 import {
   IsEnum,
+  IsInt,
   IsOptional,
+  Max,
+  Min,
   IsString,
   MaxLength,
   MinLength,
@@ -48,6 +51,28 @@ export class CancelOrderItemDto {
   @IsOptional()
   @IsEnum(['before_fire', 'after_fire_reused', 'after_fire_waste'])
   cancellation_type?: CancellationType;
+
+  /**
+   * QUI-1333 — unidades a cancelar. Ausente o ≥ cantidad de la línea = se
+   * cancela la línea entera (flujo de siempre). Menor = cancelación parcial:
+   * la línea queda con las unidades restantes.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  quantity?: number;
+
+  /**
+   * QUI-1333 — cantidad de la línea que vio quien canceló. Obligatoria en la
+   * cancelación parcial: si la línea ya cambió (doble clic, otro equipo), no
+   * se cancela nada y se devuelve la orden actual (idempotencia).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  expected_quantity?: number;
 }
 
 /**

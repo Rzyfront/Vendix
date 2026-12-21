@@ -8391,6 +8391,12 @@ export class AutoEntryService {
     disposition: 'reuse' | 'waste';
     total_cost: number;
     user_id?: number;
+    /**
+     * QUI-1333 — cancelación parcial: cada una es su propio origen (el audit
+     * de la disposición), porque el asiento se deduplica por
+     * `(source_type, source_id)` y la línea puede reclasificarse varias veces.
+     */
+    partial_disposition_id?: number;
   }) {
     const amount = Number(data.total_cost || 0);
     if (amount <= 0) return null;
@@ -8411,8 +8417,11 @@ export class AutoEntryService {
       ),
     ]);
     const entryData = {
-      source_type: 'order_item.prepared_disposition',
-      source_id: data.order_item_id,
+      source_type:
+        data.partial_disposition_id != null
+          ? 'order_item.prepared_disposition_partial'
+          : 'order_item.prepared_disposition',
+      source_id: data.partial_disposition_id ?? data.order_item_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato preparado — orden #${data.order_id}, ítem #${data.order_item_id}`,

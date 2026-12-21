@@ -284,6 +284,19 @@ export function auditEventLabel(
         ? `Ítem agregado — ${qty} × ${productName}`
         : `Ítem agregado — ${productName}`;
     }
+    case 'item_cancelled': {
+      // QUI-1333 — cancelación parcial: cuántas de cuántas. La línea entera
+      // conserva el título de siempre («Ítem cancelado»).
+      if (payload['partial'] !== true) return null;
+      const cancelled = payload['quantity_cancelled'];
+      const before = payload['quantity_before'];
+      const after = payload['quantity_after'];
+      if (typeof cancelled !== 'number' || typeof before !== 'number') {
+        return 'Ítem cancelado parcialmente';
+      }
+      const rest = typeof after === 'number' ? ` (quedan ${after})` : '';
+      return `Ítem cancelado parcialmente — ${cancelled} de ${before} × ${productName}${rest}`;
+    }
     case 'item_removed':
       return `Ítem quitado — ${productName}`;
     case 'item_updated':
