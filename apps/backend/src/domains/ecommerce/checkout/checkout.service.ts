@@ -3643,6 +3643,15 @@ export class CheckoutService {
       items: itemsWithTaxes.map((item) => ({
         name: item.product.name,
         variant_sku: item.product_variant?.sku ?? null,
+        // Aditivo: el mensaje de WhatsApp nombra la variante por sus atributos
+        // («Color: Azul») y cae al SKU solo si no hay atributos. Mismo texto
+        // que se persiste en `order_items.variant_attributes`.
+        variant_attributes: item.product_variant?.attributes
+          ? JSON.stringify(item.product_variant.attributes)
+          : null,
+        // Aditivo: nombres de las adiciones cobradas en la línea (el precio
+        // ya las incluye), para que el mensaje diga cuáles son.
+        addons: (item.option_snapshots ?? []).map((o) => o.option_name),
         quantity: item.quantity,
         unit_price: item.base_unit_price,
         total_price: item.total_net,
@@ -3708,6 +3717,41 @@ export class CheckoutService {
     return { url, expires_at, content_type: head?.contentType ?? null };
   }
 
+  /**
+   * El pedido directo por WhatsApp pide retiro en tienda (su tarifa o su
+   * método es `pickup`). Solo decide si se omite la dirección principal; la
+   * validación de tarifa/método por tienda sigue más abajo.
+   */
+  private async isPickupShippingRequest(
+    dto: Pick<WhatsappCheckoutDto, 'shipping_rate_id' | 'shipping_method_id'>,
+  ): Promise<boolean> {
+    if (dto.shipping_rate_id) {
+      // r8 n3: solo tarifas de la tienda en curso (más abajo se vuelve a
+      // validar `shipping_zone.store_id` y se rechaza; aquí ni se considera).
+      const store_id = RequestContextService.getStoreId();
+      if (!store_id) return false;
+      const rate = await this.store_prisma.shipping_rates.findFirst({
+        where: {
+          id: dto.shipping_rate_id,
+          is_active: true,
+          shipping_zone: { store_id },
+        },
+        include: { shipping_method: true },
+      });
+      return (
+        !!rate?.shipping_method &&
+        deriveDeliveryType(rate.shipping_method.type) === 'pickup'
+      );
+    }
+    if (dto.shipping_method_id) {
+      const method = await this.store_prisma.shipping_methods.findFirst({
+        where: { id: dto.shipping_method_id, is_active: true },
+      });
+      return !!method && deriveDeliveryType(method.type) === 'pickup';
+    }
+    return false;
+  }
+
   async whatsappCheckout(dto: WhatsappCheckoutDto) {
     await this.assertGuestCheckoutAllowed();
 
@@ -3754,34 +3798,60 @@ export class CheckoutService {
       shipping_address_snapshot = dto.shipping_address;
     }
 
+    // Igual que `runCheckout`: un invitado no tiene direcciones guardadas.
+    if (is_guest && dto.shipping_address_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ECOM_CHECKOUT_001,
+        'Los invitados deben enviar la dirección de envío en el checkout',
+      );
+    }
+
     if (!is_guest) {
       const user = await this.prisma.users.findUnique({
         where: { id: user_id },
         select: { first_name: true, last_name: true, phone: true },
       });
 
+      // La dirección del pedido es la que eligió el comprador (el envío por
+      // distancia se cotiza hasta ella): la guardada elegida, si no la nueva
+      // en línea y, solo sin ninguna de las dos, la principal. Un pedido de
+      // retiro en tienda no lleva la principal (PR #2011 r4 n3).
       // addresses is scoped by store_id + user_id automatically
-      const primary_address = await this.prisma.addresses.findFirst({
-        where: { is_primary: true, type: 'shipping' },
-      });
+      // r5 n1: solo una dirección de ENVÍO del comprador, nunca la de facturación.
+      const saved_address = dto.shipping_address_id
+        ? await this.prisma.addresses.findFirst({
+            where: { id: dto.shipping_address_id, type: 'shipping' },
+          })
+        : dto.shipping_address || (await this.isPickupShippingRequest(dto))
+          ? null
+          : await this.prisma.addresses.findFirst({
+              where: { is_primary: true, type: 'shipping' },
+            });
 
-      if (primary_address) {
-        shipping_address_id = primary_address.id;
+      if (dto.shipping_address_id && !saved_address) {
+        throw new VendixHttpException(
+          ErrorCodes.ECOM_CHECKOUT_001,
+          'La dirección de envío elegida no existe',
+        );
+      }
+
+      if (saved_address) {
+        shipping_address_id = saved_address.id;
         shipping_address_snapshot = {
-          address_line1: primary_address.address_line1,
-          address_line2: primary_address.address_line2,
-          city: primary_address.city,
-          state_province: primary_address.state_province,
-          country_code: primary_address.country_code,
-          postal_code: primary_address.postal_code,
-          phone_number: primary_address.phone_number,
+          address_line1: saved_address.address_line1,
+          address_line2: saved_address.address_line2,
+          city: saved_address.city,
+          state_province: saved_address.state_province,
+          country_code: saved_address.country_code,
+          postal_code: saved_address.postal_code,
+          phone_number: saved_address.phone_number,
           latitude:
-            primary_address.latitude != null
-              ? Number(primary_address.latitude)
+            saved_address.latitude != null
+              ? Number(saved_address.latitude)
               : null,
           longitude:
-            primary_address.longitude != null
-              ? Number(primary_address.longitude)
+            saved_address.longitude != null
+              ? Number(saved_address.longitude)
               : null,
         };
       }
@@ -4537,6 +4607,8 @@ export class CheckoutService {
       items: order.order_items.map((oi) => ({
         name: oi.product_name,
         variant_sku: oi.variant_sku,
+        // Aditivo: atributos de la variante para nombrarla en el mensaje.
+        variant_attributes: oi.variant_attributes ?? null,
         quantity: oi.quantity,
         unit_price: Number(oi.unit_price),
         total_price: Number(oi.total_price),

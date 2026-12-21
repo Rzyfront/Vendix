@@ -15,6 +15,8 @@ export type ButtonVariant =
   /** Acción de IA: gradiente + glow + shimmer al hover (Vendix AI Style). */
   | 'ai';
 export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
+/** Lado del texto en que va el ícono proyectado con `slot="icon"`. */
+export type ButtonIconPosition = 'left' | 'right';
 
 @Component({
   selector: 'app-button',
@@ -23,6 +25,7 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
   host: {
     '[class.icon-only-mobile]': 'iconOnlyMobile()',
     '[class.w-full]': 'fullWidth()',
+    '[class.icon-right]': "iconPosition() === 'right'",
   },
   template: `
     <button
@@ -96,6 +99,21 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
       .btn-icon {
         display: inline-flex;
         flex-shrink: 0;
+      }
+
+      /* iconPosition="right": el ícono va después del texto (y del spinner). */
+      :host.icon-right .btn-icon {
+        order: 1;
+      }
+
+      /* Red de seguridad: un <app-icon> metido en el texto (sin slot="icon")
+         no puede partir el botón en dos líneas. El svg de lucide es block
+         (preflight de Tailwind) y, dentro de un inline, fuerza un salto; como
+         inline-flex se queda en la misma línea que el texto. Solo afecta a
+         app-icon: el contenido multilínea a propósito no cambia. */
+      .btn-text ::ng-deep app-icon {
+        display: inline-flex;
+        vertical-align: middle;
       }
 
       .btn-icon:empty {
@@ -219,6 +237,11 @@ export class ButtonComponent {
   readonly fullWidth = input(false);
   readonly iconOnlyMobile = input(false);
   readonly customClasses = input('');
+  /**
+   * Lado del ícono (`slot="icon"`) respecto al texto. Por defecto a la
+   * izquierda, como siempre; `'right'` para flechas de «Siguiente», «Ver todas»…
+   */
+  readonly iconPosition = input<ButtonIconPosition>('left');
   /**
    * Nombre accesible del botón, para los que sólo llevan icono.
    *

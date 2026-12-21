@@ -108,6 +108,27 @@ describe('CartService — adiciones (QUI-1277)', () => {
     expect(cart.cart()!.promotional_subtotal).toBe(50500);
   });
 
+  it('con sesión: el subtotal del servidor ya trae la adición y no se cuenta dos veces (E2E D5)', () => {
+    const cart = setup(true);
+    cart.addItem(100, 1, undefined, undefined, [11]).subscribe();
+    // Respuesta real: `subtotal` = (45.000 + 5.000) + 1.150 = 51.150, con las
+    // líneas al precio del producto solo.
+    http.expectOne((r) => r.method === 'POST' && r.url.endsWith('/cart/items')).flush({
+      success: true,
+      data: {
+        id: 9, currency: 'COP', subtotal: 51150, item_count: 2,
+        items: [
+          { id: 1, product_id: 100, product_variant_id: null, quantity: 1,
+            unit_price: 45000, total_price: 45000, options: pick([11]), product: pizza },
+          { id: 2, product_id: 200, product_variant_id: null, quantity: 1,
+            unit_price: 1150, total_price: 1150, options: null, product: { ...pizza, id: 200 } },
+        ],
+      },
+    });
+    expect(lines(cart)).toEqual([[[11], 1, 50000], [[], 1, 1150]]);
+    expect(cart.cart()!.subtotal).toBe(51150);
+  });
+
   it('al iniciar sesión el carrito del invitado viaja con sus adiciones', () => {
     localStorage.setItem('vendix_cart', JSON.stringify([{ product_id: 100, quantity: 1, options: pick([11]) }]));
     setup(true);

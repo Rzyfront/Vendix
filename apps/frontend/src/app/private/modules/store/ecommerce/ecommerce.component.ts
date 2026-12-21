@@ -198,8 +198,9 @@ export function crossSellMaxItemsValidator(
 })
 export class EcommerceComponent {
   /**
-   * Plantilla del pitch recomendado que encabeza el mensaje de pedido por
-   * WhatsApp. Al activar se guarda ya resuelta (nombre + web reales).
+   * Plantilla del pitch recomendado (texto de bienvenida para compartir; NO
+   * va en el mensaje automático del pedido por WhatsApp). Al activar se
+   * guarda ya resuelta (nombre + web reales).
    */
   readonly defaultWhatsappPitch =
     'Hola, bienvenido a {tienda} 🛍️✨ Aquí comprar es fácil, rápido y seguro: pide por nuestra web {web} y recíbelo donde estés 🚀';
