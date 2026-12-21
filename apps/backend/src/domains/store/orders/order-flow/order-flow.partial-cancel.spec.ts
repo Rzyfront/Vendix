@@ -39,6 +39,11 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     quantity?: number;
     /** QUI-892 — fila anterior de un reenvío `remake_dish`, viva en el KDS. */
     superseded?: { status: string } | null;
+    /** r3 MAJOR-1 — descuentos que dependen de la cantidad. */
+    lineDiscount?: number | null;
+    orderDiscount?: number;
+    couponId?: number | null;
+    promotions?: number;
   };
 
   const build = (o: Opts = {}) => {
@@ -54,7 +59,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       unit_price: 25000,
       price_unit_quantity: null,
       total_price: 25000 * quantity,
-      discount_amount: null,
+      discount_amount: o.lineDiscount ?? null,
       tax_amount_item: 4750,
       stock_units_consumed: o.stockUnits ?? null,
       weight: o.weight ?? null,
@@ -177,6 +182,9 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
           grand_total: header.grand_total,
           payments,
           refunds: [],
+          discount_amount: o.orderDiscount ?? 0,
+          coupon_id: o.couponId ?? null,
+          _count: { order_promotions: o.promotions ?? 0 },
         })),
       },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -268,17 +276,30 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     expect(result.kitchen_correction_document_ids).toBeUndefined();
   });
 
-  it('MINOR-1 · descuento fijo de línea: monto absoluto como el editor (4 → 2 deja el mismo descuento, IVA sobre la base neta)', async () => {
-    const ctx = build();
-    ctx.line.discount_amount = 10000;
-    ctx.line.tax_amount_item = 4275; // (100.000 − 10.000) × 19 % / 4
-    ctx.line.order_item_taxes[0].tax_amount = 17100;
-    await cancel(ctx, 2, 4);
-    expect(ctx.line.quantity).toBe(2);
-    expect(ctx.line.total_price).toBe(50000);
-    expect(ctx.line.discount_amount).toBe(10000); // no 5.000 (proporcional)
-    expect(ctx.line.order_item_taxes[0].tax_amount).toBe(7600); // (50.000 − 10.000) × 19 %
-    expect(ctx.line.tax_amount_item).toBe(3800); // re-tasado como el editor
+  it('r3 MAJOR-1 · con promoción, cupón o descuento la parcial se rechaza sin tocar nada', async () => {
+    const cases: Opts[] = [
+      { lineDiscount: 4000 }, // promo de producto / descuento de línea
+      { orderDiscount: 5000 }, // descuento de cabecera
+      { couponId: 7 }, // cupón
+      { promotions: 1 }, // promoción automática registrada en order_promotions
+    ];
+    for (const opts of cases) {
+      const ctx = build(opts);
+      await expect(cancel(ctx, 2, 4)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_PARTIAL_CANCEL_001',
+        message: expect.stringMatching(/promoción o descuento; la cancelación parcial no está disponible/),
+      });
+      expect(ctx.line.quantity).toBe(4);
+      expect(ctx.tx.order_items.update).not.toHaveBeenCalled();
+      expect(ctx.tx.kitchen_ticket_items.update).not.toHaveBeenCalled();
+      expect(ctx.stock.releaseReservationQuantity).not.toHaveBeenCalled();
+    }
+  });
+
+  it('r3 MAJOR-1 · con promoción «Cancelar todas» sigue disponible (flujo de siempre)', async () => {
+    const ctx = build({ lineDiscount: 4000, promotions: 1 });
+    await cancel(ctx, 4, 4);
+    expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
   });
 
   it('libera la reserva solo de las unidades canceladas (línea sin disparar)', async () => {

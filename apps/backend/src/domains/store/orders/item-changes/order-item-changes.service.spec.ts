@@ -893,7 +893,12 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p.can_apply).toBe(false);
     expect(p.lines.find((l: any) => l.action === 'add')!.blocked_reason).toContain('hay 150');
     expect(ctx.db.audit_logs.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ action: 'order_item.prepared_disposition_partial' }) }),
+      expect.objectContaining({ where: expect.objectContaining({
+        // r3 MAJOR-2 — acotado a la orden (índice [resource, resource_id, created_at]).
+        resource: 'orders',
+        resource_id: ORDER_ID,
+        action: 'order_item.prepared_disposition_partial',
+      }) }),
     );
   });
 

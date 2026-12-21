@@ -2,7 +2,12 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../pipes/currency/currency.pipe';
 import { ItemCancellationModalComponent, ItemCancellationSubmit } from './item-cancellation-modal.component';
-import { partialCancelFields, partialCancelMaxUnits } from './item-cancellation-units';
+import {
+  PARTIAL_CANCEL_PROMO_NOTICE,
+  partialCancelFields,
+  partialCancelMaxUnits,
+  partialCancelPromoNotice,
+} from './item-cancellation-units';
 import { keptPartialLineAmounts, previewItemCancellation } from './item-cancellation-totals';
 
 /**
@@ -51,6 +56,21 @@ describe('ItemCancellationModalComponent — QUI-1333 cuántas unidades cancelar
   it('ítem de 1 unidad: no muestra selector y confirma la cancelación de siempre', async () => {
     const component = await openWith(1);
     expect(host.querySelector('[data-testid="item-cancellation-quantity"]')).toBeNull();
+    component.reason.set('Error al tomar el pedido');
+    const emitted: ItemCancellationSubmit[] = [];
+    component.confirmed.subscribe((v) => emitted.push(v));
+    component.onConfirm();
+    expect(emitted[0].quantity).toBe(1);
+  });
+
+  it('r3 · con promoción o descuento: aviso claro, sin selector, y se cancelan todas', async () => {
+    fixture.componentRef.setInput('partialBlockedNotice', PARTIAL_CANCEL_PROMO_NOTICE);
+    // La página pasa máximo 1 (sin selector) y cancela la línea entera.
+    const component = await openWith(1);
+    expect(host.querySelector('[data-testid="item-cancellation-quantity"]')).toBeNull();
+    expect(host.querySelector('[data-testid="item-cancellation-partial-blocked"]')?.textContent).toContain(
+      'Este ítem tiene una promoción o descuento; la cancelación parcial no está disponible',
+    );
     component.reason.set('Error al tomar el pedido');
     const emitted: ItemCancellationSubmit[] = [];
     component.confirmed.subscribe((v) => emitted.push(v));
@@ -125,6 +145,23 @@ describe('QUI-1333 — unidades elegibles y body de la cancelación', () => {
     expect(partialCancelMaxUnits({ quantity: 4, refunded_qty: 1 })).toBe(1);
     expect(partialCancelMaxUnits({ quantity: 4, order_item_options: [{ scope: 'per_line' }] })).toBe(1);
     expect(partialCancelMaxUnits({ quantity: 4, order_item_options: [{ scope: 'per_unit' }] })).toBe(4);
+  });
+
+  it('r3 · promoción, cupón o descuento (línea u orden): solo entera, con aviso', () => {
+    const line = { quantity: 4 };
+    expect(partialCancelMaxUnits(line, { discount_amount: '0.00', coupon_id: null, order_promotions: [] })).toBe(4);
+    expect(partialCancelPromoNotice(line, { discount_amount: 0 })).toBeNull();
+    for (const [l, o] of [
+      [{ ...line, discount_amount: '4000.00' }, null],
+      [line, { discount_amount: 5000 }],
+      [line, { coupon_id: 3 }],
+      [line, { order_promotions: [{ id: 1 }] }],
+    ] as const) {
+      expect(partialCancelMaxUnits(l, o)).toBe(1);
+      expect(partialCancelPromoNotice(l, o)).toBe(PARTIAL_CANCEL_PROMO_NOTICE);
+    }
+    // Una sola unidad: sin aviso (no hay nada que elegir).
+    expect(partialCancelPromoNotice({ quantity: 1, discount_amount: 10 }, null)).toBeNull();
   });
 
   it('el body lleva la cantidad elegida y la cantidad vista; sin selector, nada extra', () => {

@@ -302,6 +302,7 @@ import {
   ItemCancellationModalComponent,
   partialCancelFields,
   partialCancelMaxUnits,
+  partialCancelPromoNotice,
   previewItemCancellation,
   type ItemCancellationSubmit,
 } from '../../../../../../shared/components';
@@ -8068,7 +8069,16 @@ export class OrderDetailsPageComponent {
   /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
   readonly cancellationMaxUnits = computed(() => {
     const target = this.cancellationTarget();
-    return target?.mode === 'cancel' ? partialCancelMaxUnits(target.item) : 1;
+    return target?.mode === 'cancel'
+      ? partialCancelMaxUnits(target.item, this.order())
+      : 1;
+  });
+  /** QUI-1333 r3 — promoción/cupón/descuento: solo se cancela la línea entera. */
+  readonly cancellationPartialNotice = computed(() => {
+    const target = this.cancellationTarget();
+    return target?.mode === 'cancel'
+      ? partialCancelPromoNotice(target.item, this.order())
+      : null;
   });
   /** QUI-1333 — unidades elegidas en el modal (dos vías con su selector). */
   readonly cancellationQuantity = signal(1);
@@ -8176,7 +8186,8 @@ export class OrderDetailsPageComponent {
     // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
     if (
       item.products?.product_type === 'prepared' ||
-      partialCancelMaxUnits(item) > 1
+      partialCancelMaxUnits(item, this.order()) > 1 ||
+      partialCancelPromoNotice(item, this.order()) !== null
     ) {
       this.openItemCancellationModal(item, 'cancel');
       return;

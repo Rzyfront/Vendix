@@ -2253,8 +2253,11 @@ export class RefundFlowService {
     const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
       ? await tx.audit_logs.findMany({
           where: {
-            action: PARTIAL_DISPOSITION_ACTION,
+            // r3 MAJOR-2 — `resource` primero: el índice es
+            // `[resource, resource_id, created_at]`.
+            resource: AuditResource.ORDERS,
             resource_id: orderId,
+            action: PARTIAL_DISPOSITION_ACTION,
             metadata: { path: ['order_item_id'], equals: orderItemId },
           },
           select: { metadata: true },

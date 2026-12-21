@@ -43,13 +43,50 @@ export interface PartialCancelLine {
 }
 
 /**
+ * Mensaje del bloqueo por promoción/descuento (mismo texto en el frontend).
+ */
+export const PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE =
+  'Este ítem tiene una promoción o descuento; la cancelación parcial no está disponible';
+
+/**
+ * Descuentos de la orden que dependen de la cantidad (QUI-1333, decisión de
+ * Rafael en r3): la parcial no vuelve a cotizar promociones ni cupones como
+ * el editor, así que se bloquea si hay cualquiera de ellos.
+ */
+export interface PartialCancelOrderDiscounts {
+  discount_amount?: Decimalish;
+  coupon_id?: number | null;
+  /** Filas de `order_promotions` (automáticas o manuales). */
+  promotions_count?: number;
+}
+
+export function hasQuantityDependentDiscount(
+  line: Pick<PartialCancelLine, 'discount_amount'>,
+  order: PartialCancelOrderDiscounts | null | undefined,
+): boolean {
+  return (
+    num(line.discount_amount) > 0 ||
+    num(order?.discount_amount) > 0 ||
+    order?.coupon_id != null ||
+    (order?.promotions_count ?? 0) > 0
+  );
+}
+
+/**
  * Motivo por el que la línea no admite cancelación parcial (null = la admite).
  * La cancelación de la línea entera sigue disponible en todos los casos.
  */
 export function partialCancelBlockReason(
   line: PartialCancelLine,
-  ctx: { preparedFired: boolean; ticketId: number | null },
+  ctx: {
+    preparedFired: boolean;
+    ticketId: number | null;
+    order?: PartialCancelOrderDiscounts | null;
+  },
 ): string | null {
+  if (hasQuantityDependentDiscount(line, ctx.order)) {
+    return PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE;
+  }
   if (num(line.weight) > 0) {
     return 'Es un producto por peso: cancélalo completo y vuelve a agregarlo con el peso correcto';
   }

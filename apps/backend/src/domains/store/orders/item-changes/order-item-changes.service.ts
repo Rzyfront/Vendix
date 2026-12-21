@@ -1531,6 +1531,9 @@ export class OrderItemChangesService {
           consumed.length > 0 && db.audit_logs?.findMany
             ? ((await db.audit_logs.findMany({
                 where: {
+                  // r3 MAJOR-2 — índice `[resource, resource_id, created_at]`.
+                  resource: AuditResource.ORDERS,
+                  resource_id: orderId,
                   action: PARTIAL_DISPOSITION_ACTION,
                   OR: reusedIds.map((id) => ({
                     metadata: { path: ['order_item_id'], equals: id },

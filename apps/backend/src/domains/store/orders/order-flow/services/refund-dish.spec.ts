@@ -222,6 +222,7 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
       expect(auditFind).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
+            resource: 'orders',
             action: 'order_item.prepared_disposition_partial',
             resource_id: 1,
           }),

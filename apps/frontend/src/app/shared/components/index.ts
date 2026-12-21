@@ -55,6 +55,7 @@ export type { ItemCancellationSubmit } from './item-cancellation-modal/item-canc
 export {
   partialCancelFields,
   partialCancelMaxUnits,
+  partialCancelPromoNotice,
 } from './item-cancellation-modal/item-cancellation-units';
 export type {
   ItemCancellationDestination,

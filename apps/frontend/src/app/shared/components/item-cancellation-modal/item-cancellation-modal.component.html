@@ -10,6 +10,13 @@
   size="md"
 >
   <div class="space-y-4 p-1">
+    @if (partialBlockedNotice(); as notice) {
+      <p
+        role="status"
+        class="rounded-lg bg-warning-light p-3 text-sm text-warning"
+        data-testid="item-cancellation-partial-blocked"
+      >{{ notice }}. Se cancelarán todas las unidades.</p>
+    }
     @if (showQuantity()) {
       <section class="rounded-lg border border-border p-3 space-y-2" data-testid="item-cancellation-quantity">
         <div class="flex items-center justify-between gap-3">

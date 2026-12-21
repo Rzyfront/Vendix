@@ -70,6 +70,11 @@ export class ItemCancellationModalComponent {
    * todas», como el selector de cantidad del reembolso.
    */
   readonly maxQuantity = input(1);
+  /**
+   * QUI-1333 r3 — aviso de por qué no se pueden elegir unidades (promoción,
+   * cupón o descuento). Con aviso, la ventana solo cancela la línea entera.
+   */
+  readonly partialBlockedNotice = input<string | null>(null);
   /** Unidades elegidas; el padre la lee para su preview de totales. */
   readonly quantity = model(1);
   readonly showQuantity = computed(() => this.maxQuantity() > 1);

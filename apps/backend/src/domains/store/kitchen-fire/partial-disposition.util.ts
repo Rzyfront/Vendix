@@ -122,8 +122,9 @@ export function netConsumedOfPartialDispositions<T extends ConsumedRow>(
 /**
  * Parte proporcional (`cancelUnits / liveUnits`) de lo consumido que aún no se
  * dispuso, agrupada por producto/variante. Las cantidades de stock son enteras:
- * se redondean y la última cancelación (la de la línea entera) se lleva el
- * resto, así la suma converge exacta.
+ * se redondean HACIA ABAJO (r3 MINOR-1: nunca se devuelve al stock lo que
+ * consumieron los platos que siguen vivos) y la última cancelación (la de la
+ * línea entera) o el reembolso se lleva el resto, así la suma converge exacta.
  */
 export function proportionalPartialLeaves(
   rows: ReadonlyArray<ConsumedRow>,
@@ -131,7 +132,7 @@ export function proportionalPartialLeaves(
   liveUnits: number,
 ): PartialLeaf[] {
   if (!(cancelUnits > 0) || !(liveUnits > 0)) return [];
-  const ratio = Math.min(1, cancelUnits / liveUnits);
+  const units = Math.min(cancelUnits, liveUnits);
   const groups = new Map<
     string,
     { product_id: number; product_variant_id: number | null; quantity: number; cost: number; unknown: boolean }
@@ -152,7 +153,8 @@ export function proportionalPartialLeaves(
   }
   const out: PartialLeaf[] = [];
   for (const g of groups.values()) {
-    const quantity = Math.round(g.quantity * ratio);
+    // Aritmética entera (sin `× ratio` en coma flotante: 3 × 2/3 no siempre da 2).
+    const quantity = Math.floor((g.quantity * units) / liveUnits);
     if (quantity <= 0) continue;
     const unitCost = g.quantity > 0 ? g.cost / g.quantity : 0;
     const totalCost = round4(unitCost * quantity);

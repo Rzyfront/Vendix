@@ -5007,9 +5007,24 @@ export class KitchenFireService {
     });
     // QUI-1333 — lo que una cancelación parcial ya reutilizó o mermó de este
     // ticket no vuelve a disponerse: se descuenta de lo consumido.
-    const partialAudits = rows.length > 0 && tx.audit_logs?.findMany
+    // r3 MAJOR-2 — acotado por `resource` + `resource_id` (la orden): usa el
+    // índice `[resource, resource_id, created_at]` y no recorre `audit_logs`
+    // de todas las tiendas dentro de la tx con locks. El audit se escribe así
+    // en `disposePartialConsumedPreparedLeavesInTx`.
+    const orderId =
+      rows.length > 0 && tx.audit_logs?.findMany
+        ? (
+            await tx.order_items.findFirst({
+              where: { id: orderItemId },
+              select: { order_id: true },
+            })
+          )?.order_id
+        : undefined;
+    const partialAudits = orderId != null
       ? await tx.audit_logs.findMany({
           where: {
+            resource: AuditResource.ORDERS,
+            resource_id: orderId,
             action: PARTIAL_DISPOSITION_ACTION,
             AND: [
               { metadata: { path: ['order_item_id'], equals: orderItemId } },

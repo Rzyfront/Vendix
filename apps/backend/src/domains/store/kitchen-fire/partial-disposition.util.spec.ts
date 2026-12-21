@@ -27,6 +27,18 @@ describe('QUI-1333 — disposición parcial de insumos', () => {
     expect(proportionalPartialLeaves([{ ...rice, quantity_change: -10 }], 1, 3)[0].quantity).toBe(3);
   });
 
+  it('r3 MINOR-1 · redondea hacia abajo: no devuelve lo que consumieron los platos que siguen vivos', () => {
+    const salsa = { product_id: 504, product_variant_id: null, quantity_change: -1, unit_cost: 800, total_cost: 800 };
+    // 1 insumo para 2 platos: cancelar 1 no devuelve nada (antes round(0.5) = 1).
+    expect(proportionalPartialLeaves([salsa], 1, 2)).toEqual([]);
+    // 1 insumo para 3 platos: cancelar 2 tampoco (antes round(0.67) = 1).
+    expect(proportionalPartialLeaves([salsa], 2, 3)).toEqual([]);
+    // 3 para 3: cancelar 2 devuelve exactamente 2 (sin deriva de coma flotante).
+    expect(proportionalPartialLeaves([{ ...salsa, quantity_change: -3 }], 2, 3)[0].quantity).toBe(2);
+    // La cancelación final (todas las vivas) se lleva el resto.
+    expect(proportionalPartialLeaves([salsa], 2, 2)[0].quantity).toBe(1);
+  });
+
   it('descuenta lo ya dispuesto: la suma de las partes converge a lo consumido', () => {
     const audits = [
       { metadata: { leaves: [{ product_id: 501, product_variant_id: null, quantity: 200 }, { product_id: 502, quantity: 2 }] } },
@@ -55,6 +67,7 @@ describe('QUI-1333 — disposición parcial de insumos', () => {
       kitchen_tickets: { findFirst: jest.fn().mockResolvedValue({ fired_at: new Date('2026-12-21T12:00:00Z') }) },
       kitchen_ticket_items: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([rice, chicken]) },
+      order_items: { findFirst: jest.fn().mockResolvedValue({ order_id: 100 }) },
       audit_logs: {
         findMany: jest.fn().mockResolvedValue([
           { metadata: { leaves: [{ product_id: 501, product_variant_id: null, quantity: 200 }] } },
@@ -64,8 +77,11 @@ describe('QUI-1333 — disposición parcial de insumos', () => {
     const service = Object.create(KitchenFireService.prototype) as KitchenFireService;
     const rows = await service.findTicketConsumedLeaves(tx, 70, 200);
     expect(rows.map((r) => [r.product_id, r.quantity_change])).toEqual([[501, -200], [502, -4]]);
+    // r3 MAJOR-2 — acotado a la orden por el índice [resource, resource_id, created_at].
     expect(tx.audit_logs.findMany).toHaveBeenCalledWith({
       where: {
+        resource: 'orders',
+        resource_id: 100,
         action: PARTIAL_DISPOSITION_ACTION,
         AND: [
           { metadata: { path: ['order_item_id'], equals: 200 } },
@@ -190,5 +206,16 @@ describe('QUI-1333 — reparto de la línea al cancelar unidades', () => {
     expect(partialCancelBlockReason({ ...ok, order_item_options: [{ scope: 'per_line' }] }, ctx)).toMatch(/por línea/);
     expect(partialCancelBlockReason({ ...ok, order_item_options: [{ scope: 'per_unit' }] }, ctx)).toBeNull();
     expect(partialCancelBlockReason(ok, { preparedFired: true, ticketId: null })).toMatch(/comanda/);
+  });
+
+  it('r3 MAJOR-1 · bloqueo por promoción, cupón o descuento (línea u orden)', () => {
+    const ok = { quantity: 4, total_price: 1 };
+    const ctx = { preparedFired: false, ticketId: null };
+    const promo = /promoción o descuento; la cancelación parcial no está disponible/;
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.00', coupon_id: null, promotions_count: 0 } })).toBeNull();
+    expect(partialCancelBlockReason({ ...ok, discount_amount: '4000.00' }, ctx)).toMatch(promo);
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.01' } })).toMatch(promo);
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { coupon_id: 3 } })).toMatch(promo);
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { promotions_count: 1 } })).toMatch(promo);
   });
 });

@@ -32,6 +32,7 @@ import {
   cancellationTypeForDestination,
   partialCancelFields,
   partialCancelMaxUnits,
+  partialCancelPromoNotice,
 } from '../../../../../../../shared/components/index';
 import type { ItemCancellationSubmit } from '../../../../../../../shared/components/index';
 import { CANCEL_REASON_PRESETS } from '../../../../../../../shared/constants/cancel-reasons.constant';
@@ -288,7 +289,11 @@ export class TableSessionPageComponent implements OnInit {
   readonly cancellationModalOpen = computed(() => this.cancellationTarget() !== null);
   /** QUI-1333 — unidades elegibles: >1 muestra el selector del modal. */
   readonly cancellationMaxUnits = computed(() =>
-    partialCancelMaxUnits(this.cancellationTarget()),
+    partialCancelMaxUnits(this.cancellationTarget(), this.session()?.order),
+  );
+  /** QUI-1333 r3 — promoción/descuento: solo se cancela la línea entera. */
+  readonly cancellationPartialNotice = computed(() =>
+    partialCancelPromoNotice(this.cancellationTarget(), this.session()?.order),
   );
   readonly cancellationQuantity = signal(1);
   readonly cancellationTitle = computed(() => {
@@ -1359,7 +1364,12 @@ export class TableSessionPageComponent implements OnInit {
     if (this.removingItemId() !== null) return;
     if (!this.canRemoveItem(item)) return;
     // QUI-1333 — con más de una unidad, el modal deja elegir cuántas.
-    if (this.isPrepared(item) || partialCancelMaxUnits(item) > 1) {
+    const order = this.session()?.order;
+    if (
+      this.isPrepared(item) ||
+      partialCancelMaxUnits(item, order) > 1 ||
+      partialCancelPromoNotice(item, order) !== null
+    ) {
       this.openItemCancellationModal(item);
       return;
     }

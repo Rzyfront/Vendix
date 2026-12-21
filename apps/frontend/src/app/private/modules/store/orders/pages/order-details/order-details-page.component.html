@@ -3908,6 +3908,7 @@
       [itemName]="cancellationTarget()?.item?.product_name || ''"
       [title]="cancellationTitle()"
       [maxQuantity]="cancellationMaxUnits()"
+      [partialBlockedNotice]="cancellationPartialNotice()"
       [(quantity)]="cancellationQuantity"
       [showDestination]="cancellationTarget()?.mode === 'reverse' || cancellationNeedsDisposition()"
       [canReuse]="canReuseCancellation()"
