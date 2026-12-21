@@ -130,10 +130,10 @@ const emptyDraft = (day: number): ActivityDraft => ({
                 <div class="flex items-start gap-2 border-t border-border pt-2 first:border-t-0 first:pt-0">
                   <div class="flex flex-col">
                     <app-button variant="ghost" size="sm" [disabled]="first || busy()" (clicked)="move(act, -1)" ariaLabel="Subir">
-                      <app-icon name="chevron-up" [size]="14"></app-icon>
+                      <app-icon name="chevron-up" [size]="14" slot="icon"></app-icon>
                     </app-button>
                     <app-button variant="ghost" size="sm" [disabled]="last || busy()" (clicked)="move(act, 1)" ariaLabel="Bajar">
-                      <app-icon name="chevron-down" [size]="14"></app-icon>
+                      <app-icon name="chevron-down" [size]="14" slot="icon"></app-icon>
                     </app-button>
                   </div>
                   <div class="min-w-0 flex-1 text-sm">
@@ -163,10 +163,10 @@ const emptyDraft = (day: number): ActivityDraft => ({
                   </div>
                   <div class="flex shrink-0">
                     <app-button variant="ghost" size="sm" [disabled]="busy() || editing() !== null" (clicked)="startEdit(act)" ariaLabel="Editar">
-                      <app-icon name="edit" [size]="14"></app-icon>
+                      <app-icon name="edit" [size]="14" slot="icon"></app-icon>
                     </app-button>
                     <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="remove(act)" ariaLabel="Eliminar">
-                      <app-icon name="trash-2" [size]="14"></app-icon>
+                      <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
                     </app-button>
                   </div>
                 </div>
@@ -190,10 +190,10 @@ const emptyDraft = (day: number): ActivityDraft => ({
                   <span class="min-w-0 break-words">Día {{ act.day_number }} · {{ act.title }}</span>
                   <div class="flex shrink-0">
                     <app-button variant="ghost" size="sm" [disabled]="busy() || editing() !== null" (clicked)="startEdit(act)" ariaLabel="Editar">
-                      <app-icon name="edit" [size]="14"></app-icon>
+                      <app-icon name="edit" [size]="14" slot="icon"></app-icon>
                     </app-button>
                     <app-button variant="ghost" size="sm" [disabled]="busy()" (clicked)="remove(act)" ariaLabel="Eliminar">
-                      <app-icon name="trash-2" [size]="14"></app-icon>
+                      <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
                     </app-button>
                   </div>
                 </div>

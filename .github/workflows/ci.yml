@@ -1053,6 +1053,8 @@ jobs:
           --include='**/shared/components/selector/selector.remote-search.spec.ts'
           --include='**/shared/components/selector/selector.escape.spec.ts'
           --include='**/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts'
+          --include='**/shared/components/button/button.component.icon-slot.spec.ts'
+          --include='**/workflows/editor/components/vex-flow-chat-panel.component.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
           --include='**/service-stations/checkin-draft.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
