@@ -149,6 +149,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
         --wa-green: #25d366;
         --wa-green-hover: #1da851;
         --wa-green-shadow: rgba(37, 211, 102, 0.25);
+        --wa-on-green: #fff;
       }
 
       /* WhatsApp en la barra plegada: cuadrado con el ícono en celular
@@ -166,7 +167,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
         border: 0;
         border-radius: var(--radius-lg, 12px);
         background: var(--wa-green);
-        color: #fff;
+        color: var(--wa-on-green);
         font: inherit;
         font-size: 15px;
         font-weight: 700;
@@ -204,6 +205,13 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       @media (min-width: 480px) {
         .cart-bar__wa-label {
           display: inline;
+        }
+      }
+
+      @media (max-width: 379.98px) {
+        .cart-bar__wa {
+          min-width: 44px;
+          padding: 0 10px;
         }
       }
 

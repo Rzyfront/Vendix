@@ -223,28 +223,40 @@ describe('CartBarComponent', () => {
       expect(cta.getAttribute('aria-label')).toBeNull();
     });
 
+    // Corrección 2: también «Pedir» (sin login), que a 360 px no se probaba.
+    const cases = [
+      { mode: 'Entrar', requiresRegistration: true },
+      { mode: 'Pedir', requiresRegistration: false },
+    ];
     for (const width of [360, 390]) {
-      it(`a ${width} px ni el total ni el botón se cortan`, async () => {
-        if (frame) frame.style.width = `${width}px`;
-        const big = item({ quantity: 1, unit_price: 1250000, total_price: 1250000 });
-        const fixture = await render({
-          cart: cart([big]),
-          requiresRegistration: true,
-          whatsappEnabled: true,
+      for (const { mode, requiresRegistration } of cases) {
+        it(`a ${width} px con «${mode}» ni el total ni el botón se cortan`, async () => {
+          if (!frame) {
+            pending('Karma no corre en iframe: no se puede fijar el ancho');
+            return;
+          }
+          frame.style.width = `${width}px`;
+          const big = item({ quantity: 1, unit_price: 1250000, total_price: 1250000 });
+          const fixture = await render({
+            cart: cart([big]),
+            requiresRegistration,
+            whatsappEnabled: true,
+          });
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          const el = fixture.nativeElement as HTMLElement;
+          const total = el.querySelector('.cart-bar__total') as HTMLElement;
+          const cta = el.querySelector('.cart-bar__cta') as HTMLElement;
+          const bar = el.querySelector('.cart-bar') as HTMLElement;
+          expect(window.innerWidth).toBe(width);
+          expect(el.querySelector('[data-testid="cart-bar-whatsapp"]')).not.toBeNull();
+          expect(text(cta)).toContain(mode);
+          expect(total.scrollWidth).toBeLessThanOrEqual(total.clientWidth);
+          expect(cta.scrollWidth).toBeLessThanOrEqual(cta.clientWidth);
+          expect(cta.getBoundingClientRect().right).toBeLessThanOrEqual(
+            bar.getBoundingClientRect().right + 0.5,
+          );
         });
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        const el = fixture.nativeElement as HTMLElement;
-        const total = el.querySelector('.cart-bar__total') as HTMLElement;
-        const cta = el.querySelector('.cart-bar__cta') as HTMLElement;
-        const bar = el.querySelector('.cart-bar') as HTMLElement;
-        expect(el.querySelector('[data-testid="cart-bar-whatsapp"]')).not.toBeNull();
-        expect(text(cta)).toContain('Entrar');
-        expect(total.scrollWidth).toBeLessThanOrEqual(total.clientWidth);
-        expect(cta.scrollWidth).toBeLessThanOrEqual(cta.clientWidth);
-        expect(cta.getBoundingClientRect().right).toBeLessThanOrEqual(
-          bar.getBoundingClientRect().right + 0.5,
-        );
-      });
+      }
     }
   });
 });
