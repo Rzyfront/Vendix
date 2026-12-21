@@ -3337,7 +3337,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
       (orderFlowService as any).cancelOrderItem = jest
         .fn()
-        .mockResolvedValue({ id: 9001, kitchen_correction_ticket_ids: [77] });
+        .mockResolvedValue({ id: 9001, kitchen_correction_document_ids: ['77:correction:5:2'] });
 
       const view = await service.cancelOrderItem(83, 501, 'cliente pidió menos', undefined, {
         quantity: 2,
@@ -3351,7 +3351,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         undefined,
         expect.objectContaining({ quantity: 2, expectedQuantity: 4 }),
       );
-      expect(view.kitchen_correction_ticket_ids).toEqual([77]);
+      expect(view.kitchen_correction_document_ids).toEqual(['77:correction:5:2']);
     });
 
     it('QUI-1333: una petición vieja llega a la mesa marcada (no se canceló nada)', async () => {
@@ -3366,7 +3366,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       });
 
       expect(view.item_cancel_stale).toBe(true);
-      expect('kitchen_correction_ticket_ids' in view).toBe(false);
+      expect('kitchen_correction_document_ids' in view).toBe(false);
     });
 
     it('QUI-1333: sin comandas de corrección la vista de la mesa no cambia de forma', async () => {
@@ -3375,7 +3375,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
 
       const view = await service.cancelOrderItem(83, 501, 'cliente se arrepintió');
 
-      expect('kitchen_correction_ticket_ids' in view).toBe(false);
+      expect('kitchen_correction_document_ids' in view).toBe(false);
     });
 
     it('cancelOrderItem recotiza la promo de la cuenta tras quitar la línea y ajusta la cabecera', async () => {

@@ -12,8 +12,11 @@ import {
 } from '../../../../../../shared/services/print/document-print.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
-/** QUI-1333 — mismo sufijo que `KITCHEN_CORRECTION_SUFFIX` del provider backend. */
-const KITCHEN_CORRECTION_SUFFIX = ':correction';
+/**
+ * QUI-1333 — `document_id` de la comanda de corrección que arma el backend
+ * (`kitchenCorrectionDocumentId`): `"<ticketId>:correction:<ktiId>:<n>"`.
+ */
+const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+$/;
 
 /** Mismo criterio que el backend: solo el valor exacto; lo demás es virtual. */
 export function normalizeKitchenMode(raw: unknown): KitchenMode {
@@ -122,22 +125,25 @@ export class KitchenTicketPrintService {
   /**
    * QUI-1333 — comanda de corrección tras cancelar solo parte de las unidades
    * de un plato. El backend devuelve solo las comandas que ya salieron en papel
-   * (física, o híbrida ya impresa). La hoja (`"<id>:correction"`) lleva solo
-   * los platos con unidades canceladas, con la cantidad nueva, la marca
-   * «CORRECCIÓN: −N CANCELADAS» y una cabecera de corrección. Sin dedupe: es
-   * otra hoja, no un reintento. Cocina virtual nunca imprime.
+   * (física, o híbrida ya impresa), con el `document_id` listo
+   * (`"<ticketId>:correction:<ktiId>:<n>"`): la hoja lleva SOLO el plato de
+   * esta cancelación con «CORRECCIÓN: −n (antes ×Q, quedan ×K)» y una cabecera
+   * de corrección. Sin dedupe contra la comanda original: es otra hoja, no un
+   * reintento. Cocina virtual nunca imprime.
    */
-  printCorrection(ticketIds: Array<number | null | undefined> | null | undefined): void {
-    if (!ticketIds?.length || !this.canPrintTickets()) return;
-    for (const id of this.collapseForMode(ticketIds)) {
+  printCorrection(documentIds: ReadonlyArray<string | null | undefined> | null | undefined): void {
+    if (!documentIds?.length || !this.canPrintTickets()) return;
+    for (const documentId of new Set(documentIds)) {
+      const match = documentId ? KITCHEN_CORRECTION_DOCUMENT_RE.exec(documentId) : null;
+      if (!match || !documentId) continue;
       this.enqueue(
-        id,
+        Number(match[1]),
         'automatic',
         () =>
           this.toast.warning(
             'Se canceló, pero no se pudo imprimir la comanda de corrección. Reimprímela con «Imprimir comanda».',
           ),
-        `${id}${KITCHEN_CORRECTION_SUFFIX}`,
+        documentId,
       );
     }
   }

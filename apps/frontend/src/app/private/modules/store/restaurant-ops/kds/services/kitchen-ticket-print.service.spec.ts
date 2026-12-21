@@ -123,25 +123,25 @@ describe('KitchenTicketPrintService', () => {
     it('físico: imprime la hoja de corrección de la orden aunque se acabe de imprimir al enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });
       service().printAfterFire([10]);
-      service().printCorrection([10]);
+      service().printCorrection(['10:correction:101:1']);
       await flush();
       expect(printViaGateway).toHaveBeenCalledTimes(2);
       expect(printViaGateway.calls.argsFor(1)[0]).toEqual(
-        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: '10:correction', trigger: 'automatic' }),
+        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: '10:correction:101:1', title: 'Comanda #10', trigger: 'automatic' }),
       );
     });
 
     it('híbrido: imprime las comandas que devuelve el backend, sin reclamar', async () => {
       restaurant({ kitchen_mode: 'hybrid', hybrid_printing: { print_trigger: 'on_fire' } });
-      service().printCorrection([20]);
+      service().printCorrection(['20:correction:201:2']);
       await flush();
       expect(claimFirePrint).not.toHaveBeenCalled();
-      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '20:correction' }));
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '20:correction:201:2' }));
     });
 
     it('virtual o sin comandas: no imprime nada', async () => {
       restaurant({ kitchen_mode: 'virtual' });
-      service().printCorrection([30]);
+      service().printCorrection(['30:correction:301:1']);
       restaurant({ kitchen_mode: 'physical' });
       service().printCorrection(undefined);
       service().printCorrection([]);
@@ -149,10 +149,17 @@ describe('KitchenTicketPrintService', () => {
       expect(printViaGateway).not.toHaveBeenCalled();
     });
 
+    it('ignora ids que no son de corrección (sin plato ni unidades) y no repite el mismo', async () => {
+      restaurant({ kitchen_mode: 'physical' });
+      service().printCorrection(['50:correction', '51', null, '52:correction:5:1', '52:correction:5:1']);
+      await flush();
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '52:correction:5:1' }));
+    });
+
     it('si la impresora falla, avisa sin relanzar', async () => {
       restaurant({ kitchen_mode: 'physical' });
       printViaGateway.and.resolveTo(null);
-      service().printCorrection([40]);
+      service().printCorrection(['40:correction:401:1']);
       await flush();
       expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('comanda de corrección'));
     });

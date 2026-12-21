@@ -35,6 +35,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     stockUnits?: number | null;
     payments?: Array<{ state: string; amount: number }>;
     quantity?: number;
+    /** QUI-892 — fila anterior de un reenvío `remake_dish`, viva en el KDS. */
+    superseded?: { status: string } | null;
   };
 
   const build = (o: Opts = {}) => {
@@ -47,6 +49,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       product_variant_id: null,
       product_name: 'Bandeja paisa',
       quantity,
+      unit_price: 25000,
+      price_unit_quantity: null,
       total_price: 25000 * quantity,
       discount_amount: null,
       tax_amount_item: 4750,
@@ -57,7 +61,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       products: { product_type: o.productType ?? 'physical' },
       cancelled_at: null,
       delivered_at: null,
-      order_item_taxes: [{ id: 1, tax_amount: 4750 * quantity }],
+      order_item_taxes: [{ id: 1, tax_amount: 4750 * quantity, tax_rate: 0.19 }],
       order_item_options: o.options ?? [{ scope: 'per_unit' }],
     };
     const other: any = {
@@ -79,6 +83,15 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
             kitchen_ticket_id: TICKET_ID,
             kitchen_ticket: { id: TICKET_ID, status: o.kti.ticketStatus },
           };
+    const superseded: any = o.superseded
+      ? {
+          id: KTI_ID - 50,
+          status: o.superseded.status,
+          quantity,
+          cancelled_quantity: 0,
+          kitchen_ticket_id: TICKET_ID - 10,
+        }
+      : null;
     const audits: any[] = [];
     const header: any = { grand_total: 25000 * quantity + 4750 * quantity + 11900 };
     const payments = (o.payments ?? []).map((p) => ({ ...p, withheld_amount: 0 }));
@@ -118,11 +131,18 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
         }),
       },
       kitchen_ticket_items: {
-        findFirst: jest.fn(async () => (kti ? { status: kti.status, quantity: kti.quantity } : null)),
-        update: jest.fn(async ({ data }: any) => {
-          kti.quantity = data.quantity;
-          kti.cancelled_quantity += data.cancelled_quantity.increment;
-          return kti;
+        findFirst: jest.fn(async ({ where }: any = {}) => {
+          const row = superseded && where?.id === superseded.id ? superseded : kti;
+          return row ? { status: row.status, quantity: row.quantity } : null;
+        }),
+        findMany: jest.fn(async () =>
+          superseded ? [{ id: superseded.id, kitchen_ticket_id: superseded.kitchen_ticket_id }] : [],
+        ),
+        update: jest.fn(async ({ where, data }: any) => {
+          const row = superseded && where.id === superseded.id ? superseded : kti;
+          row.quantity = data.quantity;
+          row.cancelled_quantity += data.cancelled_quantity.increment;
+          return row;
         }),
       },
       kitchen_tickets: {
@@ -210,7 +230,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     jest.spyOn(service, 'assertNoCreditAbono').mockResolvedValue(undefined);
     jest.spyOn(service as any, 'syncPendingCodAmountInTx').mockResolvedValue(undefined);
     jest.spyOn(service as any, 'syncOrderDeliveryAfterItemChange').mockResolvedValue(undefined);
-    return { service, tx, line, kti, audits, header, kds, stock, history };
+    return { service, tx, line, kti, superseded, audits, header, kds, stock, history };
   };
 
   const cancel = (
@@ -238,7 +258,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     expect(ctx.header.grand_total).toBe(50000 + 9500 + 11900);
     expect(ctx.header.tax).toBe(9500 + 1900);
     // Sin cocina no hay comanda de corrección.
-    expect(result.kitchen_correction_ticket_ids).toBeUndefined();
+    expect(result.kitchen_correction_document_ids).toBeUndefined();
   });
 
   it('libera la reserva solo de las unidades canceladas (línea sin disparar)', async () => {
@@ -354,16 +374,69 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
   it('comanda de corrección: híbrida ya impresa o física sí; virtual o híbrida sin imprimir no', async () => {
     const kti = { status: 'pending', ticketStatus: 'pending' };
     const hybridPrinted = build({ kti, kitchenMode: 'hybrid', autoPrinted: true });
-    expect(((await cancel(hybridPrinted, 1, 4)) as any).kitchen_correction_ticket_ids).toEqual([TICKET_ID]);
+    expect(((await cancel(hybridPrinted, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1`]);
 
     const physical = build({ kti, kitchenMode: 'physical' });
-    expect(((await cancel(physical, 1, 4)) as any).kitchen_correction_ticket_ids).toEqual([TICKET_ID]);
+    expect(((await cancel(physical, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1`]);
 
     const virtual = build({ kti, kitchenMode: 'virtual' });
-    expect(((await cancel(virtual, 1, 4)) as any).kitchen_correction_ticket_ids).toBeUndefined();
+    expect(((await cancel(virtual, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
 
     const hybridNotPrinted = build({ kti, kitchenMode: 'hybrid', autoPrinted: false });
-    expect(((await cancel(hybridNotPrinted, 1, 4)) as any).kitchen_correction_ticket_ids).toBeUndefined();
+    expect(((await cancel(hybridNotPrinted, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
+  });
+
+  it('M1 · la segunda corrección lleva solo lo cancelado esa vez, no el acumulado del KDS', async () => {
+    const ctx = build({ kti: { status: 'pending', ticketStatus: 'pending' }, kitchenMode: 'physical' });
+    expect(((await cancel(ctx, 1, 4)) as any).kitchen_correction_document_ids).toEqual([
+      `${TICKET_ID}:correction:${KTI_ID}:1`,
+    ]);
+    expect(((await cancel(ctx, 2, 3)) as any).kitchen_correction_document_ids).toEqual([
+      `${TICKET_ID}:correction:${KTI_ID}:2`,
+    ]);
+    // El KDS sigue mostrando el acumulado «−3 canceladas».
+    expect(ctx.kti.cancelled_quantity).toBe(3);
+    expect(ctx.kti.quantity).toBe(1);
+  });
+
+  it('N1 · el aviso a la atención lleva las unidades canceladas en una parcial', async () => {
+    const ctx = build();
+    const emit = jest.fn();
+    (ctx.service as any).eventEmitter = { emit };
+    await cancel(ctx, 2, 4);
+    expect(emit).toHaveBeenCalledWith(
+      'order.item_cancelled',
+      expect.objectContaining({ order_id: ORDER_ID, order_item_id: ITEM_ID, units_cancelled: 2 }),
+    );
+  });
+
+  it('M2 · tras 4 → 3 → 1 la línea cuadra con unit_price × unidades y su IVA con round2(base × 19 %)', async () => {
+    const ctx = build();
+    await cancel(ctx, 1, 4);
+    await cancel(ctx, 2, 3);
+    expect(ctx.line.quantity).toBe(1);
+    expect(ctx.line.total_price).toBe(25000);
+    expect(ctx.line.order_item_taxes[0].tax_amount).toBe(4750);
+  });
+
+  it('QUI-892 · la fila superada por un remake que sigue viva en el KDS también baja, sin tocar más insumos', async () => {
+    const ctx = build({
+      productType: 'prepared',
+      consumedAtFire: true,
+      kti: { status: 'pending', ticketStatus: 'pending' },
+      superseded: { status: 'ready' },
+    });
+    await cancel(ctx, 1, 4);
+    expect(ctx.kti.quantity).toBe(3);
+    expect(ctx.superseded.quantity).toBe(3);
+    expect(ctx.superseded.cancelled_quantity).toBe(1);
+    // Los insumos se disponen una sola vez, sobre el ticket vigente.
+    const readTickets = ctx.kds.findTicketConsumedLeaves.mock.calls.map((c: any[]) => c[1]);
+    expect(readTickets.length).toBeGreaterThan(0);
+    expect(readTickets.every((id: number) => id === TICKET_ID)).toBe(true);
+    expect(ctx.audits.filter((a) => a.action === PARTIAL_DISPOSITION_ACTION)).toHaveLength(1);
+    expect(ctx.kds.emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
+    expect(ctx.kds.emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID - 10);
   });
 
   it('historial: quién y cuándo los pone el evento; registra parcial, cantidades y motivo', async () => {
@@ -452,6 +525,9 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     // Pagado 100.000: tras cancelar 2 quedarían 71.400 → se rechaza (reembolso).
     const over = build({ payments: [{ state: 'succeeded', amount: 100000 }] });
     await expect(cancel(over, 2, 4)).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_PAID_001' });
+    // N2: el mensaje habla de las unidades, no del ítem entero.
+    const again = build({ payments: [{ state: 'succeeded', amount: 100000 }] });
+    await expect(cancel(again, 2, 4)).rejects.toThrow(/sin estas unidades/);
   });
 
   it('bloqueos del parcial: producto por peso o adición por línea', async () => {

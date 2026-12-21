@@ -225,14 +225,36 @@ describe('KitchenTicketDataProvider', () => {
       ],
     });
 
-  it('QUI-1333: la comanda de corrección lleva solo los platos con unidades canceladas, marcados antes de las exclusiones', async () => {
+  it('QUI-1333 M1: la comanda de corrección lleva SOLO el plato de esta cancelación con «−n (antes ×Q, quedan ×K)»', async () => {
     const { provider } = build({ ticket: correctionTicket() });
-    const data = await provider.fetchDocumentData(3, '1:correction');
-    expect(data.items.map((it) => it.index)).toEqual([1, 2]);
+    // El plato 1 acumula 2 canceladas (dos cancelaciones de 1); esta vez se canceló 1.
+    const data = await provider.fetchDocumentData(3, '1:correction:1:1');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 1']);
     expect(data.items[0].quantity).toBe(2);
-    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −2 CANCELADAS', 'SIN cebolla']);
-    expect(data.items[1].modifiers).toEqual(['CORRECCIÓN: −1 CANCELADA']);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×3, quedan ×2)', 'SIN cebolla']);
     expect(data.document.notes).toMatch(/^COMANDA DE CORRECCIÓN/);
+  });
+
+  it('QUI-1333 M1: no repite correcciones viejas de otros platos (ni de tickets hermanos en modo físico)', async () => {
+    const { provider } = build({
+      mode: 'physical',
+      ticket: correctionTicket(),
+      siblings: [correctionTicket()],
+    });
+    const data = await provider.fetchDocumentData(3, '1:correction:2:1');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 2']);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×4, quedan ×3)']);
+  });
+
+  it('QUI-1333 M1: un plato ya cancelado entero no sale en la hoja de corrección', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    const data = await provider.fetchDocumentData(3, '1:correction:4:1');
+    expect(data.items).toEqual([]);
+  });
+
+  it('QUI-1333 M1: el sufijo viejo sin plato ni unidades no es un id válido', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    await expect(provider.fetchDocumentData(3, '1:correction')).rejects.toThrow();
   });
 
   it('QUI-1333: la reimpresión normal muestra la cantidad vigente sin la marca de corrección', async () => {

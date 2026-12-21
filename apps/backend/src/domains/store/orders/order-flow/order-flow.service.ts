@@ -143,6 +143,7 @@ import { OrderEtaService } from '../services/order-eta.service';
 import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
   proportionalPartialLeaves,
@@ -330,10 +331,19 @@ export interface OrderItemCancelEffects {
   preparedStockAfterCommit: Array<() => void>;
   /** QUI-1333 — cancelación parcial: unidades antes y canceladas. */
   partial?: { quantityBefore: number; quantityCancelled: number };
-  /** QUI-1333 — comandas ya impresas que piden una comanda de corrección. */
-  correctionTicketIds?: number[];
+  /**
+   * QUI-1333 — comandas ya impresas que piden una hoja de corrección:
+   * `document_id` del formato `kitchen_ticket` (`kitchenCorrectionDocumentId`),
+   * con el ítem afectado y las unidades canceladas ESTA vez.
+   */
+  correctionDocumentIds?: string[];
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
+  /**
+   * QUI-1333 — tickets de filas superadas por un reenvío (QUI-892) que
+   * siguen vivas en el KDS y también bajaron su cantidad: reciben SSE.
+   */
+  supersededUpdatedTicketIds?: number[];
   /** QUI-1333 — la línea cambió antes de aplicar la petición: nada se escribió. */
   stale?: boolean;
 }
@@ -6780,7 +6790,7 @@ export class OrderFlowService {
               classification,
             });
       if (allowPartialPayment && !result.alreadyCancelled) {
-        await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId);
+        await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId, result.partial != null);
       }
       return result;
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -6804,15 +6814,20 @@ export class OrderFlowService {
     //     `delivered` (solo desde `processing`, nunca a domicilio).
     await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
     // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
-    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
+    this.announceItemCancelled({
+      store_id: order.store_id,
+      order_id: orderId,
+      order_item_id: orderItemId,
+      ...(effects.partial ? { units_cancelled: effects.partial.quantityCancelled } : {}),
+    });
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
     const view = await this.getOrder(orderId);
     // QUI-1333 — comandas ya impresas cuya cantidad cambió: el equipo que
     // canceló imprime la comanda de corrección (la impresión es del navegador).
-    return effects.correctionTicketIds?.length
-      ? { ...view, kitchen_correction_ticket_ids: effects.correctionTicketIds }
+    return effects.correctionDocumentIds?.length
+      ? { ...view, kitchen_correction_document_ids: effects.correctionDocumentIds }
       : view;
   }
 
@@ -6877,6 +6892,8 @@ export class OrderFlowService {
   private async assertNotOverpaidAfterItemCancelInTx(
     tx: Prisma.TransactionClient,
     orderId: number,
+    /** QUI-1333 — se cancelaron solo unidades: el mensaje habla de ellas. */
+    partial = false,
   ): Promise<void> {
     const fresh = await tx.orders.findFirst({
       where: { id: orderId },
@@ -6889,7 +6906,9 @@ export class OrderFlowService {
     if (fresh && orderOverpaidAfterRemoving(fresh as any, 0)) {
       throw new VendixHttpException(
         ErrorCodes.ORD_ITEM_CANCEL_PAID_001,
-        'Lo pagado supera el total que quedaría sin este ítem: reembólsalo desde el detalle de la orden (si la orden tiene saldo pendiente, cóbralo primero).',
+        partial
+          ? 'Lo pagado supera el total que quedaría sin estas unidades: reembólsalas desde el detalle de la orden (si la orden tiene saldo pendiente, cóbralo primero).'
+          : 'Lo pagado supera el total que quedaría sin este ítem: reembólsalo desde el detalle de la orden (si la orden tiene saldo pendiente, cóbralo primero).',
         { reason: 'overpaid_after_cancel' },
       );
     }
@@ -7220,6 +7239,8 @@ export class OrderFlowService {
       where: { id: orderItemId, order_id: orderId },
       select: {
         quantity: true,
+        unit_price: true,
+        price_unit_quantity: true,
         total_price: true,
         discount_amount: true,
         stock_units_consumed: true,
@@ -7228,7 +7249,7 @@ export class OrderFlowService {
         product_id: true,
         product_variant_id: true,
         inventory_consumed_at_fire: true,
-        order_item_taxes: { select: { id: true, tax_amount: true } },
+        order_item_taxes: { select: { id: true, tax_amount: true, tax_rate: true } },
         order_item_options: { select: { scope: true } },
       },
     });
@@ -7267,8 +7288,28 @@ export class OrderFlowService {
     // locks que marcar un plato (ticket → ítem) y revalidación del estado
     // (TOCTOU): si cocina avanzó, la decisión de insumos quedó vieja.
     const kti = classification.latestKitchenItem;
+    let ticketUnitsCancelled = 0;
     if (kti && kti.status !== 'cancelled' && kti.status !== 'delivered') {
-      await tx.$executeRaw`SELECT id FROM kitchen_tickets WHERE id = ${kti.kitchen_ticket_id} FOR UPDATE`;
+      // QUI-892 — un reenvío `remake_dish` deja viva la fila anterior (otro
+      // ticket) hasta que la nueva se entrega (`closeSupersededKitchenRows`):
+      // el KDS la sigue mostrando, así que también baja su cantidad. Solo
+      // estado de cocina: los insumos se disponen sobre el ticket vigente
+      // (`classification.ticketId`), como en la cancelación completa.
+      const superseded = await tx.kitchen_ticket_items.findMany({
+        where: {
+          order_item_id: orderItemId,
+          id: { lt: kti.id },
+          status: { notIn: ['delivered', 'cancelled', 'expired'] },
+        },
+        select: { id: true, kitchen_ticket_id: true },
+      });
+      // Locks en orden de id (evita interbloqueos con otra cancelación).
+      const lockIds = [
+        ...new Set([kti.kitchen_ticket_id, ...superseded.map((r) => r.kitchen_ticket_id)]),
+      ].sort((a, b) => a - b);
+      for (const ticketId of lockIds) {
+        await tx.$executeRaw`SELECT id FROM kitchen_tickets WHERE id = ${ticketId} FOR UPDATE`;
+      }
       const fresh = await tx.kitchen_ticket_items.findFirst({
         where: { id: kti.id },
         select: { status: true, quantity: true },
@@ -7280,15 +7321,38 @@ export class OrderFlowService {
         );
       }
       const keepOnTicket = Math.max(1, fresh.quantity - units);
+      ticketUnitsCancelled = fresh.quantity - keepOnTicket;
       await tx.kitchen_ticket_items.update({
         where: { id: kti.id },
         data: {
           quantity: keepOnTicket,
-          cancelled_quantity: { increment: fresh.quantity - keepOnTicket },
+          cancelled_quantity: { increment: ticketUnitsCancelled },
           updated_at: new Date(),
         },
       });
       effects.updatedTicketId = kti.kitchen_ticket_id;
+      const supersededTickets = new Set<number>();
+      for (const row of superseded) {
+        const old = await tx.kitchen_ticket_items.findFirst({
+          where: { id: row.id },
+          select: { status: true, quantity: true },
+        });
+        if (!old || ['delivered', 'cancelled', 'expired'].includes(old.status)) continue;
+        const keepOld = Math.max(1, old.quantity - units);
+        if (keepOld === old.quantity) continue;
+        await tx.kitchen_ticket_items.update({
+          where: { id: row.id },
+          data: {
+            quantity: keepOld,
+            cancelled_quantity: { increment: old.quantity - keepOld },
+            updated_at: new Date(),
+          },
+        });
+        supersededTickets.add(row.kitchen_ticket_id);
+      }
+      if (supersededTickets.size > 0) {
+        effects.supersededUpdatedTicketIds = [...supersededTickets];
+      }
     }
 
     // Insumos de un plato preparado ya disparado: misma regla que la línea
@@ -7381,7 +7445,13 @@ export class OrderFlowService {
         });
         printed = ticket?.auto_printed_at != null;
       }
-      if (printed) effects.correctionTicketIds = [effects.updatedTicketId];
+      // Solo el plato afectado y lo cancelado ahora: la hoja no repite
+      // correcciones viejas ni el acumulado de `cancelled_quantity`.
+      if (printed && kti && ticketUnitsCancelled > 0) {
+        effects.correctionDocumentIds = [
+          kitchenCorrectionDocumentId(effects.updatedTicketId, kti.id, ticketUnitsCancelled),
+        ];
+      }
     }
     return effects;
   }
@@ -7545,6 +7615,7 @@ export class OrderFlowService {
           store_id: order.store_id,
           order_id: orderId,
           order_item_id: effects.orderItemId,
+          ...(effects.partial ? { units_cancelled: effects.partial.quantityCancelled } : {}),
         });
       }
     };
@@ -7637,6 +7708,9 @@ export class OrderFlowService {
     }
     if (effects.updatedTicketId != null) {
       await kds?.emitTicketUpdatedEvent(effects.updatedTicketId);
+    }
+    for (const ticketId of effects.supersededUpdatedTicketIds ?? []) {
+      if (ticketId !== effects.updatedTicketId) await kds?.emitTicketUpdatedEvent(ticketId);
     }
 
     // QUI-995: the cancelled line shrinks the sale; the linked production order

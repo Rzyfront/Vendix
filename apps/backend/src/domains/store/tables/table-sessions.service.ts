@@ -1502,7 +1502,7 @@ export class TableSessionsService {
     /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
     units: { quantity?: number; expectedQuantity?: number } = {},
   ): Promise<
-    TableSessionView & { kitchen_correction_ticket_ids?: number[]; item_cancel_stale?: true }
+    TableSessionView & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: true }
   > {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
@@ -1580,16 +1580,16 @@ export class TableSessionsService {
 
     const view = await this.findOne(sessionId);
     // QUI-1333 — comandas ya impresas que piden hoja de corrección.
-    const correctionIds: number[] | undefined =
-      cancelled && 'kitchen_correction_ticket_ids' in cancelled
-        ? cancelled.kitchen_correction_ticket_ids
+    const correctionIds: string[] | undefined =
+      cancelled && 'kitchen_correction_document_ids' in cancelled
+        ? cancelled.kitchen_correction_document_ids
         : undefined;
     // y petición vieja (doble clic u otro equipo): no se canceló nada.
     const stale = !!cancelled && 'item_cancel_stale' in cancelled;
     if (!correctionIds?.length && !stale) return view;
     return {
       ...view,
-      ...(correctionIds?.length ? { kitchen_correction_ticket_ids: correctionIds } : {}),
+      ...(correctionIds?.length ? { kitchen_correction_document_ids: correctionIds } : {}),
       ...(stale ? { item_cancel_stale: true as const } : {}),
     };
   }

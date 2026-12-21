@@ -1683,7 +1683,7 @@ export class TableSessionPageComponent implements OnInit {
             this.toastService.warning('La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.');
             return;
           }
-          this.kitchenTicketPrint.printCorrection(s.kitchen_correction_ticket_ids);
+          this.kitchenTicketPrint.printCorrection(s.kitchen_correction_document_ids);
           this.toastService.success(
             partial
               ? `${units} de ${lineQuantity} canceladas; quedan ${lineQuantity - units}`

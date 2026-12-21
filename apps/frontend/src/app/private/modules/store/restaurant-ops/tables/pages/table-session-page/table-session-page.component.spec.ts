@@ -1033,12 +1033,12 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.openItemCancellationModal(prepared);
       const printCorrection = spyOn((component as any).kitchenTicketPrint, 'printCorrection');
       api.cancelOrderItem.and.returnValue(
-        of({ ...session([prepared]), kitchen_correction_ticket_ids: [55] }),
+        of({ ...session([prepared]), kitchen_correction_document_ids: ['55:correction:7:1'] }),
       );
 
       component.onCancellationConfirmed({ reason: 'Cliente pidió menos', destination: 'reuse' });
 
-      expect(printCorrection).toHaveBeenCalledOnceWith([55]);
+      expect(printCorrection).toHaveBeenCalledOnceWith(['55:correction:7:1']);
     });
 
     it('QUI-1333: petición vieja: avisa que no se canceló nada y no imprime', () => {

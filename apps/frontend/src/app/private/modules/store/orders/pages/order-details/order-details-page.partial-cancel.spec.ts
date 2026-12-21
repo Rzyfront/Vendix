@@ -58,10 +58,10 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
     expect(self.ordersFlowService.cancelOrderItem).toHaveBeenCalledOnceWith(30, 13, {
       reason: 'Eran 2', quantity: 2, expected_quantity: 4,
     });
-    pending[0].next({ id: 30, kitchen_correction_ticket_ids: [70] });
+    pending[0].next({ id: 30, kitchen_correction_document_ids: ['70:correction:9:2'] });
 
     expect(self.toastService.success).toHaveBeenCalledOnceWith('2 de 4 canceladas; quedan 2');
-    expect(self.kitchenTicketPrint.printCorrection).toHaveBeenCalledOnceWith([70]);
+    expect(self.kitchenTicketPrint.printCorrection).toHaveBeenCalledOnceWith(['70:correction:9:2']);
     expect(self.refreshOrder).toHaveBeenCalled();
   });
 

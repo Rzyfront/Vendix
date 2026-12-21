@@ -8360,7 +8360,7 @@ export class OrderDetailsPageComponent {
         inFlight.set(null);
         this.closeItemCancellationModal();
         const result = response as {
-          kitchen_correction_ticket_ids?: number[];
+          kitchen_correction_document_ids?: string[];
           item_cancel_stale?: boolean;
         } | null;
         // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
@@ -8377,7 +8377,7 @@ export class OrderDetailsPageComponent {
               : 'Plato cancelado',
         );
         // QUI-1333 — la comanda ya impresa cambió: sale la de corrección.
-        this.kitchenTicketPrint.printCorrection(result?.kitchen_correction_ticket_ids);
+        this.kitchenTicketPrint.printCorrection(result?.kitchen_correction_document_ids);
         this.refreshOrder();
       },
       error: (err: unknown) => {
