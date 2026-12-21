@@ -104,6 +104,63 @@ describe('QUI-1333 — reparto de la línea al cancelar unidades', () => {
     expect(s.newDiscount).toBeNull();
   });
 
+  it('M2 · 3 → 2 → 1 con precio decimal e IVA 19 %: la línea cuadra con unit_price × unidades, sin deriva', () => {
+    // 3 × $33,33 = $99,99; IVA 19 % = round2(99,99 × 0,19) = 19,00.
+    let l = {
+      quantity: 3,
+      unit_price: 33.33,
+      total_price: 99.99,
+      order_item_taxes: [{ id: 1, tax_amount: 19.0, tax_rate: 0.19 }],
+    };
+    const s1 = splitLineForPartialCancel(l, 1);
+    expect(s1.newTotalPrice).toBe(66.66);
+    expect(s1.newTaxRows[0].tax_amount).toBe(12.67); // round2(66,66 × 0,19)
+    l = { ...l, quantity: 2, total_price: s1.newTotalPrice, order_item_taxes: [{ id: 1, tax_amount: s1.newTaxRows[0].tax_amount, tax_rate: 0.19 }] };
+    const s2 = splitLineForPartialCancel(l, 1);
+    expect(s2.newTotalPrice).toBe(33.33);
+    // Con `total × ratio` saldría 6,34 (12,67 / 2); lo que factura/NC calcula es 6,33.
+    expect(s2.newTaxRows[0].tax_amount).toBe(6.33);
+    expect(s2.newTaxRows[0].tax_amount).toBe(Math.round(33.33 * 0.19 * 100) / 100);
+  });
+
+  it('M2 · precio con centavos que no divide exacto (3 × $12.345,67): queda unit_price × 1', () => {
+    const s = splitLineForPartialCancel(
+      { quantity: 3, unit_price: 12345.67, total_price: 37037.01, order_item_taxes: [{ id: 1, tax_amount: 7037.03, tax_rate: 0.19 }] },
+      2,
+    );
+    expect(s.newTotalPrice).toBe(12345.67);
+    expect(s.newTaxRows[0].tax_amount).toBe(2345.68);
+  });
+
+  it('M2 · descuento propio proporcional a la nueva base e impuesto sobre la base neta', () => {
+    const s = splitLineForPartialCancel(
+      { quantity: 4, unit_price: 25000, total_price: 100000, discount_amount: 4000, order_item_taxes: [{ id: 1, tax_amount: 18240, tax_rate: 0.19 }] },
+      1,
+    );
+    expect(s.newTotalPrice).toBe(75000);
+    expect(s.newDiscount).toBe(3000);
+    expect(s.newTaxRows[0].tax_amount).toBe(13680); // (75.000 − 3.000) × 0,19
+  });
+
+  it('M3 · empaque 1 stock : 4 venta: el stock no baja a 0 con unidades vivas y la última cancelación libera el resto', () => {
+    const s = splitLineForPartialCancel({ quantity: 4, total_price: 4, stock_units_consumed: 1 }, 3);
+    expect(s.keepUnits).toBe(1);
+    expect(s.newStockUnits).toBe(1);
+    expect(s.releaseStockUnits).toBe(0);
+  });
+
+  it('M3 · libera consumido_antes − consumido_después en cada paso y converge al total', () => {
+    // 2 de stock para 4 de venta: 4 → 3 → 1 y luego la línea entera.
+    const a = splitLineForPartialCancel({ quantity: 4, total_price: 4, stock_units_consumed: 2 }, 1);
+    expect(a.newStockUnits).toBe(2);
+    expect(a.releaseStockUnits).toBe(0);
+    const b = splitLineForPartialCancel({ quantity: 3, total_price: 3, stock_units_consumed: a.newStockUnits }, 2);
+    expect(b.newStockUnits).toBe(1);
+    expect(b.releaseStockUnits).toBe(1);
+    // La cancelación completa libera `stock_units_consumed` (1): total liberado 2.
+    expect(a.releaseStockUnits + b.releaseStockUnits + (b.newStockUnits ?? 0)).toBe(2);
+  });
+
   it('rechaza cantidades fuera de 1..Q-1 (la línea entera va por el flujo de siempre)', () => {
     expect(() => splitLineForPartialCancel(line, 0)).toThrow();
     expect(() => splitLineForPartialCancel(line, 4)).toThrow();

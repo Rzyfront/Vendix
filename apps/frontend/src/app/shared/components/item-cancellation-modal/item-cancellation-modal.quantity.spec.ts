@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { CurrencyFormatService } from '../../pipes/currency/currency.pipe';
 import { ItemCancellationModalComponent, ItemCancellationSubmit } from './item-cancellation-modal.component';
 import { partialCancelFields, partialCancelMaxUnits } from './item-cancellation-units';
-import { previewItemCancellation } from './item-cancellation-totals';
+import { keptPartialLineAmounts, previewItemCancellation } from './item-cancellation-totals';
 
 /**
  * QUI-1333 — elegir cuántas unidades de un ítem cancelar.
@@ -145,5 +145,23 @@ describe('QUI-1333 — unidades elegibles y body de la cancelación', () => {
     // Todas o sin cantidad: la línea entera sale del total (como siempre).
     expect(previewItemCancellation(lines, 1, order, 4)!.previewTotal).toBe(11900);
     expect(previewItemCancellation(lines, 1, order)!.previewTotal).toBe(11900);
+  });
+
+  it('M2 · preview con precio decimal e IVA 19 %: lo que queda = unit_price × unidades y round2(base × 19 %), igual que el backend', () => {
+    // 2 × $33,33 = $66,66 con IVA 12,67 (antes de cancelar). Cancelo 1.
+    const lines = [
+      {
+        id: 1,
+        quantity: 2,
+        unit_price: 33.33,
+        total_price: 66.66,
+        order_item_taxes: [{ tax_amount: 12.67, tax_rate: 0.19 }],
+      },
+    ];
+    const p = previewItemCancellation(lines, 1, {}, 1)!;
+    expect(p.liveSubtotal).toBe(33.33);
+    // `total × keep` daría 6,34 (12,67 / 2); el backend persiste 6,33.
+    expect(p.liveTax).toBe(6.33);
+    expect(keptPartialLineAmounts(lines[0], 1)).toEqual({ totalPrice: 33.33, taxRows: [6.33] });
   });
 });
