@@ -182,7 +182,7 @@
     }
 
     <!-- Products Grid -->
-    <main class="catalog-main">
+    <main #catalogMain class="catalog-main">
       <!-- Loading -->
       @if (is_loading()) {
         <div class="loading-grid">
@@ -201,7 +201,6 @@
             @for (product of products(); track product.id) {
               <app-product-card
                 [product]="product"
-                [add_on_tap]="true"
                 [show_variants]="show_variants()"
                 [show_preparation_time]="show_preparation_time()"
                 [show_shipping_badge]="shipping_badge_enabled()"

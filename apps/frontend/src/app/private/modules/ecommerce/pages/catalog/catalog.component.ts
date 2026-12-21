@@ -7,6 +7,9 @@ import {
   inject,
   signal,
   effect,
+  ElementRef,
+  afterNextRender,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -51,6 +54,7 @@ import {
   PromotionScope,
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { StoreSeoService, catalogCanonicalPath } from '../../services/store-seo';
+import { StoreScrollMemoryService } from '../../services/store-scroll-memory.service';
 
 interface CatalogSettings {
   products_per_page: number;
@@ -62,6 +66,13 @@ interface CatalogSettings {
 }
 
 type CatalogSortBy = 'name' | 'price_asc' | 'price_desc' | 'newest' | 'oldest';
+const CATALOG_SORT_VALUES: readonly CatalogSortBy[] = [
+  'name',
+  'price_asc',
+  'price_desc',
+  'newest',
+  'oldest',
+];
 
 const DEFAULT_CATALOG_SETTINGS: CatalogSettings = {
   products_per_page: 12,
@@ -246,6 +257,18 @@ export class CatalogComponent implements OnInit {
   });
 
   private destroyRef = inject(DestroyRef);
+
+  // En computador la lista desplaza dentro de `.catalog-main`, no en la
+  // ventana: se registra para que «atrás» vuelva a su misma altura.
+  private readonly scroll_memory = inject(StoreScrollMemoryService, { optional: true });
+  private readonly catalog_main = viewChild<ElementRef<HTMLElement>>('catalogMain');
+  private readonly scrollContainerRegistration = afterNextRender(() => {
+    const element = this.catalog_main()?.nativeElement;
+    if (!element || !this.scroll_memory) return;
+    const unregister = this.scroll_memory.registerScrollContainer(element);
+    this.destroyRef.onDestroy(unregister);
+  });
+
   private search_subject = new Subject<string>(); // LEGÍTIMO — debounceTime+distinctUntilChanged search stream
 
   // Wishlist state
@@ -323,8 +346,10 @@ export class CatalogComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(() => {
+        // La búsqueda también queda en la URL (sin ensuciar el historial)
+        // para que «atrás» desde un producto vuelva al mismo término.
         this.current_page.set(1);
-        this.loadProducts();
+        this.updateUrl({ replaceUrl: true });
       });
 
     // Handle route data and query params
@@ -358,6 +383,10 @@ export class CatalogComponent implements OnInit {
         this.selected_brand_ids.set(this.parseIdsParam(brandParam));
         this.min_price.set(this.parsePriceParam(params['min_price']));
         this.max_price.set(this.parsePriceParam(params['max_price']));
+        // Orden y página también viven en la URL, así «atrás»
+        // desde un producto vuelve a la misma página del catálogo.
+        this.sort_by.set(this.parseSortParam(params['sort']) ?? this.defaultSort());
+        this.current_page.set(this.parsePageParam(params['page']));
         this.loadProducts();
       });
 
@@ -549,7 +578,8 @@ export class CatalogComponent implements OnInit {
       this.sort_by.set(value as CatalogSortBy);
     }
     this.current_page.set(1);
-    this.loadProducts();
+    // `updateUrl` dispara `queryParams`, que recarga los productos.
+    this.updateUrl();
   }
 
   onMinPriceChange(value: string | number | null): void {
@@ -585,7 +615,8 @@ export class CatalogComponent implements OnInit {
   goToPage(page: number): void {
     if (page >= 1 && page <= this.total_pages()) {
       this.current_page.set(page);
-      this.loadProducts();
+      // `updateUrl` dispara `queryParams`, que recarga los productos.
+      this.updateUrl();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }
@@ -659,7 +690,7 @@ export class CatalogComponent implements OnInit {
     this.shareProduct.set(null);
   }
 
-  private updateUrl(): void {
+  private updateUrl(options: { replaceUrl?: boolean } = {}): void {
     const queryParams: Record<string, string | number | null> = {
       category: null,
       category_id: null,
@@ -672,6 +703,8 @@ export class CatalogComponent implements OnInit {
       min_price: null,
       max_price: null,
       search: null,
+      sort: null,
+      page: null,
     };
     if (this.selected_category_ids().length > 0)
       queryParams['category_ids'] = this.selected_category_ids().join(',');
@@ -680,12 +713,32 @@ export class CatalogComponent implements OnInit {
     if (this.min_price() !== null) queryParams['min_price'] = this.min_price();
     if (this.max_price() !== null) queryParams['max_price'] = this.max_price();
     if (this.search_term()) queryParams['search'] = this.search_term();
+    if (this.sort_by() !== this.defaultSort()) queryParams['sort'] = this.sort_by();
+    if (this.current_page() > 1) queryParams['page'] = this.current_page();
 
     this.router.navigate([], {
       relativeTo: this.route,
       queryParams,
       queryParamsHandling: 'merge',
+      replaceUrl: options.replaceUrl === true,
     });
+  }
+
+  /** Orden de la ruta (`defaultFilters.sort_by`, p. ej. ofertas) o «newest». */
+  private defaultSort(): CatalogSortBy {
+    return (
+      this.parseSortParam(this.route.snapshot.data['defaultFilters']?.sort_by) ??
+      'newest'
+    );
+  }
+
+  private parseSortParam(value: unknown): CatalogSortBy | null {
+    return CATALOG_SORT_VALUES.find((sort) => sort === value) ?? null;
+  }
+
+  private parsePageParam(value: unknown): number {
+    const page = Number(value);
+    return Number.isInteger(page) && page > 1 ? page : 1;
   }
 
   private parseIdsParam(value: unknown): number[] {

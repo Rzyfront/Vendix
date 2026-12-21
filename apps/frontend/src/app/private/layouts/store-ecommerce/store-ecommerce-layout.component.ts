@@ -33,6 +33,7 @@ import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
+import { StoreScrollMemoryService } from '../../modules/ecommerce/services/store-scroll-memory.service';
 import {
   TableContextService,
   PaymentMethodView,
@@ -131,6 +132,9 @@ interface FooterSettings {
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
   ],
+  // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
+  // la pantalla anterior.
+  providers: [StoreScrollMemoryService],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
 })
@@ -191,6 +195,7 @@ export class StoreEcommerceLayoutComponent {
   private toast_service = inject(ToastService);
   private router = inject(Router);
   private viewport_scroller = inject(ViewportScroller);
+  private scroll_memory = inject(StoreScrollMemoryService);
   private destroy_ref = inject(DestroyRef);
   private store_seo = inject(StoreSeoService);
   private platform_id = inject(PLATFORM_ID);
@@ -239,7 +244,9 @@ export class StoreEcommerceLayoutComponent {
   // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
   // carrito usa esta misma barra en vez de un pie propio. QUI-1319: el detalle
   // de producto tampoco; su caja de compra pegada abajo se apoya encima de la
-  // barra (`--store-bottom-bar-height`) en vez de quedar tapada.
+  // barra (`--store-bottom-bar-height`) en vez de quedar tapada. En el detalle
+  // la barra sale siempre (carrito vacío y escritorio incluidos), para que se
+  // sepa dónde ir a pagar.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
     '/checkout',
@@ -250,15 +257,37 @@ export class StoreEcommerceLayoutComponent {
     '/fila',
     '/preconsulta',
   ];
+  private static readonly PRODUCT_DETAIL_PATH = /^\/(products|productos|catalog)\/[^/]+$/;
+  private readonly current_path = computed<string>(
+    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/',
+  );
+  /** Detalle de producto de la tienda (`/products|productos|catalog/<slug>`). */
+  readonly is_product_detail = computed<boolean>(() =>
+    StoreEcommerceLayoutComponent.PRODUCT_DETAIL_PATH.test(this.current_path()),
+  );
   readonly show_cart_mini_bar = computed<boolean>(() => {
-    // Desde el primer producto (QUI-1227).
-    if ((this.cart()?.item_count ?? 0) < 1) return false;
+    // La mesa por QR usa su propia barra (sin duplicar agregados).
     if (this.table_context.isActive()) return false;
-    const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+    const empty = (this.cart()?.item_count ?? 0) < 1;
+    // Detalle de producto: la barra del pedido sale SIEMPRE, también con el
+    // carrito vacío y en escritorio, para que se sepa dónde ir a pagar. Salvo
+    // un servicio con reserva con el carrito vacío: ahí se agenda, no se pide.
+    // Mientras el producto carga (`null`) la barra vacía espera, para no
+    // aparecer y desaparecer al abrir un servicio.
+    if (this.is_product_detail()) {
+      return !empty || this.store_ui_service.product_detail_bookable() === false;
+    }
+    // Desde el primer producto (QUI-1227).
+    if (empty) return false;
+    const path = this.current_path();
     return !StoreEcommerceLayoutComponent.MINI_BAR_EXCLUDED_PATHS.some(
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+  /** En escritorio la barra solo se muestra en el detalle de producto. */
+  readonly cart_bar_on_desktop = computed<boolean>(
+    () => this.show_cart_mini_bar() && this.is_product_detail(),
+  );
 
   /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
   readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;
@@ -478,7 +507,14 @@ export class StoreEcommerceLayoutComponent {
       )
       .subscribe((event) => {
         this.current_url.set(event.urlAfterRedirects);
-        if (this.shouldScrollToTopOnNavigation(event.urlAfterRedirects)) {
+        const path_changed = this.shouldScrollToTopOnNavigation(
+          event.urlAfterRedirects,
+        );
+        // Atrás/adelante a una pantalla ya visitada: vuelve a su altura.
+        const restored = this.scroll_memory.restoreOnNavigationEnd(
+          event.urlAfterRedirects,
+        );
+        if (path_changed && !restored) {
           this.scrollToTop();
         }
       });

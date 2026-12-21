@@ -37,6 +37,7 @@ import {
 import { formatNextAvailableDetailed } from '../../services/next-available.util';
 import { NextAvailableNoticeComponent } from '../../components/next-available-notice';
 import { AddProductOptions, CartService } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
 import { EcommerceReviewsService } from '../../services/reviews.service';
 import { TableContextService } from '../../services/table-context.service';
 import { PromotionsAnalyticsService } from '../../services/promotions-analytics.service';
@@ -1770,9 +1771,15 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.75rem;
           margin-bottom: 1.25rem;
         }
+        /* La caja de compra (sticky abajo) no puede subir por encima del
+           borde superior de su panel. En tableta vertical una foto cuadrada a
+           todo el ancho empuja el panel tan abajo que la caja quedaba bajo la
+           barra al abrir el detalle: la foto se limita a 55vh y se centra. En
+           celular el ancho manda y no cambia nada. */
         .main-image-wrapper {
           aspect-ratio: 1 / 1;
-          width: 100%;
+          width: min(100%, 55vh);
+          margin-inline: auto;
         }
         .main-image-wrapper img.main-image {
           width: 100%;
@@ -1965,6 +1972,12 @@ export class ProductDetailComponent implements OnInit {
   });
   private readonly storeSeoCleanup = inject(DestroyRef).onDestroy(() =>
     this.storeSeo.release(this.storeSeoOwner),
+  );
+  // El layout oculta la barra vacía en servicios con reserva (y mientras el
+  // producto carga, para que no parpadee).
+  private readonly storeUi = inject(StoreUiService);
+  private readonly storeUiCleanup = inject(DestroyRef).onDestroy(() =>
+    this.storeUi.setProductDetailBookable(null),
   );
 
   private route = inject(ActivatedRoute);
@@ -2776,12 +2789,15 @@ export class ProductDetailComponent implements OnInit {
     this.isLoading.set(true);
     this.hasError.set(false);
     this.notFound.set(false);
+    // Aún no se sabe si es un servicio con reserva: la barra vacía espera.
+    this.storeUi.setProductDetailBookable(null);
     this.resetReviewsState();
     this.catalogService.getProductBySlug(slug).subscribe({
       next: (response) => {
         if (response.success && response.data) {
           const product = response.data;
           this.product.set(product);
+          this.storeUi.setProductDetailBookable(isBookableService(product));
           this.activeImageUrl.set(product.image_url);
           // Preselección de presentación AQUÍ, en el `next` de la carga, y no
           // en un `effect()`: escribir la señal desde un effect alimentaría
@@ -2813,6 +2829,8 @@ export class ProductDetailComponent implements OnInit {
         } else {
           // success:false or empty payload → treat as not available.
           this.notFound.set(true);
+          // Sin producto no hay reserva: la barra se comporta como siempre.
+          this.storeUi.setProductDetailBookable(false);
         }
         this.isLoading.set(false);
       },
@@ -2832,6 +2850,7 @@ export class ProductDetailComponent implements OnInit {
         } else {
           this.hasError.set(true);
         }
+        this.storeUi.setProductDetailBookable(false);
         this.isLoading.set(false);
       },
     });
