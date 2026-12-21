@@ -9,10 +9,16 @@
       </div>
 
       @if (show_all_link() && brands().length > 0) {
-        <button class="see-all-btn" type="button" (click)="viewAllBrands()">
-          <span>Ver todas</span>
-          <app-icon name="arrow-right" size="16"></app-icon>
-        </button>
+        <app-button
+          class="see-all-btn"
+          variant="primary"
+          size="sm"
+          data-testid="see-all-btn"
+          (clicked)="viewAllBrands()"
+        >
+          Ver todas
+          <app-icon name="arrow-right" size="16" class="see-all-btn__icon"></app-icon>
+        </app-button>
       }
     </div>
 

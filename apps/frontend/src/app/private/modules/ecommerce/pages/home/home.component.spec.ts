@@ -202,6 +202,26 @@ describe('HomeComponent · plantilla con bloques diferidos (QUI-1291)', () => {
     expect(count(host, 'app-promotions-showcase')).toBe(1);
     expect(count(host, 'app-menus-showcase')).toBe(1);
   });
+
+  // Hotfix 21-dic (Rafael): «Descubre más productos» es un botón SÓLIDO con el
+  // color de la tienda (variante primary de app-button), nunca outline.
+  it('«Descubre más productos» usa la variante sólida (primary) del botón', async () => {
+    const fixture = await renderHome();
+    const home = fixture.componentInstance;
+    home.featured_products.set([{ id: 1, name: 'Pan', slug: 'pan' } as never]);
+    home.is_loading_featured.set(false);
+    fixture.detectChanges();
+    for (const block of await fixture.getDeferBlocks()) {
+      await block.render(DeferBlockState.Complete);
+    }
+    fixture.detectChanges();
+    const btn = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="view-more-btn"]',
+    );
+    expect(btn).not.toBeNull();
+    expect(btn!.getAttribute('variant')).toBe('primary');
+    expect(btn!.textContent).toContain('Descubre más productos');
+  });
 });
 
 /**

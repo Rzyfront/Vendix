@@ -1,3 +1,4 @@
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { Pipe, PipeTransform, signal } from '@angular/core';
 import {
   ComponentFixture,
@@ -383,6 +384,18 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     expect(realSections()).toBe(9);
     expect(placeholders()).toBe(0);
     expect(dishCards()).toBe(45);
+  });
+
+  // Hotfix 21-dic (Rafael): «Ver nuestras cartas» es sólido con el color de
+  // la tienda (variante primary de app-button), nunca outline ni blanco.
+  it('«Ver nuestras cartas» usa la variante sólida (primary) del botón', async () => {
+    await render([makeBigMenu(1, 2, 2)]);
+    const cta = fixture.debugElement.query(By.css('[data-testid="carta-cta-btn"]'));
+    expect(cta).not.toBeNull();
+    expect((cta.componentInstance as ButtonComponent).variant()).toBe('primary');
+    const inner = (cta.nativeElement as HTMLElement).querySelector('button')!;
+    expect(inner.className).toContain('bg-[var(--color-primary)]');
+    expect(inner.className).not.toContain('btn-outline-border');
   });
 
   it('carta de 3 secciones y 20 platos: todo de una vez, sin bloques diferidos', async () => {
