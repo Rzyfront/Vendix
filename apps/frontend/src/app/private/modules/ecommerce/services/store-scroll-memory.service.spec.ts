@@ -20,13 +20,19 @@ import { StoreScrollMemoryService } from './store-scroll-memory.service';
 
 /** Alto de la lista; simula el contenido que llega por partes (API, «Ver más»). */
 const listHeight = signal(4000);
+/** Alto de lo que va sobre la rejilla (barra de orden/página, esqueleto). */
+const headHeight = signal(0);
 
 @Component({
   selector: 'app-test-list',
-  template: `<div class="list" [style.height.px]="listHeight()"></div>`,
+  template: `
+    <div class="head" [style.height.px]="headHeight()"></div>
+    <div class="list" [style.height.px]="listHeight()"></div>
+  `,
 })
 class ListPageComponent {
   readonly listHeight = listHeight;
+  readonly headHeight = headHeight;
 }
 
 /** Alto del contenido de la columna desplazable (catálogo en computador). */
@@ -89,6 +95,7 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
 
   beforeEach(async () => {
     listHeight.set(4000);
+    headHeight.set(0);
     columnContentHeight.set(4000);
     scopeDestroyed = false;
     history.scrollRestoration = 'auto';
@@ -228,6 +235,74 @@ describe('StoreScrollMemoryService — volver al mismo lugar', () => {
     listHeight.set(5000); // carga una imagen o el pie
     await settle();
     expect(window.scrollY).toBe(0);
+  });
+
+  it('página 2 con orden: si la rejilla se sigue acomodando tras llegar a la altura, la ventana no se corre', async () => {
+    const listUrl = '/catalog?sort=name_asc&page=2';
+    await router.navigateByUrl(listUrl);
+    await settle();
+    window.scrollTo({ top: 641, behavior: 'instant' });
+    await router.navigateByUrl('/products/l-uht-entera-colanta');
+    await settle();
+
+    // Vuelve con la rejilla a medias: ya alcanza la altura guardada…
+    listHeight.set(3953);
+    await back();
+    expect(window.scrollY).toBe(641);
+
+    // …y después se acomoda: aparece la barra de arriba (+47 px; el anclaje del
+    // navegador correría la ventana) y la rejilla queda con su alto final.
+    headHeight.set(47);
+    await settle();
+    expect(window.scrollY).toBe(641);
+    listHeight.set(3906);
+    await settle();
+    expect(window.scrollY).toBe(641);
+  });
+
+  it('página 2 con orden («atrás»): la lista vuelve corta, crece antes del evento scroll y luego se acomoda; no se suelta ni se corre', async () => {
+    const listUrl = '/catalog?sort=name&page=2';
+    await router.navigateByUrl(listUrl);
+    await settle();
+    window.scrollTo({ top: 641, behavior: 'instant' });
+    await router.navigateByUrl('/products/x');
+    await settle();
+
+    listHeight.set(600); // esqueleto: la ventana queda recortada
+    const done = firstValueFrom(
+      router.events.pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd)),
+    );
+    location.back();
+    await done;
+    expect(window.scrollY).toBeLessThan(641);
+    // Llegan las tarjetas en el mismo cuadro, antes de que se despache el
+    // `scroll` del recorte: no es la persona arrastrando la barra.
+    // (El estilo directo adelanta el alto; la señal evita que la detección de
+    // cambios lo devuelva a 600.)
+    listHeight.set(3953);
+    (document.querySelector('.list') as HTMLElement).style.height = '3953px';
+    await settle();
+    headHeight.set(47); // aparece la barra de arriba
+    await settle();
+    expect(window.scrollY).toBe(641);
+  });
+
+  it('cuando el contenido queda quieto en la altura, suelta: un cambio posterior no devuelve la página', async () => {
+    await router.navigateByUrl('/catalog?sort=name_asc&page=2');
+    await settle();
+    window.scrollTo({ top: 900, behavior: 'instant' });
+    await router.navigateByUrl('/products/x');
+    await settle();
+
+    await back();
+    expect(window.scrollY).toBe(900);
+    await new Promise<void>((resolve) => setTimeout(resolve, 800));
+    expect(document.documentElement.style.overflowAnchor).toBe('');
+
+    window.scrollTo({ top: 300, behavior: 'instant' });
+    headHeight.set(47); // carga una imagen arriba
+    await settle();
+    expect(window.scrollY).not.toBe(900);
   });
 
   describe('lista que desplaza en su propia columna (catálogo en computador)', () => {
