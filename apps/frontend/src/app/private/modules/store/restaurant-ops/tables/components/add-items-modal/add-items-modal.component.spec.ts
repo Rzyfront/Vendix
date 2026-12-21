@@ -1329,4 +1329,115 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
     expect(categoriesList(host)).not.toBeNull();
     expect(productRows(host).length).toBe(0);
   });
+
+  /**
+   * FIX3 P0 — «parte de abajo del listado en blanco» en celular. Copia el
+   * modal real (con los estilos que inyecta Karma: Tailwind + SCSS del
+   * componente) a un iframe de 360×800 y mide: la lista ocupa todo el cuerpo,
+   * no tiene scroll propio (antes: tope de 50vh) y el cuerpo llega hasta la
+   * última fila con el pie fijo.
+   */
+  describe('en un celular de 360×800 (FIX3)', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      id: 100 + i,
+      name: `Categoría ${String(i + 1).padStart(2, '0')}`,
+      slug: `c${i}`,
+      product_count: 3,
+    }));
+    const dishes = Array.from({ length: 25 }, (_, i) => ({
+      id: 500 + i,
+      name: `Plato ${i + 1}`,
+      final_price: 10000,
+      active_promotion: null,
+    }));
+    let frame: HTMLIFrameElement | null = null;
+    afterEach(() => {
+      frame?.remove();
+      frame = null;
+    });
+
+    interface PhoneLayout {
+      rows: number;
+      bodyScrolls: boolean;
+      listScrollsItself: boolean;
+      blankBelowList: number;
+      lastRowReachable: boolean;
+      footerOnScreen: boolean;
+    }
+
+    const layoutOnPhone = async (host: HTMLElement, rowSelector: string): Promise<PhoneLayout> => {
+      frame?.remove();
+      frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:360px;height:800px;border:0';
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write('<!doctype html><html><head></head><body style="margin:0"></body></html>');
+      doc.close();
+      const loads: Promise<unknown>[] = [];
+      document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
+        const clone = node.cloneNode(true) as HTMLElement;
+        if (node instanceof HTMLLinkElement) {
+          (clone as HTMLLinkElement).href = node.href;
+          loads.push(new Promise((done) => (clone.onload = clone.onerror = done)));
+        }
+        doc.head.appendChild(clone);
+      });
+      doc.body.appendChild(doc.importNode(host.querySelector('[data-vendix-modal-wrapper]')!, true));
+      await Promise.all(loads);
+      await new Promise((done) => setTimeout(done, 50));
+
+      const win = frame.contentWindow!;
+      const body = doc.querySelector('.search-bar')!.parentElement as HTMLElement;
+      const list = doc.querySelector('.category-list, .product-list') as HTMLElement;
+      const rows = Array.from(doc.querySelectorAll<HTMLElement>(rowSelector));
+      const blankBelowList = Math.max(
+        0,
+        body.getBoundingClientRect().bottom - parseFloat(win.getComputedStyle(body).paddingBottom) -
+          list.getBoundingClientRect().bottom,
+      );
+      // El cuerpo trae `scroll-behavior: smooth`: aquí se salta la animación.
+      body.style.scrollBehavior = 'auto';
+      body.scrollTop = body.scrollHeight;
+      const last = rows[rows.length - 1].getBoundingClientRect();
+      const bodyBox = body.getBoundingClientRect();
+      const footer = body.nextElementSibling as HTMLElement;
+      return {
+        rows: rows.length,
+        bodyScrolls: win.getComputedStyle(body).overflowY === 'auto',
+        listScrollsItself: list.scrollHeight > list.clientHeight + 1,
+        blankBelowList: Math.round(blankBelowList),
+        lastRowReachable: last.top >= bodyBox.top - 1 && last.bottom <= bodyBox.bottom + 1,
+        footerOnScreen: footer.getBoundingClientRect().bottom <= 801,
+      };
+    };
+
+    const fillsThePhone = (layout: PhoneLayout, rows: number): void => {
+      expect(layout.bodyScrolls).withContext('el cuerpo del modal es el scroller (Tailwind cargado)').toBeTrue();
+      expect(layout.rows).toBe(rows);
+      expect(layout.listScrollsItself).withContext('sin scroll interno de 50vh').toBeFalse();
+      expect(layout.blankBelowList).withContext('px en blanco bajo la lista').toBe(0);
+      expect(layout.lastRowReachable).withContext('se desplaza hasta la última fila').toBeTrue();
+      expect(layout.footerOnScreen).withContext('pie fijo en pantalla').toBeTrue();
+    };
+
+    it('muestra todas las categorías, sin espacio en blanco, y se desplaza hasta la última', async () => {
+      getAllCategories.and.returnValue(of(many));
+      const host = await open(true);
+      fillsThePhone(await layoutOnPhone(host, '.category-row'), 20);
+    });
+
+    it('al entrar a una categoría y al volver, igual: lista completa hasta el final', async () => {
+      getAllCategories.and.returnValue(of(many));
+      getProducts.and.returnValue(of({ data: dishes, pagination: { limit: 30, hasNext: false } }));
+      const host = await open(true);
+      categoryRows(host)[3].click();
+      await fixture.whenStable();
+      fillsThePhone(await layoutOnPhone(host, '.product-row'), 25);
+
+      backButton(host)!.click();
+      await fixture.whenStable();
+      fillsThePhone(await layoutOnPhone(host, '.category-row'), 20);
+    });
+  });
 });

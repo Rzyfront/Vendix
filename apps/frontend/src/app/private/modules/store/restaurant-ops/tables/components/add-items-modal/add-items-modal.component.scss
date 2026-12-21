@@ -87,6 +87,19 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Celular y tablet chica (<768px, el mismo corte `md` de `fullScreenOnMobile`):
+   el modal ocupa toda la pantalla y su cuerpo es el único scroller. El tope
+   de 50vh dejaba la lista en media pantalla con un scroll interno que nadie
+   descubría y el resto en blanco hasta el pie («faltan categorías»). Antes
+   solo `.product-list` lo quitaba, y solo por debajo de 640px. */
+@media (max-width: 767.98px) {
+  .category-list,
+  .product-list {
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+
 /* Scroll infinito (sin paginado numerado). Nodo de 1px invisible al final de
    `.product-list`, observado por IntersectionObserver — mismo patrón que
    `products-scroll.component.scss` (ecommerce). */
@@ -654,18 +667,9 @@
    atraviese su encapsulación.
 
    Fase reduce-márgenes (hoja a pantalla completa, `fullScreenOnMobile`):
-   `.product-list` deja de tener su propio scroll interno aquí — el body
-   del modal (`overflow-y-auto flex-1` en `app-modal`) ya es el único
-   scroller, evitando un scroll-dentro-de-scroll que desperdiciaba alto de
-   pantalla con un `max-height` fijo en vh. El footer (`.order-summary`) queda
-   FUERA de este bloque scrolleable — vive en `slot="footer"`, siempre
-   visible. */
+   las listas no tienen scroll propio por debajo de 768px (bloque junto a
+   `.product-list`); el footer queda fuera del scroll, siempre visible. */
 @media (max-width: 640px) {
-  .product-list {
-    max-height: none;
-    overflow-y: visible;
-  }
-
   .product-row {
     padding: 0.5rem;
     column-gap: 0.5rem;
