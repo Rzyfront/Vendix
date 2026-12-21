@@ -691,6 +691,37 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
       expect(c.quantityOf(80)).toBe(0);
     });
 
+    it('«Agregar a la cuenta» cerrado y reabierto mientras cargaba: la variante no queda bloqueada (REV-r4)', async () => {
+      const c = fixture.componentInstance;
+      fixture.componentRef.setInput('isOpen', true);
+      await fixture.whenStable();
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      expect(c.confirmingVariantFor()).toBe(80);
+
+      fixture.componentRef.setInput('isOpen', false);
+      await fixture.whenStable();
+      fixture.componentRef.setInput('isOpen', true);
+      await fixture.whenStable();
+      expect(c.confirmingVariantFor()).toBeNull();
+
+      c.openVariantModal(burger as RowOption);
+      c.chooseVariant(1);
+      expect(c.variantModal()?.variantId).withContext('las opciones responden').toBe(1);
+      pending.next(groups);
+      expect(c.confirmingVariantFor()).toBeNull();
+      expect(c.variantModal()?.variantId).withContext('la respuesta vieja no cierra el selector nuevo').toBe(1);
+      expect(c.optionSelector()).toBeNull();
+    });
+
+    it('abrir otro selector de variante descarta una confirmación pendiente (REV-r4)', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      c.openVariantModal(burger as RowOption);
+      expect(c.confirmingVariantFor()).toBeNull();
+    });
+
     it('cerrado mientras cargaba: no abre las adiciones ni agrega nada', () => {
       const c = fixture.componentInstance;
       c.setQty(burger, 1);
@@ -968,6 +999,178 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     expect(fixture.componentInstance.quantityOf(70)).toBe(2);
   });
 
+  it('cada línea de «Tu pedido» lleva el precio con sus adiciones y las líneas suman el total (E2E D3)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const horno = { id: 80, name: 'Pizza Horno', final_price: 45000, active_promotion: null };
+    const burger = { id: 81, name: 'Hamburguesa Clásica', final_price: 20000, active_promotion: null };
+    const lasana = { id: 82, name: 'Lasaña', final_price: 30000, active_promotion: null };
+    const quesoTocineta: PosOptionSelection = {
+      labels: ['Extra queso', 'Extra tocineta'],
+      option_ids: [1, 2],
+      delta: 11000,
+      delta_parts: { per_unit: 11000, per_line: 0 },
+    };
+    const conQueso: PosOptionSelection = {
+      labels: ['Con queso'],
+      option_ids: [3],
+      delta: 3000,
+      delta_parts: { per_unit: 3000, per_line: 0 },
+    };
+    await choose([[horno, 1], [burger, 1], [lasana, 1]]);
+    c.optionLinesByProduct.set(
+      new Map([
+        [80, [{ key: 'a', quantity: 1, selection: quesoTocineta }]],
+        [81, [{ key: 'b', quantity: 1, selection: conQueso }]],
+      ]),
+    );
+    await fixture.whenStable();
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+
+    const lines = Array.from(host.querySelectorAll<HTMLElement>('.sheet-drawer app-order-line-item'));
+    expect(lines.map((line) => line.querySelector('h4')!.textContent!.trim())).toEqual([
+      'Pizza Horno',
+      'Hamburguesa Clásica',
+      'Lasaña',
+    ]);
+    expect(lines[0].textContent).toContain('$56000');
+    expect(lines[0].textContent).not.toContain('$45000');
+    expect(lines[1].textContent).toContain('$23000');
+    expect(lines[1].textContent).not.toContain('$20000');
+    expect(lines[2].textContent).toContain('$30000');
+    const sum = c.detailSheetLines().reduce((acc, line) => acc + line.view.lineTotal, 0);
+    expect(sum).toBe(109000);
+    expect(text(host, 'order-sheet-total')).toBe('$109000');
+  });
+
+  describe('alto del cajón «Tu pedido» en pantalla real (E2E D2)', () => {
+    let frame: HTMLIFrameElement | null = null;
+    afterEach(() => {
+      frame?.remove();
+      frame = null;
+    });
+
+    interface SheetLayout {
+      drawerTop: number;
+      linesHeight: number;
+      linesScrollable: boolean;
+      lastLineReachable: boolean;
+      totalInsideDrawer: boolean;
+      totalAboveCta: boolean;
+      ctaOnScreen: boolean;
+      handle: { width: number; height: number };
+    }
+
+    /** Copia el modal abierto (con el cajón) a un iframe del tamaño pedido y lo mide. */
+    const measure = async (host: HTMLElement, width: number, height: number): Promise<SheetLayout> => {
+      frame?.remove();
+      frame = document.createElement('iframe');
+      frame.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;border:0`;
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      // `data-ui-scale` como en el panel: activa los mínimos táctiles de 44 px.
+      doc.write('<!doctype html><html data-ui-scale><head></head><body style="margin:0"></body></html>');
+      doc.close();
+      const loads: Promise<unknown>[] = [];
+      document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
+        const clone = node.cloneNode(true) as HTMLElement;
+        if (node instanceof HTMLLinkElement) {
+          (clone as HTMLLinkElement).href = node.href;
+          loads.push(new Promise((done) => (clone.onload = clone.onerror = done)));
+        }
+        doc.head.appendChild(clone);
+      });
+      const still = doc.createElement('style');
+      still.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}';
+      doc.head.appendChild(still);
+      doc.body.appendChild(doc.importNode(host.querySelector('[data-vendix-modal-wrapper]')!, true));
+      await Promise.all(loads);
+      await new Promise((done) => setTimeout(done, 50));
+
+      const drawer = doc.querySelector('.sheet-drawer') as HTMLElement;
+      const lines = doc.querySelector('.sheet-lines') as HTMLElement;
+      const total = doc.querySelector('[data-testid="order-sheet-total"]') as HTMLElement;
+      const cta = doc.querySelector('[data-testid="order-sheet-cta"]') as HTMLElement;
+      const handle = doc.querySelector('.sheet-handle') as HTMLElement;
+      const box = drawer.getBoundingClientRect();
+      const totalBox = total.getBoundingClientRect();
+      const ctaBox = cta.getBoundingClientRect();
+      lines.scrollTop = lines.scrollHeight;
+      const all = lines.querySelectorAll('app-order-line-item');
+      const last = all[all.length - 1].getBoundingClientRect();
+      const linesBox = lines.getBoundingClientRect();
+      const handleBox = handle.getBoundingClientRect();
+      return {
+        drawerTop: Math.round(box.top),
+        linesHeight: Math.round(linesBox.height),
+        linesScrollable:
+          lines.scrollHeight <= lines.clientHeight + 1 ||
+          frame.contentWindow!.getComputedStyle(lines).overflowY === 'auto',
+        lastLineReachable: last.bottom <= linesBox.bottom + 1,
+        totalInsideDrawer: totalBox.top >= box.top - 1 && totalBox.bottom <= box.bottom + 1,
+        totalAboveCta: totalBox.bottom <= ctaBox.top + 1,
+        ctaOnScreen: ctaBox.bottom <= Math.min(box.bottom, height) + 1,
+        handle: { width: Math.round(handleBox.width), height: Math.round(handleBox.height) },
+      };
+    };
+
+    const openWithLines = async (count: number): Promise<HTMLElement> => {
+      const host = await open();
+      const dishes = Array.from({ length: count }, (_, i) => ({
+        id: 300 + i,
+        name: `Plato ${i + 1}`,
+        final_price: 9000,
+        active_promotion: null,
+      }));
+      // Solo la selección, sin filas en la lista: el panel queda bajito, como
+      // al buscar un producto y abrir «Ver detalle» (lo que vio el E2E).
+      await choose(dishes.map((dish): [any, number] => [dish, 1]));
+      byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+      await fixture.whenStable();
+      return host;
+    };
+
+    const sizes: Array<[number, number]> = [
+      [1280, 800],
+      [1366, 768],
+      [768, 1024],
+      [360, 800],
+      [375, 667],
+      [390, 844],
+      [412, 915],
+    ];
+    for (const [width, height] of sizes) {
+      it(`${width}×${height}: total y «Agregar a la mesa» siempre a la vista; las líneas se desplazan`, async () => {
+        const host = await openWithLines(6);
+        const layout = await measure(host, width, height);
+        expect(layout.drawerTop).withContext('el cajón cabe en la pantalla').toBeGreaterThanOrEqual(0);
+        expect(layout.totalInsideDrawer).withContext('«Subtotal estimado» dentro del cajón').toBeTrue();
+        expect(layout.totalAboveCta).withContext('el total va sobre el botón').toBeTrue();
+        expect(layout.ctaOnScreen).withContext('el botón dentro del cajón y de la pantalla').toBeTrue();
+        expect(layout.linesScrollable).withContext('las líneas que no caben se desplazan').toBeTrue();
+        expect(layout.lastLineReachable).withContext('se llega a la última línea').toBeTrue();
+        // Al menos dos líneas compactas a la vista (~70 px cada una).
+        expect(layout.linesHeight).withContext('alto de las líneas').toBeGreaterThanOrEqual(140);
+      });
+    }
+
+    it('con 3 productos en 1280×800 se ven las 3 líneas y el total (caso del E2E)', async () => {
+      const host = await openWithLines(3);
+      const layout = await measure(host, 1280, 800);
+      expect(layout.totalInsideDrawer).toBeTrue();
+      expect(layout.ctaOnScreen).toBeTrue();
+      expect(layout.linesHeight).toBeGreaterThanOrEqual(3 * 60);
+    });
+
+    it('el asa es la barrita de la tienda (44×5), no un círculo de 44 px', async () => {
+      const host = await openWithLines(1);
+      const layout = await measure(host, 390, 844);
+      expect(layout.handle).toEqual({ width: 44, height: 5 });
+    });
+  });
+
   it('el botón del cajón cierra el detalle y agrega a la cuenta', async () => {
     const host = await open();
     const sent: any[] = [];
@@ -1189,6 +1392,33 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     await fixture.whenStable();
     expect(text(host, 'add-items-row-price')).toBe('desde $20000');
     expect(c.totalPreview()).toBe(48000);
+  });
+
+  it('el botón «Variante» de la fila suma otra variante: lo dice y muestra las elegidas aparte (REV-r4)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const burger: any = {
+      id: 91,
+      name: 'Hamburguesa',
+      final_price: 20000,
+      active_promotion: null,
+      product_variants: [
+        { id: 1, name: 'Sencilla', final_price: 20000 },
+        { id: 2, name: 'Doble', final_price: 28000 },
+      ],
+    };
+    c.currentProducts.set([burger]);
+    c.productById.set(new Map([[91, burger]]));
+    await fixture.whenStable();
+    expect(text(host, 'add-items-variant-button')).toBe('Elegir variante');
+    expect(text(host, 'add-items-variant-chosen')).toBe('Variante');
+
+    c.setQty(burger, 1);
+    c.chooseVariant(1);
+    c.confirmVariant();
+    await fixture.whenStable();
+    expect(text(host, 'add-items-variant-chosen')).toBe('Sencilla');
+    expect(text(host, 'add-items-variant-button')).toBe('+ Otra variante');
   });
 });
 

@@ -181,15 +181,19 @@
             simetría con los platos sin variantes.
           -->
           @if (hasVariants(row)) {
+            <!-- Cada variante es su propia línea: el botón suma otra, no
+                 cambia la elegida (esa se quita con la × de su línea). -->
             <div class="variant-picker" (click)="$event.stopPropagation()">
-              <span class="variant-picker__label">Variante</span>
+              <span class="variant-picker__label" data-testid="add-items-variant-chosen">{{
+                selectedVariantLabel(row) || 'Variante'
+              }}</span>
               <button
                 type="button"
                 class="variant-option"
-                [class.is-on]="selectedVariantLabel(row) !== ''"
+                data-testid="add-items-variant-button"
                 (click)="openVariantModal(row)"
               >
-                {{ selectedVariantLabel(row) || 'Elegir variante' }}
+                {{ selectedVariantLabel(row) ? '+ Otra variante' : 'Elegir variante' }}
               </button>
             </div>
           }
@@ -321,6 +325,7 @@
         [lines]="detailSheetLines()"
         totalLabel="Subtotal estimado"
         [total]="totalPreview()"
+        [pinTotal]="true"
         [ctaLabel]="submitLabel()"
         ctaIcon="plus"
         [ctaLoading]="loading()"

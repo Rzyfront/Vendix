@@ -66,6 +66,7 @@ export function orderDetailItemCount(
     <div class="sheet-overlay" (click)="closed.emit()" aria-hidden="true"></div>
     <div
       class="sheet-drawer"
+      [class.sheet-drawer--pinned-total]="pinTotal()"
       role="dialog"
       aria-modal="true"
       [attr.aria-label]="ariaLabel()"
@@ -187,6 +188,10 @@ export function orderDetailItemCount(
         margin: 6px auto 10px;
         cursor: pointer;
         flex-shrink: 0;
+        /* En el panel (html[data-ui-scale]) los botones táctiles se agrandan a
+           44 px y el asa se volvía un círculo gris: la barrita de la tienda. */
+        min-width: 0;
+        min-height: 0;
       }
 
       .sheet-header {
@@ -245,6 +250,22 @@ export function orderDetailItemCount(
         display: flex;
         flex-direction: column;
         gap: 8px;
+      }
+
+      /* Total siempre visible: solo las líneas se desplazan. */
+      .sheet-drawer--pinned-total .sheet-body {
+        overflow: hidden;
+      }
+
+      .sheet-drawer--pinned-total .sheet-lines {
+        flex: 0 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+
+      .sheet-drawer--pinned-total .sheet-breakdown {
+        flex-shrink: 0;
       }
 
       .sheet-breakdown {
@@ -377,6 +398,11 @@ export class OrderDetailSheetComponent {
   readonly breakdownTemplate = input<TemplateRef<unknown> | null>(null);
   readonly totalLabel = input<string>('Total');
   readonly total = input<number>(0);
+  /**
+   * Desglose fijo bajo las líneas: si no caben, se desplazan solo las líneas y
+   * el total queda a la vista. La tienda conserva el cuerpo entero desplazable.
+   */
+  readonly pinTotal = input<boolean>(false);
 
   readonly ctaLabel = input.required<string>();
   readonly ctaIcon = input<string>('arrow-right');

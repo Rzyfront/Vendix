@@ -30,6 +30,7 @@ const line = (key: string, title: string, quantity: number, price: number): Orde
       [breakdownTemplate]="useBreakdown() ? breakdown : null"
       totalLabel="Subtotal estimado"
       [total]="total()"
+      [pinTotal]="pinTotal()"
       ctaLabel="Agregar a la mesa"
       ctaIcon="plus"
       [ctaDisabled]="disabled()"
@@ -49,6 +50,7 @@ class HostComponent {
   readonly total = signal(95000);
   readonly disabled = signal(false);
   readonly useBreakdown = signal(false);
+  readonly pinTotal = signal(false);
   readonly breakdown = viewChild<TemplateRef<unknown>>('breakdown');
   readonly events: string[] = [];
 }
@@ -112,6 +114,19 @@ describe('OrderDetailSheetComponent — cajón «Tu pedido» compartido (tienda 
   it('sin desglose propio muestra la fila de total con su rótulo', () => {
     expect(text(q('.sheet-breakdown .sheet-total-label'))).toBe('Subtotal estimado');
     expect(text(q('[data-testid="order-sheet-total"]'))).toBe('$95000');
+  });
+
+  it('total fijo solo cuando el padre lo pide (la mesa); la tienda sigue con el cuerpo entero desplazable', async () => {
+    const drawer = q('.sheet-drawer');
+    expect(drawer.classList).not.toContain('sheet-drawer--pinned-total');
+    expect(getComputedStyle(q('.sheet-body')).overflowY).toBe('auto');
+
+    fixture.componentInstance.pinTotal.set(true);
+    await fixture.whenStable();
+    expect(drawer.classList).toContain('sheet-drawer--pinned-total');
+    expect(getComputedStyle(q('.sheet-body')).overflowY).toBe('hidden');
+    expect(getComputedStyle(q('.sheet-lines')).overflowY).toBe('auto');
+    expect(getComputedStyle(q('.sheet-breakdown')).flexShrink).toBe('0');
   });
 
   it('con plantilla de desglose la usa en lugar de la fila de total', async () => {

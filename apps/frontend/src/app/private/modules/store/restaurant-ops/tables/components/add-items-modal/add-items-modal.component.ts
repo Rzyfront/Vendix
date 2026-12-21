@@ -977,7 +977,9 @@ export class AddItemsModalComponent {
     const variants = product.product_variants ?? [];
     const active = this.hostRef.nativeElement.ownerDocument.activeElement;
     this.variantModalOpener = active instanceof HTMLElement ? active : null;
+    // Una confirmación pendiente queda vieja: su respuesta ya no limpia nada.
     this.variantConfirmSeq++;
+    this.confirmingVariantFor.set(null);
     this.variantModal.set({
       product,
       // Con una sola variante ya queda marcada: solo falta la cantidad.
@@ -1694,6 +1696,10 @@ export class AddItemsModalComponent {
     // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante vive en las combinaciones
     // (`optionLinesByProduct`), que se limpian abajo.
     this.variantModal.set(null);
+    // Una consulta de adiciones tras «Agregar» que sigue en curso no deja la
+    // próxima apertura con el selector bloqueado en «cargando».
+    this.variantConfirmSeq++;
+    this.confirmingVariantFor.set(null);
     // Sin esto una exclusion de la tanda anterior se filtra y se captura un "sin
     // papas" que nadie pidio en ESTE pedido.
     this.excludedByProduct.set(new Map());

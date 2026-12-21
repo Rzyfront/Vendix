@@ -870,9 +870,14 @@
   --order-sheet-max-height: 88%;
 }
 
+/* Tablet y escritorio: el panel mide lo que su contenido (una búsqueda con un
+   solo producto lo deja en ~320 px) y el 88 % no alcanzaba para líneas y total.
+   El cajón toma al menos 30rem, sin pasar de 1rem bajo el borde superior de la
+   pantalla (el panel va centrado: su borde inferior está en 50vh + 50 %). */
 @media (min-width: 768px) {
   .add-items-sheet {
     --order-sheet-edge-radius: var(--radius-lg, 0.75rem);
+    --order-sheet-max-height: max(88%, min(30rem, calc(50vh + 50% - 1rem)));
   }
 }
 
@@ -892,6 +897,7 @@
   width: 100%;
   max-width: 28rem;
   max-height: 80vh;
+  max-height: 80dvh;
   display: flex;
   flex-direction: column;
   border-radius: 1rem;
