@@ -1,14 +1,15 @@
-import { resolveLineUnits, roundMoney2 } from '../../../taxes/utils/final-price.util';
+import { repriceLineForQuantity } from '../../utils/line-quantity-reprice.util';
 
 /**
  * QUI-1333 — cancelar solo N de las Q unidades de una línea.
  *
  * La línea se reduce EN SITIO (mismo `order_items.id`), igual que el
  * `decrease` del editor de productos y que el split de exclusiones (QUI-655):
- *  - `total_price`, `discount_amount` y cada `order_item_taxes.tax_amount`
- *    son importes de LÍNEA: se quedan con la parte de las unidades restantes;
- *  - `unit_price`, `final_unit_price` y `tax_amount_item` son POR UNIDAD (o se
- *    resuelven × unidades cuando no hay filas de desglose) y no cambian;
+ *  - `total_price`, `discount_amount`, cada `order_item_taxes.tax_amount` y
+ *    `tax_amount_item` se recalculan con la MISMA fórmula del editor
+ *    (`repriceLineForQuantity`): bajar 4→2 por «Cancelar» o por «Modificar
+ *    orden» deja los mismos importes;
+ *  - `unit_price` y `final_unit_price` son POR UNIDAD y no cambian;
  *  - las adiciones `per_unit` viven por unidad: bajan solas con la cantidad.
  *
  * Módulo puro (sin Prisma) para probar el reparto sin dobles.
@@ -28,6 +29,8 @@ export interface PartialCancelLine {
   price_unit_quantity?: number | null;
   total_price: Decimalish;
   discount_amount?: Decimalish;
+  tax_rate?: Decimalish;
+  tax_amount_item?: Decimalish;
   stock_units_consumed?: number | null;
   weight?: Decimalish;
   refunded_qty?: number | null;
@@ -72,20 +75,19 @@ export interface PartialCancelSplit {
   /** Unidades de stock cuya reserva se libera. */
   releaseStockUnits: number;
   newTaxRows: Array<{ id: number; tax_amount: number }>;
+  /** `tax_amount_item` re-tasado como el editor; null = no se escribe. */
+  newTaxAmountItem: number | null;
 }
 
 /**
- * Reparto de la línea al cancelar `cancelUnits`, con la misma fórmula del
- * editor de productos (`OrderItemChangesService`, `decrease`):
- *  - total = `unit_price × unidades restantes` (nunca `total × ratio`: tras
- *    3→2→1 la línea cuadra exacto con su precio unitario, sin deriva);
- *  - descuento propio = la parte proporcional a la nueva base (tope la base);
- *  - cada fila de impuesto = `round2(base_neta × tarifa)`, lo mismo que
- *    calcularían la factura o la nota crédito sobre lo que queda. Las líneas
- *    sin filas resuelven `tax_amount_item × unidades` y bajan solas;
- *  - `stock_units_consumed` no baja de 1 mientras quedan unidades vivas
- *    (igual que el editor); se libera exactamente lo que deja de consumirse,
- *    y la cancelación final de la línea se lleva el resto.
+ * Reparto de la línea al cancelar `cancelUnits`. El dinero sale de
+ * `repriceLineForQuantity`, la misma función del editor de productos
+ * (`decrease`): base = `unit_price × unidades restantes`, descuento propio
+ * como monto absoluto con tope la nueva base, impuesto sobre la base neta y
+ * `tax_amount_item` re-tasado.
+ * `stock_units_consumed` no baja de 1 mientras quedan unidades vivas (igual
+ * que el editor); se libera exactamente lo que deja de consumirse, y la
+ * cancelación final de la línea se lleva el resto.
  */
 export function splitLineForPartialCancel(
   line: PartialCancelLine,
@@ -109,37 +111,14 @@ export function splitLineForPartialCancel(
   const releaseStockUnits =
     oldStockUnits != null ? Math.max(0, oldStockUnits - (newStockUnits ?? 0)) : cancelUnits;
 
-  const oldTotal = num(line.total_price);
-  const unitPrice = num(line.unit_price);
-  const newTotalPrice =
-    unitPrice > 0
-      ? roundMoney2(
-          unitPrice *
-            resolveLineUnits({
-              quantity: keepUnits,
-              weight: line.weight,
-              price_unit_quantity: line.price_unit_quantity,
-            }),
-        )
-      : roundMoney2(oldTotal * keep);
-  const baseRatio = oldTotal > 0 ? newTotalPrice / oldTotal : keep;
-  const oldDiscount = line.discount_amount != null ? num(line.discount_amount) : null;
-  const newDiscount =
-    oldDiscount != null
-      ? roundMoney2(Math.min(newTotalPrice, oldDiscount * baseRatio))
-      : null;
-  const oldNet = oldTotal - (oldDiscount ?? 0);
-  const newNet = newTotalPrice - (newDiscount ?? 0);
+  const repriced = repriceLineForQuantity(line, keepUnits, keep);
   return {
     keepUnits,
-    newTotalPrice,
-    newDiscount,
+    newTotalPrice: repriced.newBase,
+    newDiscount: repriced.newDiscount,
     newStockUnits,
     releaseStockUnits,
-    newTaxRows: (line.order_item_taxes ?? []).map((row) => {
-      const rate = num(row.tax_rate);
-      const effectiveRate = rate > 0 ? rate : oldNet > 0 ? num(row.tax_amount) / oldNet : 0;
-      return { id: row.id, tax_amount: roundMoney2(newNet * effectiveRate) };
-    }),
+    newTaxRows: repriced.newTaxRows,
+    newTaxAmountItem: repriced.newTaxItem,
   };
 }

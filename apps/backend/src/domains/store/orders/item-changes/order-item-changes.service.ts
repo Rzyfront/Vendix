@@ -29,7 +29,19 @@ import {
   resolveLineUnits,
   resolveOrderLineTaxTotal,
 } from '../../taxes/utils/final-price.util';
+import {
+  impliedRateOfRowlessLine,
+  persistedLineTax,
+  rateOfTaxRow,
+  repriceLineForQuantity,
+  retaxedTaxAmountItem,
+} from '../utils/line-quantity-reprice.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
+import {
+  PARTIAL_DISPOSITION_ACTION,
+  disposedLeavesFromAudits,
+  netConsumedOfPartialDispositions,
+} from '../../kitchen-fire/partial-disposition.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import {
   StockValidatorService,
@@ -1015,55 +1027,16 @@ export class OrderItemChangesService {
             : 'Se liberará la reserva de stock sobrante',
         );
       }
-      // Total = unit_price × unidades de la línea (nunca `total × ratio`:
-      // 100 -> 33,33 -> 99,99 deriva en cada ida y vuelta).
-      const unitPrice = Number(l.unit_price);
-      const oldTotal = Number(l.total_price);
-      const newBase =
-        unitPrice > 0
-          ? roundMoney2(
-              unitPrice *
-                resolveLineUnits({
-                  quantity: u.quantity,
-                  weight: l.weight,
-                  price_unit_quantity: l.price_unit_quantity,
-                }),
-            )
-          : roundMoney2(oldTotal * ratio);
-      // El descuento de la línea es un MONTO ABSOLUTO (un cupón fijo de $10
-      // sigue siendo $10), con clamp a la nueva base.
-      const newDiscount =
-        l.discount_amount != null
-          ? roundMoney2(Math.min(Number(l.discount_amount), newBase))
-          : null;
-      // Impuesto sobre la base descontada, misma convención del kernel del
-      // editor (`applyGrossDiscountRetax`): `round2(base_neta × tarifa)`.
-      const netBase = newBase - (newDiscount ?? 0);
-      const newTaxRows = (l.order_item_taxes ?? []).map((t: any) => ({
-        id: t.id,
-        tax_amount: roundMoney2(netBase * this.rateOfTaxRow(t, oldTotal)),
-      }));
-      // Línea sin filas (custom del POS): su impuesto es `tax_amount_item` ×
-      // unidades; se escala a la nueva base neta con la tasa implícita.
-      // La tasa implícita sale de `tax_rate` o, sin ella, de impuesto /
-      // (base − descuento): ese impuesto YA va sobre la base descontada, y
-      // dividirlo por la base bruta subestimaría la tasa (doble descuento).
-      const rowlessTaxTotal = roundMoney2(
-        netBase * this.impliedRateOfRowlessLine(l),
-      );
-      const rawTaxTotal =
-        newTaxRows.length > 0
-          ? roundMoney2(newTaxRows.reduce((sum: number, t: any) => sum + t.tax_amount, 0))
-          : rowlessTaxTotal;
-      const newTaxItem = this.retaxedTaxAmountItem(l, newBase, rawTaxTotal);
-      // Lo que el preview suma es lo que el recalc leerá de lo persistido.
-      const newTaxTotal = this.persistedLineTax(
-        l,
-        u.quantity,
+      // Misma fórmula que la cancelación parcial de unidades (QUI-1333):
+      // base = unit_price × unidades, descuento absoluto con clamp, impuesto
+      // sobre la base neta y `tax_amount_item` re-tasado.
+      const {
+        newBase,
+        newDiscount,
+        newTaxRows,
         newTaxItem,
-        newTaxRows.length,
-        rawTaxTotal,
-      );
+        newTaxTotal,
+      } = repriceLineForQuantity(l, u.quantity, ratio);
       updates.push({
         line: l,
         new_quantity: u.quantity,
@@ -1533,21 +1506,51 @@ export class OrderItemChangesService {
       const returned = new Map<string, number>();
       if (reusedIds.length > 0) {
         const consumed: Array<{
+          order_item_id: number | null;
           product_id: number;
           product_variant_id: number | null;
           quantity_change: number;
+          unit_cost: Prisma.Decimal | null;
+          total_cost: Prisma.Decimal | null;
         }> =
           (await db.inventory_transactions.findMany({
             where: { order_item_id: { in: reusedIds }, quantity_change: { lt: 0 } },
             select: {
+              order_item_id: true,
               product_id: true,
               product_variant_id: true,
               quantity_change: true,
+              unit_cost: true,
+              total_cost: true,
             },
           })) ?? [];
-        for (const c of consumed) {
-          const k = `${c.product_id}-${c.product_variant_id ?? 'null'}`;
-          returned.set(k, (returned.get(k) ?? 0) + Math.abs(c.quantity_change));
+        // QUI-1333 — lo que una cancelación parcial ya reutilizó o mermó no
+        // vuelve otra vez: mismo neto que `findTicketConsumedLeaves` y el
+        // reembolso (`netConsumedOfPartialDispositions`).
+        const partialAudits: Array<{ metadata: unknown }> =
+          consumed.length > 0 && db.audit_logs?.findMany
+            ? ((await db.audit_logs.findMany({
+                where: {
+                  action: PARTIAL_DISPOSITION_ACTION,
+                  OR: reusedIds.map((id) => ({
+                    metadata: { path: ['order_item_id'], equals: id },
+                  })),
+                },
+                select: { metadata: true },
+              })) ?? [])
+            : [];
+        for (const id of reusedIds) {
+          const ownAudits = partialAudits.filter(
+            (a) => Number((a.metadata as { order_item_id?: unknown } | null)?.order_item_id) === id,
+          );
+          const net = netConsumedOfPartialDispositions(
+            consumed.filter((c) => c.order_item_id === id),
+            disposedLeavesFromAudits(ownAudits),
+          );
+          for (const c of net) {
+            const k = `${c.product_id}-${c.product_variant_id ?? 'null'}`;
+            returned.set(k, (returned.get(k) ?? 0) + Math.abs(c.quantity_change));
+          }
         }
       }
       const effectiveShortages = (shortages ?? [])
@@ -2371,10 +2374,7 @@ export class OrderItemChangesService {
    * kernel del editor. `null` = la línea no lo usa (no se escribe).
    */
   private retaxedTaxAmountItem(l: any, base: number, taxTotal: number): number | null {
-    if (l.tax_amount_item == null) return null;
-    const unit = Number(l.unit_price);
-    const multiplier = unit > 0 ? base / unit : 0;
-    return multiplier <= 0 ? Number(l.tax_amount_item) : roundMoney2(taxTotal / multiplier);
+    return retaxedTaxAmountItem(l, base, taxTotal);
   }
 
   /** Mensaje propio de edición (el de cancelar un ítem no aplica a add/update). */
@@ -2393,13 +2393,7 @@ export class OrderItemChangesService {
    * porque el impuesto persistido ya está sobre la base descontada.
    */
   private impliedRateOfRowlessLine(l: any): number {
-    // Línea legacy (sin filas y `tax_amount_item` NULL): nadie calculó un
-    // impuesto y el recalc tampoco lo persiste; no se inventa uno.
-    if (l.tax_amount_item == null) return 0;
-    const rate = Number(l.tax_rate ?? 0);
-    if (rate > 0) return rate;
-    const net = Number(l.total_price ?? 0) - Number(l.discount_amount ?? 0);
-    return net > 0 ? resolveOrderLineTaxTotal(l) / net : 0;
+    return impliedRateOfRowlessLine(l);
   }
 
   /**
@@ -2415,22 +2409,12 @@ export class OrderItemChangesService {
     rowCount: number,
     exact: number,
   ): number {
-    if (rowCount > 0) return exact;
-    if (taxAmountItem == null) return 0; // = resolveOrderLineTaxTotal sin desglose
-    return resolveOrderLineTaxTotal({
-      tax_amount_item: taxAmountItem,
-      quantity,
-      weight: l.weight,
-      price_unit_quantity: l.price_unit_quantity,
-      order_item_taxes: [],
-    } as any);
+    return persistedLineTax(l, quantity, taxAmountItem, rowCount, exact);
   }
 
   /** Tarifa (fracción) de una fila de impuesto; misma regla del kernel del editor. */
   private rateOfTaxRow(t: any, base: number): number {
-    const rate = Number(t.tax_rate ?? 0);
-    if (rate > 0) return rate;
-    return base > 0 ? Number(t.tax_amount ?? 0) / base : 0;
+    return rateOfTaxRow(t, base);
   }
 
   /**
