@@ -12,11 +12,12 @@
           class="see-all-btn"
           variant="primary"
           size="sm"
+          iconPosition="right"
           data-testid="see-all-btn"
           (clicked)="viewAllCategories()"
         >
           Ver todas
-          <app-icon name="arrow-right" size="16" class="see-all-btn__icon"></app-icon>
+          <app-icon slot="icon" name="arrow-right" [size]="16" />
         </app-button>
       }
     </div>

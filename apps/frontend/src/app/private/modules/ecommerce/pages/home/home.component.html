@@ -36,7 +36,13 @@
           }
         </div>
         <div class="view-more-container">
-          <app-button variant="primary" data-testid="view-more-btn" (clicked)="onViewMore()">
+          <app-button
+            variant="primary"
+            iconPosition="right"
+            data-testid="view-more-btn"
+            (clicked)="onViewMore()"
+          >
+            <app-icon slot="icon" name="arrow-right" [size]="16" />
             Descubre más productos
           </app-button>
         </div>
@@ -178,7 +184,13 @@
               }
             </div>
             <div class="view-more-container">
-              <app-button variant="primary" data-testid="view-more-btn" (clicked)="onViewMore()">
+              <app-button
+                variant="primary"
+                iconPosition="right"
+                data-testid="view-more-btn"
+                (clicked)="onViewMore()"
+              >
+                <app-icon slot="icon" name="arrow-right" [size]="16" />
                 Descubre más productos
               </app-button>
             </div>

@@ -396,6 +396,10 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     const inner = (cta.nativeElement as HTMLElement).querySelector('button')!;
     expect(inner.className).toContain('bg-[var(--color-primary)]');
     expect(inner.className).not.toContain('btn-outline-border');
+    // La flecha va por la propiedad del botón (slot de icono, a la derecha).
+    expect((cta.componentInstance as ButtonComponent).iconPosition()).toBe('right');
+    expect((cta.nativeElement as HTMLElement).querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect((cta.nativeElement as HTMLElement).querySelector('.btn-text app-icon')).toBeNull();
   });
 
   it('carta de 3 secciones y 20 platos: todo de una vez, sin bloques diferidos', async () => {

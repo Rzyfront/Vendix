@@ -221,6 +221,9 @@ describe('HomeComponent · plantilla con bloques diferidos (QUI-1291)', () => {
     expect(btn).not.toBeNull();
     expect(btn!.getAttribute('variant')).toBe('primary');
     expect(btn!.textContent).toContain('Descubre más productos');
+    // La flecha va por la propiedad del botón (slot de icono, a la derecha).
+    expect(btn!.getAttribute('iconPosition')).toBe('right');
+    expect(btn!.querySelector('app-icon[slot="icon"]')).not.toBeNull();
   });
 });
 

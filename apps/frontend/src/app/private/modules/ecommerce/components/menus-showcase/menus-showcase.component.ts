@@ -324,7 +324,13 @@ export const LOADING_SKELETON_CARDS = 8;
             </div>
           }
           <div class="carta-cta">
-            <app-button variant="primary" data-testid="carta-cta-btn" [routerLink]="['/cartas']">
+            <app-button
+              variant="primary"
+              iconPosition="right"
+              data-testid="carta-cta-btn"
+              [routerLink]="['/cartas']"
+            >
+              <app-icon slot="icon" name="arrow-right" [size]="16" />
               Ver nuestras cartas
             </app-button>
           </div>
@@ -348,7 +354,13 @@ export const LOADING_SKELETON_CARDS = 8;
               }
             </div>
             <div class="carta-cta">
-              <app-button variant="primary" data-testid="carta-cta-btn" [routerLink]="['/cartas']">
+              <app-button
+                variant="primary"
+                iconPosition="right"
+                data-testid="carta-cta-btn"
+                [routerLink]="['/cartas']"
+              >
+                <app-icon slot="icon" name="arrow-right" [size]="16" />
                 Ver carta completa
               </app-button>
             </div>

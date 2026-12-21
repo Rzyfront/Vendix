@@ -13,6 +13,12 @@ Boton configurable con variantes de estilo, tamanos y estados de carga.
   Accion
 </app-button>
 
+<!-- Icono a la derecha del texto (flechas de «Ver más»): iconPosition="right" -->
+<app-button variant="primary" size="sm" iconPosition="right">
+  <app-icon name="arrow-right" [size]="16" slot="icon" />
+  Ver todas
+</app-button>
+
 <!-- Loading -->
 <app-button variant="primary" [loading]="true" [showTextWhileLoading]="true"> Procesando... </app-button>
 

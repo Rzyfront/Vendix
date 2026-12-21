@@ -13,6 +13,9 @@ import { CategoriesShowcaseComponent } from './categories-showcase/categories-sh
  * Hotfix 21-dic (Rafael): los botones tipo «Ver todas» de la tienda en línea
  * son SÓLIDOS con el color de la tienda (variante `primary` de app-button,
  * `bg-[var(--color-primary)]`), nunca outline, ghost ni fondo blanco.
+ *
+ * Hotfix 21-dic, 03:00 (Rafael): la flecha va por la propiedad del botón
+ * (`slot="icon"` + `iconPosition="right"`), no metida como texto.
  */
 describe('Tienda en línea — botones «Ver todas» sólidos', () => {
   const catalog = {
@@ -48,6 +51,15 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
       expect(inner.className).toContain('text-[var(--color-text-on-primary)]');
       expect(inner.className).not.toContain('btn-outline-border');
       expect(inner.textContent).toContain('Ver todas');
+
+      // La flecha va en el slot de icono del botón, a la derecha del texto.
+      const host = btn.nativeElement as HTMLElement;
+      expect((btn.componentInstance as ButtonComponent).iconPosition()).toBe('right');
+      expect(host.classList).toContain('icon-right');
+      const iconSlot = host.querySelector('.btn-icon')!;
+      expect(iconSlot.querySelector('app-icon')).withContext(name).not.toBeNull();
+      expect(host.querySelector('.btn-text app-icon')).withContext(name).toBeNull();
+      expect(getComputedStyle(iconSlot).order).toBe('1');
 
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
       inner.click();

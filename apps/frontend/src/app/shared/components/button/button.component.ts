@@ -15,6 +15,8 @@ export type ButtonVariant =
   /** Acción de IA: gradiente + glow + shimmer al hover (Vendix AI Style). */
   | 'ai';
 export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
+/** Lado del texto en el que va el icono proyectado en `[slot=icon]`. */
+export type ButtonIconPosition = 'left' | 'right';
 
 @Component({
   selector: 'app-button',
@@ -23,6 +25,7 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
   host: {
     '[class.icon-only-mobile]': 'iconOnlyMobile()',
     '[class.w-full]': 'fullWidth()',
+    '[class.icon-right]': "iconPosition() === 'right'",
   },
   template: `
     <button
@@ -96,6 +99,13 @@ export type ButtonSize = 'xsm' | 'sm' | 'md' | 'lg';
       .btn-icon {
         display: inline-flex;
         flex-shrink: 0;
+      }
+
+      /* iconPosition="right": el icono pasa después del texto (p. ej. la
+         flecha de «Ver todas»). Sólo se reordena con flex; el spinner de
+         carga sigue a la izquierda. */
+      :host.icon-right .btn-icon {
+        order: 1;
       }
 
       .btn-icon:empty {
@@ -218,6 +228,11 @@ export class ButtonComponent {
   readonly showTextWhileLoading = input(false);
   readonly fullWidth = input(false);
   readonly iconOnlyMobile = input(false);
+  /**
+   * Lado del icono proyectado con `slot="icon"`. Por defecto `left`, como
+   * siempre; `right` lo deja después del texto (flechas de «Ver más»).
+   */
+  readonly iconPosition = input<ButtonIconPosition>('left');
   readonly customClasses = input('');
   /**
    * Nombre accesible del botón, para los que sólo llevan icono.
