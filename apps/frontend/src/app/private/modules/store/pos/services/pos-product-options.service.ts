@@ -41,6 +41,11 @@ export interface PosOptionSelection {
   delta: number;
   /** per_unit/per_line sums: the cart re-derives the unit delta per quantity. */
   delta_parts: OptionDeltaParts;
+  /**
+   * Unidades elegidas en el selector. Solo viaja con `[showQuantity]` (cuenta de
+   * la mesa); el POS no lo usa y agrega una unidad como siempre.
+   */
+  quantity?: number;
 }
 
 /** Aviso cuando los grupos de adiciones no se pudieron cargar (red o servidor). */

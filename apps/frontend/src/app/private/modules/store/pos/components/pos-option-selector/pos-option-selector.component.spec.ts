@@ -441,6 +441,32 @@ describe('PosOptionSelectorComponent — buscador de adiciones (QUI-1325)', () =
     expect(document.activeElement).not.toBe(searchInput());
   });
 
+  it('por defecto (POS) no muestra cantidad ni la emite', async () => {
+    await render([sauces()]);
+    expect(el.querySelector('[data-testid="option-quantity"]')).toBeNull();
+    await pick('Piña');
+    confirmButton().click();
+    expect(confirmed.length).toBe(1);
+    expect('quantity' in confirmed[0]).toBeFalse();
+  });
+
+  it('con cantidad (mesa) abre en la cantidad pedida y la emite al agregar', async () => {
+    await render([sauces()]);
+    fixture.componentRef.setInput('showQuantity', true);
+    fixture.componentRef.setInput('initialQuantity', 3);
+    await fixture.whenStable();
+    const qty = el.querySelector<HTMLElement>('[data-testid="option-quantity"]')!;
+    expect(qty).not.toBeNull();
+    expect(qty.querySelector<HTMLInputElement>('input')!.value).toBe('3');
+
+    (qty.querySelector('[aria-label="Aumentar cantidad"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    await pick('Piña');
+    confirmButton().click();
+    expect(confirmed[0].quantity).toBe(4);
+    expect(confirmed[0].option_ids).toEqual([100]);
+  });
+
   it('la región viva de «Sin resultados» existe antes de tener texto', async () => {
     await render([sauces(), extras()]);
     const status = el.querySelector<HTMLElement>('[role="status"]')!;

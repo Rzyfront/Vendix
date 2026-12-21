@@ -1097,7 +1097,7 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
                 [disabled]="couponLoading()"
                 (clicked)="removeCoupon()"
               >
-                <app-icon name="trash-2" [size]="14" class="mr-1.5"></app-icon>
+                <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
                 Eliminar Cupón
               </app-button>
             } @else {

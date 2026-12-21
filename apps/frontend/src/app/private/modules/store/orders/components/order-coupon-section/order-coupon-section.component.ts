@@ -99,7 +99,9 @@ export interface OrderAppliedCouponView {
             [disabled]="isLoading() || disabled()"
             (clicked)="onRemove()"
           >
-            <app-icon name="trash-2" [size]="13" class="mr-1"></app-icon>
+            @if (!isLoading()) {
+              <app-icon name="trash-2" [size]="13" slot="icon"></app-icon>
+            }
             Quitar
           </app-button>
         </div>

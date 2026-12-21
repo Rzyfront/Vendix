@@ -573,11 +573,15 @@
     [isAuthenticated]="is_authenticated()"
     [requiresRegistration]="cart_bar_requires_registration()"
     [whatsappEnabled]="cart_bar_whatsapp_enabled()"
+    [whatsappBusy]="cart_bar_whatsapp_busy()"
     [showTaxes]="cart_bar_show_taxes()"
     [maxQuantity]="max_quantity_per_item()"
     (checkout)="onMiniBarCheckout()"
     (whatsapp)="onCartBarWhatsapp()"
   />
+  }
+  @if (cart_bar_whatsapp_enabled() && !on_cart_page()) {
+  <app-whatsapp-direct-checkout />
   }
 </div>
 

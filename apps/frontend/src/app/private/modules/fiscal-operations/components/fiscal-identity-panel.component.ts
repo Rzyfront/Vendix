@@ -137,10 +137,8 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             </p>
             <p class="max-w-md text-xs text-text-secondary">{{ loadError() }}</p>
             <app-button variant="outline" size="sm" (clicked)="load()">
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="refresh-cw" [size]="14"></app-icon>
-                Reintentar
-              </span>
+              <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
+              Reintentar
             </app-button>
           </div>
         </app-card>
@@ -178,10 +176,8 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
               [disabled]="saving()"
               (clicked)="openScanner()"
             >
-              <span class="inline-flex items-center gap-2">
-                <app-icon name="sparkles" [size]="14"></app-icon>
-                {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
-              </span>
+              <app-icon name="sparkles" [size]="14" slot="icon"></app-icon>
+              {{ isEmpty() ? 'Escanear RUT' : 'Volver a escanear RUT' }}
             </app-button>
           </div>
 

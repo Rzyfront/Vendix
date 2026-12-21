@@ -660,6 +660,13 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(el.querySelector('[data-testid="fiscal-identity-empty"]')).not.toBeNull();
     expect(el.textContent).toContain('Escanear RUT');
     expect(el.textContent).not.toContain('Volver a escanear RUT');
+    // Hotfix iconos: el ícono va por el slot del botón, no dentro del texto.
+    const scan = Array.from(el.querySelectorAll('app-button')).find((b) =>
+      b.textContent?.includes('Escanear RUT'),
+    )!;
+    expect(scan.querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect(scan.querySelector('.btn-text app-icon')).toBeNull();
+    expect(scan.querySelector('.btn-text')!.textContent!.trim()).toBe('Escanear RUT');
   });
 
   it('si la carga falla muestra el error con «Reintentar» y reintenta', async () => {
@@ -671,6 +678,11 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     );
     const { fixture, panel, el } = await mount();
     expect(el.querySelector('[data-testid="fiscal-identity-error"]')).not.toBeNull();
+    const retry = Array.from(el.querySelectorAll('app-button')).find((b) =>
+      b.textContent?.includes('Reintentar'),
+    )!;
+    expect(retry.querySelector('.btn-icon app-icon')).not.toBeNull();
+    expect(retry.querySelector('.btn-text app-icon')).toBeNull();
 
     fail = false;
     panel.load();

@@ -6,6 +6,7 @@ import {
   ApplicationRef,
   DestroyRef,
   inject,
+  OutputRefSubscription,
   signal,
 } from '@angular/core';
 import { ConfirmationModalComponent } from '../confirmation-modal/confirmation-modal.component';
@@ -29,6 +30,9 @@ export interface ConfirmData {
   cancelText?: string;
   confirmVariant?: 'primary' | 'danger';
 }
+
+/** Resultado de `confirmChoice()`: `'dismiss'` = cerrada sin elegir. */
+export type ConfirmOutcome = 'confirm' | 'cancel' | 'dismiss';
 
 export interface PromptData {
   title: string;
@@ -125,55 +129,92 @@ export class DialogService {
 
   confirm(data: ConfirmData, config: DialogConfig = {}): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
-      const componentRef = createComponent(ConfirmationModalComponent, {
-        environmentInjector: this.injector,
-      });
-      this.setInput(componentRef, 'title', data.title);
-      this.setInput(componentRef, 'message', data.message);
-      this.setInput(componentRef, 'confirmText', data.confirmText);
-      this.setInput(componentRef, 'cancelText', data.cancelText);
-      this.setInput(componentRef, 'confirmVariant', data.confirmVariant);
-      this.setInput(componentRef, 'size', config.size);
-      this.setInput(componentRef, 'showCloseButton', config.showCloseButton);
-      this.setInput(componentRef, 'customClasses', config.customClasses);
-
-      let sub: any;
-      let subCancel: any;
-
-      const cleanup = () => {
-        sub?.unsubscribe();
-        subCancel?.unsubscribe();
-        this.appRef.detachView(componentRef.hostView);
-        componentRef.destroy();
-      };
-
-      // Published for Vexi (U-6) and cleared on every resolution path, so the
-      // signal never claims a dialog is pending after its modal is gone.
-      this.pendingResolve = resolve;
-      this.pendingCleanup = cleanup;
-      this.pendingConfirm.set({
-        message: data.message,
-        confirmText: data.confirmText ?? 'Confirmar',
-        danger: data.confirmVariant === 'danger',
-      });
-
-      const settle = (value: boolean) => {
-        this.pendingResolve = null;
-        this.pendingCleanup = null;
-        this.pendingConfirm.set(null);
-        resolve(value);
-        cleanup();
-      };
-
-      this.destroyRef.onDestroy(() => cleanup());
-
-      sub = componentRef.instance.confirm.subscribe(() => settle(true));
-      subCancel = componentRef.instance.cancel.subscribe(() => settle(false));
-      this.appRef.attachView(componentRef.hostView);
-      const domElem = (componentRef.hostView as any)
-        .rootNodes[0] as HTMLElement;
-      document.body.appendChild(domElem);
+      this.openConfirm(data, config, resolve, null);
     });
+  }
+
+  /**
+   * Como `confirm()`, pero distingue cerrar sin elegir (X, Escape o fondo)
+   * de cancelar: `'dismiss'` no es un «no». Quien lo use decide qué hacer
+   * al descartar; `confirm()` conserva su conducta de siempre.
+   */
+  confirmChoice(
+    data: ConfirmData,
+    config: DialogConfig = {},
+  ): Promise<ConfirmOutcome> {
+    return new Promise<ConfirmOutcome>((resolve) => {
+      this.openConfirm(
+        data,
+        config,
+        (accept) => resolve(accept ? 'confirm' : 'cancel'),
+        () => resolve('dismiss'),
+      );
+    });
+  }
+
+  private openConfirm(
+    data: ConfirmData,
+    config: DialogConfig,
+    resolve: (accept: boolean) => void,
+    onDismiss: (() => void) | null,
+  ): void {
+    const componentRef = createComponent(ConfirmationModalComponent, {
+      environmentInjector: this.injector,
+    });
+    this.setInput(componentRef, 'title', data.title);
+    this.setInput(componentRef, 'message', data.message);
+    this.setInput(componentRef, 'confirmText', data.confirmText);
+    this.setInput(componentRef, 'cancelText', data.cancelText);
+    this.setInput(componentRef, 'confirmVariant', data.confirmVariant);
+    this.setInput(componentRef, 'size', config.size);
+    this.setInput(componentRef, 'showCloseButton', config.showCloseButton);
+    this.setInput(componentRef, 'customClasses', config.customClasses);
+
+    const subs: OutputRefSubscription[] = [];
+
+    const cleanup = () => {
+      subs.forEach((s) => s.unsubscribe());
+      this.appRef.detachView(componentRef.hostView);
+      componentRef.destroy();
+    };
+
+    // Published for Vexi (U-6) and cleared on every resolution path, so the
+    // signal never claims a dialog is pending after its modal is gone.
+    this.pendingResolve = resolve;
+    this.pendingCleanup = cleanup;
+    this.pendingConfirm.set({
+      message: data.message,
+      confirmText: data.confirmText ?? 'Confirmar',
+      danger: data.confirmVariant === 'danger',
+    });
+
+    const clearPending = () => {
+      this.pendingResolve = null;
+      this.pendingCleanup = null;
+      this.pendingConfirm.set(null);
+    };
+    const settle = (value: boolean) => {
+      clearPending();
+      resolve(value);
+      cleanup();
+    };
+
+    this.destroyRef.onDestroy(() => cleanup());
+
+    subs.push(componentRef.instance.confirm.subscribe(() => settle(true)));
+    subs.push(componentRef.instance.cancel.subscribe(() => settle(false)));
+    if (onDismiss) {
+      subs.push(
+        componentRef.instance.dismissed.subscribe(() => {
+          clearPending();
+          onDismiss();
+          cleanup();
+        }),
+      );
+    }
+    this.appRef.attachView(componentRef.hostView);
+    const domElem = (componentRef.hostView as any).rootNodes[0] as HTMLElement;
+    document.body.appendChild(domElem);
   }
 
   prompt(
