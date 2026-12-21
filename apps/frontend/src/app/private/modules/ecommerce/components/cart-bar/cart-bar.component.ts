@@ -57,13 +57,32 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       [itemCount]="itemCount()"
       [total]="total()"
       [ctaLabel]="checkoutLabel()"
+      [ctaShortLabel]="ctaShortLabel()"
       [ctaDisabled]="itemCount() === 0"
       [(detailOpen)]="detailOpen"
       [linesTemplate]="linesTpl"
       [breakdownTemplate]="breakdownTpl"
       [footerTemplate]="footerTpl"
       (cta)="onCheckout()"
-    />
+    >
+      <!-- Visible sin abrir el detalle: «Finalizar por WhatsApp» junto a
+           «Pedir» (como el pie fijo del carrito antes de la barra única). -->
+      @if (whatsappEnabled()) {
+        <button
+          barAction
+          type="button"
+          class="cart-bar__wa"
+          data-testid="cart-bar-whatsapp"
+          aria-label="Finalizar por WhatsApp"
+          title="Finalizar por WhatsApp"
+          [disabled]="itemCount() === 0"
+          (click)="onWhatsapp()"
+        >
+          <app-icon name="message-circle" [size]="20" />
+          <span class="cart-bar__wa-label">WhatsApp</span>
+        </button>
+      }
+    </app-store-bottom-bar>
 
     <ng-template #linesTpl>
       @for (line of lines(); track line.key) {
@@ -113,19 +132,87 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
           variant="success"
           [fullWidth]="true"
           [disabled]="itemCount() === 0"
-          customClasses="!bg-[#25D366] hover:!bg-[#1da851] !border-[#25D366] !text-white"
+          customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
           (clicked)="closeDetail(); onWhatsapp()"
         >
           <app-icon slot="icon" name="message-circle" [size]="18" />
-          Pedir por WhatsApp
+          Finalizar por WhatsApp
         </app-button>
       }
     </ng-template>
   `,
   styles: [
     `
+      /* Verde de marca de WhatsApp (tercero, no es token del tema). */
       :host {
         display: block;
+        --wa-green: #25d366;
+        --wa-green-hover: #1da851;
+        --wa-green-shadow: rgba(37, 211, 102, 0.25);
+        --wa-on-green: #fff;
+      }
+
+      /* WhatsApp en la barra plegada: cuadrado con el ícono en celular
+         angosto (no le quita espacio al total ni a «Pedir»); con rótulo
+         desde 480 px. */
+      .cart-bar__wa {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 48px;
+        min-height: 48px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: var(--radius-lg, 12px);
+        background: var(--wa-green);
+        color: var(--wa-on-green);
+        font: inherit;
+        font-size: 15px;
+        font-weight: 700;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 4px 12px var(--wa-green-shadow);
+        transition:
+          background-color 0.2s ease,
+          transform 0.15s ease;
+      }
+
+      .cart-bar__wa:hover:not(:disabled) {
+        background: var(--wa-green-hover);
+      }
+
+      .cart-bar__wa:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+
+      .cart-bar__wa:focus-visible {
+        outline: 2px solid var(--color-ring, var(--color-primary));
+        outline-offset: 2px;
+      }
+
+      .cart-bar__wa:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+        box-shadow: none;
+      }
+
+      .cart-bar__wa-label {
+        display: none;
+      }
+
+      @media (min-width: 480px) {
+        .cart-bar__wa-label {
+          display: inline;
+        }
+      }
+
+      @media (max-width: 379.98px) {
+        .cart-bar__wa {
+          min-width: 44px;
+          padding: 0 10px;
+        }
       }
 
       .sheet-row {
@@ -190,7 +277,7 @@ export class CartBarComponent {
 
   /** Botón principal («Pedir»). */
   readonly checkout = output<void>();
-  /** Botón «Pedir por WhatsApp». */
+  /** Botón «Finalizar por WhatsApp» (barra y cajón). */
   readonly whatsapp = output<void>();
 
   readonly detailOpen = signal(false);
@@ -201,10 +288,22 @@ export class CartBarComponent {
   readonly taxIncluded = computed<number>(() => cartTaxIncluded(this.cart()));
   readonly itemCount = computed<number>(() => this.cart()?.item_count ?? 0);
 
+  /** Sin sesión en una tienda que exige cuenta: el botón abre el login. */
+  private readonly needsLogin = computed<boolean>(
+    () => !this.isAuthenticated() && this.requiresRegistration(),
+  );
+
   readonly checkoutLabel = computed<string>(() =>
-    !this.isAuthenticated() && this.requiresRegistration()
-      ? 'Iniciar sesión'
-      : 'Pedir',
+    this.needsLogin() ? 'Iniciar sesión' : 'Pedir',
+  );
+
+  /**
+   * Bajo 480 px «Iniciar sesión» pasa a «Entrar» (`aria-label` conserva el
+   * rótulo completo): con el botón de WhatsApp al lado, el total no se corta
+   * en celulares de 360-390 px.
+   */
+  readonly ctaShortLabel = computed<string | null>(() =>
+    this.needsLogin() ? 'Entrar' : null,
   );
 
   readonly lines = computed(() =>
