@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import {
   OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   OptionGroupsLoadError,
@@ -586,6 +586,84 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
     expect(c.quantityOf(81)).toBe(1);
     expect(c.modalClosesOnEscape()).toBeTrue();
   });
+
+  // FIX2 — confirmar una variante mientras cargan sus adiciones no se pierde.
+  describe('variante con adiciones mientras cargan los grupos (FIX2)', () => {
+    let pending: Subject<PosProductOptionGroup[]>;
+    let toastError: jasmine.Spy;
+
+    beforeEach(() => {
+      pending = new Subject<PosProductOptionGroup[]>();
+      getGroupsForProduct.and.returnValue(pending.asObservable());
+      toastError = spyOn(TestBed.inject(ToastService), 'error');
+    });
+
+    it('el selector sigue abierto cargando, otro «+» no lo reabre y al llegar los grupos abre las adiciones', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 2);
+      const modal = c.variantModal();
+      expect(modal?.variantId).toBe(2);
+      expect(modal?.quantity).toBe(2);
+      expect(c.confirmingVariantFor()).toBe(80);
+
+      // «+» de la fila y otro «Agregar» mientras carga: no pasa nada.
+      c.setQty(burger, 1);
+      c.confirmVariant();
+      expect(c.variantModal()).toBe(modal);
+      expect(getGroupsForProduct).toHaveBeenCalledTimes(1);
+
+      pending.next(groups);
+      expect(c.variantModal()).toBeNull();
+      expect(c.confirmingVariantFor()).toBeNull();
+      expect(c.optionSelector()?.variantId).toBe(2);
+      expect(c.optionSelector()?.quantity).toBe(2);
+    });
+
+    it('si la consulta falla: toast y el selector sigue abierto con la variante y la cantidad intactas', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(2, 3);
+      pending.error(new OptionGroupsLoadError());
+
+      expect(toastError).toHaveBeenCalledWith(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+      expect(c.variantModal()?.variantId).toBe(2);
+      expect(c.variantModal()?.quantity).toBe(3);
+      expect(c.confirmingVariantFor()).toBeNull();
+      expect(c.quantityOf(80)).toBe(0);
+
+      // Reintento: «Agregar» otra vez.
+      getGroupsForProduct.and.returnValue(of(groups));
+      c.confirmVariant();
+      expect(c.variantModal()).toBeNull();
+      expect(c.optionSelector()?.variantId).toBe(2);
+      expect(c.optionSelector()?.quantity).toBe(3);
+    });
+
+    it('cerrado mientras cargaba: no abre las adiciones ni agrega nada', () => {
+      const c = fixture.componentInstance;
+      c.setQty(burger, 1);
+      pickVariant(1, 1);
+      c.onEscape();
+      expect(c.variantModal()).toBeNull();
+      pending.next(groups);
+      expect(c.optionSelector()).toBeNull();
+      expect(c.quantityOf(80)).toBe(0);
+    });
+  });
+
+  it('dos variantes distintas: precio de la fila «desde» la menor; los totales no cambian (FIX2)', () => {
+    const c = fixture.componentInstance;
+    c.setQty(burger, 1);
+    pickVariant(2, 1);
+    expect(c.rowHasMixedVariants(burger)).toBeFalse();
+    expect(c.rowListPrice(burger)).toBe(28000);
+    c.setQty(burger, 2);
+    pickVariant(1, 1);
+    expect(c.rowHasMixedVariants(burger)).toBeTrue();
+    expect(c.rowListPrice(burger)).toBe(20000);
+    expect(c.totalPreview()).toBe(48000);
+  });
 });
 
 /** QUI-1318 — alto que el teclado del celular tapa debajo de lo visible. */
@@ -964,6 +1042,79 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     await keyboard(0);
     expect([shown(label), shown(items), shown(cancel)]).toEqual([true, true, true]);
     expect(info.getBoundingClientRect().height).toBe(fullHeight);
+  });
+
+  it('selector de variante: el foco entra al diálogo, Tab gira dentro y al cerrar vuelve al botón que lo abrió (FIX2)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const burger: any = {
+      id: 90,
+      name: 'Hamburguesa',
+      final_price: 20000,
+      active_promotion: null,
+      product_variants: [
+        { id: 1, name: 'Sencilla', final_price: 20000 },
+        { id: 2, name: 'Doble', final_price: 28000 },
+      ],
+    };
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    try {
+      c.openVariantModal(burger);
+      await fixture.whenStable();
+      const dialog = host.querySelector('[data-testid="variant-modal"] [role="dialog"]') as HTMLElement;
+      expect(dialog).not.toBeNull();
+      const buttons = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled])'));
+      expect(document.activeElement).toBe(buttons[0]);
+
+      // Tab en el último control vuelve al primero sin llegar al trap de `app-modal`.
+      const docListener = jasmine.createSpy('docKeydown');
+      document.addEventListener('keydown', docListener);
+      buttons[buttons.length - 1].focus();
+      const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(tab);
+      document.removeEventListener('keydown', docListener);
+      expect(tab.defaultPrevented).toBeTrue();
+      expect(document.activeElement).toBe(buttons[0]);
+      expect(docListener).not.toHaveBeenCalled();
+
+      c.closeVariantModal();
+      await fixture.whenStable();
+      expect(host.querySelector('[data-testid="variant-modal"]')).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it('dos variantes distintas del mismo plato: la fila muestra «desde» la menor sin cambiar el total (FIX2)', async () => {
+    const host = await open();
+    const c = fixture.componentInstance;
+    const burger: any = {
+      id: 90,
+      name: 'Hamburguesa',
+      final_price: 15000,
+      active_promotion: null,
+      product_variants: [
+        { id: 1, name: 'Sencilla', final_price: 20000 },
+        { id: 2, name: 'Doble', final_price: 28000 },
+      ],
+    };
+    c.currentProducts.set([burger]);
+    c.productById.set(new Map([[90, burger]]));
+    c.setQty(burger, 1);
+    c.chooseVariant(2);
+    c.confirmVariant();
+    await fixture.whenStable();
+    expect(text(host, 'add-items-row-price')).toBe('$28000');
+
+    c.setQty(burger, 2);
+    c.chooseVariant(1);
+    c.confirmVariant();
+    await fixture.whenStable();
+    expect(text(host, 'add-items-row-price')).toBe('desde $20000');
+    expect(c.totalPreview()).toBe(48000);
   });
 });
 

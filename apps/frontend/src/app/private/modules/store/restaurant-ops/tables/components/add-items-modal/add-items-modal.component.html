@@ -148,18 +148,21 @@
               @if (row.product_type) {
                 <span class="type">{{ row.product_type }}</span>
               }
-              @if (rowPromotion(row)) {
+              <!-- Con dos o más variantes distintas elegidas: «desde» la menor. -->
+              @let listPromo = rowListPromoPrice(row);
+              @let fromPrefix = rowHasMixedVariants(row) ? 'desde ' : '';
+              @if (listPromo !== null) {
                 <span class="promo-tag" [attr.title]="promotionLabel(row)">
                   <app-icon name="tag" [size]="12"></app-icon>
                   {{ promotionLabel(row) }}
                 </span>
-                <span class="price price--promo">
-                  <s class="price-regular">{{ rowDisplayPrice(row) | currency }}</s>
-                  {{ rowChargedPrice(row) | currency }}
+                <span class="price price--promo" data-testid="add-items-row-price">
+                  {{ fromPrefix }}<s class="price-regular">{{ rowListPrice(row) | currency }}</s>
+                  {{ listPromo | currency }}
                 </span>
               } @else {
-                <span class="price">
-                  {{ rowDisplayPrice(row) | currency }}
+                <span class="price" data-testid="add-items-row-price">
+                  {{ fromPrefix }}{{ rowListPrice(row) | currency }}
                 </span>
               }
             </div>
@@ -414,11 +417,13 @@
     (click)="closeVariantModal()"
   >
     <div
+      #variantDialog
       class="variant-modal"
       role="dialog"
       aria-modal="true"
       [attr.aria-label]="'Elegir variante de ' + product.name"
       (click)="$event.stopPropagation()"
+      (keydown)="onVariantDialogKeydown($event)"
     >
       <header class="variant-modal__head">
         <div>
@@ -464,6 +469,7 @@
           variant="primary"
           [fullWidth]="true"
           [disabled]="modal.variantId == null"
+          [loading]="confirmingVariantFor() === product.id"
           (clicked)="confirmVariant()"
           data-testid="variant-modal-confirm"
         >

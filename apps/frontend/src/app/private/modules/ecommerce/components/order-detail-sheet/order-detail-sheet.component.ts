@@ -316,7 +316,7 @@ export interface OrderDetailSheetLine {
       }
 
       /* Igual que el botón de la barra de la tienda en celulares chicos. */
-      @media (max-width: 479.98px) {
+      @media (max-width: 379.98px) {
         .sheet-cta {
           padding: 0 14px;
         }

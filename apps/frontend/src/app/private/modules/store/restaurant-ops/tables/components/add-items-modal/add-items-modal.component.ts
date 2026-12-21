@@ -479,6 +479,15 @@ export class AddItemsModalComponent {
   /** Grupos ya consultados en esta apertura; evita repetir la consulta. */
   private readonly optionGroups = new Map<number, PosProductOptionGroup[]>();
   private readonly loadingOptionGroups = new Set<number>();
+  /**
+   * Producto cuyos grupos de adiciones se consultan tras «Agregar» en el
+   * selector de variante: el selector sigue abierto con el botón cargando y
+   * el «+» de la fila no lo reabre hasta tener respuesta.
+   */
+  readonly confirmingVariantFor = signal<number | null>(null);
+  /** Botón que abrió el selector de variante: recibe el foco al cerrarlo. */
+  private variantModalOpener: HTMLElement | null = null;
+  private readonly variantDialog = viewChild<ElementRef<HTMLElement>>('variantDialog');
 
   // --- C3 — nota libre del mesero por línea ("sin cebolla", "término medio").
   // Persiste aunque el toggle se cierre para no perder lo escrito. Se envia en
@@ -943,16 +952,59 @@ export class AddItemsModalComponent {
 
   openVariantModal(product: AddItemsProductOption, quantity = 1): void {
     const variants = product.product_variants ?? [];
+    const active = this.hostRef.nativeElement.ownerDocument.activeElement;
+    this.variantModalOpener = active instanceof HTMLElement ? active : null;
     this.variantModal.set({
       product,
       // Con una sola variante ya queda marcada: solo falta la cantidad.
       variantId: variants.length === 1 ? variants[0].id : null,
       quantity: Math.max(1, quantity),
     });
+    // Foco al primer control del diálogo (está fuera del panel de `app-modal`).
+    afterNextRender(
+      () => this.focusables(this.variantDialog()?.nativeElement)[0]?.focus(),
+      { injector: this.injector },
+    );
   }
 
   closeVariantModal(): void {
     this.variantModal.set(null);
+    this.confirmingVariantFor.set(null);
+    const opener = this.variantModalOpener;
+    this.variantModalOpener = null;
+    if (opener?.isConnected) opener.focus();
+  }
+
+  /**
+   * Tab dentro del selector de variante: el foco gira entre sus controles. Se
+   * detiene la propagación solo del Tab para que el trap de `app-modal` (que
+   * escucha en `document` y no conoce este overlay) no lo devuelva al panel;
+   * Escape sigue llegando a `onEscape`.
+   */
+  onVariantDialogKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Tab') return;
+    event.stopPropagation();
+    const items = this.focusables(this.variantDialog()?.nativeElement);
+    if (items.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = this.hostRef.nativeElement.ownerDocument.activeElement;
+    if (event.shiftKey ? active === first : active === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  }
+
+  private focusables(root: HTMLElement | undefined): HTMLElement[] {
+    if (!root) return [];
+    return Array.from(
+      root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
   }
 
   /** Marca la variante en el selector (todavía no agrega nada). */
@@ -972,16 +1024,26 @@ export class AddItemsModalComponent {
    */
   confirmVariant(): void {
     const modal = this.variantModal();
-    if (!modal || modal.variantId == null) return;
+    if (!modal || modal.variantId == null || this.confirmingVariantFor() !== null) return;
     const { product, variantId, quantity } = modal;
-    this.closeVariantModal();
-    this.withOptionGroups(product, (groups) => {
-      if (groups.length > 0) {
-        this.openOptionSelector(product, groups, variantId, quantity);
-        return;
-      }
-      this.addOptionLine(product, variantId, NO_OPTIONS, quantity);
-    });
+    // El selector sigue abierto (botón cargando) hasta tener los grupos: si la
+    // consulta falla, el toast avisa y la elección queda intacta para reintentar.
+    this.confirmingVariantFor.set(product.id);
+    this.withOptionGroups(
+      product,
+      (groups) => {
+        this.confirmingVariantFor.set(null);
+        // Cerrado mientras cargaba (X, fondo, Escape): el mesero lo canceló.
+        if (this.variantModal() !== modal) return;
+        this.closeVariantModal();
+        if (groups.length > 0) {
+          this.openOptionSelector(product, groups, variantId, quantity);
+          return;
+        }
+        this.addOptionLine(product, variantId, NO_OPTIONS, quantity);
+      },
+      () => this.confirmingVariantFor.set(null),
+    );
   }
 
   /**
@@ -1084,12 +1146,19 @@ export class AddItemsModalComponent {
    * en la selección, o `null` si no lleva ninguna o lleva varias.
    */
   selectedVariantOf(productId: number): number | null {
-    const ids = new Set(
-      this.optionLinesOf(productId)
-        .map((line) => line.variantId ?? null)
-        .filter((id): id is number => id != null),
-    );
-    return ids.size === 1 ? [...ids][0] : null;
+    const ids = this.selectedVariantIds(productId);
+    return ids.length === 1 ? ids[0] : null;
+  }
+
+  /** Variantes distintas del producto en la selección. */
+  private selectedVariantIds(productId: number): number[] {
+    return [
+      ...new Set(
+        this.optionLinesOf(productId)
+          .map((line) => line.variantId ?? null)
+          .filter((id): id is number => id != null),
+      ),
+    ];
   }
 
   /** Unidades del producto que ya tienen variante elegida. */
@@ -1175,6 +1244,27 @@ export class AddItemsModalComponent {
   /** Precio unitario efectivo de la fila con la promo; `null` sin promo. */
   rowPromoPrice(row: AddItemsProductOption): number | null {
     return this.effectiveUnitPrice(row, this.rowDisplayPrice(row));
+  }
+
+  /**
+   * Precio que muestra la fila del listado (solo display, no entra en totales):
+   * con varias variantes distintas en la selección es el menor de ellas y la
+   * fila lo presenta como «desde».
+   */
+  rowListPrice(row: AddItemsProductOption): number {
+    const ids = this.selectedVariantIds(row.id);
+    if (ids.length < 2) return this.rowDisplayPrice(row);
+    return Math.min(...ids.map((id) => this.unitPriceOf(row, id)));
+  }
+
+  /** ¿La selección lleva dos o más variantes distintas del producto? */
+  rowHasMixedVariants(row: AddItemsProductOption): boolean {
+    return this.selectedVariantIds(row.id).length > 1;
+  }
+
+  /** `rowListPrice` con la promo del producto; `null` sin promo. */
+  rowListPromoPrice(row: AddItemsProductOption): number | null {
+    return this.effectiveUnitPrice(row, this.rowListPrice(row));
   }
 
   /** Precio de una variante con la promo del producto; `null` sin promo. */
@@ -1308,6 +1398,8 @@ export class AddItemsModalComponent {
       return;
     }
     if (target === current) return;
+    // Mientras se consultan sus adiciones, otro «+» no reabre ningún selector.
+    if (this.loadingOptionGroups.has(product.id)) return;
     const row = product as AddItemsProductOption;
     if (this.hasVariants(row)) {
       this.openVariantModal(row, target - current);
@@ -1432,6 +1524,7 @@ export class AddItemsModalComponent {
   private withOptionGroups(
     product: SellableProductOption,
     done: (groups: PosProductOptionGroup[]) => void,
+    failed?: () => void,
   ): void {
     if (this.isStation()) return done([]);
     const cached = this.optionGroups.get(product.id);
@@ -1453,6 +1546,7 @@ export class AddItemsModalComponent {
         error: () => {
           this.loadingOptionGroups.delete(product.id);
           this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
+          failed?.();
         },
       });
   }

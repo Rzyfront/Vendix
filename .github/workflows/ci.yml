@@ -1028,6 +1028,7 @@ jobs:
           --include='**/shared/utils/booking-note.util.spec.ts'
           --include='**/orders/pages/order-details/order-item-row-summary.util.spec.ts'
           --include='**/shared/utils/status-tone.util.spec.ts'
+          --include='**/shared/components/modal/modal.component.spec.ts'
           --include='**/shared/components/sticky-header/sticky-header.component.spec.ts'
           --include='**/shared/components/badge/badge.component.spec.ts'
           --include='**/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts'
