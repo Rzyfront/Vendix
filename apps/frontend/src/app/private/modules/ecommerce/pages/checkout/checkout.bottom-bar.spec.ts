@@ -717,6 +717,15 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
     });
 
+    it('r7 n3 · tienda sin WhatsApp: lo escrito en «Tus datos» no se guarda como borrador', async () => {
+      sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
+      await render([line()], { whatsapp: { whatsapp_checkout: false, whatsapp_number: '' } });
+      const form = cmp.guestForm();
+      expect(form).toBeTruthy();
+      form!.form.patchValue({ first_name: 'Sara', last_name: 'Ruiz', phone: '3005556677' });
+      expect(sessionStorage.getItem(GUEST_DRAFT_STORAGE_KEY)).toBeNull();
+    });
+
     it('invitado: usa los datos ya escritos para el pedido y el saludo', async () => {
       await render([line()], { whatsapp: waOn });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);

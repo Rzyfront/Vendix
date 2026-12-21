@@ -113,9 +113,14 @@ export class WhatsappDirectCheckoutComponent {
       // «¿Eres tú?» (equipo compartido). «No soy <nombre>» lo olvida y pide
       // los datos en blanco: nunca se pide con datos de otro sin verlos.
       // E2E D1: lo que escribió en «Tus datos» del checkout de ESTA pestaña
-      // sin pulsar «Continuar» precarga la ventana (lo ve y lo confirma). Es
-      // de quien está comprando ahora: manda sobre lo recordado de antes.
+      // es de quien está comprando ahora: manda sobre lo recordado de antes.
+      // r7 m2: con nombre y celular válidos el pedido sale directo; la
+      // ventana (prellenada) solo se abre si falta alguno de los dos.
       const draft = readGuestDraft();
+      if (hasGuestNameAndPhone(draft)) {
+        this.placeOrder(draft);
+        return;
+      }
       if (Object.keys(draft).length > 0) {
         this.awaitingGuestData = true;
         this.guestModal()?.open(draft);
@@ -153,7 +158,6 @@ export class WhatsappDirectCheckoutComponent {
     if (!this.awaitingGuestData) return;
     this.awaitingGuestData = false;
     if (!data) return;
-    rememberGuestContact(data);
     this.placeOrder(data);
   }
 
@@ -224,6 +228,9 @@ export class WhatsappDirectCheckoutComponent {
         next: ({ response, pickup }) => {
           this.busy.set(false);
           if (!response.success) return;
+          // r7 m1: el invitado se recuerda solo con la orden ya creada (y así
+          // «Sí, soy yo» renueva el plazo); un pedido rechazado no deja nada.
+          if (guest) rememberGuestContact(guest);
           const options = this.messageOptions(response.data, guest);
           this.message.send(response.data, {
             ...options,

@@ -279,9 +279,29 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(guestModal().form.controls.first_name.value || '').toBe('');
   });
 
-  it('E2E D1 · escribió «Tus datos» en el checkout sin «Continuar»: la ventana sale precargada y la orden espera su confirmación', async () => {
+  it('r7 m2 · «Tus datos» del checkout con nombre y celular válidos: el pedido sale directo, sin ventana', async () => {
     okClipboard();
     rememberGuestDraft({ first_name: 'Sara', last_name: 'Ruiz', phone: '3005556677' });
+    await render();
+    void cmp.start();
+    await flush();
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(guestModal().isOpen()).toBeFalse();
+    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+    expect(whatsappCheckout.calls.mostRecent().args[0].guest_customer).toEqual(
+      jasmine.objectContaining({ first_name: 'Sara', last_name: 'Ruiz', phone: '3005556677' }),
+    );
+    // Con la orden creada se recuerda y el borrador de la pestaña sobra.
+    expect(sessionStorage.getItem(GUEST_DRAFT_STORAGE_KEY)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY) ?? '{}')).toEqual(
+      jasmine.objectContaining({ first_name: 'Sara', phone: '3005556677' }),
+    );
+  });
+
+  it('r7 m2 · «Tus datos» sin celular válido: la ventana sale prellenada y la orden espera su confirmación', async () => {
+    okClipboard();
+    rememberGuestDraft({ first_name: 'Sara', last_name: 'Ruiz', phone: '300' });
     await render();
     void cmp.start();
     await fixture.whenStable();
@@ -290,11 +310,10 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(guestModal().isOpen()).toBeTrue();
     expect(guestModal().form.controls.first_name.value).toBe('Sara');
     expect(guestModal().form.controls.last_name.value).toBe('Ruiz');
-    expect(guestModal().form.controls.phone.value).toBe('3005556677');
-    // Nada sale sin que la persona vea y confirme sus datos.
+    expect(guestModal().form.controls.phone.value).toBe('300');
     expect(whatsappCheckout).not.toHaveBeenCalled();
 
-    // Corrige el teléfono y confirma: la orden va con lo corregido.
+    // Completa el teléfono y confirma: la orden va con lo corregido.
     guestModal().completed.emit({ first_name: 'Sara', last_name: 'Ruiz', phone: '3009998877' });
     await flush();
     expect(whatsappCheckout.calls.mostRecent().args[0].guest_customer).toEqual(
@@ -303,17 +322,63 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(sessionStorage.getItem(GUEST_DRAFT_STORAGE_KEY)).toBeNull();
   });
 
-  it('E2E D1 · el borrador de esta pestaña manda sobre lo recordado de otra persona', async () => {
-    remember({ first_name: 'Ana', phone: '3001111111', email: 'a@x.com' });
-    rememberGuestDraft({ first_name: 'Beto', phone: '3002222222' });
+  it('r7 m2 · «Tus datos» sin nombre: la ventana sale prellenada con el celular', async () => {
+    rememberGuestDraft({ phone: '3005556677' });
     await render();
     void cmp.start();
     await fixture.whenStable();
 
-    expect(confirm).not.toHaveBeenCalled();
-    expect(guestModal().form.controls.first_name.value).toBe('Beto');
-    expect(guestModal().form.controls.email.value || '').toBe('');
+    expect(guestModal().isOpen()).toBeTrue();
+    expect(guestModal().form.controls.phone.value).toBe('3005556677');
     expect(whatsappCheckout).not.toHaveBeenCalled();
+  });
+
+  it('E2E D1 · el borrador de esta pestaña manda sobre lo recordado de otra persona', async () => {
+    okClipboard();
+    remember({ first_name: 'Ana', phone: '3001111111', email: 'a@x.com' });
+    rememberGuestDraft({ first_name: 'Beto', phone: '3002222222' });
+    await render();
+    void cmp.start();
+    await flush();
+
+    expect(confirm).not.toHaveBeenCalled();
+    const guest = whatsappCheckout.calls.mostRecent().args[0].guest_customer;
+    expect(guest).toEqual(jasmine.objectContaining({ first_name: 'Beto', phone: '3002222222' }));
+    expect(guest.email).toBeUndefined();
+  });
+
+  it('r7 m1 · pedido rechazado por el servidor: no queda nada recordado', async () => {
+    await render();
+    whatsappCheckout.and.returnValue(throwError(() => ({ error: { message: 'Sin stock' } })));
+    void cmp.start();
+    guestModal().completed.emit({ first_name: 'Luis', phone: '3001112233' });
+    await flush();
+
+    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('r7 m1 · respuesta sin éxito: no queda nada recordado', async () => {
+    await render();
+    whatsappCheckout.and.returnValue(of({ success: false, data: null }));
+    void cmp.start();
+    guestModal().completed.emit({ first_name: 'Luis', phone: '3001112233' });
+    await flush();
+
+    expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('r7 m1 · «Sí, soy yo» con pedido exitoso renueva el plazo de lo recordado', async () => {
+    okClipboard();
+    const old = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    remember({ first_name: 'Luis', phone: '3001112233' }, old);
+    await render();
+    void cmp.start();
+    await flush();
+
+    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY) ?? '{}');
+    expect(saved.saved_at).toBeGreaterThan(old);
   });
 
   it('invitado con nombre pero sin teléfono: abre la ventana prellenada con lo que hay', async () => {

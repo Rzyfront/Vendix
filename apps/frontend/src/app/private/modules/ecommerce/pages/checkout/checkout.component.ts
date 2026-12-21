@@ -5227,7 +5227,8 @@ export class CheckoutComponent implements OnInit {
    */
   onGuestEdited(): void {
     this.error_message.set('');
-    if (this.is_authenticated()) return;
+    // r7 n3: sin WhatsApp en la tienda el borrador no sirve: no se guarda.
+    if (this.is_authenticated() || !this.canUseWhatsappFallback()) return;
     rememberGuestDraft(this.guestForm()?.value());
   }
 
