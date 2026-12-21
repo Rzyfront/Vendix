@@ -211,6 +211,10 @@ export interface CheckoutResponse {
   items?: Array<{
     name: string;
     variant_sku: string | null;
+    /** Atributos de la variante (JSON o texto); el mensaje los prefiere al SKU. */
+    variant_attributes?: string | null;
+    /** Nombres de las adiciones cobradas en la línea. */
+    addons?: string[];
     quantity: number;
     unit_price: number;
     total_price: number;

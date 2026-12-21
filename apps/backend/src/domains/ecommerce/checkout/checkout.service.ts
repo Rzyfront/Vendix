@@ -3643,6 +3643,15 @@ export class CheckoutService {
       items: itemsWithTaxes.map((item) => ({
         name: item.product.name,
         variant_sku: item.product_variant?.sku ?? null,
+        // Aditivo: el mensaje de WhatsApp nombra la variante por sus atributos
+        // («Color: Azul») y cae al SKU solo si no hay atributos. Mismo texto
+        // que se persiste en `order_items.variant_attributes`.
+        variant_attributes: item.product_variant?.attributes
+          ? JSON.stringify(item.product_variant.attributes)
+          : null,
+        // Aditivo: nombres de las adiciones cobradas en la línea (el precio
+        // ya las incluye), para que el mensaje diga cuáles son.
+        addons: (item.option_snapshots ?? []).map((o) => o.option_name),
         quantity: item.quantity,
         unit_price: item.base_unit_price,
         total_price: item.total_net,
@@ -4589,6 +4598,8 @@ export class CheckoutService {
       items: order.order_items.map((oi) => ({
         name: oi.product_name,
         variant_sku: oi.variant_sku,
+        // Aditivo: atributos de la variante para nombrarla en el mensaje.
+        variant_attributes: oi.variant_attributes ?? null,
         quantity: oi.quantity,
         unit_price: Number(oi.unit_price),
         total_price: Number(oi.total_price),

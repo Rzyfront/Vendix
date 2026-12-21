@@ -4,6 +4,20 @@ import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { sumGrossSubtotal } from '../utils/gross-subtotal.util';
+import { parseVariantAttributes } from '../../../../shared/utils/variant-attributes.util';
+
+/**
+ * «Color: Azul, Talla: S» (como el resumen del invitado); vacío si la
+ * variante no trae atributos.
+ */
+function variantLabel(raw: unknown): string {
+  return parseVariantAttributes(raw)
+    .map((a) => {
+      const name = a.name ? a.name.charAt(0).toUpperCase() + a.name.slice(1) : '';
+      return name ? `${name}: ${a.value}` : a.value;
+    })
+    .join(', ');
+}
 
 /** Lo que el mensaje necesita de la orden ya creada (respuesta del backend). */
 export interface WhatsappOrderSummary {
@@ -17,6 +31,10 @@ export interface WhatsappOrderSummary {
   items?: Array<{
     name: string;
     variant_sku: string | null;
+    /** Atributos de la variante (JSON o texto); van en vez del SKU. */
+    variant_attributes?: string | null;
+    /** Nombres de las adiciones cobradas (el precio de la línea ya las suma). */
+    addons?: string[];
     quantity: number;
     total_price: number;
     unit_price_gross?: number;
@@ -78,11 +96,18 @@ export class WhatsappOrderMessageService {
     const storeName =
       config?.customConfig?.branding?.name || config?.store_name || 'la tienda';
     const fmt = (v: number) => this.currency.format(v);
+    // Variante por sus atributos («Color: Azul»); el SKU solo si no hay
+    // atributos. Las adiciones van debajo de la línea («+ Extra queso»),
+    // como en el detalle del admin.
     const itemLines = (order.items ?? [])
-      .map(
-        (i) =>
-          `  - ${i.name}${i.variant_sku ? ' (' + i.variant_sku + ')' : ''} x${i.quantity} — ${fmt(Number(i.total_price_gross ?? i.total_price))}`,
-      )
+      .map((i) => {
+        const variant = variantLabel(i.variant_attributes) || i.variant_sku;
+        const addons = (i.addons ?? [])
+          .filter((a) => !!a?.trim())
+          .map((a) => `\n      + ${a.trim()}`)
+          .join('');
+        return `  - ${i.name}${variant ? ' (' + variant + ')' : ''} x${i.quantity} — ${fmt(Number(i.total_price_gross ?? i.total_price))}${addons}`;
+      })
       .join('\n');
     // Subtotal con impuesto incluido (lo que vio el cliente). Nunca neto.
     const grossSubtotal =
