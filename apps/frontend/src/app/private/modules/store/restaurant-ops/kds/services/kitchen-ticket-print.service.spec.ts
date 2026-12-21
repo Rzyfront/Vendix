@@ -1,10 +1,13 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { defer, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
-import { KitchenTicketPrintService } from './kitchen-ticket-print.service';
+import {
+  KitchenTicketPrintService,
+  kitchenManualPrintMarkFailed,
+} from './kitchen-ticket-print.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /** QUI-1301 — impresión de comandas por modo de cocina. */
@@ -240,14 +243,45 @@ describe('KitchenTicketPrintService', () => {
       expect(markManualPrint).not.toHaveBeenCalled();
     });
 
-    it('si la marca falla, solo se registra (la hoja ya salió)', async () => {
-      restaurant({ kitchen_mode: 'hybrid' });
-      markManualPrint.and.returnValue(throwError(() => new Error('500')));
-      spyOn(console, 'error');
-      service().printTickets([10]);
-      await flush();
-      expect(console.error).toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
+    describe('r4 MINOR-3 — la marca falla', () => {
+      const delay = KitchenTicketPrintService.MANUAL_MARK_RETRY_DELAY_MS;
+      beforeEach(() => jasmine.clock().install());
+      afterEach(() => jasmine.clock().uninstall());
+
+      it('reintenta y, si al segundo intento queda, no avisa', async () => {
+        restaurant({ kitchen_mode: 'hybrid' });
+        let calls = 0;
+        markManualPrint.and.returnValue(
+          defer(() => (++calls === 1 ? throwError(() => new Error('red')) : of([10]))),
+        );
+        service().printTickets([10]);
+        await flush();
+        jasmine.clock().tick(delay);
+        expect(calls).toBe(2);
+        expect(toast.warning).not.toHaveBeenCalled();
+      });
+
+      it('agotados los reintentos, avisa con un toast visible (sin bloquear ni marcar error de impresión)', async () => {
+        restaurant({ kitchen_mode: 'hybrid' });
+        let calls = 0;
+        markManualPrint.and.returnValue(
+          defer(() => {
+            calls++;
+            return throwError(() => new Error('500'));
+          }),
+        );
+        spyOn(console, 'error');
+        service().printTickets([10]);
+        await flush();
+        expect(toast.warning).not.toHaveBeenCalled();
+        jasmine.clock().tick(delay);
+        jasmine.clock().tick(delay);
+        expect(calls).toBe(1 + KitchenTicketPrintService.MANUAL_MARK_RETRIES);
+        expect(toast.warning).toHaveBeenCalledOnceWith(kitchenManualPrintMarkFailed(10));
+        expect(toast.warning.calls.mostRecent().args[0]).toContain('#10');
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalled();
+      });
     });
   });
 });

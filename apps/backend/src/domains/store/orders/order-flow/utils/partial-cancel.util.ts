@@ -1,4 +1,9 @@
 import { repriceLineForQuantity } from '../../utils/line-quantity-reprice.util';
+import {
+  PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE,
+  PartialCancelDiscountOrder,
+  hasQuantityDependentDiscount,
+} from './partial-cancel-discount';
 
 /**
  * QUI-1333 — cancelar solo N de las Q unidades de una línea.
@@ -43,34 +48,14 @@ export interface PartialCancelLine {
 }
 
 /**
- * Mensaje del bloqueo por promoción/descuento (mismo texto en el frontend).
+ * Regla de promoción/cupón/descuento: vive en `partial-cancel-discount.ts`,
+ * copia byte a byte del contrato de `libs/shared-types` que también usa el
+ * frontend (mismo criterio en ambos lados: solo bloquea lo que mueve dinero).
  */
-export const PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE =
-  'Este ítem tiene una promoción o descuento; la cancelación parcial no está disponible';
-
-/**
- * Descuentos de la orden que dependen de la cantidad (QUI-1333, decisión de
- * Rafael en r3): la parcial no vuelve a cotizar promociones ni cupones como
- * el editor, así que se bloquea si hay cualquiera de ellos.
- */
-export interface PartialCancelOrderDiscounts {
-  discount_amount?: Decimalish;
-  coupon_id?: number | null;
-  /** Filas de `order_promotions` (automáticas o manuales). */
-  promotions_count?: number;
-}
-
-export function hasQuantityDependentDiscount(
-  line: Pick<PartialCancelLine, 'discount_amount'>,
-  order: PartialCancelOrderDiscounts | null | undefined,
-): boolean {
-  return (
-    num(line.discount_amount) > 0 ||
-    num(order?.discount_amount) > 0 ||
-    order?.coupon_id != null ||
-    (order?.promotions_count ?? 0) > 0
-  );
-}
+export {
+  PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE,
+  hasQuantityDependentDiscount,
+} from './partial-cancel-discount';
 
 /**
  * Motivo por el que la línea no admite cancelación parcial (null = la admite).
@@ -81,7 +66,7 @@ export function partialCancelBlockReason(
   ctx: {
     preparedFired: boolean;
     ticketId: number | null;
-    order?: PartialCancelOrderDiscounts | null;
+    order?: PartialCancelDiscountOrder | null;
   },
 ): string | null {
   if (hasQuantityDependentDiscount(line, ctx.order)) {

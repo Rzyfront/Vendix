@@ -176,6 +176,12 @@ export interface TableSessionOrder {
   subtotal_amount: number | string;
   tax_amount: number | string;
   discount_amount: number | string;
+  /**
+   * QUI-1333 r4 — promociones con monto > 0 de la orden: junto con
+   * `discount_amount` deciden si se ofrece la cancelación parcial (mismo
+   * criterio compartido que el backend).
+   */
+  order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
   /**

@@ -7264,26 +7264,24 @@ export class OrderFlowService {
     }
 
     const organizationId = this.assertClassificationCancellable(classification, order, reason);
-    // Promociones, cupones y descuentos dependen de la cantidad y la parcial
-    // no los vuelve a cotizar: se bloquea (decisión de Rafael, r3).
+    // Promociones, cupones y descuentos con dinero dependen de la cantidad y
+    // la parcial no los vuelve a cotizar: se bloquea (decisión de Rafael, r3).
+    // Un cupón o promoción de $0 no mueve montos y no bloquea: mismo criterio
+    // compartido que el frontend (`partial-cancel-discount.ts`).
     const orderDiscounts = await tx.orders.findFirst({
       where: { id: orderId },
       select: {
         discount_amount: true,
-        coupon_id: true,
-        _count: { select: { order_promotions: true } },
+        order_promotions: {
+          where: { discount_amount: { gt: 0 } },
+          select: { discount_amount: true },
+        },
       },
     });
     const blockReason = partialCancelBlockReason(line, {
       preparedFired: classification.preparedFired,
       ticketId: classification.ticketId,
-      order: orderDiscounts
-        ? {
-            discount_amount: orderDiscounts.discount_amount,
-            coupon_id: orderDiscounts.coupon_id,
-            promotions_count: orderDiscounts._count.order_promotions,
-          }
-        : null,
+      order: orderDiscounts,
     });
     if (blockReason) {
       throw new VendixHttpException(ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_001, blockReason);

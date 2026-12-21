@@ -144,6 +144,8 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
+    order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
       id: number;
       product_id: number | null;
@@ -3232,6 +3234,13 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
+            // QUI-1333 r4 — promociones con dinero: el modal de cancelación
+            // decide si ofrece la parcial con el mismo criterio que el backend
+            // (`partial-cancel-discount.ts`). Las de $0 no se proyectan.
+            order_promotions: {
+              where: { discount_amount: { gt: 0 } },
+              select: { discount_amount: true },
+            },
             // QUI-1210: solo el estado de los pagos (sin montos: la vista la lee cocina) para saber si la cuenta está cobrada.
             payments: { select: { state: true } },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
@@ -3493,6 +3502,7 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,
               product_id: it.product_id,

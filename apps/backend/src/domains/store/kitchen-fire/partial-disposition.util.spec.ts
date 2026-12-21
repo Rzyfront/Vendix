@@ -208,14 +208,15 @@ describe('QUI-1333 — reparto de la línea al cancelar unidades', () => {
     expect(partialCancelBlockReason(ok, { preparedFired: true, ticketId: null })).toMatch(/comanda/);
   });
 
-  it('r3 MAJOR-1 · bloqueo por promoción, cupón o descuento (línea u orden)', () => {
+  it('r3 MAJOR-1 · bloqueo por promoción, cupón o descuento con dinero (línea u orden)', () => {
     const ok = { quantity: 4, total_price: 1 };
     const ctx = { preparedFired: false, ticketId: null };
     const promo = /promoción o descuento; la cancelación parcial no está disponible/;
-    expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.00', coupon_id: null, promotions_count: 0 } })).toBeNull();
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.00', order_promotions: [] } })).toBeNull();
     expect(partialCancelBlockReason({ ...ok, discount_amount: '4000.00' }, ctx)).toMatch(promo);
     expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.01' } })).toMatch(promo);
-    expect(partialCancelBlockReason(ok, { ...ctx, order: { coupon_id: 3 } })).toMatch(promo);
-    expect(partialCancelBlockReason(ok, { ...ctx, order: { promotions_count: 1 } })).toMatch(promo);
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { order_promotions: [{ discount_amount: '2500.00' }] } })).toMatch(promo);
+    // r4 MINOR-1 — cupón o promoción de $0: no mueve dinero, no bloquea.
+    expect(partialCancelBlockReason(ok, { ...ctx, order: { discount_amount: '0.00', order_promotions: [{ discount_amount: '0.00' }] } })).toBeNull();
   });
 });

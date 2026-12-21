@@ -3,10 +3,16 @@
  *
  * Espejo de `partialCancelBlockReason` del backend: una línea por peso, con
  * unidades reembolsadas, con una adición cobrada por línea o con una
- * promoción, cupón o descuento (en la línea o en la orden) solo se cancela
+ * promoción, cupón o descuento con dinero (en la línea o en la orden) solo se cancela
  * entera (1 = sin selector, flujo de siempre). En el resto, de 1 a su
  * cantidad. Módulo puro (sin Angular) para probarlo sin TestBed.
  */
+import {
+  PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE,
+  PartialCancelDiscountOrder,
+  hasQuantityDependentDiscount,
+} from './partial-cancel-discount';
+
 export interface CancellableUnitsLine {
   quantity?: number | string | null;
   weight?: number | string | null;
@@ -15,21 +21,22 @@ export interface CancellableUnitsLine {
   order_item_options?: ReadonlyArray<{ scope?: string | null } | null> | null;
 }
 
-/** Descuentos de la orden que dependen de la cantidad. */
-export interface CancellableUnitsOrder {
-  discount_amount?: number | string | null;
-  coupon_id?: number | null;
-  order_promotions?: ReadonlyArray<unknown> | null;
-}
+/**
+ * Descuentos de la orden que dependen de la cantidad: `discount_amount` (ahí
+ * cae el cupón) y las filas `order_promotions` con su monto. `coupon_id` solo
+ * no cuenta: un cupón de $0 no mueve dinero.
+ */
+export type CancellableUnitsOrder = PartialCancelDiscountOrder;
 
-/** Mismo texto que `PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE` del backend. */
-export const PARTIAL_CANCEL_PROMO_NOTICE =
-  'Este ítem tiene una promoción o descuento; la cancelación parcial no está disponible';
+/** Mismo texto que el backend: sale del contrato compartido. */
+export const PARTIAL_CANCEL_PROMO_NOTICE = PARTIAL_CANCEL_PROMO_BLOCK_MESSAGE;
 
 /**
  * QUI-1333 r3 — aviso cuando una línea de varias unidades no admite la
- * parcial por una promoción, cupón o descuento (la parcial no vuelve a
- * cotizarlos). null = no aplica (una unidad o sin descuentos).
+ * parcial por una promoción, cupón o descuento con dinero (la parcial no
+ * vuelve a cotizarlos). null = no aplica. El criterio es
+ * `hasQuantityDependentDiscount`, el MISMO archivo (copia byte a byte de
+ * `libs/shared-types/partial-cancel-discount.ts`) que usa el backend.
  */
 export function partialCancelPromoNotice(
   line: CancellableUnitsLine | null | undefined,
@@ -37,12 +44,7 @@ export function partialCancelPromoNotice(
 ): string | null {
   const qty = Math.floor(Number(line?.quantity ?? 0));
   if (!Number.isFinite(qty) || qty <= 1) return null;
-  const blocked =
-    Number(line?.discount_amount ?? 0) > 0 ||
-    Number(order?.discount_amount ?? 0) > 0 ||
-    order?.coupon_id != null ||
-    (order?.order_promotions?.length ?? 0) > 0;
-  return blocked ? PARTIAL_CANCEL_PROMO_NOTICE : null;
+  return hasQuantityDependentDiscount(line, order) ? PARTIAL_CANCEL_PROMO_NOTICE : null;
 }
 
 export function partialCancelMaxUnits(

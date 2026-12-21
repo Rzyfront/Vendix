@@ -147,21 +147,27 @@ describe('QUI-1333 — unidades elegibles y body de la cancelación', () => {
     expect(partialCancelMaxUnits({ quantity: 4, order_item_options: [{ scope: 'per_unit' }] })).toBe(4);
   });
 
-  it('r3 · promoción, cupón o descuento (línea u orden): solo entera, con aviso', () => {
+  it('r3 · promoción, cupón o descuento con dinero (línea u orden): solo entera, con aviso', () => {
     const line = { quantity: 4 };
-    expect(partialCancelMaxUnits(line, { discount_amount: '0.00', coupon_id: null, order_promotions: [] })).toBe(4);
+    expect(partialCancelMaxUnits(line, { discount_amount: '0.00', order_promotions: [] })).toBe(4);
     expect(partialCancelPromoNotice(line, { discount_amount: 0 })).toBeNull();
     for (const [l, o] of [
       [{ ...line, discount_amount: '4000.00' }, null],
       [line, { discount_amount: 5000 }],
-      [line, { coupon_id: 3 }],
-      [line, { order_promotions: [{ id: 1 }] }],
+      [line, { order_promotions: [{ discount_amount: 2500 }] }],
     ] as const) {
       expect(partialCancelMaxUnits(l, o)).toBe(1);
       expect(partialCancelPromoNotice(l, o)).toBe(PARTIAL_CANCEL_PROMO_NOTICE);
     }
     // Una sola unidad: sin aviso (no hay nada que elegir).
     expect(partialCancelPromoNotice({ quantity: 1, discount_amount: 10 }, null)).toBeNull();
+  });
+
+  it('r4 MINOR-1 · cupón o promoción de $0 (mesa): el selector aparece, como en el backend', () => {
+    const line = { quantity: 4 };
+    const order = { discount_amount: '0.00', coupon_id: 3, order_promotions: [{ discount_amount: '0.00' }] };
+    expect(partialCancelPromoNotice(line, order)).toBeNull();
+    expect(partialCancelMaxUnits(line, order)).toBe(4);
   });
 
   it('el body lleva la cantidad elegida y la cantidad vista; sin selector, nada extra', () => {

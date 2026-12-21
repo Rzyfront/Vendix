@@ -43,7 +43,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     lineDiscount?: number | null;
     orderDiscount?: number;
     couponId?: number | null;
-    promotions?: number;
+    /** Montos de las filas `order_promotions` de la orden. */
+    promotions?: number[];
   };
 
   const build = (o: Opts = {}) => {
@@ -184,7 +185,10 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
           refunds: [],
           discount_amount: o.orderDiscount ?? 0,
           coupon_id: o.couponId ?? null,
-          _count: { order_promotions: o.promotions ?? 0 },
+          // Emula el `where: { discount_amount: { gt: 0 } }` del select.
+          order_promotions: (o.promotions ?? [])
+            .filter((amount) => amount > 0)
+            .map((amount) => ({ discount_amount: amount })),
         })),
       },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -280,8 +284,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     const cases: Opts[] = [
       { lineDiscount: 4000 }, // promo de producto / descuento de línea
       { orderDiscount: 5000 }, // descuento de cabecera
-      { couponId: 7 }, // cupón
-      { promotions: 1 }, // promoción automática registrada en order_promotions
+      { couponId: 7, orderDiscount: 3000 }, // cupón con dinero (cae en la cabecera)
+      { promotions: [2500] }, // promoción automática registrada en order_promotions
     ];
     for (const opts of cases) {
       const ctx = build(opts);
@@ -297,9 +301,17 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
   });
 
   it('r3 MAJOR-1 · con promoción «Cancelar todas» sigue disponible (flujo de siempre)', async () => {
-    const ctx = build({ lineDiscount: 4000, promotions: 1 });
+    const ctx = build({ lineDiscount: 4000, promotions: [2500] });
     await cancel(ctx, 4, 4);
     expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
+  });
+
+  it('r4 MINOR-1 · un cupón o una promoción de $0 no bloquea la parcial (mismo criterio que el front)', async () => {
+    const ctx = build({ couponId: 7, orderDiscount: 0, promotions: [0] });
+    await cancel(ctx, 2, 4);
+    expect(ctx.line.quantity).toBe(2);
+    expect(ctx.tx.order_items.update).toHaveBeenCalled();
+    expect(ctx.line.cancelled_at).toBeNull();
   });
 
   it('libera la reserva solo de las unidades canceladas (línea sin disparar)', async () => {

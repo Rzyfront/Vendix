@@ -1,5 +1,5 @@
 import { Injectable, computed, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, retry } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import type {
   HybridPrintTrigger,
@@ -22,6 +22,15 @@ const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+(?::\d+)?$/;
 /** Aviso cuando la hoja de corrección no sale: cocina seguiría con el papel viejo. */
 export const KITCHEN_CORRECTION_PRINT_FAILED =
   'No se pudo imprimir la corrección para cocina. Avísale a cocina las unidades canceladas o reimprime con «Imprimir comanda».';
+
+/**
+ * QUI-1333 r4 — la comanda salió a mano en híbrida, pero tras los reintentos
+ * no quedó registrada como impresa: una cancelación parcial posterior no
+ * mandaría hoja de corrección. Mismo tono que los avisos de impresora del KDS
+ * híbrido (`toast.warning`); no bloquea nada.
+ */
+export const kitchenManualPrintMarkFailed = (ticketId: number): string =>
+  `La comanda #${ticketId} salió, pero no quedó registrada como impresa. Si cancelas unidades de ese pedido, avísale a cocina: la hoja de corrección no saldrá sola.`;
 
 interface EnqueueOptions {
   onFailure?: (ticketId: number) => void;
@@ -64,6 +73,9 @@ export class KitchenTicketPrintService {
   private readonly ticketsApi = inject(KitchenTicketsService);
 
   private static readonly AUTO_DEDUP_WINDOW_MS = 30_000;
+  /** QUI-1333 r4 — reintentos de la marca `manual_printed_at` (híbrida). */
+  static readonly MANUAL_MARK_RETRIES = 2;
+  static readonly MANUAL_MARK_RETRY_DELAY_MS = 1_500;
   private readonly recentAutoPrints = new Map<number, number>();
   private printChain: Promise<void> = Promise.resolve();
 
@@ -173,12 +185,26 @@ export class KitchenTicketPrintService {
     for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit', { onPrinted });
   }
 
+  /**
+   * QUI-1333 r4 — la marca es idempotente en el backend (`manual_printed_at`
+   * solo se escribe la primera vez): se reintenta ante un fallo de red y, si
+   * aun así no queda, se avisa con un toast (la hoja ya salió; nada se bloquea).
+   */
   private markManualPrint(ticketId: number): void {
-    this.ticketsApi.markManualPrint([ticketId]).subscribe({
-      // La hoja ya salió: si la marca falla, solo se registra.
-      error: (err: unknown) =>
-        console.error('[KitchenTicketPrint] no se pudo marcar la impresión manual', { ticketId, err }),
-    });
+    this.ticketsApi
+      .markManualPrint([ticketId])
+      .pipe(
+        retry({
+          count: KitchenTicketPrintService.MANUAL_MARK_RETRIES,
+          delay: KitchenTicketPrintService.MANUAL_MARK_RETRY_DELAY_MS,
+        }),
+      )
+      .subscribe({
+        error: (err: unknown) => {
+          console.error('[KitchenTicketPrint] no se pudo marcar la impresión manual', { ticketId, err });
+          this.toast.warning(kitchenManualPrintMarkFailed(ticketId));
+        },
+      });
   }
 
   private async claimAndPrint(
