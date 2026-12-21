@@ -1135,11 +1135,25 @@
 
             <h2 data-guide="payment">Método de Pago</h2>
 
+            <!-- Canal WhatsApp: Wompi no confirma por WhatsApp (aviso fijo). -->
+            @if (wompiBlockedByWhatsapp()) {
+              <p
+                class="payment-wa-notice"
+                role="note"
+                data-testid="checkout-wompi-wa-notice"
+              >
+                <app-whatsapp-logo [size]="16" />
+                <span>{{ wompiWhatsappNotice }}</span>
+              </p>
+            }
+
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
                 <div
                   class="payment-card"
                   [class.selected]="selected_payment_method_id() === method.id"
+                  [class.payment-card--disabled]="isPaymentMethodDisabled(method)"
+                  [attr.aria-disabled]="isPaymentMethodDisabled(method) || null"
                   (click)="selectPaymentMethod(method.id)"
                 >
                   <div class="payment-radio">
@@ -1520,7 +1534,7 @@
           @if (canSwitchToWhatsapp()) {
             <div class="checkout-actions__whatsapp">
               <app-button
-                variant="outline"
+                variant="success"
                 size="lg"
                 [fullWidth]="true"
                 data-testid="checkout-whatsapp"

@@ -517,18 +517,85 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       );
     });
 
-    it('con Wompi elegido el aviso pide otro método de pago y no promete abrir WhatsApp', async () => {
-      await render([line()], { whatsapp: waOn });
-      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
-      const success = spyOn(TestBed.inject(ToastService), 'success');
-      cmp.isWompiPayment.set(true);
-      cmp.continueViaWhatsapp();
-      expect(cmp.is_whatsapp_channel()).toBeTrue();
-      const [message] = success.calls.mostRecent().args;
-      expect(message).toBe(
-        'Elige un método de pago distinto de Wompi para enviar tu pedido por WhatsApp.',
-      );
-      expect(message).not.toContain('se abrirá en WhatsApp');
+    describe('Wompi y el canal WhatsApp', () => {
+      const methods = [
+        { id: 3, name: 'Efectivo', type: 'cash' },
+        { id: 8, name: 'Wompi', type: 'wompi', provider: 'wompi' },
+      ];
+      const notice = () => query('[data-testid="checkout-wompi-wa-notice"]');
+      const wompiCard = () =>
+        Array.from(el.querySelectorAll<HTMLElement>('.payment-card')).find((c) =>
+          text(c).includes('Wompi'),
+        );
+      const atPayment = async () => {
+        withShipping(5000);
+        cmp.payment_methods.set(methods as never);
+        cmp.step.set(cmp.paymentStep);
+        await settle();
+      };
+
+      it('con Wompi elegido, «Continuar por WhatsApp» limpia la selección y muestra el aviso fijo, sin toast-callejón', async () => {
+        await render([line()], { whatsapp: waOn });
+        spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+        const success = spyOn(TestBed.inject(ToastService), 'success');
+        await atPayment();
+        cmp.selectPaymentMethod(8);
+        await settle();
+        expect(cmp.isWompiPayment()).toBeTrue();
+        expect(notice()).toBeNull();
+
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(cmp.is_whatsapp_channel()).toBeTrue();
+        expect(cmp.selected_payment_method_id()).toBeNull();
+        expect(cmp.isWompiPayment()).toBeFalse();
+        expect(text(notice())).toBe(
+          'Para enviar tu pedido por WhatsApp elige otro método de pago.',
+        );
+        expect(success).toHaveBeenCalledOnceWith(
+          'Al confirmar, tu pedido se abrirá en WhatsApp.',
+          'Continúas por WhatsApp',
+          3000,
+        );
+      });
+
+      it('en canal WhatsApp la tarjeta de Wompi está deshabilitada y no se puede elegir', async () => {
+        await render([line()], { whatsapp: waOn, channel: 'whatsapp' });
+        await atPayment();
+        const card = wompiCard()!;
+        expect(card.classList).toContain('payment-card--disabled');
+        expect(card.getAttribute('aria-disabled')).toBe('true');
+
+        card.click();
+        await settle();
+        expect(cmp.selected_payment_method_id()).not.toBe(8);
+        expect(cmp.isWompiPayment()).toBeFalse();
+        expect(notice()).not.toBeNull();
+
+        // Otro método sí se elige y el botón confirma por WhatsApp.
+        cmp.selectPaymentMethod(3);
+        cmp.step.set(cmp.confirmStep);
+        await settle();
+        expect(cmp.selected_payment_method_id()).toBe(3);
+        expect(text(cta())).toContain('Confirmar por WhatsApp');
+      });
+
+      it('fuera del canal WhatsApp Wompi sigue igual: elegible, sin aviso, «Pagar con Wompi»', async () => {
+        await render([line()], { whatsapp: waOn });
+        await atPayment();
+        const card = wompiCard()!;
+        expect(card.classList).not.toContain('payment-card--disabled');
+        expect(card.getAttribute('aria-disabled')).toBeNull();
+        card.click();
+        await settle();
+        expect(cmp.selected_payment_method_id()).toBe(8);
+        expect(cmp.isWompiPayment()).toBeTrue();
+        expect(notice()).toBeNull();
+        cmp.step.set(cmp.confirmStep);
+        await settle();
+        expect(cta().getAttribute('aria-label')).toBe('Pagar con Wompi');
+      });
     });
 
     it('al tocarla entra al canal WhatsApp sin perder lo llenado y el pedido sale por WhatsApp', async () => {
@@ -619,6 +686,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
 
       const confirmOrder = async (
         whatsapp: { whatsapp_checkout?: boolean; whatsapp_number?: string; whatsapp_pitch?: string } = waOn,
+        setup?: () => void,
       ) => {
         checkoutSpy.and.returnValue(of({ success: true, data: order }));
         await render([line()], { whatsapp, channel: 'whatsapp', authenticated: true });
@@ -630,6 +698,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         spyOn(cmp, 'canConfirmOrder' as never).and.returnValue(true as never);
         withShipping(5000);
         cmp.selected_payment_method_id.set(3);
+        setup?.();
         cmp.step.set(cmp.confirmStep);
         await settle();
         cta().click();
@@ -685,6 +754,48 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(openSpy).toHaveBeenCalledTimes(1);
         expect(sentText()).toContain('*Pedido:* ORD-1001');
         expect(toast.success).not.toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
+      });
+
+      it('sin Clipboard API copia con execCommand de forma síncrona antes de abrir WhatsApp', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue(
+          undefined as unknown as Clipboard,
+        );
+        let opensAtCopy = -1;
+        let copied = '';
+        spyOn(document, 'execCommand').and.callFake(() => {
+          opensAtCopy = openSpy.calls.count();
+          copied = (document.activeElement as HTMLTextAreaElement | null)?.value ?? '';
+          return true;
+        });
+        await confirmOrder();
+        expect(document.execCommand).toHaveBeenCalledOnceWith('copy');
+        expect(opensAtCopy).toBe(0);
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        expect(copied).toBe(sentText());
+      });
+
+      it('el mensaje lleva el teléfono del comprador cuando lo hay', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.resolve(),
+        } as unknown as Clipboard);
+        await confirmOrder(waOn, () => {
+          cmp.use_new_address.set(false);
+          cmp.addresses.set([
+            { id: 7, address_line1: 'Calle 10', city: 'Bogotá', phone_number: '3109876543' } as never,
+          ]);
+          cmp.selected_address_id.set(7);
+        });
+        const message = sentText();
+        expect(message).toContain('*Teléfono:* 3109876543');
+        expect(message.indexOf('*Teléfono:*')).toBeLessThan(message.indexOf('*Entrega:*'));
+      });
+
+      it('sin teléfono del comprador el mensaje no lleva la línea', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.resolve(),
+        } as unknown as Clipboard);
+        await confirmOrder();
+        expect(sentText()).not.toContain('*Teléfono:*');
       });
 
       it('a domicilio el mensaje lleva la dirección de entrega', async () => {

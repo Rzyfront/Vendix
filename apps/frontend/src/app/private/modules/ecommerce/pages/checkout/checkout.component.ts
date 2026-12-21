@@ -608,6 +608,29 @@ export class CheckoutComponent implements OnInit {
   readonly wompiWidgetLoading = signal(false);
 
   /**
+   * Canal WhatsApp: Wompi cobra en su widget y nunca abre WhatsApp, así que
+   * ahí no se puede usar para confirmar. La tarjeta se muestra deshabilitada
+   * con un aviso en línea; fuera del canal no cambia nada.
+   */
+  readonly wompiBlockedByWhatsapp = computed<boolean>(
+    () =>
+      this.is_whatsapp_channel() &&
+      this.payment_methods().some((m) => this.isWompiMethod(m)),
+  );
+
+  readonly wompiWhatsappNotice =
+    'Para enviar tu pedido por WhatsApp elige otro método de pago.';
+
+  isWompiMethod(method: PaymentMethod | undefined): boolean {
+    return method?.type === 'wompi' || method?.provider === 'wompi';
+  }
+
+  /** Tarjeta de pago no elegible (hoy: Wompi en canal WhatsApp). */
+  isPaymentMethodDisabled(method: PaymentMethod): boolean {
+    return this.is_whatsapp_channel() && this.isWompiMethod(method);
+  }
+
+  /**
    * Paso 10 (roku-shop-checkout) — overlay de éxito entre `response.success`
    * y el `navigate` al detalle, en ambas ramas (normal y Wompi). ~1000ms.
    */
@@ -945,6 +968,17 @@ export class CheckoutComponent implements OnInit {
       const pinned = this.pinConfirmed();
       if (badge?.tone === 'warning' && !pinned) {
         untracked(() => this.scheduleAutoLocate());
+      }
+    });
+
+    // Canal WhatsApp + Wompi elegido (o preseleccionado al cargar métodos):
+    // se limpia la selección para que el comprador elija otro método.
+    effect(() => {
+      if (this.is_whatsapp_channel() && this.isWompiPayment()) {
+        untracked(() => {
+          this.selected_payment_method_id.set(null);
+          this.isWompiPayment.set(false);
+        });
       }
     });
 
@@ -2272,6 +2306,10 @@ export class CheckoutComponent implements OnInit {
   }
 
   selectPaymentMethod(method_id: number): void {
+    // Canal WhatsApp: Wompi no se puede elegir (ver `wompiBlockedByWhatsapp`).
+    const target = this.payment_methods().find((m) => m.id === method_id);
+    if (target && this.isPaymentMethodDisabled(target)) return;
+
     // Guarda de "mismo método": si el cliente ya está en este método (re-click
     // del pill desde el picker) NO reiniciamos nada — preservamos su elección
     // de cuenta, el comprobante ya cargado y el flag de acuse. Antes este
@@ -3710,11 +3748,10 @@ export class CheckoutComponent implements OnInit {
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });
-    // Wompi cobra en su widget y no abre WhatsApp: se le dice qué cambiar.
+    // Si Wompi estaba elegido, el effect del canal limpia la selección y el
+    // paso de pago muestra el aviso en línea para elegir otro método.
     this.toast.success(
-      this.isWompiPayment()
-        ? 'Elige un método de pago distinto de Wompi para enviar tu pedido por WhatsApp.'
-        : 'Al confirmar, tu pedido se abrirá en WhatsApp.',
+      'Al confirmar, tu pedido se abrirá en WhatsApp.',
       'Continúas por WhatsApp',
       3000,
     );
@@ -4475,6 +4512,10 @@ export class CheckoutComponent implements OnInit {
     if (this.is_whatsapp_channel()) {
       this.openWhatsAppFromResponse(data, {
         pendingShipping: false,
+        contactPhone:
+          this.resolveFallbackContact(resolvedNewAddress).phone ||
+          this.guest_checkout_data?.phone ||
+          undefined,
         deliveryLines: this.whatsappDeliveryLines(resolvedNewAddress),
       });
     }
@@ -4576,7 +4617,6 @@ export class CheckoutComponent implements OnInit {
       this.error_message.set('Por favor selecciona un método de pago');
       return;
     }
-
     // Soporte obligatorio: sin comprobante no se finaliza la compra (defensa
     // en profundidad junto al gate de nextStep y al bloqueo del modal).
     if (this.requiresPaymentReceipt() && !this.payment_receipt_file()) {
@@ -4699,10 +4739,15 @@ export class CheckoutComponent implements OnInit {
       ? this.payment_receipt_file()
       : null;
 
+    // Defensa en profundidad: en canal WhatsApp Wompi no confirma (no abriría
+    // WhatsApp). El effect del canal ya limpia la selección.
+    if (this.isWompiPayment() && this.is_whatsapp_channel()) {
+      this.is_submitting.set(false);
+      this.error_message.set(this.wompiWhatsappNotice);
+      return;
+    }
+
     // Wompi payment flow: create order first, then open widget.
-    // En canal WhatsApp NO se abre wa.me antes del pago: el mensaje de
-    // confirmación saldría con una orden aún impaga. La consulta post-pago
-    // vive en "Consultar por WhatsApp" de la página del pedido.
     if (this.isWompiPayment()) {
       this.wompiWidgetLoading.set(true);
       this.is_submitting.set(false);
@@ -5082,9 +5127,11 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
-   * Copia texto al portapapeles: Clipboard API y, si no existe o la niega
-   * (permiso, navegador), el `execCommand('copy')` de siempre. Rechaza solo
-   * si ambos fallan.
+   * Copia texto al portapapeles, best-effort: con Clipboard API (contexto
+   * seguro) se intenta y, si la niega, `execCommand('copy')`; sin ella (o en
+   * contexto no seguro) `execCommand('copy')` corre SÍNCRONO, así queda hecho
+   * antes de un `window.open` posterior. Rechaza solo si todo falla. En el
+   * pedido por WhatsApp la copia es un extra: el texto va igual en `?text=`.
    */
   private writeClipboard(text: string): Promise<void> {
     const legacyCopy = (): void => {
@@ -5100,7 +5147,7 @@ export class CheckoutComponent implements OnInit {
         document.body.removeChild(ta);
       }
     };
-    if (navigator.clipboard?.writeText) {
+    if (window.isSecureContext !== false && navigator.clipboard?.writeText) {
       return navigator.clipboard.writeText(text).catch(() => legacyCopy());
     }
     try {
@@ -5247,9 +5294,16 @@ export class CheckoutComponent implements OnInit {
     const header = customerName
       ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
       : `Hola! Acabo de comprar en *${storeName}* 🛒`;
+    // Flujo normal: teléfono del comprador (si hay) y entrega, como el
+    // mensaje antiguo del carrito. En el fallback va en `pendingLines`.
     const deliveryLines = opts?.pendingShipping
       ? ''
-      : (opts?.deliveryLines ?? []).join('\n');
+      : [
+          opts?.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
+          ...(opts?.deliveryLines ?? []),
+        ]
+          .filter(Boolean)
+          .join('\n');
     // checkout-whatsapp-location-fallback: extra block with contact/address/
     // notes/pending-shipping totals, only when the order was created via the
     // location fallback. Empty string when `opts` is omitted; the normal flow
@@ -5288,8 +5342,10 @@ export class CheckoutComponent implements OnInit {
           ? `*Motivo:* No pudimos ubicarme en el mapa\n\n`
           : '') +
         `Quedo atento para coordinar el pago y la entrega!`;
-    // Se copia ANTES de abrir la pestaña (la copia necesita la página con
-    // foco). Si el portapapeles falla, WhatsApp se abre igual con el texto.
+    // Copia best-effort ANTES de abrir la pestaña (necesita la página con
+    // foco): sin Clipboard API el `execCommand` ya corrió síncrono al volver
+    // de `writeClipboard`. Si falla, WhatsApp se abre igual: el texto va en
+    // `?text=`.
     this.writeClipboard(text).then(
       () =>
         this.toast.success(

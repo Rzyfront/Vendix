@@ -516,6 +516,31 @@
     }
 }
 
+// Canal WhatsApp: Wompi visible pero no elegible.
+.payment-card.payment-card--disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+
+    &:hover {
+        border-color: var(--color-border);
+        background: transparent;
+    }
+}
+
+// Aviso fijo en línea del canal WhatsApp sobre la lista de métodos de pago.
+.payment-wa-notice {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--color-warning-light, rgba(245, 158, 11, 0.1));
+    border: 1px solid var(--color-warning, #f59e0b);
+    font-size: var(--fs-sm);
+    color: var(--color-warning-800, #92400e);
+}
+
 .receipt-chip {
     display: inline-flex;
     align-items: center;
