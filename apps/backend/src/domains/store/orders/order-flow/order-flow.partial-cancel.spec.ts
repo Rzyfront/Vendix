@@ -136,7 +136,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       audit_logs: {
         create: jest.fn(async ({ data }: any) => {
           audits.push(data);
-          return data;
+          return { id: 5500 + audits.length };
         }),
       },
       orders: {
@@ -286,6 +286,23 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       units_cancelled: 2, units_before: 4,
     });
     expect(ctx.kds.emitTicketUpdatedEvent).toHaveBeenCalledWith(TICKET_ID);
+  });
+
+  it('reclasificación contable post-commit con el audit parcial como origen propio', async () => {
+    const ctx = build({
+      productType: 'prepared',
+      consumedAtFire: true,
+      kti: { status: 'pending', ticketStatus: 'pending' },
+    });
+    const accounting = { onPreparedDishDisposition: jest.fn().mockResolvedValue({ id: 1 }) };
+    (ctx.service as any).autoEntryService = accounting;
+    await cancel(ctx, 2, 4);
+    expect(accounting.onPreparedDishDisposition).toHaveBeenCalledWith(expect.objectContaining({
+      order_item_id: ITEM_ID,
+      disposition: 'reuse',
+      total_cost: 2000 + 10000,
+      partial_disposition_id: 5501,
+    }));
   });
 
   it('una segunda parcial y la cancelación final nunca devuelven más de lo consumido', async () => {

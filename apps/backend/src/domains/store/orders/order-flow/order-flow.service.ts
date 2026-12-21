@@ -332,6 +332,8 @@ export interface OrderItemCancelEffects {
   partial?: { quantityBefore: number; quantityCancelled: number };
   /** QUI-1333 — comandas ya impresas que piden una comanda de corrección. */
   correctionTicketIds?: number[];
+  /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
+  partialDispositionId?: number;
 }
 
 export type ConsumedLeafDisposition = {
@@ -767,6 +769,8 @@ export class OrderFlowService {
     storeId: number,
     disposition: 'reuse' | 'waste',
     leaves: ConsumedLeafDisposition[],
+    /** QUI-1333 — audit de la disposición parcial (su propio origen contable). */
+    partialDispositionId?: number,
   ): Promise<void> {
     const totalCost = leaves.reduce((sum, leaf) => sum + leaf.total_cost, 0);
     if (totalCost <= 0) return; // Zero/unknown cost stays in the audit, not the ledger.
@@ -785,6 +789,7 @@ export class OrderFlowService {
         disposition,
         total_cost: totalCost,
         user_id: RequestContextService.getUserId() ?? undefined,
+        ...(partialDispositionId != null ? { partial_disposition_id: partialDispositionId } : {}),
       });
     } catch (error) {
       this.logger.error(
@@ -7280,7 +7285,7 @@ export class OrderFlowService {
     // sobre la parte proporcional de lo que consumió su ticket.
     if (classification.preparedFired) {
       effects.preparedDisposition = resolvedType === 'after_fire_reused' ? 'reuse' : 'waste';
-      effects.preparedLeaves = await this.disposePartialConsumedPreparedLeavesInTx(tx, {
+      const disposed = await this.disposePartialConsumedPreparedLeavesInTx(tx, {
         orderId,
         orderItemId,
         organizationId,
@@ -7292,6 +7297,8 @@ export class OrderFlowService {
         unitsBefore: line.quantity,
         afterCommit: effects.preparedStockAfterCommit,
       });
+      effects.preparedLeaves = disposed.leaves;
+      if (disposed.auditId != null) effects.partialDispositionId = disposed.auditId;
     }
 
     const split = splitLineForPartialCancel(line, units);
@@ -7390,14 +7397,14 @@ export class OrderFlowService {
       unitsBefore: number;
       afterCommit: Array<() => void>;
     },
-  ): Promise<ConsumedLeafDisposition[]> {
+  ): Promise<{ leaves: ConsumedLeafDisposition[]; auditId: number | null }> {
     const consumed = await this.kitchenFireService!.findTicketConsumedLeaves(
       tx,
       p.ticketId,
       p.orderItemId,
     );
     const portion = proportionalPartialLeaves(consumed, p.units, p.unitsBefore);
-    if (portion.length === 0) return [];
+    if (portion.length === 0) return { leaves: [], auditId: null };
     const leaves: ConsumedLeafDisposition[] = [];
     for (const part of portion) {
       const locationId =
@@ -7431,7 +7438,8 @@ export class OrderFlowService {
       });
     }
     const requestId = RequestContextService.getRequestId();
-    await tx.audit_logs.create({
+    const audit = await tx.audit_logs.create({
+      select: { id: true },
       data: {
         user_id: RequestContextService.getUserId() ?? null,
         organization_id: p.organizationId,
@@ -7453,7 +7461,7 @@ export class OrderFlowService {
         } as Prisma.InputJsonValue,
       },
     });
-    return leaves;
+    return { leaves, auditId: audit?.id ?? null };
   }
 
   /**
@@ -7599,6 +7607,7 @@ export class OrderFlowService {
       await this.postPreparedDispositionAfterCommit(
         orderId, orderItemId, effects.organizationId, storeId,
         effects.preparedDisposition, effects.preparedLeaves,
+        effects.partialDispositionId,
       );
     }
 

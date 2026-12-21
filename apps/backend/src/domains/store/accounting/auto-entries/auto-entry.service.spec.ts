@@ -123,6 +123,23 @@ describe('D.2 prepared dish disposition reclassification', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('QUI-1333: cada disposición parcial es su propio origen (no la deduplica la de la línea entera)', async () => {
+    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
+      async (_org: number, key: string, description: string, debit: number, credit: number) => ({
+        account_code: key.endsWith('cogs') ? '6135' : '1435', description, debit_amount: debit, credit_amount: credit,
+      }),
+    );
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    await service.onPreparedDishDisposition({
+      order_id: 17, order_item_id: 901, organization_id: 2, store_id: 4,
+      total_cost: 12, disposition: 'reuse', partial_disposition_id: 5501,
+    });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      source_type: 'order_item.prepared_disposition_partial', source_id: 5501,
+    }));
+  });
+
   it('active posting failure records item-scoped retry payload for repair', async () => {
     const failure = { recordFailure: jest.fn().mockResolvedValue(undefined) };
     const service = new AutoEntryService(

@@ -220,6 +220,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
+  'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
   'production.completed': doc('Producción', null),
   'production.sale_cogs': doc('Costo de producción vendida', null),
   'production.sale_waste': doc('Merma de producción', null),
