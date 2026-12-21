@@ -718,9 +718,13 @@ export class StoreEcommerceLayoutComponent {
     return !!this.checkoutSettings()?.require_registration;
   }
 
-  /** «Pedir por WhatsApp» disponible en la barra del carrito. */
+  /**
+   * «Finalizar por WhatsApp» en la barra del carrito: solo con el checkout por
+   * WhatsApp activo Y un número configurado (sin número WhatsApp no se abre).
+   */
   cart_bar_whatsapp_enabled(): boolean {
-    return !!this.checkoutSettings()?.whatsapp_checkout;
+    const checkout = this.checkoutSettings();
+    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
   }
 
   /** QUI-1227 · 13A: impuestos en el detalle del carrito (oculto por defecto). */

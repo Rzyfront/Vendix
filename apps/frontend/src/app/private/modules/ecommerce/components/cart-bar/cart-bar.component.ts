@@ -57,6 +57,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       [itemCount]="itemCount()"
       [total]="total()"
       [ctaLabel]="checkoutLabel()"
+      [ctaShortLabel]="ctaShortLabel()"
       [ctaDisabled]="itemCount() === 0"
       [(detailOpen)]="detailOpen"
       [linesTemplate]="linesTpl"
@@ -131,7 +132,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
           variant="success"
           [fullWidth]="true"
           [disabled]="itemCount() === 0"
-          customClasses="!bg-[#25D366] hover:!bg-[#1da851] !border-[#25D366] !text-white"
+          customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
           (clicked)="closeDetail(); onWhatsapp()"
         >
           <app-icon slot="icon" name="message-circle" [size]="18" />
@@ -142,8 +143,12 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
   `,
   styles: [
     `
+      /* Verde de marca de WhatsApp (tercero, no es token del tema). */
       :host {
         display: block;
+        --wa-green: #25d366;
+        --wa-green-hover: #1da851;
+        --wa-green-shadow: rgba(37, 211, 102, 0.25);
       }
 
       /* WhatsApp en la barra plegada: cuadrado con el ícono en celular
@@ -160,21 +165,21 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
         padding: 0 12px;
         border: 0;
         border-radius: var(--radius-lg, 12px);
-        background: #25d366;
+        background: var(--wa-green);
         color: #fff;
         font: inherit;
         font-size: 15px;
         font-weight: 700;
         white-space: nowrap;
         cursor: pointer;
-        box-shadow: 0 4px 12px rgba(37, 211, 102, 0.25);
+        box-shadow: 0 4px 12px var(--wa-green-shadow);
         transition:
           background-color 0.2s ease,
           transform 0.15s ease;
       }
 
       .cart-bar__wa:hover:not(:disabled) {
-        background: #1da851;
+        background: var(--wa-green-hover);
       }
 
       .cart-bar__wa:active:not(:disabled) {
@@ -275,10 +280,22 @@ export class CartBarComponent {
   readonly taxIncluded = computed<number>(() => cartTaxIncluded(this.cart()));
   readonly itemCount = computed<number>(() => this.cart()?.item_count ?? 0);
 
+  /** Sin sesión en una tienda que exige cuenta: el botón abre el login. */
+  private readonly needsLogin = computed<boolean>(
+    () => !this.isAuthenticated() && this.requiresRegistration(),
+  );
+
   readonly checkoutLabel = computed<string>(() =>
-    !this.isAuthenticated() && this.requiresRegistration()
-      ? 'Iniciar sesión'
-      : 'Pedir',
+    this.needsLogin() ? 'Iniciar sesión' : 'Pedir',
+  );
+
+  /**
+   * Bajo 480 px «Iniciar sesión» pasa a «Entrar» (`aria-label` conserva el
+   * rótulo completo): con el botón de WhatsApp al lado, el total no se corta
+   * en celulares de 360-390 px.
+   */
+  readonly ctaShortLabel = computed<string | null>(() =>
+    this.needsLogin() ? 'Entrar' : null,
   );
 
   readonly lines = computed(() =>

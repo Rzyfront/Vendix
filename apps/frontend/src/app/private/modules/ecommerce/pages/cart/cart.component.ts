@@ -115,9 +115,11 @@ export class CartComponent implements OnInit {
   // `is_whatsapp_loading` eliminado en CP-tienda-checkout-whatsapp: ya no hay
   // POST directo a /whatsapp desde el cart (ver `finalizeViaWhatsApp`).
 
+  /** Misma regla que la barra del carrito: activo Y con número configurado. */
   whatsappEnabled(): boolean {
-    const config = this.tenantFacade.getCurrentDomainConfig();
-    return !!config?.customConfig?.ecommerce?.checkout?.whatsapp_checkout;
+    const checkout =
+      this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce?.checkout;
+    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
   }
 
   /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
