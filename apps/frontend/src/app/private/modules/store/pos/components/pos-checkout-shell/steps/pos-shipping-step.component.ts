@@ -13,7 +13,7 @@ import {
   TemplateRef,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, timeout } from 'rxjs';
+import { Observable, Subscription, shareReplay, tap, timeout } from 'rxjs';
 import {
   FormControl,
   ReactiveFormsModule,
@@ -69,6 +69,7 @@ import { PaymentRequest } from '../../../models/payment.model';
 import type { PaymentLeg } from '../../../../../../../shared/components/payment-collector/payment-collector.model';
 import type { PosPaymentLeg } from '../../../services/pos-payment.service';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
+import { posMethodsRequireLocation } from '../../../../../../../shared/utils/home-delivery-location.util';
 
 /**
  * B11 — el collector emite tramos en camelCase (`PaymentLeg`); el backend
@@ -342,6 +343,22 @@ export class PosShippingStepComponent {
   readonly hasQuotableLocation = computed<boolean>(() =>
     !this.requiresMapPoint() || this.hasResolvedLocation(),
   );
+
+  /**
+   * Hotfix pos-cliente (Rafael, 2026-12-20): «si la tienda tiene tarifa fija,
+   * que no la calcule: que de una vez me diga el valor». Misma regla que la
+   * tienda en línea (`homeDeliveryRequiresLocation`): ningún método de
+   * domicilio activo cobra por distancia. Solo entonces la tarifa se toma de
+   * una cotización ya hecha (precargada con la ciudad de cobertura de la
+   * tienda) sin «Calculando…»; con distancia, nada cambia.
+   */
+  readonly storeFixedRateOnly = computed<boolean>(() =>
+    this.methodsLoaded() && !posMethodsRequireLocation(this.activeShippingMethods()),
+  );
+  /** Cotizaciones de tarifa fija ya resueltas, por destino + carrito. */
+  private readonly fixedQuoteResults = new Map<string, PosShippingOption[]>();
+  /** Cotizaciones de tarifa fija en vuelo (la precarga y el motor comparten una). */
+  private readonly fixedQuoteRequests = new Map<string, Observable<PosShippingOption[]>>();
 
   /** Keep the missing-method reason visible for a delivery address, not only
    * during the short validation flash shown after an attempted charge. */
@@ -697,6 +714,14 @@ export class PosShippingStepComponent {
           lastCustomerStamp = customerStamp;
           this.hydrateShipping();
         } else if (customerId !== lastCustomerId) {
+          // Hotfix pos-cliente — dirección escrita a mano sin cliente (alias o
+          // venta todavía sin cliente): es la del domicilio que se está
+          // tomando, no la de otro cliente, así que el cliente que llega
+          // (p. ej. recién creado, sin libreta) la conserva.
+          const carriedAddress = lastCustomerId == null && customerId != null &&
+            this.addressId() == null && this.address()?.address_line1
+            ? this.address()
+            : null;
           lastCustomerId = customerId;
           lastPreferredAddressId = preferredAddressId;
           lastCustomerStamp = customerStamp;
@@ -721,6 +746,12 @@ export class PosShippingStepComponent {
           // Editando una orden: elegir el cliente por una línea de sede es una
           // elección explícita de dirección, no la "heredada" del cliente previo.
           else if (this.customerChanged()) this.applyPreferredAddress();
+          if (carriedAddress && !original && this.addressId() == null) {
+            this.adoptTypedAddress({
+              ...carriedAddress,
+              phone_number: carriedAddress.phone_number || cart?.customer?.phone || null,
+            });
+          }
         } else if (preferredAddressId !== lastPreferredAddressId) {
           // Mismo cliente, otra sede elegida en el buscador.
           lastPreferredAddressId = preferredAddressId;
@@ -813,6 +844,30 @@ export class PosShippingStepComponent {
       const manual = this.manualCostOverride();
       untracked(() => {
         if ((!original || edited) && !manual) this.calculateShippingCost();
+      });
+    });
+
+    // Hotfix pos-cliente — tarifa fija: la cotización de la ciudad de
+    // cobertura se pide en cuanto se conocen métodos, cobertura y carrito, así
+    // el valor ya está listo al elegir domicilio o dirección.
+    effect(() => {
+      const destination = this.fixedRatePreviewDestination();
+      const items = this.quoteItems();
+      const fixedOnly = this.storeFixedRateOnly();
+      untracked(() => {
+        if (!destination || !items.length || !fixedOnly) return;
+        this.fixedQuote$(destination, items)
+          ?.pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            // Domicilio ya elegido sin dirección: el valor aparece en cuanto llega.
+            next: () => {
+              if (!this.address()?.city && this.fixedRateApplies() && !this.manualCostOverride() &&
+                (!this.originalShipping() || this.hasShippingChanges())) {
+                this.calculateShippingCost();
+              }
+            },
+            error: () => undefined,
+          });
       });
     });
 
@@ -956,7 +1011,7 @@ export class PosShippingStepComponent {
         this.calculatedShippingCost.set(null);
         this.isCalculatingShipping.set(true);
       } else {
-        this.isCalculatingShipping.set(true);
+        this.isCalculatingShipping.set(!this.cachedFixedQuote());
       }
       // Tarifa fija: el punto no cambia el precio, así que la búsqueda de la
       // guardada que siga en vuelo se cancela (su respuesta tardía reabriría
@@ -1042,6 +1097,16 @@ export class PosShippingStepComponent {
 
   onLocationLabelInput(event: Event): void {
     this.locationLabel.set((event.target as HTMLInputElement).value);
+  }
+
+  /**
+   * Hotfix pos-cliente — una dirección escrita (aún sin guardar en la libreta)
+   * pasa al cliente que acaba de llegar: queda en el formulario como dirección
+   * nueva, se cotiza y se guarda en su libreta al cobrar, como cualquier otra.
+   */
+  private adoptTypedAddress(address: AddressPayload): void {
+    this.setAddress(address, null);
+    this.shippingEdited.set(true);
   }
 
   private setAddress(address: AddressPayload | null, id: number | null): void {
@@ -1200,11 +1265,11 @@ export class PosShippingStepComponent {
     this.manualAddressLocating.set(false);
     this.manualCostOverride.set(false);
     this.shippingRateId.set(null);
-    this.isCalculatingShipping.set(!this.isPickupMethod());
+    const payload = this.toAddressPayload(address);
+    this.isCalculatingShipping.set(!this.isPickupMethod() && !this.cachedFixedQuote(payload));
     this.shippingEdited.set(true);
     this.freeAddressEdited.set(false);
     this.addressEditing.set(false);
-    const payload = this.toAddressPayload(address);
     this.setAddress(payload, id);
     this.savedAddressBackfillAllowed = opts?.backfillCoordinates !== false;
     if (this.savedAddressBackfillAllowed) this.ensureSavedAddressCoords(id, payload);
@@ -1256,7 +1321,9 @@ export class PosShippingStepComponent {
     this.address.set(payload);
     this.addressGeocodePrecision.set(payload.geocode_precision ?? null);
     this.addressPinConfirmed.set(!!payload.pin_confirmed);
-    if (!this.manualCostOverride() && !this.isPickupMethod()) this.isCalculatingShipping.set(true);
+    if (!this.manualCostOverride() && !this.isPickupMethod()) {
+      this.isCalculatingShipping.set(!this.cachedFixedQuote(payload));
+    }
     if (formDirty) {
       this.shippingEdited.set(true);
       this.freeAddressEdited.set(this.addressKey(payload) !== this.addressKey(this.initialAddress()));
@@ -1513,7 +1580,11 @@ export class PosShippingStepComponent {
     if (method.type === 'pickup') {
       quote$ = this.shippingService.quotePickupShipping(method.id);
     } else {
-      const a = this.address();
+      // Tarifa fija sin dirección todavía: la ciudad de cobertura de la tienda
+      // ya decide el valor (hotfix pos-cliente), se muestra de una vez.
+      const typed = this.address()?.city ? this.address() : null;
+      const preview = typed ? null : this.fixedRatePreviewForMethod(method);
+      const a = typed ?? preview;
       if (!a?.city) {
         // H1 — sin dirección no queda la cotización de un destino anterior.
         this.resetQuoteResult();
@@ -1527,49 +1598,39 @@ export class PosShippingStepComponent {
         if (!this.manualCostOverride()) this.shippingCost.set(0);
         return;
       }
-      const items = this.cartState()!.items.filter((item) => item.itemType !== 'custom')
-        .map((item) => ({
-          product_id: parseInt(item.product.id), quantity: item.quantity, price: item.totalPrice,
-        }));
-      quote$ = this.shippingService.calculateShipping(items, {
-        country_code: a.country_code || 'CO', city: a.city,
-        state_province: a.state_province || undefined,
-        municipality_code: a.municipality_code || undefined,
-        address_line1: a.address_line1 || undefined,
-        postal_code: a.postal_code || undefined,
-        ...(a.latitude != null && a.longitude != null &&
-          Number.isFinite(a.latitude) && Number.isFinite(a.longitude)
-          ? { latitude: a.latitude, longitude: a.longitude }
-          : {}),
-      });
+      const items = this.quoteItems();
+      const fixed = this.fixedRateApplies(method) ? this.fixedQuoteKey(a, items) : null;
+      const cached = fixed != null ? this.fixedQuoteResults.get(fixed) : undefined;
+      if (cached) {
+        // Hotfix pos-cliente — tarifa fija ya cotizada: sin «Calculando…».
+        this.applyQuoteOptions(method, cached);
+        return;
+      }
+      if (preview) {
+        // La precarga de la ciudad de cobertura sigue en vuelo (o falló): al
+        // llegar se aplica sola; sin ella el valor espera a la dirección.
+        this.resetQuoteResult();
+        return;
+      }
+      quote$ = (fixed != null ? this.fixedQuote$(a, items) : null) ??
+        this.shippingService.calculateShipping(items, {
+          country_code: a.country_code || 'CO', city: a.city,
+          state_province: a.state_province || undefined,
+          municipality_code: a.municipality_code || undefined,
+          address_line1: a.address_line1 || undefined,
+          postal_code: a.postal_code || undefined,
+          ...(a.latitude != null && a.longitude != null &&
+            Number.isFinite(a.latitude) && Number.isFinite(a.longitude)
+            ? { latitude: a.latitude, longitude: a.longitude }
+            : {}),
+        });
     }
 
     this.isCalculatingShipping.set(true);
     quote$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (options) => {
         if (generation !== this.quoteGeneration) return;
-        this.isCalculatingShipping.set(false);
-        // B6 — el backend devuelve TODAS las tarifas del método (zona/tipo
-        // variados), no solo una. Antes `.find` se quedaba con la primera y
-        // descartaba el resto; ahora se conservan todas para el selector y
-        // se preselecciona la tarifa original (si sigue vigente) o la primera.
-        const matches = options.filter((o) => o.method_id === method.id);
-        this.rateOptions.set(matches);
-        if (matches.length > 0) {
-          const original = this.originalShipping();
-          const preferred =
-            original?.shippingRateId != null
-              ? matches.find((o) => (o.rate_id ?? o.id) === original.shippingRateId)
-              : undefined;
-          this.applyRateSelection(preferred ?? matches[0]);
-        } else {
-          this.calculatedShippingCost.set(null);
-          this.shippingRateId.set(null);
-          if (method.type === 'pickup' && !this.manualCostOverride()) this.shippingCost.set(0);
-          this.quoteError.set(method.type === 'pickup'
-            ? 'No hay tarifa activa para recoger en tienda'
-            : `No hay una tarifa disponible para "${method.name}".`);
-        }
+        this.applyQuoteOptions(method, options);
       },
       error: (error) => {
         if (generation !== this.quoteGeneration) return;
@@ -1586,6 +1647,127 @@ export class PosShippingStepComponent {
           : 'No se pudo cotizar el método seleccionado. Intenta de nuevo.'));
       },
     });
+  }
+
+  /** Resultado de una cotización (HTTP o ya resuelta) sobre el método elegido. */
+  private applyQuoteOptions(method: PosShippingMethod, options: PosShippingOption[]): void {
+    this.isCalculatingShipping.set(false);
+    // B6 — el backend devuelve TODAS las tarifas del método (zona/tipo
+    // variados), no solo una. Antes `.find` se quedaba con la primera y
+    // descartaba el resto; ahora se conservan todas para el selector y
+    // se preselecciona la tarifa original (si sigue vigente) o la primera.
+    const matches = options.filter((o) => o.method_id === method.id);
+    this.rateOptions.set(matches);
+    if (matches.length > 0) {
+      const original = this.originalShipping();
+      const preferred =
+        original?.shippingRateId != null
+          ? matches.find((o) => (o.rate_id ?? o.id) === original.shippingRateId)
+          : undefined;
+      this.applyRateSelection(preferred ?? matches[0]);
+    } else {
+      this.calculatedShippingCost.set(null);
+      this.shippingRateId.set(null);
+      if (method.type === 'pickup' && !this.manualCostOverride()) this.shippingCost.set(0);
+      this.quoteError.set(method.type === 'pickup'
+        ? 'No hay tarifa activa para recoger en tienda'
+        : `No hay una tarifa disponible para "${method.name}".`);
+    }
+  }
+
+  // ── Hotfix pos-cliente · tarifa fija inmediata ───────────────────────────
+  /** Líneas del carrito tal como las cotiza el backend. */
+  private quoteItems(): Array<{ product_id: number; quantity: number; price: number }> {
+    return (this.cartState()?.items ?? []).filter((item) => item.itemType !== 'custom')
+      .map((item) => ({
+        product_id: parseInt(item.product.id), quantity: item.quantity, price: item.totalPrice,
+      }));
+  }
+
+  /** El método elegido cotiza tarifa fija y la tienda no cobra por distancia. */
+  private fixedRateApplies(method: PosShippingMethod | null = this.selectedShippingMethod()): boolean {
+    return !!method && method.type !== 'pickup' && method.distance_pricing_enabled === false &&
+      this.storeFixedRateOnly();
+  }
+
+  /**
+   * Destino con el que se cotiza la tarifa fija antes de tener dirección: el
+   * único municipio que cubre la tienda (`address-scope`). Sin cobertura de
+   * un solo municipio el valor depende de la dirección y se espera a ella.
+   */
+  private fixedRatePreviewDestination(): AddressPayload | null {
+    const scope = this.addressScope()?.single_municipality;
+    if (!scope) return null;
+    return {
+      address_line1: null, address_line2: null, city: scope.city,
+      state_province: scope.state_province, country_code: scope.country_code || 'CO',
+      postal_code: null, phone_number: null, latitude: null, longitude: null,
+    };
+  }
+
+  private fixedRatePreviewForMethod(method: PosShippingMethod): AddressPayload | null {
+    return this.fixedRateApplies(method) ? this.fixedRatePreviewDestination() : null;
+  }
+
+  /**
+   * Clave de una cotización de tarifa fija: lo único que la decide es la zona
+   * (país, departamento, ciudad, código postal) y el carrito (tarifas por
+   * monto). La calle y el punto no cambian el valor sin cobro por distancia.
+   */
+  private fixedQuoteKey(
+    a: Pick<AddressPayload, 'city' | 'state_province' | 'country_code' | 'postal_code'>,
+    items: Array<{ product_id: number; quantity: number; price: number }>,
+  ): string {
+    const norm = (value: unknown) => String(value ?? '').trim().toLocaleLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return JSON.stringify([
+      norm(a.country_code || 'CO'), norm(a.state_province), norm(a.city), norm(a.postal_code),
+      items.map((i) => [i.product_id, i.quantity, i.price]),
+    ]);
+  }
+
+  /**
+   * La cotización de tarifa fija ya resuelta para el destino que se va a
+   * cotizar (la dirección dada o la actual; sin ella, la ciudad de cobertura).
+   */
+  private cachedFixedQuote(address: AddressPayload | null = this.address()): PosShippingOption[] | null {
+    if (!this.fixedRateApplies()) return null;
+    const destination = address?.city ? address : this.fixedRatePreviewDestination();
+    if (!destination?.city) return null;
+    return this.fixedQuoteResults.get(this.fixedQuoteKey(destination, this.quoteItems())) ?? null;
+  }
+
+  /** Una sola petición por destino + carrito; su resultado queda en caché. */
+  private fixedQuote$(
+    a: AddressPayload,
+    items: Array<{ product_id: number; quantity: number; price: number }>,
+  ): Observable<PosShippingOption[]> | null {
+    if (!a.city) return null;
+    const key = this.fixedQuoteKey(a, items);
+    const inFlight = this.fixedQuoteRequests.get(key);
+    if (inFlight) return inFlight;
+    if (this.fixedQuoteResults.has(key)) return null;
+    // Mismo cuerpo que cualquier cotización (la calle y un punto marcado
+    // viajan por trazabilidad); el backend no los usa sin cobro por distancia.
+    const request$ = this.shippingService.calculateShipping(items, {
+      country_code: a.country_code || 'CO', city: a.city,
+      state_province: a.state_province || undefined,
+      municipality_code: a.municipality_code || undefined,
+      address_line1: a.address_line1 || undefined,
+      postal_code: a.postal_code || undefined,
+      ...(this.hasCoords(a) ? { latitude: a.latitude!, longitude: a.longitude! } : {}),
+    }).pipe(
+      tap({
+        next: (options) => {
+          this.fixedQuoteResults.set(key, options);
+          this.fixedQuoteRequests.delete(key);
+        },
+        error: () => this.fixedQuoteRequests.delete(key),
+      }),
+      shareReplay({ bufferSize: 1, refCount: false }),
+    );
+    this.fixedQuoteRequests.set(key, request$);
+    return request$;
   }
 
   /** B6 — aplica una tarifa (de la cotización) al costo/impuesto/tarifa activos. */

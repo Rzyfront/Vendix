@@ -4,6 +4,7 @@ import {
   DestroyRef,
   effect,
   inject,
+  Injector,
   input,
   output,
   signal,
@@ -18,7 +19,7 @@ import {
   Validators,
 } from '@angular/forms';
 import { Observable, of, startWith } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, map, switchMap } from 'rxjs/operators';
 
 import {
   ButtonComponent,
@@ -31,6 +32,15 @@ import {
   SettingToggleComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import {
+  AddressFormFieldsComponent,
+  type AddressPayload,
+  type LockedLocation,
+} from '../../../../../../shared/components/address-form-fields/address-form-fields.component';
+import {
+  CustomersService,
+  type CustomerAddressPayload,
+} from '../../../customers/services/customers.service';
 import {
   MARKETING_CONSENT_COPY,
   MARKETING_CONSENT_DEFAULT,
@@ -57,6 +67,7 @@ import { PosCustomerService } from '../../services/pos-customer.service';
 import {
   CreatePosCustomerRequest,
   PosCustomer,
+  PosCustomerAddress,
 } from '../../models/customer.model';
 
 /**
@@ -82,6 +93,7 @@ export type CustomerSelectorView = 'overview' | 'search';
   imports: [
     NgTemplateOutlet,
     ReactiveFormsModule,
+    AddressFormFieldsComponent,
     ButtonComponent,
     DocumentIdentityFieldsComponent,
     IconComponent,
@@ -96,6 +108,8 @@ export class PosCustomerSelectorComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
   private readonly customerService = inject(PosCustomerService);
+  /** Solo se usa al guardar la dirección de un cliente nuevo de domicilio. */
+  private readonly injector = inject(Injector);
   private readonly toastService = inject(ToastService);
 
   // ── Inputs ──────────────────────────────────────────────────────────
@@ -153,6 +167,17 @@ export class PosCustomerSelectorComponent {
   readonly enterPicksHighlighted = input<boolean>(false);
 
   // ── Outputs ─────────────────────────────────────────────────────────
+  /**
+   * Hotfix pos-cliente (Rafael, 2026-12-20): la venta es a domicilio. El
+   * formulario de crear cliente ofrece la dirección de entrega (opcional): al
+   * guardar se crea el cliente, se guarda su dirección y sale con ella como
+   * `preferred_address_id`, así el envío la toma sin otro paso.
+   */
+  readonly deliveryAddress = input<boolean>(false);
+  /** Único municipio que cubre la tienda: la ciudad llega prellenada. */
+  readonly deliveryLockedLocation = input<LockedLocation | null>(null);
+  /** Solo un método por distancia ubica la dirección (y muestra el mapa). */
+  readonly deliveryRequiresLocation = input<boolean>(true);
   readonly customerSelected = output<PosCustomer>();
   readonly customerCleared = output<void>();
   /**
@@ -188,6 +213,18 @@ export class PosCustomerSelectorComponent {
    * salir del paso de creación.
    */
   readonly documentConflict = signal(false);
+
+  // ── Hotfix pos-cliente · dirección de entrega al crear ─────────────
+  /** Último valor del formulario de dirección (null = sin tocar). */
+  readonly deliveryDraft = signal<AddressPayload | null>(null);
+  readonly deliveryDraftValid = signal(false);
+  readonly showDeliveryErrors = signal(false);
+  /** Barrio o referencia → `address_line2` de la dirección. */
+  readonly deliveryRefForm = this.fb.nonNullable.group({ reference: [''] });
+  /** El cajero escribió una dirección: ya no es «sin dirección». */
+  readonly deliveryTyped = computed(() => !!this.deliveryDraft()?.address_line1?.trim());
+  /** Se remonta el formulario de dirección para dejarlo en blanco tras guardar. */
+  readonly deliveryFormKey = signal(0);
 
   // ── Top-suggestions (clientes más frecuentes) ───────────────────────
   /** Top-3 clientes por volumen de órdenes (carga on-init si showTopSuggestions). */
@@ -650,6 +687,14 @@ export class PosCustomerSelectorComponent {
       );
       return of(false);
     }
+    const deliveryAddress = this.pendingDeliveryAddress();
+    if (deliveryAddress === 'invalid') {
+      this.showDeliveryErrors.set(true);
+      this.toastService.info(
+        'Completa la dirección de entrega o déjala en blanco para escribirla después',
+      );
+      return of(false);
+    }
 
     const value = this.form.value;
     const documentIdentity = value.documentIdentity as DocumentIdentityValue | null;
@@ -678,6 +723,14 @@ export class PosCustomerSelectorComponent {
     this.resolving.set(true);
 
     return this.customerService.resolveCustomer(request).pipe(
+      switchMap((result) => {
+        if (!deliveryAddress || (result.document_conflict && this.requiresElectronicInvoicing())) {
+          return of(result);
+        }
+        return this.saveDeliveryAddress(result.customer, deliveryAddress).pipe(
+          map((customer) => ({ ...result, customer })),
+        );
+      }),
       map(
         (result): boolean => {
           const { customer, was_created, was_updated, document_conflict } =
@@ -696,6 +749,7 @@ export class PosCustomerSelectorComponent {
           this.customerSelected.emit(customer);
           this.view.set('overview');
           this.form.reset();
+          this.resetDeliveryAddress();
           this.resolving.set(false);
           if (was_created) {
             this.toastService.success('Cliente creado correctamente');
@@ -720,6 +774,90 @@ export class PosCustomerSelectorComponent {
         return of(false);
       }),
     );
+  }
+
+  onDeliveryAddressChange(address: AddressPayload): void {
+    this.deliveryDraft.set(address);
+  }
+
+  /**
+   * Dirección de entrega que acompaña al cliente nuevo: null sin escribir
+   * (es opcional), 'invalid' si quedó a medias.
+   */
+  private pendingDeliveryAddress(): AddressPayload | null | 'invalid' {
+    if (!this.deliveryAddress() || this.minimalInvoiceMode() || !this.deliveryTyped()) return null;
+    if (!this.deliveryDraftValid()) return 'invalid';
+    const draft = this.deliveryDraft()!;
+    const reference = this.deliveryRefForm.controls.reference.value.trim();
+    return {
+      ...draft,
+      address_line1: draft.address_line1!.trim(),
+      address_line2: reference || draft.address_line2 || null,
+    };
+  }
+
+  /**
+   * Guarda la dirección en la libreta del cliente y lo devuelve con ella
+   * elegida. Si no se puede guardar, el cliente sigue (ya existe) y el
+   * cajero la escribe en el domicilio.
+   */
+  private saveDeliveryAddress(customer: PosCustomer, address: AddressPayload): Observable<PosCustomer> {
+    const phone = address.phone_number || this.form.value.phone?.trim() || customer.phone || null;
+    const dto: CustomerAddressPayload = {
+      address_line_1: address.address_line1 ?? '',
+      city: address.city ?? '',
+      state: address.state_province ?? '',
+      country: address.country_code || 'CO',
+      type: 'shipping',
+      customer_id: customer.id,
+      is_primary: !customer.addresses?.length,
+    };
+    if (address.address_line2) dto.address_line_2 = address.address_line2;
+    if (address.postal_code) dto.postal_code = address.postal_code;
+    if (address.latitude != null) dto.latitude = String(address.latitude);
+    if (address.longitude != null) dto.longitude = String(address.longitude);
+    if (address.municipality_code) dto.municipality_code = address.municipality_code;
+    if (phone) dto.phone_number = phone;
+    return this.injector.get(CustomersService).createCustomerAddress(dto).pipe(
+      map((created) => {
+        const id = Number(created?.id);
+        if (!Number.isInteger(id) || id <= 0) return customer;
+        const saved: PosCustomerAddress = {
+          id,
+          address_line1: dto.address_line_1,
+          address_line2: dto.address_line_2,
+          city: dto.city,
+          state_province: dto.state,
+          postal_code: dto.postal_code,
+          country_code: dto.country,
+          phone_number: phone ?? undefined,
+          latitude: address.latitude,
+          longitude: address.longitude,
+          type: 'shipping',
+          is_primary: !!dto.is_primary,
+          municipality_code: dto.municipality_code ?? null,
+        };
+        return {
+          ...customer,
+          addresses: [...(customer.addresses ?? []).filter((a) => a.id !== id), saved],
+          preferred_address_id: id,
+        };
+      }),
+      catchError(() => {
+        this.toastService.warning(
+          'El cliente quedó creado, pero no se pudo guardar la dirección: escríbela en el domicilio',
+        );
+        return of(customer);
+      }),
+    );
+  }
+
+  private resetDeliveryAddress(): void {
+    this.deliveryDraft.set(null);
+    this.deliveryDraftValid.set(false);
+    this.showDeliveryErrors.set(false);
+    this.deliveryRefForm.reset();
+    this.deliveryFormKey.update((k) => k + 1);
   }
 
   /**
@@ -747,6 +885,7 @@ export class PosCustomerSelectorComponent {
   /** Limpia el form, resultados y vuelve a 'overview'. Los anfitriones lo llaman al cerrar el modal. */
   reset(): void {
     this.form.reset();
+    this.resetDeliveryAddress();
     this.results.set([]);
     this.isSearching.set(false);
     this.searchPerformed.set(false);

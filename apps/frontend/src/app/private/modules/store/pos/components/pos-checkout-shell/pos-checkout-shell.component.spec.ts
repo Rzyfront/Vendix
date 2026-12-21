@@ -213,6 +213,11 @@ class ShippingStub {
   );
   readonly requiresAddress = signal(true);
   readonly addressSummary = signal('Cra 7 # 12-30, Bogotá');
+  // Hotfix pos-cliente — lo que el shell lee para la dirección del cliente nuevo.
+  readonly isPickupMethod = signal(false);
+  readonly addressScope = signal<unknown>(null);
+  readonly requiresMapPoint = signal(false);
+  readonly storeFixedRateOnly = signal(true);
   readonly addressEditing = signal(false);
   readonly addressId = signal<number | null>(31);
   readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
@@ -320,6 +325,9 @@ class CustomerSelectorStub {
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
   readonly enterPicksHighlighted = input(false);
+  readonly deliveryAddress = input(false);
+  readonly deliveryLockedLocation = input<unknown>(null);
+  readonly deliveryRequiresLocation = input(true);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
   readonly searchDismissed = output<void>();

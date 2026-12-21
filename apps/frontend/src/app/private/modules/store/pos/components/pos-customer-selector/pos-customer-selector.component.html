@@ -268,6 +268,40 @@
           ></app-setting-toggle>
         </div>
       </form>
+      <!-- Hotfix pos-cliente: venta a domicilio → la dirección se agrega aquí
+           mismo y queda elegida para la entrega al guardar el cliente. -->
+      @if (deliveryAddress() && !minimalInvoiceMode()) {
+        <section class="delivery-address-block" aria-labelledby="pos-new-customer-delivery-title" data-testid="new-customer-delivery-address">
+          <div class="delivery-address-head">
+            <app-icon name="map-pin" [size]="14"></app-icon>
+            <span id="pos-new-customer-delivery-title" class="delivery-address-title">Dirección de entrega</span>
+            <span class="delivery-address-optional">Opcional</span>
+          </div>
+          @for (key of [deliveryFormKey()]; track key) {
+            <app-address-form-fields
+              [compact]="true"
+              [showPhone]="false"
+              [showErrors]="showDeliveryErrors()"
+              [allowGeolocation]="true"
+              [geocodeAddress]="deliveryRequiresLocation()"
+              [lockedLocation]="deliveryLockedLocation()"
+              [showPostalCode]="false"
+              (addressChange)="onDeliveryAddressChange($event)"
+              (validChange)="deliveryDraftValid.set($event)"
+            ></app-address-form-fields>
+          }
+          <div [formGroup]="deliveryRefForm">
+            <app-input
+              formControlName="reference"
+              label="Barrio o referencia"
+              placeholder="Ej.: Barrio El Prado, casa esquinera"
+              type="text"
+              [size]="'sm'"
+              [maxlength]="120"
+            ></app-input>
+          </div>
+        </section>
+      }
     }
   }
 </div>
