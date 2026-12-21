@@ -84,6 +84,10 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         </span>
       </button>
 
+      <!-- Acción secundaria opcional junto al botón principal (p. ej.
+           «Finalizar por WhatsApp» en la barra del carrito). -->
+      <ng-content select="[barAction]" />
+
       <button
         type="button"
         class="cart-bar__cta"

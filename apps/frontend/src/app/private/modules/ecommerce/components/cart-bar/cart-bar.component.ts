@@ -63,7 +63,25 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       [breakdownTemplate]="breakdownTpl"
       [footerTemplate]="footerTpl"
       (cta)="onCheckout()"
-    />
+    >
+      <!-- Visible sin abrir el detalle: «Finalizar por WhatsApp» junto a
+           «Pedir» (como el pie fijo del carrito antes de la barra única). -->
+      @if (whatsappEnabled()) {
+        <button
+          barAction
+          type="button"
+          class="cart-bar__wa"
+          data-testid="cart-bar-whatsapp"
+          aria-label="Finalizar por WhatsApp"
+          title="Finalizar por WhatsApp"
+          [disabled]="itemCount() === 0"
+          (click)="onWhatsapp()"
+        >
+          <app-icon name="message-circle" [size]="20" />
+          <span class="cart-bar__wa-label">WhatsApp</span>
+        </button>
+      }
+    </app-store-bottom-bar>
 
     <ng-template #linesTpl>
       @for (line of lines(); track line.key) {
@@ -117,7 +135,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
           (clicked)="closeDetail(); onWhatsapp()"
         >
           <app-icon slot="icon" name="message-circle" [size]="18" />
-          Pedir por WhatsApp
+          Finalizar por WhatsApp
         </app-button>
       }
     </ng-template>
@@ -126,6 +144,62 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
     `
       :host {
         display: block;
+      }
+
+      /* WhatsApp en la barra plegada: cuadrado con el ícono en celular
+         angosto (no le quita espacio al total ni a «Pedir»); con rótulo
+         desde 480 px. */
+      .cart-bar__wa {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 48px;
+        min-height: 48px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: var(--radius-lg, 12px);
+        background: #25d366;
+        color: #fff;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 700;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(37, 211, 102, 0.25);
+        transition:
+          background-color 0.2s ease,
+          transform 0.15s ease;
+      }
+
+      .cart-bar__wa:hover:not(:disabled) {
+        background: #1da851;
+      }
+
+      .cart-bar__wa:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+
+      .cart-bar__wa:focus-visible {
+        outline: 2px solid var(--color-ring, var(--color-primary));
+        outline-offset: 2px;
+      }
+
+      .cart-bar__wa:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+        box-shadow: none;
+      }
+
+      .cart-bar__wa-label {
+        display: none;
+      }
+
+      @media (min-width: 480px) {
+        .cart-bar__wa-label {
+          display: inline;
+        }
       }
 
       .sheet-row {
@@ -190,7 +264,7 @@ export class CartBarComponent {
 
   /** Botón principal («Pedir»). */
   readonly checkout = output<void>();
-  /** Botón «Pedir por WhatsApp». */
+  /** Botón «Finalizar por WhatsApp» (barra y cajón). */
   readonly whatsapp = output<void>();
 
   readonly detailOpen = signal(false);
