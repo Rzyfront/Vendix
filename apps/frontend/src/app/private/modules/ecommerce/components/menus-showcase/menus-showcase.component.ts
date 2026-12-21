@@ -146,8 +146,7 @@ export const LOADING_SKELETON_CARDS = 8;
              overlay + botón quick-add flotante, nombre y precio. Sin stepper de
              cantidad — el quick-add agrega qty=1 (o abre el selector si el
              plato tiene variantes o adiciones, igual que el product-card).
-             QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar;
-             el detalle se abre con el ojo. -->
+             Tocar la tarjeta abre el detalle; agregar es solo el botón. -->
         <ng-template #dishCard let-dish="dish">
           <article
             class="dish-card"
@@ -155,14 +154,12 @@ export const LOADING_SKELETON_CARDS = 8;
             [class.dish-card--off]="!dish.is_available_now || !!dish.is_sold_out"
             [class.dish-card--sold-out]="!!dish.is_sold_out"
           >
-            @if (canQuickAdd(dish) || canViewDetail(dish)) {
+            @if (canViewDetail(dish)) {
               <button
                 type="button"
                 class="card-hit"
                 data-testid="dish-card-hit"
                 [attr.aria-label]="dishCardLabel(dish)"
-                [attr.aria-haspopup]="canQuickAdd(dish) && needsSelector(dish) ? 'dialog' : null"
-                [attr.aria-disabled]="canQuickAdd(dish) && quickAddBusy() ? 'true' : null"
                 (click)="onCardClick($event, dish)"
               ></button>
             }
@@ -269,18 +266,6 @@ export const LOADING_SKELETON_CARDS = 8;
                   </span>
                 }
               </div>
-              @if (canViewDetail(dish)) {
-                <a
-                  class="detail-btn"
-                  data-testid="dish-view-detail-btn"
-                  [routerLink]="['/products', dish.product?.slug]"
-                  [attr.aria-label]="'Ver detalle de ' + (dish.product?.name ?? 'el plato')"
-                  title="Ver detalle"
-                  (click)="$event.stopPropagation()"
-                >
-                  <app-icon name="eye" [size]="16" />
-                </a>
-              }
             </div>
           </article>
         </ng-template>
@@ -602,7 +587,7 @@ export const LOADING_SKELETON_CARDS = 8;
         z-index: 1;
       }
 
-      /* QUI-1309: botón que cubre la tarjeta; los controles quedan encima. */
+      /* Botón que cubre la tarjeta y abre el detalle; los controles quedan encima. */
       .card-hit {
         position: absolute;
         inset: 0;
@@ -702,36 +687,6 @@ export const LOADING_SKELETON_CARDS = 8;
         flex-direction: column;
         gap: 0.24rem;
       }
-      /* QUI-1309: ojo «Ver detalle», siempre visible, abajo a la derecha. */
-      .detail-btn {
-        position: absolute;
-        right: 0.6rem;
-        bottom: 0.65rem;
-        z-index: 2;
-        width: 32px;
-        height: 32px;
-        padding: 0;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--color-text-secondary);
-        background: var(--color-surface);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        border-radius: 999px;
-        text-decoration: none;
-        cursor: pointer;
-        transition:
-          color 0.15s ease,
-          border-color 0.15s ease;
-      }
-      .detail-btn:hover {
-        color: var(--color-primary);
-        border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
-      }
-      .detail-btn:focus-visible {
-        outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
-        outline-offset: 2px;
-      }
       .dish-name {
         font-size: var(--fs-sm);
         font-weight: 700;
@@ -746,7 +701,6 @@ export const LOADING_SKELETON_CARDS = 8;
       .dish-price {
         margin-top: auto;
         padding-top: 0.28rem;
-        padding-right: 2.4rem;
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
@@ -836,15 +790,6 @@ export const LOADING_SKELETON_CARDS = 8;
           gap: 0.3rem;
           opacity: 1;
           transform: none;
-        }
-        .detail-btn {
-          right: 0.45rem;
-          bottom: 0.5rem;
-          width: 30px;
-          height: 30px;
-        }
-        .dish-price {
-          padding-right: 2.1rem;
         }
       }
 
@@ -1021,49 +966,25 @@ export class MenusShowcaseComponent implements OnInit {
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
-  /**
-   * QUI-1309: tocar la tarjeta agrega el plato (mismo criterio que el botón).
-   * En la cuenta de mesa por QR no: ahí agregar envía el plato a la cuenta (y
-   * a cocina) sin que el comensal pueda quitarlo, así que el toque abre el
-   * detalle y agregar sigue siendo el botón «Agregar a mi cuenta».
-   */
-  canQuickAdd(item: MenuItem): boolean {
-    return (
-      !!item.product &&
-      item.is_available_now &&
-      !item.is_sold_out &&
-      !this.tableContext.hideDineInPurchase() &&
-      !this.tableContext.isOpenTab()
-    );
-  }
-
-  /** QUI-1309: el detalle se abre con el ojo; un plato agotado no lo ofrece (como antes). */
+  /** Un plato agotado o sin ficha no abre el detalle (como antes). */
   canViewDetail(item: MenuItem): boolean {
     return !item.is_sold_out && !!item.product?.slug;
   }
 
   /** Nombre accesible del botón que cubre la tarjeta. */
   dishCardLabel(item: MenuItem): string {
-    const name = item.product?.name ?? 'el plato';
-    return this.canQuickAdd(item)
-      ? `${this.quickLabel()}: ${name}`
-      : `Ver detalle de ${name}`;
+    return `Ver detalle de ${item.product?.name ?? 'el plato'}`;
   }
 
   /**
-   * QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar. En la
-   * cuenta de mesa por QR, o si el plato no se puede agregar (fuera de
-   * horario, mesa sin compra en línea), abre el detalle como antes.
+   * Tocar la tarjeta (imagen o nombre) abre el detalle del plato. Agregar es
+   * solo el botón «Agregar a la orden» / «Agregar a mi cuenta».
    */
   onCardClick(event: Event, item: MenuItem): void {
-    if (this.canQuickAdd(item)) {
-      this.onQuickAdd(event, item);
-      return;
-    }
     this.onViewDetail(event, item);
   }
 
-  /** QUI-1309: el ojo abre la vista de detalle completa. */
+  /** Abre la vista de detalle completa. */
   onViewDetail(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
     const slug = item.product?.slug;

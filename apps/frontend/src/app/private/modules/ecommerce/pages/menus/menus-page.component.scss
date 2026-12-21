@@ -246,7 +246,7 @@
   z-index: 1;
 }
 
-/* QUI-1309: botón que cubre la tarjeta; los controles quedan encima. */
+/* Botón que cubre la tarjeta y abre el detalle; los controles quedan encima. */
 .card-hit {
   position: absolute;
   inset: 0;
@@ -399,39 +399,6 @@
   gap: 0.24rem;
 }
 
-/* QUI-1309: ojo «Ver detalle», siempre visible, abajo a la derecha. */
-.detail-btn {
-  position: absolute;
-  right: 0.6rem;
-  bottom: 0.65rem;
-  z-index: 2;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-text-secondary, #6b7280);
-  background: var(--color-surface, #fff);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 999px;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    border-color 0.15s ease;
-
-  &:hover {
-    color: var(--color-primary, #2f6f4e);
-    border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
-  }
-
-  &:focus-visible {
-    outline: 2px solid rgba(var(--color-primary-rgb, 59, 130, 246), 0.42);
-    outline-offset: 2px;
-  }
-}
-
 .dish-name {
   font-size: var(--fs-sm, 0.9rem);
   font-weight: 700;
@@ -468,7 +435,6 @@
 .dish-price {
   margin-top: auto;
   padding-top: 0.28rem;
-  padding-right: 2.4rem;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -502,15 +468,6 @@
     gap: 0.3rem;
     opacity: 1;
     transform: none;
-  }
-  .detail-btn {
-    right: 0.45rem;
-    bottom: 0.5rem;
-    width: 30px;
-    height: 30px;
-  }
-  .dish-price {
-    padding-right: 2.1rem;
   }
 
   /* Banda de título compacta en móvil: 40px exactos (box-sizing border-box de

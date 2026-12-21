@@ -128,49 +128,25 @@ export class MenusPageComponent implements OnInit {
     return this.tableContext.isOpenTab() && this.tableContext.isAddingOrder();
   }
 
-  /**
-   * QUI-1309: tocar la tarjeta agrega el plato (mismo criterio que el botón).
-   * En la cuenta de mesa por QR no: ahí agregar envía el plato a la cuenta (y
-   * a cocina) sin que el comensal pueda quitarlo, así que el toque abre el
-   * detalle y agregar sigue siendo el botón «Agregar a mi cuenta».
-   */
-  canQuickAdd(item: MenuItem): boolean {
-    return (
-      !!item.product &&
-      item.is_available_now &&
-      !item.is_sold_out &&
-      !this.tableContext.hideDineInPurchase() &&
-      !this.tableContext.isOpenTab()
-    );
-  }
-
-  /** QUI-1309: el detalle se abre con el ojo; un plato agotado no lo ofrece (como antes). */
+  /** Un plato agotado o sin ficha no abre el detalle (como antes). */
   canViewDetail(item: MenuItem): boolean {
     return !item.is_sold_out && !!item.product?.slug;
   }
 
   /** Nombre accesible del botón que cubre la tarjeta. */
   dishCardLabel(item: MenuItem): string {
-    const name = item.product?.name ?? 'el plato';
-    return this.canQuickAdd(item)
-      ? `${this.quickLabel()}: ${name}`
-      : `Ver detalle de ${name}`;
+    return `Ver detalle de ${item.product?.name ?? 'el plato'}`;
   }
 
   /**
-   * QUI-1309: tocar la tarjeta hace lo mismo que el botón de agregar. En la
-   * cuenta de mesa por QR, o si el plato no se puede agregar (fuera de
-   * horario, mesa sin compra en línea), abre el detalle como antes.
+   * Tocar la tarjeta (imagen o nombre) abre el detalle del plato. Agregar es
+   * solo el botón «Agregar a la orden» / «Agregar a mi cuenta».
    */
   onCardClick(event: Event, item: MenuItem): void {
-    if (this.canQuickAdd(item)) {
-      this.onQuickAdd(event, item);
-      return;
-    }
     this.onViewDetail(event, item);
   }
 
-  /** QUI-1309: el ojo abre la vista de detalle completa. */
+  /** Abre la vista de detalle completa. */
   onViewDetail(event: Event, item: MenuItem): void {
     this.stopCardNav(event);
     const slug = item.product?.slug;

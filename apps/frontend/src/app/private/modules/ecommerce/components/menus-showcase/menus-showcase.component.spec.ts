@@ -469,46 +469,30 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     expect(disabled()).toBe(0);
   });
 
-  it('QUI-1309: la tarjeta del plato es un botón (no un enlace al detalle) y el ojo abre el detalle', async () => {
+  it('tocar la tarjeta del plato abre el detalle: botón «Ver detalle de …» y sin ícono de ojo', async () => {
     await render([makeBigMenu(1, 1, 2)]);
     const el = fixture.nativeElement as HTMLElement;
 
-    const cards = Array.from(el.querySelectorAll('.dish-card'));
-    expect(cards.length).toBe(2);
-    cards.forEach((card) => {
-      expect(card.tagName).toBe('ARTICLE');
-      expect(card.hasAttribute('href')).toBeFalse();
-    });
     const hits = Array.from(el.querySelectorAll<HTMLButtonElement>('[data-testid="dish-card-hit"]'));
     expect(hits.length).toBe(2);
     expect(hits[0].type).toBe('button');
-    expect(hits[0].getAttribute('aria-label')).toBe('Agregar a la orden: Plato 1101');
+    expect(hits[0].getAttribute('aria-label')).toBe('Ver detalle de Plato 1101');
+    expect(hits[0].getAttribute('aria-haspopup')).toBeNull();
     expect(hits[0].children.length).toBe(0);
 
-    const eyes = Array.from(el.querySelectorAll('[data-testid="dish-view-detail-btn"]'));
-    expect(eyes.length).toBe(2);
-    expect(eyes[0].getAttribute('aria-label')).toBe('Ver detalle de Plato 1101');
-    // El ojo es un enlace real (otra pestaña, pulsación larga, rastreable).
-    expect(eyes[0].tagName).toBe('A');
-    expect(eyes[0].getAttribute('href')).toBe('/products/plato-1101');
+    expect(el.querySelectorAll('[data-testid="dish-view-detail-btn"]').length).toBe(0);
+    expect(el.querySelectorAll('.detail-btn').length).toBe(0);
   });
 
-  it('QUI-1309: en la cuenta de mesa, la tarjeta es «Ver detalle» y el botón sigue siendo «Agregar a mi cuenta»', async () => {
+  it('en la cuenta de mesa, la tarjeta es «Ver detalle» y el botón sigue siendo «Agregar a mi cuenta»', async () => {
     const table = { isOpenTab: signal(true), isAddingOrder: signal(false) };
     await render([makeBigMenu(1, 1, 2)], undefined, table);
     const el = fixture.nativeElement as HTMLElement;
     const hit = el.querySelector<HTMLButtonElement>('[data-testid="dish-card-hit"]')!;
     expect(hit.getAttribute('aria-label')).toBe('Ver detalle de Plato 1101');
-    expect(hit.getAttribute('aria-haspopup')).toBeNull();
     expect(el.querySelector('.dish-quick-btn')!.getAttribute('aria-label')).toBe(
       'Agregar a mi cuenta',
     );
-    // La tarjeta no agrega: no se marca ocupada mientras se envía un plato.
-    table.isAddingOrder.set(true);
-    fixture.detectChanges();
-    expect(
-      el.querySelectorAll('[data-testid="dish-card-hit"][aria-disabled="true"]').length,
-    ).toBe(0);
   });
 
   it('«Ver nuestras cartas» lleva a /cartas', async () => {
@@ -650,28 +634,34 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
     expect(component.selectorSlug()).toBeNull();
   });
 
-  it('QUI-1309: tocar la tarjeta de un plato simple agrega y confirma sin abrir el detalle', () => {
+  it('tocar la tarjeta de un plato simple abre el detalle y no agrega', () => {
     component.onCardClick(new Event('click'), makeItem(1));
-    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
-    expect(toastSuccess).toHaveBeenCalledWith('Plato agregado a la orden');
-    expect(router.navigate).not.toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'plato-1']);
+    expect(addProduct).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
-  it('QUI-1309: tocar la tarjeta de un plato con variantes abre el selector en la lista', () => {
+  it('tocar la tarjeta de un plato con variantes abre el detalle, no el selector', () => {
     const item = makeItem(2);
     item.product!.has_variants = true;
     component.onCardClick(new Event('click'), item);
-    expect(component.selectorSlug()).toBe('plato-2');
+    expect(component.selectorSlug()).toBeNull();
     expect(addProduct).not.toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'plato-2']);
+  });
+
+  it('el botón agrega sin abrir el detalle', () => {
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('QUI-1309: un doble toque mientras se agrega no agrega dos veces', () => {
+  it('un doble toque en el botón mientras se agrega no agrega dos veces', () => {
     const pending = new Subject<{ success: boolean }>();
     addProduct.and.returnValue(pending.asObservable());
 
-    component.onCardClick(new Event('click'), makeItem(1));
-    component.onCardClick(new Event('click'), makeItem(1));
+    component.onQuickAdd(new Event('click'), makeItem(1));
+    component.onQuickAdd(new Event('click'), makeItem(1));
     expect(addProduct).toHaveBeenCalledTimes(1);
     expect(component.quickAddBusy()).toBeTrue();
 
@@ -679,64 +669,31 @@ describe('MenusShowcaseComponent — botón «Agregar» de los platos (QUI-1290)
     pending.complete();
     expect(component.quickAddBusy()).toBeFalse();
     expect(toastSuccess).toHaveBeenCalledTimes(1);
-
-    addProduct.and.returnValue(of({ success: true }));
-    component.onCardClick(new Event('click'), makeItem(1));
-    expect(addProduct).toHaveBeenCalledTimes(2);
   });
 
-  it('QUI-1309: si el agregado falla, el plato vuelve a quedar disponible', () => {
+  it('si el agregado falla, el plato vuelve a quedar disponible', () => {
     addProduct.and.returnValue(throwError(() => ({ status: 400, error: { message: 'Sin stock' } })));
-    component.onCardClick(new Event('click'), makeItem(1));
+    component.onQuickAdd(new Event('click'), makeItem(1));
     expect(toastError).toHaveBeenCalled();
     expect(component.quickAddBusy()).toBeFalse();
   });
 
-  it('QUI-1309: abrir el detalle (respaldo de la tarjeta) no agrega', () => {
-    component.onViewDetail(new Event('click'), makeItem(5));
-    expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'plato-5']);
-    expect(addProduct).not.toHaveBeenCalled();
-  });
-
-  it('QUI-1309: plato fuera de horario o mesa sin compra: la tarjeta abre el detalle, no agrega', () => {
-    const offSchedule = makeItem(6, { is_available_now: false });
-    expect(component.dishCardLabel(offSchedule)).toBe('Ver detalle de Plato 6');
-    component.onCardClick(new Event('click'), offSchedule);
-    expect(router.navigate).toHaveBeenCalledWith(['/products', 'plato-6']);
-
-    hideDineInPurchase.set(true);
-    component.onCardClick(new Event('click'), makeItem(7));
-    expect(router.navigate).toHaveBeenCalledWith(['/products', 'plato-7']);
-    expect(addProduct).not.toHaveBeenCalled();
-  });
-
-  it('QUI-1309: cuenta de mesa por QR: la tarjeta abre el detalle y no envía el plato; el botón sí lo agrega', () => {
+  it('cuenta de mesa por QR: la tarjeta abre el detalle y no envía el plato; el botón sí lo agrega', () => {
     isOpenTab.set(true);
     isActive.set(true);
     const simple = makeItem(1);
-    expect(component.canQuickAdd(simple)).toBeFalse();
     expect(component.dishCardLabel(simple)).toBe('Ver detalle de Plato 1');
 
     component.onCardClick(new Event('click'), simple);
     expect(router.navigate).toHaveBeenCalledOnceWith(['/products', 'plato-1']);
     expect(addProduct).not.toHaveBeenCalled();
 
-    // Con algo por elegir, la tarjeta tampoco abre el selector: va al detalle.
-    const withVariants = makeItem(2);
-    withVariants.product!.has_variants = true;
-    component.onCardClick(new Event('click'), withVariants);
-    expect(component.selectorSlug()).toBeNull();
-    expect(router.navigate).toHaveBeenCalledWith(['/products', 'plato-2']);
-    expect(addProduct).not.toHaveBeenCalled();
-
-    // Agregar sigue siendo explícito con «Agregar a mi cuenta».
     component.onQuickAdd(new Event('click'), simple);
     expect(addProduct).toHaveBeenCalledOnceWith(10, 1);
   });
 
-  it('QUI-1309: plato agotado: la tarjeta no agrega ni abre el detalle (como antes)', () => {
+  it('plato agotado: la tarjeta no agrega ni abre el detalle (como antes)', () => {
     const item = { ...makeItem(8), is_sold_out: true } as MenuItem;
-    expect(component.canQuickAdd(item)).toBeFalse();
     expect(component.canViewDetail(item)).toBeFalse();
     component.onCardClick(new Event('click'), item);
     expect(addProduct).not.toHaveBeenCalled();
