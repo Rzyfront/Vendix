@@ -520,6 +520,8 @@ const REQUIRED_COLUMNS = [
   // QUI-1301 — KDS híbrido (20270420100000): toda lectura de tickets de cocina
   // nombra la columna; sin ella el KDS y el envío a cocina dan 500.
   'kitchen_tickets.auto_printed_at',
+  // QUI-1333 (20270421100000): impresión manual de la comanda (híbrida).
+  'kitchen_tickets.manual_printed_at',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',

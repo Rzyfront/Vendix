@@ -256,11 +256,15 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           .filter(Boolean)
           .map((n: string) => `SIN ${n}`);
         // QUI-1333 — solo en la comanda de corrección: lo cancelado ESTA vez
-        // (no el acumulado `cancelled_quantity`, que es lo que ve el KDS).
+        // (no el acumulado `cancelled_quantity`, que es lo que ve el KDS), con
+        // «antes» fijado al cancelar. Un id viejo sin «antes» lo deriva de la
+        // cantidad vigente, como antes.
         const quantityNow = Number(it.quantity || 0);
+        const before = correction?.unitsBefore ?? quantityNow + (correction?.unitsCancelled ?? 0);
+        const left = correction?.unitsBefore != null ? before - correction.unitsCancelled : quantityNow;
         const modifiers = correction
           ? [
-              `CORRECCIÓN: −${correction.unitsCancelled} (antes ×${quantityNow + correction.unitsCancelled}, quedan ×${quantityNow})`,
+              `CORRECCIÓN: −${correction.unitsCancelled} (antes ×${before}, quedan ×${left})`,
               ...exclusionNames,
             ]
           : exclusionNames;
@@ -273,7 +277,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           // `it` es un `kitchen_ticket_item` (include sin select → trae todos
           // los campos), cuyo `variant_label` es el snapshot inmutable al fire.
           variant_attributes: it.variant_label || undefined,
-          quantity: Number(it.quantity || 0),
+          quantity: correction ? left : quantityNow,
           unit_price: 0,
           total_price: 0,
           notes: it.notes || undefined,

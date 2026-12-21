@@ -89,7 +89,7 @@ import {
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize, catchError } from 'rxjs/operators';
+import { switchMap, finalize, catchError, map } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -8344,25 +8344,27 @@ export class OrderDetailsPageComponent {
       body = { ...body, ...partialCancelFields(lineQuantity, units) };
     }
     const partial = units < lineQuantity;
-    const request: Observable<unknown> =
+    // La reversa de una entrega no cancela unidades: sin corrección ni «stale».
+    const request: Observable<{
+      kitchen_correction_document_ids?: string[];
+      item_cancel_stale?: boolean;
+    } | null> =
       target.mode === 'reverse'
-        ? this.http.post(
-            `${environment.apiUrl}/store/orders/${orderId}/flow/items/${target.item.id}/cancel-delivered`,
-            body,
-          )
+        ? this.http
+            .post<unknown>(
+              `${environment.apiUrl}/store/orders/${orderId}/flow/items/${target.item.id}/cancel-delivered`,
+              body,
+            )
+            .pipe(map(() => null))
         : this.ordersFlowService.cancelOrderItem(orderId, target.item.id, body);
     const inFlight =
       target.mode === 'reverse' ? this.reversingItemId : this.cancellingItemId;
     inFlight.set(target.item.id);
     this.cancellationError.set(null);
     request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (response: unknown) => {
+      next: (result) => {
         inFlight.set(null);
         this.closeItemCancellationModal();
-        const result = response as {
-          kitchen_correction_document_ids?: string[];
-          item_cancel_stale?: boolean;
-        } | null;
         // QUI-1333 — petición vieja: no se canceló nada, no se anuncia éxito.
         if (result?.item_cancel_stale) {
           this.toastService.warning('La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.');

@@ -9664,6 +9664,13 @@ export const ErrorCodes = {
     devMessage:
       'Este ítem no admite cancelar solo una parte de sus unidades: cancélalo completo y vuelve a agregar las que sí van.',
   },
+  // QUI-1333 — la cantidad a cancelar de una parcial no es válida para la línea.
+  ORD_ITEM_PARTIAL_CANCEL_QTY_001: {
+    code: 'ORD_ITEM_PARTIAL_CANCEL_QTY_001',
+    httpStatus: 400,
+    devMessage:
+      'La cantidad a cancelar no es válida para este ítem. Actualiza la orden y vuelve a elegir cuántas unidades cancelar.',
+  },
   // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
   ORD_EDIT_CREDIT_PAID_001: {
     code: 'ORD_EDIT_CREDIT_PAID_001',

@@ -14,9 +14,21 @@ import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /**
  * QUI-1333 — `document_id` de la comanda de corrección que arma el backend
- * (`kitchenCorrectionDocumentId`): `"<ticketId>:correction:<ktiId>:<n>"`.
+ * (`kitchenCorrectionDocumentId`): `"<ticketId>:correction:<ktiId>:<n>:<antes>"`
+ * (`<antes>` opcional en ids viejos).
  */
-const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+$/;
+const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+(?::\d+)?$/;
+
+/** Aviso cuando la hoja de corrección no sale: cocina seguiría con el papel viejo. */
+export const KITCHEN_CORRECTION_PRINT_FAILED =
+  'No se pudo imprimir la corrección para cocina. Avísale a cocina las unidades canceladas o reimprime con «Imprimir comanda».';
+
+interface EnqueueOptions {
+  onFailure?: (ticketId: number) => void;
+  /** Se llama solo si la hoja salió (el gateway renderizó un documento). */
+  onPrinted?: (ticketId: number) => void;
+  documentId?: number | string;
+}
 
 /** Mismo criterio que el backend: solo el valor exacto; lo demás es virtual. */
 export function normalizeKitchenMode(raw: unknown): KitchenMode {
@@ -91,7 +103,7 @@ export class KitchenTicketPrintService {
       const fresh = this.collapseForMode(ticketIds).filter(
         (id) => !this.isDuplicateAutoPrint(id),
       );
-      for (const id of fresh) this.enqueue(id, 'automatic', onFailure);
+      for (const id of fresh) this.enqueue(id, 'automatic', { onFailure });
       return;
     }
     if (this.isHybridKitchen() && this.hybridPrintTrigger() === 'on_fire') {
@@ -115,11 +127,12 @@ export class KitchenTicketPrintService {
    * Si la impresora falla, el ticket ya está en preparación; solo se avisa.
    */
   printOnPreparation(ticketId: number): void {
-    this.enqueue(ticketId, 'automatic', () =>
-      this.toast.warning(
-        `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
-      ),
-    );
+    this.enqueue(ticketId, 'automatic', {
+      onFailure: () =>
+        this.toast.warning(
+          `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
+        ),
+    });
   }
 
   /**
@@ -130,28 +143,42 @@ export class KitchenTicketPrintService {
    * esta cancelación con «CORRECCIÓN: −n (antes ×Q, quedan ×K)» y una cabecera
    * de corrección. Sin dedupe contra la comanda original: es otra hoja, no un
    * reintento. Cocina virtual nunca imprime.
+   *
+   * Disparador `'explicit'`: la corrección no depende de que el formato tenga
+   * activa la autoimpresión (cocina ya tiene el papel viejo). Si aun así no
+   * sale ninguna hoja, el cajero ve el aviso.
    */
   printCorrection(documentIds: ReadonlyArray<string | null | undefined> | null | undefined): void {
     if (!documentIds?.length || !this.canPrintTickets()) return;
     for (const documentId of new Set(documentIds)) {
       const match = documentId ? KITCHEN_CORRECTION_DOCUMENT_RE.exec(documentId) : null;
       if (!match || !documentId) continue;
-      this.enqueue(
-        Number(match[1]),
-        'automatic',
-        () =>
-          this.toast.warning(
-            'Se canceló, pero no se pudo imprimir la comanda de corrección. Reimprímela con «Imprimir comanda».',
-          ),
+      this.enqueue(Number(match[1]), 'explicit', {
+        onFailure: () => this.toast.warning(KITCHEN_CORRECTION_PRINT_FAILED),
         documentId,
-      );
+      });
     }
   }
 
-  /** Impresion manual (boton "Imprimir comanda"): siempre imprime. */
+  /**
+   * Impresion manual (boton "Imprimir comanda"): siempre imprime. En híbrida,
+   * QUI-1333: cada comanda que sale deja la marca `manual_printed_at`, así una
+   * cancelación parcial posterior manda su hoja de corrección.
+   */
   printTickets(ticketIds: number[]): void {
     if (!ticketIds?.length) return;
-    for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit');
+    const onPrinted = this.isHybridKitchen()
+      ? (id: number) => this.markManualPrint(id)
+      : undefined;
+    for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit', { onPrinted });
+  }
+
+  private markManualPrint(ticketId: number): void {
+    this.ticketsApi.markManualPrint([ticketId]).subscribe({
+      // La hoja ya salió: si la marca falla, solo se registra.
+      error: (err: unknown) =>
+        console.error('[KitchenTicketPrint] no se pudo marcar la impresión manual', { ticketId, err }),
+    });
   }
 
   private async claimAndPrint(
@@ -168,7 +195,7 @@ export class KitchenTicketPrintService {
       this.reportFailure(ticketIds[0], onFailure);
       return;
     }
-    for (const id of claimed) this.enqueue(id, 'automatic', onFailure);
+    for (const id of claimed) this.enqueue(id, 'automatic', { onFailure });
   }
 
   /**
@@ -184,22 +211,16 @@ export class KitchenTicketPrintService {
     return this.isPhysicalKitchen() ? valid.slice(0, 1) : valid;
   }
 
-  private enqueue(
-    ticketId: number,
-    trigger: PrintTrigger,
-    onFailure?: (ticketId: number) => void,
-    documentId: number | string = ticketId,
-  ): void {
+  private enqueue(ticketId: number, trigger: PrintTrigger, opts: EnqueueOptions = {}): void {
     this.printChain = this.printChain
-      .then(() => this.printOne(ticketId, trigger, onFailure, documentId))
+      .then(() => this.printOne(ticketId, trigger, opts))
       .catch(() => undefined);
   }
 
   private async printOne(
     ticketId: number,
     trigger: PrintTrigger,
-    onFailure?: (ticketId: number) => void,
-    documentId: number | string = ticketId,
+    { onFailure, onPrinted, documentId = ticketId }: EnqueueOptions,
   ): Promise<void> {
     try {
       const result = await this.documentPrint.printViaGateway({
@@ -209,8 +230,13 @@ export class KitchenTicketPrintService {
         trigger,
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
-      // Un resultado con documents 0 en 'automatic' = el comercio no auto-imprime.
-      if (result === null) this.reportFailure(ticketId, onFailure);
+      // Un resultado con documents 0 en 'automatic' = el comercio no
+      // auto-imprime (silencio); en 'explicit' es una hoja que no salió.
+      if (result === null || (trigger === 'explicit' && result.documents === 0)) {
+        this.reportFailure(ticketId, onFailure);
+      } else if (result.documents > 0) {
+        onPrinted?.(ticketId);
+      }
     } catch (err) {
       console.error('[KitchenTicketPrint] fallo la impresion', { ticketId, err });
       this.reportFailure(ticketId, onFailure);

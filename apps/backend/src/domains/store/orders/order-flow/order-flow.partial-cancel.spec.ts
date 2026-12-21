@@ -30,6 +30,8 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     kti?: { status: string; ticketStatus: string } | null;
     kitchenMode?: 'virtual' | 'physical' | 'hybrid';
     autoPrinted?: boolean;
+    manualPrinted?: boolean;
+    deliveryOnly?: boolean;
     options?: Array<{ scope: string }>;
     weight?: number | null;
     stockUnits?: number | null;
@@ -133,7 +135,9 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
       kitchen_ticket_items: {
         findFirst: jest.fn(async ({ where }: any = {}) => {
           const row = superseded && where?.id === superseded.id ? superseded : kti;
-          return row ? { status: row.status, quantity: row.quantity } : null;
+          return row
+            ? { status: row.status, quantity: row.quantity, is_delivery_only: o.deliveryOnly ?? false }
+            : null;
         }),
         findMany: jest.fn(async () =>
           superseded ? [{ id: superseded.id, kitchen_ticket_id: superseded.kitchen_ticket_id }] : [],
@@ -146,7 +150,10 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
         }),
       },
       kitchen_tickets: {
-        findFirst: jest.fn(async () => ({ auto_printed_at: o.autoPrinted ? new Date() : null })),
+        findFirst: jest.fn(async () => ({
+          auto_printed_at: o.autoPrinted ? new Date() : null,
+          manual_printed_at: o.manualPrinted ? new Date() : null,
+        })),
       },
       store_settings: {
         findFirst: jest.fn(async () => ({
@@ -259,6 +266,19 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     expect(ctx.header.tax).toBe(9500 + 1900);
     // Sin cocina no hay comanda de corrección.
     expect(result.kitchen_correction_document_ids).toBeUndefined();
+  });
+
+  it('MINOR-1 · descuento fijo de línea: monto absoluto como el editor (4 → 2 deja el mismo descuento, IVA sobre la base neta)', async () => {
+    const ctx = build();
+    ctx.line.discount_amount = 10000;
+    ctx.line.tax_amount_item = 4275; // (100.000 − 10.000) × 19 % / 4
+    ctx.line.order_item_taxes[0].tax_amount = 17100;
+    await cancel(ctx, 2, 4);
+    expect(ctx.line.quantity).toBe(2);
+    expect(ctx.line.total_price).toBe(50000);
+    expect(ctx.line.discount_amount).toBe(10000); // no 5.000 (proporcional)
+    expect(ctx.line.order_item_taxes[0].tax_amount).toBe(7600); // (50.000 − 10.000) × 19 %
+    expect(ctx.line.tax_amount_item).toBe(3800); // re-tasado como el editor
   });
 
   it('libera la reserva solo de las unidades canceladas (línea sin disparar)', async () => {
@@ -374,10 +394,10 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
   it('comanda de corrección: híbrida ya impresa o física sí; virtual o híbrida sin imprimir no', async () => {
     const kti = { status: 'pending', ticketStatus: 'pending' };
     const hybridPrinted = build({ kti, kitchenMode: 'hybrid', autoPrinted: true });
-    expect(((await cancel(hybridPrinted, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1`]);
+    expect(((await cancel(hybridPrinted, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1:4`]);
 
     const physical = build({ kti, kitchenMode: 'physical' });
-    expect(((await cancel(physical, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1`]);
+    expect(((await cancel(physical, 1, 4)) as any).kitchen_correction_document_ids).toEqual([`${TICKET_ID}:correction:${KTI_ID}:1:4`]);
 
     const virtual = build({ kti, kitchenMode: 'virtual' });
     expect(((await cancel(virtual, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
@@ -386,13 +406,32 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
     expect(((await cancel(hybridNotPrinted, 1, 4)) as any).kitchen_correction_document_ids).toBeUndefined();
   });
 
+  it('MINOR-4 · híbrida con la comanda impresa a mano («Imprimir comanda») también recibe la corrección', async () => {
+    const kti = { status: 'pending', ticketStatus: 'pending' };
+    const manual = build({ kti, kitchenMode: 'hybrid', autoPrinted: false, manualPrinted: true });
+    expect(((await cancel(manual, 1, 4)) as any).kitchen_correction_document_ids).toEqual([
+      `${TICKET_ID}:correction:${KTI_ID}:1:4`,
+    ]);
+    expect(manual.tx.kitchen_tickets.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ select: { auto_printed_at: true, manual_printed_at: true } }),
+    );
+  });
+
+  it('NIT · una fila «Por entregar» (is_delivery_only) no genera comanda de corrección, ni en física', async () => {
+    const ctx = build({ kti: { status: 'pending', ticketStatus: 'pending' }, kitchenMode: 'physical', deliveryOnly: true });
+    const view: any = await cancel(ctx, 1, 4);
+    expect(view.kitchen_correction_document_ids).toBeUndefined();
+    // El KDS igual baja la fila.
+    expect(ctx.kti.quantity).toBe(3);
+  });
+
   it('M1 · la segunda corrección lleva solo lo cancelado esa vez, no el acumulado del KDS', async () => {
     const ctx = build({ kti: { status: 'pending', ticketStatus: 'pending' }, kitchenMode: 'physical' });
     expect(((await cancel(ctx, 1, 4)) as any).kitchen_correction_document_ids).toEqual([
-      `${TICKET_ID}:correction:${KTI_ID}:1`,
+      `${TICKET_ID}:correction:${KTI_ID}:1:4`,
     ]);
     expect(((await cancel(ctx, 2, 3)) as any).kitchen_correction_document_ids).toEqual([
-      `${TICKET_ID}:correction:${KTI_ID}:2`,
+      `${TICKET_ID}:correction:${KTI_ID}:2:3`,
     ]);
     // El KDS sigue mostrando el acumulado «−3 canceladas».
     expect(ctx.kti.cancelled_quantity).toBe(3);
@@ -512,7 +551,7 @@ describe('OrderFlowService — cancelación parcial de unidades (QUI-1333)', () 
   it('parcial sin la cantidad vista se rechaza (un reintento cancelaría de más)', async () => {
     const ctx = build();
     await expect(cancel(ctx, 2, undefined)).rejects.toMatchObject({
-      errorCode: 'TABLE_SESSION_ADD_ITEMS_INVALID',
+      errorCode: 'ORD_ITEM_PARTIAL_CANCEL_QTY_001',
     });
   });
 

@@ -6846,7 +6846,7 @@ export class OrderFlowService {
     if (quantity == null) return null;
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new VendixHttpException(
-        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_QTY_001,
         'La cantidad a cancelar debe ser un número entero mayor que cero',
       );
     }
@@ -6854,7 +6854,7 @@ export class OrderFlowService {
     if (quantity >= lineQuantity) return null;
     if (expectedQuantity == null) {
       throw new VendixHttpException(
-        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_QTY_001,
         'Para cancelar solo una parte de las unidades indica la cantidad actual del ítem (expected_quantity)',
       );
     }
@@ -7243,6 +7243,8 @@ export class OrderFlowService {
         price_unit_quantity: true,
         total_price: true,
         discount_amount: true,
+        tax_rate: true,
+        tax_amount_item: true,
         stock_units_consumed: true,
         weight: true,
         refunded_qty: true,
@@ -7256,7 +7258,7 @@ export class OrderFlowService {
     if (!line || line.quantity !== expectedQuantity) return noop;
     if (!(units >= 1 && units < line.quantity)) {
       throw new VendixHttpException(
-        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_QTY_001,
         `La cantidad a cancelar debe estar entre 1 y ${line.quantity - 1}`,
       );
     }
@@ -7289,6 +7291,8 @@ export class OrderFlowService {
     // (TOCTOU): si cocina avanzó, la decisión de insumos quedó vieja.
     const kti = classification.latestKitchenItem;
     let ticketUnitsCancelled = 0;
+    let ticketUnitsBefore = 0;
+    let ticketRowDeliveryOnly = false;
     if (kti && kti.status !== 'cancelled' && kti.status !== 'delivered') {
       // QUI-892 — un reenvío `remake_dish` deja viva la fila anterior (otro
       // ticket) hasta que la nueva se entrega (`closeSupersededKitchenRows`):
@@ -7312,7 +7316,7 @@ export class OrderFlowService {
       }
       const fresh = await tx.kitchen_ticket_items.findFirst({
         where: { id: kti.id },
-        select: { status: true, quantity: true },
+        select: { status: true, quantity: true, is_delivery_only: true },
       });
       if (!fresh || fresh.status !== kti.status) {
         throw new VendixHttpException(
@@ -7322,6 +7326,8 @@ export class OrderFlowService {
       }
       const keepOnTicket = Math.max(1, fresh.quantity - units);
       ticketUnitsCancelled = fresh.quantity - keepOnTicket;
+      ticketUnitsBefore = fresh.quantity;
+      ticketRowDeliveryOnly = fresh.is_delivery_only === true;
       await tx.kitchen_ticket_items.update({
         where: { id: kti.id },
         data: {
@@ -7404,6 +7410,9 @@ export class OrderFlowService {
           ? { discount_amount: new Prisma.Decimal(split.newDiscount) }
           : {}),
         ...(split.newStockUnits != null ? { stock_units_consumed: split.newStockUnits } : {}),
+        ...(split.newTaxAmountItem != null
+          ? { tax_amount_item: new Prisma.Decimal(split.newTaxAmountItem) }
+          : {}),
         updated_at: new Date(),
       },
     });
@@ -7434,22 +7443,29 @@ export class OrderFlowService {
     await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
 
     // Comanda de corrección: cocina física (siempre en papel) o híbrida cuyo
-    // ticket ya salió impreso. Virtual solo ve el SSE.
-    if (effects.updatedTicketId != null) {
+    // ticket ya salió impreso, solo o a mano. Virtual solo ve el SSE. Una fila
+    // «Por entregar» (`is_delivery_only`) no es un plato de cocina: sin hoja.
+    if (effects.updatedTicketId != null && !ticketRowDeliveryOnly) {
       const mode = await resolveKitchenMode(tx, order.store_id);
       let printed = mode === 'physical';
       if (mode === 'hybrid') {
         const ticket = await tx.kitchen_tickets.findFirst({
           where: { id: effects.updatedTicketId },
-          select: { auto_printed_at: true },
+          select: { auto_printed_at: true, manual_printed_at: true },
         });
-        printed = ticket?.auto_printed_at != null;
+        printed = ticket?.auto_printed_at != null || ticket?.manual_printed_at != null;
       }
-      // Solo el plato afectado y lo cancelado ahora: la hoja no repite
-      // correcciones viejas ni el acumulado de `cancelled_quantity`.
+      // Solo el plato afectado y lo cancelado ahora, con «antes/quedan»
+      // fijados al cancelar (no al imprimir): la hoja no se corre si entra
+      // otra cancelación antes de imprimir.
       if (printed && kti && ticketUnitsCancelled > 0) {
         effects.correctionDocumentIds = [
-          kitchenCorrectionDocumentId(effects.updatedTicketId, kti.id, ticketUnitsCancelled),
+          kitchenCorrectionDocumentId(
+            effects.updatedTicketId,
+            kti.id,
+            ticketUnitsCancelled,
+            ticketUnitsBefore,
+          ),
         ];
       }
     }

@@ -344,6 +344,23 @@ export class KitchenFireController {
     return this.responseService.success({ ticket_ids }, 'Comandas por imprimir');
   }
 
+  /**
+   * QUI-1333 — el equipo imprimió la comanda a mano («Imprimir comanda»):
+   * marca `manual_printed_at`. En híbrida, una cancelación parcial posterior
+   * sabe así que cocina tiene el papel y genera la hoja de corrección. Mismos
+   * permisos que el reclamo de impresión.
+   */
+  @Post('tickets/print-mark')
+  @Permissions(
+    'store:kitchen_fire:create',
+    'store:kitchen_fire:resend',
+    'store:kitchen_fire:update',
+  )
+  async markTicketPrinted(@Body() dto: ClaimKitchenTicketPrintDto) {
+    const ticket_ids = await this.kitchenFireService.markManualPrint(dto.ticket_ids);
+    return this.responseService.success({ ticket_ids }, 'Comandas marcadas como impresas');
+  }
+
   @Post('tickets/:id/start')
   @Permissions('store:kitchen_fire:update')
   async startTicket(

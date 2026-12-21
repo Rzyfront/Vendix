@@ -15497,6 +15497,10 @@ model kitchen_tickets {
   /// idempotencia (`WHERE auto_printed_at IS NULL`): una vez por ticket. La
   /// reimpresión manual no la toca.
   auto_printed_at DateTime?               @db.Timestamp(6)
+  /// QUI-1333 — primera impresión MANUAL («Imprimir comanda») de la comanda.
+  /// Con `auto_printed_at`, dice si cocina tiene la comanda en papel (híbrida)
+  /// y debe recibir la hoja de corrección de una cancelación parcial.
+  manual_printed_at DateTime?             @db.Timestamp(6)
   created_at    DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at    DateTime?                 @default(now()) @db.Timestamp(6)
 

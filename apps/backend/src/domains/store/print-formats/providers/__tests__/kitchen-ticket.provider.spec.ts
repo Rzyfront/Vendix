@@ -246,6 +246,15 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×4, quedan ×3)']);
   });
 
+  it('QUI-1333 NIT: «antes/quedan» salen del id fijado al cancelar, aunque después entre otra cancelación', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    // Se canceló 1 de 5 (quedaban 4); antes de imprimir otra cancelación bajó el plato 2 a 3.
+    const data = await provider.fetchDocumentData(3, '1:correction:2:1:5');
+    expect(data.items.map((it) => it.product_name)).toEqual(['Plato 2']);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −1 (antes ×5, quedan ×4)']);
+    expect(data.items[0].quantity).toBe(4);
+  });
+
   it('QUI-1333 M1: un plato ya cancelado entero no sale en la hoja de corrección', async () => {
     const { provider } = build({ ticket: correctionTicket() });
     const data = await provider.fetchDocumentData(3, '1:correction:4:1');
