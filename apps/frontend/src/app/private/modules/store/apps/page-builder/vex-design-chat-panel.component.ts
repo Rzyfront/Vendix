@@ -705,7 +705,9 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
             aria-label="Enviar a Vex"
             data-testid="vex-design-send"
           >
-            <app-icon name="send" [size]="14" />
+            @if (!streaming()) {
+              <app-icon name="send" [size]="14" slot="icon"></app-icon>
+            }
           </app-button>
         </div>
       </form>

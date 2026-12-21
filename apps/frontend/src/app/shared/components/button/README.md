@@ -13,12 +13,24 @@ Boton configurable con variantes de estilo, tamanos y estados de carga.
   Accion
 </app-button>
 
-<!-- Icono a la derecha del texto (flechas de «Ver más»): iconPosition="right" -->
-<app-button variant="primary" size="sm" iconPosition="right">
-  <app-icon name="arrow-right" [size]="16" slot="icon" />
-  Ver todas
+<!-- Icono a la derecha (flechas de «Siguiente», «Ver todas»…) -->
+<app-button variant="primary" iconPosition="right">
+  <app-icon name="arrow-right" [size]="16" slot="icon"></app-icon>
+  Siguiente
 </app-button>
 
+<!-- Solo icono: siempre con ariaLabel -->
+<app-button variant="ghost" size="sm" ariaLabel="Eliminar">
+  <app-icon name="trash-2" [size]="16" slot="icon"></app-icon>
+</app-button>
+```
+
+> El icono va SIEMPRE con `slot="icon"`. Un `<app-icon>` metido en el texto
+> (sin slot) no es el contrato: el componente lo mantiene en la misma linea
+> como red de seguridad, pero pierde el gap, `iconPosition` y el truncado.
+> Nada de CSS suelto (`mr-*`, `order`, `flex-row-reverse`) para mover iconos.
+
+```html
 <!-- Loading -->
 <app-button variant="primary" [loading]="true" [showTextWhileLoading]="true"> Procesando... </app-button>
 
@@ -78,6 +90,7 @@ skill `vendix-ai-style` para tokens (`--vx-ai-*`) y el resto de clases
 | `showTextWhileLoading` | `boolean`                         | `false`   | Mantiene el texto visible durante loading                                                                                |
 | `fullWidth`            | `boolean`                         | `false`   | Ocupa todo el ancho disponible                                                                                           |
 | `customClasses`        | `string`                          | `''`      | Clases CSS adicionales                                                                                                   |
+| `iconPosition`         | `'left' \| 'right'`               | `left`    | Lado del icono (`slot="icon"`) respecto al texto                                                                        |
 | `ariaLabel`            | `string`                          | `''`      | Nombre accesible para botones cuyo texto no es visible                                                                   |
 | `ariaPressed`          | `boolean \| null`                 | -         | Estado de botón toggle; se refleja en el `<button>` interno                                                              |
 

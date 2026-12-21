@@ -138,12 +138,12 @@
             @if (removeBlockedReason(item); as reason) {
               <app-tooltip class="shrink-0" [content]="reason" size="sm" position="top" color="default">
                 <app-button class="[&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" [disabled]="true" [ariaLabel]="reason" [attr.data-testid]="'remove-' + item.id">
-                  <app-icon name="trash-2" [size]="14" class="text-text-secondary" />
+                  <app-icon name="trash-2" [size]="14" class="text-text-secondary" slot="icon"></app-icon>
                 </app-button>
               </app-tooltip>
             } @else {
               <app-button class="shrink-0 [&_button]:min-h-10 [&_button]:min-w-10 sm:[&_button]:min-h-0 sm:[&_button]:min-w-0" variant="ghost" size="sm" (clicked)="requestRemove(item)" ariaLabel="Eliminar ítem" [attr.data-testid]="'remove-' + item.id">
-                <app-icon name="trash-2" [size]="14" class="text-error" />
+                <app-icon name="trash-2" [size]="14" class="text-error" slot="icon"></app-icon>
               </app-button>
             }
           }
