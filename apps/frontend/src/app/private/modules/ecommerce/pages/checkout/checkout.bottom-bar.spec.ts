@@ -4,7 +4,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
-import { of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CountryService } from '../../../../../services/country.service';
@@ -16,9 +16,12 @@ import { CheckoutService } from '../../services/checkout.service';
 import { CheckoutComponent } from './checkout.component';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 import {
+  GUEST_CONTACT_STORAGE_KEY,
   GUEST_DRAFT_STORAGE_KEY,
+  readGuestContact,
   readGuestDraft,
 } from '../../utils/guest-contact-memory.util';
+import { StoreUiService } from '../../services/store-ui.service';
 
 const line = (over: Record<string, unknown> = {}): CartItem =>
   ({
@@ -752,6 +755,149 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     });
 
     /**
+     * r6 m2 — Como comprador que ya tocó WhatsApp y el pedido se está
+     * creando, quiero que un segundo toque (en esta pantalla o en la barra
+     * del carrito, aunque sea otra instancia) no cree otro pedido.
+     */
+    it('r6 m2 · con un pedido por WhatsApp en vuelo en otra instancia, el toque no crea otra orden', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      spyOn(window, 'open').and.returnValue({} as Window);
+      withShipping(0);
+      const storeUi = TestBed.inject(StoreUiService);
+      storeUi.setWhatsappOrderInFlight(true);
+      await settle();
+
+      cmp.continueViaWhatsapp();
+      barWa()!.click();
+      await settle();
+      expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+
+      storeUi.setWhatsappOrderInFlight(false);
+      cmp.continueViaWhatsapp();
+      await settle();
+      expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('r6 m2 · el pedido directo del checkout marca «en curso» en el servicio mientras vuela y lo libera al terminar', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      spyOn(window, 'open').and.returnValue({} as Window);
+      const storeUi = TestBed.inject(StoreUiService);
+      let respond!: () => void;
+      whatsappCheckoutSpy.and.returnValue(
+        new Observable((sub) => {
+          respond = () => {
+            sub.next({ success: true, data: { order_id: 77, order_number: 'ORD-0077', total: 0, items: [] } });
+            sub.complete();
+          };
+        }),
+      );
+      withShipping(0);
+      cmp.continueViaWhatsapp();
+      await settle();
+      expect(storeUi.whatsappOrderInFlight()).toBeTrue();
+      expect(storeUi.whatsappDirectBusy()).toBeTrue();
+      cmp.continueViaWhatsapp();
+      expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+
+      respond();
+      await settle();
+      expect(storeUi.whatsappOrderInFlight()).toBeFalse();
+    });
+
+    it('r6 m2 · si el pedido falla también se libera el «en curso»', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      whatsappCheckoutSpy.and.returnValue(throwError(() => ({ error: { message: 'falló' } })));
+      withShipping(0);
+      cmp.continueViaWhatsapp();
+      await settle();
+      expect(TestBed.inject(StoreUiService).whatsappOrderInFlight()).toBeFalse();
+    });
+
+    /**
+     * r6 m3 — Como invitado en un equipo compartido, quiero que mis datos
+     * solo se recuerden cuando de verdad hice un pedido en una tienda con
+     * WhatsApp, no al avanzar del paso 1.
+     */
+    describe('r6 m3 · cuándo se recuerda el contacto del invitado', () => {
+      beforeEach(() => localStorage.removeItem(GUEST_CONTACT_STORAGE_KEY));
+      afterEach(() => localStorage.removeItem(GUEST_CONTACT_STORAGE_KEY));
+
+      it('«Continuar» del paso 1 NO guarda los datos', async () => {
+        await render([line()], { whatsapp: waOn });
+        const form = cmp.guestForm()!;
+        spyOn(form, 'validate').and.returnValue(true);
+        spyOn(form, 'value').and.returnValue({ first_name: 'Ana', last_name: 'Paz', phone: '3001112233' });
+        expect(cmp.collectGuestData()).toBeTrue();
+        expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+      });
+
+      it('al crear con éxito el pedido por WhatsApp sí se recuerdan', async () => {
+        await render([line()], { whatsapp: waOn });
+        spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+        spyOn(window, 'open').and.returnValue({} as Window);
+        spyOn(cmp, 'collectGuestData').and.callFake(() => {
+          (cmp as unknown as { guest_checkout_data: unknown }).guest_checkout_data = {
+            first_name: 'Ana', last_name: 'Paz', phone: '3001112233',
+          };
+          return true;
+        });
+        withShipping(0);
+        cmp.continueViaWhatsapp();
+        await settle();
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        expect(readGuestContact()).toEqual(
+          jasmine.objectContaining({ first_name: 'Ana', phone: '3001112233' }),
+        );
+      });
+
+      it('si el pedido falla no se recuerda nada', async () => {
+        await render([line()], { whatsapp: waOn });
+        whatsappCheckoutSpy.and.returnValue(throwError(() => ({ error: { message: 'falló' } })));
+        spyOn(cmp, 'collectGuestData').and.callFake(() => {
+          (cmp as unknown as { guest_checkout_data: unknown }).guest_checkout_data = {
+            first_name: 'Ana', last_name: 'Paz', phone: '3001112233',
+          };
+          return true;
+        });
+        withShipping(0);
+        cmp.continueViaWhatsapp();
+        await settle();
+        expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+      });
+
+      it('tienda sin WhatsApp: aunque el pedido salga, no se recuerda', async () => {
+        await render([line()]);
+        (cmp as unknown as { guest_checkout_data: unknown }).guest_checkout_data = {
+          first_name: 'Ana', last_name: 'Paz', phone: '3001112233',
+        };
+        (cmp as unknown as { rememberGuestAfterOrder: () => void }).rememberGuestAfterOrder();
+        expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+      });
+    });
+
+    it('r6 n2 · mientras se crea el pedido por WhatsApp, sus botones (barra y escritorio) muestran carga', async () => {
+      await render([line()], { whatsapp: waOn });
+      cmp.step.set(cmp.paymentStep);
+      await settle();
+      expect(barWa()!.getAttribute('aria-busy')).toBeNull();
+
+      cmp.whatsapp_fallback_submitting.set(true);
+      await settle();
+      expect(barWa()!.getAttribute('aria-busy')).toBe('true');
+      expect(barWa()!.disabled).toBeTrue();
+      const desk = deskWa()!.querySelector('button') as HTMLButtonElement;
+      expect(desk.disabled).toBeTrue();
+      expect(desk.querySelector('svg.animate-spin')).withContext('escritorio en carga').not.toBeNull();
+
+      cmp.whatsapp_fallback_submitting.set(false);
+      cmp.is_submitting.set(true);
+      await settle();
+      expect(barWa()!.getAttribute('aria-busy')).toBe('true');
+    });
+
+    /**
      * PR #2011 r3 M1/M2 — Como comprador con sesión y dos direcciones
      * guardadas, quiero que «Continuar por WhatsApp» use la que elegí (no la
      * principal), y que si aún no hay tarifa de envío el pedido diga «Envío
@@ -762,11 +908,13 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         id: 7, address_line1: 'Calle Principal 1', address_line2: null,
         city: 'Bogotá', state_province: 'Cundinamarca', country_code: 'CO',
         phone_number: '3000000001', is_primary: true, type: 'shipping',
+        latitude: 4.65, longitude: -74.05,
       };
       const CHOSEN = {
         id: 8, address_line1: 'Carrera Elegida 99', address_line2: 'Apto 2',
         city: 'Chía', state_province: 'Cundinamarca', country_code: 'CO',
         phone_number: '3000000002', is_primary: false, type: 'shipping',
+        latitude: 4.86, longitude: -74.03,
       };
       let openSpy: jasmine.Spy;
       let refreshQuote: jasmine.Spy;
@@ -890,21 +1038,135 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(cmp.error_message()).toContain('No pudimos calcular el envío');
       });
 
-      it('r4 n3 · recoger sin método cotizado: viaja el método de retiro de la tienda', async () => {
+      /**
+       * r6 M1 — Como comprador en una tienda que cobra el domicilio por
+       * distancia, si escribí la dirección pero no marqué el punto en el
+       * mapa, al tocar «Continuar por WhatsApp» quiero que me pida marcar el
+       * punto (como «Continuar»), en vez de crear un pedido con un envío
+       * calculado sobre una ubicación aproximada.
+       */
+      const typeNewAddress = (coords: { latitude: number; longitude: number } | null) => {
+        cmp.use_new_address.set(true);
+        cmp.address_form.patchValue({
+          address_line1: 'Carrera 7 # 3-40',
+          phone_number: '3001234567',
+          latitude: coords?.latitude ?? null,
+          longitude: coords?.longitude ?? null,
+        });
+        (cmp as unknown as { bumpCoordsVersion: () => void }).bumpCoordsVersion();
+      };
+
+      it('r6 M1 · domicilio por distancia con dirección escrita sin punto: no cotiza, no crea la orden y pide marcar el punto', async () => {
+        await setup({ shipping: false });
+        typeNewAddress(null);
+        cmp.step.set(cmp.paymentStep);
+        await settle();
+        expect(cmp.address_form.valid).withContext('dirección escrita completa').toBeTrue();
+        expect(cmp.hasQuotableLocation()).toBeFalse();
+
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(refreshQuote).not.toHaveBeenCalled();
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.step()).toBe(1);
+        expect(cmp.error_message()).toBe(
+          'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.',
+        );
+        expect(cmp.mapHighlight()).toBeTrue();
+      });
+
+      it('r6 M1 · la misma dirección con el punto marcado: cotiza y crea la orden como siempre', async () => {
+        await setup({ shipping: false });
+        typeNewAddress({ latitude: 4.6, longitude: -74.08 });
+        refreshQuote.and.callFake(async (key: string) => {
+          cmp.selected_shipping_method_id = 2;
+          cmp.selected_shipping_option_id = 21;
+          quoteKey().set(key);
+        });
+        await settle();
+        expect(cmp.hasQuotableLocation()).toBeTrue();
+
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(refreshQuote).toHaveBeenCalledTimes(1);
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        const request = whatsappCheckoutSpy.calls.mostRecent().args[0];
+        expect(request).toEqual(
+          jasmine.objectContaining({ shipping_method_id: 2, shipping_rate_id: 21 }),
+        );
+        expect(request.shipping_address).toEqual(
+          jasmine.objectContaining({ address_line1: 'Carrera 7 # 3-40' }),
+        );
+      });
+
+      it('r6 M1 · tienda de tarifa fija: la dirección escrita sin punto sí cotiza (no pide el mapa)', async () => {
         await setup({ shipping: false });
         cmp.delivery_options.set([
-          { method_id: 1, method_name: 'Domicilio', delivery_type: 'home_delivery' },
-          { method_id: 5, method_name: 'Recoger', delivery_type: 'pickup' },
+          { method_id: 2, method_name: 'Domicilio', delivery_type: 'home_delivery', requires_location: false },
         ]);
+        typeNewAddress(null);
+        refreshQuote.and.callFake(async (key: string) => {
+          cmp.selected_shipping_method_id = 2;
+          cmp.selected_shipping_option_id = 21;
+          quoteKey().set(key);
+        });
+        await settle();
+
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(refreshQuote).toHaveBeenCalledTimes(1);
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+      });
+
+      /**
+       * r6 m1 — Como comprador que elige «Recoger», quiero que el pedido por
+       * WhatsApp lleve la tarifa del retiro si la tienda la cobra, y que si
+       * no se puede cargar el retiro me lo diga en vez de crear el pedido
+       * sin ella.
+       */
+      it('r6 m1 · recoger sin método cotizado: cotiza el retiro (como «Continuar») y viaja su método y tarifa', async () => {
+        await setup({ shipping: false });
         cmp.selected_delivery.set('pickup');
         cmp.selected_shipping_method_id = null;
+        const pickupQuote = spyOn(cmp, 'preparePickupQuote' as never).and.callFake((async () => {
+          cmp.selected_shipping_method_id = 5;
+          cmp.selected_shipping_option_id = 55;
+        }) as never);
         await settle();
         cmp.continueViaWhatsapp();
         await settle();
 
+        expect(pickupQuote).toHaveBeenCalledTimes(1);
         expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
-        expect(whatsappCheckoutSpy.calls.mostRecent().args[0].shipping_method_id).toBe(5);
-        expect(whatsappCheckoutSpy.calls.mostRecent().args[0].shipping_address_id).toBeUndefined();
+        const request = whatsappCheckoutSpy.calls.mostRecent().args[0];
+        expect(request).toEqual(
+          jasmine.objectContaining({ shipping_method_id: 5, shipping_rate_id: 55 }),
+        );
+        expect(request.shipping_address_id).toBeUndefined();
+      });
+
+      it('r6 m1 · recoger y el retiro no se puede cargar: avisa y NO crea la orden', async () => {
+        await setup({ shipping: false });
+        cmp.selected_delivery.set('pickup');
+        cmp.selected_shipping_method_id = null;
+        cmp.delivery_options.set([
+          { method_id: 5, method_name: 'Recoger', delivery_type: 'pickup' },
+        ]);
+        spyOn(cmp, 'preparePickupQuote' as never).and.callFake((async () => {
+          cmp.error_message.set('No pudimos cargar el retiro en tienda. Intenta de nuevo.');
+        }) as never);
+        await settle();
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.step()).toBe(1);
+        expect(cmp.error_message()).toBe('No pudimos cargar el retiro en tienda. Intenta de nuevo.');
       });
 
       for (const coverage of ['none', 'pickup_only'] as const) {

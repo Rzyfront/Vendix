@@ -41,6 +41,7 @@ import {
 } from '@angular/forms';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { CartService, Cart, CartItem } from '../../services/cart.service';
+import { StoreUiService } from '../../services/store-ui.service';
 import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import {
   OrderLineItemComponent,
@@ -167,6 +168,10 @@ const PLAN_NEEDS_BOOKING_MESSAGE =
 /** PR #2011 r5 m1: pedido por WhatsApp a una dirección sin envío. */
 const WHATSAPP_NO_COVERAGE_MESSAGE =
   'Sin cobertura de envío a esa dirección: elige Recoger en tienda o cambia la dirección.';
+
+/** Domicilio por distancia sin punto: «Continuar» y el pedido directo (r6 M1). */
+const LOCATION_REQUIRED_MESSAGE =
+  'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.';
 
 const UNLOCATED_ADDRESS_WARNING =
   'No pudimos ubicar tu dirección automáticamente. Marca tu ubicación en el mapa para calcular la tarifa de envío.';
@@ -618,6 +623,14 @@ export class CheckoutComponent implements OnInit {
     () => this.canUseWhatsappFallback() && !this.is_whatsapp_channel(),
   );
 
+  /**
+   * r6 n2: el pedido por WhatsApp se está creando (o recotizando antes de
+   * crearlo): los botones «Continuar por WhatsApp» muestran carga.
+   */
+  readonly whatsappSubmitting = computed<boolean>(
+    () => this.is_submitting() || this.whatsapp_fallback_submitting(),
+  );
+
   // Wompi Widget
   readonly isWompiPayment = signal(false);
   readonly wompiWidgetLoading = signal(false);
@@ -912,6 +925,7 @@ export class CheckoutComponent implements OnInit {
   // originating product-card has already routed via the mesa chokepoint.
   private tableContext = inject(TableContextService);
   private booking_service = inject(EcommerceBookingService);
+  private store_ui = inject(StoreUiService);
   /**
    * QUI-1227 (decisión 12): los datos del comprador sin cuenta se piden en
    * el paso 1 del checkout (`app-guest-checkout-form`), sin ventana. Se leen
@@ -3781,7 +3795,10 @@ export class CheckoutComponent implements OnInit {
     if (
       !this.canSwitchToWhatsapp() ||
       this.is_submitting() ||
-      this.whatsapp_fallback_submitting()
+      this.whatsapp_fallback_submitting() ||
+      // r6 m2: otra instancia (p. ej. la barra del carrito) ya tiene una
+      // orden por WhatsApp en vuelo.
+      this.store_ui.whatsappOrderInFlight()
     ) {
       return;
     }
@@ -3837,11 +3854,14 @@ export class CheckoutComponent implements OnInit {
    * Arma el pedido directo con lo ya llenado. La orden sale SIEMPRE con la
    * entrega que eligió el comprador (PR #2011 r3 M1/M2):
    * - Domicilio: exige dirección (la guardada elegida viaja por id, la nueva
-   *   en línea) y el servidor cotiza el envío hasta ESA dirección. Si aún no
-   *   hay tarifa (p. ej. por distancia sin ubicar), la orden se crea con
-   *   «envío por asignar» y el chat dice «Envío por definir» y «Total (sin
-   *   envío)»: nunca un total que parezca final sin el domicilio.
-   * - Recoger: viaja el método de retiro.
+   *   en línea) y el servidor cotiza el envío hasta ESA dirección. En una
+   *   tienda por distancia sin punto marcado NO se cotiza ni se crea la
+   *   orden: vuelve al paso 1 y pide marcar el punto (r6 M1, mismo gate que
+   *   «Continuar»). Si con punto la tarifa aún no se puede saber, la orden
+   *   se crea con «envío por asignar» y el chat dice «Envío por definir» y
+   *   «Total (sin envío)»: nunca un total que parezca final sin el domicilio.
+   * - Recoger: viaja el método y la tarifa de retiro (se cotiza si falta; si
+   *   no se puede, no se crea la orden — r6 m1).
    * - Sin modo de entrega elegido: se pide antes de crear la orden.
    *
    * r4 m1: como «Continuar» (`nextStep`), si la dirección cambió desde la
@@ -3867,6 +3887,17 @@ export class CheckoutComponent implements OnInit {
       if (!this.hasDeliveryAddress()) {
         this.step.set(1);
         this.guideToMissingAddress();
+        return;
+      }
+      // r6 M1 (regla del dueño): sin punto en el mapa no se cotiza. Mismo
+      // gate que «Continuar» (`nextStep`): en una tienda con tarifa por
+      // distancia, una dirección escrita sin punto no se manda a cotizar con
+      // un geocode aproximado ni crea la orden.
+      if (!this.hasQuotableLocation()) {
+        this.step.set(1);
+        this.error_message.set(LOCATION_REQUIRED_MESSAGE);
+        this.toast.warning('Marca tu ubicación en el mapa.', 'Falta un dato');
+        this.focusMapHint('user');
         return;
       }
       const resolved = this.resolveShippingAddressForRequest();
@@ -3911,26 +3942,35 @@ export class CheckoutComponent implements OnInit {
         return;
       }
     }
-    // r5 n2: recoger con la cotización del retiro aún en vuelo → esperarla,
-    // así la orden lleva la tarifa de retiro si la tienda la cobra.
+    // r5 n2: recoger con la cotización del retiro aún en vuelo → esperarla.
+    // r6 m1: si tras esperar sigue sin método/tarifa, se cotiza el retiro
+    // como «Continuar» (`preparePickupQuote`); si aun así no hay, se avisa y
+    // NO se crea la orden: nunca sale sin la tarifa de retiro que la tienda
+    // cobra.
     if (physical && delivery === 'pickup') {
-      if (this.loading_shipping() && this.shipping_fetch_promise) {
-        this.is_submitting.set(true);
-        try {
+      this.is_submitting.set(true);
+      try {
+        if (this.loading_shipping() && this.shipping_fetch_promise) {
           await this.shipping_fetch_promise;
-        } finally {
-          this.is_submitting.set(false);
         }
+        if (this.selected_shipping_method_id == null) {
+          await this.preparePickupQuote();
+        }
+      } finally {
+        this.is_submitting.set(false);
+      }
+      if (this.selected_shipping_method_id == null) {
+        // preparePickupQuote ya fijó el mensaje concreto.
+        const message =
+          this.error_message() ||
+          'No pudimos cargar el retiro en tienda. Intenta de nuevo.';
+        this.step.set(1);
+        this.error_message.set(message);
+        this.toast.error(message, 'Recoger en tienda');
+        return;
       }
     }
     const inlineAddress = address.shipping_address;
-    // r4 n3: recoger sin método cotizado aún → el método de retiro de la
-    // tienda, para que la orden nunca salga sin forma de entrega.
-    const pickupMethodId =
-      physical && delivery === 'pickup' && this.selected_shipping_method_id == null
-        ? (this.delivery_options().find((o) => o.delivery_type === 'pickup')
-            ?.method_id ?? null)
-        : null;
 
     const request: WhatsappCheckoutRequest = {
       notes: this.notes() || undefined,
@@ -3940,9 +3980,7 @@ export class CheckoutComponent implements OnInit {
             shipping_method_id: this.selected_shipping_method_id,
             shipping_rate_id: this.selected_shipping_option_id ?? undefined,
           }
-        : pickupMethodId != null
-          ? { shipping_method_id: pickupMethodId }
-          : {}),
+        : {}),
       ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
       ...(address.shipping_address_id != null
         ? { shipping_address_id: address.shipping_address_id }
@@ -3952,30 +3990,36 @@ export class CheckoutComponent implements OnInit {
       coupon_code: this.coupon_code().trim() || undefined,
     };
 
+    if (this.store_ui.whatsappOrderInFlight()) return;
     this.is_submitting.set(true);
+    this.store_ui.setWhatsappOrderInFlight(true);
     this.error_message.set('');
-    this.checkout_service.whatsappCheckout(request).subscribe({
-      next: (response) => {
-        this.is_submitting.set(false);
-        if (!response.success) return;
-        this.orderPlaced = true;
-        this.openWhatsAppFromResponse(response.data, {
-          pendingShipping: false,
-          contactPhone:
-            this.resolveFallbackContact(inlineAddress).phone ||
-            this.guest_checkout_data?.phone ||
-            undefined,
-          deliveryLines: this.whatsappDeliveryLines(inlineAddress),
-        });
-        this.finishDirectWhatsappOrder(response.data);
-      },
-      error: (err) => {
-        this.is_submitting.set(false);
-        const msg = extractApiErrorMessage(err);
-        this.error_message.set(msg);
-        this.toast.error(msg, 'No se pudo procesar tu pedido');
-      },
-    });
+    this.checkout_service
+      .whatsappCheckout(request)
+      .pipe(finalize(() => this.store_ui.setWhatsappOrderInFlight(false)))
+      .subscribe({
+        next: (response) => {
+          this.is_submitting.set(false);
+          if (!response.success) return;
+          this.orderPlaced = true;
+          this.rememberGuestAfterOrder();
+          this.openWhatsAppFromResponse(response.data, {
+            pendingShipping: false,
+            contactPhone:
+              this.resolveFallbackContact(inlineAddress).phone ||
+              this.guest_checkout_data?.phone ||
+              undefined,
+            deliveryLines: this.whatsappDeliveryLines(inlineAddress),
+          });
+          this.finishDirectWhatsappOrder(response.data);
+        },
+        error: (err) => {
+          this.is_submitting.set(false);
+          const msg = extractApiErrorMessage(err);
+          this.error_message.set(msg);
+          this.toast.error(msg, 'No se pudo procesar tu pedido');
+        },
+      });
   }
 
   private finishDirectWhatsappOrder(data: WhatsappCheckoutResponse): void {
@@ -4086,9 +4130,7 @@ export class CheckoutComponent implements OnInit {
       // por defecto — defensa en profundidad del mismo bloqueo del botón
       // Continuar (ver `canProceedFromAddressStep`).
       if (!this.hasQuotableLocation()) {
-        this.error_message.set(
-          'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.',
-        );
+        this.error_message.set(LOCATION_REQUIRED_MESSAGE);
         this.toast.warning('Marca tu ubicación en el mapa.', 'Falta un dato');
         this.focusMapHint('user');
         return;
@@ -5014,6 +5056,7 @@ export class CheckoutComponent implements OnInit {
           next: (response) => {
             if (response.success) {
               this.orderPlaced = true;
+              this.rememberGuestAfterOrder();
               const orderId = response.data.order_id;
               const publicOrderToken = response.data.public_order_token;
               // Use the backend-authoritative total returned in the order
@@ -5075,6 +5118,7 @@ export class CheckoutComponent implements OnInit {
         next: (response) => {
           if (response.success) {
             this.orderPlaced = true;
+            this.rememberGuestAfterOrder();
             this.is_submitting.set(false);
             this.completePlacedOrder(
               response.data,
@@ -5159,11 +5203,21 @@ export class CheckoutComponent implements OnInit {
       return false;
     }
     this.guest_checkout_data = form.value();
-    // Así el botón de WhatsApp del carrito no vuelve a pedir nombre/teléfono.
-    rememberGuestContact(this.guest_checkout_data);
     this.onGuestPhoneChange(this.guest_checkout_data.phone ?? '');
     this.error_message.set('');
     return true;
+  }
+
+  /**
+   * PR #2011 r6 m3: el contacto del invitado (nombre, apellido, correo y
+   * teléfono) se recuerda SOLO al crear con éxito la orden y solo si la
+   * tienda tiene WhatsApp activo con número: así el botón de WhatsApp del
+   * carrito no vuelve a pedirlo, sin guardar datos de quien no compró ni en
+   * tiendas que no lo usan (minimización en equipo compartido).
+   */
+  private rememberGuestAfterOrder(): void {
+    if (this.is_authenticated() || !this.canUseWhatsappFallback()) return;
+    if (this.guest_checkout_data) rememberGuestContact(this.guest_checkout_data);
   }
 
   /**
@@ -5274,6 +5328,7 @@ export class CheckoutComponent implements OnInit {
         if (!response.success) return;
         this.show_whatsapp_fallback_modal.set(false);
         this.orderPlaced = true;
+        this.rememberGuestAfterOrder();
         this.openWhatsAppFromResponse(response.data, {
           pendingShipping: true,
           pendingReason,

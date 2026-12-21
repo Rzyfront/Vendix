@@ -58,10 +58,28 @@ export class StoreUiService {
      */
     private readonly whatsapp_direct = signal<WhatsappDirectHost | null>(null);
 
+    /**
+     * PR #2011 r6 m2: una orden por WhatsApp en vuelo, de quien sea. Vive en
+     * el servicio (raíz), no en la instancia que la envió: si esa instancia
+     * se destruye (salir de `/cart`) la orden sigue «en curso» hasta que
+     * responde, y ninguna otra instancia ni la barra crean otra.
+     */
+    private readonly whatsapp_order_in_flight = signal(false);
+
+    /** Una orden por WhatsApp se está creando ahora mismo. */
+    readonly whatsappOrderInFlight = this.whatsapp_order_in_flight.asReadonly();
+
     /** Hay un pedido por WhatsApp en curso (deshabilita sus botones). */
     readonly whatsappDirectBusy = computed(
-        () => this.whatsapp_direct()?.busy() ?? false,
+        () =>
+            this.whatsapp_order_in_flight() ||
+            (this.whatsapp_direct()?.busy() ?? false),
     );
+
+    /** `true` al enviar la orden por WhatsApp; `false` al terminar (éxito o error). */
+    setWhatsappOrderInFlight(value: boolean): void {
+        this.whatsapp_order_in_flight.set(value);
+    }
 
     /** Registra el pedido directo vivo; devuelve cómo darlo de baja. */
     registerWhatsappDirect(host: WhatsappDirectHost): () => void {

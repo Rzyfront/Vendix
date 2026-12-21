@@ -1548,6 +1548,7 @@
                 data-testid="checkout-whatsapp"
                 customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
                 [disabled]="primaryAction().loading"
+                [loading]="whatsappSubmitting()"
                 (clicked)="continueViaWhatsapp()"
               >
                 <app-whatsapp-logo slot="icon" [size]="18" />
@@ -1670,6 +1671,7 @@
           label="Continuar por WhatsApp"
           testId="checkout-bar-whatsapp"
           [disabled]="primaryAction().loading"
+          [loading]="whatsappSubmitting()"
           (pressed)="continueViaWhatsapp()"
         />
       }

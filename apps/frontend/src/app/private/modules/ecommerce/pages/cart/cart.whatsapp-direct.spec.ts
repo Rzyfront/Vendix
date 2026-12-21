@@ -117,7 +117,13 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
         },
         {
           provide: StoreUiService,
-          useValue: { openLoginModal, registerWhatsappDirect: () => () => undefined },
+          useValue: {
+            openLoginModal,
+            registerWhatsappDirect: () => () => undefined,
+            // PR #2011 r6 m2: el «en curso» de la orden vive en el servicio.
+            whatsappOrderInFlight: signal(false),
+            setWhatsappOrderInFlight: () => undefined,
+          },
         },
         {
           provide: CurrencyFormatService,

@@ -7,7 +7,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { Observable, catchError, map, of, switchMap } from 'rxjs';
+import { Observable, catchError, finalize, map, of, switchMap } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
@@ -21,6 +21,7 @@ import {
   WhatsappCheckoutResponse,
 } from '../../services/checkout.service';
 import { StoreUiService } from '../../services/store-ui.service';
+import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { WhatsappOrderMessageService } from '../../services/whatsapp-order-message.service';
 import {
@@ -65,6 +66,7 @@ export class WhatsappDirectCheckoutComponent {
   private readonly cartService = inject(CartService);
   private readonly checkoutService = inject(CheckoutService);
   private readonly storeUi = inject(StoreUiService);
+  private readonly bookingService = inject(EcommerceBookingService);
   private readonly message = inject(WhatsappOrderMessageService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
@@ -86,7 +88,9 @@ export class WhatsappDirectCheckoutComponent {
   }
 
   async start(): Promise<void> {
-    if (this.busy()) return;
+    // r6 m2: también si otra instancia (o una ya destruida) tiene una orden
+    // en vuelo: el «en curso» vive en StoreUiService.
+    if (this.busy() || this.storeUi.whatsappOrderInFlight()) return;
     const authenticated = this.auth.isAuthenticated();
     const checkout =
       this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce
@@ -162,22 +166,28 @@ export class WhatsappDirectCheckoutComponent {
   }
 
   private placeOrder(guest: GuestCheckoutData | null): void {
+    if (this.storeUi.whatsappOrderInFlight()) return;
     const items = toWhatsappItems(this.cartService.cart()?.items);
     if (items.length === 0) return;
     const physical = this.cartService.hasPhysicalItems();
 
     this.busy.set(true);
+    this.storeUi.setWhatsappOrderInFlight(true);
     // r4 m3: si la tienda SOLO ofrece recoger en tienda, el pedido sale con
     // ese método y el chat dice «Recoger en tienda» con su total. Si no (o si
     // no se pudo saber), sin dirección ni tarifa: con productos para enviar,
     // «Envío por definir» y «Total (sin envío)»; nunca un «Total» que parezca
     // final (r3 M2).
-    const pickupOnly$ = physical
+    // r6 m1: con retiro único se cotiza el retiro con la dirección de la
+    // tienda (como «Recoger» en el checkout) y viaja su tarifa: el servidor
+    // la recalcula y la cobra si la tienda cobra el retiro.
+    const pickupOnly$: Observable<PickupDelivery | null> = physical
       ? this.checkoutService.getDeliveryOptions().pipe(
           map((response) =>
             response.success ? onlyPickupMethod(response.data) : null,
           ),
           catchError(() => of(null)),
+          switchMap((pickup) => (pickup ? this.withPickupRate(pickup) : of(null))),
         )
       : of(null);
 
@@ -193,6 +203,9 @@ export class WhatsappDirectCheckoutComponent {
             .whatsappCheckout({
               items,
               ...(pickup ? { shipping_method_id: pickup.method_id } : {}),
+              ...(pickup?.rate_id != null
+                ? { shipping_rate_id: pickup.rate_id }
+                : {}),
               guest_customer: this.toGuestCustomer(guest),
               ...(guest?.contact_consent !== undefined
                 ? { contact_consent: guest.contact_consent }
@@ -203,6 +216,9 @@ export class WhatsappDirectCheckoutComponent {
             })
             .pipe(map((response) => ({ response, pickup }))),
         ),
+        // r6 m2: se libera al terminar (éxito o error), viva o no esta
+        // instancia.
+        finalize(() => this.storeUi.setWhatsappOrderInFlight(false)),
       )
       .subscribe({
         next: ({ response, pickup }) => {
@@ -231,6 +247,36 @@ export class WhatsappDirectCheckoutComponent {
           }
         },
       });
+  }
+
+  /**
+   * r6 m1: la tarifa del retiro, cotizada con la dirección de la tienda (el
+   * mismo cálculo que `preparePickupQuote` del checkout). Si no se puede
+   * saber, sigue con el método solo (conducta previa: sin cobro de retiro).
+   */
+  private withPickupRate(pickup: DeliveryOption): Observable<PickupDelivery> {
+    const methodOnly: PickupDelivery = { method_id: pickup.method_id, rate_id: null };
+    return this.bookingService.getStoreAddress().pipe(
+      switchMap((addr) =>
+        addr
+          ? this.cartService.getShippingEstimates({
+              country_code: addr.country_code ?? 'CO',
+              state_province: addr.state_province,
+              city: addr.city,
+              postal_code: addr.postal_code,
+            })
+          : of([]),
+      ),
+      map((options: Array<{ id?: number; method_id?: number }> | null) => {
+        const rateId = (options ?? []).find(
+          (o) => o.method_id === pickup.method_id && o.id != null,
+        )?.id;
+        return rateId != null
+          ? { method_id: pickup.method_id, rate_id: rateId }
+          : methodOnly;
+      }),
+      catchError(() => of(methodOnly)),
+    );
   }
 
   /** Saludo con el nombre del comprador; teléfono y dirección si los hay. */
@@ -291,6 +337,12 @@ export class WhatsappDirectCheckoutComponent {
       document_number: data.document_number,
     };
   }
+}
+
+/** Retiro en tienda del pedido directo: su método y, si se cotizó, su tarifa. */
+interface PickupDelivery {
+  method_id: number;
+  rate_id: number | null;
 }
 
 /** El único modo de entrega de la tienda es recoger: su método; si no, null. */

@@ -10,6 +10,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CartService } from '../../services/cart.service';
 import { CheckoutService } from '../../services/checkout.service';
 import { StoreUiService } from '../../services/store-ui.service';
+import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { GuestCheckoutDataModalComponent } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { WhatsappDirectCheckoutComponent } from './whatsapp-direct-checkout.component';
@@ -35,6 +36,9 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
   let openLoginModal: jasmine.Spy;
   let confirm: jasmine.Spy;
   let getDeliveryOptions: jasmine.Spy;
+  let getStoreAddress: jasmine.Spy;
+  let getShippingEstimates: jasmine.Spy;
+  let storeUi: StoreUiService;
   let toast: ToastService;
 
   const order = {
@@ -71,6 +75,8 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     physical?: boolean;
     itsMe?: boolean;
     deliveryOptions?: unknown[];
+    /** Cotización del retiro con la dirección de la tienda (r6 m1). */
+    pickupEstimates?: unknown[];
   } = {}) => {
     const authenticated = opts.authenticated ?? false;
     const cart = { id: 1, items: opts.items ?? [line()] };
@@ -88,6 +94,12 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
           { method_id: 2, method_name: 'Recoger', delivery_type: 'pickup' },
         ],
       }),
+    );
+    getStoreAddress = jasmine.createSpy('getStoreAddress').and.returnValue(
+      of({ country_code: 'CO', state_province: 'Cundinamarca', city: 'Bogotá', postal_code: null }),
+    );
+    getShippingEstimates = jasmine.createSpy('getShippingEstimates').and.returnValue(
+      of(opts.pickupEstimates ?? []),
     );
     TestBed.configureTestingModule({
       imports: [WhatsappDirectCheckoutComponent],
@@ -123,12 +135,19 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
             hasBookableServices: () => opts.bookable === true,
             hasPhysicalItems: () => opts.physical ?? true,
             clearAllCart,
+            getShippingEstimates,
           },
         },
+        { provide: EcommerceBookingService, useValue: { getStoreAddress } },
         { provide: CheckoutService, useValue: { whatsappCheckout, getDeliveryOptions } },
         {
+          // r6 m2: el «en curso» real del servicio (raíz); solo se espía el login.
           provide: StoreUiService,
-          useValue: { openLoginModal, registerWhatsappDirect: () => () => undefined },
+          useFactory: () => {
+            const service = new StoreUiService();
+            service.openLoginModal = openLoginModal;
+            return service;
+          },
         },
         { provide: DialogService, useValue: { confirm } },
         {
@@ -143,6 +162,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
         },
       ],
     });
+    storeUi = TestBed.inject(StoreUiService);
     fixture = TestBed.createComponent(WhatsappDirectCheckoutComponent);
     cmp = fixture.componentInstance;
     navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
@@ -380,6 +400,58 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(text).not.toContain('por definir');
   });
 
+  /**
+   * r6 m1 — Como comprador de una tienda que solo ofrece recoger y cobra el
+   * retiro, quiero que el pedido por WhatsApp del carrito lleve esa tarifa
+   * (el servidor la cobra), igual que «Recoger» en el checkout.
+   */
+  it('r6 m1 · tienda solo con retiro: cotiza el retiro con la dirección de la tienda y viaja su tarifa', async () => {
+    okClipboard();
+    await render({
+      authenticated: true,
+      deliveryOptions: [{ method_id: 7, method_name: 'Recoger', delivery_type: 'pickup' }],
+      pickupEstimates: [
+        { id: 90, method_id: 9, method_type: 'standard', cost: 8000 },
+        { id: 70, method_id: 7, method_type: 'pickup', cost: 2000 },
+      ],
+    });
+    void cmp.start();
+    await flush();
+
+    expect(getShippingEstimates).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ country_code: 'CO', city: 'Bogotá', state_province: 'Cundinamarca' }),
+    );
+    expect(whatsappCheckout.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ shipping_method_id: 7, shipping_rate_id: 70 }),
+    );
+    expect(sentText()).toContain('*Entrega:* Recoger en tienda');
+  });
+
+  it('r6 m1 · si no se puede cotizar el retiro, sigue con el método solo (como antes)', async () => {
+    okClipboard();
+    await render({
+      authenticated: true,
+      deliveryOptions: [{ method_id: 7, method_name: 'Recoger', delivery_type: 'pickup' }],
+    });
+    getStoreAddress.and.returnValue(throwError(() => new Error('offline')));
+    void cmp.start();
+    await flush();
+
+    const request = whatsappCheckout.calls.mostRecent().args[0];
+    expect(request.shipping_method_id).toBe(7);
+    expect(request.shipping_rate_id).toBeUndefined();
+    expect(sentText()).toContain('*Entrega:* Recoger en tienda');
+  });
+
+  it('r6 m1 · tienda con domicilio: no cotiza el retiro', async () => {
+    okClipboard();
+    await render({ authenticated: true });
+    void cmp.start();
+    await flush();
+    expect(getStoreAddress).not.toHaveBeenCalled();
+    expect(whatsappCheckout.calls.mostRecent().args[0].shipping_rate_id).toBeUndefined();
+  });
+
   it('r4 m3 · si no se pueden leer las formas de entrega, sigue como «Envío por definir»', async () => {
     okClipboard();
     await render({ authenticated: true });
@@ -597,6 +669,55 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     expect(openSpy).toHaveBeenCalled();
     expect(clearAllCart).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith(['/account/orders', 41]);
+  });
+
+  /**
+   * r6 m2 — Como comprador que tocó WhatsApp en el carrito y salió de la
+   * página con el pedido en vuelo, quiero que tocar el botón de la barra no
+   * cree un segundo pedido.
+   */
+  it('r6 m2 · con un pedido en vuelo y otra instancia montada, el segundo toque no crea otra orden', async () => {
+    okClipboard();
+    await render({ authenticated: true });
+    let respond!: (value: unknown) => void;
+    whatsappCheckout.and.returnValue(
+      new Observable((sub) => {
+        respond = (v) => {
+          sub.next(v);
+          sub.complete();
+        };
+      }),
+    );
+    void cmp.start();
+    await flush();
+    expect(storeUi.whatsappOrderInFlight()).toBeTrue();
+    // Sale de /cart: la instancia que envió se destruye y el layout monta otra.
+    fixture.destroy();
+    const other = TestBed.createComponent(WhatsappDirectCheckoutComponent);
+    other.detectChanges();
+    expect(storeUi.whatsappDirectBusy()).toBeTrue();
+
+    await other.componentInstance.start();
+    storeUi.startWhatsappDirect();
+    await flush();
+    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
+
+    respond({ success: true, data: order });
+    await flush();
+    expect(storeUi.whatsappOrderInFlight()).toBeFalse();
+    expect(storeUi.whatsappDirectBusy()).toBeFalse();
+    other.destroy();
+  });
+
+  it('r6 m2 · si la orden falla, el «en curso» se libera y se puede reintentar', async () => {
+    await render({ authenticated: true });
+    whatsappCheckout.and.returnValue(throwError(() => ({ error: { message: 'Sin stock' } })));
+    void cmp.start();
+    await flush();
+    expect(storeUi.whatsappOrderInFlight()).toBeFalse();
+    void cmp.start();
+    await flush();
+    expect(whatsappCheckout).toHaveBeenCalledTimes(2);
   });
 
   it('error del servidor: avisa, no abre WhatsApp y permite reintentar', async () => {
