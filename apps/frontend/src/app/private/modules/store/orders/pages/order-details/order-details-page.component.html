@@ -780,9 +780,31 @@
             </app-card>
           }
 
-          @if (tableSession() || cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
+          @if (tableSession() || canAssignTable() || cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)) {
             <app-card class="od-o-ops" shadow="sm" [responsivePadding]="true">
               <div class="flex flex-col gap-2.5">
+                <!-- Hotfix: orden sin mesa → «Asignar mesa» (cambia el método a consumo en el local). -->
+                @if (!tableSession() && canAssignTable()) {
+                  <div
+                    class="flex flex-wrap items-center justify-between gap-2.5"
+                    [class.pb-2.5]="cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)"
+                    [class.border-b]="cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)"
+                    [class.border-border]="cleanOrderNotes() || (cleanInternalNotes() && !flowMetadata().internal_notes_as_json)"
+                  >
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <div
+                        class="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-600 flex items-center justify-center shrink-0"
+                      >
+                        <app-icon name="utensils" [size]="14"></app-icon>
+                      </div>
+                      <span class="text-xs sm:text-sm text-text-secondary">Sin mesa asignada</span>
+                    </div>
+                    <app-button variant="outline" size="sm" (clicked)="showAssignTableModal.set(true)">
+                      <app-icon slot="icon" name="utensils" [size]="14"></app-icon>
+                      Asignar mesa
+                    </app-button>
+                  </div>
+                }
                 <!-- Información de Mesa (si aplica) -->
                 @if (tableSession(); as session) {
                   <div
@@ -823,12 +845,20 @@
                       </div>
                     </div>
 
-                    <span
-                      class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full shrink-0"
-                      [ngClass]="session.closed_at ? 'bg-gray-100 text-gray-600' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
-                    >
-                      {{ session.closed_at ? 'Sesión Cerrada' : 'Mesa Ocupada' }}
-                    </span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span
+                        class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full shrink-0"
+                        [ngClass]="session.closed_at ? 'bg-gray-100 text-gray-600' : 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'"
+                      >
+                        {{ session.closed_at ? 'Sesión Cerrada' : 'Mesa Ocupada' }}
+                      </span>
+                      @if (canAssignTable()) {
+                        <app-button variant="outline" size="sm" (clicked)="showAssignTableModal.set(true)">
+                          <app-icon slot="icon" name="arrow-right-left" [size]="14"></app-icon>
+                          {{ session.closed_at ? 'Asignar mesa' : 'Cambiar mesa' }}
+                        </app-button>
+                      }
+                    </div>
                   </div>
                 }
 
@@ -4907,6 +4937,18 @@
        de la orden. Una sola instancia del modal; el ítem elegido viaja en
        `resendItemId` y se reemplaza al abrir otro. El modal cierra por
        backdrop / Esc / Cancelar / `confirmed`. -->
+  <!-- Hotfix: asignar / cambiar mesa desde el detalle (modo `assign`). -->
+  @if (canAssignTable()) {
+    <app-transfer-table-modal
+      [isOpen]="showAssignTableModal()"
+      (isOpenChange)="showAssignTableModal.set($event)"
+      mode="assign"
+      [orderId]="order()?.id ?? null"
+      [table]="assignTableSource()"
+      (assigned)="onTableAssigned($event)"
+    />
+  }
+
   <app-resend-dish-modal
     [isOpen]="showResendModal()"
     [orderId]="order()?.id ?? null"

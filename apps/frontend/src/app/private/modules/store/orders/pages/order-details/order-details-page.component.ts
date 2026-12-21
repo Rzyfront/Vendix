@@ -4,9 +4,12 @@ import {
   ownDispatchNotes,
 } from '../../../dispatch-notes/utils/return-replacement.util';
 import { SplitAccountsPanelComponent } from '../../../restaurant-ops/tables/components/split-accounts-panel/split-accounts-panel.component';
+import { TransferTableModalComponent } from '../../../restaurant-ops/tables/components/transfer-table-modal/transfer-table-modal.component';
 import type {
+  AssignOrderToTableResult,
   SplitFinancialAccount,
   SplitResult,
+  Table,
 } from '../../../restaurant-ops/tables/interfaces';
 import {
   Component,
@@ -1405,6 +1408,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
+    TransferTableModalComponent,
     RouterModule,
     ReactiveFormsModule,
     AlertBannerComponent,
@@ -2490,6 +2494,45 @@ export class OrderDetailsPageComponent {
   readonly tableName = computed<string | null>(() => {
     return this.tableSession()?.table?.name || null;
   });
+
+  /**
+   * Hotfix «asignar mesa desde el detalle»: cualquier orden abierta de un
+   * restaurante (tienda en línea, POS, domicilio, recoger…) puede pasar a
+   * consumo en el local. Mismo permiso que operar mesas; el backend aplica
+   * las reglas de dinero y bloquea lo que no sea seguro.
+   */
+  readonly showAssignTableModal = signal(false);
+  readonly canAssignTable = computed<boolean>(() => {
+    const order = this.order();
+    if (!order || !this.isRestaurant()) return false;
+    if (this.serviceSession()) return false;
+    const locked: OrderState[] = ['shipped', 'pending_delivery', 'delivered', 'finished', 'cancelled', 'refunded'];
+    if (locked.includes(order.state as OrderState)) return false;
+    return this.hasNamedPermission('store:table_sessions:update');
+  });
+
+  /** Mesa con cuenta abierta de esta orden (origen de «Cambiar mesa»). */
+  readonly assignTableSource = computed<Table | null>(() => {
+    const session = this.tableSession();
+    if (!session || session.closed_at) return null;
+    return {
+      id: session.table_id,
+      name: session.table?.name || `Mesa #${session.table_id}`,
+      zone: session.table?.zone ?? null,
+      status: 'occupied',
+    } as Table;
+  });
+
+  onTableAssigned(result: AssignOrderToTableResult): void {
+    const tableName = result.table_session?.table?.name;
+    const where = tableName ? ` a ${tableName}` : '';
+    this.toastService.success(
+      result.plan.remove_shipping
+        ? `Mesa asignada${where}. Se quitó el envío; nuevo total ${this.currencyService.format(result.plan.new_grand_total)}.`
+        : `Mesa asignada${where}.`,
+    );
+    this.loadData();
+  }
 
   /**
    * Paso 3 (extiende Carril B - B1): nombre visible del cliente.

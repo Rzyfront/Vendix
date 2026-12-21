@@ -97,6 +97,7 @@ import {
   type ServerLinePriceSource,
 } from './utils/server-line-tax.util';
 import { markPlanLine, planLineShelfPrice } from './utils/plan-line-price.util';
+import { computeOrderGrandTotal } from './utils/order-grand-total.util';
 import { resolvePackSize } from '../products/services/packaging.util';
 import {
   normalizePriceUnitLines,
@@ -607,17 +608,7 @@ export class OrdersService {
     shipping: number;
     tip?: number | string | Prisma.Decimal | null;
   }): number {
-    const tip = Number(args.tip ?? 0);
-    return Math.max(
-      0,
-      roundMoney(
-        Number(args.subtotal) +
-          Number(args.tax) -
-          Number(args.discount) +
-          Number(args.shipping) +
-          (Number.isFinite(tip) ? tip : 0),
-      ),
-    );
+    return computeOrderGrandTotal(args);
   }
 
   /**

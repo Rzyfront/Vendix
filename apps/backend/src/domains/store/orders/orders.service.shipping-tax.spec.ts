@@ -374,6 +374,8 @@ describe('OrdersService.update — PATCH de envío (paso 5 B1)', () => {
       // findOne: division financiera + modo cocina (kitchen_mode).
       order_financial_accounts: { findMany: jest.fn().mockResolvedValue([]) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      // findOne: abonos recibidos desde Cartera (QUI-1284).
+      ar_payments: { findMany: jest.fn().mockResolvedValue([]) },
     };
     snapshotForRate = jest.fn().mockResolvedValue({ ...INC_SNAPSHOT });
     service = Object.create(OrdersService.prototype);

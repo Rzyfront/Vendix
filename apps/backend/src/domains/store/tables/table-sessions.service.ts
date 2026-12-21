@@ -69,7 +69,15 @@ function hasSettledLinePayment(
 }
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
 import type { CancellationType } from './dto';
-import { ReassignTableSessionDto } from './dto/table-session.dto';
+import { AssignOrderToTableDto, ReassignTableSessionDto } from './dto/table-session.dto';
+import {
+  isOrderFullyPaid,
+  planOrderTableAssignment,
+  type OrderTableAssignmentPlan,
+} from './order-table-assignment.policy';
+import { isOrderInvoiceLocked } from '../orders/utils/invoice-lock.util';
+import { EMPTY_SHIPPING_TAX } from '../shipping/utils/shipping-tax.util';
+import type { OrderFieldChange } from '../orders/order-history/order-history.types';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
@@ -287,6 +295,22 @@ export interface CreatedOpenSession {
  * pointing at the target table.
  */
 export type TransferMode = 'transfer' | 'swap';
+
+/** Hotfix asignar mesa — vista previa para la confirmación del detalle. */
+export interface OrderTableAssignmentPreview {
+  order_id: number;
+  delivery_type: string | null;
+  current_table: { id: number; name: string | null } | null;
+  plan: OrderTableAssignmentPlan;
+}
+
+/** Hotfix asignar mesa — resultado de la escritura. */
+export interface AssignOrderToTableResult {
+  mode: 'opened' | 'moved' | 'unchanged';
+  order_id: number;
+  table_session: TableSessionView;
+  plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
+}
 
 export interface TransferTableSessionsResult {
   mode: TransferMode;
@@ -1858,6 +1882,585 @@ export class TableSessionsService {
     this.emitSessionOpened(storeId, newSession);
     this.emitTransferTableStatus(storeId, targetTable, 'occupied');
     return this.findOne(newSession.id);
+  }
+
+  // ------------------------------------------- assign order to table (hotfix)
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — lectura de la
+   * confirmación. Usa la MISMA política pura que la escritura
+   * (`planOrderTableAssignment`), así que el «Se quitará el envío de $X;
+   * nuevo total $Y» que se muestra es lo que se aplicará (la escritura la
+   * re-evalúa bajo el lock de la orden).
+   */
+  async previewOrderTableAssignment(
+    orderId: number,
+  ): Promise<OrderTableAssignmentPreview> {
+    const { storeId } = this.requireContext();
+    const snapshot = await this.loadOrderTableAssignmentSnapshot(
+      this.prisma as unknown as Prisma.TransactionClient,
+      orderId,
+      storeId,
+    );
+    return {
+      order_id: orderId,
+      delivery_type: snapshot.order.delivery_type,
+      current_table: snapshot.openSession
+        ? { id: snapshot.openSession.table_id, name: snapshot.openSession.table_name }
+        : null,
+      plan: snapshot.plan,
+    };
+  }
+
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden» — escritura atómica.
+   *
+   * Una sola transacción, bajo `lockOrderLifecycle` (serializa con pagos,
+   * cobros y otros cambios de la orden):
+   *   1. Re-evalúa la política de dinero y el estado de la orden.
+   *   2. Reclama la mesa destino (`available` → `occupied`, write
+   *      condicional, igual que `reassignSessionToTable`). Una mesa con
+   *      cuenta abierta se rechaza: el modelo admite UNA sesión abierta por
+   *      mesa y UNA orden por sesión (`table_sessions_one_open_per_table`).
+   *   3. Si la orden ya tenía mesa abierta, re-apunta esa sesión (misma rama
+   *      de traslado de `transferSession`: la mesa anterior queda en
+   *      `cleaning`); si no, abre una sesión nueva sobre la orden existente.
+   *   4. Re-sella los tickets KDS de la orden con la mesa nueva.
+   *   5. Pasa la orden a `dine_in`, limpia método/tarifa de envío y, solo si
+   *      la política lo permite, quita el envío y recalcula total y saldo.
+   *   6. Registra el cambio en el historial de la orden.
+   * Eventos en vivo SOLO post-commit.
+   */
+  async assignOrderToTable(
+    dto: AssignOrderToTableDto,
+  ): Promise<AssignOrderToTableResult> {
+    const { storeId, userId } = this.requireContext();
+    const organizationId =
+      RequestContextService.getContext()?.organization_id ?? null;
+
+    // El lock raw necesita un par id/tienda salido de una lectura con scope.
+    const scopedOrder = await this.prisma.orders.findFirst({
+      where: { id: dto.order_id, store_id: storeId },
+      select: { id: true, store_id: true },
+    });
+    if (!scopedOrder) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+
+    let outcome: {
+      mode: 'opened' | 'moved' | 'unchanged';
+      sessionId: number;
+      created: CreatedOpenSession | null;
+      sourceTable: { id: number; name: string; zone: string | null } | null;
+      sourceFinalStatus: 'occupied' | 'cleaning' | null;
+      targetTable: { id: number; name: string; zone: string | null };
+      ticketIds: number[];
+      plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
+      orderChanged: boolean;
+    };
+
+    try {
+      outcome = await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await lockOrderLifecycle(tx, scopedOrder.id, scopedOrder.store_id);
+
+          const snapshot = await this.loadOrderTableAssignmentSnapshot(
+            tx,
+            scopedOrder.id,
+            storeId,
+          );
+          const { order, plan, openSession, lastGuestCount } = snapshot;
+          if (!plan.allowed) {
+            throw new VendixHttpException(
+              plan.reason === 'order_closed'
+                ? ErrorCodes.ORD_TABLE_REASSIGN_ORDER_STATE_001
+                : ErrorCodes.ORD_TABLE_REASSIGN_NOT_ELIGIBLE_001,
+              plan.message,
+              { reason: plan.reason },
+            );
+          }
+          if (
+            dto.expected_shipping_cost != null &&
+            Math.abs(Number(dto.expected_shipping_cost) - plan.shipping_cost) >= 0.01
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'El envío de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
+            );
+          }
+          if (
+            dto.expected_grand_total != null &&
+            Math.abs(Number(dto.expected_grand_total) - plan.new_grand_total) >= 0.01
+          ) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              'El total de la orden cambió mientras confirmabas; revisa el resumen y vuelve a intentarlo',
+            );
+          }
+
+          const target = await tx.tables.findFirst({
+            where: { id: dto.target_table_id, store_id: storeId },
+            select: { id: true, name: true, zone: true, status: true },
+          });
+          if (!target) throw new VendixHttpException(ErrorCodes.TABLE_NOT_FOUND);
+
+          const now = new Date();
+          const sameTable = openSession?.table_id === target.id;
+          let mode: 'opened' | 'moved' | 'unchanged' = 'unchanged';
+          let sessionId = openSession?.id ?? 0;
+          let created: CreatedOpenSession | null = null;
+          let sourceTable: { id: number; name: string; zone: string | null } | null = null;
+          let sourceFinalStatus: 'occupied' | 'cleaning' | null = null;
+          let ticketIds: number[] = [];
+
+          if (!sameTable) {
+            if (target.status === 'occupied') {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_SESSION_ALREADY_OPEN,
+                `${target.name} ya tiene una cuenta abierta; elige una mesa disponible`,
+              );
+            }
+            if (target.status !== 'available') {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_INVALID_STATUS,
+                target.status === 'reserved'
+                  ? `${target.name} está reservada; elige otra mesa`
+                  : `${target.name} está en limpieza; márcala disponible o elige otra mesa`,
+              );
+            }
+            const occupied = await tx.table_sessions.findFirst({
+              where: { table_id: target.id, store_id: storeId, closed_at: null },
+              select: { id: true },
+            });
+            if (occupied) {
+              throw new VendixHttpException(
+                ErrorCodes.TABLE_SESSION_ALREADY_OPEN,
+                `${target.name} ya tiene una cuenta abierta; elige una mesa disponible`,
+              );
+            }
+            const tableClaim = await tx.tables.updateMany({
+              where: { id: target.id, store_id: storeId, status: 'available' },
+              data: { status: 'occupied', updated_at: now },
+            });
+            if (tableClaim.count !== 1) {
+              throw new VendixHttpException(
+                ErrorCodes.SYS_CONFLICT_001,
+                'La mesa cambió de estado; actualiza y vuelve a intentarlo',
+              );
+            }
+
+            if (openSession) {
+              // Rama de traslado de `transferSession` (F1/F3): la sesión se
+              // mueve; la mesa anterior queda en limpieza salvo que otra
+              // cuenta abierta haya aterrizado en ella.
+              // Guard condicional (F1 de `transferSession`): un «Cambiar de
+              // mesa» concurrente no toma el lock de la orden; si la sesión
+              // ya se movió o cerró, nada se escribe a ciegas.
+              const moved = await tx.table_sessions.updateMany({
+                where: {
+                  id: openSession.id,
+                  store_id: storeId,
+                  table_id: openSession.table_id,
+                  closed_at: null,
+                },
+                data: { table_id: target.id, updated_at: now },
+              });
+              if (moved.count !== 1) {
+                throw new VendixHttpException(
+                  ErrorCodes.SYS_CONFLICT_001,
+                  'La mesa de la orden cambió mientras confirmabas; actualiza y vuelve a intentarlo',
+                );
+              }
+              const stillOpenOnSource = await tx.table_sessions.findFirst({
+                where: { table_id: openSession.table_id, store_id: storeId, closed_at: null },
+                select: { id: true },
+              });
+              sourceFinalStatus = stillOpenOnSource ? 'occupied' : 'cleaning';
+              const source = await tx.tables.update({
+                where: { id: openSession.table_id },
+                data: { status: sourceFinalStatus, updated_at: now },
+                select: { id: true, name: true, zone: true },
+              });
+              sourceTable = source;
+              mode = 'moved';
+            } else {
+              // Misma definición que la política: la única orden con pagos
+              // que llega aquí es la cobrada por completo.
+              const fullyPaid = isOrderFullyPaid(order);
+              const session = await tx.table_sessions.create({
+                data: {
+                  store_id: storeId,
+                  table_id: target.id,
+                  order_id: order.id,
+                  opened_by: userId,
+                  guest_count: lastGuestCount,
+                  // Orden ya pagada (p. ej. tienda en línea): la mesa nace
+                  // «ocupada pagada», como la deja `markSessionPaid`.
+                  ...(fullyPaid ? { paid_at: now } : {}),
+                  updated_at: now,
+                },
+              });
+              sessionId = session.id;
+              created = {
+                id: session.id,
+                order_id: session.order_id,
+                table_id: session.table_id,
+                opened_at: session.opened_at,
+                opened_by: session.opened_by,
+                previous_table_status: target.status,
+              };
+              mode = 'opened';
+            }
+
+            await tx.kitchen_tickets.updateMany({
+              where: { order_id: order.id, store_id: storeId },
+              data: { table_id: target.id },
+            });
+            const tickets = await tx.kitchen_tickets.findMany({
+              where: { order_id: order.id, store_id: storeId },
+              select: { id: true },
+            });
+            ticketIds = tickets.map((t) => t.id);
+          }
+
+          const orderChanged =
+            order.delivery_type !== 'dine_in' ||
+            order.shipping_method_id != null ||
+            order.shipping_rate_id != null ||
+            plan.remove_shipping ||
+            (plan.clear_shipping_address && order.shipping_address_id != null);
+
+          if (orderChanged) {
+            await tx.orders.update({
+              where: { id: order.id },
+              data: {
+                delivery_type: 'dine_in',
+                shipping_method_id: null,
+                shipping_rate_id: null,
+                ...(plan.remove_shipping
+                  ? {
+                      shipping_cost: 0,
+                      ...EMPTY_SHIPPING_TAX,
+                      shipping_tax_is_inclusive: null,
+                      grand_total: plan.new_grand_total,
+                      ...(plan.new_remaining_balance != null
+                        ? { remaining_balance: plan.new_remaining_balance }
+                        : {}),
+                    }
+                  : {}),
+                ...(plan.clear_shipping_address
+                  ? {
+                      shipping_address_id: null,
+                      shipping_address_snapshot: Prisma.DbNull,
+                    }
+                  : {}),
+                updated_at: now,
+              },
+            });
+          }
+
+          if (orderChanged || mode !== 'unchanged') {
+            const changes: OrderFieldChange[] = [];
+            if (order.delivery_type !== 'dine_in') {
+              changes.push({
+                field: 'delivery_type',
+                from: order.delivery_type,
+                to: 'dine_in',
+              });
+            }
+            if (mode !== 'unchanged') {
+              changes.push({
+                field: 'table_id',
+                from: openSession?.table_id ?? null,
+                to: target.id,
+                from_label: openSession?.table_name ?? null,
+                to_label: target.name,
+              });
+            }
+            if (order.shipping_method_id != null) {
+              changes.push({
+                field: 'shipping_method_id',
+                from: order.shipping_method_id,
+                to: null,
+                from_label: order.shipping_method_name ?? null,
+                to_label: null,
+              });
+            }
+            if (order.shipping_rate_id != null) {
+              changes.push({
+                field: 'shipping_rate_id',
+                from: order.shipping_rate_id,
+                to: null,
+              });
+            }
+            if (plan.remove_shipping) {
+              const moneyOrNull = (v: unknown): number | null =>
+                v == null ? null : Number(v);
+              changes.push(
+                { field: 'shipping_cost', from: plan.shipping_cost, to: 0 },
+                {
+                  field: 'grand_total',
+                  from: plan.current_grand_total,
+                  to: plan.new_grand_total,
+                },
+                {
+                  field: 'shipping_tax_amount',
+                  from: moneyOrNull(order.shipping_tax_amount),
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_amount,
+                },
+                {
+                  field: 'shipping_tax_type',
+                  from: order.shipping_tax_type ?? null,
+                  to: EMPTY_SHIPPING_TAX.shipping_tax_type,
+                },
+                {
+                  field: 'shipping_tax_is_inclusive',
+                  from: order.shipping_tax_is_inclusive ?? null,
+                  to: null,
+                },
+              );
+              if (plan.new_remaining_balance != null) {
+                changes.push({
+                  field: 'remaining_balance',
+                  from: moneyOrNull(order.remaining_balance),
+                  to: plan.new_remaining_balance,
+                });
+              }
+            }
+            if (plan.clear_shipping_address && order.shipping_address_id != null) {
+              changes.push({
+                field: 'shipping_address_id',
+                from: order.shipping_address_id,
+                to: null,
+              });
+            }
+            await this.orderHistory.record(tx, {
+              orderId: order.id,
+              storeId,
+              organizationId,
+              type: 'order_updated',
+              payload: {
+                origin: 'table_assignment',
+                mode,
+                table_session_id: sessionId,
+                changes: changes as unknown as Prisma.InputJsonArray,
+              },
+            });
+          }
+
+          return {
+            mode,
+            sessionId,
+            created,
+            sourceTable,
+            sourceFinalStatus,
+            targetTable: { id: target.id, name: target.name, zone: target.zone },
+            ticketIds,
+            plan,
+            orderChanged,
+          };
+        },
+      );
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === 'P2002') {
+          throw new VendixHttpException(ErrorCodes.TABLE_SESSION_ALREADY_OPEN);
+        }
+        if (error.code === 'P2034') {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            'Conflicto de escritura al asignar la mesa; vuelve a intentarlo',
+          );
+        }
+      }
+      throw error;
+    }
+
+    // Post-commit only: un rollback nunca llega al plano, a cocina ni a listas.
+    if (outcome.mode === 'opened' && outcome.created) {
+      this.emitSessionOpened(storeId, outcome.created);
+    }
+    if (outcome.mode === 'moved' && outcome.sourceTable) {
+      this.emitSessionMoved(storeId, {
+        mode: 'transfer',
+        sourceTableId: outcome.sourceTable.id,
+        targetTableId: outcome.targetTable.id,
+        sourceSessionId: outcome.sessionId,
+        targetSessionId: null,
+        sourceOrderId: scopedOrder.id,
+        targetOrderId: null,
+      });
+      this.emitTransferTableStatus(
+        storeId,
+        outcome.sourceTable,
+        outcome.sourceFinalStatus ?? 'cleaning',
+      );
+    }
+    if (outcome.mode !== 'unchanged') {
+      this.emitTransferTableStatus(storeId, outcome.targetTable, 'occupied');
+      for (const ticketId of outcome.ticketIds) {
+        await this.kitchenFireService
+          .emitTicketUpdatedEvent(ticketId)
+          .catch((err: unknown) =>
+            this.logger.warn(
+              `ticket.updated tras asignar mesa falló (ticket ${ticketId}): ${(err as Error)?.message}`,
+            ),
+          );
+      }
+    }
+    if (outcome.orderChanged) {
+      // Mismo evento que `OrdersService.assignShipping`: lo consumen la lista
+      // de órdenes, el detalle y el seguimiento del comprador.
+      this.eventEmitter.emit('order.shipping_assigned', {
+        store_id: storeId,
+        order_id: scopedOrder.id,
+        shipping_method_id: null,
+        delivery_type: 'dine_in',
+      });
+    }
+
+    this.logger.log(
+      `Order assigned to table: order=${scopedOrder.id} table=${outcome.targetTable.id} mode=${outcome.mode} shipping_removed=${outcome.plan.remove_shipping} user=${userId}`,
+    );
+
+    return {
+      mode: outcome.mode,
+      order_id: scopedOrder.id,
+      table_session: await this.findOne(outcome.sessionId),
+      plan: outcome.plan,
+    };
+  }
+
+  /**
+   * Quitar el envío baja el total de la orden: exige `store:orders:update`,
+   * igual que `PATCH /orders/:id/shipping`. Permisos del contexto (nombres
+   * activos, `RequestContextInterceptor`); sin contexto ⇒ no (fail-closed).
+   */
+  private canEditOrderShipping(): boolean {
+    const ctx = RequestContextService.getContext();
+    if (!ctx) return false;
+    if (ctx.is_super_admin === true || (ctx.roles ?? []).includes('super_admin')) {
+      return true;
+    }
+    return (ctx.permissions ?? []).includes('store:orders:update');
+  }
+
+  /** Lectura única (preview y escritura bajo lock) de lo que decide la política. */
+  private async loadOrderTableAssignmentSnapshot(
+    client: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ) {
+    const order = await client.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: {
+        id: true,
+        state: true,
+        service_session_id: true,
+        delivery_type: true,
+        subtotal_amount: true,
+        tax_amount: true,
+        discount_amount: true,
+        shipping_cost: true,
+        tip_amount: true,
+        grand_total: true,
+        total_paid: true,
+        remaining_balance: true,
+        payment_form: true,
+        active_financial_split_id: true,
+        shipping_method_id: true,
+        shipping_rate_id: true,
+        shipping_address_id: true,
+        shipping_tax_amount: true,
+        shipping_tax_type: true,
+        shipping_tax_is_inclusive: true,
+        dispatch_pool_at: true,
+        claimed_by_carrier_user_id: true,
+        shipping_method: { select: { name: true } },
+      },
+    });
+    if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+
+    const [
+      payments,
+      dispatchNotes,
+      paymentLinks,
+      invoiceLocked,
+      invoiceDraft,
+      openReceivable,
+      sessions,
+    ] = await Promise.all([
+      client.payments.findMany({
+        where: { order_id: order.id },
+        select: { state: true },
+      }),
+      client.dispatch_notes.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        select: { status: true },
+      }),
+      client.payment_links.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        select: { status: true },
+      }),
+      isOrderInvoiceLocked(
+        client as unknown as Pick<StorePrismaService, 'invoices'>,
+        order.id,
+      ),
+      // Borrador de factura: ya tiene consecutivo y copia el envío; quitarlo
+      // lo dejaría desfasado (mismo set de tipos que `isOrderInvoiceLocked`).
+      client.invoices.findFirst({
+        where: {
+          order_id: order.id,
+          invoice_type: {
+            in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
+          },
+          status: 'draft',
+          financial_account_id: null,
+        },
+        select: { id: true },
+      }),
+      // Cartera abierta (mismo filtro que el cambio de titular en órdenes).
+      client.accounts_receivable.findFirst({
+        where: {
+          store_id: storeId,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+          balance: { gt: 0 },
+          status: { notIn: ['paid', 'cancelled', 'written_off'] },
+        },
+        select: { id: true },
+      }),
+      client.table_sessions.findMany({
+        where: { order_id: order.id, store_id: storeId },
+        orderBy: [{ opened_at: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          table_id: true,
+          closed_at: true,
+          guest_count: true,
+          table: { select: { name: true } },
+        },
+      }),
+    ]);
+
+    const plan = planOrderTableAssignment(
+      {
+        ...order,
+        payments,
+        dispatch_notes: dispatchNotes,
+        payment_links: paymentLinks,
+        invoice_locked: invoiceLocked,
+        invoice_draft: invoiceDraft != null,
+        open_receivable: openReceivable != null,
+      },
+      { can_remove_shipping: this.canEditOrderShipping() },
+    );
+    const open = sessions.find((s) => s.closed_at == null) ?? null;
+    return {
+      order: { ...order, shipping_method_name: order.shipping_method?.name ?? null },
+      plan,
+      openSession: open
+        ? { id: open.id, table_id: open.table_id, table_name: open.table?.name ?? null }
+        : null,
+      lastGuestCount: sessions[0]?.guest_count ?? null,
+    };
   }
 
   // ------------------------------------------------------- transfer / swap

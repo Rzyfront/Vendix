@@ -31,7 +31,10 @@ import {
   UpdateOrderItemNotesDto,
   UpdateTableSessionInformalNotesDto,
 } from './dto';
-import { ReassignTableSessionDto } from './dto/table-session.dto';
+import {
+  AssignOrderToTableDto,
+  ReassignTableSessionDto,
+} from './dto/table-session.dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
@@ -150,6 +153,29 @@ export class TableSessionsController {
   async reassign(@Body() dto: ReassignTableSessionDto) {
     const result = await this.tableSessionsService.reassignSessionToTable(dto);
     return this.responseService.created(result, 'Cuenta reasignada a la mesa de destino');
+  }
+
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden».
+   * GET  /api/store/table-sessions/assign-order/:orderId/preview — resumen de
+   *      la confirmación (qué pasa con el envío y el total, o por qué no).
+   * POST /api/store/table-sessions/assign-order — pasa la orden a consumo en
+   *      el local sobre la mesa elegida, en una sola transacción.
+   * Literal paths declarados ANTES de `@Get(':id')`.
+   */
+  @Get('assign-order/:orderId/preview')
+  @Permissions('store:table_sessions:update')
+  async previewAssignOrder(@Param('orderId', ParseIntPipe) orderId: number) {
+    const result =
+      await this.tableSessionsService.previewOrderTableAssignment(orderId);
+    return this.responseService.success(result);
+  }
+
+  @Post('assign-order')
+  @Permissions('store:table_sessions:update')
+  async assignOrder(@Body() dto: AssignOrderToTableDto) {
+    const result = await this.tableSessionsService.assignOrderToTable(dto);
+    return this.responseService.updated(result, 'Mesa asignada a la orden');
   }
 
   /**
