@@ -49,8 +49,7 @@
 
             <div class="dishes-grid">
               @for (item of section.visibleItems; track item.id) {
-                <!-- QUI-1309: tocar la tarjeta hace lo mismo que el botón de
-                     agregar; el detalle se abre con el ojo. -->
+                <!-- Tocar la tarjeta abre el detalle; agregar es solo el botón. -->
                 <article
                   class="dish-card"
                   appViewFocus
@@ -59,18 +58,12 @@
                   "
                   [class.dish-card--sold-out]="!!item.is_sold_out"
                 >
-                  @if (canQuickAdd(item) || canViewDetail(item)) {
+                  @if (canViewDetail(item)) {
                     <button
                       type="button"
                       class="card-hit"
                       data-testid="dish-card-hit"
                       [attr.aria-label]="dishCardLabel(item)"
-                      [attr.aria-haspopup]="
-                        canQuickAdd(item) && needsSelector(item) ? 'dialog' : null
-                      "
-                      [attr.aria-disabled]="
-                        canQuickAdd(item) && quickAddBusy() ? 'true' : null
-                      "
                       (click)="onCardClick($event, item)"
                     ></button>
                   }
@@ -180,20 +173,6 @@
                         </span>
                       }
                     </div>
-                    @if (canViewDetail(item)) {
-                      <a
-                        class="detail-btn"
-                        data-testid="dish-view-detail-btn"
-                        [routerLink]="['/products', item.product?.slug]"
-                        [attr.aria-label]="
-                          'Ver detalle de ' + (item.product?.name ?? 'el plato')
-                        "
-                        title="Ver detalle"
-                        (click)="$event.stopPropagation()"
-                      >
-                        <app-icon name="eye" [size]="16" />
-                      </a>
-                    }
                   </div>
                 </article>
               }

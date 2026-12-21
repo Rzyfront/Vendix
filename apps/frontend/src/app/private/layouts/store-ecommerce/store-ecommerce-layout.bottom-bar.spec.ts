@@ -10,6 +10,7 @@ import { AuthFacade, TenantFacade } from '../../../core/store';
 import { CurrencyFormatService } from '../../../shared/pipes/currency';
 import { StoreBottomBarComponent } from '../../modules/ecommerce/components/store-bottom-bar/store-bottom-bar.component';
 import { CartService } from '../../modules/ecommerce/services/cart.service';
+import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
 import { CheckoutService } from '../../modules/ecommerce/services/checkout.service';
 import { GuestCheckoutDataModalComponent } from '../../modules/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { By } from '@angular/platform-browser';
@@ -267,9 +268,81 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(bars()[0].classList).toContain('table-banner');
   });
 
-  it('con el carrito vacío el detalle no muestra la barra', async () => {
+  // En el detalle la barra del pedido sale SIEMPRE,
+  // aun con el carrito vacío, para que se sepa dónde ir a pagar.
+  it('con el carrito vacío el detalle igual muestra la barra, con «Pedir» deshabilitado', async () => {
     await render('/products/hamburguesa', 0);
+    // El detalle avisa al cargar el producto que NO es un servicio con reserva.
+    TestBed.inject(StoreUiService).setProductDetailBookable(false);
+    await settle();
+    expect(el.querySelectorAll('app-cart-bar').length).toBe(1);
+    expect(bars().length).toBe(1);
+    const cta = el.querySelector<HTMLButtonElement>('.cart-bar .cart-bar__cta')!;
+    expect(cta.disabled).toBeTrue();
+    await goTo('/catalog');
     expect(el.querySelector('app-cart-bar')).toBeNull();
+  });
+
+  // En un servicio con reserva la barra vacía NO sale (se agenda, no se
+  // pide), como antes; con algo en el pedido sí.
+  it('servicio con reserva: sin pedido no hay barra; con pedido sí', async () => {
+    await render('/products/masaje-relajante', 0);
+    // El detalle avisa al cargar el producto que es un servicio con reserva.
+    TestBed.inject(StoreUiService).setProductDetailBookable(true);
+    await settle();
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+  });
+
+  // Sin parpadeo: mientras el producto carga aún no se sabe si es un servicio
+  // con reserva, así que la barra vacía espera en vez de aparecer y esconderse.
+  it('con el carrito vacío, mientras el producto carga la barra no aparece', async () => {
+    // Estado inicial (`null`): el detalle aún no dijo qué producto es.
+    await render('/products/masaje-relajante', 0);
+    const ui = TestBed.inject(StoreUiService);
+    expect(el.querySelector('app-cart-bar')).toBeNull();
+    expect(bars().length).toBe(0);
+    // Llega el producto: es un servicio con reserva → sigue sin barra.
+    ui.setProductDetailBookable(true);
+    await settle();
+    expect(bars().length).toBe(0);
+    // Otro detalle empieza a cargar y resulta ser un producto normal → barra.
+    ui.setProductDetailBookable(null);
+    await goTo('/products/hamburguesa');
+    expect(bars().length).toBe(0);
+    ui.setProductDetailBookable(false);
+    await settle();
+    expect(bars().length).toBe(1);
+  });
+
+  it('con algo en el pedido la barra sale aunque el producto siga cargando', async () => {
+    await render('/products/hamburguesa', 1);
+    expect(TestBed.inject(StoreUiService).product_detail_bookable()).toBeNull();
+    expect(bars().length).toBe(1);
+  });
+
+  it('servicio con reserva con algo en el pedido: la barra sí sale', async () => {
+    await render('/products/masaje-relajante', 1);
+    TestBed.inject(StoreUiService).setProductDetailBookable(true);
+    await settle();
+    expect(bars().length).toBe(1);
+  });
+
+  it('en el detalle, «Pedir» de la barra lleva al checkout', async () => {
+    await render('/products/hamburguesa');
+    el.querySelector<HTMLButtonElement>('.cart-bar .cart-bar__cta')!.click();
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/checkout');
+  });
+
+  it('en escritorio la barra sale en el detalle (no en el catálogo) y el pie le deja espacio', async () => {
+    setWidth('1280px');
+    await render('/products/hamburguesa');
+    expect(bars().length).toBe(1);
+    expect(footerGap()).toBeGreaterThanOrEqual(0);
+    await goTo('/catalog/hamburguesa');
+    expect(bars().length).toBe(1);
+    await goTo('/catalog');
     expect(bars().length).toBe(0);
   });
 

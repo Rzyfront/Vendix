@@ -25,7 +25,6 @@
           @for (product of featured_products(); track product.id) {
             <app-product-card
               [product]="product"
-              [add_on_tap]="true"
               [show_preparation_time]="show_preparation_time()"
               [show_shipping_badge]="shipping_badge_enabled()"
               [in_wishlist]="isInWishlist(product.id)"
@@ -37,7 +36,14 @@
           }
         </div>
         <div class="view-more-container">
-          <app-button variant="outline" (clicked)="onViewMore()">
+          <app-button
+            variant="primary"
+            size="sm"
+            iconPosition="right"
+            data-testid="view-more-btn"
+            (clicked)="onViewMore()"
+          >
+            <app-icon slot="icon" name="arrow-right" [size]="16" />
             Descubre más productos
           </app-button>
         </div>
@@ -168,7 +174,6 @@
               @for (product of featured_products(); track product.id) {
                 <app-product-card
                   [product]="product"
-                  [add_on_tap]="true"
                   [show_preparation_time]="show_preparation_time()"
                   [show_shipping_badge]="shipping_badge_enabled()"
                   [in_wishlist]="isInWishlist(product.id)"
@@ -180,7 +185,14 @@
               }
             </div>
             <div class="view-more-container">
-              <app-button variant="outline" (clicked)="onViewMore()">
+              <app-button
+                variant="primary"
+                size="sm"
+                iconPosition="right"
+                data-testid="view-more-btn"
+                (clicked)="onViewMore()"
+              >
+                <app-icon slot="icon" name="arrow-right" [size]="16" />
                 Descubre más productos
               </app-button>
             </div>

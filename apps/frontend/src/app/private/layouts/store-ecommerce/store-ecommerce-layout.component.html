@@ -1,6 +1,7 @@
 <div
   class="ecommerce-layout"
   [class.ecommerce-layout--bottom-bar]="bottom_bar_height() > 0"
+  [class.ecommerce-layout--desktop-bar]="cart_bar_on_desktop()"
   [style.--store-bottom-bar-height.px]="bottom_bar_height()"
 >
   <!-- Header -->
@@ -576,6 +577,7 @@
     [whatsappBusy]="cart_bar_whatsapp_busy()"
     [showTaxes]="cart_bar_show_taxes()"
     [maxQuantity]="max_quantity_per_item()"
+    [showOnDesktop]="cart_bar_on_desktop()"
     (checkout)="onMiniBarCheckout()"
     (whatsapp)="onCartBarWhatsapp()"
   />

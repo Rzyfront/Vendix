@@ -30,6 +30,7 @@ import { PromotionsShowcaseComponent } from '../../components/promotions-showcas
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal';
 import { ShareModalComponent } from '../../components/share-modal/share-modal.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { StoreSeoService } from '../../services/store-seo';
@@ -155,6 +156,7 @@ const DEFAULT_HOME_SECTIONS: HomeSectionsConfig = {
     ProductQuickViewModalComponent,
     ShareModalComponent,
     ButtonComponent,
+    IconComponent,
   ],
   templateUrl: './home.component.html',
   styleUrls: ['./home.component.scss'],

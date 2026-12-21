@@ -8,10 +8,17 @@
         }
       </div>
       @if (show_all_link() && categories().length > 0) {
-        <button class="see-all-btn" type="button" (click)="viewAllCategories()">
+        <app-button
+          class="see-all-btn"
+          variant="primary"
+          size="sm"
+          iconPosition="right"
+          data-testid="see-all-btn"
+          (clicked)="viewAllCategories()"
+        >
           Ver todas
-          <app-icon name="arrow-right" size="16"></app-icon>
-        </button>
+          <app-icon slot="icon" name="arrow-right" [size]="16" />
+        </app-button>
       }
     </div>
 
