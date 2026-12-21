@@ -56,7 +56,10 @@ import {
   type ServiceDurationInfo,
 } from '../../../store/reservations/utils/service-duration.util';
 import { TableContextService } from '../../services/table-context.service';
-import { rememberGuestContact } from '../../utils/guest-contact-memory.util';
+import {
+  rememberGuestContact,
+  rememberGuestDraft,
+} from '../../utils/guest-contact-memory.util';
 import { toWhatsappItems } from '../../utils/whatsapp-items.util';
 import { environment } from '../../../../../../environments/environment';
 import {
@@ -5137,6 +5140,17 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
+   * «Tus datos» cambió: borra el aviso anterior y guarda el borrador de la
+   * pestaña (E2E D1), para que el botón de WhatsApp precargue su ventana
+   * aunque el invitado no haya pulsado «Continuar».
+   */
+  onGuestEdited(): void {
+    this.error_message.set('');
+    if (this.is_authenticated()) return;
+    rememberGuestDraft(this.guestForm()?.value());
+  }
+
+  /**
    * El teléfono de la entrega del invitado ES el «Número de celular» de «Tus
    * datos» (el campo no se muestra en la dirección): siempre se iguala.
    */
@@ -5391,17 +5405,19 @@ export class CheckoutComponent implements OnInit {
    * de la compra recién creada (desde la respuesta del backend). El armado, la
    * copia y la apertura de `wa.me` viven en `WhatsappOrderMessageService`,
    * compartido con el botón directo del carrito. Aquí solo se agrega el nombre
-   * del invitado para el saludo.
+   * del comprador para el saludo: el del invitado o, con sesión, el de su
+   * cuenta (mismo saludo «Hola, soy *Nombre*!» que el botón directo).
    */
   private openWhatsAppFromResponse(
     order: WhatsappOrderSummary,
     opts?: Omit<WhatsappOrderMessageOptions, 'customerName'>,
   ): void {
     const guest = this.guest_checkout_data;
-    const customerName =
-      this.is_authenticated() || !guest
-        ? ''
-        : `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim();
+    const customerName = this.is_authenticated()
+      ? (this.auth_facade.userName() ?? '').trim()
+      : guest
+        ? `${guest.first_name ?? ''} ${guest.last_name ?? ''}`.trim()
+        : '';
     this.whatsappMessage.send(order, { ...opts, customerName });
   }
 

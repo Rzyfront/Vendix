@@ -92,12 +92,72 @@ export function rememberGuestContact(
   } catch {
     /* sin almacenamiento: solo se pierde el recuerdo */
   }
+  // Ya confirmado: el borrador de la pestaña sobra.
+  forgetGuestDraft();
 }
 
 /** Olvida lo recordado (sesión iniciada/cerrada, «No soy yo» o vencido). */
 export function forgetGuestContact(): void {
   try {
     localStorage.removeItem(GUEST_CONTACT_STORAGE_KEY);
+  } catch {
+    /* sin almacenamiento: no hay nada que borrar */
+  }
+  forgetGuestDraft();
+}
+
+/**
+ * Borrador de «Tus datos» del checkout (E2E D1): lo que el invitado va
+ * escribiendo SIN pulsar «Continuar». Vive en `sessionStorage`, así que solo
+ * vale en esa pestaña y se pierde al cerrarla; nunca pasa a lo recordado de
+ * 90 días ni a otra persona del mismo equipo. El botón de WhatsApp lo usa
+ * solo para PRECARGAR su ventana «Tus datos»: el comprador la ve, la corrige
+ * y la confirma antes de crear la orden. Se borra al confirmar
+ * (`rememberGuestContact`) y con `forgetGuestContact` (sesión, «No soy yo»).
+ */
+export const GUEST_DRAFT_STORAGE_KEY = 'vendix_guest_contact_draft';
+
+/** Guarda lo escrito en la pestaña (vacío = borra el borrador). */
+export function rememberGuestDraft(
+  data: GuestCheckoutData | null | undefined,
+): void {
+  const next: GuestContact = {};
+  for (const key of FIELDS) {
+    const value = data?.[key]?.trim();
+    if (value) next[key] = value;
+  }
+  try {
+    if (Object.keys(next).length === 0) {
+      sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(GUEST_DRAFT_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    /* sin almacenamiento: solo se pierde el borrador */
+  }
+}
+
+/** Borrador de esta pestaña (vacío si no hay o el almacenamiento falla). */
+export function readGuestDraft(): GuestContact {
+  try {
+    const raw = sessionStorage.getItem(GUEST_DRAFT_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const source = parsed as Record<string, unknown>;
+    const out: GuestContact = {};
+    for (const key of FIELDS) {
+      const value = source[key];
+      if (typeof value === 'string' && value.trim()) out[key] = value.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function forgetGuestDraft(): void {
+  try {
+    sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
   } catch {
     /* sin almacenamiento: no hay nada que borrar */
   }

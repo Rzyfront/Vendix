@@ -33,6 +33,7 @@ import {
   forgetGuestContact,
   hasGuestNameAndPhone,
   readGuestContact,
+  readGuestDraft,
   rememberGuestContact,
 } from '../../utils/guest-contact-memory.util';
 import { toWhatsappItems } from '../../utils/whatsapp-items.util';
@@ -101,6 +102,15 @@ export class WhatsappDirectCheckoutComponent {
       // que viajaría (nombre, teléfono y correo enmascarados) y se pregunta
       // «¿Eres tú?» (equipo compartido). «No soy <nombre>» lo olvida y pide
       // los datos en blanco: nunca se pide con datos de otro sin verlos.
+      // E2E D1: lo que escribió en «Tus datos» del checkout de ESTA pestaña
+      // sin pulsar «Continuar» precarga la ventana (lo ve y lo confirma). Es
+      // de quien está comprando ahora: manda sobre lo recordado de antes.
+      const draft = readGuestDraft();
+      if (Object.keys(draft).length > 0) {
+        this.awaitingGuestData = true;
+        this.guestModal()?.open(draft);
+        return;
+      }
       const known = readGuestContact();
       if (hasGuestNameAndPhone(known)) {
         this.busy.set(true);

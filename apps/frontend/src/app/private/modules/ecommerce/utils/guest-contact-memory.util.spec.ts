@@ -1,8 +1,12 @@
 import {
   GUEST_CONTACT_STORAGE_KEY,
+  GUEST_DRAFT_STORAGE_KEY,
   describeGuestContact,
+  forgetGuestContact,
   readGuestContact,
+  readGuestDraft,
   rememberGuestContact,
+  rememberGuestDraft,
 } from './guest-contact-memory.util';
 
 /**
@@ -52,5 +56,37 @@ describe('guest-contact-memory · datos recordados del invitado', () => {
       describeGuestContact({ first_name: 'Ana', last_name: 'Pérez', phone: '3001234567', email: 'ana@correo.com' }),
     ).toBe('Ana Pérez · 300•••4567 · a•••@correo.com');
     expect(describeGuestContact({ first_name: 'Ana', email: 'sin-arroba' })).toBe('Ana');
+  });
+
+  /**
+   * E2E D1 · Como invitado que escribe «Tus datos» en el checkout y vuelve
+   * sin pulsar «Continuar», quiero que la ventana de WhatsApp los traiga
+   * escritos, sin que queden para otra persona del mismo equipo.
+   */
+  describe('borrador de la pestaña (E2E D1)', () => {
+    beforeEach(() => sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY));
+    afterEach(() => sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY));
+
+    it('vive solo en sessionStorage, nunca en lo recordado de 90 días, y sin documento', () => {
+      rememberGuestDraft({ first_name: 'Sara', phone: '3005556677', document_number: '123' });
+      expect(readGuestDraft()).toEqual({ first_name: 'Sara', phone: '3005556677' });
+      expect(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY)).toBeNull();
+    });
+
+    it('borrar lo escrito borra el borrador', () => {
+      rememberGuestDraft({ first_name: 'Sara' });
+      rememberGuestDraft({ first_name: '  ', phone: '' });
+      expect(sessionStorage.getItem(GUEST_DRAFT_STORAGE_KEY)).toBeNull();
+    });
+
+    it('confirmar los datos o olvidarlos (sesión, «No soy yo») borra el borrador', () => {
+      rememberGuestDraft({ first_name: 'Sara', phone: '3005556677' });
+      rememberGuestContact({ first_name: 'Sara', phone: '3005556677' });
+      expect(readGuestDraft()).toEqual({});
+
+      rememberGuestDraft({ first_name: 'Beto' });
+      forgetGuestContact();
+      expect(readGuestDraft()).toEqual({});
+    });
   });
 });

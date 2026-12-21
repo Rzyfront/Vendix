@@ -15,6 +15,10 @@ import { Cart, CartItem, CartService } from '../../services/cart.service';
 import { CheckoutService } from '../../services/checkout.service';
 import { CheckoutComponent } from './checkout.component';
 import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
+import {
+  GUEST_DRAFT_STORAGE_KEY,
+  readGuestDraft,
+} from '../../utils/guest-contact-memory.util';
 
 const line = (over: Record<string, unknown> = {}): CartItem =>
   ({
@@ -74,6 +78,8 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       };
       /** `?channel=` con el que se entra al checkout. */
       channel?: string;
+      /** Nombre de la cuenta con sesión (`AuthFacade.userName`). */
+      userName?: string | null;
     } = {},
   ) => {
     const cart = {
@@ -145,6 +151,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
             isAuthenticated$: of(authenticated),
             isAuthenticated: () => authenticated,
             user$: of(null),
+            userName: () => opts.userName ?? null,
           },
         },
         {
@@ -682,6 +689,31 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       );
     });
 
+    it('E2E saludo · «Continuar por WhatsApp» con sesión saluda con el nombre de la cuenta', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true, userName: 'Carla Ruiz' });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+        writeText: () => Promise.resolve(),
+      } as unknown as Clipboard);
+      const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+      withShipping(0);
+      cmp.continueViaWhatsapp();
+      await settle();
+
+      const message = decodeURIComponent(String(openSpy.calls.mostRecent().args[0]).split('?text=')[1]);
+      expect(message.startsWith('Hola, soy *Carla Ruiz*!')).toBeTrue();
+    });
+
+    it('E2E D1 · lo que el invitado escribe en «Tus datos» queda como borrador de la pestaña sin pulsar «Continuar»', async () => {
+      sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
+      await render([line()], { whatsapp: waOn });
+      const form = cmp.guestForm();
+      expect(form).toBeTruthy();
+      form!.form.patchValue({ first_name: 'Sara', last_name: 'Ruiz', phone: '3005556677' });
+      expect(readGuestDraft()).toEqual({ first_name: 'Sara', last_name: 'Ruiz', phone: '3005556677' });
+      sessionStorage.removeItem(GUEST_DRAFT_STORAGE_KEY);
+    });
+
     it('invitado: usa los datos ya escritos para el pedido y el saludo', async () => {
       await render([line()], { whatsapp: waOn });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
@@ -945,9 +977,10 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       const confirmOrder = async (
         whatsapp: { whatsapp_checkout?: boolean; whatsapp_number?: string; whatsapp_pitch?: string } = waOn,
         setup?: () => void,
+        userName: string | null = null,
       ) => {
         checkoutSpy.and.returnValue(of({ success: true, data: order }));
-        await render([line()], { whatsapp, channel: 'whatsapp', authenticated: true });
+        await render([line()], { whatsapp, channel: 'whatsapp', authenticated: true, userName });
         spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
         toast = TestBed.inject(ToastService);
         spyOn(toast, 'success');
@@ -1001,6 +1034,14 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         const message = sentText();
         expect(message).not.toContain('bienvenido');
         expect(message.startsWith('Hola! Acabo de comprar en')).toBeTrue();
+      });
+
+      it('E2E saludo · con sesión y nombre en la cuenta saluda con el nombre, como el botón directo', async () => {
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.resolve(),
+        } as unknown as Clipboard);
+        await confirmOrder(waOn, undefined, 'Carla Ruiz');
+        expect(sentText().startsWith('Hola, soy *Carla Ruiz*! Acabo de comprar en *la tienda* 🛒')).toBeTrue();
       });
 
       it('si el portapapeles falla, igual abre WhatsApp con el texto (sin «Pedido copiado»)', async () => {

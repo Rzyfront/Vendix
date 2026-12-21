@@ -103,7 +103,7 @@
               [requireEmail]="guestRequiresEmail()"
               [invoicingEnabled]="invoicingEnabled()"
               (phoneChange)="onGuestPhoneChange($event)"
-              (edited)="error_message.set('')"
+              (edited)="onGuestEdited()"
             />
           </div>
         }
