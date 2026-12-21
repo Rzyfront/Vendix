@@ -315,6 +315,13 @@ export interface OrderDetailSheetLine {
         box-shadow: none;
       }
 
+      /* Igual que el botón de la barra de la tienda en celulares chicos. */
+      @media (max-width: 479.98px) {
+        .sheet-cta {
+          padding: 0 14px;
+        }
+      }
+
       @keyframes sheet-fade {
         from {
           opacity: 0;

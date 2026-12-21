@@ -6,6 +6,7 @@
   [fullScreenOnMobile]="true"
   [title]="'Agregar a la cuenta'"
   [dialog]="true"
+  [closeOnEscape]="modalClosesOnEscape()"
   [subtitle]="headerSubtitle()"
 >
   <!--
@@ -123,7 +124,11 @@
           role="button"
           tabindex="0"
           (keydown.enter)="onRowBodyClick(row)"
-          [attr.aria-label]="'Agregar uno de ' + row.name"
+          [attr.aria-label]="
+            hasVariants(row)
+              ? 'Elegir variante de ' + row.name
+              : 'Agregar uno de ' + row.name
+          "
         >
           <div class="product-thumb">
             @if (row.image_url) {
@@ -177,16 +182,12 @@
             simetría con los platos sin variantes.
           -->
           @if (hasVariants(row)) {
-            <div
-              class="variant-picker"
-              [class.needs-variant]="variantAlertId() === row.id"
-              (click)="$event.stopPropagation()"
-            >
+            <div class="variant-picker" (click)="$event.stopPropagation()">
               <span class="variant-picker__label">Variante</span>
               <button
                 type="button"
                 class="variant-option"
-                [class.is-on]="selectedVariantOf(row.id) != null"
+                [class.is-on]="selectedVariantLabel(row) !== ''"
                 (click)="openVariantModal(row)"
               >
                 {{ selectedVariantLabel(row) || 'Elegir variante' }}
@@ -208,17 +209,17 @@
           -->
           @if (quantityOf(row.id) > 0) {
             <div class="extras" (click)="$event.stopPropagation()">
-              <!-- QUI-1277: cada combinación de adiciones es su propia línea. -->
+              <!-- QUI-1277: cada combinación (variante + adiciones) es su propia línea. -->
               @for (line of optionLinesOf(row.id); track line.key) {
                 <div class="option-line">
                   <span class="option-line__text">
-                    {{ line.quantity }} × {{ line.selection.labels.join(', ') || 'Sin adiciones' }}
+                    {{ line.quantity }} × {{ optionLineLabel(row, line) }}
                   </span>
                   <button
                     type="button"
                     class="note-field__close"
                     (click)="removeOptionLine(row, line.key)"
-                    [attr.aria-label]="'Quitar uno de ' + row.name + ' con ' + (line.selection.labels.join(', ') || 'sin adiciones')"
+                    [attr.aria-label]="'Quitar uno de ' + row.name + ' (' + optionLineLabel(row, line) + ')'"
                     title="Quitar uno"
                   >
                     <app-icon name="x" [size]="12"></app-icon>
@@ -395,19 +396,34 @@
   <app-pos-option-selector
     [productName]="pending.product.name"
     [groups]="pending.groups"
-    [basePrice]="rowDisplayPrice(pending.product)"
+    [basePrice]="pending.basePrice"
+    [showQuantity]="true"
+    [initialQuantity]="pending.quantity"
     (confirmed)="onOptionsConfirmed($event)"
     (closed)="onOptionSelectorClosed()"
   ></app-pos-option-selector>
 }
 
-@if (variantModalProduct(); as product) {
-  <div class="variant-modal-overlay" data-testid="variant-modal">
-    <div class="variant-modal">
+@if (variantModal(); as modal) {
+  @let product = modal.product;
+  <!-- Selector de variante: se elige la variante Y su cantidad; «Agregar»
+       suma esa línea (con adiciones, abre antes su selector). -->
+  <div
+    class="variant-modal-overlay"
+    data-testid="variant-modal"
+    (click)="closeVariantModal()"
+  >
+    <div
+      class="variant-modal"
+      role="dialog"
+      aria-modal="true"
+      [attr.aria-label]="'Elegir variante de ' + product.name"
+      (click)="$event.stopPropagation()"
+    >
       <header class="variant-modal__head">
         <div>
           <p class="variant-modal__title">{{ product.name }}</p>
-          <p class="variant-modal__hint">Elige una variante</p>
+          <p class="variant-modal__hint">Elige una variante y la cantidad</p>
         </div>
         <button type="button" class="variant-modal__close" aria-label="Cerrar" (click)="closeVariantModal()">✕</button>
       </header>
@@ -416,7 +432,8 @@
           <button
             type="button"
             class="variant-modal__option"
-            [class.is-on]="selectedVariantOf(product.id) === variant.id"
+            [class.is-on]="modal.variantId === variant.id"
+            [attr.aria-pressed]="modal.variantId === variant.id"
             (click)="chooseVariant(variant.id)"
           >
             <span>{{ variantLabel(variant) }}</span>
@@ -432,6 +449,28 @@
           </button>
         }
       </div>
+      <footer class="variant-modal__foot">
+        <div class="variant-modal__qty" data-testid="variant-modal-qty">
+          <span>Cantidad</span>
+          <app-quantity-control
+            size="sm"
+            [min]="1"
+            [value]="modal.quantity"
+            [editable]="true"
+            (valueChange)="setVariantModalQty($event)"
+          ></app-quantity-control>
+        </div>
+        <app-button
+          variant="primary"
+          [fullWidth]="true"
+          [disabled]="modal.variantId == null"
+          (clicked)="confirmVariant()"
+          data-testid="variant-modal-confirm"
+        >
+          <app-icon slot="icon" name="plus" [size]="16"></app-icon>
+          {{ modal.variantId == null ? 'Elige una variante' : 'Agregar' }}
+        </app-button>
+      </footer>
     </div>
   </div>
 }

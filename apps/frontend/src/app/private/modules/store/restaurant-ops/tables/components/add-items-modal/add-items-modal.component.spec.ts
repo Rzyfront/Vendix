@@ -4,8 +4,11 @@ import { of, throwError } from 'rxjs';
 import {
   OPTION_GROUPS_LOAD_FAILED_MESSAGE,
   OptionGroupsLoadError,
+  PosOptionSelection,
+  PosProductOptionGroup,
   PosProductOptionsService,
 } from '../../../../pos/services/pos-product-options.service';
+import { SellableProductOption, TableSessionAddItem } from '../../interfaces';
 import {
   AddItemsModalComponent,
   estimatePromotionDiscounts,
@@ -370,13 +373,218 @@ describe('AddItemsModalComponent — adiciones en mesa (QUI-1277)', () => {
     expect(c.quantityOf(70)).toBe(1);
   });
 
-  it('escribir una cantidad mayor en un producto con adiciones avisa que se eligen por unidad', () => {
-    const info = spyOn(TestBed.inject(ToastService) as any, 'info');
+  it('escribir una cantidad mayor en un producto con adiciones abre su selector con esa cantidad', () => {
     const c = fixture.componentInstance;
     c.setQty(pizza, 3);
-    expect(info).toHaveBeenCalled();
     expect(c.optionSelector()?.product.id).toBe(70);
+    expect(c.optionSelector()?.quantity).toBe(3);
     expect(c.quantityOf(70)).toBe(0);
+    c.onOptionsConfirmed({ ...selection([11]), quantity: 3 });
+    expect(c.quantityOf(70)).toBe(3);
+    expect(c.optionLinesOf(70).map((l) => [l.quantity, l.selection.option_ids])).toEqual([[3, [11]]]);
+    expect('quantity' in c.optionLinesOf(70)[0].selection).toBeFalse();
+  });
+});
+
+describe('AddItemsModalComponent — «+» con variantes o adiciones abre su selector (FIX1)', () => {
+  let fixture: ComponentFixture<AddItemsModalComponent>;
+  const getGroupsForProduct = jasmine.createSpy('getGroupsForProduct');
+  const groups: PosProductOptionGroup[] = [
+    {
+      id: 1,
+      name: 'Ingredientes',
+      min_select: 0,
+      max_select: 2,
+      is_required: false,
+      scope: 'per_unit',
+      options: [{ id: 11, name: 'Tocineta', price_delta: 5000 }],
+    } as PosProductOptionGroup,
+  ];
+  const tocineta: PosOptionSelection = {
+    option_ids: [11],
+    labels: ['Tocineta'],
+    delta: 5000,
+    delta_parts: { per_unit: 5000, per_line: 0 },
+  };
+  const burger = {
+    id: 80,
+    name: 'Hamburguesa',
+    final_price: 20000,
+    active_promotion: null,
+    product_variants: [
+      { id: 1, name: 'Sencilla', final_price: 20000 },
+      { id: 2, name: 'Doble', final_price: 28000 },
+    ],
+  } as unknown as SellableProductOption;
+  const soda = { id: 81, name: 'Gaseosa', final_price: 5000, active_promotion: null } as SellableProductOption;
+
+  beforeEach(async () => {
+    getGroupsForProduct.calls.reset();
+    getGroupsForProduct.and.returnValue(of([]));
+    await TestBed.configureTestingModule({
+      imports: [AddItemsModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: CategoriesService, useValue: { getAllCategories: () => of([]) } },
+        { provide: TablesService, useValue: {} },
+        { provide: PosProductOptionsService, useValue: { getGroupsForProduct } },
+        { provide: ToastService, useValue: { warning: () => {}, error: () => {}, info: () => {} } },
+      ],
+    })
+      .overrideComponent(AddItemsModalComponent, { set: { template: '', imports: [] } })
+      .compileComponents();
+    fixture = TestBed.createComponent(AddItemsModalComponent);
+  });
+  afterEach(() => fixture.destroy());
+
+  const pickVariant = (variantId: number, quantity: number): void => {
+    const c = fixture.componentInstance;
+    c.chooseVariant(variantId);
+    c.setVariantModalQty(quantity);
+    c.confirmVariant();
+  };
+
+  it('variantes: el «+» no suma a ciegas, abre el selector de variante y cantidad', () => {
+    const c = fixture.componentInstance;
+    c.setQty(burger, 1);
+    expect(c.quantityOf(80)).toBe(0);
+    expect(c.variantModal()?.product.id).toBe(80);
+    expect(c.variantModal()?.variantId).toBeNull();
+    expect(c.variantModal()?.quantity).toBe(1);
+
+    // Sin variante elegida, «Agregar» no hace nada.
+    c.confirmVariant();
+    expect(c.variantModal()).not.toBeNull();
+    expect(c.quantityOf(80)).toBe(0);
+
+    pickVariant(2, 3);
+    expect(c.variantModal()).toBeNull();
+    expect(c.quantityOf(80)).toBe(3);
+    expect(c.optionLinesOf(80).map((l) => [l.variantId, l.quantity])).toEqual([[2, 3]]);
+    expect(c.totalPreview()).toBe(84000);
+  });
+
+  it('tocar la fila de un producto con variantes también abre el selector', () => {
+    const c = fixture.componentInstance;
+    c.onRowBodyClick(burger);
+    expect(c.variantModal()?.product.id).toBe(80);
+    expect(c.quantityOf(80)).toBe(0);
+  });
+
+  it('cada variante es su propia línea en el detalle y en lo que se envía a la cuenta', () => {
+    const c = fixture.componentInstance;
+    const sent: TableSessionAddItem[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    c.setQty(burger, 1);
+    pickVariant(1, 2);
+    c.setQty(burger, 3);
+    pickVariant(2, 1);
+    c.setQty(burger, 4);
+    pickVariant(1, 1);
+
+    expect(c.quantityOf(80)).toBe(4);
+    expect(c.detailSheetLines().map((l) => [l.view.variantLabel, l.view.quantity, l.view.lineTotal])).toEqual([
+      ['Sencilla', 3, 60000],
+      ['Doble', 1, 28000],
+    ]);
+    expect(c.totalPreview()).toBe(88000);
+    expect(c.hasMissingVariant()).toBeFalse();
+    expect(c.selectedVariantLabel(burger)).toBe('Sencilla, Doble');
+
+    c.onSubmit();
+    expect(sent).toEqual([
+      { product_id: 80, quantity: 3, product_variant_id: 1 },
+      { product_id: 80, quantity: 1, product_variant_id: 2 },
+    ]);
+  });
+
+  it('variante con adiciones: tras la variante abre el selector de adiciones con su precio y cantidad', () => {
+    getGroupsForProduct.and.returnValue(of(groups));
+    const c = fixture.componentInstance;
+    const sent: TableSessionAddItem[] = [];
+    c.addItems.subscribe((items) => sent.push(...items));
+    c.setQty(burger, 1);
+    pickVariant(2, 2);
+    expect(c.quantityOf(80)).toBe(0);
+    expect(c.optionSelector()?.variantId).toBe(2);
+    expect(c.optionSelector()?.quantity).toBe(2);
+    expect(c.optionSelector()?.basePrice).toBe(28000);
+
+    c.onOptionsConfirmed({ ...tocineta, quantity: 2 });
+    expect(c.quantityOf(80)).toBe(2);
+    expect(c.totalPreview()).toBe(2 * (28000 + 5000));
+    const [line] = c.detailSheetLines();
+    expect(line.view.variantLabel).toBe('Doble');
+    expect(line.view.addOns).toEqual(['Tocineta']);
+    // El total de la línea incluye sus adiciones (suma de líneas = subtotal sin promo).
+    expect(line.view.lineTotal).toBe(66000);
+
+    c.onSubmit();
+    expect(sent).toEqual([
+      { product_id: 80, quantity: 2, product_variant_id: 2, option_ids: [11] },
+    ]);
+  });
+
+  it('producto simple: el «+» suma directo, sin selector', () => {
+    const c = fixture.componentInstance;
+    c.setQty(soda, 1);
+    c.setQty(soda, 2);
+    expect(c.variantModal()).toBeNull();
+    expect(c.optionSelector()).toBeNull();
+    expect(c.quantityOf(81)).toBe(2);
+  });
+
+  it('en «Tu pedido», el «+» de una línea con variante/adiciones suma esa combinación sin reabrir el selector', () => {
+    getGroupsForProduct.and.returnValue(of(groups));
+    const c = fixture.componentInstance;
+    c.setQty(burger, 1);
+    pickVariant(2, 1);
+    c.onOptionsConfirmed(tocineta);
+    getGroupsForProduct.calls.reset();
+
+    const key = c.detailSheetLines()[0].key;
+    c.onDetailQuantity({ key, quantity: 2 });
+    expect(c.optionSelector()).toBeNull();
+    expect(c.variantModal()).toBeNull();
+    expect(getGroupsForProduct).not.toHaveBeenCalled();
+    expect(c.quantityOf(80)).toBe(2);
+    expect(c.optionLinesOf(80).map((l) => [l.variantId, l.quantity])).toEqual([[2, 2]]);
+
+    c.onDetailQuantity({ key, quantity: 1 });
+    expect(c.quantityOf(80)).toBe(1);
+    c.onDetailRemove(key);
+    expect(c.quantityOf(80)).toBe(0);
+    expect(c.optionLinesOf(80)).toEqual([]);
+  });
+
+  it('una sola variante llega marcada: solo falta la cantidad', () => {
+    const single = { ...burger, id: 82, product_variants: [{ id: 5, name: 'Única', final_price: 15000 }] } as unknown as SellableProductOption;
+    const c = fixture.componentInstance;
+    c.setQty(single, 2);
+    expect(c.variantModal()?.variantId).toBe(5);
+    expect(c.variantModal()?.quantity).toBe(2);
+    c.confirmVariant();
+    expect(c.quantityOf(82)).toBe(2);
+  });
+
+  it('Escape cierra solo lo que está encima (selector de variante, cajón), no el modal de la mesa', () => {
+    const c = fixture.componentInstance;
+    expect(c.modalClosesOnEscape()).toBeTrue();
+    c.setQty(burger, 1);
+    expect(c.modalClosesOnEscape()).toBeFalse();
+    c.onEscape();
+    expect(c.variantModal()).toBeNull();
+    expect(c.modalClosesOnEscape()).toBeTrue();
+
+    c.setQty(soda, 1);
+    c.detailsOpen.set(true);
+    expect(c.detailsVisible()).toBeTrue();
+    expect(c.modalClosesOnEscape()).toBeFalse();
+    c.onEscape();
+    expect(c.detailsVisible()).toBeFalse();
+    expect(c.quantityOf(81)).toBe(1);
+    expect(c.modalClosesOnEscape()).toBeTrue();
   });
 });
 
@@ -561,28 +769,51 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
   it('el cajón muestra variante, adiciones, nota y «Para llevar» de la línea', async () => {
     const host = await open();
     const c = fixture.componentInstance;
-    const burger: any = {
+    const burger = {
       id: 72,
       name: 'Hamburguesa',
       final_price: 20000,
       active_promotion: null,
       product_variants: [{ id: 9, name: 'Doble', final_price: 20000, attributes: [] }],
+    } as unknown as SellableProductOption;
+    const queso: PosOptionSelection = {
+      labels: ['Queso extra'],
+      option_ids: [1],
+      delta: 3000,
+      delta_parts: { per_unit: 3000, per_line: 0 },
     };
     await choose([[burger, 2]]);
-    c.selectedVariantByProduct.set(new Map([[72, 9]]));
     c.takeawayIds.set(new Set([72]));
     c.notesByProduct.set(new Map([[72, 'sin cebolla']]));
     c.optionLinesByProduct.set(
-      new Map([[72, [{ key: 'k', quantity: 2, selection: { labels: ['Queso extra'], option_ids: [1], delta_parts: [] } as any }]]]),
+      new Map([[72, [{ key: 'k', quantity: 2, variantId: 9, selection: queso }]]]),
     );
     await fixture.whenStable();
     byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
     await fixture.whenStable();
     const line = host.querySelector('.sheet-drawer app-order-line-item') as HTMLElement;
     expect(line.textContent).toContain('Doble');
-    expect(line.textContent).toContain('+ 2 × Queso extra');
+    expect(line.textContent).toContain('+ Queso extra');
+    // El total de la línea incluye las adiciones: 2 × (20.000 + 3.000).
+    expect(line.textContent).toContain('$46000');
     expect(line.textContent).toContain('sin cebolla');
     expect(line.textContent).toContain('Para llevar');
+  });
+
+  it('Escape con el cajón abierto cierra solo el cajón y conserva la selección', async () => {
+    const host = await open();
+    const closed: boolean[] = [];
+    fixture.componentInstance.isOpenChange.subscribe((open) => closed.push(open));
+    await choose([[pizza, 2]]);
+    byTestId<HTMLButtonElement>(host, 'add-items-details-toggle')!.click();
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await fixture.whenStable();
+    expect(byTestId(host, 'add-items-details')).toBeNull();
+    expect(closed).toEqual([]);
+    expect(fixture.componentInstance.quantityOf(70)).toBe(2);
   });
 
   it('el botón del cajón cierra el detalle y agrega a la cuenta', async () => {

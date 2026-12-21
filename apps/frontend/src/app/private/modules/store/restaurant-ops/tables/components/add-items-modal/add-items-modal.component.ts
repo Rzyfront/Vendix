@@ -116,14 +116,40 @@ export interface AddItemsCategory {
 }
 
 /**
- * QUI-1277 — una combinación de adiciones de un producto: viaja como su propia
- * línea, así dos pizzas con ingredientes distintos no se mezclan.
+ * QUI-1277 — una combinación (variante + adiciones) de un producto: viaja como
+ * su propia línea, así dos pizzas con ingredientes distintos, o una hamburguesa
+ * sencilla y una doble, no se mezclan.
  */
 export interface AddItemsOptionLine {
   key: string;
   quantity: number;
   selection: PosOptionSelection;
+  /** Variante de la línea; ausente/`null` en productos sin variantes. */
+  variantId?: number | null;
 }
+
+/** Línea de una variante sin adiciones. */
+const NO_OPTIONS: PosOptionSelection = {
+  option_ids: [],
+  labels: [],
+  delta: 0,
+  delta_parts: { per_unit: 0, per_line: 0 },
+};
+
+/** Clave de una combinación: la misma variante con las mismas adiciones suma. */
+function optionLineKey(
+  variantId: number | null,
+  selection: PosOptionSelection,
+): string {
+  return JSON.stringify([
+    variantId,
+    [...selection.option_ids].sort((a, b) => a - b),
+    [...(selection.option_notes ?? [])].sort((a, b) => a.option_id - b.option_id),
+  ]);
+}
+
+/** Separador de la clave de una línea del cajón: `<producto>:<combinación>`. */
+const DETAIL_KEY_SEPARATOR = ':';
 
 /** Línea de la selección para estimar: `gross` = precio final × cantidad. */
 export interface PromoEstimateLine {
@@ -341,6 +367,9 @@ export function estimatePromotionDiscounts(
   ],
   templateUrl: './add-items-modal.component.html',
   styleUrl: './add-items-modal.component.scss',
+  host: {
+    '(document:keydown.escape)': 'onEscape()',
+  },
 })
 export class AddItemsModalComponent {
   private readonly productsService = inject(ProductsService);
@@ -419,13 +448,6 @@ export class AddItemsModalComponent {
   readonly productById = signal<Map<number, AddItemsProductOption>>(
     new Map(),
   );
-  /**
-   * CP-POLLO-ARABE-727 C.4 (QUI-736) — variante seleccionada por producto.
-   * Una línea de un producto VARIANTIZADO no se puede agregar sobre la base: se
-   * guarda en su propio Map porque la cantidad (`selectedQty`) es una dimensión
-   * y la variante es otra, igual que `takeawayIds`.
-   */
-  readonly selectedVariantByProduct = signal<Map<number, number>>(new Map());
   readonly searchTerm = signal('');
 
   // --- QUI-1321 — «Buscar productos por categorías» -------------------------
@@ -438,14 +460,21 @@ export class AddItemsModalComponent {
 
   // --- QUI-1277 — adiciones -----------------------------------------------
   /**
-   * Combinaciones elegidas por producto. La suma de sus cantidades es la
-   * cantidad del producto en `selectedQty`. Sin adiciones no hay entrada.
+   * Combinaciones (variante + adiciones) elegidas por producto. La suma de sus
+   * cantidades es la cantidad del producto en `selectedQty`. Un producto simple
+   * (sin variantes ni adiciones) no tiene entrada.
    */
   readonly optionLinesByProduct = signal<Map<number, AddItemsOptionLine[]>>(new Map());
-  /** Producto cuyo selector de adiciones está abierto. */
+  /**
+   * Producto cuyo selector de adiciones está abierto, con la variante ya
+   * elegida (si tiene), la cantidad con la que abre y el precio de referencia.
+   */
   readonly optionSelector = signal<{
     product: AddItemsProductOption;
     groups: PosProductOptionGroup[];
+    variantId: number | null;
+    quantity: number;
+    basePrice: number;
   } | null>(null);
   /** Grupos ya consultados en esta apertura; evita repetir la consulta. */
   private readonly optionGroups = new Map<number, PosProductOptionGroup[]>();
@@ -506,7 +535,7 @@ export class AddItemsModalComponent {
     for (const [productId, qty] of this.selectedQty()) {
       if (qty <= 0) continue;
       const p = this.productById().get(productId);
-      if (p?.product_variants?.length && this.selectedVariantOf(productId) == null) {
+      if (p?.product_variants?.length && this.unitsWithVariant(productId) < qty) {
         return true;
       }
     }
@@ -725,28 +754,62 @@ export class AddItemsModalComponent {
   /** QA pop: product id that just got +1 via row-body click (cleared after ~400ms). */
   readonly justAddedId = signal<number | null>(null);
   private justAddedTimer: number | null = null;
-  /**
-   * QA variantes: producto cuyo picker parpadea pidiendo variante porque se
-   * intento agregar sin elegirla (incluso clickeando el cuerpo de la card).
-   */
 
   // ── QUI-1305: barra de resumen con «Ver detalle» ────────────────────
   readonly detailsOpen = signal(false);
+  /**
+   * Una entrada por línea que viajará a la cuenta: cada combinación de
+   * variante + adiciones es la suya (como en el carrito de la tienda). Clave
+   * `<producto>` para un producto simple y `<producto>:<combinación>` para una
+   * combinación. El total de la línea incluye sus adiciones; la promo se
+   * descuenta en el «Subtotal estimado».
+   */
   readonly detailsLines = computed(() => {
-    const out: Array<{ id: number; name: string; qty: number; total: number; variant: string | null }> = [];
+    const out: Array<{
+      key: string;
+      productId: number;
+      name: string;
+      qty: number;
+      unitPrice: number;
+      total: number;
+      variant: string | null;
+      addOns: string[];
+    }> = [];
     for (const [productId, qty] of this.selectedQty()) {
       if (qty <= 0) continue;
       const product = this.productById().get(productId);
       if (!product) continue;
-      const variantId = this.selectedVariantOf(productId);
-      const variant = (product.product_variants ?? []).find((v: any) => v.id === variantId);
-      out.push({
-        id: productId,
-        name: product.name,
-        qty,
-        total: this.rowDisplayPrice(product) * qty,
-        variant: variant ? this.variantLabel(variant as any) : null,
-      });
+      let covered = 0;
+      for (const line of this.optionLinesOf(productId)) {
+        covered += line.quantity;
+        const unitPrice =
+          this.unitPriceOf(product, line.variantId ?? null) +
+          optionUnitDelta(line.selection.delta_parts, line.quantity);
+        out.push({
+          key: `${productId}${DETAIL_KEY_SEPARATOR}${line.key}`,
+          productId,
+          name: product.name,
+          qty: line.quantity,
+          unitPrice,
+          total: unitPrice * line.quantity,
+          variant: this.variantLabelOf(product, line.variantId ?? null),
+          addOns: line.selection.labels,
+        });
+      }
+      const rest = qty - covered;
+      if (rest > 0) {
+        const unitPrice = this.rowDisplayPrice(product);
+        out.push({
+          key: String(productId),
+          productId,
+          name: product.name,
+          qty: rest,
+          unitPrice,
+          total: unitPrice * rest,
+          variant: null,
+          addOns: [],
+        });
+      }
     }
     return out;
   });
@@ -754,44 +817,71 @@ export class AddItemsModalComponent {
   /**
    * «Ver detalle» con el mismo cajón «Tu pedido» de la tienda en línea
    * (`app-order-detail-sheet`): miniatura, variante, adiciones, nota y «Para
-   * llevar» como etiqueta. Montos y cantidades salen de `detailsLines` (los de
-   * siempre); este computed solo los presenta.
+   * llevar» como etiqueta. Montos y cantidades salen de `detailsLines`.
    */
   readonly detailSheetLines = computed<OrderDetailSheetLine[]>(() =>
     this.detailsLines().map((line) => {
-      const product = this.productById().get(line.id);
-      const addOns = this.optionLinesOf(line.id)
-        .filter((option) => option.selection.labels.length > 0)
-        .map((option) => `${option.quantity} × ${option.selection.labels.join(', ')}`);
-      const badges = !this.isStation() && this.isTakeaway(line.id) ? ['Para llevar'] : [];
+      const product = this.productById().get(line.productId);
+      const badges =
+        !this.isStation() && this.isTakeaway(line.productId) ? ['Para llevar'] : [];
       return {
-        key: String(line.id),
+        key: line.key,
         view: {
           image: product?.image_url ?? null,
           title: line.name,
           variantLabel: line.variant,
-          unitPrice: product ? this.rowDisplayPrice(product) : 0,
+          unitPrice: line.unitPrice,
           quantity: line.qty,
           lineTotal: line.total,
-          note: this.notesFor(line.id).trim() || null,
+          note: this.notesFor(line.productId).trim() || null,
           badges,
-          addOns,
+          addOns: line.addOns,
         },
       };
     }),
   );
 
-  /** −/+ del cajón: la misma regla que el control de cantidad de la fila. */
+  /**
+   * −/+ del cajón. Como en la tienda, el «+» de una línea suma esa misma
+   * combinación (variante y adiciones) sin volver a abrir el selector; un
+   * producto simple sigue la regla del control de cantidad de la fila.
+   */
   onDetailQuantity(change: { key: string; quantity: number }): void {
-    const product = this.productById().get(Number(change.key));
-    if (product) this.setQty(product, change.quantity);
+    const [productKey, ...rest] = change.key.split(DETAIL_KEY_SEPARATOR);
+    const product = this.productById().get(Number(productKey));
+    if (!product) return;
+    if (rest.length === 0) {
+      this.setQty(product, change.quantity);
+      return;
+    }
+    this.setOptionLineQty(product, rest.join(DETAIL_KEY_SEPARATOR), change.quantity);
   }
 
-  /** Eliminar del cajón: deja el producto en cero, como bajar la cantidad. */
+  /** Eliminar del cajón: quita esa línea (o el producto simple completo). */
   onDetailRemove(key: string): void {
-    const product = this.productById().get(Number(key));
-    if (product) this.setQty(product, 0);
+    this.onDetailQuantity({ key, quantity: 0 });
   }
+
+  /**
+   * Escape cierra solo lo que está encima (selector de adiciones, de variante
+   * o el cajón), como en la tienda; el modal de la mesa no se cierra mientras
+   * haya algo encima (`modalClosesOnEscape`).
+   */
+  onEscape(): void {
+    if (this.optionSelector()) {
+      this.onOptionSelectorClosed();
+      return;
+    }
+    if (this.variantModal()) {
+      this.closeVariantModal();
+      return;
+    }
+    if (this.detailsVisible()) this.closeDetails();
+  }
+
+  readonly modalClosesOnEscape = computed(
+    () => !this.detailsVisible() && !this.variantModal() && !this.optionSelector(),
+  );
 
   closeDetails(): void {
     this.detailsOpen.set(false);
@@ -830,35 +920,69 @@ export class AddItemsModalComponent {
   );
 
   // ── QUI-1306: selector de variantes como modal flotante ─────────────
-  readonly variantModalProductId = signal<number | null>(null);
-  readonly variantModalProduct = computed(() => {
-    const id = this.variantModalProductId();
-    return id != null ? (this.productById().get(id) ?? null) : null;
-  });
+  /**
+   * Selector abierto: producto, variante marcada y cantidad de esa variante.
+   * Se abre con el «+» (o tocando la fila) de un producto con variantes y al
+   * confirmar agrega la línea de esa variante.
+   */
+  readonly variantModal = signal<{
+    product: AddItemsProductOption;
+    variantId: number | null;
+    quantity: number;
+  } | null>(null);
 
+  /** Variantes ya en la selección del producto («Sencilla, Doble»). */
   selectedVariantLabel(product: AddItemsProductOption): string {
-    const id = this.selectedVariantOf(product.id);
-    if (id == null) return '';
-    const v = (product.product_variants ?? []).find((x: any) => x.id === id);
-    return v ? this.variantLabel(v as any) : '';
+    const labels: string[] = [];
+    for (const line of this.optionLinesOf(product.id)) {
+      const label = this.variantLabelOf(product, line.variantId ?? null);
+      if (label && !labels.includes(label)) labels.push(label);
+    }
+    return labels.join(', ');
   }
 
-  openVariantModal(product: AddItemsProductOption): void {
-    this.variantModalProductId.set(product.id);
+  openVariantModal(product: AddItemsProductOption, quantity = 1): void {
+    const variants = product.product_variants ?? [];
+    this.variantModal.set({
+      product,
+      // Con una sola variante ya queda marcada: solo falta la cantidad.
+      variantId: variants.length === 1 ? variants[0].id : null,
+      quantity: Math.max(1, quantity),
+    });
   }
 
   closeVariantModal(): void {
-    this.variantModalProductId.set(null);
+    this.variantModal.set(null);
   }
 
+  /** Marca la variante en el selector (todavía no agrega nada). */
   chooseVariant(variantId: number): void {
-    const product = this.variantModalProduct();
-    if (!product) return;
-    this.selectVariant(product, variantId);
-    this.closeVariantModal();
+    this.variantModal.update((modal) => (modal ? { ...modal, variantId } : modal));
   }
-  readonly variantAlertId = signal<number | null>(null);
-  private variantAlertTimer: number | null = null;
+
+  setVariantModalQty(quantity: number): void {
+    this.variantModal.update((modal) =>
+      modal ? { ...modal, quantity: Math.max(1, quantity) } : modal,
+    );
+  }
+
+  /**
+   * «Agregar» del selector de variante: con adiciones abre su selector (con la
+   * misma cantidad); sin ellas agrega la línea de la variante.
+   */
+  confirmVariant(): void {
+    const modal = this.variantModal();
+    if (!modal || modal.variantId == null) return;
+    const { product, variantId, quantity } = modal;
+    this.closeVariantModal();
+    this.withOptionGroups(product, (groups) => {
+      if (groups.length > 0) {
+        this.openOptionSelector(product, groups, variantId, quantity);
+        return;
+      }
+      this.addOptionLine(product, variantId, NO_OPTIONS, quantity);
+    });
+  }
 
   /**
    * Abre el picker de insumos de un plato. Se carga la receta on-demand y no al
@@ -955,21 +1079,55 @@ export class AddItemsModalComponent {
   }
 
   // --- CP-POLLO-ARABE-727 C.4 (QUI-736): variant picker -------------------
-  /** Variante seleccionada para un producto, o `null` si ninguna. */
+  /**
+   * Variante de la fila para su precio: la única variante que lleva el producto
+   * en la selección, o `null` si no lleva ninguna o lleva varias.
+   */
   selectedVariantOf(productId: number): number | null {
-    return this.selectedVariantByProduct().get(productId) ?? null;
+    const ids = new Set(
+      this.optionLinesOf(productId)
+        .map((line) => line.variantId ?? null)
+        .filter((id): id is number => id != null),
+    );
+    return ids.size === 1 ? [...ids][0] : null;
   }
 
-  /**
-   * Alterna la variante de un producto. Tocar la variante ya seleccionada la
-   * deselecciona (para volver a la base), pero el submit lo bloquea si el
-   * producto es variantizado y quedó sin variante.
-   */
-  selectVariant(product: AddItemsProductOption, variantId: number): void {
-    const map = new Map(this.selectedVariantByProduct());
-    if (map.get(product.id) === variantId) map.delete(product.id);
-    else map.set(product.id, variantId);
-    this.selectedVariantByProduct.set(map);
+  /** Unidades del producto que ya tienen variante elegida. */
+  private unitsWithVariant(productId: number): number {
+    return this.optionLinesOf(productId).reduce(
+      (sum, line) => sum + (line.variantId != null ? line.quantity : 0),
+      0,
+    );
+  }
+
+  /** Precio unitario de lista: el de la variante o, sin ella, el del producto. */
+  private unitPriceOf(product: AddItemsProductOption, variantId: number | null): number {
+    const variant =
+      variantId != null
+        ? product.product_variants?.find((v) => v.id === variantId)
+        : undefined;
+    return variant
+      ? this.variantFinalPrice(variant, product)
+      : Number(product.final_price ?? product.base_price ?? 0);
+  }
+
+  /** Etiqueta de la variante de una línea, o `null` sin variante. */
+  private variantLabelOf(
+    product: AddItemsProductOption,
+    variantId: number | null,
+  ): string | null {
+    if (variantId == null) return null;
+    const variant = product.product_variants?.find((v) => v.id === variantId);
+    return variant ? this.variantLabel(variant) : null;
+  }
+
+  /** Texto de una combinación en la fila: «Doble · Tocineta» o «Sin adiciones». */
+  optionLineLabel(product: AddItemsProductOption, line: AddItemsOptionLine): string {
+    const parts = [
+      this.variantLabelOf(product, line.variantId ?? null),
+      line.selection.labels.join(', '),
+    ].filter((part): part is string => !!part);
+    return parts.join(' · ') || 'Sin adiciones';
   }
 
   /** ¿Este producto exige elegir variante? */
@@ -1000,13 +1158,7 @@ export class AddItemsModalComponent {
    * seleccionada ?? `final_price` del producto ?? base.
    */
   rowDisplayPrice(row: AddItemsProductOption): number {
-    const variantId = this.selectedVariantOf(row.id);
-    const variant =
-      variantId != null
-        ? row.product_variants?.find((v) => v.id === variantId)
-        : undefined;
-    if (variant) return this.variantFinalPrice(variant, row);
-    return Number(row.final_price ?? row.base_price ?? 0);
+    return this.unitPriceOf(row, this.selectedVariantOf(row.id));
   }
 
   /** Promo vigente de la fila (solo si baja el precio). */
@@ -1045,13 +1197,22 @@ export class AddItemsModalComponent {
     return this.optionLinesByProduct().get(productId) ?? [];
   }
 
-  /** Precio de las adiciones de todas las unidades elegidas del producto. */
-  private optionsTotal(productId: number): number {
-    return this.optionLinesOf(productId).reduce(
-      (sum, line) =>
-        sum + optionUnitDelta(line.selection.delta_parts, line.quantity) * line.quantity,
-      0,
-    );
+  /**
+   * Precio de lista de todas las unidades del producto: cada combinación con el
+   * precio de su variante más sus adiciones; las unidades sin combinación
+   * (producto simple) al precio de la fila.
+   */
+  private grossOf(product: AddItemsProductOption, qty: number): number {
+    let covered = 0;
+    let sum = 0;
+    for (const line of this.optionLinesOf(product.id)) {
+      covered += line.quantity;
+      sum +=
+        (this.unitPriceOf(product, line.variantId ?? null) +
+          optionUnitDelta(line.selection.delta_parts, line.quantity)) *
+        line.quantity;
+    }
+    return sum + Math.max(0, qty - covered) * this.rowDisplayPrice(product);
   }
 
   /** Selección actual como líneas a estimar (precio final × cantidad). */
@@ -1063,7 +1224,7 @@ export class AddItemsModalComponent {
       if (!product || !(qty > 0)) continue;
       lines.push({
         key: id,
-        gross: this.rowDisplayPrice(product) * qty + this.optionsTotal(id),
+        gross: this.grossOf(product, qty),
         promo: product.active_promotion,
       });
     }
@@ -1113,28 +1274,11 @@ export class AddItemsModalComponent {
   }
 
   /**
-   * QA pop: clicking a product row body adds +1 and flags it for the visual
-   * pop. Si el producto tiene variantes y no hay una elegida, NO suma: ilumina
-   * el picker (variantAlertId) y avisa con toast para que se note incluso
-   * viniendo del clic en el cuerpo de la card.
+   * QA pop: tocar el cuerpo de la fila es lo mismo que su «+»: un producto
+   * simple suma una unidad (con el destello); con variantes o adiciones abre
+   * su selector.
    */
   onRowBodyClick(product: AddItemsProductOption): void {
-    if (
-      (product.product_variants?.length ?? 0) > 0 &&
-      this.selectedVariantOf(product.id) == null
-    ) {
-      this.variantAlertId.set(product.id);
-      if (this.variantAlertTimer !== null)
-        window.clearTimeout(this.variantAlertTimer);
-      this.variantAlertTimer = window.setTimeout(
-        () => this.variantAlertId.set(null),
-        1400,
-      );
-      this.toastService.warning(`"${product.name}": elige una variante primero`);
-      return;
-    }
-    // Con adiciones el plato entra al confirmar el selector, no con el toque:
-    // el destello solo se ve cuando la unidad se sumó.
     this.setQty(product, this.quantityOf(product.id) + 1, () => {
       this.justAddedId.set(product.id);
       if (this.justAddedTimer !== null) window.clearTimeout(this.justAddedTimer);
@@ -1149,8 +1293,11 @@ export class AddItemsModalComponent {
   /**
    * Fija la cantidad EXACTA de un producto. Usado por `app-quantity-control`
    * ((valueChange) emite el valor final, ya sea por +/- o por edición
-   * directa del input). Comparte la limpieza de takeaway/variante/nota/
-   * exclusiones con `bumpQty` a través de `applyQty`.
+   * directa del input). Bajar quita las últimas combinaciones. Subir:
+   *  - con variantes abre el selector de variante (variante + cantidad);
+   *  - con adiciones abre su selector (adiciones + cantidad);
+   *  - un producto simple suma directo.
+   * En los dos selectores la cantidad arranca en lo que se quiso sumar.
    */
   setQty(product: SellableProductOption, next: number, onAdded?: () => void): void {
     const target = Math.max(0, next);
@@ -1161,18 +1308,14 @@ export class AddItemsModalComponent {
       return;
     }
     if (target === current) return;
+    const row = product as AddItemsProductOption;
+    if (this.hasVariants(row)) {
+      this.openVariantModal(row, target - current);
+      return;
+    }
     this.withOptionGroups(product, (groups) => {
       if (groups.length > 0) {
-        // Cada unidad lleva sus propias adiciones: una cantidad escrita a mano
-        // agrega solo la unidad que se elige ahora.
-        if (target - current > 1) {
-          this.toastService.info(
-            `"${product.name}": las adiciones se eligen por unidad, se agrega una a la vez.`,
-            undefined,
-            4000,
-          );
-        }
-        this.optionSelector.set({ product: product as AddItemsProductOption, groups });
+        this.openOptionSelector(row, groups, null, target - current);
         return;
       }
       this.applyQty(product, target);
@@ -1180,28 +1323,70 @@ export class AddItemsModalComponent {
     });
   }
 
+  private openOptionSelector(
+    product: AddItemsProductOption,
+    groups: PosProductOptionGroup[],
+    variantId: number | null,
+    quantity: number,
+  ): void {
+    this.optionSelector.set({
+      product,
+      groups,
+      variantId,
+      quantity: Math.max(1, quantity),
+      basePrice: this.unitPriceOf(product, variantId),
+    });
+  }
+
   onOptionSelectorClosed(): void {
     this.optionSelector.set(null);
   }
 
-  /** Agrega una unidad con las adiciones elegidas; la misma combinación suma. */
+  /** Agrega las unidades elegidas con sus adiciones; la misma combinación suma. */
   onOptionsConfirmed(selection: PosOptionSelection): void {
     const pending = this.optionSelector();
     this.optionSelector.set(null);
     if (!pending) return;
-    const productId = pending.product.id;
-    const key = JSON.stringify([
-      [...selection.option_ids].sort((a, b) => a - b),
-      [...(selection.option_notes ?? [])].sort((a, b) => a.option_id - b.option_id),
-    ]);
-    const lines = this.optionLinesOf(productId);
+    const { quantity, ...chosen } = selection;
+    this.addOptionLine(pending.product, pending.variantId, chosen, quantity ?? 1);
+  }
+
+  /** Suma `quantity` unidades de una combinación (variante + adiciones). */
+  private addOptionLine(
+    product: AddItemsProductOption,
+    variantId: number | null,
+    selection: PosOptionSelection,
+    quantity: number,
+  ): void {
+    const units = Math.max(1, Math.floor(quantity));
+    const key = optionLineKey(variantId, selection);
+    const lines = this.optionLinesOf(product.id);
     const next = lines.some((line) => line.key === key)
       ? lines.map((line) =>
-          line.key === key ? { ...line, quantity: line.quantity + 1 } : line,
+          line.key === key ? { ...line, quantity: line.quantity + units } : line,
         )
-      : [...lines, { key, quantity: 1, selection }];
-    this.setOptionLines(productId, next);
-    this.applyQty(pending.product, this.quantityOf(productId) + 1);
+      : [...lines, { key, quantity: units, selection, variantId }];
+    this.setOptionLines(product.id, next);
+    this.applyQty(product, this.quantityOf(product.id) + units);
+  }
+
+  /** Cantidad exacta de una combinación (el −/+ de su línea en el cajón). */
+  private setOptionLineQty(
+    product: AddItemsProductOption,
+    key: string,
+    quantity: number,
+  ): void {
+    const lines = this.optionLinesOf(product.id);
+    const line = lines.find((item) => item.key === key);
+    if (!line) return;
+    const target = Math.max(0, quantity);
+    this.setOptionLines(
+      product.id,
+      target > 0
+        ? lines.map((item) => (item.key === key ? { ...item, quantity: target } : item))
+        : lines.filter((item) => item.key !== key),
+    );
+    this.applyQty(product, Math.max(0, this.quantityOf(product.id) + target - line.quantity));
   }
 
   /** Quita una unidad de una combinación concreta. */
@@ -1277,11 +1462,10 @@ export class AddItemsModalComponent {
     for (const [productId, qty] of this.selectedQty()) {
       if (qty <= 0) continue;
       const product = this.productById().get(productId);
-      const variantId = this.selectedVariantOf(productId);
       // CP-POLLO-ARABE-727 C.4 (QUI-736) — una línea de producto variantizado
       // sin variante se rechaza: vender la base descontaría inventario en la
       // fila equivocada (base XOR variante). El botón también se deshabilita.
-      if (product?.product_variants?.length && variantId == null) {
+      if (product?.product_variants?.length && this.unitsWithVariant(productId) < qty) {
         this.toastService.error(
           `Selecciona una variante para "${product.name}"`,
         );
@@ -1290,8 +1474,6 @@ export class AddItemsModalComponent {
       const line: TableSessionAddItem = {
         product_id: productId,
         quantity: qty,
-        // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante elegida viaja a la línea.
-        ...(variantId != null && { product_variant_id: variantId }),
         // Solo se envía cuando está marcado: el backend ya tiene default
         // false, y mandar `false` explícito en cada línea ensucia el payload
         // sin cambiar nada.
@@ -1307,8 +1489,9 @@ export class AddItemsModalComponent {
           notes: this.notesFor(productId).trim(),
         }),
       };
-      // QUI-1277 — una línea por combinación de adiciones; el servidor valida
-      // las reglas y calcula el precio.
+      // QUI-1277 — una línea por combinación (variante + adiciones); el
+      // servidor valida las reglas y calcula el precio. La variante elegida
+      // viaja en su línea (CP-POLLO-ARABE-727 C.4, QUI-736).
       // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
       // campo, así un backend que aún no lo conoce (ventana de despliegue) la
       // acepta. El selector ya exige los grupos obligatorios. La estación no
@@ -1318,10 +1501,11 @@ export class AddItemsModalComponent {
         items.push(line);
         continue;
       }
-      for (const { quantity, selection } of optionLines) {
+      for (const { quantity, selection, variantId } of optionLines) {
         items.push({
           ...line,
           quantity,
+          ...(variantId != null && { product_variant_id: variantId }),
           ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
           ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
         });
@@ -1360,9 +1544,9 @@ export class AddItemsModalComponent {
     // QUI-653 — sin esto un "para llevar" de la tanda anterior sobrevive al
     // cierre y se filtra a la siguiente, marcando un plato que nadie pidió así.
     this.takeawayIds.set(new Set());
-    // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante elegida en la tanda
-    // anterior no debe filtrarse a la siguiente.
-    this.selectedVariantByProduct.set(new Map());
+    // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante vive en las combinaciones
+    // (`optionLinesByProduct`), que se limpian abajo.
+    this.variantModal.set(null);
     // Sin esto una exclusion de la tanda anterior se filtra y se captura un "sin
     // papas" que nadie pidio en ESTE pedido.
     this.excludedByProduct.set(new Map());
@@ -1414,14 +1598,6 @@ export class AddItemsModalComponent {
       this.takeawayIds.update((prev) => {
         if (!prev.has(product.id)) return prev;
         const cleaned = new Set(prev);
-        cleaned.delete(product.id);
-        return cleaned;
-      });
-      // CP-POLLO-ARABE-727 C.4 (QUI-736) — la variante se limpia igual: una línea
-      // recién agregada no debe arrastrar la variante de la anterior.
-      this.selectedVariantByProduct.update((prev) => {
-        if (!prev.has(product.id)) return prev;
-        const cleaned = new Map(prev);
         cleaned.delete(product.id);
         return cleaned;
       });

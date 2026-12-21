@@ -367,9 +367,16 @@ export class ModalComponent {
       }
     });
 
-    if (this.isBrowser && this.closeOnEscape()) {
+    // `closeOnEscape` se lee al pulsar (no al construir): un padre puede
+    // desactivarlo mientras muestra un cajón o diálogo propio encima.
+    if (this.isBrowser) {
       this.escapeListener = (event: KeyboardEvent) => {
-        if (event.key === 'Escape' && this.isOpen() && this.isTopmostOpenModal()) {
+        if (
+          event.key === 'Escape' &&
+          this.closeOnEscape() &&
+          this.isOpen() &&
+          this.isTopmostOpenModal()
+        ) {
           this.close();
         }
       };

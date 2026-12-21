@@ -96,3 +96,48 @@ describe('ModalComponent default dialog (QUI-746)', () => {
     expect(document.activeElement?.id).not.toBe('product-name');
   });
 });
+
+@Component({
+  standalone: true,
+  imports: [ModalComponent],
+  template: `
+    <app-modal [(isOpen)]="open" [dialog]="true" title="Mesa" [closeOnEscape]="closes()">
+      <button type="button">Agregar</button>
+    </app-modal>
+  `,
+})
+class ToggleEscapeHost {
+  readonly open = signal(true);
+  readonly closes = signal(true);
+}
+
+describe('ModalComponent closeOnEscape dinámico', () => {
+  let fixture: ComponentFixture<ToggleEscapeHost>;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({ imports: [ToggleEscapeHost] }).compileComponents();
+    fixture = TestBed.createComponent(ToggleEscapeHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  });
+
+  afterEach(() => fixture.destroy());
+
+  const escape = async (): Promise<void> => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+
+  it('se lee al pulsar: desactivado mientras el padre tiene algo encima, y vuelve a cerrar después', async () => {
+    fixture.componentInstance.closes.set(false);
+    fixture.detectChanges();
+    await escape();
+    expect(fixture.componentInstance.open()).toBeTrue();
+
+    fixture.componentInstance.closes.set(true);
+    fixture.detectChanges();
+    await escape();
+    expect(fixture.componentInstance.open()).toBeFalse();
+  });
+});
