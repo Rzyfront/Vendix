@@ -20,6 +20,7 @@ import { PriceResolverService } from '../../../../shared/services/pricing';
 import { StoreAvailabilityService } from '../../../../core/services/store-availability.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { forgetGuestContact } from '../utils/guest-contact-memory.util';
 
 export interface CartItem {
   id: number;
@@ -511,6 +512,9 @@ export class CartService {
     this.auth_facade.isAuthenticated$
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe((isAuthenticated) => {
+        // Datos recordados del invitado: se olvidan al iniciar o cerrar
+        // sesión para que el siguiente comprador no pida a nombre de otro.
+        if (isAuthenticated || this.is_authenticated) forgetGuestContact();
         this.is_authenticated = isAuthenticated;
 
         if (isAuthenticated) {

@@ -3754,34 +3754,58 @@ export class CheckoutService {
       shipping_address_snapshot = dto.shipping_address;
     }
 
+    // Igual que `runCheckout`: un invitado no tiene direcciones guardadas.
+    if (is_guest && dto.shipping_address_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ECOM_CHECKOUT_001,
+        'Los invitados deben enviar la dirección de envío en el checkout',
+      );
+    }
+
     if (!is_guest) {
       const user = await this.prisma.users.findUnique({
         where: { id: user_id },
         select: { first_name: true, last_name: true, phone: true },
       });
 
+      // La dirección del pedido es la que eligió el comprador (el envío por
+      // distancia se cotiza hasta ella): la guardada elegida, si no la nueva
+      // en línea y, solo sin ninguna de las dos, la principal.
       // addresses is scoped by store_id + user_id automatically
-      const primary_address = await this.prisma.addresses.findFirst({
-        where: { is_primary: true, type: 'shipping' },
-      });
+      const saved_address = dto.shipping_address_id
+        ? await this.prisma.addresses.findFirst({
+            where: { id: dto.shipping_address_id },
+          })
+        : dto.shipping_address
+          ? null
+          : await this.prisma.addresses.findFirst({
+              where: { is_primary: true, type: 'shipping' },
+            });
 
-      if (primary_address) {
-        shipping_address_id = primary_address.id;
+      if (dto.shipping_address_id && !saved_address) {
+        throw new VendixHttpException(
+          ErrorCodes.ECOM_CHECKOUT_001,
+          'La dirección de envío elegida no existe',
+        );
+      }
+
+      if (saved_address) {
+        shipping_address_id = saved_address.id;
         shipping_address_snapshot = {
-          address_line1: primary_address.address_line1,
-          address_line2: primary_address.address_line2,
-          city: primary_address.city,
-          state_province: primary_address.state_province,
-          country_code: primary_address.country_code,
-          postal_code: primary_address.postal_code,
-          phone_number: primary_address.phone_number,
+          address_line1: saved_address.address_line1,
+          address_line2: saved_address.address_line2,
+          city: saved_address.city,
+          state_province: saved_address.state_province,
+          country_code: saved_address.country_code,
+          postal_code: saved_address.postal_code,
+          phone_number: saved_address.phone_number,
           latitude:
-            primary_address.latitude != null
-              ? Number(primary_address.latitude)
+            saved_address.latitude != null
+              ? Number(saved_address.latitude)
               : null,
           longitude:
-            primary_address.longitude != null
-              ? Number(primary_address.longitude)
+            saved_address.longitude != null
+              ? Number(saved_address.longitude)
               : null,
         };
       }

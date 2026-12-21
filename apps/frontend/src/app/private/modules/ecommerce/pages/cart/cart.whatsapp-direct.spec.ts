@@ -78,6 +78,7 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
             cart: signal(cart),
             getCart: () => of(cart),
             hasBookableServices: () => false,
+            hasPhysicalItems: () => true,
             clearAllCart: () => undefined,
             getMaxQuantityPerItem: () => null,
             updateItemNotes: () => of(null),
@@ -153,6 +154,11 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
     expect(writeText).toHaveBeenCalledOnceWith(message);
     expect(message.startsWith('Hola, soy *Ana*!')).toBeTrue();
     expect(message).toContain('*Pedido:* ORD-8');
+    // r3 M2: sin dirección ni tarifa el total no se presenta como final.
+    expect(message).toContain('*Envío:* por definir con la tienda');
+    expect(message).toContain('*Total (sin envío):*');
+    expect(message).not.toContain('*Total:*');
+    expect(message).not.toContain('*Motivo:*');
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalledWith(['/checkout'], jasmine.anything());
   });
 

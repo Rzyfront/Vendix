@@ -57,6 +57,7 @@ import {
 } from '../../../store/reservations/utils/service-duration.util';
 import { TableContextService } from '../../services/table-context.service';
 import { rememberGuestContact } from '../../utils/guest-contact-memory.util';
+import { toWhatsappItems } from '../../utils/whatsapp-items.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   CheckoutService,
@@ -618,15 +619,30 @@ export class CheckoutComponent implements OnInit {
    * Canal WhatsApp: Wompi cobra en su widget y nunca abre WhatsApp, así que
    * ahí no se puede usar para confirmar. La tarjeta se muestra deshabilitada
    * con un aviso en línea; fuera del canal no cambia nada.
+   * Solo se bloquea si hay OTRO método: si Wompi es el único, el comprador
+   * no tendría salida, así que se paga con Wompi como antes (con aviso).
    */
-  readonly wompiBlockedByWhatsapp = computed<boolean>(
-    () =>
-      this.is_whatsapp_channel() &&
-      this.payment_methods().some((m) => this.isWompiMethod(m)),
-  );
+  readonly wompiBlockedByWhatsapp = computed<boolean>(() => {
+    if (!this.is_whatsapp_channel()) return false;
+    const methods = this.payment_methods();
+    return (
+      methods.some((m) => this.isWompiMethod(m)) &&
+      methods.some((m) => !this.isWompiMethod(m))
+    );
+  });
+
+  /** Canal WhatsApp y Wompi es el único método de la tienda. */
+  readonly wompiOnlyInWhatsapp = computed<boolean>(() => {
+    if (!this.is_whatsapp_channel()) return false;
+    const methods = this.payment_methods();
+    return methods.length > 0 && methods.every((m) => this.isWompiMethod(m));
+  });
 
   readonly wompiWhatsappNotice =
     'Para enviar tu pedido por WhatsApp elige otro método de pago.';
+
+  readonly wompiOnlyWhatsappNotice =
+    'Esta tienda solo recibe pagos en línea con Wompi: pagas aquí y la tienda recibe tu pedido al aprobarse el pago.';
 
   isWompiMethod(method: PaymentMethod | undefined): boolean {
     return method?.type === 'wompi' || method?.provider === 'wompi';
@@ -634,7 +650,7 @@ export class CheckoutComponent implements OnInit {
 
   /** Tarjeta de pago no elegible (hoy: Wompi en canal WhatsApp). */
   isPaymentMethodDisabled(method: PaymentMethod): boolean {
-    return this.is_whatsapp_channel() && this.isWompiMethod(method);
+    return this.wompiBlockedByWhatsapp() && this.isWompiMethod(method);
   }
 
   /**
@@ -980,9 +996,10 @@ export class CheckoutComponent implements OnInit {
     });
 
     // Canal WhatsApp + Wompi elegido (o preseleccionado al cargar métodos):
-    // se limpia la selección para que el comprador elija otro método.
+    // se limpia la selección para que el comprador elija otro método (solo
+    // si lo hay; ver `wompiBlockedByWhatsapp`).
     effect(() => {
-      if (this.is_whatsapp_channel() && this.isWompiPayment()) {
+      if (this.wompiBlockedByWhatsapp() && this.isWompiPayment()) {
         untracked(() => {
           this.selected_payment_method_id.set(null);
           this.isWompiPayment.set(false);
@@ -3745,15 +3762,22 @@ export class CheckoutComponent implements OnInit {
    * «Continuar por WhatsApp» dentro del checkout: igual que el botón de
    * WhatsApp del carrito (pedido DIRECTO), pero con lo ya llenado —datos del
    * invitado, entrega, dirección, envío, notas y cupón— sin pedirlo de nuevo.
-   * Crea la orden con `POST /whatsapp`, copia el pedido y abre el chat de la
-   * tienda. Sin método de pago: se acuerda en el chat.
+   * Crea la orden con `POST /whatsapp` (domicilio sin tarifa: `POST /checkout`
+   * con envío por asignar), copia el pedido y abre el chat de la tienda. Sin
+   * método de pago: se acuerda en el chat.
    *
    * Adiciones, reservas y pedido programado no caben en ese endpoint: con
    * ellas se sigue en el checkout por el canal WhatsApp (confirmar → wa.me),
    * así el precio y la cita nunca se pierden.
    */
   continueViaWhatsapp(): void {
-    if (!this.canSwitchToWhatsapp() || this.is_submitting()) return;
+    if (
+      !this.canSwitchToWhatsapp() ||
+      this.is_submitting() ||
+      this.whatsapp_fallback_submitting()
+    ) {
+      return;
+    }
     if (!this.canSendDirectWhatsapp()) {
       this.switchToWhatsappChannel();
       return;
@@ -3803,37 +3827,63 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
-   * Arma el pedido directo con lo ya llenado. La dirección nueva viaja en
-   * línea (la guardada la resuelve el servidor: con sesión toma la principal);
-   * el envío elegido solo viaja con dirección o al recoger, porque una tarifa
-   * por distancia sin coordenadas no se puede cotizar.
+   * Arma el pedido directo con lo ya llenado. La orden sale SIEMPRE con la
+   * entrega que eligió el comprador (PR #2011 r3 M1/M2):
+   * - Domicilio: exige dirección (la guardada elegida viaja por id, la nueva
+   *   en línea) y el servidor cotiza el envío hasta ESA dirección. Si aún no
+   *   hay tarifa (p. ej. por distancia sin ubicar), la orden se crea con
+   *   «envío por asignar» y el chat dice «Envío por definir» y «Total (sin
+   *   envío)»: nunca un total que parezca final sin el domicilio.
+   * - Recoger: viaja el método de retiro.
+   * - Sin modo de entrega elegido: se pide antes de crear la orden.
    */
   private submitDirectWhatsappOrder(): void {
     const physical = !this.cartHasOnlyServices;
-    const home = physical && this.selected_delivery() === 'home';
-    const pickup = physical && this.selected_delivery() === 'pickup';
-    const resolved = physical ? this.resolveShippingAddressForRequest() : {};
-    const inlineAddress = home ? resolved.shipping_address : undefined;
-    const sendShipping =
-      this.selected_shipping_method_id != null &&
-      (pickup || (home && (!!inlineAddress || resolved.shipping_address_id != null)));
+    const delivery = this.selected_delivery();
+    if (physical && delivery !== 'home' && delivery !== 'pickup') {
+      this.step.set(1);
+      this.guideTo('Elige cómo quieres recibir tu pedido.', '.delivery-cards');
+      return;
+    }
+    const home = physical && delivery === 'home';
+
+    let address: {
+      shipping_address?: CheckoutShippingAddress;
+      shipping_address_id?: number;
+    } = {};
+    if (home) {
+      if (!this.hasDeliveryAddress()) {
+        this.step.set(1);
+        this.guideToMissingAddress();
+        return;
+      }
+      const resolved = this.resolveShippingAddressForRequest();
+      if (resolved.unresolvedCityError) {
+        this.error_message.set(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+        this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+        return;
+      }
+      address = resolved;
+      if (this.selected_shipping_method_id == null) {
+        this.submitWhatsappFallbackOrder();
+        return;
+      }
+    }
+    const inlineAddress = address.shipping_address;
 
     const request: WhatsappCheckoutRequest = {
       notes: this.notes() || undefined,
-      items: (this.cart()?.items ?? []).map((item: CartItem) => ({
-        product_id: item.product_id,
-        product_variant_id: item.product_variant_id || undefined,
-        quantity: item.quantity,
-        price_tier_id: item.price_tier?.id ?? undefined,
-        notes: item.notes?.trim() || undefined,
-      })),
-      ...(sendShipping
+      items: toWhatsappItems(this.cart()?.items),
+      ...(physical && this.selected_shipping_method_id != null
         ? {
-            shipping_method_id: this.selected_shipping_method_id ?? undefined,
+            shipping_method_id: this.selected_shipping_method_id,
             shipping_rate_id: this.selected_shipping_option_id ?? undefined,
           }
         : {}),
       ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
+      ...(address.shipping_address_id != null
+        ? { shipping_address_id: address.shipping_address_id }
+        : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
       ...this.consentPayload(),
       coupon_code: this.coupon_code().trim() || undefined,
@@ -3893,6 +3943,25 @@ export class CheckoutComponent implements OnInit {
         .querySelector(selector)
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
     );
+  }
+
+  /** Hay dirección de entrega: la nueva completa o una guardada elegida. */
+  private hasDeliveryAddress(): boolean {
+    return this.use_new_address()
+      ? this.address_form.valid
+      : !!this.selected_address_id();
+  }
+
+  /** Lleva a completar la dirección nueva o a elegir una guardada. */
+  private guideToMissingAddress(): void {
+    if (this.use_new_address()) {
+      this.guideToAddress();
+    } else {
+      this.guideTo(
+        ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
+        'app-customer-address-picker',
+      );
+    }
   }
 
   /** Marca la dirección nueva incompleta, dice qué corregir y lleva al campo. */
@@ -4862,7 +4931,7 @@ export class CheckoutComponent implements OnInit {
 
     // Defensa en profundidad: en canal WhatsApp Wompi no confirma (no abriría
     // WhatsApp). El effect del canal ya limpia la selección.
-    if (this.isWompiPayment() && this.is_whatsapp_channel()) {
+    if (this.isWompiPayment() && this.wompiBlockedByWhatsapp()) {
       this.is_submitting.set(false);
       this.error_message.set(this.wompiWhatsappNotice);
       return;
@@ -5054,19 +5123,9 @@ export class CheckoutComponent implements OnInit {
    * entire point of the fallback.
    */
   onWhatsappFallbackConfirm(): void {
-    const addressValid = this.use_new_address()
-      ? this.address_form.valid
-      : !!this.selected_address_id();
-    if (!addressValid) {
+    if (!this.hasDeliveryAddress()) {
       this.show_whatsapp_fallback_modal.set(false);
-      if (this.use_new_address()) {
-        this.guideToAddress();
-      } else {
-        this.guideTo(
-          ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
-          'app-customer-address-picker',
-        );
-      }
+      this.guideToMissingAddress();
       return;
     }
 
@@ -5075,7 +5134,7 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    this.submitWhatsappFallbackOrder();
+    this.submitWhatsappFallbackOrder('No pudimos ubicarme en el mapa');
   }
 
   /** Buyer declined the fallback: close the modal and re-focus the map. */
@@ -5093,7 +5152,7 @@ export class CheckoutComponent implements OnInit {
    * shipping-address resolution and idempotency-key helpers `placeOrder()`
    * uses, so the two flows never drift apart.
    */
-  private submitWhatsappFallbackOrder(): void {
+  private submitWhatsappFallbackOrder(pendingReason?: string): void {
     const shippingAddress = this.resolveShippingAddressForRequest();
     if (shippingAddress.unresolvedCityError) {
       this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
@@ -5143,6 +5202,7 @@ export class CheckoutComponent implements OnInit {
         this.orderPlaced = true;
         this.openWhatsAppFromResponse(response.data, {
           pendingShipping: true,
+          pendingReason,
           contactName: contact.name,
           contactPhone: contact.phone,
           address: contact.address,

@@ -356,9 +356,9 @@ export class CartComponent implements OnInit {
   }
 
   /** Pedido por WhatsApp en curso (deshabilita el botón). */
-  whatsappBusy(): boolean {
-    return this.whatsappDirect()?.busy() ?? false;
-  }
+  readonly whatsappBusy = computed(
+    () => this.whatsappDirect()?.busy() ?? false,
+  );
 
   onQuickView(product: EcommerceProduct): void {
     this.selectedProductSlug.set(product.slug);

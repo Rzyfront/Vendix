@@ -93,6 +93,7 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
               items: [{ product_id: 10, quantity: 1, product: { product_type: 'physical' } }],
             }),
             hasBookableServices: () => false,
+            hasPhysicalItems: () => true,
             clearAllCart: () => undefined,
           },
         },
@@ -311,6 +312,7 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
 
     it('al tocarlo (invitado) pide sus datos, crea la orden directa y abre el chat de la tienda, sin ir al checkout', async () => {
       checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      localStorage.removeItem('vendix_guest_contact');
       await render('/cart');
       const router = TestBed.inject(Router);
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);

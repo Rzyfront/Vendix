@@ -3584,6 +3584,111 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('PR #2011 M1 — pedido directo por WhatsApp usa la dirección elegida', () => {
+    const RATE = {
+      id: 31,
+      is_active: true,
+      base_cost: 15000,
+      shipping_method_id: 4,
+      shipping_method: { id: 4, type: 'delivery' },
+      shipping_zone: { id: 2, store_id: STORE_ID },
+    };
+    const PRIMARY = {
+      id: 7, address_line1: 'Calle Principal 1', address_line2: null,
+      city: 'Bogotá', state_province: 'Cundinamarca', country_code: 'CO',
+      postal_code: null, phone_number: '3000000001', latitude: 4.6, longitude: -74.08,
+    };
+    const CHOSEN = {
+      id: 8, address_line1: 'Carrera Elegida 99', address_line2: 'Apto 2',
+      city: 'Chía', state_province: 'Cundinamarca', country_code: 'CO',
+      postal_code: null, phone_number: '3000000002', latitude: 4.86, longitude: -74.05,
+    };
+    let shippingCost: jest.SpyInstance;
+
+    beforeEach(() => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(USER_ID);
+      storePrisma.shipping_rates.findFirst.mockResolvedValue(RATE);
+      shippingCost = jest
+        .spyOn(service as any, 'resolveConfirmShippingCost')
+        .mockResolvedValue(15000);
+      prisma.addresses.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.id === CHOSEN.id ? CHOSEN : where.is_primary ? PRIMARY : null,
+        ),
+      );
+      mockOrderCreate(25000);
+    });
+
+    it('con sesión y una guardada NO principal: la orden y el envío usan esa', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address_id: CHOSEN.id,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBe(CHOSEN.id);
+      expect(data.shipping_address_snapshot).toMatchObject({
+        address_line1: 'Carrera Elegida 99',
+        latitude: 4.86,
+        longitude: -74.05,
+      });
+      expect(shippingCost.mock.calls[0][1]).toMatchObject({ latitude: 4.86, longitude: -74.05 });
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ is_primary: true }) }),
+      );
+    });
+
+    it('con sesión y una dirección nueva en línea: no la pisa la principal', async () => {
+      const inline = {
+        address_line1: 'Nueva 5', city: 'Cajicá', country_code: 'CO',
+        latitude: 4.91, longitude: -74.02,
+      };
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+        shipping_address: inline,
+      } as any);
+
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data.shipping_address_id).toBeNull();
+      expect(data.shipping_address_snapshot).toMatchObject(inline);
+      expect(shippingCost.mock.calls[0][1]).toMatchObject({ latitude: 4.91 });
+      expect(prisma.addresses.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('con sesión y sin dirección: cae a la principal (como antes)', async () => {
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        shipping_rate_id: 31,
+      } as any);
+
+      expect(prisma.orders.create.mock.calls[0][0].data.shipping_address_id).toBe(PRIMARY.id);
+    });
+
+    it('dirección guardada ajena o inexistente → error, sin crear la orden', async () => {
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          shipping_address_id: 999,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('invitado con shipping_address_id → error', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+      await expect(
+        service.whatsappCheckout({
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: { first_name: 'Ana', phone: '3001234567' },
+          shipping_address_id: CHOSEN.id,
+        } as any),
+      ).rejects.toBeDefined();
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('paso 14 — productores unificados con la cotización', () => {
     const IVA_SNAPSHOT = {
       shipping_tax_rate_id: 5,

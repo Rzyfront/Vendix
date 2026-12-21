@@ -27,7 +27,7 @@ Checkout del storefront (`STORE_ECOMMERCE`): carrito, envío, métodos de pago, 
 - `POST /ecommerce/checkout` (`@OptionalAuth` + `StoreAvailabilityGuard`): JSON o `multipart/form-data` con `data` (DTO como string, validado a mano) + `file` opcional (comprobante de transferencia/voucher).
 - `POST prepare-wompi`, `POST confirm-wompi-payment/:orderId` (body `public_order_token?` para invitados): `@OptionalAuth`.
 - `GET payments/:paymentId/receipt-url`: solo comprador autenticado (scope `customer_id`).
-- `POST whatsapp`: **LEGACY**, no añadir capacidades. El storefront finaliza por WhatsApp con `POST /ecommerce/checkout` + `channel: 'whatsapp'` (mismo núcleo y cálculo).
+- `POST whatsapp`: pedido **directo** sin pago (botón de WhatsApp del carrito/su barra y «Continuar por WhatsApp» del checkout). Usa la dirección elegida: `shipping_address_id` (con sesión) > `shipping_address` en línea > principal; el envío por distancia se cotiza hasta ella. Sin tarifa con productos para enviar, el mensaje dice «Envío por definir» y «Total (sin envío)»; en el checkout, domicilio sin tarifa va por `POST /ecommerce/checkout` + `pending_shipping_assignment`. Adiciones, reservas y franja programada siguen `POST /ecommerce/checkout` + `channel: 'whatsapp'`.
 
 `CheckoutDto`: `items?` (fallback si el carrito backend está vacío; `product_variant_id`, `price_tier_id`, `notes` por línea), `bookings?`, `shipping_method_id?`, `shipping_rate_id?`, `shipping_address_id?` o `shipping_address` inline (con lat/lng), `guest_customer?`, `payment_method_id?`, `bank_account_id?`, `notes?`, `coupon_code?`, `channel?`, `pending_shipping_assignment?`.
 

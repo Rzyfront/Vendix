@@ -33,6 +33,11 @@ export interface WhatsappOrderMessageOptions {
    * teléfono, dirección, notas, subtotal) y «Total (sin envío)».
    */
   pendingShipping?: boolean;
+  /**
+   * Por qué el envío quedó por definir (línea «Motivo»). Solo el rescate del
+   * mapa la manda; el pedido directo sin dirección no lleva motivo.
+   */
+  pendingReason?: string;
   contactName?: string;
   contactPhone?: string;
   address?: { line1: string; line2?: string; city: string; state: string };
@@ -142,7 +147,9 @@ export class WhatsappOrderMessageService {
       (pendingLines ? `${pendingLines}\n\n` : '') +
       (totalsLines ? `${totalsLines}\n\n` : '') +
       `${pending ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}\n\n` +
-      (pending ? `*Motivo:* No pudimos ubicarme en el mapa\n\n` : '') +
+      (pending && opts.pendingReason
+        ? `*Motivo:* ${opts.pendingReason}\n\n`
+        : '') +
       `Quedo atento para coordinar el pago y la entrega!`
     );
   }

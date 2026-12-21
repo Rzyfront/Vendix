@@ -1145,6 +1145,14 @@
                 <app-whatsapp-logo [size]="16" />
                 <span>{{ wompiWhatsappNotice }}</span>
               </p>
+            } @else if (wompiOnlyInWhatsapp()) {
+              <p
+                class="payment-wa-notice"
+                role="note"
+                data-testid="checkout-wompi-only-wa-notice"
+              >
+                <span>{{ wompiOnlyWhatsappNotice }}</span>
+              </p>
             }
 
             <div class="payment-list">

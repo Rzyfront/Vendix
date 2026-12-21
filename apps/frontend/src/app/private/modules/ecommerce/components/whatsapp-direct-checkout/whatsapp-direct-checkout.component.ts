@@ -21,16 +21,20 @@ import {
   WhatsappCheckoutResponse,
 } from '../../services/checkout.service';
 import { StoreUiService } from '../../services/store-ui.service';
+import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { WhatsappOrderMessageService } from '../../services/whatsapp-order-message.service';
 import {
   GuestCheckoutData,
   GuestCheckoutDataModalComponent,
 } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import {
+  describeGuestContact,
+  forgetGuestContact,
   hasGuestNameAndPhone,
   readGuestContact,
   rememberGuestContact,
 } from '../../utils/guest-contact-memory.util';
+import { toWhatsappItems } from '../../utils/whatsapp-items.util';
 
 /**
  * Botón de WhatsApp del carrito y de su barra: pedido DIRECTO, como antes de
@@ -57,6 +61,7 @@ export class WhatsappDirectCheckoutComponent {
   private readonly storeUi = inject(StoreUiService);
   private readonly message = inject(WhatsappOrderMessageService);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -66,7 +71,7 @@ export class WhatsappDirectCheckoutComponent {
   /** Orden en curso (evita doble pedido por doble toque). */
   readonly busy = signal(false);
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.busy()) return;
     const authenticated = this.auth.isAuthenticated();
     const checkout =
@@ -85,9 +90,26 @@ export class WhatsappDirectCheckoutComponent {
     if (!authenticated) {
       // Rafael 23:44: si ya dio nombre y teléfono (compra anterior, el modal
       // de esta sesión o «Tus datos» del checkout), no se vuelve a preguntar.
+      // r3 m3: antes de pedir con lo recordado, un toque «¿Eres tú?» (equipo
+      // compartido). «No soy yo» lo olvida y pide los datos en blanco.
       const known = readGuestContact();
       if (hasGuestNameAndPhone(known)) {
-        this.placeOrder(known);
+        this.busy.set(true);
+        const itsMe = await this.dialog.confirm({
+          title: '¿Pedir con estos datos?',
+          message: `Enviaremos tu pedido por WhatsApp a nombre de ${describeGuestContact(known)}.`,
+          confirmText: 'Sí, soy yo',
+          cancelText: 'No soy yo',
+        });
+        this.busy.set(false);
+        if (itsMe) {
+          this.placeOrder(known);
+          return;
+        }
+        forgetGuestContact();
+        this.awaitingGuestData = true;
+        // En blanco: ni lo recordado ni lo escrito antes en esta pestaña.
+        this.guestModal()?.open({ first_name: '' });
         return;
       }
       this.awaitingGuestData = true;
@@ -115,16 +137,12 @@ export class WhatsappDirectCheckoutComponent {
   }
 
   private placeOrder(guest: GuestCheckoutData | null): void {
-    const items = (this.cartService.cart()?.items ?? []).map((i) => ({
-      product_id: i.product_id,
-      product_variant_id: i.product_variant_id ?? undefined,
-      quantity: i.quantity,
-      // La presentación elegida viaja: sin ella el pedido sale al precio de
-      // la presentación por defecto.
-      price_tier_id: i.price_tier?.id ?? undefined,
-      notes: i.notes?.trim() || undefined,
-    }));
+    const items = toWhatsappItems(this.cartService.cart()?.items);
     if (items.length === 0) return;
+    // Sin dirección ni tarifa (pedido directo desde el carrito/su barra):
+    // con productos para enviar, el chat dice «Envío por definir» y «Total
+    // (sin envío)»; nunca un «Total» que parezca final (r3 M2).
+    const pendingShipping = this.cartService.hasPhysicalItems();
 
     this.busy.set(true);
     this.checkoutService
@@ -143,7 +161,10 @@ export class WhatsappDirectCheckoutComponent {
         next: (response) => {
           this.busy.set(false);
           if (!response.success) return;
-          this.message.send(response.data, this.messageOptions(response.data, guest));
+          this.message.send(response.data, {
+            ...this.messageOptions(response.data, guest),
+            pendingShipping,
+          });
           this.afterOrder(response.data);
         },
         error: (err) => {
@@ -175,6 +196,16 @@ export class WhatsappDirectCheckoutComponent {
       customerName: name.trim(),
       contactPhone: guest?.phone || customer?.phone || undefined,
       deliveryLines: addressText ? [`*Dirección de envío:* ${addressText}`] : [],
+      // Bloque «envío por definir»: la dirección va aquí (deliveryLines no se
+      // usa en ese modo).
+      address: addr
+        ? {
+            line1: addr.address_line1,
+            line2: addr.address_line2 || undefined,
+            city: addr.city || '',
+            state: addr.state_province || '',
+          }
+        : undefined,
     };
   }
 

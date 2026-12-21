@@ -240,6 +240,8 @@ export interface WhatsappCheckoutRequest {
   }>;
   shipping_method_id?: number;
   shipping_rate_id?: number;
+  /** Dirección guardada elegida (solo con sesión); manda sobre la principal. */
+  shipping_address_id?: number;
   shipping_address?: CheckoutShippingAddress;
   guest_customer?: GuestCheckoutCustomer;
   coupon_code?: string;

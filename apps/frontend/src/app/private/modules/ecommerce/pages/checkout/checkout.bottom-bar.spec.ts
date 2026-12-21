@@ -14,6 +14,7 @@ import { AccountService } from '../../services/account.service';
 import { Cart, CartItem, CartService } from '../../services/cart.service';
 import { CheckoutService } from '../../services/checkout.service';
 import { CheckoutComponent } from './checkout.component';
+import { ERROR_MESSAGES } from '../../../../../core/utils/error-messages';
 
 const line = (over: Record<string, unknown> = {}): CartItem =>
   ({
@@ -602,6 +603,26 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         expect(text(cta())).toContain('Confirmar por WhatsApp');
       });
 
+      it('r3 m2 · canal WhatsApp con Wompi como ÚNICO método: se puede pagar con Wompi (no queda sin salida)', async () => {
+        await render([line()], { whatsapp: waOn, channel: 'whatsapp' });
+        withShipping(5000);
+        cmp.payment_methods.set([methods[1]] as never);
+        cmp.step.set(cmp.paymentStep);
+        await settle();
+
+        const card = wompiCard()!;
+        expect(card.classList).not.toContain('payment-card--disabled');
+        expect(notice()).toBeNull();
+        expect(query('[data-testid="checkout-wompi-only-wa-notice"]')).not.toBeNull();
+        card.click();
+        await settle();
+        expect(cmp.selected_payment_method_id()).toBe(8);
+        expect(cmp.isWompiPayment()).toBeTrue();
+        cmp.step.set(cmp.confirmStep);
+        await settle();
+        expect(cta().getAttribute('aria-label')).toBe('Pagar con Wompi');
+      });
+
       it('fuera del canal WhatsApp Wompi sigue igual: elegible, sin aviso, «Pagar con Wompi»', async () => {
         await render([line()], { whatsapp: waOn });
         await atPayment();
@@ -691,10 +712,145 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       await render([line()], { whatsapp: waOn, authenticated: true });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
       spyOn(window, 'open').and.returnValue({} as Window);
+      withShipping(0);
       (deskWa()!.querySelector('button') as HTMLButtonElement).click();
       await settle();
       expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
       expect(window.open).toHaveBeenCalled();
+    });
+
+    /**
+     * PR #2011 r3 M1/M2 — Como comprador con sesión y dos direcciones
+     * guardadas, quiero que «Continuar por WhatsApp» use la que elegí (no la
+     * principal), y que si aún no hay tarifa de envío el pedido diga «Envío
+     * por definir» en vez de un total que parezca final.
+     */
+    describe('dirección y envío del pedido directo (r3 M1/M2)', () => {
+      const PRIMARY = {
+        id: 7, address_line1: 'Calle Principal 1', address_line2: null,
+        city: 'Bogotá', state_province: 'Cundinamarca', country_code: 'CO',
+        phone_number: '3000000001', is_primary: true, type: 'shipping',
+      };
+      const CHOSEN = {
+        id: 8, address_line1: 'Carrera Elegida 99', address_line2: 'Apto 2',
+        city: 'Chía', state_province: 'Cundinamarca', country_code: 'CO',
+        phone_number: '3000000002', is_primary: false, type: 'shipping',
+      };
+      let openSpy: jasmine.Spy;
+      const sentText = () =>
+        decodeURIComponent(String(openSpy.calls.mostRecent().args[0]).split('?text=')[1]);
+
+      const setup = async (opts: { shipping: boolean }) => {
+        await render([line()], { whatsapp: waOn, authenticated: true });
+        spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+        spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({
+          writeText: () => Promise.resolve(),
+        } as unknown as Clipboard);
+        openSpy = spyOn(window, 'open').and.returnValue({} as Window);
+        cmp.addresses.set([PRIMARY, CHOSEN] as never);
+        cmp.use_new_address.set(false);
+        cmp.selected_address_id.set(CHOSEN.id);
+        cmp.selected_delivery.set('home');
+        if (opts.shipping) {
+          cmp.selected_shipping_method_id = 2;
+          cmp.selected_shipping_option_id = 21;
+        } else {
+          cmp.selected_shipping_method_id = null;
+          cmp.selected_shipping_option_id = null;
+        }
+        await settle();
+      };
+
+      it('M1 · guardada NO principal: viaja su id (el servidor cotiza hasta ella) y el mensaje dice esa dirección', async () => {
+        await setup({ shipping: true });
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).toHaveBeenCalledTimes(1);
+        const request = whatsappCheckoutSpy.calls.mostRecent().args[0];
+        expect(request.shipping_address_id).toBe(CHOSEN.id);
+        expect(request.shipping_address).toBeUndefined();
+        expect(request).toEqual(
+          jasmine.objectContaining({ shipping_method_id: 2, shipping_rate_id: 21 }),
+        );
+        expect(sentText()).toContain('*Dirección:* Carrera Elegida 99, Apto 2, Chía');
+        expect(sentText()).not.toContain('Calle Principal 1');
+      });
+
+      it('M2 · domicilio con dirección pero sin tarifa: orden con envío por asignar y «Total (sin envío)»', async () => {
+        checkoutSpy.and.returnValue(
+          of({
+            success: true,
+            data: {
+              order_id: 99, order_number: 'ORD-0099', total: 3099000, shipping_cost: 0,
+              state: 'pending_payment', items: [],
+            },
+          }),
+        );
+        await setup({ shipping: false });
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).toHaveBeenCalledTimes(1);
+        const request = checkoutSpy.calls.mostRecent().args[0];
+        expect(request).toEqual(
+          jasmine.objectContaining({
+            channel: 'whatsapp',
+            pending_shipping_assignment: true,
+            shipping_address_id: CHOSEN.id,
+          }),
+        );
+        expect(request.payment_method_id).toBeUndefined();
+        expect(request.shipping_rate_id).toBeUndefined();
+        const message = sentText();
+        expect(message).toContain('*Envío:* por definir con la tienda');
+        expect(message).toContain('*Total (sin envío):* $3099000');
+        expect(message).not.toContain('*Total:*');
+        expect(message).not.toContain('*Motivo:*');
+      });
+
+      it('M2 · domicilio sin dirección: no crea la orden y lleva a completar la dirección', async () => {
+        await setup({ shipping: true });
+        cmp.selected_address_id.set(null);
+        cmp.step.set(cmp.paymentStep);
+        await settle();
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.step()).toBe(1);
+        expect(cmp.error_message()).not.toBe('');
+      });
+
+      it('M2 · ciudad sin resolver: aborta con el mismo mensaje que «Confirmar»', async () => {
+        await setup({ shipping: true });
+        const internals = cmp as unknown as {
+          resolveShippingAddressForRequest: () => { unresolvedCityError: boolean };
+        };
+        spyOn(internals, 'resolveShippingAddressForRequest').and.returnValue({
+          unresolvedCityError: true,
+        });
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.error_message()).toBe(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
+      });
+
+      it('sin modo de entrega elegido: lo pide antes de crear la orden', async () => {
+        await setup({ shipping: false });
+        cmp.selected_delivery.set(null);
+        await settle();
+        cmp.continueViaWhatsapp();
+        await settle();
+
+        expect(whatsappCheckoutSpy).not.toHaveBeenCalled();
+        expect(checkoutSpy).not.toHaveBeenCalled();
+        expect(cmp.error_message()).toBe('Elige cómo quieres recibir tu pedido.');
+      });
     });
 
     it('los botones de WhatsApp muestran el logo de marca (no el ícono genérico)', async () => {
