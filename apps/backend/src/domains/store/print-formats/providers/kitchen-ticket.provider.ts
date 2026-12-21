@@ -236,6 +236,12 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           .map((e: any) => e.component_product?.name || '')
           .filter(Boolean)
           .map((n: string) => `SIN ${n}`);
+        // QUI-1333 — comanda de corrección: unidades canceladas de la línea viva.
+        const cancelledUnits = Number(it.cancelled_quantity || 0);
+        const modifiers =
+          cancelledUnits > 0
+            ? [`CORRECCIÓN: −${cancelledUnits} CANCELADA${cancelledUnits === 1 ? '' : 'S'}`, ...exclusionNames]
+            : exclusionNames;
         return {
           index: idx + 1,
           product_name: it.product?.name || '',
@@ -249,7 +255,7 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           unit_price: 0,
           total_price: 0,
           notes: it.notes || undefined,
-          modifiers: exclusionNames.length > 0 ? exclusionNames : undefined,
+          modifiers: modifiers.length > 0 ? modifiers : undefined,
           addons: formatTicketLineAddOns(it.order_item?.order_item_options),
           packaging_label: packagingLabel(it) || undefined,
         };

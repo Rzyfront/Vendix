@@ -144,6 +144,14 @@ import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import {
+  PARTIAL_DISPOSITION_ACTION,
+  proportionalPartialLeaves,
+} from '../../kitchen-fire/partial-disposition.util';
+import {
+  partialCancelBlockReason,
+  splitLineForPartialCancel,
+} from './utils/partial-cancel.util';
+import {
   closeSupersededKitchenRows,
   findLinesAwaitingKitchenDelivery,
 } from '../../kitchen-fire/kitchen-superseded-rows.util';
@@ -320,6 +328,10 @@ export interface OrderItemCancelEffects {
   preparedDisposition: 'reuse' | 'waste' | null;
   preparedLeaves: ConsumedLeafDisposition[];
   preparedStockAfterCommit: Array<() => void>;
+  /** QUI-1333 — cancelación parcial: unidades antes y canceladas. */
+  partial?: { quantityBefore: number; quantityCancelled: number };
+  /** QUI-1333 — comandas ya impresas que piden una comanda de corrección. */
+  correctionTicketIds?: number[];
 }
 
 export type ConsumedLeafDisposition = {
@@ -681,41 +693,71 @@ export class OrderFlowService {
         unknown_cost: ct.total_cost == null || totalCost <= 0,
       };
       if (disposition === 'reuse') {
-        await this.stockLevelManager.updateStock({
-          product_id: ct.product_id,
-          variant_id: ct.product_variant_id ?? undefined,
-          location_id: locationId!,
-          quantity_change: quantity,
-          movement_type: 'return',
-          movement_unit_cost: unitCost > 0 ? unitCost : undefined,
+        await this.returnConsumedLeafToStockInTx(tx, {
+          productId: ct.product_id,
+          variantId: ct.product_variant_id,
+          locationId: locationId!,
+          quantity,
+          unitCost,
+          organizationId,
           reason: `REUSO-INSUMO: orden #${orderId} ítem #${orderItemId} (${reason})`,
-          source_module: 'order_item_cancellation',
-          create_movement: true,
-          validate_availability: false,
-          // Keep an existing negative ingredient balance when restoring just
-          // this item's consumed units; the default floor would mint stock.
-          allow_negative: true,
           afterCommit,
-        }, tx);
-        // updateStock(return) restores quantity/value snapshots but does not
-        // recreate a cost layer. Without this, a later FIFO/CPP sale sees
-        // physical stock with no layer. Only the per-transaction consumed
-        // average is persisted, so restore one layer at that historical cost.
-        await tx.inventory_cost_layers.create({
-          data: {
-            organization_id: organizationId,
-            product_id: ct.product_id,
-            product_variant_id: ct.product_variant_id,
-            location_id: locationId!,
-            quantity_remaining: quantity,
-            unit_cost: new Prisma.Decimal(unitCost),
-            received_at: new Date(),
-          },
         });
       }
       leaves.push(leaf);
     }
     return leaves;
+  }
+
+  /**
+   * Devuelve al stock un insumo consumido por un plato que se reutiliza, a su
+   * costo histórico. Compartido por la disposición completa y la parcial
+   * (QUI-1333).
+   */
+  private async returnConsumedLeafToStockInTx(
+    tx: Prisma.TransactionClient,
+    p: {
+      productId: number;
+      variantId: number | null;
+      locationId: number;
+      quantity: number;
+      unitCost: number;
+      organizationId: number;
+      reason: string;
+      afterCommit: Array<() => void>;
+    },
+  ): Promise<void> {
+    await this.stockLevelManager.updateStock({
+      product_id: p.productId,
+      variant_id: p.variantId ?? undefined,
+      location_id: p.locationId,
+      quantity_change: p.quantity,
+      movement_type: 'return',
+      movement_unit_cost: p.unitCost > 0 ? p.unitCost : undefined,
+      reason: p.reason,
+      source_module: 'order_item_cancellation',
+      create_movement: true,
+      validate_availability: false,
+      // Keep an existing negative ingredient balance when restoring just
+      // this item's consumed units; the default floor would mint stock.
+      allow_negative: true,
+      afterCommit: p.afterCommit,
+    }, tx);
+    // updateStock(return) restores quantity/value snapshots but does not
+    // recreate a cost layer. Without this, a later FIFO/CPP sale sees
+    // physical stock with no layer. Only the per-transaction consumed
+    // average is persisted, so restore one layer at that historical cost.
+    await tx.inventory_cost_layers.create({
+      data: {
+        organization_id: p.organizationId,
+        product_id: p.productId,
+        product_variant_id: p.variantId,
+        location_id: p.locationId,
+        quantity_remaining: p.quantity,
+        unit_cost: new Prisma.Decimal(p.unitCost),
+        received_at: new Date(),
+      },
+    });
   }
 
   private async postPreparedDispositionAfterCommit(
@@ -6622,6 +6664,10 @@ export class OrderFlowService {
       /** QUI-1210 S2.4 — table: refuse, under the order lock, a line already
        * sent to the kitchen or delivered (the pre-read can race a fire). */
       rejectSentOrDeliveredMessage?: string;
+      /** QUI-1333 — unidades a cancelar; ausente o ≥ la cantidad = línea entera. */
+      quantity?: number;
+      /** QUI-1333 — cantidad de la línea que vio el cliente (idempotencia). */
+      expectedQuantity?: number;
     } = {},
   ) {
     const allowPartialPayment = opts.allowPartialPayment === true;
@@ -6658,6 +6704,16 @@ export class OrderFlowService {
     if (classification.alreadyCancelled) {
       return this.getOrder(orderId);
     }
+
+    // QUI-1333 — N < cantidad de la línea = cancelación parcial. La cantidad
+    // que vio el cliente es obligatoria: si la línea ya cambió (doble clic u
+    // otro equipo), no se cancela nada y se devuelve la orden actual.
+    const partialUnits = this.resolvePartialCancelUnits(
+      classification.orderItem.quantity,
+      opts.quantity,
+      opts.expectedQuantity,
+    );
+    if (partialUnits === 'stale') return this.getOrder(orderId);
 
     // 3b/4. Entregado, organización, motivo y tipo de cancelación (mismo
     //    orden de guardas que siempre).
@@ -6696,13 +6752,24 @@ export class OrderFlowService {
           );
         }
       }
-      const result = await this.cancelOrderItemInTx(tx, {
-        order: { ...order, id: orderId },
-        orderItemId,
-        reason,
-        cancellationType,
-        classification,
-      });
+      const result = partialUnits != null
+        ? await this.cancelOrderItemUnitsInTx(tx, {
+            order: { ...order, id: orderId },
+            orderItemId,
+            units: partialUnits,
+            expectedQuantity: opts.expectedQuantity!,
+            reason,
+            cancellationType,
+          })
+        : (await this.lineQuantityChangedInTx(tx, orderId, orderItemId, opts.expectedQuantity))
+          ? this.noopCancelEffects(orderId, orderItemId, order.store_id)
+          : await this.cancelOrderItemInTx(tx, {
+              order: { ...order, id: orderId },
+              orderItemId,
+              reason,
+              cancellationType,
+              classification,
+            });
       if (allowPartialPayment && !result.alreadyCancelled) {
         await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId);
       }
@@ -6726,7 +6793,42 @@ export class OrderFlowService {
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
-    return this.getOrder(orderId);
+    const view = await this.getOrder(orderId);
+    // QUI-1333 — comandas ya impresas cuya cantidad cambió: el equipo que
+    // canceló imprime la comanda de corrección (la impresión es del navegador).
+    return effects.correctionTicketIds?.length
+      ? { ...view, kitchen_correction_ticket_ids: effects.correctionTicketIds }
+      : view;
+  }
+
+  /**
+   * QUI-1333 — decide si la cancelación es parcial. `null` = línea entera
+   * (sin `quantity` o `quantity` ≥ cantidad: el flujo de siempre); número =
+   * unidades a cancelar; `'stale'` = la línea ya no tiene la cantidad que vio
+   * el cliente (doble clic): no se cancela nada. Una parcial sin
+   * `expected_quantity` se rechaza: sin ella un reintento cancelaría de más.
+   */
+  private resolvePartialCancelUnits(
+    lineQuantity: number,
+    quantity: number | undefined,
+    expectedQuantity: number | undefined,
+  ): number | null | 'stale' {
+    if (quantity == null) return null;
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        'La cantidad a cancelar debe ser un número entero mayor que cero',
+      );
+    }
+    if (expectedQuantity != null && expectedQuantity !== lineQuantity) return 'stale';
+    if (quantity >= lineQuantity) return null;
+    if (expectedQuantity == null) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        'Para cancelar solo una parte de las unidades indica la cantidad actual del ítem (expected_quantity)',
+      );
+    }
+    return quantity;
   }
 
   /**
@@ -7015,6 +7117,342 @@ export class OrderFlowService {
       await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
     }
     return effects;
+  }
+
+  /** QUI-1333 — efectos vacíos: nada se escribió (idempotencia). */
+  private noopCancelEffects(
+    orderId: number,
+    orderItemId: number,
+    storeId: number,
+  ): OrderItemCancelEffects {
+    return {
+      orderId,
+      orderItemId,
+      storeId,
+      organizationId: 0,
+      alreadyCancelled: true,
+      resolvedType: null,
+      wasFired: false,
+      cancelledTicketId: null,
+      updatedTicketId: null,
+      preparedDisposition: null,
+      preparedLeaves: [],
+      preparedStockAfterCommit: [],
+    };
+  }
+
+  /**
+   * QUI-1333 — bajo el lock de la orden: ¿la línea viva ya no tiene la
+   * cantidad que vio el cliente? (doble clic, otro equipo). Sin
+   * `expectedQuantity` no hay nada que comparar.
+   */
+  private async lineQuantityChangedInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    orderItemId: number,
+    expectedQuantity: number | undefined,
+  ): Promise<boolean> {
+    if (expectedQuantity == null) return false;
+    const line = await tx.order_items.findFirst({
+      where: { id: orderItemId, order_id: orderId },
+      select: { quantity: true, cancelled_at: true },
+    });
+    return line != null && line.cancelled_at == null && line.quantity !== expectedQuantity;
+  }
+
+  /**
+   * QUI-1333 — núcleo transaccional de la cancelación PARCIAL (N de Q
+   * unidades). La línea se reduce en sitio y conserva su id; las reglas son
+   * las de `cancelOrderItemInTx` aplicadas solo a las unidades canceladas:
+   *  - guardas: las mismas (`classifyOrderItemCancellation` +
+   *    `assertClassificationCancellable`: entregado, motivo, reuso/merma);
+   *  - cocina: la fila viva baja `quantity` y suma `cancelled_quantity`
+   *    (el KDS muestra «−N canceladas»); SSE `ticket.updated` post-commit;
+   *  - stock: sin consumo → se libera la reserva de las unidades canceladas;
+   *    plato preparado disparado → reuso/merma de la parte proporcional de lo
+   *    consumido por su ticket (audit `PARTIAL_DISPOSITION_ACTION`);
+   *  - dinero: importes de línea repartidos (`splitLineForPartialCancel`) y
+   *    totales de la orden con `recalcOrderTotalsAfterItemCancelInTx`;
+   *  - historial: `item_cancelled` con `partial` y las cantidades.
+   * Quien posee la tx debe invocar antes `assertOrderItemsCancellableInTx`.
+   * Si la línea ya no tiene `expectedQuantity` unidades, no escribe nada.
+   */
+  public async cancelOrderItemUnitsInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      order: any;
+      orderItemId: number;
+      units: number;
+      expectedQuantity: number;
+      reason: string;
+      cancellationType?: OrderItemCancellationType;
+    },
+  ): Promise<OrderItemCancelEffects> {
+    const { order, orderItemId, units, expectedQuantity, cancellationType } = params;
+    const orderId: number = order.id;
+    const reason = (params.reason ?? '').trim();
+    const noop = this.noopCancelEffects(orderId, orderItemId, order.store_id);
+
+    const classification = await this.classifyOrderItemCancellation(
+      tx,
+      order,
+      orderItemId,
+      cancellationType,
+    );
+    if (classification.alreadyCancelled) return noop;
+    const line = await tx.order_items.findFirst({
+      where: { id: orderItemId, order_id: orderId },
+      select: {
+        quantity: true,
+        total_price: true,
+        discount_amount: true,
+        stock_units_consumed: true,
+        weight: true,
+        refunded_qty: true,
+        product_id: true,
+        product_variant_id: true,
+        inventory_consumed_at_fire: true,
+        order_item_taxes: { select: { id: true, tax_amount: true } },
+        order_item_options: { select: { scope: true } },
+      },
+    });
+    if (!line || line.quantity !== expectedQuantity) return noop;
+    if (!(units >= 1 && units < line.quantity)) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+        `La cantidad a cancelar debe estar entre 1 y ${line.quantity - 1}`,
+      );
+    }
+
+    const organizationId = this.assertClassificationCancellable(classification, order, reason);
+    const blockReason = partialCancelBlockReason(line, {
+      preparedFired: classification.preparedFired,
+      ticketId: classification.ticketId,
+    });
+    if (blockReason) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_001, blockReason);
+    }
+    if (!this.kitchenFireService) {
+      throw new InternalServerErrorException(
+        'KitchenFireService no disponible en OrderFlowService (revisar imports de OrderFlowModule)',
+      );
+    }
+    const resolvedType = classification.resolvedType as OrderItemCancellationType;
+    const effects: OrderItemCancelEffects = {
+      ...noop,
+      organizationId,
+      alreadyCancelled: false,
+      resolvedType,
+      wasFired: classification.wasFired,
+      partial: { quantityBefore: line.quantity, quantityCancelled: units },
+    };
+
+    // Cocina: la fila viva sigue viva con menos unidades. Mismo orden de
+    // locks que marcar un plato (ticket → ítem) y revalidación del estado
+    // (TOCTOU): si cocina avanzó, la decisión de insumos quedó vieja.
+    const kti = classification.latestKitchenItem;
+    if (kti && kti.status !== 'cancelled' && kti.status !== 'delivered') {
+      await tx.$executeRaw`SELECT id FROM kitchen_tickets WHERE id = ${kti.kitchen_ticket_id} FOR UPDATE`;
+      const fresh = await tx.kitchen_ticket_items.findFirst({
+        where: { id: kti.id },
+        select: { status: true, quantity: true },
+      });
+      if (!fresh || fresh.status !== kti.status) {
+        throw new VendixHttpException(
+          ErrorCodes.TABLE_SESSION_ADD_ITEMS_INVALID,
+          'El ticket cambió de estado en cocina. Actualiza la orden y vuelve a elegir qué hacer con los insumos.',
+        );
+      }
+      const keepOnTicket = Math.max(1, fresh.quantity - units);
+      await tx.kitchen_ticket_items.update({
+        where: { id: kti.id },
+        data: {
+          quantity: keepOnTicket,
+          cancelled_quantity: { increment: fresh.quantity - keepOnTicket },
+          updated_at: new Date(),
+        },
+      });
+      effects.updatedTicketId = kti.kitchen_ticket_id;
+    }
+
+    // Insumos de un plato preparado ya disparado: misma regla que la línea
+    // entera (pendiente = reuso automático; en preparación/listo = lo elegido),
+    // sobre la parte proporcional de lo que consumió su ticket.
+    if (classification.preparedFired) {
+      effects.preparedDisposition = resolvedType === 'after_fire_reused' ? 'reuse' : 'waste';
+      effects.preparedLeaves = await this.disposePartialConsumedPreparedLeavesInTx(tx, {
+        orderId,
+        orderItemId,
+        organizationId,
+        storeId: order.store_id,
+        ticketId: classification.ticketId!,
+        disposition: effects.preparedDisposition,
+        reason,
+        units,
+        unitsBefore: line.quantity,
+        afterCommit: effects.preparedStockAfterCommit,
+      });
+    }
+
+    const split = splitLineForPartialCancel(line, units);
+    // Reserva de stock de las unidades canceladas (misma condición que la
+    // línea entera: solo lo que no se consumió al disparar).
+    if (
+      line.product_id != null &&
+      split.releaseStockUnits > 0 &&
+      !line.inventory_consumed_at_fire
+    ) {
+      await this.stockLevelManager.releaseReservationQuantity(
+        'order',
+        orderId,
+        line.product_id,
+        line.product_variant_id ?? undefined,
+        split.releaseStockUnits,
+        'cancelled',
+        tx,
+      );
+    }
+
+    await tx.order_items.update({
+      where: { id: orderItemId },
+      data: {
+        quantity: split.keepUnits,
+        total_price: new Prisma.Decimal(split.newTotalPrice),
+        ...(split.newDiscount != null
+          ? { discount_amount: new Prisma.Decimal(split.newDiscount) }
+          : {}),
+        ...(split.newStockUnits != null ? { stock_units_consumed: split.newStockUnits } : {}),
+        updated_at: new Date(),
+      },
+    });
+    for (const row of split.newTaxRows) {
+      await tx.order_item_taxes.update({
+        where: { id: row.id },
+        data: { tax_amount: new Prisma.Decimal(row.tax_amount) },
+      });
+    }
+
+    await this.orderHistoryService?.record(tx, {
+      orderId,
+      storeId: order.store_id,
+      organizationId: order.stores?.organization_id,
+      type: 'item_cancelled',
+      orderItemId,
+      payload: {
+        reason,
+        cancellation_type: resolvedType,
+        partial: true,
+        quantity_before: line.quantity,
+        quantity_cancelled: units,
+        quantity_after: split.keepUnits,
+      },
+    });
+
+    await this.recalcOrderTotalsAfterItemCancelInTx(tx, order, orderId);
+
+    // Comanda de corrección: cocina física (siempre en papel) o híbrida cuyo
+    // ticket ya salió impreso. Virtual solo ve el SSE.
+    if (effects.updatedTicketId != null) {
+      const mode = await resolveKitchenMode(tx, order.store_id);
+      let printed = mode === 'physical';
+      if (mode === 'hybrid') {
+        const ticket = await tx.kitchen_tickets.findFirst({
+          where: { id: effects.updatedTicketId },
+          select: { auto_printed_at: true },
+        });
+        printed = ticket?.auto_printed_at != null;
+      }
+      if (printed) effects.correctionTicketIds = [effects.updatedTicketId];
+    }
+    return effects;
+  }
+
+  /**
+   * QUI-1333 — reuso/merma de la parte proporcional (`units / unitsBefore`)
+   * de lo que consumió el ticket del plato. `findTicketConsumedLeaves` ya
+   * descuenta las disposiciones parciales previas, así que la cancelación de
+   * la línea entera (orden, cocina o reembolso) dispone después solo el
+   * resto. Deja el audit `PARTIAL_DISPOSITION_ACTION`, que es a la vez el
+   * descuento de las lecturas siguientes.
+   */
+  private async disposePartialConsumedPreparedLeavesInTx(
+    tx: Prisma.TransactionClient,
+    p: {
+      orderId: number;
+      orderItemId: number;
+      organizationId: number;
+      storeId: number;
+      ticketId: number;
+      disposition: 'reuse' | 'waste';
+      reason: string;
+      units: number;
+      unitsBefore: number;
+      afterCommit: Array<() => void>;
+    },
+  ): Promise<ConsumedLeafDisposition[]> {
+    const consumed = await this.kitchenFireService!.findTicketConsumedLeaves(
+      tx,
+      p.ticketId,
+      p.orderItemId,
+    );
+    const portion = proportionalPartialLeaves(consumed, p.units, p.unitsBefore);
+    if (portion.length === 0) return [];
+    const leaves: ConsumedLeafDisposition[] = [];
+    for (const part of portion) {
+      const locationId =
+        p.disposition === 'reuse'
+          ? await this.stockLevelManager.getDefaultLocationForProduct(
+              part.product_id,
+              part.product_variant_id ?? undefined,
+              tx,
+            )
+          : null;
+      if (p.disposition === 'reuse') {
+        await this.returnConsumedLeafToStockInTx(tx, {
+          productId: part.product_id,
+          variantId: part.product_variant_id,
+          locationId: locationId!,
+          quantity: part.quantity,
+          unitCost: part.unit_cost,
+          organizationId: p.organizationId,
+          reason: `REUSO-INSUMO: orden #${p.orderId} ítem #${p.orderItemId} (${p.units} de ${p.unitsBefore}, ${p.reason})`,
+          afterCommit: p.afterCommit,
+        });
+      }
+      leaves.push({
+        product_id: part.product_id,
+        product_variant_id: part.product_variant_id,
+        location_id: locationId,
+        quantity: part.quantity,
+        unit_cost: part.unit_cost,
+        total_cost: part.total_cost,
+        unknown_cost: part.unknown_cost,
+      });
+    }
+    const requestId = RequestContextService.getRequestId();
+    await tx.audit_logs.create({
+      data: {
+        user_id: RequestContextService.getUserId() ?? null,
+        organization_id: p.organizationId,
+        store_id: p.storeId,
+        action: PARTIAL_DISPOSITION_ACTION,
+        resource: AuditResource.ORDERS,
+        resource_id: p.orderId,
+        request_id: requestId && requestId.length <= 100 ? requestId : null,
+        metadata: {
+          order_id: p.orderId,
+          order_item_id: p.orderItemId,
+          ticket_id: p.ticketId,
+          reason: p.reason,
+          destination: p.disposition,
+          units_cancelled: p.units,
+          units_before: p.unitsBefore,
+          leaves,
+          consumed_cost: leaves.reduce((sum, leaf) => sum + leaf.total_cost, 0),
+        } as Prisma.InputJsonValue,
+      },
+    });
+    return leaves;
   }
 
   /**

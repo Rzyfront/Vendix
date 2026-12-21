@@ -26,6 +26,11 @@ import { FireOrderItemsDto, KitchenTicketQueryDto, ResendOrderItemsDto } from '.
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { KdsSessionsService } from '../kds/sessions/kds-sessions.service';
 import { roundMoney2 } from '../taxes/utils/final-price.util';
+import {
+  PARTIAL_DISPOSITION_ACTION,
+  disposedLeavesFromAudits,
+  netConsumedOfPartialDispositions,
+} from './partial-disposition.util';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '../../../common/audit/audit.service';
@@ -4959,7 +4964,7 @@ export class KitchenFireService {
     const lowerBoundExclusive =
       priorFiredAtMs.length > 0 ? new Date(Math.max(...priorFiredAtMs)) : null;
 
-    return tx.inventory_transactions.findMany({
+    const rows = await tx.inventory_transactions.findMany({
       where: {
         order_item_id: orderItemId,
         quantity_change: { lt: 0 },
@@ -4977,6 +4982,21 @@ export class KitchenFireService {
         total_cost: true,
       },
     });
+    // QUI-1333 — lo que una cancelación parcial ya reutilizó o mermó de este
+    // ticket no vuelve a disponerse: se descuenta de lo consumido.
+    const partialAudits = rows.length > 0 && tx.audit_logs?.findMany
+      ? await tx.audit_logs.findMany({
+          where: {
+            action: PARTIAL_DISPOSITION_ACTION,
+            AND: [
+              { metadata: { path: ['order_item_id'], equals: orderItemId } },
+              { metadata: { path: ['ticket_id'], equals: ticketId } },
+            ],
+          },
+          select: { metadata: true },
+        })
+      : [];
+    return netConsumedOfPartialDispositions(rows, disposedLeavesFromAudits(partialAudits ?? []));
   }
 
   /**

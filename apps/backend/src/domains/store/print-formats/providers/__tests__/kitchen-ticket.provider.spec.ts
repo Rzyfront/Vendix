@@ -211,6 +211,27 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[0].modifiers).toEqual(['SIN cebolla', 'SIN tomate']);
   });
 
+  it('QUI-1333: la comanda de corrección marca las unidades canceladas antes de las exclusiones', async () => {
+    const { provider } = build({
+      ticket: ticketRow({
+        items: [
+          item(1, 'pending', {
+            quantity: 2,
+            cancelled_quantity: 2,
+            exclusions: [{ component_product: { id: 1, name: 'cebolla' } }],
+          }),
+          item(2, 'pending', { quantity: 3, cancelled_quantity: 1 }),
+          item(3, 'pending', { quantity: 1, cancelled_quantity: 0 }),
+        ],
+      }),
+    });
+    const data = await provider.fetchDocumentData(3, 1);
+    expect(data.items[0].quantity).toBe(2);
+    expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −2 CANCELADAS', 'SIN cebolla']);
+    expect(data.items[1].modifiers).toEqual(['CORRECCIÓN: −1 CANCELADA']);
+    expect(data.items[2].modifiers).toBeUndefined();
+  });
+
   it('QUI-1277: las adiciones se imprimen debajo de su plato', async () => {
     const { provider } = build({
       mode: 'virtual',

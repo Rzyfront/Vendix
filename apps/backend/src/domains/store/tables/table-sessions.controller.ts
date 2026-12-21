@@ -480,6 +480,7 @@ export class TableSessionsController {
       orderItemId,
       dto.reason,
       dto.cancellation_type,
+      { quantity: dto.quantity, expectedQuantity: dto.expected_quantity },
     );
     return this.responseService.updated(
       result,

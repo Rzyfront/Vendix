@@ -1497,6 +1497,8 @@ export class TableSessionsService {
     orderItemId: number,
     reason: string,
     cancellationType?: CancellationType,
+    /** QUI-1333 — cancelación parcial (N de las unidades vistas). */
+    units: { quantity?: number; expectedQuantity?: number } = {},
   ): Promise<TableSessionView> {
     // Mirror addItems: only store context is required (the POS controller path
     // is already gated by @Permissions('store:table_sessions:update')).
@@ -1561,7 +1563,11 @@ export class TableSessionsService {
       reason,
       cancellationType,
       // Re-checked under the order lock: a fire may land after the read above.
-      { rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT },
+      {
+        rejectSentOrDeliveredMessage: LINE_FIRED_OR_DELIVERED_TEXT,
+        quantity: units.quantity,
+        expectedQuantity: units.expectedQuantity,
+      },
     );
     await this.repriceOpenAccountAfterItemChange(session.order_id);
     // El seam ya avisó, pero antes de recotizar la promo: este total es el final.

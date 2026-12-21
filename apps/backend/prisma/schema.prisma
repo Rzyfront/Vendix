@@ -15540,6 +15540,8 @@ model kitchen_ticket_items {
   /// («Por entregar»), no pide receta, no consume inventario en el KDS y se
   /// cierra con «Entregar». false = plato de cocina, como siempre.
   is_delivery_only  Boolean                        @default(false)
+  /// QUI-1333 — unidades canceladas de esta comanda viva (cancelación parcial): el KDS muestra «−N canceladas».
+  cancelled_quantity Int                           @default(0)
   notes             String?                        @db.Text
   created_at        DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at        DateTime?                      @default(now()) @db.Timestamp(6)
