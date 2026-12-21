@@ -33,6 +33,7 @@ import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
+import { StoreScrollMemoryService } from '../../modules/ecommerce/services/store-scroll-memory.service';
 import {
   TableContextService,
   PaymentMethodView,
@@ -131,6 +132,9 @@ interface FooterSettings {
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
   ],
+  // Hotfix 21-dic: «atrás» (y «Agregar a la orden» del detalle) vuelve a la
+  // misma altura de la pantalla anterior.
+  providers: [StoreScrollMemoryService],
   templateUrl: './store-ecommerce-layout.component.html',
   styleUrls: ['./store-ecommerce-layout.component.scss'],
 })
@@ -191,6 +195,7 @@ export class StoreEcommerceLayoutComponent {
   private toast_service = inject(ToastService);
   private router = inject(Router);
   private viewport_scroller = inject(ViewportScroller);
+  private scroll_memory = inject(StoreScrollMemoryService);
   private destroy_ref = inject(DestroyRef);
   private store_seo = inject(StoreSeoService);
   private platform_id = inject(PLATFORM_ID);
@@ -495,7 +500,14 @@ export class StoreEcommerceLayoutComponent {
       )
       .subscribe((event) => {
         this.current_url.set(event.urlAfterRedirects);
-        if (this.shouldScrollToTopOnNavigation(event.urlAfterRedirects)) {
+        const path_changed = this.shouldScrollToTopOnNavigation(
+          event.urlAfterRedirects,
+        );
+        // Atrás/adelante a una pantalla ya visitada: vuelve a su altura.
+        const restored = this.scroll_memory.restoreOnNavigationEnd(
+          event.urlAfterRedirects,
+        );
+        if (path_changed && !restored) {
           this.scrollToTop();
         }
       });
