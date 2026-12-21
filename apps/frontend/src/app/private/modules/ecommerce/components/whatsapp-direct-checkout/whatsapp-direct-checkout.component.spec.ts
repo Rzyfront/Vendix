@@ -12,6 +12,7 @@ import { CheckoutService } from '../../services/checkout.service';
 import { StoreUiService } from '../../services/store-ui.service';
 import { GuestCheckoutDataModalComponent } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { WhatsappDirectCheckoutComponent } from './whatsapp-direct-checkout.component';
+import { GUEST_CONTACT_STORAGE_KEY } from '../../utils/guest-contact-memory.util';
 
 /**
  * Como comprador de la tienda en línea, al tocar el botón de WhatsApp del
@@ -138,6 +139,52 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     return writeText;
   };
   const flush = () => new Promise<void>((r) => setTimeout(r));
+
+  beforeEach(() => localStorage.removeItem(GUEST_CONTACT_STORAGE_KEY));
+  afterEach(() => localStorage.removeItem(GUEST_CONTACT_STORAGE_KEY));
+
+  it('invitado que ya dio nombre y teléfono: NO abre la ventana de datos y crea la orden directo', async () => {
+    okClipboard();
+    localStorage.setItem(
+      GUEST_CONTACT_STORAGE_KEY,
+      JSON.stringify({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' }),
+    );
+    await render();
+    cmp.start();
+    await flush();
+
+    expect(guestModal().isOpen()).toBeFalse();
+    expect(whatsappCheckout.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({
+        guest_customer: jasmine.objectContaining({ first_name: 'Luis', last_name: 'Gómez', phone: '3001112233' }),
+      }),
+    );
+    expect(sentText().startsWith('Hola, soy *Luis Gómez*!')).toBeTrue();
+    expect(navigate).toHaveBeenCalledWith(['/pedido', 'tok-abc']);
+  });
+
+  it('invitado con nombre pero sin teléfono: abre la ventana prellenada con lo que hay', async () => {
+    localStorage.setItem(GUEST_CONTACT_STORAGE_KEY, JSON.stringify({ first_name: 'Luis', phone: '12' }));
+    await render();
+    cmp.start();
+    await fixture.whenStable();
+
+    expect(guestModal().isOpen()).toBeTrue();
+    expect(guestModal().form.controls.first_name.value).toBe('Luis');
+    expect(guestModal().form.controls.phone.value).toBe('12');
+    expect(whatsappCheckout).not.toHaveBeenCalled();
+  });
+
+  it('lo escrito en la ventana se recuerda: la siguiente vez no la vuelve a abrir', async () => {
+    okClipboard();
+    await render();
+    cmp.start();
+    guestModal().completed.emit({ first_name: 'Luis', phone: '3001112233', document_number: '123' });
+    await flush();
+
+    const saved = JSON.parse(localStorage.getItem(GUEST_CONTACT_STORAGE_KEY) ?? '{}');
+    expect(saved).toEqual({ first_name: 'Luis', phone: '3001112233' });
+  });
 
   it('con sesión: crea la orden por el endpoint, copia el pedido y abre wa.me de la tienda con ese texto', async () => {
     const writeText = okClipboard();

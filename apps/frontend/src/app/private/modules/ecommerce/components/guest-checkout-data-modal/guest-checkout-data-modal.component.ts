@@ -281,7 +281,19 @@ export class GuestCheckoutDataModalComponent {
     document_number: new FormControl('', { nonNullable: true }),
   });
 
-  open(): void {
+  /**
+   * Abre el modal. `prefill` (opcional) llena los campos con lo que ya se
+   * sabe del comprador, así solo escribe lo que falta.
+   */
+  open(prefill?: GuestCheckoutData | null): void {
+    if (prefill) {
+      this.form.patchValue({
+        first_name: prefill.first_name ?? '',
+        last_name: prefill.last_name ?? '',
+        email: prefill.email ?? '',
+        phone: prefill.phone ?? '',
+      });
+    }
     this.contactConsent.reset();
     this.smartAdsConsent.reset();
     this.firstNameTouched.set(false);

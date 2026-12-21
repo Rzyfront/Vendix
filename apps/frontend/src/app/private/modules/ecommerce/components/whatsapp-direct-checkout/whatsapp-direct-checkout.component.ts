@@ -26,6 +26,11 @@ import {
   GuestCheckoutData,
   GuestCheckoutDataModalComponent,
 } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
+import {
+  hasGuestNameAndPhone,
+  readGuestContact,
+  rememberGuestContact,
+} from '../../utils/guest-contact-memory.util';
 
 /**
  * Botón de WhatsApp del carrito y de su barra: pedido DIRECTO, como antes de
@@ -78,8 +83,15 @@ export class WhatsappDirectCheckoutComponent {
       return;
     }
     if (!authenticated) {
+      // Rafael 23:44: si ya dio nombre y teléfono (compra anterior, el modal
+      // de esta sesión o «Tus datos» del checkout), no se vuelve a preguntar.
+      const known = readGuestContact();
+      if (hasGuestNameAndPhone(known)) {
+        this.placeOrder(known);
+        return;
+      }
       this.awaitingGuestData = true;
-      this.guestModal()?.open();
+      this.guestModal()?.open(known);
       return;
     }
     this.placeOrder(null);
@@ -90,6 +102,7 @@ export class WhatsappDirectCheckoutComponent {
     if (!this.awaitingGuestData) return;
     this.awaitingGuestData = false;
     if (!data) return;
+    rememberGuestContact(data);
     this.placeOrder(data);
   }
 

@@ -56,6 +56,7 @@ import {
   type ServiceDurationInfo,
 } from '../../../store/reservations/utils/service-duration.util';
 import { TableContextService } from '../../services/table-context.service';
+import { rememberGuestContact } from '../../utils/guest-contact-memory.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   CheckoutService,
@@ -5026,6 +5027,8 @@ export class CheckoutComponent implements OnInit {
       return false;
     }
     this.guest_checkout_data = form.value();
+    // Así el botón de WhatsApp del carrito no vuelve a pedir nombre/teléfono.
+    rememberGuestContact(this.guest_checkout_data);
     this.onGuestPhoneChange(this.guest_checkout_data.phone ?? '');
     this.error_message.set('');
     return true;
