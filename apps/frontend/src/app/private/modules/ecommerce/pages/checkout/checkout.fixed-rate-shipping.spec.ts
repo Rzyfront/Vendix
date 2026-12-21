@@ -47,16 +47,19 @@ describe('CheckoutComponent — envío con tarifa fija no pide el mapa', () => {
     coords: boolean;
     quoteFresh: boolean;
     shippable: number;
+    failed?: boolean;
   }) => {
     const host: any = {
       cartHasOnlyServices: false,
       selected_delivery: () => 'home',
       map_failed: () => false,
+      homeAddressIncomplete: () => false,
       hasResolvedCoords: () => opts.coords,
       homeRequiresLocation: () => homeDeliveryRequiresLocation(opts.options),
       currentAddressKey: () => 'k1',
       shipping_quote_key: () => (opts.quoteFresh ? 'k1' : null),
       loading_shipping: () => false,
+      shipping_quote_failed: () => opts.failed === true,
       shippableOptions: () => new Array(opts.shippable).fill({}),
     };
     host.hasQuotableLocation = () => proto.isLocationQuotable.call(host);
@@ -73,6 +76,12 @@ describe('CheckoutComponent — envío con tarifa fija no pide el mapa', () => {
     const host = blockHost({ options: fixedOnly, coords: false, quoteFresh: false, shippable: 0 });
     expect(proto.computeShippingBlockedReason.call(host))
       .toBe('Calculando la tarifa de envío para tu ubicación…');
+  });
+
+  it('(a) la cotización falló: mensaje accionable en vez de «Calculando…» sin fin', () => {
+    const host = blockHost({ options: fixedOnly, coords: false, quoteFresh: false, shippable: 0, failed: true });
+    expect(proto.computeShippingBlockedReason.call(host))
+      .toBe('No pudimos calcular el envío. Toca Continuar para reintentar.');
   });
 
   it('(b) método por distancia sin coordenadas: sigue exigiendo el punto en el mapa', () => {

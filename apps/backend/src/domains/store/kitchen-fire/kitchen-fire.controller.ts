@@ -27,6 +27,7 @@ import {
   KitchenTicketQueryDto,
   KdsSnapshotQueryDto,
   CancelKitchenTicketDto,
+  ClaimKitchenTicketPrintDto,
 } from './dto';
 import { IndustryModuleGuard } from '../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../common/decorators/industry-module.decorator';
@@ -40,6 +41,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   GET  /api/store/kitchen-fire/tickets          KDS list (paginated)
  *   GET  /api/store/kitchen-fire/snapshot         active tickets snapshot
  *   GET  /api/store/kitchen-fire/stream           SSE: kitchen:{store_id}
+ *   POST /api/store/kitchen-fire/tickets/print-claim  (QUI-1301, cocina híbrida)
  *   POST /api/store/kitchen-fire/tickets/:id/start
  *   POST /api/store/kitchen-fire/tickets/:id/ready
  *   POST /api/store/kitchen-fire/tickets/:id/delivered
@@ -325,13 +327,33 @@ export class KitchenFireController {
   }
 
   // ------------------------------------------------------------ mutations
+  /**
+   * QUI-1301 — cocina híbrida «Al enviar a cocina»: el equipo que envió pide
+   * qué comandas le toca imprimir. Solo escribe la marca `auto_printed_at`
+   * (idempotencia), por eso basta cualquiera de los permisos con que se envía o
+   * se gestiona un ticket. Fuera de híbrido responde `ticket_ids: []`.
+   */
+  @Post('tickets/print-claim')
+  @Permissions(
+    'store:kitchen_fire:create',
+    'store:kitchen_fire:resend',
+    'store:kitchen_fire:update',
+  )
+  async claimTicketPrint(@Body() dto: ClaimKitchenTicketPrintDto) {
+    const ticket_ids = await this.kitchenFireService.claimFirePrint(dto.ticket_ids);
+    return this.responseService.success({ ticket_ids }, 'Comandas por imprimir');
+  }
+
   @Post('tickets/:id/start')
   @Permissions('store:kitchen_fire:update')
   async startTicket(
     @Param('id', ParseIntPipe) id: number,
   ) {
     try {
-      const ticket = await this.kitchenFireService.startPreparation(id);
+      // QUI-1301 — el KDS que inicia es quien imprime la comanda (híbrida).
+      const ticket = await this.kitchenFireService.startPreparation(id, {
+        claimAutoPrint: true,
+      });
       return this.responseService.success(ticket, 'Ticket en preparación');
     } catch (error) {
       // Returning responseService.error here would turn a typed rejection

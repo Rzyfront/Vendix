@@ -190,4 +190,23 @@ describe('OptionsDropdownComponent accessible identity', () => {
     expect(fixture.debugElement.query(By.css('.actions-dropdown'))).toBeNull();
     expect(component.isActionsOpen()).toBeFalse();
   });
+
+  it('counts restored filter values once their options arrive asynchronously', async () => {
+    // El padre restaura los valores antes de que lleguen las opciones (HTTP):
+    // el contador debe aparecer cuando lleguen, sin otro cambio de valores.
+    fixture.componentRef.setInput('filters', []);
+    fixture.componentRef.setInput('filterValues', { staff_ids: ['3'], status: 'confirmed' });
+    await render();
+    expect(component.activeFiltersCount()).toBe(0);
+
+    fixture.componentRef.setInput('filters', [
+      { key: 'staff_ids', label: 'Personal', type: 'multi-select', options: [{ value: '3', label: 'Ana' }] },
+      { key: 'status', label: 'Estado', type: 'select', options: [{ value: 'confirmed', label: 'Confirmada' }] },
+    ]);
+    await render();
+
+    expect(component.activeFiltersCount()).toBe(2);
+    const badge = fixture.debugElement.query(By.css('.filters-trigger .filter-count-badge'));
+    expect((badge.nativeElement as HTMLElement).textContent?.trim()).toBe('2');
+  });
 });

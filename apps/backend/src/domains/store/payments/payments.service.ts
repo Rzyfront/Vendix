@@ -13,11 +13,13 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
+import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import {
@@ -7510,6 +7512,20 @@ export class PaymentsService {
     // An adopted POS cart already has an order. Claim that row inside the
     // payment transaction before checking payments, so concurrent POS retries
     // cannot both pass the state gate and create a second charge/order.
+    // Hotfix asignar mesa: el lock del ciclo de vida va ANTES de leer la
+    // orden, igual que `assignOrderToTable`, para que el cobro vea el envío
+    // ya quitado si la orden pasó a mesa mientras el carrito estaba abierto.
+    // `dtoStoreId` sale del contexto de la petición (no del cuerpo), así que
+    // el raw queda acotado a la tienda; una orden ajena o inexistente no
+    // bloquea nada y cae en el ORD_FIND_001 de abajo.
+    if (dto.order_id != null) {
+      await lockOrderLifecycle(tx, dto.order_id, dtoStoreId).catch(
+        (error: unknown) => {
+          if (error instanceof NotFoundException) return null;
+          throw error;
+        },
+      );
+    }
     const existingOrder = dto.order_id != null
       ? await tx.orders.findFirst({
           where: { id: dto.order_id, store_id: dtoStoreId },
@@ -7582,6 +7598,21 @@ export class PaymentsService {
       }
       if (!dto.schedule) {
         await this.assertAdoptedOptionsScheduled(tx, existingOrder.id, dtoStoreId);
+      }
+      // Hotfix asignar mesa: una orden con cuenta de mesa abierta no lleva
+      // domicilio. Un carrito cargado antes de pasarla a mesa todavía trae el
+      // envío: cobrarlo volvería a sumar lo que se quitó.
+      if (this.roundMoney(Number(dto.shipping_cost || 0)) > 0) {
+        const openTable = await tx.table_sessions.findFirst({
+          where: { order_id: existingOrder.id, store_id: dtoStoreId, closed_at: null },
+          select: { id: true },
+        });
+        if (openTable) {
+          throw new VendixHttpException(
+            ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001,
+            `La orden ${orderLabel} pasó a una mesa y ya no tiene envío. Actualiza la lista de órdenes antes de cobrarla.`,
+          );
+        }
       }
     }
 

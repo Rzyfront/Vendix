@@ -31,7 +31,10 @@ import {
   UpdateOrderItemNotesDto,
   UpdateTableSessionInformalNotesDto,
 } from './dto';
-import { ReassignTableSessionDto } from './dto/table-session.dto';
+import {
+  AssignOrderToTableDto,
+  ReassignTableSessionDto,
+} from './dto/table-session.dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
@@ -52,6 +55,10 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   - `kitchen.*`                             (kitchen-fire.service push)
  *   - `table_payment_pending` |
  *     `table_payment_confirmed`               (C5: payment per-table state)
+ *   - `order.list_updated` | `order.items.updated`
+ *                                             (QUI-1328: cambió el total o el
+ *                                             saldo de una cuenta; solo ids y
+ *                                             motivo, sin montos)
  */
 export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
   if (type === 'comensal_joined') return true;
@@ -80,6 +87,9 @@ export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
   if (type === 'table_updated') return true;
   if (type === 'table_created') return true;
   if (type === 'table_deleted') return true;
+  // Productos, abonos y pagos de una orden: «Ocupadas» relee sus totales.
+  if (type === 'order.list_updated') return true;
+  if (type === 'order.items.updated') return true;
   if (type.startsWith('kitchen.')) return true;
   // The synthetic channels emitted by THIS SSE (snapshot / heartbeat) are
   // allowed through here too — they're emitted as their own typed
@@ -143,6 +153,29 @@ export class TableSessionsController {
   async reassign(@Body() dto: ReassignTableSessionDto) {
     const result = await this.tableSessionsService.reassignSessionToTable(dto);
     return this.responseService.created(result, 'Cuenta reasignada a la mesa de destino');
+  }
+
+  /**
+   * Hotfix «asignar mesa desde el detalle de la orden».
+   * GET  /api/store/table-sessions/assign-order/:orderId/preview — resumen de
+   *      la confirmación (qué pasa con el envío y el total, o por qué no).
+   * POST /api/store/table-sessions/assign-order — pasa la orden a consumo en
+   *      el local sobre la mesa elegida, en una sola transacción.
+   * Literal paths declarados ANTES de `@Get(':id')`.
+   */
+  @Get('assign-order/:orderId/preview')
+  @Permissions('store:table_sessions:update')
+  async previewAssignOrder(@Param('orderId', ParseIntPipe) orderId: number) {
+    const result =
+      await this.tableSessionsService.previewOrderTableAssignment(orderId);
+    return this.responseService.success(result);
+  }
+
+  @Post('assign-order')
+  @Permissions('store:table_sessions:update')
+  async assignOrder(@Body() dto: AssignOrderToTableDto) {
+    const result = await this.tableSessionsService.assignOrderToTable(dto);
+    return this.responseService.updated(result, 'Mesa asignada a la orden');
   }
 
   /**

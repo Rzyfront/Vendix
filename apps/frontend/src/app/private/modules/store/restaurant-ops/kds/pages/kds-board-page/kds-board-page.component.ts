@@ -61,6 +61,7 @@ import {
   withApiErrorReference,
   readApiErrorRequestId,
 } from '../../../../../../../core/utils/parse-api-error';
+import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import { KdsTicketCardComponent } from '../../components/kds-ticket-card/kds-ticket-card.component';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 
@@ -140,6 +141,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private readonly recipesService = inject(RecipesService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly storeSettings = inject(StoreSettingsFacade);
+  /** QUI-1301 — comandas impresas de la cocina híbrida (y física). */
+  protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly router = inject(Router);
   private readonly authFacade = inject(AuthFacade);
   private readonly route = inject(ActivatedRoute);
@@ -1327,6 +1330,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         next: (confirmedTicket) => {
           if (confirmedTicket?.id === item.kitchen_ticket_id) {
             this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
+            this.printIfClaimed(confirmedTicket);
           }
         },
         error: (err: unknown) => this.onMutationError(err),
@@ -1511,6 +1515,23 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.sessionGateOpen.set(false);
   }
 
+  /**
+   * QUI-1301 — cocina híbrida «Al pasar a preparación»: el backend entrega
+   * `print_comanda` solo a la acción que inició el ticket y una sola vez, así
+   * imprime ESTE KDS y no cada pantalla abierta. Se imprime después de aplicar
+   * el cambio: una impresora caída nunca frena el tablero (solo avisa).
+   */
+  private printIfClaimed(ticket: KitchenTicket): void {
+    if (ticket.print_comanda === true) {
+      this.kitchenTicketPrint.printOnPreparation(ticket.id);
+    }
+  }
+
+  /** QUI-1301 — «Reimprimir comanda» del detalle (física o híbrida). */
+  reprintTicket(ticket: KitchenTicket): void {
+    this.kitchenTicketPrint.printTickets([ticket.id]);
+  }
+
   private runMutation(
     ticketId: number,
     obsFactory: () => import('rxjs').Observable<KitchenTicket>,
@@ -1542,6 +1563,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
           if (confirmedTicket?.id !== ticketId) return;
           this.kdsSse.reconcileConfirmedTicket(confirmedTicket);
           this.finishMutation(ticketId);
+          this.printIfClaimed(confirmedTicket);
         },
         error: (err: unknown) => {
           this.finishMutation(ticketId);

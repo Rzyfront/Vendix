@@ -116,6 +116,7 @@
             [editable]="true"
             (tableClicked)="openEdit($event)"
             (tableMoved)="onTableMoved($event)"
+            (tableReleased)="load()"
           />
         }
       </div>

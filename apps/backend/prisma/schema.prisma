@@ -15493,6 +15493,10 @@ model kitchen_tickets {
   business_date DateTime?                 @db.Date
   fired_at      DateTime                  @default(now()) @db.Timestamp(6)
   ready_at      DateTime?                 @db.Timestamp(6)
+  /// QUI-1301 — cocina híbrida: cuándo se imprimió SOLA la comanda. Candado de
+  /// idempotencia (`WHERE auto_printed_at IS NULL`): una vez por ticket. La
+  /// reimpresión manual no la toca.
+  auto_printed_at DateTime?               @db.Timestamp(6)
   created_at    DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at    DateTime?                 @default(now()) @db.Timestamp(6)
 

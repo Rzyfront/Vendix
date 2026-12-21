@@ -34,6 +34,7 @@ describe('home-panels (QUI-967) — parity and suggestion', () => {
       'production',
       'workflows_board',
       'crm_pipeline',
+      'my_restaurant',
     ]);
     expect(isHomePanelId('crm_pipeline')).toBe(true);
     expect(isHomePanelId('widgets')).toBe(false);

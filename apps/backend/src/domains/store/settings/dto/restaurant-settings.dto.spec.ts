@@ -28,3 +28,41 @@ describe('RestaurantSettingsDto.table_search_by_categories (QUI-1321)', () => {
     expect(errors[0].property).toBe('table_search_by_categories');
   });
 });
+
+/** QUI-1301 — tercer modo de cocina y ajustes de impresión del híbrido. */
+describe('RestaurantSettingsDto · cocina híbrida (QUI-1301)', () => {
+  it('por defecto la tienda sigue en virtual y el híbrido no imprime solo', () => {
+    const restaurant = getDefaultStoreSettings().restaurant;
+    expect(restaurant?.kitchen_mode).toBe('virtual');
+    expect(restaurant?.hybrid_printing).toEqual({
+      print_trigger: 'manual',
+      screen_only_kds_ids: [],
+    });
+  });
+
+  it('acepta los tres modos y rechaza otros', async () => {
+    for (const kitchen_mode of ['virtual', 'physical', 'hybrid']) {
+      expect(await check({ kitchen_mode })).toHaveLength(0);
+    }
+    const errors = await check({ kitchen_mode: 'mixed' });
+    expect(errors[0]?.property).toBe('kitchen_mode');
+  });
+
+  it('acepta disparadores y estaciones válidos', async () => {
+    for (const print_trigger of ['manual', 'on_fire', 'on_preparation']) {
+      expect(
+        await check({
+          kitchen_mode: 'hybrid',
+          hybrid_printing: { print_trigger, screen_only_kds_ids: [2, 5] },
+        }),
+      ).toHaveLength(0);
+    }
+  });
+
+  it('rechaza un disparador desconocido o estaciones que no son ids', async () => {
+    const badTrigger = await check({ hybrid_printing: { print_trigger: 'always' } });
+    expect(badTrigger[0]?.property).toBe('hybrid_printing');
+    const badIds = await check({ hybrid_printing: { screen_only_kds_ids: ['barra', 0] } });
+    expect(badIds[0]?.property).toBe('hybrid_printing');
+  });
+});

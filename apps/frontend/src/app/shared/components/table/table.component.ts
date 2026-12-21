@@ -19,6 +19,8 @@ export interface TableColumn {
   label: string;
   sortable?: boolean;
   width?: string;
+  /** La columna se queda con el ancho que sobra de la tabla (opt-in). */
+  grow?: boolean;
   align?: 'left' | 'center' | 'right';
   template?: TemplateRef<any>;
   transform?: (value: any, item?: any) => string;

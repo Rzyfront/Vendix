@@ -1849,8 +1849,10 @@ describe('PaymentsService', () => {
       id: 41, order_number: 'POS-41', state: 'draft',
       subtotal_amount: 1000, tax_amount: 0,
     };
-    const tx = (found: any = order, paid: any = null) => ({
+    const tx = (found: any = order, paid: any = null, openTable: any = null) => ({
       $queryRaw: jest.fn().mockResolvedValue([]),
+      // Hotfix asignar mesa: ¿la orden adoptada pasó a una mesa abierta?
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(openTable) },
       // QUI-999: non-restaurant store, so the resolver yields no decision.
       stores: { findUnique: jest.fn().mockResolvedValue({ industries: [] }) },
       orders: {
@@ -1889,6 +1891,36 @@ describe('PaymentsService', () => {
         where: { id: 41, store_id: 1 },
       }));
       expect(client.payments.findFirst).not.toHaveBeenCalled();
+      expect(client.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('hotfix asignar mesa: toma el lock del ciclo de vida antes de leer la orden', async () => {
+      const client = tx(null);
+      await (service as any).createOrUpdateOrderFromPos(client, dto(), user).catch(() => null);
+      expect(client.$queryRaw).toHaveBeenCalled();
+      expect(client.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(client.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        client.orders.findFirst.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('hotfix asignar mesa: un carrito viejo con envío no cobra una orden que ya pasó a mesa', async () => {
+      const client = tx(order, null, { id: 300 });
+      let caught: any;
+      try {
+        await (service as any).createOrUpdateOrderFromPos(
+          client, dto({ shipping_cost: 6000 }), user,
+        );
+      } catch (error) { caught = error; }
+
+      expect(caught).toBeInstanceOf(VendixHttpException);
+      expect(caught.errorCode).toBe(ErrorCodes.POS_DRAFT_DUPLICATE_ORDER_001.code);
+      expect(caught.message).toContain('pasó a una mesa');
+      expect(client.table_sessions.findFirst).toHaveBeenCalledWith({
+        where: { order_id: 41, store_id: 1, closed_at: null },
+        select: { id: true },
+      });
+      expect(client.orders.update).not.toHaveBeenCalled();
       expect(client.orders.create).not.toHaveBeenCalled();
     });
 
@@ -2114,7 +2146,10 @@ describe('PaymentsService', () => {
       const result = await (service as any).createOrUpdateOrderFromPos(client, dto(), user);
 
       expect(result.created).toBe(false);
-      expect(client.$queryRaw).not.toHaveBeenCalled();
+      // Solo el lock del ciclo de vida de la orden (hotfix asignar mesa);
+      // nunca el de la sesión de caja del cajero.
+      const rawSql = client.$queryRaw.mock.calls.map((call: any[]) => call[0].join('?'));
+      expect(rawSql.some((sql: string) => sql.includes('cash_register_sessions'))).toBe(false);
       expect(client.orders.update.mock.calls[0][0].data).not.toHaveProperty('origin_cash_session_id');
     });
 
