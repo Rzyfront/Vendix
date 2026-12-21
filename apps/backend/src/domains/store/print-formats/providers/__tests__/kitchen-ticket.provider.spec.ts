@@ -211,25 +211,37 @@ describe('KitchenTicketDataProvider', () => {
     expect(data.items[0].modifiers).toEqual(['SIN cebolla', 'SIN tomate']);
   });
 
-  it('QUI-1333: la comanda de corrección marca las unidades canceladas antes de las exclusiones', async () => {
-    const { provider } = build({
-      ticket: ticketRow({
-        items: [
-          item(1, 'pending', {
-            quantity: 2,
-            cancelled_quantity: 2,
-            exclusions: [{ component_product: { id: 1, name: 'cebolla' } }],
-          }),
-          item(2, 'pending', { quantity: 3, cancelled_quantity: 1 }),
-          item(3, 'pending', { quantity: 1, cancelled_quantity: 0 }),
-        ],
-      }),
+  const correctionTicket = () =>
+    ticketRow({
+      items: [
+        item(1, 'pending', {
+          quantity: 2,
+          cancelled_quantity: 2,
+          exclusions: [{ component_product: { id: 1, name: 'cebolla' } }],
+        }),
+        item(2, 'pending', { quantity: 3, cancelled_quantity: 1 }),
+        item(3, 'pending', { quantity: 1, cancelled_quantity: 0 }),
+        item(4, 'cancelled', { quantity: 1, cancelled_quantity: 1 }),
+      ],
     });
-    const data = await provider.fetchDocumentData(3, 1);
+
+  it('QUI-1333: la comanda de corrección lleva solo los platos con unidades canceladas, marcados antes de las exclusiones', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    const data = await provider.fetchDocumentData(3, '1:correction');
+    expect(data.items.map((it) => it.index)).toEqual([1, 2]);
     expect(data.items[0].quantity).toBe(2);
     expect(data.items[0].modifiers).toEqual(['CORRECCIÓN: −2 CANCELADAS', 'SIN cebolla']);
     expect(data.items[1].modifiers).toEqual(['CORRECCIÓN: −1 CANCELADA']);
-    expect(data.items[2].modifiers).toBeUndefined();
+    expect(data.document.notes).toMatch(/^COMANDA DE CORRECCIÓN/);
+  });
+
+  it('QUI-1333: la reimpresión normal muestra la cantidad vigente sin la marca de corrección', async () => {
+    const { provider } = build({ ticket: correctionTicket() });
+    const data = await provider.fetchDocumentData(3, 1);
+    expect(data.items[0].quantity).toBe(2);
+    expect(data.items[0].modifiers).toEqual(['SIN cebolla']);
+    expect(data.items[1].modifiers).toBeUndefined();
+    expect(data.document.notes ?? '').not.toMatch(/CORRECCIÓN/);
   });
 
   it('QUI-1277: las adiciones se imprimen debajo de su plato', async () => {

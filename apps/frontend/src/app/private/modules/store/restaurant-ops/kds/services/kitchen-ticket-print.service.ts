@@ -12,6 +12,9 @@ import {
 } from '../../../../../../shared/services/print/document-print.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
+/** QUI-1333 — mismo sufijo que `KITCHEN_CORRECTION_SUFFIX` del provider backend. */
+const KITCHEN_CORRECTION_SUFFIX = ':correction';
+
 /** Mismo criterio que el backend: solo el valor exacto; lo demás es virtual. */
 export function normalizeKitchenMode(raw: unknown): KitchenMode {
   return raw === 'physical' || raw === 'hybrid' ? raw : 'virtual';
@@ -119,17 +122,22 @@ export class KitchenTicketPrintService {
   /**
    * QUI-1333 — comanda de corrección tras cancelar solo parte de las unidades
    * de un plato. El backend devuelve solo las comandas que ya salieron en papel
-   * (física, o híbrida ya impresa); se reimprimen con la cantidad nueva y la
-   * marca «CORRECCIÓN: −N CANCELADAS». Sin dedupe: es otra hoja, no un
-   * reintento. Cocina virtual nunca imprime.
+   * (física, o híbrida ya impresa). La hoja (`"<id>:correction"`) lleva solo
+   * los platos con unidades canceladas, con la cantidad nueva, la marca
+   * «CORRECCIÓN: −N CANCELADAS» y una cabecera de corrección. Sin dedupe: es
+   * otra hoja, no un reintento. Cocina virtual nunca imprime.
    */
   printCorrection(ticketIds: Array<number | null | undefined> | null | undefined): void {
     if (!ticketIds?.length || !this.canPrintTickets()) return;
     for (const id of this.collapseForMode(ticketIds)) {
-      this.enqueue(id, 'automatic', () =>
-        this.toast.warning(
-          'Se canceló, pero no se pudo imprimir la comanda de corrección. Reimprímela con «Imprimir comanda».',
-        ),
+      this.enqueue(
+        id,
+        'automatic',
+        () =>
+          this.toast.warning(
+            'Se canceló, pero no se pudo imprimir la comanda de corrección. Reimprímela con «Imprimir comanda».',
+          ),
+        `${id}${KITCHEN_CORRECTION_SUFFIX}`,
       );
     }
   }
@@ -174,9 +182,10 @@ export class KitchenTicketPrintService {
     ticketId: number,
     trigger: PrintTrigger,
     onFailure?: (ticketId: number) => void,
+    documentId: number | string = ticketId,
   ): void {
     this.printChain = this.printChain
-      .then(() => this.printOne(ticketId, trigger, onFailure))
+      .then(() => this.printOne(ticketId, trigger, onFailure, documentId))
       .catch(() => undefined);
   }
 
@@ -184,11 +193,12 @@ export class KitchenTicketPrintService {
     ticketId: number,
     trigger: PrintTrigger,
     onFailure?: (ticketId: number) => void,
+    documentId: number | string = ticketId,
   ): Promise<void> {
     try {
       const result = await this.documentPrint.printViaGateway({
         formatType: 'kitchen_ticket',
-        documentId: ticketId,
+        documentId,
         title: `Comanda #${ticketId}`,
         trigger,
       });

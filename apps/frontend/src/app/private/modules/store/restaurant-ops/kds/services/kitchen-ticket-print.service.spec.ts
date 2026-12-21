@@ -120,14 +120,14 @@ describe('KitchenTicketPrintService', () => {
   });
 
   describe('QUI-1333 — comanda de corrección tras cancelar unidades', () => {
-    it('físico: reimprime la hoja de la orden aunque se acabe de imprimir al enviar', async () => {
+    it('físico: imprime la hoja de corrección de la orden aunque se acabe de imprimir al enviar', async () => {
       restaurant({ kitchen_mode: 'physical' });
       service().printAfterFire([10]);
       service().printCorrection([10]);
       await flush();
       expect(printViaGateway).toHaveBeenCalledTimes(2);
       expect(printViaGateway.calls.argsFor(1)[0]).toEqual(
-        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: 10, trigger: 'automatic' }),
+        jasmine.objectContaining({ formatType: 'kitchen_ticket', documentId: '10:correction', trigger: 'automatic' }),
       );
     });
 
@@ -136,7 +136,7 @@ describe('KitchenTicketPrintService', () => {
       service().printCorrection([20]);
       await flush();
       expect(claimFirePrint).not.toHaveBeenCalled();
-      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: 20 }));
+      expect(printViaGateway).toHaveBeenCalledOnceWith(jasmine.objectContaining({ documentId: '20:correction' }));
     });
 
     it('virtual o sin comandas: no imprime nada', async () => {

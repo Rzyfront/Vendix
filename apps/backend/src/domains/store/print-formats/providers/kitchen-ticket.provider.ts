@@ -9,6 +9,15 @@ import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 
+/**
+ * QUI-1333 — sufijo del `document_id` de la comanda de corrección
+ * (`"<ticketId>:correction"`): la hoja lleva solo los platos con unidades
+ * canceladas, con la marca «CORRECCIÓN: −N» y una cabecera que la distingue
+ * de la comanda original. Sin sufijo, la comanda se imprime como siempre con
+ * la cantidad vigente.
+ */
+export const KITCHEN_CORRECTION_SUFFIX = ':correction';
+
 /** Estados de ítem que ya no van en la hoja de comanda (QUI-761: `expired` incluido). */
 const DEAD_ITEM_STATES = ['delivered', 'cancelled', 'expired'] as const;
 
@@ -58,7 +67,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     storeId: number,
     documentId: number | string,
   ): Promise<StandardPrintDataModel> {
-    const id = Number(documentId);
+    const rawId = String(documentId);
+    const isCorrection = rawId.endsWith(KITCHEN_CORRECTION_SUFFIX);
+    const id = Number(
+      isCorrection ? rawId.slice(0, -KITCHEN_CORRECTION_SUFFIX.length) : rawId,
+    );
     if (!Number.isInteger(id) || id <= 0) {
       throw new VendixHttpException(
         ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001,
@@ -190,6 +203,14 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
       });
       sheetItems = siblings.flatMap((t) => t.items || []);
     }
+    if (isCorrection) {
+      sheetItems = sheetItems.filter(
+        (it: any) =>
+          Number(it.cancelled_quantity || 0) > 0 &&
+          !(DEAD_ITEM_STATES as readonly string[]).includes(it.status),
+      );
+    }
+    const orderNotes: string | undefined = order?.notes?.trim() || undefined;
 
     return {
       store: { name: '', tax_id: '' },
@@ -214,7 +235,11 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         state_label: ticket.status,
         table_number: tableName,
         waiter_name: waiterName,
-        notes: order?.notes?.trim() || undefined,
+        notes: isCorrection
+          ? ['COMANDA DE CORRECCIÓN: solo cambia lo marcado', orderNotes]
+              .filter(Boolean)
+              .join(' · ')
+          : orderNotes,
         // Nota informal de la mesa (QUI-898): llega a cocina como las demás
         // notas, desde la última sesión de la orden (ya cargada arriba).
         table_note: session?.informal_notes?.trim() || undefined,
@@ -236,8 +261,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
           .map((e: any) => e.component_product?.name || '')
           .filter(Boolean)
           .map((n: string) => `SIN ${n}`);
-        // QUI-1333 — comanda de corrección: unidades canceladas de la línea viva.
-        const cancelledUnits = Number(it.cancelled_quantity || 0);
+        // QUI-1333 — solo en la comanda de corrección: unidades canceladas
+        // de la línea viva (la reimpresión normal muestra la cantidad vigente).
+        const cancelledUnits = isCorrection ? Number(it.cancelled_quantity || 0) : 0;
         const modifiers =
           cancelledUnits > 0
             ? [`CORRECCIÓN: −${cancelledUnits} CANCELADA${cancelledUnits === 1 ? '' : 'S'}`, ...exclusionNames]
