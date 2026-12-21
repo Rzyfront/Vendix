@@ -814,15 +814,25 @@ jobs:
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
+          src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
+          src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
+          src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
+          src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/domains/store/orders/services/order-sse.service.spec.ts
+          src/domains/store/tables/table-sessions.controller.spec.ts
+          src/domains/store/tables/table-sessions.service.spec.ts
+          src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
+          src/common/access/home-panels.parity.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.attachments.spec.ts
           src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
           src/domains/store/orders/purchase-orders/invoice-scanner.ingest.spec.ts
@@ -988,6 +998,7 @@ jobs:
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
           --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
           --include='**/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts'
+          --include='**/pos/components/pos-option-selector/pos-option-selector.component.spec.ts'
           --include='**/pos/services/pos-cash-register.service.spec.ts'
           --include='**/pos/services/pos-ticket.service.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
@@ -1027,8 +1038,11 @@ jobs:
           --include='**/orders/utils/fiscal-alert-dictionary.spec.ts'
           --include='**/orders/utils/cancel-credit-note.util.spec.ts'
           --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.component.spec.ts'
+          --include='**/pos/components/pos-checkout-shell/pos-checkout-shell.pedido-motor.spec.ts'
           --include='**/shared/utils/option-pricing.util.spec.ts'
           --include='**/pos/components/pos-checkout-shell/steps/pos-shipping-step.component.spec.ts'
+          --include='**/pos/components/pos-checkout-shell/steps/pos-shipping-step.fixed-rate-immediate.spec.ts'
+          --include='**/shared/utils/home-delivery-location.util.spec.ts'
           --include='**/print-formats/services/print-annex-validator.service.spec.ts'
           --include='**/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts'
           --include='**/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts'
@@ -1038,6 +1052,7 @@ jobs:
           --include='**/orders/components/orders-list/orders-list.kds.spec.ts'
           --include='**/shared/components/selector/selector.remote-search.spec.ts'
           --include='**/shared/components/selector/selector.escape.spec.ts'
+          --include='**/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts'
           --include='**/service-stations/catalog-search.util.spec.ts'
           --include='**/service-stations/checkin-draft.util.spec.ts'
           --include='**/super-admin/dashboard/dashboard.stats-layout.spec.ts'
@@ -1060,12 +1075,17 @@ jobs:
           --include='**/restaurant-ops/kds/components/kds-item-ready.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.item-ready.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts'
+          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts'
+          --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
+          --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
           --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
           --include='**/restaurant-ops/recipes/pages/recipe-form-page/recipe-form-page.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'
           --include='**/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts'
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.component.spec.ts'
+          --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
+          --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
@@ -1081,6 +1101,7 @@ jobs:
           --include='**/orders/components/orders-list/order-kitchen-summary.util.spec.ts'
           --include='**/shared/components/item-list/item-list.component.spec.ts'
           --include='**/orders/components/orders-list/orders-list.component.spec.ts'
+          --include='**/orders/components/orders-list/orders-list.embedded.spec.ts'
           --include='**/shared/components/reason-chips/reason-chips.component.spec.ts'
           --include='**/shared/components/prompt-modal/prompt-modal.suggestions.spec.ts'
           --include='**/shared/components/item-cancellation-modal/item-cancellation-modal.reason-chips.spec.ts'
@@ -1124,6 +1145,9 @@ jobs:
           --include='**/ecommerce/pages/checkout/checkout.guest-inline.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.bottom-bar.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.delivery-scroll.spec.ts'
+          --include='**/ecommerce/pages/checkout/checkout.fixed-rate-shipping.spec.ts'
+          --include='**/ecommerce/pages/checkout/checkout.fixed-rate-typing.spec.ts'
+          --include='**/ecommerce/pages/checkout/checkout.cross-sell.spec.ts'
           --include='**/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts'
           --include='**/ecommerce/components/product-card/product-card.component.spec.ts'
           --include='**/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts'
@@ -1297,6 +1321,9 @@ jobs:
           --include='**/core/guards/store-dashboard.guard.spec.ts'
           --include='**/dashboard/home-panels/home-panel.service.spec.ts'
           --include='**/dashboard/home-panels/home-panel-host.component.spec.ts'
+          --include='**/dashboard/home-panels/home-panel-memory.service.spec.ts'
+          --include='**/rack-page/rack-page.memory.spec.ts'
+          --include='**/dashboard/home-panels/my-restaurant/my-restaurant.component.spec.ts'
           --include='**/home-panel-settings-form/home-panel-settings-form.component.spec.ts'
           --include='**/provider-day-agenda/provider-day-agenda.component.spec.ts'
           --include='**/production-day-list/production-day-list.component.spec.ts'
@@ -1333,6 +1360,7 @@ jobs:
           --include='**/customers/crm/tasks/tasks.component.spec.ts'
           --include='**/customers/crm/shared/crm-tags-manager-modal.component.spec.ts'
           --include='**/customers/crm/pipeline/opportunity-form-modal.component.spec.ts'
+          --include='**/customers/crm/pipeline/pipeline.component.spec.ts'
           --include='**/customers/crm/profile/customer-crm-panel.component.spec.ts'
           --include='**/workflows/records/pages/record-detail-page/record-detail-page.component.spec.ts'
           --include='**/documents/pages/templates-editor/templates-editor-page.component.spec.ts'
@@ -1392,6 +1420,7 @@ jobs:
           --include='**/shared/components/attachment-list/attachment-list.util.spec.ts'
           --include='**/shared/utils/customer-establishment-rows.util.spec.ts'
           --include='**/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts'
+          --include='**/pos/components/pos-customer-selector/pos-customer-selector.delivery-address.spec.ts'
           --include='**/pos/components/pos-customer-modal.component.spec.ts'
           --include='**/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts'
           --include='**/pos/utils/customer-quick-edit.util.spec.ts'
@@ -1399,6 +1428,7 @@ jobs:
           --include='**/pos/components/pos-holder-warning.component.spec.ts'
           --include='**/pos/pos.component.customer-edit.spec.ts'
           --include='**/pos/pos.component.mark-saved.spec.ts'
+          --include='**/pos/pos-checkout-shortcut.spec.ts'
           --include='**/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts'
           --include='**/core/utils/backend-availability.util.spec.ts'
           --include='**/store/scheduling/utils/scheduling-calendar.util.spec.ts'

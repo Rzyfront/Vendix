@@ -66,6 +66,7 @@ import {
   variantTint,
 } from '../../../shared/hospitality-status';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { rememberInHomePanel } from '../../../../dashboard/home-panels/home-panel-memory.service';
 
 /** Window sizes the desk can pick (desktop). */
 const WINDOW_OPTIONS: SelectorOption[] = [
@@ -708,6 +709,8 @@ export class HospitalityRackPageComponent implements OnInit {
   private readonly chosenDays = signal(DEFAULT_DAYS);
 
   readonly from = signal(this.today());
+  /** Fecha elegida para recordarla; `null` = hoy, que cambia con el día. */
+  private readonly pickedFrom = signal<string | null>(null);
   readonly days = computed(() => (this.isDesktop() ? this.chosenDays() : MOBILE_DAYS));
 
   /** R-CHIP-03 — allotment chip in the theme's warning tint. */
@@ -918,6 +921,13 @@ export class HospitalityRackPageComponent implements OnInit {
   );
 
   constructor() {
+    rememberInHomePanel('filters', {
+      searchTerm: this.searchTerm,
+      filterValues: this.filterValues,
+      chosenDays: this.chosenDays,
+      pickedFrom: this.pickedFrom,
+    });
+    this.from.set(this.pickedFrom() ?? this.from());
     this.rackRequests
       .pipe(
         switchMap(() => {
@@ -1072,16 +1082,21 @@ export class HospitalityRackPageComponent implements OnInit {
     });
   }
 
+  private setFrom(date: string): void {
+    this.from.set(date);
+    this.pickedFrom.set(date === this.today() ? null : date);
+  }
+
   /** U7 — the arrows move one whole window, as their label says. */
   move(direction: 1 | -1): void {
-    this.from.set(toDateString(addDays(parseISO(this.from()), direction * this.days())));
+    this.setFrom(toDateString(addDays(parseISO(this.from()), direction * this.days())));
     this.load();
   }
 
   /** U7 — the date picker starts the window on the chosen night (debounced input). */
   goTo(date: string | null): void {
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date === this.from()) return;
-    this.from.set(date);
+    this.setFrom(date);
     this.load();
   }
 
@@ -1098,7 +1113,7 @@ export class HospitalityRackPageComponent implements OnInit {
   }
 
   goToday(): void {
-    this.from.set(this.today());
+    this.setFrom(this.today());
     this.load();
   }
 

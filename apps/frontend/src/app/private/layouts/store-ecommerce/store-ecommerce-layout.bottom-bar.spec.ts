@@ -15,6 +15,8 @@ import { WishlistService } from '../../modules/ecommerce/services/wishlist.servi
 import { StoreEcommerceLayoutComponent } from './store-ecommerce-layout.component';
 
 const notice = signal<string | null>(null);
+/** Ajustes `ecommerce.checkout` de la tienda (null = sin configuración). */
+let checkoutSettings: Record<string, unknown> | null = null;
 
 /** Página con su propia barra fija, como el checkout. */
 @Component({
@@ -106,7 +108,10 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
           provide: TenantFacade,
           useValue: {
             domainConfig$: of(null),
-            getCurrentDomainConfig: () => null,
+            getCurrentDomainConfig: () =>
+              checkoutSettings
+                ? { customConfig: { ecommerce: { checkout: checkoutSettings } } }
+                : null,
             getCurrentStore: () => null,
             getCurrentStoreId: () => null,
             getCurrentTenantConfig: () => null,
@@ -172,6 +177,7 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
 
   beforeEach(() => {
     notice.set(null);
+    checkoutSettings = null;
     setWidth('390px');
   });
   afterEach(() => setWidth(frameWidth));
@@ -266,5 +272,39 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     await goTo('/checkout');
     expect(bars().length).toBe(0);
     expect(padding()).toBe(base);
+  });
+
+  // Corrección 1 PR #2009: «Finalizar por WhatsApp» solo con el checkout por
+  // WhatsApp activo Y un número; si falta cualquiera, no aparece nada.
+  describe('botón «Finalizar por WhatsApp» en la barra', () => {
+    const waButton = () => el.querySelector('[data-testid="cart-bar-whatsapp"]');
+
+    it('activo y con número: aparece', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '3001234567' };
+      await render('/catalog');
+      expect(fixture.componentInstance.cart_bar_whatsapp_enabled()).toBeTrue();
+      expect(waButton()).not.toBeNull();
+    });
+
+    it('activo sin número: no aparece', async () => {
+      checkoutSettings = { whatsapp_checkout: true };
+      await render('/catalog');
+      expect(fixture.componentInstance.cart_bar_whatsapp_enabled()).toBeFalse();
+      expect(waButton()).toBeNull();
+    });
+
+    it('activo con el número en blanco: no aparece', async () => {
+      checkoutSettings = { whatsapp_checkout: true, whatsapp_number: '   ' };
+      await render('/catalog');
+      expect(fixture.componentInstance.cart_bar_whatsapp_enabled()).toBeFalse();
+      expect(waButton()).toBeNull();
+    });
+
+    it('con número pero sin activar: no aparece', async () => {
+      checkoutSettings = { whatsapp_checkout: false, whatsapp_number: '3001234567' };
+      await render('/catalog');
+      expect(fixture.componentInstance.cart_bar_whatsapp_enabled()).toBeFalse();
+      expect(waButton()).toBeNull();
+    });
   });
 });

@@ -135,6 +135,8 @@ describe('KdsVoiceService', () => {
     ['apagada', { kds_voice_enabled: false }, false],
     ['sin sección restaurant', undefined, false],
     ['con cocina física', { kds_voice_enabled: true, kitchen_mode: 'physical' }, false],
+    // QUI-1301 — la cocina híbrida tiene tablero: la voz funciona como en virtual.
+    ['con cocina híbrida', { kds_voice_enabled: true, kitchen_mode: 'hybrid' }, true],
   ])('status %s: solo el interruptor de la tienda del contexto', async (_label, value, enabled) => {
     restaurant = value;
     expect(await service.status()).toEqual({ enabled });

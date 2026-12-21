@@ -37,7 +37,7 @@
 
           <!-- Column headers -->
           @for (column of columns(); track column.key) {
-            <th [class]="getCellClasses(column)" (click)="onSort(column)"
+            <th [class]="getCellClasses(column)" [style.width]="column.grow ? '100%' : null" (click)="onSort(column)"
               [class.sortable-header]="sortable() && column.sortable">
               <div class="header-content" [class.header-align-right]="column.align === 'right'"
                 [class.header-align-center]="column.align === 'center'">

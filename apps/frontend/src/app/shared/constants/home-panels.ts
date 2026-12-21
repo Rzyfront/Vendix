@@ -27,6 +27,7 @@ export const HOME_PANEL_IDS = [
   'production',
   'workflows_board',
   'crm_pipeline',
+  'my_restaurant',
 ] as const;
 
 export type HomePanelId = (typeof HOME_PANEL_IDS)[number];

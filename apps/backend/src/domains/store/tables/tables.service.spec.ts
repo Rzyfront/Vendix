@@ -168,7 +168,8 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
       prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
         id: 52, table_id: 4, order_id: 9003, opened_by: 1,
         opener: null, opened_at: new Date(), paid_at: null,
-        closed_at: null, guest_count: null, order,
+        closed_at: null, guest_count: null,
+        order: { ...order, state: 'draft', grand_total: 0, payments: [], order_items: [] },
       }]);
 
       const map = await service.floorMap();
@@ -178,15 +179,79 @@ describe('TablesService — CRUD + floor map (Fase E smoke)', () => {
         expect.objectContaining({
           include: expect.objectContaining({
             order: {
-              select: {
+              select: expect.objectContaining({
                 customer_alias: true,
                 users: { select: { first_name: true, last_name: true } },
-              },
+              }),
             },
           }),
         }),
       );
       expect(prismaMock.table_sessions.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    // QUI-1326 — resumen de la cuenta para las tarjetas de «Ocupadas».
+    describe('account summary', () => {
+      const line = (patch: Record<string, unknown> = {}) => ({
+        quantity: 1,
+        item_type: 'physical',
+        skip_kds: false,
+        fulfillment_destination: null,
+        delivered_at: null,
+        kitchen_ticket_items: [],
+        ...patch,
+      });
+      const summaryOf = async (order: Record<string, unknown>) => {
+        prismaMock.tables.findMany.mockResolvedValueOnce([{ id: 4, store_id: STORE_ID, name: 'Mesa 4', status: 'occupied' }]);
+        prismaMock.table_sessions.findMany.mockResolvedValueOnce([{
+          id: 52, table_id: 4, order_id: 9003, opened_by: 1, opener: null,
+          opened_at: new Date(), paid_at: null, closed_at: null, guest_count: null,
+          order: {
+            customer_alias: null, users: null, state: 'draft', grand_total: '50000',
+            remaining_balance: '0', payment_form: null, payments: [], order_items: [],
+            ...order,
+          },
+        }]);
+        const [table] = await service.floorMap();
+        return table.active_session!.account!;
+      };
+
+      it('counts units by phase, with the latest kitchen row winning', async () => {
+        const account = await summaryOf({
+          order_items: [
+            line({ quantity: 2, item_type: 'prepared' }),
+            line({ quantity: 3, item_type: 'prepared', kitchen_ticket_items: [{ status: 'in_preparation' }] }),
+            line({ item_type: 'prepared', kitchen_ticket_items: [{ status: 'ready' }] }),
+            line({ quantity: 4 }),
+            line({ item_type: 'prepared', skip_kds: true }),
+            line({ delivered_at: new Date() }),
+          ],
+        });
+        expect(account).toMatchObject({
+          item_count: 12, to_fire_count: 2, in_kitchen_count: 3, to_deliver_count: 6,
+        });
+        // Las líneas canceladas no llegan: se filtran en la consulta.
+        const include = prismaMock.table_sessions.findMany.mock.calls.at(-1)[0].include;
+        expect(include.order.select.order_items.where).toEqual({ cancelled_at: null });
+      });
+
+      it.each([
+        ['nothing paid', { payments: [] }, 50000, 'unpaid'],
+        ['a pending payment', { payments: [{ state: 'pending', amount: 50000, withheld_amount: 0 }] }, 50000, 'unpaid'],
+        ['a partial payment', { remaining_balance: '30000', payments: [{ state: 'succeeded', amount: 20000, withheld_amount: 0 }] }, 30000, 'partial'],
+        ['the full payment', { payments: [{ state: 'succeeded', amount: 50000, withheld_amount: 0 }] }, 0, 'paid'],
+        ['a credit sale', { payment_form: '2', remaining_balance: '50000' }, 0, 'credit'],
+      ])('reports the balance with %s', async (_case, order, balance_due, payment_state) => {
+        const account = await summaryOf(order);
+        expect(account.money).toEqual({ grand_total: 50000, balance_due, payment_state });
+      });
+
+      it('never sends money to the kitchen role (ADR-10)', async () => {
+        context.roles = ['kitchen'];
+        const account = await summaryOf({ order_items: [line()] });
+        expect(account.money).toBeNull();
+        expect(account.item_count).toBe(1);
+      });
     });
 
     it('leaves the waiter empty for anonymous QR sessions without another query', async () => {

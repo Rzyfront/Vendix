@@ -97,6 +97,7 @@ import {
   type ServerLinePriceSource,
 } from './utils/server-line-tax.util';
 import { markPlanLine, planLineShelfPrice } from './utils/plan-line-price.util';
+import { computeOrderGrandTotal } from './utils/order-grand-total.util';
 import { resolvePackSize } from '../products/services/packaging.util';
 import {
   normalizePriceUnitLines,
@@ -345,21 +346,7 @@ export function splitTaxSnapshotAcrossRates(
   return cents.map((c) => c / 100);
 }
 
-/**
- * Columnas por las que `OrdersService.findAll` puede ordenar sin romper
- * Prisma. Vive en el servicio —el dueño del query— y no en cada llamante:
- * las tools de Vexi (`orders.tools.ts`) la importan para validar `sort_by`
- * en vez de mantener su propia copia.
- */
-export const SORTABLE_COLUMNS = [
-  'created_at',
-  'updated_at',
-  'order_number',
-  'grand_total',
-  'state',
-] as const;
-
-export type SortableOrderColumn = (typeof SORTABLE_COLUMNS)[number];
+export { SORTABLE_COLUMNS, type SortableOrderColumn } from './dto/order-query.dto';
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -621,17 +608,7 @@ export class OrdersService {
     shipping: number;
     tip?: number | string | Prisma.Decimal | null;
   }): number {
-    const tip = Number(args.tip ?? 0);
-    return Math.max(
-      0,
-      roundMoney(
-        Number(args.subtotal) +
-          Number(args.tax) -
-          Number(args.discount) +
-          Number(args.shipping) +
-          (Number.isFinite(tip) ? tip : 0),
-      ),
-    );
+    return computeOrderGrandTotal(args);
   }
 
   /**

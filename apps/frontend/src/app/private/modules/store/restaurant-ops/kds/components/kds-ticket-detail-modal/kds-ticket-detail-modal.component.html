@@ -387,6 +387,17 @@
           Volver a {{ previousStateLabel() }}
         </app-button>
       }
+      @if (showReprint()) {
+        <app-button
+          variant="outline"
+          [class.mr-auto]="!canRevert()"
+          (clicked)="onReprint()"
+          data-testid="kds-detail-reprint"
+        >
+          <app-icon slot="icon" name="printer" [size]="14" />
+          Reimprimir comanda
+        </app-button>
+      }
       @if (isDeliveryOnlyTicket() && (t.status === 'pending' || t.status === 'in_preparation' || t.status === 'ready')) {
         <!-- QUI-1278 — solo entregas: se cierran línea por línea y se cancelan
              desde la orden o la mesa, que devuelven su inventario. -->

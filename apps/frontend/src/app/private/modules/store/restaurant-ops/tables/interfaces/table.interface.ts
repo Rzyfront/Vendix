@@ -109,6 +109,24 @@ export interface TableSessionSummary {
    * en `GET /store/tables/floor-map`. `null` = consumidor final.
    */
   customer_label?: string | null;
+  /** QUI-1326 — cómo va la cuenta; solo en `GET /store/tables/floor-map`. */
+  account?: TableAccountSummary | null;
+}
+
+export interface TableAccountMoney {
+  grand_total: number;
+  balance_due: number;
+  payment_state: 'unpaid' | 'partial' | 'paid' | 'credit';
+}
+
+/** Cantidades en unidades, sin las líneas canceladas. */
+export interface TableAccountSummary {
+  item_count: number;
+  to_fire_count: number;
+  in_kitchen_count: number;
+  to_deliver_count: number;
+  /** `null` para el rol cocina, que no recibe montos. */
+  money: TableAccountMoney | null;
 }
 
 export interface TableSession {
@@ -759,6 +777,51 @@ export interface TableOrderReassignmentEvidence {
   payments: Array<{ state: string }>;
   // The orders detail endpoint currently projects only its latest invoice.
   invoices: Array<{ status: string }>;
+}
+
+/**
+ * Hotfix «asignar mesa desde el detalle de la orden». Misma decisión que
+ * aplica el backend (`planOrderTableAssignment`): quitar el envío y
+ * recalcular el total, solo cambiar método y mesa, o bloquear.
+ */
+export type OrderTableAssignmentPlan =
+  | {
+      allowed: true;
+      remove_shipping: boolean;
+      clear_shipping_address: boolean;
+      shipping_cost: number;
+      current_grand_total: number;
+      new_grand_total: number;
+      new_remaining_balance: number | null;
+    }
+  | {
+      allowed: false;
+      reason: string;
+      message: string;
+      shipping_cost: number;
+      current_grand_total: number;
+    };
+
+export interface OrderTableAssignmentPreview {
+  order_id: number;
+  delivery_type: string | null;
+  current_table: { id: number; name: string | null } | null;
+  plan: OrderTableAssignmentPlan;
+}
+
+export interface AssignOrderToTableDto {
+  order_id: number;
+  target_table_id: number;
+  expected_shipping_cost?: number;
+  /** Total mostrado en la confirmación; si cambió, el backend responde 409. */
+  expected_grand_total?: number;
+}
+
+export interface AssignOrderToTableResult {
+  mode: 'opened' | 'moved' | 'unchanged';
+  order_id: number;
+  table_session: TableSession;
+  plan: Extract<OrderTableAssignmentPlan, { allowed: true }>;
 }
 
 export type TransferMode = 'transfer' | 'swap';

@@ -84,6 +84,10 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
         </span>
       </button>
 
+      <!-- Acción secundaria opcional junto al botón principal (p. ej.
+           «Finalizar por WhatsApp» en la barra del carrito). -->
+      <ng-content select="[barAction]" />
+
       <button
         type="button"
         class="cart-bar__cta"
@@ -374,6 +378,21 @@ import { BottomBarClearanceDirective } from './bottom-bar-clearance.directive';
       }
 
       @media (max-width: 379.98px) {
+        /* Barra del carrito (con WhatsApp y «Entrar» al lado del total): más
+           compacta para que el total y el botón no se corten a 360 px. La
+           variante --nav (checkout) sobrescribe abajo con sus propios valores. */
+        .cart-bar {
+          gap: 8px;
+        }
+
+        .cart-bar__summary {
+          gap: 8px;
+        }
+
+        .cart-bar__cta {
+          padding: 0 14px;
+        }
+
         .cart-bar--nav {
           gap: 6px;
         }

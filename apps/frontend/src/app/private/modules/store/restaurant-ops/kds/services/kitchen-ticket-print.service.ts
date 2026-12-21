@@ -1,15 +1,38 @@
 import { Injectable, computed, inject } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import type {
+  HybridPrintTrigger,
+  KitchenMode,
+} from '../../../../../../core/models/store-settings.interface';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
   DocumentPrintService,
   type PrintTrigger,
 } from '../../../../../../shared/services/print/document-print.service';
+import { KitchenTicketsService } from './kitchen-tickets.service';
+
+/** Mismo criterio que el backend: solo el valor exacto; lo demás es virtual. */
+export function normalizeKitchenMode(raw: unknown): KitchenMode {
+  return raw === 'physical' || raw === 'hybrid' ? raw : 'virtual';
+}
+
+export function normalizeHybridPrintTrigger(raw: unknown): HybridPrintTrigger {
+  return raw === 'on_fire' || raw === 'on_preparation' ? raw : 'manual';
+}
 
 /**
- * Imprime la comanda (`kitchen_ticket`) en papel cuando la tienda opera con
- * cocina fisica (`restaurant.kitchen_mode === 'physical'`). En modo virtual
- * (ausente/null incluido) `printAfterFire` es un no-op: cero requests.
+ * Imprime la comanda (`kitchen_ticket`) en papel. La impresión es del NAVEGADOR:
+ * el backend renderiza el formato (Print Gateway) y este equipo lo imprime.
+ *
+ * - Cocina física (`kitchen_mode === 'physical'`): `printAfterFire` imprime UNA
+ *   hoja por orden tras enviar a cocina (igual que siempre).
+ * - Cocina híbrida (QUI-1301): el KDS funciona como en virtual y además se
+ *   imprime la comanda de cada estación que imprime. Lo automático lo decide el
+ *   backend (reclamo atómico, una vez por ticket): `printAfterFire` con el
+ *   disparador «Al enviar a cocina» y `printOnPreparation` con «Al pasar a
+ *   preparación». Imprime el equipo que hizo la acción, no cada pantalla.
+ * - Cocina virtual: `printAfterFire` es un no-op (cero requests) y no hay botón.
  *
  * Cola FIFO de una impresion a la vez y dedupe de 30 s por ticket id para la
  * impresion automatica (mismo patron que `DispatchTicketPrintService`).
@@ -20,25 +43,77 @@ export class KitchenTicketPrintService {
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
+  private readonly ticketsApi = inject(KitchenTicketsService);
 
   private static readonly AUTO_DEDUP_WINDOW_MS = 30_000;
   private readonly recentAutoPrints = new Map<number, number>();
   private printChain: Promise<void> = Promise.resolve();
 
-  readonly isPhysicalKitchen = computed(
-    () => this.settingsFacade.settings()?.restaurant?.kitchen_mode === 'physical',
+  readonly kitchenMode = computed(() =>
+    normalizeKitchenMode(this.settingsFacade.settings()?.restaurant?.kitchen_mode),
   );
 
-  /** Impresion automatica tras el envio a cocina. No-op si no es fisica. */
+  /** Cocina SIN tablero (comandas en papel, entrega a mano). Híbrida no lo es. */
+  readonly isPhysicalKitchen = computed(() => this.kitchenMode() === 'physical');
+
+  /** QUI-1301 — tablero KDS + comandas impresas. */
+  readonly isHybridKitchen = computed(() => this.kitchenMode() === 'hybrid');
+
+  /** QUI-1301 — «Imprimir comanda» disponible (física o híbrida). */
+  readonly canPrintTickets = computed(
+    () => this.isPhysicalKitchen() || this.isHybridKitchen(),
+  );
+
+  /** QUI-1301 — disparador de la impresión automática en híbrida. */
+  readonly hybridPrintTrigger = computed(() =>
+    normalizeHybridPrintTrigger(
+      this.settingsFacade.settings()?.restaurant?.hybrid_printing?.print_trigger,
+    ),
+  );
+
+  /**
+   * Impresion automatica tras el envio a cocina. Fisica: como siempre. Hibrida
+   * con «Al enviar a cocina»: imprime solo lo que el backend le asigna a este
+   * equipo. En el resto de casos es un no-op.
+   */
   printAfterFire(
-    ticketIds: number[] | null | undefined,
+    ticketIds: Array<number | null | undefined> | null | undefined,
     onFailure?: (ticketId: number) => void,
   ): void {
-    if (!this.isPhysicalKitchen() || !ticketIds?.length) return;
-    const fresh = this.collapseForMode(ticketIds).filter(
-      (id) => !this.isDuplicateAutoPrint(id),
+    if (!ticketIds?.length) return;
+    if (this.isPhysicalKitchen()) {
+      const fresh = this.collapseForMode(ticketIds).filter(
+        (id) => !this.isDuplicateAutoPrint(id),
+      );
+      for (const id of fresh) this.enqueue(id, 'automatic', onFailure);
+      return;
+    }
+    if (this.isHybridKitchen() && this.hybridPrintTrigger() === 'on_fire') {
+      // Fallos agrupados en un solo aviso: el pedido ya está en el KDS.
+      let warned = false;
+      const warn =
+        onFailure ??
+        (() => {
+          if (warned) return;
+          warned = true;
+          this.toast.warning(
+            'Se envió a cocina, pero no se pudo imprimir la comanda. Imprímela con «Imprimir comanda».',
+          );
+        });
+      void this.claimAndPrint(this.collapseForMode(ticketIds), warn);
+    }
+  }
+
+  /**
+   * QUI-1301 — el KDS que inició el ticket recibió `print_comanda`: imprime.
+   * Si la impresora falla, el ticket ya está en preparación; solo se avisa.
+   */
+  printOnPreparation(ticketId: number): void {
+    this.enqueue(ticketId, 'automatic', () =>
+      this.toast.warning(
+        `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
+      ),
     );
-    for (const id of fresh) this.enqueue(id, 'automatic', onFailure);
   }
 
   /** Impresion manual (boton "Imprimir comanda"): siempre imprime. */
@@ -47,10 +122,28 @@ export class KitchenTicketPrintService {
     for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit');
   }
 
+  private async claimAndPrint(
+    ticketIds: number[],
+    onFailure: (ticketId: number) => void,
+  ): Promise<void> {
+    if (ticketIds.length === 0) return;
+    let claimed: number[];
+    try {
+      claimed = await firstValueFrom(this.ticketsApi.claimFirePrint(ticketIds));
+    } catch (err) {
+      // El envío a cocina ya ocurrió: solo se avisa.
+      console.error('[KitchenTicketPrint] no se pudo reclamar la impresion', { ticketIds, err });
+      this.reportFailure(ticketIds[0], onFailure);
+      return;
+    }
+    for (const id of claimed) this.enqueue(id, 'automatic', onFailure);
+  }
+
   /**
    * En cocina fisica el backend devuelve, para cualquier ticket de la orden, una
    * sola hoja con todos los items vivos: se manda un unico render (primer id
-   * valido). En virtual se conserva la lista deduplicada.
+   * valido). En virtual e hibrida se conserva la lista deduplicada (una
+   * comanda por estacion).
    */
   private collapseForMode(ticketIds: Array<number | null | undefined>): number[] {
     const valid = Array.from(
@@ -83,15 +176,16 @@ export class KitchenTicketPrintService {
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no auto-imprime.
-      if (result === null) {
-        if (onFailure) onFailure(ticketId);
-        else this.toast.error('No se pudo imprimir la comanda');
-      }
+      if (result === null) this.reportFailure(ticketId, onFailure);
     } catch (err) {
       console.error('[KitchenTicketPrint] fallo la impresion', { ticketId, err });
-      if (onFailure) onFailure(ticketId);
-      else this.toast.error('No se pudo imprimir la comanda');
+      this.reportFailure(ticketId, onFailure);
     }
+  }
+
+  private reportFailure(ticketId: number, onFailure?: (ticketId: number) => void): void {
+    if (onFailure) onFailure(ticketId);
+    else this.toast.error('No se pudo imprimir la comanda');
   }
 
   private isDuplicateAutoPrint(ticketId: number): boolean {

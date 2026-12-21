@@ -34,7 +34,7 @@
 .floor-viewport {
   position: relative;
   width: 100%;
-  height: 60vh;
+  height: var(--floor-map-height, 60vh);
   min-height: 360px;
   max-height: 720px;
   overflow: hidden;
@@ -236,6 +236,21 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     transition: max-width 0.22s ease, opacity 0.16s ease, padding 0.18s ease;
+  }
+}
+
+// Hotfix «Limpieza → Disponible»: la píldora de limpieza es un botón.
+.status.is-action {
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--cell-color);
+    outline-offset: 2px;
+  }
+
+  &.is-busy {
+    cursor: progress;
+    opacity: 0.6;
   }
 }
 

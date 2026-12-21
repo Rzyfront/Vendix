@@ -6,8 +6,9 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { IconComponent } from '../../../../../../shared/components';
+import { IconComponent, InputsearchComponent } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { normalizeText, searchTokens } from '../../../../../../shared/utils/highlight-parts';
 import { sumOptionDeltaParts } from '../../../../../../shared/utils/option-pricing.util';
 import {
   PosOptionNote,
@@ -15,6 +16,15 @@ import {
   PosProductOption,
   PosProductOptionGroup,
 } from '../../services/pos-product-options.service';
+
+/** Con más adiciones que estas (sumando todos los grupos) aparece el buscador. */
+const SEARCH_THRESHOLD = 5;
+
+/** Grupo en pantalla: el original (reglas min/max) y sus opciones visibles. */
+interface VisibleOptionGroup {
+  group: PosProductOptionGroup;
+  options: PosProductOption[];
+}
 
 /**
  * Add-on (adiciones) selector shown after the product / variant is chosen.
@@ -25,7 +35,7 @@ import {
   selector: 'app-pos-option-selector',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, CurrencyPipe],
+  imports: [IconComponent, InputsearchComponent, CurrencyPipe],
   template: `
     <div
       class="fixed inset-0 z-[10000] flex items-center justify-center p-4"
@@ -35,6 +45,7 @@ import {
 
       <div
         class="relative bg-surface rounded-2xl shadow-2xl border border-border w-full max-w-md max-h-[85vh] flex flex-col overflow-hidden z-10"
+        [class.h-full]="showSearch()"
         role="dialog"
         aria-modal="true"
         aria-label="Elegir adiciones"
@@ -55,15 +66,38 @@ import {
           </button>
         </div>
 
+        @if (showSearch()) {
+          <div class="shrink-0 px-4 pt-4">
+            <app-inputsearch
+              #search
+              placeholder="Buscar adición…"
+              ariaLabel="Buscar adición"
+              [debounceTime]="0"
+              [autofocus]="focusSearchOnOpen"
+              (searchChange)="searchQuery.set($event)"
+              (clear)="search.focusInput()"
+              (keydown.enter)="onSearchEnter($event)"
+            />
+            <!-- Siempre presente: un lector de pantalla no anuncia de forma
+                 fiable una región viva que aparece junto con su texto. -->
+            <p
+              class="text-center text-sm text-text-secondary"
+              [class.py-6]="noResults()"
+              role="status"
+            >{{ noResults() ? 'Sin resultados' : '' }}</p>
+          </div>
+        }
+
         <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-5">
-          @for (group of groups(); track group.id) {
+          @for (view of visibleGroups(); track view.group.id) {
+            @let group = view.group;
             <section>
               <div class="flex items-baseline justify-between gap-2 mb-2">
                 <h4 class="text-sm font-bold text-text-primary">{{ group.name }}</h4>
                 <span class="text-xs text-text-secondary">{{ ruleLabel(group) }}</span>
               </div>
               <div class="flex flex-col gap-2">
-                @for (option of group.options; track option.id) {
+                @for (option of view.options; track option.id) {
                   <div
                     class="rounded-xl border transition-all"
                     [class]="
@@ -188,6 +222,52 @@ export class PosOptionSelectorComponent {
   private readonly selectedIds = signal<ReadonlySet<number>>(new Set());
   private readonly notes = signal<Readonly<Record<number, string>>>({});
 
+  readonly searchQuery = signal('');
+
+  /**
+   * Con puntero fino el buscador toma el foco al abrir; en pantalla táctil no,
+   * para no desplegar el teclado virtual.
+   */
+  readonly focusSearchOnOpen =
+    typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches;
+
+  readonly showSearch = computed(
+    () =>
+      this.groups().reduce((total, group) => total + group.options.length, 0) >
+      SEARCH_THRESHOLD,
+  );
+
+  /**
+   * Solo cambia lo que se ve: la selección, el precio y las reglas del grupo
+   * se calculan siempre sobre `groups()` completo.
+   */
+  readonly visibleGroups = computed<VisibleOptionGroup[]>(() => {
+    const tokens = this.showSearch() ? searchTokens(this.searchQuery()) : [];
+    const views = this.groups().map((group) => ({ group, options: group.options }));
+    if (!tokens.length) return views;
+    return views
+      .map(({ group, options }) => ({
+        group,
+        options: options.filter((option) => {
+          const name = normalizeText(option.name);
+          return tokens.every((token) => name.includes(token));
+        }),
+      }))
+      .filter((view) => view.options.length > 0);
+  });
+
+  readonly noResults = computed(
+    () => this.showSearch() && this.visibleGroups().length === 0,
+  );
+
+  /**
+   * Enter en el campo no debe llegar al atajo del POS que abre el cobro. Solo en
+   * el campo: cancelarlo sobre la «X» anularía su clic nativo.
+   */
+  onSearchEnter(event: Event): void {
+    if (event.target instanceof HTMLInputElement) event.preventDefault();
+  }
+
   imageOf(option: PosProductOption): string | null {
     return option.component_product?.image_url || null;
   }
@@ -251,9 +331,10 @@ export class PosOptionSelectorComponent {
     const min = this.minRequired(group);
     const max = this.maxAllowed(group);
     const unitHint = group.scope === 'per_line' ? ' · una vez por línea' : '';
-    if (min > 0 && min === max) return `Obligatorio: ${min}${unitHint}`;
-    if (min > 0) return `Obligatorio: ${min} a ${max}${unitHint}`;
-    return `Opcional: hasta ${max}${unitHint}`;
+    const hint = unitHint + this.fullHint(group);
+    if (min > 0 && min === max) return `Obligatorio: ${min}${hint}`;
+    if (min > 0) return `Obligatorio: ${min} a ${max}${hint}`;
+    return `Opcional: hasta ${max}${hint}`;
   }
 
   toggle(group: PosProductOptionGroup, option: PosProductOption): void {
@@ -300,6 +381,13 @@ export class PosOptionSelectorComponent {
 
   onBackdropClick(event: MouseEvent): void {
     if (event.target === event.currentTarget) this.onClose();
+  }
+
+  /** Explica por qué las demás salen deshabilitadas, aunque el filtro oculte las elegidas. */
+  private fullHint(group: PosProductOptionGroup): string {
+    const max = group.max_select;
+    if (max <= 1 || this.countIn(group) < max) return '';
+    return ` · ${max} de ${max} elegidas`;
   }
 
   private minRequired(group: PosProductOptionGroup): number {
