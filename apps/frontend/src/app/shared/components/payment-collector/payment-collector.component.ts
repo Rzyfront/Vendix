@@ -169,6 +169,11 @@ export class PaymentCollectorComponent implements OnInit {
   /** Gross product amount for percentage tips; excludes discounts and shipping. */
   readonly tipBase = input<number | null>(null);
   /**
+   * QUI-1362 — propina de un cobro anulado que `amount` todavía incluye. Una
+   * propina nueva la reemplaza; sin propina nueva, el total no cambia.
+   */
+  readonly replaceableTip = input<number>(0);
+  /**
    * Política de propinas de la tienda. `null` = comportamiento clásico (el
    * `allowTip` del contexto manda). Con política, `tipsOn` exige además que
    * esté activa (propina manual y/o sugerida).
@@ -406,7 +411,7 @@ export class PaymentCollectorComponent implements OnInit {
    */
   private syncLegsToTip(): void {
     if (!this.multiEnabled() || this.legsForm.length === 0) return;
-    const tipNow = this.tipAmount();
+    const tipNow = this.tipDelta();
     const delta = this.toCents(tipNow) - this.toCents(this.lastAppliedTipToLegs);
     this.lastAppliedTipToLegs = tipNow;
     if (delta === 0) return;
@@ -698,8 +703,14 @@ export class PaymentCollectorComponent implements OnInit {
     this.isAbonoMulti() ? this.legsTotal() : this.effectiveTotal(),
   );
 
+  /** Lo que la propina marcada le suma (o resta) a `effectiveBase()`. */
+  private readonly tipDelta = computed<number>(() => {
+    const tip = this.tipAmount();
+    return tip > 0 ? tip - this.replaceableTip() : 0;
+  });
+
   readonly effectiveTotal = computed<number>(
-    () => this.effectiveBase() + (this.tipsOn() ? this.tipAmount() : 0),
+    () => this.effectiveBase() + (this.tipsOn() ? this.tipDelta() : 0),
   );
 
   readonly isCashSelected = computed(() => this.selectedMethod()?.type === PaymentMethodType.CASH);
@@ -1904,7 +1915,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (rowId == null) return;
     const total = this.creditAbono() ? this.abonoSeed() : this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
-    this.lastAppliedTipToLegs = this.tipAmount();
+    this.lastAppliedTipToLegs = this.tipDelta();
     this.suppressLegEdit = true;
     try {
       this.legsForm.push(

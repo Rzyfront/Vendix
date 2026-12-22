@@ -1404,6 +1404,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isPayOpen()).toBeTrue();
     });
 
+    it('QUI-1362: solo la propina de un cobro anulado se puede reemplazar', () => {
+      const withTip = (paid: boolean, balance: number): TableSession => {
+        const base = account(paid, balance);
+        return { ...base, order: { ...base.order!, tip_amount: '10000.00' } };
+      };
+      component.session.set(withTip(false, 110000));
+      expect(component.voidedTip()).toBe(10000);
+      // Con un pago vigente, la propina ya se recibió: la nueva se suma.
+      component.session.set(withTip(true, 8000));
+      expect(component.voidedTip()).toBe(0);
+      component.session.set(account(false, 100000));
+      expect(component.voidedTip()).toBe(0);
+    });
+
     it('con el pago anulado no se muestra «Pagada» aunque siga `paid_at`', () => {
       component.session.set(account(true, 0));
       expect(component.showsAsPaid()).toBeTrue();
@@ -1667,7 +1681,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         title: '¿Desea cerrar mesa?',
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
-      }));
+      }), { size: 'md' });
       expect(api.closeSession).toHaveBeenCalledOnceWith(7);
       expect(orders.flowConfirmDelivery).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('Cobro realizado y mesa cerrada');

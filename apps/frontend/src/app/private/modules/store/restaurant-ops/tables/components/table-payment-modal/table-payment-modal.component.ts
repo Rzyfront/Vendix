@@ -155,6 +155,8 @@ export class TablePaymentModalComponent {
    * misma base que usa el backend). `null` → el collector usa su fallback.
    */
   readonly tipBase = input<number | null>(null);
+  /** QUI-1362 — propina de un cobro anulado, incluida en `total`. */
+  readonly replaceableTip = input<number>(0);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   /** Política de propina configurada; el `allowTip` del contexto es el techo. */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;

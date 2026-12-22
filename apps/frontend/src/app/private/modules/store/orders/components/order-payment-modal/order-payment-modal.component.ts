@@ -176,6 +176,15 @@ export class OrderPaymentModalComponent {
     const order = this.order();
     return Number(order?.subtotal_amount ?? 0) + Number(order?.tax_amount ?? 0);
   });
+  /**
+   * QUI-1362 — propina que el total ya trae (p. ej. de un cobro anulado): el
+   * servidor la reemplaza por la nueva, así que el total en pantalla también.
+   */
+  protected readonly replaceableTip = computed<number>(() =>
+    this.isCreditOrder() || this.manualPaymentPending()
+      ? 0
+      : Number(this.order()?.tip_amount ?? 0) || 0,
+  );
 
   constructor() {
     // QUI-1169 r2: Orders/POS do not know the session anticipo; read it from the session once per opening.

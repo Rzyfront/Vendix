@@ -4706,7 +4706,8 @@ export class OrderDetailsPageComponent {
         confirmText: 'Sí cerrar mesa',
         cancelText: 'No cerrar mesa',
         confirmVariant: 'primary',
-      })
+        // En `sm` los dos botones no caben y se recortan (QUI-1362).
+      }, { size: 'md' })
       .then((confirmed) => {
         if (!confirmed) return;
         this.tablesService.closeSession(open.id).subscribe({
