@@ -62,7 +62,8 @@ const CUSTOMER_ADDRESS_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Tipos que el sistema lee como dirección de la tienda (retiro, «Dirección del
- * local», bodega) sin mirar si la fila tiene cliente.
+ * local», bodega) sin mirar si la fila tiene cliente. `billing` no está aquí
+ * porque también es de clientes: el emisor DIAN las descarta al leer.
  */
 const STORE_ADDRESS_TYPES: ReadonlySet<string> = new Set([
   address_type_enum.store_physical,

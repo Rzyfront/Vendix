@@ -2462,6 +2462,52 @@ describe('PaymentsService', () => {
       }));
     });
 
+    it('F.2 si la orden apunta a una dirección de la propia tienda, crea la entrega aparte y no la reescribe', async () => {
+      const client: any = tx({ ...order, shipping_address_id: 901 });
+      client.orders.count = jest.fn().mockResolvedValue(0);
+      client.sales_orders = { count: jest.fn().mockResolvedValue(0) };
+      client.bookings.count = jest.fn().mockResolvedValue(0);
+      client.inventory_locations = { count: jest.fn().mockResolvedValue(0) };
+      client.suppliers = { count: jest.fn().mockResolvedValue(0) };
+      client.addresses = {
+        // 901 es el local: solo aparece si la consulta no filtra por tipo.
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.type && where.type !== 'store_physical' ? null : { id: 901 },
+        ),
+        update: jest.fn(),
+        create: jest.fn().mockResolvedValue({ id: 902 }),
+      };
+      jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+      jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+        product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+      });
+      jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+        total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+      });
+      jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+        coupon_id: null, coupon_code: null, discount_amount: 0,
+      });
+
+      await (service as any).createOrUpdateOrderFromPos(
+        client,
+        dto({ customer_alias: 'Portería torre B', delivery_type: 'home_delivery',
+          shipping_method_id: 1,
+          shipping_address_snapshot: {
+            address_line1: 'Calle 5 # 4-3', city: 'Bogotá', country_code: 'CO',
+          } }),
+        user,
+      );
+
+      expect(client.addresses.update).not.toHaveBeenCalled();
+      expect(client.addresses.create).toHaveBeenCalledTimes(1);
+      expect(client.addresses.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ address_line1: 'Calle 5 # 4-3', user_id: null }),
+      }));
+      expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+        data: { shipping_address_id: 902 },
+      }));
+    });
+
     it('F.2 rejects borrowing another sale address under an alias', async () => {
       const client: any = tx(null);
       client.orders.create.mockResolvedValue({
