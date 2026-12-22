@@ -856,6 +856,18 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Wallet balance does not cover the wallet legs in this atomic POS payment',
   },
+  // QUI-1287 — abono a crédito (uno o varios métodos)
+  PAY_CREDIT_EXCEEDS_BALANCE: {
+    code: 'PAY_CREDIT_EXCEEDS_BALANCE',
+    httpStatus: 400,
+    devMessage:
+      'Credit payment exceeds the pending balance, counting online payments awaiting confirmation',
+  },
+  PAY_CREDIT_IDEMPOTENCY_CONFLICT: {
+    code: 'PAY_CREDIT_IDEMPOTENCY_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'The idempotency key was already used for a different credit payment',
+  },
   // Fase 2 paso 5 (pos-draft-without-cash-session-plan) — carril "registrar
   // pago": el parcial (`dto.amount` < saldo) sólo se admite sobre una orden en
   // `pending_payment`. Sobre cualquier otro estado el operador debe cobrar el

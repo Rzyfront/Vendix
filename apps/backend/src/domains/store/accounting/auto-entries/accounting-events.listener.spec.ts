@@ -810,6 +810,14 @@ describe('AccountingEventsListener installment_payment.received — withholding 
     expect(auto_entry_service.onInstallmentWithholdingApplied).toHaveBeenCalledTimes(1);
   });
 
+  it('QUI-1287: the leg paid into a bank account books against that account', async () => {
+    const { listener, auto_entry_service } = build();
+    await listener.handleInstallmentPaymentReceived({ ...ev, bank_account_id: 8 } as any);
+    expect(auto_entry_service.onInstallmentPaymentReceived).toHaveBeenCalledWith(
+      expect.objectContaining({ payment_id: 77, bank_account_id: 8 }),
+    );
+  });
+
   it('W = 0: only the cash entry (unchanged)', async () => {
     const { listener, auto_entry_service } = build();
     await listener.handleInstallmentPaymentReceived(ev as any);

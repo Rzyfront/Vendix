@@ -6850,6 +6850,7 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {
@@ -7208,6 +7209,7 @@ describe('OrderFlowService — gate de caja para cobros (CASH_SESSION_REQUIRED_0
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {

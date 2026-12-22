@@ -1,0 +1,180 @@
+/**
+ * QUI-1287 — tramos de un abono a una venta a crédito.
+ *
+ * A diferencia del cobro de contado (`normalizePaymentLegs`), el abono admite
+ * TODOS los métodos y su suma puede ser menor al saldo:
+ *   · Tramos inmediatos: bajan el saldo al guardar, todos o ninguno.
+ *   · Tramo en línea (Wompi): nace `pending` con el marcador de abajo, reserva
+ *     cupo del saldo y solo lo baja cuando la pasarela lo aprueba
+ *     (`OrderFlowService.settleOnlineCreditPayment`).
+ *
+ * Lógica pura: no toca Prisma. Montos comparados en centavos enteros.
+ */
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import type { PaymentLegInput } from './payment-legs.util';
+
+/** Marcador en `payments.gateway_response` del tramo en línea de un abono. */
+export const CREDIT_ONLINE_LEG_KEY = 'credit_payment_leg';
+
+/** Estados en los que un tramo en línea todavía reserva saldo. */
+export const CREDIT_ONLINE_PENDING_STATES = ['pending', 'authorized'] as const;
+
+export interface CreditOnlineLegMarker {
+  /** `online` impide que el personal lo confirme a mano (`confirmPayment`). */
+  payment_type: 'online';
+  credit_payment_leg: true;
+  credit_installment_id: number | null;
+  credit_created_by_user_id: number | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface CreditLegMethod {
+  id: number;
+  state?: string | null;
+  system_payment_method: {
+    type: string;
+    processing_mode?: string | null;
+    is_active?: boolean | null;
+  };
+}
+
+export interface CreditPaymentLeg {
+  store_payment_method_id: number;
+  amount: number;
+  amount_received?: number;
+  payment_reference?: string;
+  bank_account_id?: number;
+  method: CreditLegMethod;
+  kind: 'cash' | 'wallet' | 'online' | 'direct';
+  change: number;
+}
+
+export const toCents = (value: unknown): number =>
+  Math.round(Number(value || 0) * 100);
+export const fromCents = (cents: number): number => cents / 100;
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** Marcador del tramo en línea, o `null` si el pago no es de un abono en línea. */
+export function readCreditOnlineLeg(
+  payment: { gateway_response?: unknown } | null | undefined,
+): CreditOnlineLegMarker | null {
+  const response = asRecord(payment?.gateway_response);
+  if (response[CREDIT_ONLINE_LEG_KEY] !== true) return null;
+  return {
+    payment_type: 'online',
+    credit_payment_leg: true,
+    credit_installment_id:
+      typeof response.credit_installment_id === 'number'
+        ? response.credit_installment_id
+        : null,
+    credit_created_by_user_id:
+      typeof response.credit_created_by_user_id === 'number'
+        ? response.credit_created_by_user_id
+        : null,
+    metadata: asRecord(response.metadata),
+  };
+}
+
+/** Saldo (en centavos) reservado por abonos en línea que aún no se confirman. */
+export function pendingCreditOnlineCents(
+  payments:
+    | Array<{ state?: string | null; amount?: unknown; gateway_response?: unknown }>
+    | null
+    | undefined,
+): number {
+  return (payments ?? [])
+    .filter(
+      (payment) =>
+        (CREDIT_ONLINE_PENDING_STATES as readonly string[]).includes(
+          payment.state ?? '',
+        ) && readCreditOnlineLeg(payment) !== null,
+    )
+    .reduce((sum, payment) => sum + toCents(payment.amount), 0);
+}
+
+function legKind(method: CreditLegMethod): CreditPaymentLeg['kind'] {
+  switch (method.system_payment_method.type) {
+    case 'cash':
+      return 'cash';
+    case 'wallet':
+      return 'wallet';
+    case 'wompi':
+      return 'online';
+    default:
+      return 'direct';
+  }
+}
+
+/** Valida los tramos contra sus métodos. No compara contra el saldo. */
+export function buildCreditPaymentLegs(
+  inputs: PaymentLegInput[],
+  methodsById: Map<number, CreditLegMethod>,
+): CreditPaymentLeg[] {
+  const legs = inputs.map((input): CreditPaymentLeg => {
+    const detail = { store_payment_method_id: input.store_payment_method_id };
+    const method = methodsById.get(input.store_payment_method_id);
+    const isOnline = method?.system_payment_method.type === 'wompi';
+    // Un abono de un solo método conserva las reglas de siempre; combinados y
+    // en línea exigen un método activo de la tienda.
+    if (
+      !method ||
+      ((inputs.length > 1 || isOnline) &&
+        ((method.state != null && method.state !== 'enabled') ||
+          method.system_payment_method.is_active === false ||
+          method.system_payment_method.type === 'credit'))
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
+        'Uno de los métodos de pago del abono no está disponible en la tienda.',
+        detail,
+      );
+    }
+    if (toCents(input.amount) <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_INVALID_AMOUNT_001,
+        'El monto de cada método debe ser mayor a cero.',
+        detail,
+      );
+    }
+    const kind = legKind(method);
+    let change = 0;
+    if (kind === 'cash' && input.amount_received != null) {
+      const changeCents = toCents(input.amount_received) - toCents(input.amount);
+      if (changeCents < 0) {
+        throw new VendixHttpException(
+          ErrorCodes.PAY_MULTI_TENDER_CASH_INSUFFICIENT,
+          'El efectivo recibido es menor al monto que se abona en efectivo.',
+          {
+            ...detail,
+            leg_amount: input.amount,
+            amount_received: input.amount_received,
+          },
+        );
+      }
+      change = fromCents(changeCents);
+    }
+    return { ...input, method, kind, change };
+  });
+
+  if (legs.filter((leg) => leg.kind === 'cash').length > 1) {
+    throw new VendixHttpException(
+      ErrorCodes.PAY_MULTI_TENDER_MULTIPLE_CASH,
+      'Solo uno de los métodos del abono puede ser efectivo.',
+    );
+  }
+  if (legs.filter((leg) => leg.kind === 'online').length > 1) {
+    throw new VendixHttpException(
+      ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
+      'Solo uno de los métodos del abono puede ser pago en línea.',
+    );
+  }
+  return legs;
+}
+
+/** Suma en centavos de los tramos dados. */
+export const sumLegCents = (legs: Array<{ amount: number }>): number =>
+  legs.reduce((sum, leg) => sum + toCents(leg.amount), 0);

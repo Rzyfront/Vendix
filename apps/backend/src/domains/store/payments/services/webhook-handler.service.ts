@@ -1,6 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
+import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -281,6 +282,18 @@ export class WebhookHandlerService {
     if (!initial) return noChange;
     const order = await client.orders.findUnique({ where: { id: initial.order_id } });
     if (!order) return noChange;
+    // QUI-1287: el tramo en línea de un abono a crédito tiene su propio cierre.
+    // El camino general confirmaría la venta completa o la cancelaría al fallar.
+    if (readCreditOnlineLeg(initial) &&
+        (status === 'succeeded' || status === 'captured' || status === 'failed' || status === 'cancelled')) {
+      const settled = await this.storeContextRunner.runInStoreContext(order.store_id, () =>
+        this.orderFlowService.settleOnlineCreditPayment({
+          paymentId: initial.id, orderId: order.id, storeId: order.store_id,
+          status, gatewayResponse, extraUpdate: options?.extraUpdate,
+        }));
+      return { ...noChange, paymentId: initial.id, orderId: order.id,
+        transitioned: settled.transitioned, reconciliationRequired: settled.reconciliationRequired };
+    }
     const approved = status === 'succeeded' || status === 'captured';
     const result = await this.storeContextRunner.runInStoreContext<WebhookPaymentTransition>(order.store_id, () =>
       this.prisma.$transaction(async (tx) => {
@@ -1353,6 +1366,21 @@ export class WebhookHandlerService {
     }
 
     return mappedStatus;
+  }
+
+  /**
+   * QUI-1287: cierra como fallido el tramo en línea de un abono que nunca se
+   * pagó, para devolver su cupo al saldo. Si Wompi lo aprueba después, el aviso
+   * igual se aplica.
+   */
+  async expireCreditOnlinePayment(payment: { id: number }): Promise<boolean> {
+    const result = await this.updatePaymentStatus(
+      `credit-online-expired-${payment.id}`,
+      'failed',
+      { source: 'wompi-reconciliation-cron', message: 'El pago en línea venció sin confirmarse.' },
+      { matchedPayment: payment },
+    );
+    return result.transitioned;
   }
 
   /**

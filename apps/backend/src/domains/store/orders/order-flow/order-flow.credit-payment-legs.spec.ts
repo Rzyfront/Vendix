@@ -1,0 +1,423 @@
+import { OrderFlowService } from './order-flow.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { PaymentError, PaymentErrorCodes } from '../../payments/utils/payment-errors';
+
+/**
+ * QUI-1287 — abono a crédito con varios métodos. La base es un doble en memoria
+ * con rollback real, para comprobar saldos y no solo llamadas.
+ */
+const CASH = 1;
+const TRANSFER = 2;
+const WOMPI = 3;
+const WALLET = 4;
+const CARD_OFF = 5;
+
+const METHODS: Record<number, any> = {
+  [CASH]: { id: CASH, state: 'enabled', system_payment_method: { type: 'cash', processing_mode: 'DIRECT', is_active: true } },
+  [TRANSFER]: { id: TRANSFER, state: 'enabled', system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT', is_active: true } },
+  [WOMPI]: { id: WOMPI, state: 'enabled', system_payment_method: { type: 'wompi', processing_mode: 'ONLINE', is_active: true } },
+  [WALLET]: { id: WALLET, state: 'enabled', system_payment_method: { type: 'wallet', processing_mode: 'DIRECT', is_active: true } },
+  [CARD_OFF]: { id: CARD_OFF, state: 'disabled', system_payment_method: { type: 'card', processing_mode: 'DIRECT', is_active: true } },
+};
+
+const NEQUI = { type: 'NEQUI', phone_number: '3001234567' };
+
+function build(overrides: Record<string, unknown> = {}) {
+  let db: any = {
+    order: {
+      id: 1,
+      order_number: 'CR-1',
+      state: 'processing',
+      store_id: 4,
+      customer_id: 44,
+      currency: 'COP',
+      payment_form: '2',
+      credit_type: 'installments',
+      grand_total: 100000,
+      total_paid: 0,
+      remaining_balance: 100000,
+      service_session_id: null,
+      stores: { organization_id: 9 },
+      ...overrides,
+    },
+    payments: [] as any[],
+    installments: [1, 2].map((n) => ({
+      id: 10 + n,
+      order_id: 1,
+      installment_number: n,
+      amount_paid: 0,
+      remaining_balance: 50000,
+      state: 'pending',
+    })),
+    movements: [] as any[],
+    wallet: { id: 70, balance: 30000 },
+  };
+  let nextId = 500;
+
+  const matches = (row: any, where: any): boolean =>
+    Object.entries(where ?? {}).every(([key, value]: [string, any]) =>
+      value && typeof value === 'object' && 'in' in value
+        ? value.in.includes(row[key])
+        : row[key] === value,
+    );
+  const orderView = () => ({
+    ...db.order,
+    payments: db.payments.map((row: any) => ({ ...row })),
+    order_installments: db.installments,
+  });
+  const prisma: any = {
+    $queryRaw: jest.fn(async () => [{ id: 1, state: db.order.state }]),
+    orders: {
+      findFirst: jest.fn(async () => orderView()),
+      update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
+    },
+    store_payment_methods: {
+      findFirst: jest.fn(async ({ where }: any) => METHODS[where.id] ?? null),
+    },
+    payments: {
+      findFirst: jest.fn(async ({ where }: any) => db.payments.find((row: any) => matches(row, where)) ?? null),
+      findMany: jest.fn(async ({ where }: any) => db.payments.filter((row: any) => matches(row, where))),
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: ++nextId, transaction_id: null, ...data };
+        db.payments.push(row);
+        return { ...row };
+      }),
+      update: jest.fn(async ({ where, data }: any) => ({
+        ...Object.assign(db.payments.find((row: any) => row.id === where.id), data),
+      })),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const rows = db.payments.filter((row: any) => matches(row, where));
+        rows.forEach((row: any) => Object.assign(row, data));
+        return { count: rows.length };
+      }),
+    },
+    order_installments: {
+      findFirst: jest.fn(async ({ where }: any) => db.installments.find((row: any) => matches(row, where)) ?? null),
+      findMany: jest.fn(async ({ where }: any) => db.installments.filter((row: any) => matches(row, where))),
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(db.installments.find((row: any) => row.id === where.id), data)),
+    },
+    cash_register_movements: {
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(db.movements.find((row: any) => row.id === where.id), data)),
+    },
+    wallets: { findFirst: jest.fn(async () => ({ id: db.wallet.id })) },
+  };
+  prisma.$transaction = jest.fn(async (fn: any) => {
+    const snapshot = structuredClone(db);
+    try {
+      return await fn(prisma);
+    } catch (error) {
+      db = snapshot;
+      throw error;
+    }
+  });
+
+  const emitter: any = { emit: jest.fn() };
+  const movements: any = {
+    recordSaleMovement: jest.fn(async (_session: number, data: any) => {
+      const row = { id: 900 + db.movements.length, ...data };
+      db.movements.push(row);
+      return row;
+    }),
+  };
+  const gateway: any = {
+    processReservedCreditPayment: jest.fn(async () => ({
+      success: true,
+      status: 'pending',
+      transactionId: 'w-1',
+      gatewayResponse: { id: 'w-1', status: 'PENDING' },
+      nextAction: { type: 'await' },
+    })),
+    resolveAndValidateBankAccount: jest.fn(async (id: number) => ({ id })),
+  };
+  const wallet: any = {
+    debitInTransaction: jest.fn(async (_tx: any, _id: number, amount: number) => {
+      const { BadRequestException } = jest.requireActual('@nestjs/common');
+      if (amount > db.wallet.balance) throw new BadRequestException('Insufficient wallet balance.');
+      db.wallet.balance -= amount;
+      return { transaction: { id: 321 }, balance_after: db.wallet.balance };
+    }),
+  };
+  const service = new OrderFlowService(
+    prisma,
+    emitter,
+    { getSettings: jest.fn(async () => ({ pos: { cash_register: { enabled: true } } })) } as any,
+    { assertSessionForSales: jest.fn(), getActiveSession: jest.fn(async () => ({ id: 77 })) } as any,
+    movements,
+    {} as any, {} as any, {} as any, {} as any,
+  );
+  (service as any).paymentGatewayService = gateway;
+  (service as any).walletBalanceService = wallet;
+  jest.spyOn(service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+  const project = jest.spyOn(service as any, 'projectPaidOrderToTable').mockResolvedValue(undefined);
+  const finish = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: 1, state: 'finished' });
+
+  const run = <T>(fn: () => Promise<T>) =>
+    RequestContextService.runIsolated(
+      { store_id: 4, organization_id: 9, user_id: 33, roles: ['cashier'] } as any,
+      fn,
+    ) as Promise<T>;
+  return {
+    service, prisma, emitter, movements, gateway, wallet, project, finish,
+    db: () => db,
+    pay: (dto: any): Promise<any> => run(() => service.registerCreditPayment(1, dto)),
+    settle: (status: string, paymentId: number, response: any = {}): Promise<any> =>
+      run(() => service.settleOnlineCreditPayment({
+        paymentId, orderId: 1, storeId: 4, status: status as any, gatewayResponse: response,
+      })),
+    events: (name: string) => emitter.emit.mock.calls.filter((c: any[]) => c[0] === name).map((c: any[]) => c[1]),
+  };
+}
+
+const combined = (payments: any[], extra: Record<string, unknown> = {}) => ({
+  store_payment_method_id: payments[0].store_payment_method_id,
+  payment_type: 'direct',
+  payments,
+  ...extra,
+});
+const leg = (store_payment_method_id: number, amount: number, extra = {}) => ({ store_payment_method_id, amount, ...extra });
+const codeOf = (error: any) => error?.errorCode;
+
+describe('Abono a crédito con varios métodos (QUI-1287)', () => {
+  it('registra cada método por su monto, baja el saldo por el total y abona la cuota elegida', async () => {
+    const h = build();
+    const result = await h.pay(combined(
+      [leg(CASH, 20000, { amount_received: 50000 }), leg(TRANSFER, 15000, { bank_account_id: 8 })],
+      { installment_id: 12 },
+    ));
+
+    expect(h.db().payments.map((p: any) => [p.store_payment_method_id, p.amount, p.state])).toEqual([
+      [CASH, 20000, 'succeeded'],
+      [TRANSFER, 15000, 'succeeded'],
+    ]);
+    expect(h.db().order).toMatchObject({ total_paid: 35000, remaining_balance: 65000 });
+    expect(h.db().installments.map((i: any) => i.remaining_balance)).toEqual([50000, 15000]);
+    expect(result.payment).toMatchObject({ amount: 35000, change: 30000 });
+    // Caja y asientos por tramo, cada uno ligado a su pago.
+    expect(h.db().movements.map((m: any) => [m.payment_method, m.amount, m.payment_id])).toEqual([
+      ['cash', 20000, 501],
+      ['bank_transfer', 15000, 502],
+    ]);
+    expect(h.events('installment_payment.received')).toEqual([
+      expect.objectContaining({ payment_id: 501, amount: 20000, store_payment_method_id: CASH }),
+      expect.objectContaining({ payment_id: 502, amount: 15000, store_payment_method_id: TRANSFER, bank_account_id: 8 }),
+    ]);
+    expect(h.finish).not.toHaveBeenCalled();
+  });
+
+  it('si un método falla no queda registrado ninguno', async () => {
+    const h = build();
+    const error = await h.pay(combined([leg(CASH, 20000), leg(WALLET, 30001)])).catch((e) => e);
+    expect(codeOf(error)).toBe('PAY_MULTI_TENDER_WALLET_INSUFFICIENT');
+    expect(h.db().payments).toEqual([]);
+    expect(h.db().movements).toEqual([]);
+    expect(h.db().order.remaining_balance).toBe(100000);
+    expect(h.emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('la Wallet se debita en la misma transacción y no deja movimiento de caja', async () => {
+    const h = build();
+    await h.pay(combined([leg(CASH, 10000), leg(WALLET, 30000)]));
+    expect(h.db().wallet.balance).toBe(0);
+    expect(h.db().payments[1]).toMatchObject({ state: 'succeeded', transaction_id: 'wallet_321' });
+    expect(h.db().movements).toHaveLength(1);
+    expect(h.db().order.remaining_balance).toBe(60000);
+  });
+
+  it('rechaza con un mensaje claro una suma mayor al saldo, sin guardar nada', async () => {
+    const h = build();
+    const error = await h.pay(combined([leg(CASH, 60000), leg(TRANSFER, 40000.01)])).catch((e) => e);
+    expect(codeOf(error)).toBe('PAY_CREDIT_EXCEEDS_BALANCE');
+    expect(error.message).toContain('supera el saldo pendiente');
+    expect(h.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dos tramos en efectivo', [leg(CASH, 1000), leg(CASH, 1000)], 'PAY_MULTI_TENDER_MULTIPLE_CASH'],
+    ['efectivo recibido insuficiente', [leg(CASH, 1000, { amount_received: 500 }), leg(TRANSFER, 1000)], 'PAY_MULTI_TENDER_CASH_INSUFFICIENT'],
+    ['método desactivado', [leg(CASH, 1000), leg(CARD_OFF, 1000)], 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED'],
+    ['pago en línea sin medio elegido', [leg(CASH, 1000), leg(WOMPI, 1000)], 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED'],
+  ])('rechaza %s', async (_name, payments, code) => {
+    const h = build();
+    expect(codeOf(await h.pay(combined(payments)).catch((e) => e))).toBe(code);
+    expect(h.db().payments).toEqual([]);
+  });
+
+  it('una cuota ya condonada no recibe el abono: pasa a la siguiente', async () => {
+    const h = build();
+    Object.assign(h.db().installments[0], { state: 'forgiven', remaining_balance: 0 });
+    await h.pay(combined([leg(CASH, 5000), leg(TRANSFER, 5000)], { installment_id: 11 }));
+    expect(h.db().installments[0].state).toBe('forgiven');
+    expect(h.db().installments[1].remaining_balance).toBe(40000);
+  });
+
+  it('al saldar todo cierra la venta; si aún no se puede cerrar, el abono igual queda', async () => {
+    const paid = build();
+    const result = await paid.pay(combined([leg(CASH, 40000), leg(TRANSFER, 60000)]));
+    expect(result.finished).toBe(true);
+    expect(paid.events('credit.completed')).toHaveLength(1);
+    expect(paid.project).toHaveBeenCalledTimes(1);
+
+    const draft = build({ state: 'pending_payment' });
+    jest.spyOn(draft.service as any, 'validateTransition').mockImplementation(() => {
+      throw new Error('Invalid state transition');
+    });
+    const kept = await draft.pay(combined([leg(CASH, 40000), leg(TRANSFER, 60000)]));
+    expect(kept).toMatchObject({ payment_recorded: true, finished: false });
+    expect(kept.finish_blocked_reason).toBeTruthy();
+  });
+
+  describe('doble clic', () => {
+    const dto = combined([leg(CASH, 20000), leg(TRANSFER, 10000)], { idempotency_key: 'k-1' });
+
+    it('el segundo envío devuelve el mismo abono sin cobrar otra vez', async () => {
+      const h = build();
+      await h.pay(dto);
+      const again = await h.pay(dto);
+      expect(again.idempotent_replay).toBe(true);
+      expect(again.payments).toHaveLength(2);
+      expect(again.payment.amount).toBe(30000);
+      expect(h.db().payments).toHaveLength(2);
+      expect(h.db().order.remaining_balance).toBe(70000);
+      expect(h.events('installment_payment.received')).toHaveLength(2);
+    });
+
+    it('dos envíos a la vez: el que pierde el turno deshace lo suyo', async () => {
+      const h = build();
+      await h.pay(dto);
+      // El segundo leyó la orden antes de que el primero guardara.
+      h.prisma.orders.findFirst.mockImplementationOnce(async () => ({
+        ...h.db().order, remaining_balance: 100000, payments: [], order_installments: [],
+      }));
+      const again = await h.pay(dto);
+      expect(again.idempotent_replay).toBe(true);
+      expect(h.db().payments).toHaveLength(2);
+      expect(h.db().movements).toHaveLength(2);
+      expect(h.db().order.remaining_balance).toBe(70000);
+    });
+
+    it('la misma clave con otros montos se rechaza', async () => {
+      const h = build();
+      await h.pay(dto);
+      const error = await h.pay({ ...dto, payments: [leg(CASH, 1), leg(TRANSFER, 2)] }).catch((e) => e);
+      expect(codeOf(error)).toBe('PAY_CREDIT_IDEMPOTENCY_CONFLICT');
+    });
+  });
+
+  describe('tramo en línea', () => {
+    const dto = combined([leg(CASH, 20000), leg(WOMPI, 30000)], {
+      wompi_payment_method: NEQUI,
+      installment_id: 12,
+    });
+
+    it('queda pendiente y solo lo inmediato baja el saldo', async () => {
+      const h = build();
+      const result = await h.pay(dto);
+      expect(h.db().order.remaining_balance).toBe(80000);
+      expect(h.db().payments[1]).toMatchObject({ state: 'pending', gateway_reference: 'vendix_4_1_502' });
+      expect(h.db().payments[1].gateway_response.payment_type).toBe('online');
+      expect(result.online_payment).toMatchObject({ payment_id: 502, state: 'pending', next_action: { type: 'await' } });
+      expect(h.events('installment_payment.received')).toHaveLength(1);
+      expect(h.db().movements).toHaveLength(1);
+    });
+
+    it('aprobado: baja saldo y cuota una sola vez aunque Wompi avise dos veces', async () => {
+      const h = build();
+      await h.pay(dto);
+      await h.settle('succeeded', 502, { transaction: { id: 'w-1' } });
+      const repeated = await h.settle('succeeded', 502, { transaction: { id: 'w-1' } });
+      expect(repeated.transitioned).toBe(false);
+      expect(h.db().order).toMatchObject({ total_paid: 50000, remaining_balance: 50000 });
+      expect(h.db().installments.map((i: any) => i.remaining_balance)).toEqual([50000, 0]);
+      expect(h.events('installment_payment.received')).toHaveLength(2);
+      expect(h.events('installment_payment.received')[1]).toMatchObject({ payment_id: 502, amount: 30000, user_id: 33 });
+    });
+
+    it('fallido: conserva el efectivo, no toca el saldo ni la venta y libera el cupo', async () => {
+      const h = build();
+      await h.pay(dto);
+      await h.settle('failed', 502, { transaction: { status_message: 'Fondos insuficientes' } });
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['succeeded', 'failed']);
+      expect(h.db().order).toMatchObject({ state: 'processing', remaining_balance: 80000 });
+      expect(h.events('payment.failed')).toEqual([expect.objectContaining({ payment_id: 502, reason: 'Fondos insuficientes' })]);
+      await expect(h.pay(combined([leg(CASH, 50000), leg(TRANSFER, 30000)]))).resolves.toMatchObject({ finished: true });
+    });
+
+    it('vencido y luego aprobado: el dinero igual se aplica', async () => {
+      const h = build();
+      await h.pay(dto);
+      await h.settle('failed', 502);
+      await h.settle('succeeded', 502);
+      expect(h.db().order.remaining_balance).toBe(50000);
+    });
+
+    it('lo pendiente cuenta: otro abono no puede pasar del saldo disponible', async () => {
+      const h = build();
+      await h.pay(dto);
+      const over = await h.pay({ store_payment_method_id: CASH, amount: 50001 }).catch((e) => e);
+      expect(codeOf(over)).toBe('PAY_CREDIT_EXCEEDS_BALANCE');
+      expect(over.message).toContain('por confirmar');
+      // Sin monto, el abono toma lo disponible y no todo el saldo.
+      const rest = await h.pay({ store_payment_method_id: CASH });
+      expect(rest.payment.amount).toBe(50000);
+      expect(rest.finished).toBe(false);
+      await h.settle('succeeded', 502);
+      expect(h.db().order.remaining_balance).toBe(0);
+      expect(h.finish).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el saldo bajó por otra vía, aplica lo que cabe y deja el resto por conciliar', async () => {
+      const h = build();
+      await h.pay(dto);
+      Object.assign(h.db().order, { total_paid: 90000, remaining_balance: 10000 });
+      const result = await h.settle('succeeded', 502);
+      expect(result.reconciliationRequired).toBe(true);
+      expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+      expect(h.db().payments[1].gateway_response).toMatchObject({ reconciliation_required: true, applied_amount: 10000 });
+      expect(h.events('installment_payment.received')[1].amount).toBe(10000);
+    });
+
+    it('venta cancelada mientras tanto: registra el dinero sin reabrir el crédito', async () => {
+      const h = build();
+      await h.pay(dto);
+      h.db().order.state = 'cancelled';
+      await h.settle('succeeded', 502);
+      expect(h.db().order.remaining_balance).toBe(80000);
+      expect(h.db().payments[1].gateway_response.reconciliation_required).toBe(true);
+    });
+
+    it.each([
+      ['Wompi lo rechaza al instante', { status: 'failed', transactionId: 'w-1', gatewayResponse: { id: 'w-1', status: 'DECLINED' } }, 'failed'],
+      ['datos inválidos (4xx)', { status: 'failed', gatewayResponse: { statusCode: 422 } }, 'failed'],
+      ['sin respuesta de Wompi', { status: 'failed', gatewayResponse: new Error('fetch failed') }, 'pending'],
+      ['error de Wompi (5xx)', { status: 'failed', gatewayResponse: { statusCode: 503 } }, 'pending'],
+      ['aprobado al instante', { status: 'succeeded', transactionId: 'w-1', gatewayResponse: { id: 'w-1' } }, 'succeeded'],
+    ])('%s', async (_name, response, state) => {
+      const h = build();
+      h.gateway.processReservedCreditPayment.mockResolvedValue(response);
+      const result = await h.pay(dto);
+      expect(result.online_payment.state).toBe(state);
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['succeeded', state]);
+      expect(h.db().order.remaining_balance).toBe(state === 'succeeded' ? 50000 : 80000);
+    });
+
+    it('si la tienda no tiene Wompi bien configurado, el efectivo queda y lo en línea falla', async () => {
+      const h = build();
+      h.gateway.processReservedCreditPayment.mockRejectedValue(
+        new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, 'Wompi no está configurado para esta tienda'),
+      );
+      const result = await h.pay(dto);
+      expect(result).toMatchObject({ payment_recorded: true, online_payment: { state: 'failed' } });
+      expect(h.db().order.remaining_balance).toBe(80000);
+    });
+
+    it('un abono solo en línea no registra dinero hasta que se confirme', async () => {
+      const h = build();
+      const result = await h.pay({ store_payment_method_id: WOMPI, amount: 100000, wompi_payment_method: NEQUI });
+      expect(result).toMatchObject({ payment_recorded: false, finished: false });
+      expect(h.db().order.remaining_balance).toBe(100000);
+      expect(h.finish).not.toHaveBeenCalled();
+    });
+  });
+});

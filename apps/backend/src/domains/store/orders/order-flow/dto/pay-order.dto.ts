@@ -8,6 +8,7 @@ import {
   IsNumber,
   Min,
   IsString,
+  IsObject,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
@@ -99,6 +100,21 @@ export class PayOrderDto {
   @ValidateNested({ each: true })
   @Type(() => PaymentLegDto)
   payments?: PaymentLegDto[];
+
+  /**
+   * QUI-1287 — solo `credit-payment`: datos del medio en línea (Nequi, PSE,
+   * tarjeta tokenizada…) del tramo Wompi del abono. El monto, la moneda y la
+   * referencia salen siempre del pago reservado en el servidor.
+   */
+  @IsOptional()
+  @IsObject()
+  wompi_payment_method?: Record<string, unknown>;
+
+  /** URL a la que vuelve el navegador después de la página del banco. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  return_url?: string;
 
   // ── Propina (T3) ────────────────────────────────────────────────────────
   // Mismos nombres y validadores que `CreatePosPaymentDto`: el frontend usa

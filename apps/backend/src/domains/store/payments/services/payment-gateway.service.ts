@@ -23,6 +23,7 @@ import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
@@ -315,6 +316,83 @@ export class PaymentGatewayService {
       });
     }
     return { result: { ...result, gatewayReference: ref }, methodType };
+  }
+
+  /**
+   * QUI-1287 — inicia en Wompi el tramo en línea de un abono a crédito que
+   * `registerCreditPayment` ya reservó en `pending`. Nunca crea otra fila ni
+   * mueve el saldo: eso lo hace `OrderFlowService.settleOnlineCreditPayment`.
+   *
+   * No usa `validatePaymentAmount`: compara contra el total de la orden, y el
+   * abono ya se validó contra el saldo bajo el lock de la orden.
+   */
+  async processReservedCreditPayment(
+    paymentId: number,
+    storeId: number,
+    input: { wompi_payment_method: Record<string, unknown>; return_url?: string },
+  ): Promise<PaymentResult> {
+    const payment = await this.prisma.payments.findFirst({
+      where: { id: paymentId, orders: { store_id: storeId } },
+      include: {
+        orders: { include: { users: { select: { email: true } } } },
+        store_payment_method: { include: { system_payment_method: true } },
+      },
+    });
+    const reference = payment
+      ? `vendix_${storeId}_${payment.order_id}_${payment.id}`
+      : null;
+    if (
+      !payment ||
+      payment.state !== 'pending' ||
+      !readCreditOnlineLeg(payment) ||
+      payment.gateway_reference !== reference ||
+      payment.store_payment_method?.system_payment_method?.type !== 'wompi'
+    ) {
+      throw new PaymentError(PaymentErrorCodes.INVALID_ORDER, 'This payment is not a pending online credit payment');
+    }
+    if (!this.paymentEncryption) {
+      throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, 'Wompi configuration unavailable');
+    }
+    const wompiConfig = this.paymentEncryption.decryptConfig(
+      (payment.store_payment_method.custom_config || {}) as Record<string, any>,
+      'wompi',
+    );
+    if (!wompiConfig?.public_key || !wompiConfig?.private_key) {
+      throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, 'Wompi no está configurado para esta tienda');
+    }
+    const processor = this.getProcessor('wompi');
+    const result = await processor.processPayment({
+      orderId: payment.order_id,
+      customerId: payment.orders.customer_id ?? undefined,
+      amount: Number(payment.amount),
+      currency: payment.currency || payment.orders.currency || 'COP',
+      storePaymentMethodId: payment.store_payment_method_id!,
+      storeId,
+      idempotencyKey: `credit-reserved-${payment.id}`,
+      metadata: {
+        paymentId: payment.id,
+        reference,
+        paymentMethod: input.wompi_payment_method,
+        customerEmail: payment.orders.users?.email ?? undefined,
+        wompiConfig,
+      },
+      returnUrl: input.return_url,
+    });
+    // El aviso de Wompi puede ganar mientras la llamada está en vuelo: solo se
+    // anota la transacción si el pago sigue pendiente; nunca se cambia su estado.
+    await this.prisma.payments.updateMany({
+      where: { id: payment.id, state: 'pending', gateway_reference: reference },
+      data: {
+        ...(result.transactionId ? { transaction_id: result.transactionId } : {}),
+        gateway_response: {
+          ...(payment.gateway_response as Record<string, any>),
+          provider_response: result.gatewayResponse ?? null,
+          nextAction: result.nextAction ?? null,
+        },
+        updated_at: new Date(),
+      },
+    });
+    return { ...result, gatewayReference: reference! };
   }
 
   /** Server-only: executes an already budgeted account payment; never creates another row.

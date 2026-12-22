@@ -161,6 +161,7 @@ import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
+import { readCreditOnlineLeg } from './utils/credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
@@ -693,6 +694,18 @@ export class PaymentsService {
       }
       throw error;
     }
+  }
+
+  /** QUI-1287 — igual que `confirmPosWompiPayment`, solo para el tramo en línea de un abono. */
+  async confirmCreditWompiPayment(paymentId: number, user: any) {
+    const payment = await this.prisma.payments.findUnique({
+      where: { id: paymentId },
+      select: { gateway_response: true },
+    });
+    if (!readCreditOnlineLeg(payment)) {
+      throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
+    }
+    return this.confirmPosWompiPayment(paymentId, user);
   }
 
   /**
