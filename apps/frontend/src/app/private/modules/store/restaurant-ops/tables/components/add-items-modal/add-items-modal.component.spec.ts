@@ -1321,6 +1321,37 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     expect(info.getBoundingClientRect().height).toBe(fullHeight);
   });
 
+  it('con el teclado abierto el lector de pantalla oye el resumen completo, sin cambio visual (QUI-1322)', async () => {
+    const host = await open();
+    await choose([[pizza, 2], [soda, 1]]);
+    const amount = byTestId(host, 'add-items-subtotal')!;
+    const totals = host.querySelector('.order-summary__totals') as HTMLElement;
+    expect(byTestId(host, 'add-items-spoken')).toBeNull();
+    expect(amount.hasAttribute('aria-hidden')).toBeFalse();
+
+    await keyboard(300);
+    const spoken = byTestId(host, 'add-items-spoken')!;
+    expect(text(host, 'add-items-spoken')).toBe('Subtotal estimado, 2 productos, $95000');
+    expect(spoken.closest('[aria-hidden="true"]')).toBeNull();
+    // Una sola frase: el monto visible no se repite.
+    expect(amount.getAttribute('aria-hidden')).toBe('true');
+    // Sigue en el árbol de accesibilidad, pero no se ve ni ocupa espacio.
+    const style = getComputedStyle(spoken);
+    expect([style.display, style.visibility, style.opacity]).toEqual(['block', 'visible', '0']);
+    const size = (): number[] => [totals.offsetWidth, totals.offsetHeight];
+    const withSpoken = size();
+    spoken.style.display = 'none';
+    expect(size()).toEqual(withSpoken);
+    spoken.style.display = '';
+
+    await choose([[pizza, 1]]);
+    expect(text(host, 'add-items-spoken')).toBe('Subtotal estimado, 1 producto, $45000');
+
+    await keyboard(0);
+    expect(byTestId(host, 'add-items-spoken')).toBeNull();
+    expect(amount.hasAttribute('aria-hidden')).toBeFalse();
+  });
+
   it('selector de variante: el foco entra al diálogo, Tab gira dentro y al cerrar vuelve al botón que lo abrió (FIX2)', async () => {
     const host = await open();
     const c = fixture.componentInstance;

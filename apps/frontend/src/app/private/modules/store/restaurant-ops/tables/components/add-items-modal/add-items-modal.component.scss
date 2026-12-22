@@ -509,6 +509,16 @@
   }
 }
 
+/* Resumen hablado del modo compacto: transparente y encima del monto, sin
+   ocupar alto, para que también se anuncie al explorar tocando el monto. */
+.order-summary__spoken {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Teclado abierto (`keyboardInset() > 0`): el pie se queda con lo esencial
    (contador, monto, «Ver detalle» y el botón principal) para dejarle alto al
    buscador y a la lista en un iPhone chico. La etiqueta y «N productos» repiten
@@ -522,6 +532,10 @@
   .order-summary__items,
   .order-summary__cancel {
     display: none;
+  }
+
+  .order-summary__totals {
+    position: relative;
   }
 
   .order-summary__badge {
