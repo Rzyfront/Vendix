@@ -1,4 +1,4 @@
-import type { KitchenTicket, KitchenTicketStatus } from '../interfaces';
+import type { KdsClosedTicketRef, KitchenTicket, KitchenTicketStatus } from '../interfaces';
 import { isPastPrepTime } from './kds-urgency.util';
 import { hasDeliveryLines, isDeliveryOnly, type KdsVoiceKind } from './kds-voice-phrases.util';
 
@@ -41,14 +41,22 @@ const STATUS_KIND: Partial<Record<KitchenTicketStatus, Exclude<KdsVoiceKind, 'ex
 export class KdsVoiceTracker {
   /** `null` = aún sin línea base: lo primero que se vea no se anuncia. */
   private known: Map<number, KnownTicket> | null = null;
+  private lastClosed: ReadonlyMap<number, KdsClosedTicketRef> | null = null;
 
   reset(): void {
     this.known = null;
+    this.lastClosed = null;
   }
 
-  sync(tickets: KitchenTicket[], businessDate: string, now: number): KdsVoiceEvent[] {
+  sync(
+    tickets: KitchenTicket[],
+    businessDate: string,
+    now: number,
+    closed?: ReadonlyMap<number, KdsClosedTicketRef>,
+  ): KdsVoiceEvent[] {
     if (!this.known) {
       this.known = new Map(tickets.map((t) => [t.id, this.remember(t, isPastPrepTime(t, now))]));
+      this.learnClosed(this.known, closed);
       return [];
     }
 
@@ -101,10 +109,33 @@ export class KdsVoiceTracker {
         events.push({ kind: 'delayed', ticket });
       }
     }
+    this.learnClosed(known, closed);
     return events;
   }
 
-  private remember(ticket: KitchenTicket, delayed: boolean): KnownTicket {
+  /**
+   * QUI-1329 — el tablero solo guarda los cerrados recientes. Los demás se
+   * aprenden en silencio desde su índice: así no se anuncian al traerlos con
+   * «Ver más», no cuentan como vencidos y, si se deshacen, suena «volvió».
+   */
+  private learnClosed(
+    known: Map<number, KnownTicket>,
+    closed?: ReadonlyMap<number, KdsClosedTicketRef>,
+  ): void {
+    if (!closed || closed === this.lastClosed) return;
+    this.lastClosed = closed;
+    for (const ref of closed.values()) {
+      const before = known.get(ref.id);
+      if (!before || toTime(ref.updated_at) > before.updatedAt) {
+        known.set(ref.id, this.remember(ref, true));
+      }
+    }
+  }
+
+  private remember(
+    ticket: Pick<KitchenTicket, 'status' | 'updated_at' | 'business_date'>,
+    delayed: boolean,
+  ): KnownTicket {
     const date = ticket.business_date;
     return {
       status: ticket.status,

@@ -1,10 +1,12 @@
 import {
+  ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
   effect,
   ElementRef,
   inject,
+  linkedSignal,
   OnDestroy,
   OnInit,
   signal,
@@ -27,6 +29,7 @@ import { BadgeComponent } from '../../../../../../../shared/components/badge/bad
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
+  KdsClosedTicketRef,
   KdsColumn,
   KitchenTicket,
   KitchenTicketItem,
@@ -45,6 +48,7 @@ import { KitchenConfirmModalComponent } from '../../components/kitchen-confirm-m
 import { KdsVoiceBarComponent } from '../../components/kds-voice-bar/kds-voice-bar.component';
 import { KdsSessionStatusBarComponent } from '../../components/kds-session-status-bar/kds-session-status-bar.component';
 import {
+  KdsClockService,
   KdsConnectionState,
   KdsDisplayService,
   KdsSseService,
@@ -63,6 +67,13 @@ import {
 } from '../../../../../../../core/utils/parse-api-error';
 import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import { KdsTicketCardComponent } from '../../components/kds-ticket-card/kds-ticket-card.component';
+import { KdsTicketListComponent } from '../../components/kds-ticket-list/kds-ticket-list.component';
+import {
+  KDS_CLOSED_PAGE,
+  KDS_CLOSED_RECENT,
+  newestFirst,
+  toTime,
+} from '../../utils/kds-closed-tickets.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 
 /**
@@ -79,8 +90,10 @@ import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detai
  *    (`startTicket`, `markTicketReady`, `markTicketDelivered`,
  *    `cancelTicket`) which call the HTTP service and let the SSE
  *    stream reconcile the final state — no optimistic patching here.
- *  - owns a SINGLE 1s `now` ticker shared with every card (instead of
- *    one timer per card) and pushes it down as an input;
+ *  - starts/stops the SINGLE 1s clock (`KdsClockService`); only the cards
+ *    being cooked read it, the board template never does;
+ *  - mounts only the cards on screen (`KdsTicketListComponent`) and keeps in
+ *    memory only the recent closed tickets (QUI-1329);
  *  - shows a connecting loader before the first snapshot, surfaces a
  *    connection indicator + reconnect counter, and toasts when the
  *    stream recovers from a failure.
@@ -102,6 +115,7 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
     IconComponent,
     BadgeComponent,
     KdsTicketCardComponent,
+    KdsTicketListComponent,
     KdsTicketDetailModalComponent,
     ModalComponent,
     ButtonComponent,
@@ -111,6 +125,7 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
   ],
   templateUrl: './kds-board-page.component.html',
   styleUrl: './kds-board-page.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private readonly kdsSse = inject(KdsSseService);
@@ -146,6 +161,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
   private readonly authFacade = inject(AuthFacade);
   private readonly route = inject(ActivatedRoute);
+  private readonly clock = inject(KdsClockService);
 
   /**
    * QA display: columnas visibles según la config (kds-manage-page →
@@ -154,7 +170,10 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   readonly display = inject(KdsDisplayService);
   readonly visibleColumns = computed(() => this.display.visibleColumns());
-  /** Raw ticket set from the SSE/snapshot service (unfiltered by day). */
+  /**
+   * Tickets en memoria (sin filtrar por día): todos los activos y los cerrados
+   * recientes. Los demás cerrados solo están en `kdsSse.closed`.
+   */
   readonly tickets = this.kdsSse.tickets;
   readonly connectionState = this.kdsSse.connectionState;
   readonly lastReconnect = this.kdsSse.lastReconnect;
@@ -183,16 +202,18 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     () => this.storeSettings.settings()?.general?.timezone || 'America/Bogota',
   );
 
+  private readonly minute = computed(() => Math.floor(this.clock.now() / 60_000));
+
   /**
-   * Current business date as 'YYYY-MM-DD'. Recomputed off the 1s `now`
-   * tick so it flips the instant the clock crosses `closingHour`.
+   * Current business date as 'YYYY-MM-DD'. Recomputed once per minute (the
+   * cutoff is a whole hour), so it flips when the clock crosses `closingHour`.
    * Formula matches backend `getBusinessDate`: shift the instant back by
    * `closingHour` hours, then format the wall-clock date in the store tz.
    */
   readonly currentBusinessDate = computed<string>(() => {
     const closingHour = this.closingHour();
     const tz = this.timezone();
-    const shifted = new Date(this.now() - closingHour * 3_600_000);
+    const shifted = new Date(this.minute() * 60_000 - closingHour * 3_600_000);
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
       year: 'numeric',
@@ -209,7 +230,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * source is never mutated.
    */
   readonly visibleTickets = computed<KitchenTicket[]>(() => {
-    const businessDate = this.currentBusinessDate();
+    const isShown = this.shownHere();
     // QUI-651 — el tablero es DE UNA ESTACION. Sin este filtro, un restaurante
     // con barra + cocina caliente + postres muestra los tres flujos mezclados en
     // cada pantalla y el personal filtra a mano, que es justo el problema que el
@@ -220,19 +241,20 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     // (los N tickets del fire), asi que cada tablero recibe todo y descarta lo
     // ajeno. Cuesta ancho de banda y no correccion; partir el canal por estacion
     // es una optimizacion posterior que no cambia lo que ve el operador.
+    return this.tickets().filter(isShown);
+  });
+
+  /** ¿Este ticket (o su índice) es de la estación elegida y del día de negocio? */
+  private readonly shownHere = computed(() => {
+    const businessDate = this.currentBusinessDate();
     const stationId = this.stationsService.selectedStationId();
-    return this.tickets().filter((t) => {
-      if (stationId != null && t.kds_id != null && t.kds_id !== stationId) {
-        return false;
-      }
-      const raw = t.business_date;
-      if (raw == null) return true; // legacy fallback: keep
-      const prefix =
-        raw instanceof Date
-          ? raw.toISOString().slice(0, 10)
-          : String(raw).slice(0, 10);
-      return prefix === businessDate;
-    });
+    return ({ kds_id, business_date }: Pick<KitchenTicket, 'kds_id' | 'business_date'>) => {
+      if (stationId != null && kds_id != null && kds_id !== stationId) return false;
+      if (business_date == null) return true; // legacy fallback: keep
+      const day =
+        business_date instanceof Date ? business_date.toISOString() : String(business_date);
+      return day.slice(0, 10) === businessDate;
+    };
   });
 
   // ─── QUI-1278 — filtro Todo / Por preparar / Por entregar ───────────
@@ -242,7 +264,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   readonly hasDeliveryItems = computed(() =>
     this.visibleTickets().some((t) =>
       (t.items ?? []).some((it) => it.is_delivery_only === true),
-    ),
+    ) || this.closedRefs().some((ref) => ref.has_deliveries),
   );
 
   /** `visibleTickets` + filtro de vista. La voz sigue leyendo `visibleTickets` completo. */
@@ -264,31 +286,102 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.viewFilter.set(filter);
   }
 
-  readonly pendingTickets = computed(() =>
-    this.boardTickets().filter((t) => t.status === 'pending'),
-  );
-  readonly inPreparationTickets = computed(() =>
-    this.boardTickets().filter((t) => t.status === 'in_preparation'),
-  );
-  readonly readyTickets = computed(() =>
-    this.boardTickets().filter((t) => t.status === 'ready'),
-  );
+  /**
+   * Tickets por columna. `sameTickets` evita rehacer una columna cuando el
+   * evento fue de otra: solo se redibuja la que cambió.
+   */
+  readonly pendingTickets = this.activeColumn('pending');
+  readonly inPreparationTickets = this.activeColumn('in_preparation');
+  readonly readyTickets = this.activeColumn('ready');
   /** Only delivered tickets — kept separate from cancelled (green column). */
-  readonly deliveredTickets = computed(() =>
-    this.boardTickets().filter((t) => t.status === 'delivered'),
-  );
+  readonly deliveredTickets = this.closedColumn('delivered');
   /** Only cancelled/voided tickets (red column). */
-  readonly cancelledTickets = computed(() =>
-    this.boardTickets().filter((t) => t.status === 'cancelled'),
+  readonly cancelledTickets = this.closedColumn('cancelled');
+
+  /** Los activos, en orden de envío: el más viejo arriba. */
+  private activeColumn(status: 'pending' | 'in_preparation' | 'ready') {
+    return computed(
+      () =>
+        this.boardTickets()
+          .filter((t) => t.status === status)
+          .sort((a, b) => (toTime(a.fired_at) || 0) - (toTime(b.fired_at) || 0) || a.id - b.id),
+      { equal: sameTickets },
+    );
+  }
+
+  /** Los cerrados, del más reciente al más viejo: abajo sigue «Ver más». */
+  private closedColumn(status: KdsClosedTicketRef['status']) {
+    return computed(
+      () =>
+        this.boardTickets()
+          .filter((t) => t.status === status)
+          .sort(newestFirst),
+      { equal: sameTickets },
+    );
+  }
+
+  /** Índice de los cerrados del día en esta estación, del más reciente al más viejo. */
+  private readonly closedRefs = computed(() =>
+    [...this.kdsSse.closed().values()].filter(this.shownHere()).sort(newestFirst),
   );
 
+  /** Los que faltan por traer en Entregados y Cancelados, según el filtro de vista. */
+  private readonly closedNotLoaded = computed(() => {
+    const mode = this.viewFilter();
+    const loaded = new Set(this.tickets().map((t) => t.id));
+    const missing: Record<KdsClosedTicketRef['status'], number[]> = {
+      delivered: [],
+      cancelled: [],
+    };
+    for (const ref of this.closedRefs()) {
+      // «Por entregar» solo muestra líneas que esperan: un cerrado no tiene.
+      if (mode === 'deliver' || (mode === 'prepare' && !ref.has_dishes)) continue;
+      if (!loaded.has(ref.id)) missing[ref.status].push(ref.id);
+    }
+    return missing;
+  });
+
+  /** Total REAL por columna: los cerrados cuentan aunque no estén en memoria. */
   readonly columnCounts = computed<Record<KdsColumn, number>>(() => ({
     pending: this.pendingTickets().length,
     in_preparation: this.inPreparationTickets().length,
     ready: this.readyTickets().length,
-    delivered: this.deliveredTickets().length,
-    cancelled: this.cancelledTickets().length,
+    delivered: this.deliveredTickets().length + this.closedNotLoaded().delivered.length,
+    cancelled: this.cancelledTickets().length + this.closedNotLoaded().cancelled.length,
   }));
+
+  readonly loadingMore = signal<KdsColumn | null>(null);
+
+  /** Cuántos cerrados quedan por traer en esa columna (0 en las activas). */
+  remainingIn(column: KdsColumn): number {
+    return column === 'delivered' || column === 'cancelled'
+      ? this.closedNotLoaded()[column].length
+      : 0;
+  }
+
+  canShowLess(column: KdsColumn): boolean {
+    return (
+      (column === 'delivered' || column === 'cancelled') &&
+      this.ticketsForColumn(column).length > KDS_CLOSED_RECENT
+    );
+  }
+
+  /** «Ver más»: pide al servidor los siguientes cerrados del día. */
+  async showMore(column: KdsColumn): Promise<void> {
+    if ((column !== 'delivered' && column !== 'cancelled') || this.loadingMore()) return;
+    this.loadingMore.set(column);
+    try {
+      await this.kdsSse.loadClosed(this.closedNotLoaded()[column].slice(0, KDS_CLOSED_PAGE));
+    } catch {
+      this.toastService.error('No se pudieron traer más tickets. Inténtalo de nuevo.');
+    } finally {
+      this.loadingMore.set(null);
+    }
+  }
+
+  showLess(column: KdsColumn): void {
+    if (column === 'delivered' || column === 'cancelled') this.kdsSse.collapseClosed(column);
+  }
 
   /** Track which ticket ids are mid-mutation so cards can disable buttons. */
   readonly mutatingIds = signal<Set<number>>(new Set());
@@ -325,15 +418,29 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    */
   private readonly pendingDeepLinkTicketId = signal<number | null>(null);
   readonly detailOpen = computed(() => this.selectedTicketId() != null);
+  /** El ticket tal como se abrió: un enlace directo puede traer uno que no está en memoria. */
+  private readonly openedTicket = signal<KitchenTicket | null>(null);
   /**
    * Live ticket from the SSE-fed `tickets()` signal. Re-evaluates on
    * every ticket.* event so the modal updates in real time without
-   * subscribing to the stream itself.
+   * subscribing to the stream itself. Si el ticket sale de memoria con el
+   * detalle abierto (cerrado viejo), queda lo último que se vio.
    */
-  readonly detailTicket = computed<KitchenTicket | null>(() => {
-    const id = this.selectedTicketId();
-    if (id == null) return null;
-    return this.tickets().find((t) => t.id === id) ?? null;
+  readonly detailTicket = linkedSignal<
+    { id: number | null; live: KitchenTicket | null },
+    KitchenTicket | null
+  >({
+    source: () => {
+      const id = this.selectedTicketId();
+      return { id, live: this.tickets().find((t) => t.id === id) ?? null };
+    },
+    computation: ({ id, live }, previous) => {
+      if (id == null || live) return live;
+      const last = previous?.value;
+      if (last?.id === id) return last;
+      const opened = untracked(this.openedTicket);
+      return opened?.id === id ? opened : null;
+    },
   });
   /** Whether the modal's selected ticket is mid-mutation. */
   readonly detailMutating = computed(() => {
@@ -344,12 +451,26 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   /** Open the detail modal for a given ticket. */
   openDetail(ticket: KitchenTicket): void {
     this.detailModal()?.invalidateRecipeCache();
+    this.openedTicket.set(ticket);
     this.selectedTicketId.set(ticket.id);
+  }
+
+  private openFromServer(ticketId: number): void {
+    this.ticketsService
+      .getTicketsByIds([ticketId])
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ([ticket]) => {
+          if (ticket) this.openDetail(ticket);
+        },
+        error: () => this.toastService.error('No se pudo abrir el ticket. Inténtalo de nuevo.'),
+      });
   }
 
   /** Close the detail modal. */
   closeDetail(): void {
     this.selectedTicketId.set(null);
+    this.openedTicket.set(null);
   }
 
   /**
@@ -562,12 +683,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       });
   }
 
-  /**
-   * Single shared 1s ticker pushed down to every card as `[now]`.
-   * One timer for the whole board instead of one `setInterval` per card.
-   */
-  readonly now = signal(Date.now());
-  private tickHandle: ReturnType<typeof setInterval> | null = null;
+  /** La voz revisa los demorados cada 5 s; los cambios de estado, al instante. */
+  private readonly voiceNow = computed(() => Math.floor(this.clock.now() / 5_000) * 5_000);
 
   /**
    * Previous connection state, used by the reconnection effect to detect
@@ -651,8 +768,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         stationId: this.stationsService.selectedStationId(),
         snapshotVersion: this.kdsSse.snapshotVersion(),
         tickets: this.visibleTickets(),
+        closed: this.kdsSse.closed(),
         businessDate: this.currentBusinessDate(),
-        now: this.now(),
+        now: this.voiceNow(),
         available: this.voice.available(),
       };
       untracked(() => this.voice.observe(view));
@@ -723,10 +841,12 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       const targetId = this.pendingDeepLinkTicketId();
       if (targetId == null) return;
       const found = this.tickets().find((t) => t.id === targetId);
-      if (!found) return;
+      // Un cerrado viejo de hoy no está en memoria: se pide al servidor.
+      if (!found && !this.kdsSse.closed().has(targetId)) return;
       untracked(() => {
-        this.openDetail(found);
         this.pendingDeepLinkTicketId.set(null);
+        if (found) this.openDetail(found);
+        else this.openFromServer(targetId);
       });
     });
 
@@ -743,25 +863,17 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     // estado el board queda en modo SOLO LECTURA y lo refleja la barra
     // con el badge "Reclamada por".
     //
-    // El ciclo de vida del `setInterval` queda dentro del contexto del
-    // effect: cuando la sesión cambia a null (cierre manual, lazy-expiry
-    // o cambio de estación), `destroyRef` o el reseteo natural del effect
-    // limpia el timer. No necesito cancelar manualmente.
-    let heartbeatHandle: ReturnType<typeof setInterval> | null = null;
-    effect(() => {
+    // `onCleanup` limpia el timer cuando la sesión cambia (cierre manual,
+    // lazy-expiry, cambio de estación) y también al salir del tablero.
+    effect((onCleanup) => {
       const session = this.stationsService.openSession();
       const mine = this.stationsService.sessionOpenedByMe();
       const kdsId = this.stationsService.selectedStationId();
 
-      if (heartbeatHandle != null) {
-        clearInterval(heartbeatHandle);
-        heartbeatHandle = null;
-      }
-
       if (session == null || mine !== true || kdsId == null) return;
 
       const sessionId = session.id;
-      heartbeatHandle = setInterval(() => {
+      const heartbeatHandle = setInterval(() => {
         this.stationsService
           .heartbeat(sessionId)
           .pipe(takeUntilDestroyed(this.destroyRef))
@@ -775,6 +887,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
             },
           });
       }, 60_000);
+      onCleanup(() => clearInterval(heartbeatHandle));
     });
   }
 
@@ -850,7 +963,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
         error: () => {},
       });
 
-    this.tickHandle = setInterval(() => this.now.set(Date.now()), 1000);
+    this.clock.start();
 
     // Deep-link `?ticket=<kitchen_ticket_id>` desde el detalle de orden.
     const rawTicket = this.route.snapshot.queryParamMap.get('ticket');
@@ -863,10 +976,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.kdsSse.disconnect();
     this.voice.leave();
-    if (this.tickHandle) {
-      clearInterval(this.tickHandle);
-      this.tickHandle = null;
-    }
+    this.clock.stop();
     // Limpia los timeouts de seguridad de mutaciones que quedaron en vuelo.
     for (const handle of this.mutationTimeouts.values()) {
       clearTimeout(handle);
@@ -1702,8 +1812,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
       return next;
     });
   }
+}
 
-  trackByTicketId(_index: number, ticket: KitchenTicket): number {
-    return ticket.id;
-  }
+function sameTickets(a: readonly KitchenTicket[], b: readonly KitchenTicket[]): boolean {
+  return a.length === b.length && a.every((ticket, i) => ticket === b[i]);
 }

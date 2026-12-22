@@ -79,6 +79,7 @@ describe('KdsBoardPageComponent · comanda al pasar a preparación (QUI-1301)', 
           provide: KdsSseService,
           useValue: {
             tickets,
+            closed: signal(new Map()),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),

@@ -94,9 +94,12 @@ export class KitchenTicketsService {
 
   getSnapshot(
     windowMinutes: number = 120,
+    /** QUI-1329 — cuántos cerrados completos por estación y estado. */
+    closedLimit?: number,
   ): Observable<KdsSnapshotResponse> {
     let params = new HttpParams();
     params = params.set('windowMinutes', String(windowMinutes));
+    if (closedLimit !== undefined) params = params.set('closedLimit', String(closedLimit));
 
     return this.http
       .get<ApiResponse<KdsSnapshotResponse>>(
@@ -105,6 +108,18 @@ export class KitchenTicketsService {
       )
       .pipe(
         map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1329 — tickets completos por id: «Ver más» y enlaces a tickets ya cerrados. */
+  getTicketsByIds(ids: number[]): Observable<KitchenTicket[]> {
+    return this.http
+      .get<ApiResponse<KitchenTicket[]>>(`${this.apiUrl}${this.basePath}/tickets/lookup`, {
+        params: new HttpParams().set('ids', ids.join(',')),
+      })
+      .pipe(
+        map((res) => res.data ?? []),
         catchError(this.handleError),
       );
   }
