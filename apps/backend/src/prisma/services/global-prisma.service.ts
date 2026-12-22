@@ -165,6 +165,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.orders;
   }
 
+  get order_events() {
+    return this.baseClient.order_events;
+  }
+
   get payments() {
     return this.baseClient.payments;
   }

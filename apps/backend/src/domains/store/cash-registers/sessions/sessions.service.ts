@@ -1562,6 +1562,8 @@ export class SessionsService {
       },
       select: {
         id: true,
+        order_id: true,
+        created_at: true,
         amount: true,
         tax_refund: true,
         refund_method: true,
@@ -1580,10 +1582,39 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
+    // QUI-1311 — el total de una orden que se volvió a usar es solo el de la
+    // venta actual: lo devuelto o anulado de la venta anterior (envío y propina
+    // incluidos) no se resta. Se busca por la orden de cada devolución, que
+    // puede no tener cobros en esta sesión.
+    const cancelled_payments = movements.filter(
+      (m) => m.type === 'refund' && m.reference === 'payment_cancelled',
+    );
+    const return_sale_starts = await currentSaleStarts(this.prisma, [
+      ...new Set(
+        [...refunds_rows, ...cancelled_payments]
+          .map((r) => r.order_id)
+          .filter((id): id is number => !!id),
+      ),
+    ]);
+    const is_current_return = (r: {
+      order_id?: number | null;
+      created_at?: Date | null;
+    }) => {
+      const start = r.order_id ? return_sale_starts.get(r.order_id) : undefined;
+      return !start || !r.created_at || r.created_at >= start;
+    };
+    const net_refunds = refunds_rows.filter(is_current_return);
     // Lo devuelto de líneas canceladas ya salió del total de la orden.
-    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
-    const refunds_to_net = refunds_total - already_out.amount.toNumber();
-    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
+    const already_out = refundedOnCancelledLines(net_refunds);
+    const refunds_to_net =
+      net_refunds.reduce((t, rf) => t + Number(rf.amount), 0) -
+      already_out.amount.toNumber();
+    const refunds_tax_to_net =
+      net_refunds.reduce((t, rf) => t + Number(rf.tax_refund ?? 0), 0) -
+      already_out.tax.toNumber();
+    const cancellations_to_net = cancelled_payments
+      .filter(is_current_return)
+      .reduce((t, m) => t + Number(m.amount), 0);
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1774,7 +1805,7 @@ export class SessionsService {
         payments_cancelled_total: r2(cancellations.total),
       },
       net: {
-        net_sales: r2(grand_total - refunds_to_net - cancellations.total),
+        net_sales: r2(grand_total - refunds_to_net - cancellations_to_net),
         net_taxes: r2(taxes - refunds_tax_to_net),
       },
       pending_collection: {

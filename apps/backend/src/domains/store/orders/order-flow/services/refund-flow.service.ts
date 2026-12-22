@@ -1,4 +1,8 @@
-import { CURRENT_SALE_REFUND_WHERE, LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
+import {
+  CURRENT_SALE_REFUND_WHERE,
+  LIVE_CYCLE_REFUND_WHERE,
+  currentSaleStarts,
+} from '../../shared/emptied-order.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
@@ -629,6 +633,20 @@ export class RefundFlowService {
     await this.emitCancellationRefundCompleted(order, result, 'cash', 'cash');
   }
 
+  /** Taxes of the order's lines, to split a refund by fiscal type. QUI-1311: an
+   * order used again also keeps the lines of its returned sale; they stay out. */
+  private async currentSaleTaxRows(orderId: number) {
+    const saleStart = (await currentSaleStarts(this.prisma, [orderId])).get(orderId);
+    const items = await this.prisma.order_items.findMany({
+      where: {
+        order_id: orderId,
+        ...(saleStart ? { created_at: { gte: saleStart } } : {}),
+      },
+      select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
+    });
+    return items.flatMap((item) => item.order_item_taxes || []);
+  }
+
   /** `refund.completed` of a cancellation refund (cash or non-cash leg):
    * same payload, the channel decides the journal credit side. */
   private async emitCancellationRefundCompleted(
@@ -644,12 +662,8 @@ export class RefundFlowService {
       this.logger.error(`Refund #${result.refund.id}: store #${order.store_id} missing; accounting event not emitted`);
       return;
     }
-    const items = await this.prisma.order_items.findMany({
-      where: { order_id: order.id },
-      select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
-    });
     const tax_breakdown = scaleBreakdownToTotal(
-      buildTaxBreakdown(items.flatMap((item) => item.order_item_taxes || [])),
+      buildTaxBreakdown(await this.currentSaleTaxRows(order.id)),
       Number(result.breakdown.tax),
     );
     if (result.breakdown.shippingTax.greaterThan(0) && result.breakdown.shippingTaxType) {
@@ -1872,16 +1886,8 @@ export class RefundFlowService {
         try {
           // Preserve the original fiscal-type mix so the tax reversal posts
           // proportionally against each tax's PUC account (IVA→2408, INC→2436).
-          const items = await this.prisma.order_items.findMany({
-            where: { order_id: orderId },
-            select: {
-              order_item_taxes: {
-                select: { tax_type: true, tax_amount: true },
-              },
-            },
-          });
           const tax_breakdown = scaleBreakdownToTotal(
-            buildTaxBreakdown(items.flatMap((i) => i.order_item_taxes || [])),
+            buildTaxBreakdown(await this.currentSaleTaxRows(orderId)),
             Number(calculation.tax_refund || 0),
           );
           // Impuesto del envío devuelto (proporcional a la copia de la orden):

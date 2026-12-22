@@ -80,6 +80,7 @@ describe('RefundCoverageLedger — estados LEDGER (M2 fix-forward)', () => {
     it('pide refunds solo en estados LEDGER', async () => {
       const mockPrisma: any = {
         orders: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+        order_events: { findMany: jest.fn().mockResolvedValue([]) },
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         refunds: { findMany: jest.fn().mockResolvedValue([]) },
         invoices: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -139,6 +140,7 @@ describe('RefundCoverageLedger — estados LEDGER (M2 fix-forward)', () => {
         accounting_entry_failures: { create: jest.fn().mockResolvedValue({ id: 77 }) },
         $queryRaw: jest.fn().mockResolvedValue([]),
         refund_items: { create: jest.fn().mockResolvedValue({ id: 1 }), findMany: jest.fn().mockResolvedValue([]) },
+        order_events: { findMany: jest.fn().mockResolvedValue([]) },
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         payments: { update: jest.fn().mockResolvedValue({}) },
         // Firma real de Prisma: el 2º arg son opciones (timeout/maxWait).
