@@ -29,10 +29,12 @@ import { AccountMappingDefaultsService } from '../../../../../../../../shared/se
 import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
+  defaultAccountBlockedTextFor,
   defaultAccountLabel,
   defaultAccountLabelClass,
   defaultAccountProblemFor,
   inheritedHintFor,
+  revenueChannelNoticeFor,
 } from '../../../../../../../../shared/utils/account-mapping-defaults.util';
 
 @Component({
@@ -90,6 +92,13 @@ export class CategoryListComponent {
   readonly defaultAccountProblem = computed(() =>
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
   );
+  private readonly defaultAccountBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  /** QUI-1234 — la cuenta por defecto no es la misma en todos los canales de venta. */
+  private readonly variesByChannel = computed(
+    () => revenueChannelNoticeFor(this.mappingRows()) !== null,
+  );
   /** L46 — nombre del plan de cada código de cuenta de las categorías visibles. */
   private readonly accountNames = toSignal(
     toObservable(
@@ -101,9 +110,9 @@ export class CategoryListComponent {
   /** «413505 · Venta de bebidas», o «Por defecto: 413595 · Otros» sin cuenta propia. */
   accountLabel(code: string | null | undefined): string {
     const trimmed = code?.trim();
-    return trimmed
-      ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
-      : defaultAccountLabel(this.defaultAccount(), !!this.defaultAccountProblem());
+    if (trimmed) return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
+    const label = defaultAccountLabel(this.defaultAccount(), this.defaultAccountBlockedText());
+    return this.variesByChannel() ? `${label} (varía por canal)` : label;
   }
 
   /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */

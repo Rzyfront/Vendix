@@ -35,8 +35,8 @@ describe('expenseCategoryAccountLabel (r6 H9)', () => {
   });
 
   it('R4: con el mapeo bloqueado avisa en vez de nombrar la cuenta', () => {
-    expect(expenseCategoryAccountLabel({ account_code: null }, null, true)).toBe(
-      'Por defecto: no sirve, va a Partidas por clasificar',
+    expect(expenseCategoryAccountLabel({ account_code: null }, null, 'no sirve, va a Partidas por Clasificar')).toBe(
+      'Por defecto: no sirve, va a Partidas por Clasificar',
     );
   });
 });

@@ -45,6 +45,7 @@ import {
   DEFAULT_MAPPING_KEYS,
   defaultAccountProblemFor,
   inheritedHintFor,
+  revenueChannelNoticeFor,
 } from '../../../../../../../shared/utils/account-mapping-defaults.util';
 import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/account-prefixes';
 
@@ -174,6 +175,9 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/acco
           @if (defaultAccountProblem(); as problem) {
             <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
           }
+          @if (revenueChannelNotice(); as notice) {
+            <p class="mt-1 text-xs text-warning" role="status">{{ notice }}</p>
+          }
         </div>
       </form>
 
@@ -220,6 +224,10 @@ export class CategoryFormModalComponent {
   );
   readonly defaultAccountProblem = computed(() =>
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  /** QUI-1234 — «Por defecto» es la cuenta de facturas; avisa si otro canal usa otra. */
+  readonly revenueChannelNotice = computed(() =>
+    revenueChannelNoticeFor(this.mappingRows()),
   );
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);

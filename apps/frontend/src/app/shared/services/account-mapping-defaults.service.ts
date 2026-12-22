@@ -1,8 +1,11 @@
 import { Injectable, inject } from '@angular/core';
-import { Observable, catchError, forkJoin, map, of, shareReplay } from 'rxjs';
+import { Observable, catchError, defer, forkJoin, map, of } from 'rxjs';
 
+import { AuthFacade } from '../../core/store/auth/auth.facade';
+import { activeStoreId } from '../../core/utils/store-scoped-cache';
 import { AccountingService } from '../../private/modules/store/accounting/services/accounting.service';
 import { ChartAccountLookupService } from './chart-account-lookup.service';
+import { cachedAccountMappingRead } from '../utils/account-mapping-cache';
 import type { MappingRowLike } from '../utils/account-mapping-defaults.util';
 
 /**
@@ -12,22 +15,28 @@ import type { MappingRowLike } from '../utils/account-mapping-defaults.util';
  *
  * Falla blando: quien edita puede no tener el permiso de Mapeos; sin filas el
  * formulario sigue diciendo «Por defecto» sin romperse.
+ *
+ * Todas las pantallas de la misma tienda comparten una sola petición
+ * (`account-mapping-cache`), hasta que se guarda en Mapeos.
  */
 @Injectable({ providedIn: 'root' })
 export class AccountMappingDefaultsService {
   private readonly accounting = inject(AccountingService);
   private readonly chart = inject(ChartAccountLookupService);
-  private readonly names = new Map<string, Observable<string>>();
+  private readonly auth = inject(AuthFacade);
 
   /** Filas de Mapeos de la tienda (`GET /store/accounting/account-mappings`). */
   storeRows(): Observable<MappingRowLike[]> {
-    return this.accounting.getAccountMappings().pipe(
-      map((res) => {
-        const data = (res as { data?: unknown })?.data;
-        return Array.isArray(data) ? (data as MappingRowLike[]) : [];
-      }),
-      catchError(() => of([] as MappingRowLike[])),
-    );
+    return defer(() =>
+      cachedAccountMappingRead(this.storeKey('rows'), () =>
+        this.accounting.getAccountMappings().pipe(
+          map((res) => {
+            const data = (res as { data?: unknown })?.data;
+            return Array.isArray(data) ? (data as MappingRowLike[]) : [];
+          }),
+        ),
+      ),
+    ).pipe(catchError(() => of([] as MappingRowLike[])));
   }
 
   /** Nombre del plan para cada código; los desconocidos quedan fuera del mapa. */
@@ -50,15 +59,14 @@ export class AccountMappingDefaultsService {
   }
 
   private nameOf(code: string): Observable<string> {
-    let cached = this.names.get(code);
-    if (!cached) {
-      cached = this.chart.resolveByCode(code).pipe(
-        map((account) => account?.name ?? ''),
-        catchError(() => of('')),
-        shareReplay({ bufferSize: 1, refCount: false }),
-      );
-      this.names.set(code, cached);
-    }
-    return cached;
+    return cachedAccountMappingRead(this.storeKey(`name:${code}`), () =>
+      this.chart.resolveByCode(code).pipe(map((account) => account?.name ?? '')),
+    ).pipe(catchError(() => of('')));
+  }
+
+  /** Clave por tienda activa; sin tienda conocida no se cachea. */
+  private storeKey(suffix: string): string | null {
+    const storeId = activeStoreId(this.auth);
+    return storeId === null ? null : `store:${storeId}:${suffix}`;
   }
 }

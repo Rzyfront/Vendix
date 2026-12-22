@@ -14,7 +14,7 @@ import { AccountMappingDefaultsService } from '../../../../../../../shared/servi
  * an account does not send the field.
  */
 describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () => {
-  function setup(category: ProductCategory | null, status?: string) {
+  function setup(category: ProductCategory | null, status?: string, posAccount = '413595') {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -31,6 +31,7 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
                   effective_account_name: 'Venta de otros',
                   account_status: status,
                 },
+                { mapping_key: 'payment.received.revenue', account_code: posAccount },
               ]),
           },
         },
@@ -74,6 +75,14 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
   it('L46: pasa al selector la cuenta efectiva del mapeo para leer «Por defecto: …»', () => {
     const { component } = setup(null);
     expect(component.defaultAccount()).toEqual({ code: '413595', name: 'Venta de otros' });
+  });
+
+  it('QUI-1234: avisa solo si otro canal de venta usa otra cuenta', () => {
+    expect(setup(null).component.revenueChannelNotice()).toBeNull();
+    TestBed.resetTestingModule();
+    expect(setup(null, undefined, '413510').component.revenueChannelNotice()).toContain(
+      'ventas sin factura (413510)',
+    );
   });
 
   it('L50: los prefijos de ingreso salen del util compartido', () => {
