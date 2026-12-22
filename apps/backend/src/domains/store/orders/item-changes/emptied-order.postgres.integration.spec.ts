@@ -32,6 +32,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   let storeId: number;
   let userId: number;
   let methodId: number;
+  let onlineMethodId: number;
   let productId: number;
   let sequence = 0;
 
@@ -144,6 +145,37 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     return order.id;
   }
 
+  /** Venta en línea con todos sus productos cancelados antes de entregar. */
+  async function onlineOrder(state: 'created' | 'pending_payment', payment: Record<string, unknown>) {
+    sequence += 1;
+    const order = await db.orders.create({
+      data: {
+        store_id: storeId,
+        order_number: `VAC-${run}-${sequence}`,
+        state,
+        subtotal_amount: 0,
+        grand_total: 0,
+        currency: 'COP',
+        order_items: {
+          create: [
+            {
+              product_id: productId,
+              product_name: 'Almuerzo',
+              quantity: 1,
+              unit_price: PRICE,
+              total_price: PRICE,
+              cancelled_at: new Date(),
+            },
+          ],
+        },
+        payments: {
+          create: [{ amount: PRICE, store_payment_method_id: onlineMethodId, ...payment } as any],
+        },
+      },
+    });
+    return order.id;
+  }
+
   async function seat(orderId: number, closed_at: Date | null) {
     const table = await db.tables.create({
       data: {
@@ -207,6 +239,17 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       data: { store_id: storeId, system_payment_method_id: system.id },
     });
     methodId = method.id;
+    const gateway = await db.system_payment_methods.create({
+      data: {
+        name: `wompi-vac-${run}`, display_name: 'Wompi', type: 'wompi', provider: 'wompi',
+        processing_mode: 'ONLINE',
+      },
+    });
+    onlineMethodId = (
+      await db.store_payment_methods.create({
+        data: { store_id: storeId, system_payment_method_id: gateway.id },
+      })
+    ).id;
     const product = await db.products.create({
       data: {
         store_id: storeId,
@@ -284,6 +327,40 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     ]);
     expect(order.payments.map((p) => p.state)).toEqual(['refunded']);
     expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(1);
+  });
+
+  it('pago en línea anulado y pagado después: «Cancelar» lo devuelve una vez y sin asiento', async () => {
+    const orderId = await onlineOrder('created', {
+      state: 'succeeded',
+      paid_at: new Date(),
+      gateway_response: {
+        reconciliation_required: true,
+        reconciliation_reason: 'approved_after_local_cancellation',
+      },
+    });
+
+    const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const order = await snapshot(orderId);
+    expect(order.state).toBe('cancelled');
+    expect(
+      order.refunds.map((r) => [Number(r.amount), Number(r.tax_refund), Number(r.shipping_refund), r.state]),
+    ).toEqual([[PRICE, 0, 0, 'completed']]);
+    const completed = events.emit.mock.calls.filter(([name]) => name === 'refund.completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0][1]).toMatchObject({ amount: 0, subtotal: 0, accounting_delivery: 'not_booked' });
+  });
+
+  it('cobro en línea pendiente: los productos nuevos van a otra orden y ese cobro no la toca', async () => {
+    const orderId = await onlineOrder('pending_payment', { state: 'pending' });
+    const before = await snapshot(orderId);
+
+    const saved = await save(orderId, await versionOf(orderId));
+
+    expect(saved.new_order.id).not.toBe(orderId);
+    expect(await snapshot(orderId)).toEqual(before);
+    expect((await snapshot(saved.new_order.id)).payments).toHaveLength(0);
   });
 
   it('«Guardar» y «Cancelar» a la vez: la anterior se cancela y nunca queda una venta a medias', async () => {

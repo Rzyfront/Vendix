@@ -528,6 +528,13 @@ describe('AccountingEventsListener refund.completed', () => {
         tip_amount: 500,
       }),
     );
+
+    // QUI-1311 — dinero que nunca se asentó al entrar: su devolución tampoco.
+    auto_entry_service.onRefundCompleted.mockClear();
+    await listener.handleRefundCompleted({
+      refund_id: 32, organization_id: 1, store_id: 2, amount: 0, accounting_delivery: 'not_booked',
+    });
+    expect(auto_entry_service.onRefundCompleted).not.toHaveBeenCalled();
   });
 });
 

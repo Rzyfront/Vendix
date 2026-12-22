@@ -1,4 +1,4 @@
-import { ORDER_LINK_EVENTS, isEmptiedOrder, readOrderLinks } from './shared/emptied-order.util';
+import { ORDER_LINK_EVENTS, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
@@ -1771,9 +1771,14 @@ export class OrdersService {
         // Neither the policy-only payments nor raw refund rows are part of
         // the list contract. Project only the aggregate read model.
         const { payments: _policyPayments, refunds: _completedRefunds, ...listOrder } = order;
+        const facts = emptiedFacts.get(order.id);
         return {
           ...listOrder,
           cancellation_policy,
+          // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
+          ...(facts
+            ? { retained_money: retainedMoney({ ...order, refunds: facts.refunds }).toNumber() }
+            : {}),
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
           is_partially_refunded: completedRefundTotal.gt(0) && netTotal.gt(0),

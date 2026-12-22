@@ -2193,7 +2193,11 @@ export class OrdersListComponent {
       message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.${
         // QUI-1311 — lo cobrado que siga sin devolver nunca se pierde.
         isEmptiedOrder(order)
-          ? ' Si queda dinero cobrado sin devolver, se registra su devolución al cliente. Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.'
+          ? `${
+              (order.retained_money ?? 0) > 0.01
+                ? ` Quedan ${this.currencyService.format(order.retained_money ?? 0)} cobrados sin devolver: se registra su devolución al cliente.`
+                : ''
+            } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
           : ''
       }`,
       confirmText: 'Cancelar Orden',

@@ -55,6 +55,7 @@ import {
   canDeliverItem,
   canEditOrder,
   getEmptiedCancelBlocker,
+  isEmptiedCreditSale,
   pushEmptiedOrderExits,
   canReactivateAsRole,
   canFastTrack,
@@ -207,6 +208,7 @@ import {
   type NormalizedLeg,
   type PaymentLegMethodInfo,
 } from '../../payments/utils/payment-legs.util';
+import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
   buildCreditPaymentLegs,
@@ -1575,6 +1577,7 @@ export class OrderFlowService {
         remaining_balance: true,
         payment_form: true,
         payments: { select: { state: true, amount: true, withheld_amount: true } },
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         stores: { select: { organization_id: true } },
       },
     });
@@ -1587,6 +1590,9 @@ export class OrderFlowService {
     // reconciliación). Los cierres automáticos ya lo pre-chequean y saltan en
     // silencio; acá se falla fuerte para el resto.
     if (newState === 'finished') {
+      if (previous_order && isEmptiedCreditSale(previous_order)) {
+        throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
+      }
       const blockedLine = await this.findLineAwaitingKitchenDelivery(orderId);
       if (blockedLine) {
         throw new VendixHttpException(
@@ -9613,7 +9619,7 @@ export class OrderFlowService {
       const blocker = emptied ? null : getCancellationBlocker(order);
       if (blocker === null || blocker === 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001') {
         await this.resolveCancelPaymentLegs(
-          emptiedSettlement ? { payments: emptiedSettlement.payments } : order,
+          emptiedSettlement ? this.emptiedLegsInput(order, emptiedSettlement) : order,
           this.prisma,
           emptiedSettlement?.remainders,
         );
@@ -9710,7 +9716,7 @@ export class OrderFlowService {
         notes: existingMetadata.original_notes || '',
       });
       const legs = await this.resolveCancelPaymentLegs(
-        settlement ? { payments: settlement.payments } : freshOrder,
+        settlement ? this.emptiedLegsInput(freshOrder, settlement) : freshOrder,
         tx,
         settlement?.remainders,
       );
@@ -9750,6 +9756,7 @@ export class OrderFlowService {
           withheld_amount: leg.withheld_amount,
           method_label: `pago #${leg.payment_id} (${leg.method_type ?? 'método desconocido'})`,
           method_type: leg.method_type,
+          unbooked_amount: settlement?.unbooked.get(leg.payment_id),
         })),
         ...arLegs,
       ];
@@ -10280,23 +10287,33 @@ export class OrderFlowService {
 
     const remainders = remaindersByPayment(order.payments, refunds);
     let retained = new Prisma.Decimal(0);
+    // Dinero que entró sin asiento de venta (pago en línea aprobado después de
+    // anularlo, o sobrante): se devuelve, pero no hay venta que reversar.
+    const unbooked = new Map<number, Prisma.Decimal>();
     const payments = order.payments.flatMap((payment) => {
       const rest = remainders.get(payment.id);
       if (!rest) return [payment];
       // Solo retención sin dinero no es una salida: nada que devolver.
       if (rest.cash.lte(RETAINED_TOLERANCE)) return [];
       retained = retained.plus(rest.cash).plus(rest.withheld);
+      const loose = Prisma.Decimal.min(rest.cash, unbookedPaymentAmount(payment));
+      if (loose.gt(0)) unbooked.set(payment.id, loose);
       return [{ ...payment, state: 'succeeded' as const }];
     });
 
     if (!hasReturnedMoney) retained = retained.plus(carteraAbonos);
 
-    const settlement = { payments, remainders, hasReturnedMoney };
+    const settlement = { payments, remainders, hasReturnedMoney, unbooked };
+    // Los conceptos (impuesto, envío, propina) solo se reparten sobre lo asentado.
+    const booked = [...unbooked.values()].reduce((sum, value) => sum.minus(value), retained);
     // Crédito sin devoluciones: lo abonado pagó una parte de toda la venta.
     if (!hasReturnedMoney && (order.payment_form === '2' || carteraAbonos.gt(0))) {
       return {
         ...settlement,
-        refundTotals: await this.creditAbonoRefundTotals(order, retained, client),
+        refundTotals: {
+          ...(await this.creditAbonoRefundTotals(order, booked, client)),
+          retained_remainder: retained,
+        },
       };
     }
 
@@ -10308,17 +10325,17 @@ export class OrderFlowService {
     const shippingCost = new Prisma.Decimal(order.shipping_cost ?? 0);
     const shipping = Prisma.Decimal.min(
       Prisma.Decimal.max(shippingCost.minus(shippingReturned), 0),
-      retained,
+      booked,
     );
     const tip = Prisma.Decimal.min(
       new Prisma.Decimal(order.tip_amount ?? 0),
-      retained.minus(shipping),
+      booked.minus(shipping),
     );
     return {
       ...settlement,
       refundTotals: {
         retained_remainder: retained,
-        grand_total: retained,
+        grand_total: booked,
         tax_amount: new Prisma.Decimal(0),
         shipping_cost: shipping,
         shipping_tax_amount: shippingCost.gt(0)
@@ -10329,6 +10346,22 @@ export class OrderFlowService {
           : new Prisma.Decimal(0),
         tip_amount: tip,
       },
+    };
+  }
+
+  /**
+   * Entrada de `resolveCancelPaymentLegs` para una orden vaciada. Su total ya no
+   * incluye lo cobrado, así que el techo es el dinero que sigue en la tienda.
+   */
+  private emptiedLegsInput(
+    order: { id: number; store_id: number },
+    settlement: NonNullable<Awaited<ReturnType<OrderFlowService['resolveEmptiedCancellation']>>>,
+  ) {
+    return {
+      id: order.id,
+      store_id: order.store_id,
+      grand_total: settlement.refundTotals.retained_remainder,
+      payments: settlement.payments,
     };
   }
 
@@ -10365,7 +10398,6 @@ export class OrderFlowService {
     const share = sold.gt(0) ? Prisma.Decimal.min(retained.div(sold), 1) : zero;
     const part = (value: Prisma.Decimal) => value.mul(share).toDecimalPlaces(2);
     return {
-      retained_remainder: retained,
       grand_total: retained,
       tax_amount: part(tax),
       shipping_cost: part(shipping),
@@ -13210,6 +13242,12 @@ export class OrderFlowService {
       throw new VendixHttpException(
         ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001,
       );
+    }
+
+    // QUI-1311 — se rechaza antes del primer paso: despachar y entregar para
+    // chocar al finalizar dejaría la orden a medias.
+    if (isEmptiedCreditSale(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
     }
 
     // Widened exemption (fast-track only, see `shipOrder`'s

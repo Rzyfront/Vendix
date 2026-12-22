@@ -794,6 +794,8 @@ describe('OrdersService', () => {
           [5, false, 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'],
         ]);
         expect(mockPrismaService.refunds.findMany).toHaveBeenCalledTimes(1);
+        // Lo que la confirmación dice que se devolverá.
+        expect(result.data.map((o: any) => o.retained_money)).toEqual([0, 0, 0, 0, 60]);
       });
 
       it('sin órdenes vaciadas no hace consultas de más', async () => {

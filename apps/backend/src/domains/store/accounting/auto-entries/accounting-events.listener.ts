@@ -1059,13 +1059,14 @@ export class AccountingEventsListener {
     /** `return_order` ⇒ `refund_id` es `return_orders.id`. */
     source?: 'return_order';
     /** Manual completion has a transactional delivery row; never post twice. */
-    accounting_delivery?: 'manual_durable';
+    accounting_delivery?: 'manual_durable' | 'not_booked';
     /** QUI-576 (P0-2) — retención sufrida reversada (CR 1355xx). */
     withholding_reversal?: WithholdingLine[];
     /** QUI-1231 — part of `amount` that returns the tip (its liability). */
     tip_amount?: number;
   }) {
-    if (event.accounting_delivery === 'manual_durable') return;
+    // `not_booked` (QUI-1311): el cobro devuelto nunca se asentó, no hay qué reversar.
+    if (event.accounting_delivery) return;
     try {
       if (
         !(await this.isFlowEnabled(

@@ -993,6 +993,9 @@ export class RefundCalculationService {
     },
     kindLabel = 'Cancellation refund',
     withheldAmount: Prisma.Decimal.Value = 0,
+    /** QUI-1311 — parte de `paidAmount` que nunca se asentó como venta: no lleva
+     * impuesto, envío ni propina. */
+    unbookedAmount: Prisma.Decimal.Value = 0,
   ) {
     const ceiling = totals.retained_remainder
       ? { max_refundable: totals.retained_remainder.toNumber() }
@@ -1012,7 +1015,8 @@ export class RefundCalculationService {
         `${kindLabel} ${amount.toString()} exceeds the remaining refundable total ${ceiling.max_refundable.toFixed(2)}`,
       );
     }
-    const ratio = amount.div(totals.grand_total);
+    const booked = amount.minus(unbookedAmount);
+    const ratio = booked.isZero() ? booked : booked.div(totals.grand_total);
     const tax = new Prisma.Decimal(totals.tax_amount).mul(ratio).toDecimalPlaces(2);
     const shipping = new Prisma.Decimal(totals.shipping_cost).mul(ratio).toDecimalPlaces(2);
     const shippingTax = new Prisma.Decimal(totals.shipping_tax_amount).mul(ratio).toDecimalPlaces(2);

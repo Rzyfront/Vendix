@@ -127,6 +127,18 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
   });
 
+  it('QUI-1311: un pago en línea que ya entró a esa orden sí baja la deuda en Cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await service.registerPayment(55, { amount: 20, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+    expect(tx.accounts_receivable.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ paid_amount: 20, balance: 80 }),
+    }));
+  });
+
   it('rechecks AR after the locks instead of using a stale pre-transaction balance', async () => {
     const { service, tx } = setup();
     lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });

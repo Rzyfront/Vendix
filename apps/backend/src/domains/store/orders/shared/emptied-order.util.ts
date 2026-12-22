@@ -6,7 +6,8 @@ import type { StorePrismaService } from 'src/prisma/services/store-prisma.servic
  * reembolsadas por completo. No se cierra sola (decisión de Rafael): ofrece
  * «Cancelar la orden» y «Modificar», también en estados donde una orden con
  * ítems no los ofrece. Si nunca tuvo dinero, «Modificar» sigue en la misma
- * orden; si lo tuvo, crea otra enlazada y esta no se toca (`hasReceivedMoney`).
+ * orden; si lo tuvo o tiene un cobro en línea que aún puede entrar, crea otra
+ * enlazada y esta no se toca (`continuesInNewOrder`).
  *
  * `finished` queda fuera (ya se cerró) y `cancelled` tiene su reactivación.
  */
@@ -132,8 +133,7 @@ export function hasPendingRefund(
 
 /**
  * ¿Entró dinero alguna vez, aunque ya se haya devuelto o anulado? Un pago
- * anulado que sí se recibió conserva su `paid_at`. Con dinero, «Modificar»
- * sigue en una orden nueva y esta queda como está.
+ * anulado que sí se recibió conserva su `paid_at`.
  */
 export function hasReceivedMoney(
   payments?: ReadonlyArray<{ state: string; paid_at?: Date | string | null }> | null,
@@ -141,6 +141,40 @@ export function hasReceivedMoney(
   return (payments ?? []).some(
     (p) => SETTLED_STATES.has(p.state) || (p.state === 'cancelled' && p.paid_at != null),
   );
+}
+
+/**
+ * ¿La orden tiene un cobro que la pasarela todavía puede aprobar o rechazar? El
+ * enlace sigue vivo aunque aquí se haya anulado, y su aviso llega a esta orden:
+ * aprobado, metería el valor viejo; rechazado, la cancelaría. Una transferencia
+ * no tiene pasarela, así que solo cuenta mientras está por confirmar.
+ */
+function hasOnlineCharge(
+  payments?: ReadonlyArray<{
+    state: string;
+    store_payment_method?: {
+      system_payment_method?: { type?: string | null; processing_mode?: string | null } | null;
+    } | null;
+  }> | null,
+): boolean {
+  return (payments ?? []).some((p) => {
+    const method = p.store_payment_method?.system_payment_method;
+    if (method?.type === 'bank_transfer') return p.state === 'pending';
+    return (
+      method?.processing_mode === 'ONLINE' || method?.type === 'wompi' || method?.type === 'wallet'
+    );
+  });
+}
+
+/**
+ * «Modificar» sigue en una orden nueva y esta queda como está: ya entró dinero,
+ * o un cobro en línea todavía puede entrar. Así ni ese dinero ni su rechazo
+ * tocan los productos nuevos.
+ */
+export function continuesInNewOrder(
+  payments?: Parameters<typeof hasOnlineCharge>[0] & Parameters<typeof hasReceivedMoney>[0],
+): boolean {
+  return hasReceivedMoney(payments) || hasOnlineCharge(payments);
 }
 
 /** El reembolso de un pago ya anulado no descuenta lo que se cobró después. */

@@ -277,6 +277,24 @@ describe('OrderItemChangesService (QUI-650)', () => {
       expect(ctx.db.orders.update).not.toHaveBeenCalled();
     });
 
+    it.each([['pending_payment', 'pending'], ['created', 'cancelled']])(
+      'orden en %s con un cobro en línea %s: sigue en una orden nueva y no toca ese cobro',
+      async (state, paymentState) => {
+        const ctx = emptied({
+          state,
+          payments: [{
+            id: 70, state: paymentState, amount: 100, withheld_amount: 0, transaction_id: null,
+            store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+          }],
+        }, []);
+        const result: any = await applyV(ctx, dto);
+        expect(result.new_order).toMatchObject({ id: NEW_ID });
+        expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+        expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(NEW_ID);
+        expect(ctx.db.orders.update).not.toHaveBeenCalled();
+      },
+    );
+
     it('doble clic o reintento: una sola orden nueva, sin repetir productos', async () => {
       const ctx = emptied();
       const { version } = await ctx.service.preview(ORDER_ID, dto);

@@ -68,8 +68,8 @@ import {
 import {
   OrderLink,
   continuationDeliveryType,
+  continuesInNewOrder,
   findOrderLinks,
-  hasReceivedMoney,
 } from '../shared/emptied-order.util';
 import { findReopenInvoiceBlock } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
@@ -2478,14 +2478,14 @@ export class OrderItemChangesService {
   /** QUI-1311 — cómo sigue una orden sin ítems activos; `null` = se edita como
    * siempre. Solo consulta las líneas si no se puede editar tal como está. */
   private async resolveEmptiedMode(db: any, order: any): Promise<EmptiedMode | null> {
-    const hadMoney = hasReceivedMoney(order.payments);
-    if (EDITABLE_ORDER_STATES.includes(order.state) && !hadMoney) return null;
+    const inNewOrder = continuesInNewOrder(order.payments);
+    if (EDITABLE_ORDER_STATES.includes(order.state) && !inNewOrder) return null;
     const order_items = await db.order_items.findMany({
       where: { order_id: order.id },
       select: { cancelled_at: true, quantity: true, refunded_qty: true },
     });
     if (!isEmptiedReopen({ ...order, order_items })) return null;
-    return hadMoney ? 'new_order' : 'same_order';
+    return inNewOrder ? 'new_order' : 'same_order';
   }
 
   private async isEmptiedInTx(
@@ -2495,7 +2495,19 @@ export class OrderItemChangesService {
   ): Promise<boolean> {
     const order = await tx.orders.findFirst({
       where: { id: orderId, store_id: storeId },
-      select: { id: true, state: true, payments: { select: { state: true, paid_at: true } } },
+      select: {
+        id: true,
+        state: true,
+        payments: {
+          select: {
+            state: true,
+            paid_at: true,
+            store_payment_method: {
+              select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+            },
+          },
+        },
+      },
     });
     return order != null && (await this.resolveEmptiedMode(tx, order)) != null;
   }

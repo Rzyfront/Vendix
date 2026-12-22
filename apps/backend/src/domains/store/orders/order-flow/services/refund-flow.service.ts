@@ -168,6 +168,9 @@ export interface CancellationPendingLeg {
    * `ar_payments.payment_method` for a CxC abono); drives the effective
    * channel when the refund is completed right after the cancel commit. */
   method_type?: string | null;
+  /** QUI-1311 — parte de `amount` que entró sin asiento de venta: se devuelve,
+   * pero el asiento de la devolución no la incluye. */
+  unbooked_amount?: Prisma.Decimal;
 }
 
 /** One refund created by `recordCancellationPendingRefunds`, with its leg. */
@@ -663,7 +666,7 @@ export class RefundFlowService {
         continue;
       }
       const breakdown = await this.calculationService.calculateCancellationRefund(
-        order.id, amount, tx, order, undefined, leg.withheld_amount ?? 0,
+        order.id, amount, tx, order, undefined, leg.withheld_amount ?? 0, leg.unbooked_amount ?? 0,
       );
       const refund = await tx.refunds.create({
         data: {
@@ -722,7 +725,11 @@ export class RefundFlowService {
     result: Awaited<ReturnType<RefundFlowService['recordCancellationCashRefund']>>,
     refundMethod: string,
     effectiveChannel: EffectiveRefundChannel,
+    /** QUI-1311 — dinero devuelto que nunca se asentó: sale del asiento. */
+    unbookedAmount = 0,
   ) {
+    const money = new Prisma.Decimal(result.breakdown.cash ?? result.breakdown.amount);
+    const bookedMoney = money.minus(unbookedAmount);
     const store = await this.prisma.stores.findUnique({
       where: { id: order.store_id }, select: { organization_id: true },
     });
@@ -758,8 +765,8 @@ export class RefundFlowService {
       order_id: order.id,
       organization_id: store.organization_id,
       store_id: order.store_id,
-      amount: Number(result.breakdown.cash ?? result.breakdown.amount),
-      subtotal: Number(result.breakdown.subtotal),
+      amount: bookedMoney.toNumber(),
+      subtotal: new Prisma.Decimal(result.breakdown.subtotal).minus(unbookedAmount).toNumber(),
       tax: Number(totalTax),
       tax_amount: Number(totalTax),
       tax_breakdown,
@@ -774,6 +781,10 @@ export class RefundFlowService {
       // Every collection credits the tip to its own liability, invoiced or not:
       // the refund always takes it from there, same as `createRefund`.
       ...(tip > 0 ? { tip_amount: tip } : {}),
+      // Nada de lo devuelto se asentó: pantallas y caché se enteran, el libro no.
+      ...(unbookedAmount > 0 && bookedMoney.lte(0)
+        ? { accounting_delivery: 'not_booked' as const }
+        : {}),
     });
   }
 
@@ -943,7 +954,9 @@ export class RefundFlowService {
       }
     }
 
-    await this.emitCancellationRefundCompleted(order, result, 'original_payment', channel);
+    await this.emitCancellationRefundCompleted(
+      order, result, 'original_payment', channel, Number(leg.unbooked_amount ?? 0),
+    );
   }
 
   /** Non-cash counter-movement (`refund` / `order_cancelled`) with the real

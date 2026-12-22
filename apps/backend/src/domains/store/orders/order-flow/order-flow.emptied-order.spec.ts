@@ -1,15 +1,20 @@
 import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { Prisma } from '@prisma/client';
+import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
 import {
   canCancel,
+  canConfirmDelivery,
+  canFastTrack,
   canCreditPayment,
   canEditOrder,
+  isEmptiedReopen,
   pushEmptiedOrderExits,
 } from './order-action-policy.util';
 import { getOrderCancellationPolicy } from './order-cancellation-policy.util';
 import {
+  continuesInNewOrder,
   hasReceivedMoney,
   isEmptiedOrder,
   remaindersByPayment,
@@ -29,6 +34,18 @@ const pay = (id: number, state: string, amount: number, type = 'cash') => ({
   transaction_id: null as string | null,
   store_payment_method: { system_payment_method: { type, processing_mode: 'DIRECT' } },
 });
+const online = (id: number, state: string, amount: number, over: Record<string, unknown> = {}) => ({
+  ...pay(id, state, amount, 'wompi'),
+  store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+  ...over,
+});
+/** Pago en línea aprobado después de «Anular pago»: entró, pero nunca se asentó. */
+const LATE = {
+  paid_at: new Date(),
+  gateway_response: {
+    reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation',
+  },
+};
 const refund = (payment_id: number | null, amount: number, over: Record<string, unknown> = {}) => ({
   state: 'completed',
   amount: D(amount),
@@ -182,6 +199,45 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(hasReceivedMoney([{ state: 'cancelled', paid_at: new Date() }])).toBe(true);
   });
 
+  it.each(['pending', 'cancelled', 'failed'])(
+    'un cobro en línea %s puede entrar todavía: sigue en otra orden, no en esta',
+    (state) => {
+      for (const orderState of ['created', 'pending_payment']) {
+        const order = snapshot({ state: orderState, payments: [online(10, state, 50)], refunds: [] });
+        expect(isEmptiedReopen(order)).toBe(true);
+        expect(continuesInNewOrder(order.payments)).toBe(true);
+        expect(canEditOrder(order, ADMIN)).toEqual({ enabled: true });
+        expect(canEditOrder({ ...order, continues_in: { id: 9 } }, ADMIN).reason).toBe('ORD_EMPTIED_CONTINUED_001');
+      }
+    },
+  );
+
+  it('un cobro que solo confirma la tienda no abre otra orden; una transferencia por confirmar sí', () => {
+    const transfer = (state: string) => ({
+      state, store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'ONLINE' } },
+    });
+    expect(continuesInNewOrder([])).toBe(false);
+    expect(continuesInNewOrder([pay(10, 'pending', 50), pay(11, 'cancelled', 50, 'card')])).toBe(false);
+    expect(continuesInNewOrder([transfer('cancelled')])).toBe(false);
+    expect(continuesInNewOrder([transfer('pending')])).toBe(true);
+  });
+
+  it.each(['processing', 'delivered'])('crédito vaciado en %s: no se finaliza, solo se cancela', (state) => {
+    const credit = snapshot({
+      ...UNPAID, state, payment_form: '2', grand_total: 0, remaining_balance: 80,
+      delivery_type: 'direct_delivery', hasOrderItems: true,
+    });
+    const blocked = { enabled: false, reason: 'ORD_EMPTIED_NO_ITEMS_001' };
+    expect(canConfirmDelivery(credit)).toEqual(blocked);
+    expect(canFastTrack(credit)).toEqual(blocked);
+    expect(canCancel(credit)).toEqual({ enabled: true });
+    // Con un ítem vigente, o de contado, se finaliza como siempre.
+    const live = { ...credit, order_items: [{ id: 3, quantity: 1, cancelled_at: null }] };
+    expect(canConfirmDelivery(live)).toEqual({ enabled: true });
+    expect(canFastTrack(live)).toEqual({ enabled: true });
+    expect(canConfirmDelivery({ ...credit, payment_form: '1' })).toEqual({ enabled: true });
+  });
+
   it('una venta a crédito sin ítems no recibe abonos', () => {
     const credit = snapshot({ ...UNPAID, state: 'pending_payment', payment_form: '2', remaining_balance: 80 });
     expect(canCreditPayment(credit)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_NO_ITEMS_001' });
@@ -241,7 +297,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       'orders', 'order_items', 'payments', 'refunds', 'invoices', 'accounts_receivable',
       'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions',
       'promotions', 'cash_register_movements', 'inventory_transactions', 'table_sessions',
-      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes', 'order_events',
+      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes', 'order_events', 'ar_payments',
     ]) db[name] = model();
     db.orders.update.mockResolvedValue({ ...order, state: 'cancelled' });
     db.orders.findUnique.mockResolvedValue({ internal_notes: order.internal_notes });
@@ -337,6 +393,65 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(legs[0].amount.toNumber()).toBe(5);
     expect(totals.tip_amount.toNumber()).toBe(5);
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+  });
+
+  describe('pago en línea anulado que el cliente paga después', () => {
+    const lateOrder = (over: Record<string, any> = {}) => build(
+      {
+        state: 'created', internal_notes: null, order_items: [CANCELLED], grand_total: D(0), shipping_cost: D(0),
+        payments: [online(10, 'succeeded', 50, LATE)], ...over,
+      },
+      [],
+    );
+
+    it('cancela y devuelve lo que entró, sin asiento de una venta que nunca se asentó', async () => {
+      const { service, db, order, refundFlow } = lateOrder({ shipping_cost: D(10), tip_amount: D(3) });
+      expect(canCancel(order)).toEqual({ enabled: true });
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber(), l.unbooked_amount.toNumber()])).toEqual([[10, 50, 50]]);
+      expect(totals.retained_remainder.toNumber()).toBe(50);
+      expect([totals.grand_total, totals.shipping_cost, totals.tip_amount].map(Number)).toEqual([0, 0, 0]);
+      expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([[10, 'cancelled']]);
+      // Los abonos se buscan siempre dentro de esta orden y esta tienda.
+      expect(db.ar_payments.findMany.mock.calls[0][0].where.accounts_receivable).toMatchObject({
+        source_id: ORDER_ID, store_id: 4,
+      });
+    });
+
+    it('junto a un cobro asentado, envío y propina salen solo del asentado', async () => {
+      const { service, refundFlow } = lateOrder({
+        shipping_cost: D(10), payments: [online(10, 'succeeded', 50, LATE), pay(11, 'succeeded', 30, 'card')],
+      });
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(totals.retained_remainder.toNumber()).toBe(80);
+      expect([totals.grand_total, totals.shipping_cost].map(Number)).toEqual([30, 10]);
+      expect(legs.map((l: any) => [l.payment_id, l.unbooked_amount?.toNumber()])).toEqual([[10, 50], [11, undefined]]);
+    });
+
+    it('un pago de más en mesa solo deja sin asentar el sobrante', () => {
+      expect(unbookedPaymentAmount({ amount: 50, gateway_response: { reconciliation_required: true, overpaid_amount: 20 } })).toBe(20);
+      expect(unbookedPaymentAmount({ amount: 50, gateway_response: { reconciliation_required: true, applied_amount: 40 } })).toBe(10);
+      expect(unbookedPaymentAmount({ amount: 50, gateway_response: { transaction: {} } })).toBe(0);
+    });
+  });
+
+  it('una venta a crédito sin ítems no se finaliza por ningún camino', async () => {
+    const { service, db, order } = build(
+      { state: 'delivered', payment_form: '2', payments: [], order_items: [CANCELLED], grand_total: D(0), delivery_type: 'direct_delivery' },
+      [],
+    );
+    db.orders.findUnique.mockResolvedValue(order);
+    jest.spyOn(service as any, 'assertKitchenReadyForWholeOrder').mockResolvedValue(undefined);
+    jest.spyOn(service as any, 'findLineAwaitingKitchenDelivery').mockResolvedValue(null);
+    const blocked = { errorCode: 'ORD_EMPTIED_NO_ITEMS_001' };
+    await expect(service.confirmDelivery(ORDER_ID)).rejects.toMatchObject(blocked);
+    await expect(service.finishOrder(ORDER_ID)).rejects.toMatchObject(blocked);
+    await expect(service.fastTrackOrder(ORDER_ID, {} as any)).rejects.toMatchObject(blocked);
+    expect(db.orders.update).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it('pago mixto con propina retenida: ningún pago queda anulado con su reembolso restando', async () => {

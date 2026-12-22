@@ -248,12 +248,13 @@ export class AccountsReceivableService {
         if (order.state === 'cancelled') {
           throw new BadRequestException('No se puede abonar una orden cancelada');
         }
-        // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden.
+        // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden. Un
+        // abono con `payment_id` ya entró a la orden: Cartera solo lo refleja.
         const order_items = await tx.order_items.findMany({
           where: { order_id: ar.source_id },
           select: { cancelled_at: true, quantity: true, refunded_qty: true },
         });
-        if (isEmptiedOrder({ state: order.state, order_items })) {
+        if (!dto.payment_id && isEmptiedOrder({ state: order.state, order_items })) {
           throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
         }
       }

@@ -584,6 +584,24 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
       expect(mockPaymentGateway.reversePaymentWithProcessor).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [60000, { amount: 0, subtotal: 0, accounting_delivery: 'not_booked' }],
+      [20000, { amount: 40000, subtotal: 40000 }],
+    ])('QUI-1311: devuelve todo el pago y asienta solo lo que se había asentado (%s sin asiento)', async (unbooked, expected) => {
+      mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(808, 'wompi', 'tx-8'));
+      mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({ status: 'succeeded', refundId: 'r', gatewayResponse: {} });
+      mockPrisma.refunds.update.mockResolvedValue({});
+      const result = resultOf(389, 808, 'wompi');
+      result.leg.unbooked_amount = new Prisma.Decimal(unbooked);
+
+      await service.completeCancellationNonCashRefunds(order, [result]);
+
+      expect(mockPaymentGateway.reversePaymentWithProcessor).toHaveBeenCalledWith('tx-8', 60000);
+      const [[, event]] = eventEmitter.emit.mock.calls.filter(([name]: any) => name === 'refund.completed');
+      expect(event).toMatchObject(expected);
+      expect(event.accounting_delivery).toBe((expected as any).accounting_delivery);
+    });
+
     it('wompi que falla: el reembolso igual queda completed y se audita gateway_reversal_failed', async () => {
       mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(802, 'wompi', 'tx-1'));
       mockPaymentGateway.reversePaymentWithProcessor.mockRejectedValue(new Error('wompi down'));

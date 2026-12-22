@@ -368,7 +368,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_EMPTIED_DISPATCH_PENDING_001:
     'Esta orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
   ORD_EMPTIED_NO_ITEMS_001:
-    'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones. Cancélala para anular la deuda.',
+    'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda.',
   ORD_EMPTIED_CONTINUED_001:
     'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí. Si esa orden está cancelada, reactívala primero.',
   ORD_EMPTIED_CREDIT_001:

@@ -16,7 +16,7 @@ import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   RETAINED_TOLERANCE,
   hasPendingRefund,
-  hasReceivedMoney,
+  continuesInNewOrder,
   isEmptiedOrder,
   retainedMoney,
   returnedRefunds,
@@ -559,6 +559,19 @@ export function getUnpaidBalanceForFinish(
   return Math.max(0, Number(order.remaining_balance ?? 0));
 }
 
+/**
+ * QUI-1311 — venta a crédito sin ítems activos: solo se puede cancelar, que es
+ * lo que anula la deuda. Finalizarla la dejaría viva y sin salida. La comparten
+ * «Finalizar», «Procesar orden completa» y el cambio de estado.
+ */
+export function isEmptiedCreditSale(order: {
+  state: string;
+  payment_form?: string | null;
+  order_items?: Parameters<typeof isEmptiedOrder>[0]['order_items'];
+}): boolean {
+  return order.payment_form === '2' && isEmptiedOrder(order);
+}
+
 /** `confirm_delivery` — accepts `delivered`/`processing` (mirrors
  * `OrderFlowService.confirmDelivery`'s transition guard). `hasPendingKitchen`
  * is optional: when the caller does not resolve it (to avoid an extra query
@@ -567,6 +580,9 @@ export function getUnpaidBalanceForFinish(
 export function canConfirmDelivery(order: OrderActionSnapshot): OrderActionResult {
   if (order.state !== 'delivered' && order.state !== 'processing') {
     return { enabled: false };
+  }
+  if (isEmptiedCreditSale(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   // Reparto financiero activo: solo se puede cerrar cuando todas las cuentas
   // estan pagadas (cierre de ciclo de vida, no mutacion de dinero).
@@ -609,12 +625,12 @@ export function canEditOrder(
 
 /**
  * QUI-1311 — orden sin ítems activos que no se edita tal como está: ya salió de
- * `draft`/`created` (se vuelve a abrir) o tuvo dinero (sigue en otra orden).
+ * `draft`/`created` (se vuelve a abrir) o sigue en otra (`continuesInNewOrder`).
  */
 export function isEmptiedReopen(order: OrderActionSnapshot): boolean {
   return (
     isEmptiedOrder(order) &&
-    (!EDITABLE_ORDER_STATES.has(order.state) || hasReceivedMoney(order.payments))
+    (!EDITABLE_ORDER_STATES.has(order.state) || continuesInNewOrder(order.payments))
   );
 }
 
@@ -662,9 +678,9 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   if (retainedMoney(order).gt(RETAINED_TOLERANCE)) {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_MONEY_RETAINED_001.code };
   }
-  // Con dinero la venta sigue en otra orden: la factura y la remisión de esta
+  // Con dinero o un cobro en línea la venta sigue en otra orden: la factura y la remisión de esta
   // se quedan con ella.
-  if (hasReceivedMoney(order.payments)) return { enabled: true };
+  if (continuesInNewOrder(order.payments)) return { enabled: true };
   if (order.reopenInvoiceBlock === 'issued') {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
   }
@@ -728,6 +744,8 @@ export interface FastTrackSnapshot {
   delivery_type?: string | null;
   shipping_method_id?: number | null;
   hasOrderItems?: boolean;
+  payment_form?: string | null;
+  order_items?: Parameters<typeof isEmptiedOrder>[0]['order_items'];
 }
 const FAST_TRACK_TERMINAL_STATES = new Set(['finished', 'cancelled', 'refunded']);
 /** Mirrors `OrderFlowService`'s `SHIPPING_METHOD_EXEMPT_DELIVERY_TYPES`
@@ -738,6 +756,9 @@ const FAST_TRACK_SHIPPING_EXEMPT_DELIVERY_TYPES = new Set(['pickup', 'direct_del
 export function canFastTrack(order: FastTrackSnapshot): OrderActionResult {
   if (FAST_TRACK_TERMINAL_STATES.has(order.state)) {
     return { enabled: false, reason: ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001.code };
+  }
+  if (isEmptiedCreditSale(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   if (
     (!order.delivery_type || !FAST_TRACK_SHIPPING_EXEMPT_DELIVERY_TYPES.has(order.delivery_type)) &&
