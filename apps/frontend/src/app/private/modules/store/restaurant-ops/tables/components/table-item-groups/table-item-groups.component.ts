@@ -71,9 +71,8 @@ export class TableItemGroupsComponent<T> {
   readonly actionTemplate =
     contentChild<TemplateRef<{ $implicit: LineServicePhase }>>('groupAction');
 
-  private readonly collapsed = signal<ReadonlySet<LineServicePhase>>(
-    new Set<LineServicePhase>(['delivered', 'cancelled']),
-  );
+  /** Grupos que la persona abrió (`true`) o plegó; los demás, como empiezan. */
+  private readonly chosen = signal<ReadonlyMap<LineServicePhase, boolean>>(new Map());
   /** Grupo en el que se ve cada línea; va detrás de `items` mientras se toca. */
   private readonly placed = signal<ReadonlyMap<number, LineServicePhase>>(new Map());
   private readonly touching = signal(false);
@@ -82,11 +81,11 @@ export class TableItemGroupsComponent<T> {
 
   readonly groups = computed(() => {
     const placed = this.placed();
-    const collapsed = this.collapsed();
+    const chosen = this.chosen();
     return TABLE_ITEM_GROUPS.map(({ key, title }) => ({
       key,
       title,
-      open: !collapsed.has(key),
+      open: chosen.get(key) ?? !this.startsClosed(key),
       items: this.items().filter((it) => (placed.get(it.id) ?? it.phase) === key),
     })).filter((group) => group.items.length > 0);
   });
@@ -100,12 +99,15 @@ export class TableItemGroupsComponent<T> {
     inject(DestroyRef).onDestroy(() => this.clearTimer());
   }
 
+  /** En una cuenta cerrada lo entregado es lo que se vino a ver: empieza abierto. */
+  private startsClosed(key: LineServicePhase): boolean {
+    return key === 'cancelled' || (key === 'delivered' && this.showActions());
+  }
+
   toggle(key: LineServicePhase): void {
-    this.collapsed.update((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+    this.chosen.update((prev) =>
+      new Map(prev).set(key, !(prev.get(key) ?? !this.startsClosed(key))),
+    );
   }
 
   protected hold(): void {

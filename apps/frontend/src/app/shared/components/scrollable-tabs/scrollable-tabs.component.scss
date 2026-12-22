@@ -78,6 +78,9 @@
 .scrollable-tab {
   display: flex;
   align-items: center;
+  // El mínimo táctil (44 px) anula el ancho mínimo por contenido: sin esto el
+  // botón se encoge y el texto se sale. La fila se desplaza, no se aprieta.
+  flex-shrink: 0;
   white-space: nowrap;
   border: none;
   cursor: pointer;
