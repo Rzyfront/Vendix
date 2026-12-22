@@ -284,6 +284,45 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     webhookEvents.emit.mockClear();
   });
 
+  it.each([
+    ['otro pago en línea por 50.000 ya entró', 50_000, 60_000, 'draft'],
+    ['la caja ya cobró toda la mesa', TOTAL, TOTAL, 'processing'],
+  ])('Wompi aprueba tarde y %s: el dinero queda registrado y marcado, sin otro asiento', async (_case, paid, online, state) => {
+    const check = await openCheck();
+    await addPayment(check.orderId, paid, 'succeeded');
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: state as any, ...(paid < TOTAL ? { grand_total: 60_000, subtotal_amount: 60_000 } : {}) },
+    });
+    jest.spyOn(webhook as any, 'confirmOrderPaid').mockResolvedValue(undefined);
+    const reference = `vendix_${storeId}_${check.orderId}_tarde`;
+    const late = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: online, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    webhookEvents.emit.mockClear();
+
+    await webhook.applyWompiTransaction({
+      id: `w-${run}-tarde-${state}`, status: 'APPROVED', reference, amount_in_cents: online * 100,
+    });
+
+    const row = await db.payments.findUniqueOrThrow({ where: { id: late.id } });
+    expect(row.state).toBe('succeeded');
+    expect(row.gateway_response).toMatchObject({
+      reconciliation_required: true, reconciliation_reason: 'table_overpaid',
+    });
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([paid + online, 0]);
+    const names = webhookEvents.emit.mock.calls.map(([name]) => name);
+    expect(names).not.toContain('payment.received');
+    expect(webhookEvents.emit).toHaveBeenCalledWith('table.gateway_payment_settled', expect.objectContaining({
+      table_session_id: check.sessionId, payment_id: late.id, amount: online, overpaid: true,
+    }));
+    webhookEvents.emit.mockClear();
+  });
+
   it('el total guardado quedó viejo: se actualiza con la orden bloqueada, y una cuenta saldada no se toca', async () => {
     const check = await openCheck();
     await addPayment(check.orderId, 60_000, 'succeeded');

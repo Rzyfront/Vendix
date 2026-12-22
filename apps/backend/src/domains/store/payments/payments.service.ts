@@ -202,6 +202,7 @@ import { getSettledOrderAmount } from './services/payment-validator.service';
 import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
+  formatTableMoney,
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
   staleTableOrderId,
@@ -6437,7 +6438,12 @@ export class PaymentsService {
         ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
         : hasPriorPayments && isScalarCharge
     ) {
-      rejectTableBalanceChanged(tableBalanceChangedText(owedNow), owedNow);
+      rejectTableBalanceChanged(
+        dto.expected_amount_due != null
+          ? tableBalanceChangedText(owedNow)
+          : `La mesa ya tiene pagos y solo falta ${formatTableMoney(owedNow)}. Cobra ese saldo desde la mesa.`,
+        owedNow,
+      );
     }
 
     // Same multi-tarifa validation as the regular path. `dto.items`
@@ -6556,8 +6562,9 @@ export class PaymentsService {
     const resolvedTip = resolveTip(dto, newSubtotalGross, (v) =>
       this.roundMoney(v),
     );
-    // QUI-1343 — charging what is missing keeps the tip already on the order.
-    const priorTip = hasPriorPayments
+    // QUI-1343 — the amount on the table screen already includes the tip stored
+    // on the order (also after voiding its payment): charging it keeps that tip.
+    const priorTip = hasPriorPayments || dto.expected_amount_due != null
       ? this.roundMoney(Number(session.order.tip_amount ?? 0))
       : 0;
     const tip = this.roundMoney(priorTip + resolvedTip.amount);

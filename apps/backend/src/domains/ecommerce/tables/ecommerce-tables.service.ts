@@ -1706,6 +1706,7 @@ export class EcommerceTablesService {
     currency: string,
   ): Promise<void> {
     let inProgress = 0;
+    let unverified = false;
     for (const other of others) {
       try {
         const found = await client.getTransactionsByReference(other.gateway_reference!);
@@ -1714,6 +1715,9 @@ export class EcommerceTablesService {
         );
         if (live) inProgress += Number(live.amount_in_cents ?? Number(other.amount) * 100) / 100;
       } catch (err) {
+        // Unknown is not «free»: counting it avoids charging the diner twice.
+        inProgress += Number(other.amount);
+        unverified = true;
         this.logger.warn(
           `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
         );
@@ -1722,7 +1726,9 @@ export class EcommerceTablesService {
     if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
-        `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+        unverified
+          ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
+          : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
       );
     }
   }

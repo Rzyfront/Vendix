@@ -23,13 +23,14 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
           payments: [{ state: payment.state, amount: 11900 }] })),
       },
       wallet_transactions: { findFirst: jest.fn().mockResolvedValue(null) },
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       withoutScope: () => ({ orders: { findUnique: jest.fn(async () => order) } }),
       $transaction: jest.fn((fn) => fn(tx)),
     };
     const storeRunner: any = { runInStoreContext: jest.fn((_storeId, fn) => fn()) };
-    const handler = new WebhookHandlerService(prisma, {} as any, storeRunner,
+    const handler = new WebhookHandlerService(prisma, { emit: jest.fn() } as any, storeRunner,
       {} as any, {} as any, {} as any, {} as any);
     const accounting = jest.spyOn(handler as any, 'emitPaymentReceivedAccounting').mockResolvedValue(undefined);
     const confirm = jest.spyOn(handler as any, 'confirmOrderPaid').mockResolvedValue(undefined);
@@ -212,6 +213,8 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
     const { handler, payment, tx } = make();
     Object.assign(payment, { amount: 50000, gateway_reference: 'vendix_3_12_1700000000000', gateway_response: {} });
     tx.table_sessions = { findFirst: jest.fn().mockResolvedValue(session) };
+    tx.orders.findUnique.mockResolvedValue({ grand_total: 60000, payments: [] });
+    tx.payments.findMany = jest.fn().mockResolvedValue([]);
     jest.spyOn(handler as any, 'findWompiPayment').mockResolvedValue({ ...payment });
     await handler.applyWompiTransaction({
       id: 'w-1', status: 'APPROVED', reference: payment.gateway_reference, amount_in_cents: 6000000,

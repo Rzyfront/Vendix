@@ -318,6 +318,30 @@ describe('Cuenta de mesa con promoción de producto', () => {
       expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(116800);
     });
 
+    it('anulado un pago con propina, se cobra el total mostrado y la propina sigue', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
+      await charge(payments(), { expected_amount_due: 116800 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({
+        grand_total: 116800, tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8,
+      });
+    });
+
+    it('anulado un pago con propina, la propina nueva se suma a la que ya mostraba la cuenta', async () => {
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000 });
+      await charge(payments(), { expected_amount_due: 116800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 118800, tip_amount: 7000 });
+    });
+
+    it('cobro sin el monto visto y con un pago previo: manda a cobrar desde la mesa', async () => {
+      openCheck(111800);
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue([{ id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 }]),
+      };
+      const error = await charge(payments()).catch((e: any) => e);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(JSON.stringify(error.getResponse())).toContain('Cobra ese saldo desde la mesa');
+    });
+
     it('cotiza con el cliente de la cuenta, igual que lo mostrado', async () => {
       openCheck(111800, { customer_id: 44 });
       await charge(payments(), { expected_amount_due: 111800 });
