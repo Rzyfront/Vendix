@@ -246,7 +246,7 @@ export type InputSize = 'sm' | 'md' | 'lg';
       }
 
       .help-icon:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
     `,
   ],
@@ -395,6 +395,7 @@ export class InputComponent implements ControlValueAccessor {
   get inputClasses(): string {
     // Clases base comunes
     const baseClasses = [
+      'vx-field',
       'block',
       'w-full',
       'border',

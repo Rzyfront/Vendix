@@ -855,6 +855,9 @@ jobs:
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
+          src/domains/store/payments/guards/payment-confirm.guard.spec.ts
+          src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
+          src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
           src/domains/store/tables/table-sessions.service.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
           src/common/access/home-panels.parity.spec.ts
@@ -1017,6 +1020,10 @@ jobs:
           --include='**/selector/selector.ui-scale.spec.ts'
           --include='**/store/my-notifications/my-notifications.component.spec.ts'
           --include='**/core/utils/store-scoped-cache.spec.ts'
+          --include='**/core/utils/color-contrast.spec.ts'
+          --include='**/core/services/theme.service.readable-tones.spec.ts'
+          --include='**/core/utils/marketing-surface.util.spec.ts'
+          --include='**/core/utils/keyboard-modality.util.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'
           --include='**/core/services/breadcrumb.service.org-admin.spec.ts'
@@ -1142,6 +1149,10 @@ jobs:
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts'
           --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
+          --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
+          --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
+          --include='**/ecommerce/services/table-context.service.payment.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.payment-receipt.spec.ts'
           --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
           --include='**/restaurant-ops/recipes/pages/recipe-form-page/recipe-form-page.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.component.spec.ts'

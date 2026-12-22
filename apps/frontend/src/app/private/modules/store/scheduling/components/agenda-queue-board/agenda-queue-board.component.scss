@@ -125,7 +125,7 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .aq-hero-name {
@@ -379,7 +379,7 @@
   font-weight: 700;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .aq-screen-name {

@@ -43,7 +43,7 @@ export const EDITOR_PANEL_STYLES = `
       transition: background-color 150ms, color 150ms;
     }
     .panel-toggle:hover {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: color-mix(in srgb, var(--color-primary) 10%, transparent);
     }
     .panel-rail {
@@ -66,7 +66,7 @@ export const EDITOR_PANEL_STYLES = `
         transition: border-color 150ms, color 150ms;
       }
       .panel-rail:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         border-color: color-mix(in srgb, var(--color-primary) 25%, transparent);
       }
     }

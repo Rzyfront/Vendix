@@ -220,7 +220,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
         font-weight: 600;
         letter-spacing: 0.02em;
         text-transform: uppercase;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* Chip de estado de ruta: color + punto + texto (no solo color). */
@@ -293,7 +293,7 @@ import { UiScaleService } from '../../../core/services/ui-scale.service';
       }
 
       .status-line app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         flex-shrink: 0;
       }
 

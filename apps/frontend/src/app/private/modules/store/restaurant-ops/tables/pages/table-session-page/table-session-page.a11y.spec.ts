@@ -33,6 +33,7 @@ import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '..
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
   let settings: ReturnType<typeof signal<unknown>>;
+  const permissions = signal<string[]>([]);
   let printsTickets = false;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
@@ -80,6 +81,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
 
   beforeEach(async () => {
     settings = signal<unknown>(null);
+    permissions.set(['store:payments:validate']);
     printsTickets = false;
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
@@ -100,7 +102,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` } },
-        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
+        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
@@ -236,19 +238,25 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(owing.text).toContain('Falta por cobrar');
     expect(owing.text).toContain('Pago pendiente');
 
-    // QUI-1347: el resumen con saldo, descuento y aviso no pasa de 150 px.
+    // QUI-1356: el resumen con saldo, descuento y aviso no pasa de 195 px, con cuatro casillas iguales.
     fixture.componentInstance.pendingPayments.set([{ id: 1, amount: '4000' } as PaymentPendingView]);
     fixture.componentInstance.session.update((s) => ({
       ...s!, order: { ...s!.order!, grand_total: 12345678, discount_amount: 1234567, balance_due: 11345678 },
     }));
     const host = fixture.nativeElement as HTMLElement;
-    for (const width of [360, 390, 1280]) {
+    for (const width of [360, 390, 768, 1280, 1440]) {
       host.style.display = 'block';
       host.style.width = `${width}px`;
       fixture.detectChanges();
       await fixture.whenStable();
       const summary = host.querySelector('.account-summary') as HTMLElement;
-      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(150);
+      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(193); // 195 con el borde de la tarjeta
+      const wide = host.querySelector('.tile--wide') as HTMLElement;
+      const list = host.querySelector('.account-summary__tiles') as HTMLElement;
+      expect(wide.offsetWidth).withContext(`cliente ${width}px`).toBe(list.offsetWidth);
+      const tiles = Array.from(host.querySelectorAll<HTMLElement>('.tile:not(.tile--wide)'), (tile) => tile.offsetWidth);
+      expect(tiles.length).toBe(2);
+      expect(Math.max(...tiles) - Math.min(...tiles)).withContext(`${width}px`).toBeLessThanOrEqual(1);
       expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
     }
   });
@@ -266,7 +274,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(buttons('app-button.fire-all').length).toBe(0);
   });
 
-  it('QUI-1345: el ícono de nota tiene nombre, se marca si hay nota y en mesa cerrada solo sale con nota', async () => {
+  it('QUI-1356: el botón «Nota» tiene nombre, se marca si hay nota y en mesa cerrada solo sale con nota', async () => {
     const show = async (informal_notes: string | null, closed_at: string | null) => {
       fixture.componentInstance.session.set({ ...session([]), informal_notes, closed_at });
       fixture.detectChanges();
@@ -276,6 +284,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
 
     const empty = await show(null, null);
     expect(empty?.getAttribute('aria-label')).toBe('Agregar nota a la mesa');
+    expect(empty?.textContent?.trim()).toBe('Nota');
     expect(empty?.classList).not.toContain('has-note');
     const marked = await show('Torta', null);
     expect(marked?.getAttribute('aria-label')).toBe('Ver o editar la nota de la mesa');
@@ -300,6 +309,36 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     page.pendingPayments.set([]);
     await settle();
     expect(page.isPendingPaymentsOpen()).toBeFalse();
+  });
+
+  it('QUI-1351: el mesero ve el pago y su comprobante con «Lo confirma caja»; quien maneja caja ve «Confirmar»', async () => {
+    const page = fixture.componentInstance;
+    const row = () => fixture.nativeElement.querySelector('.pending-payment-row') as HTMLElement;
+    const settle = async () => { fixture.detectChanges(); await fixture.whenStable(); };
+    await render([item(1, true)]);
+    page.pendingPayments.set([{ id: 1, order_id: 30, amount: '20000', state: 'pending' } as PaymentPendingView]);
+    await settle();
+    expect(row().textContent).toContain('Confirmar');
+
+    permissions.set(['store:table_sessions:update', 'store:orders:update']);
+    await settle();
+    expect(row().textContent).toContain('Lo confirma caja');
+    expect(row().querySelector('app-button')).toBeNull();
+    expect(row().querySelector('app-payment-receipt-control')).not.toBeNull();
+  });
+
+  it('QUI-1351: con el pago ya confirmado queda dónde subir su comprobante, también con la mesa cerrada', async () => {
+    const page = fixture.componentInstance;
+    await render([item(1, true)]);
+    page.session.update((s) => ({ ...s!, closed_at: '2026-12-22T10:00:00Z' }));
+    page.receivedPayments.set([{ id: 1, order_id: 30, amount: '20000', state: 'succeeded' } as PaymentPendingView]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const notice = fixture.nativeElement.querySelector('.pending-payments-notice') as HTMLButtonElement;
+    expect(notice.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 pago recibido');
+    const received = fixture.nativeElement.querySelector('[data-testid="received-payments"]') as HTMLElement;
+    expect(received.querySelector('app-payment-receipt-control')).not.toBeNull();
+    expect(received.textContent).not.toContain('Confirmar');
   });
 
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {

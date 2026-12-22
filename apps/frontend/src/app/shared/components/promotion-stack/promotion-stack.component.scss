@@ -117,7 +117,7 @@
 }
 
 .promotion-stack__card-icon {
-  color: var(--color-primary, #2563eb);
+  color: var(--vx-primary-text, var(--color-primary, #2563eb));
   flex-shrink: 0;
 }
 

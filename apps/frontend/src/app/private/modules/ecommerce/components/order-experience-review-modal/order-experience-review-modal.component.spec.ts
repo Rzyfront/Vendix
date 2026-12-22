@@ -39,6 +39,14 @@ describe('OrderExperienceReviewModalComponent — opciones rápidas y estrellas'
   };
   const star = (n: number) => root().querySelectorAll<HTMLButtonElement>('.star-btn')[n - 1];
 
+  it('la opción elegida usa la letra calculada sobre el color de marca', async () => {
+    root().style.setProperty('--color-primary', '#facc15');
+    root().style.setProperty('--color-text-on-primary', '#0f172a');
+    await tap(chips()[0]);
+
+    expect(getComputedStyle(chips()[0]).color).toBe('rgb(15, 23, 42)');
+  });
+
   it('ordena las opciones de difícil a súper fácil', () => {
     expect(chips().map((c) => c.textContent?.trim())).toEqual([
       'Fue difícil comprar',

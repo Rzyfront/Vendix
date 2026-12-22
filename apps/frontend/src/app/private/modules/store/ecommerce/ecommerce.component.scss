@@ -183,7 +183,7 @@
       width: 24px;
       height: 24px;
       background: var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
       border-radius: 50%;
       font-size: 0.875rem;
       font-weight: 700;
@@ -211,7 +211,7 @@
 
         &::before {
           content: '✓';
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           font-weight: 700;
           flex-shrink: 0;
         }
@@ -560,7 +560,7 @@
 
     &:hover {
       border-color: var(--color-primary);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: var(--color-primary-light);
     }
 
@@ -717,7 +717,7 @@
     &.btn-primary {
       background: var(--color-primary);
       border: 2px solid var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
 
       &:hover:not(:disabled) {
         background: var(--color-primary-dark);

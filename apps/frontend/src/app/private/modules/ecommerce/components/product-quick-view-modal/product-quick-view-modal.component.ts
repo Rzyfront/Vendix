@@ -153,7 +153,7 @@ import {
                     Total por {{ quantity() }} {{ quantity() === 1 ? (selectedPresentation()?.name || 'unidad') : (selectedPresentation()?.name ? quantity() + ' ' + selectedPresentation()?.name : 'unidades') }}:
                   </span>
                   <div class="flex items-baseline gap-2">
-                    <span class="text-lg font-bold text-primary dark:text-primary-light">
+                    <span class="text-lg font-bold text-[color:var(--vx-primary-text,var(--color-primary))]">
                       {{ totalFinalPrice() | currency }}
                     </span>
                     @if (hasActiveDiscount()) {
@@ -496,7 +496,7 @@ import {
         padding: 0.2rem 0.5rem;
         border-radius: 999px;
         background: var(--color-success-light);
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         font-size: var(--fs-xs);
         font-weight: var(--fw-bold);
         line-height: 1;
@@ -549,13 +549,13 @@ import {
 
       &:hover:not(:disabled) {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       &.selected {
         border-color: var(--color-primary);
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       &.out-of-stock {
@@ -592,7 +592,7 @@ import {
       }
 
       .in-stock {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
 
       .low-stock {
@@ -658,7 +658,7 @@ import {
       justify-content: center;
       gap: 0.5rem;
       padding: 0.75rem;
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-size: var(--fs-sm);
       font-weight: var(--fw-medium);
       text-decoration: none;

@@ -1171,7 +1171,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       }
 
       :host ::ng-deep .cart-stepper-sm app-quantity-control .qc-wrapper > div {
-        background-color: #fff;
+        background-color: var(--vx-paper, #fff);
         border-color: var(--color-border);
       }
 
@@ -1242,7 +1242,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         height: 36px;
         border: none;
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         cursor: pointer;
         border-radius: 8px;
         transition: background 0.2s ease;
@@ -1266,7 +1266,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .item-count {
         font-size: 13px;
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .header-actions {
@@ -1314,7 +1314,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .note-btn.active {
         background: rgba(var(--color-primary-rgb), 0.1);
         border-color: rgba(var(--color-primary-rgb), 0.25);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .note-btn:hover:not(:disabled) {
@@ -1324,7 +1324,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .print-btn {
         background: rgba(var(--color-primary-rgb), 0.08);
         border-color: rgba(var(--color-primary-rgb), 0.2);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         padding: 0 8px;
       }
 
@@ -1365,7 +1365,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         border-radius: 50%;
         background: rgba(var(--color-primary-rgb), 0.12);
         border: 1px solid rgba(var(--color-primary-rgb), 0.25);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 11px;
         font-weight: 700;
         display: flex;
@@ -1428,8 +1428,8 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       }
 
       .customer-action-icon-btn:hover {
-        background: #ffffff;
-        color: var(--color-primary);
+        background: var(--vx-paper, #ffffff);
+        color: var(--vx-primary-text, var(--color-primary));
         box-shadow: 0 1px 2px rgba(0,0,0,0.05);
       }
 
@@ -1448,7 +1448,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         border: 1.5px dashed rgba(var(--color-primary-rgb), 0.35);
         border-radius: 12px;
         background: rgba(var(--color-primary-rgb), 0.04);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 13px;
         font-weight: 600;
         cursor: pointer;
@@ -1510,7 +1510,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         border: 1px solid rgba(var(--color-primary-rgb), 0.28);
         border-radius: 12px;
         background: rgba(var(--color-primary-rgb), 0.08);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 14px;
         font-weight: 700;
         display: inline-flex;
@@ -1684,12 +1684,12 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
 
       .item-tier-badge {
         background: rgba(var(--color-primary-rgb), 0.12);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .item-package-badge {
         background: rgba(var(--color-primary-rgb), 0.1);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 600;
       }
 
@@ -1705,7 +1705,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         font-size: 11px;
         font-weight: 600;
         background: rgba(var(--color-primary-rgb), 0.1);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .weight-badge-mobile {
@@ -1729,13 +1729,13 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         font-size: 10px;
         font-weight: 500;
         line-height: 1;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .weight-value {
         font-size: 13px;
         font-weight: 700;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .remove-btn {
@@ -1773,7 +1773,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .item-total {
         font-size: 15px;
         font-weight: 700;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         line-height: 1;
       }
 
@@ -1792,7 +1792,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         border: 1px solid rgba(var(--color-primary-rgb), 0.24);
         border-radius: 10px;
         background: rgba(var(--color-primary-rgb), 0.08);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -1822,7 +1822,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         border: 1.5px dashed rgba(var(--color-primary-rgb), 0.35);
         border-radius: 12px;
         background: rgba(var(--color-primary-rgb), 0.04);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 13px;
         font-weight: 600;
         cursor: pointer;
@@ -1832,7 +1832,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
 
       .dashed-custom-item-btn:hover {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb), 0.08);
       }
 
@@ -1902,7 +1902,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         gap: 4px;
         font-size: 11px;
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text-strong, var(--color-primary));
         background: transparent;
         border: none;
         padding: 0;
@@ -1919,7 +1919,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .summary-total-amount {
         font-size: 22px;
         font-weight: 900;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         letter-spacing: -0.02em;
         line-height: 1;
         flex-shrink: 0;
@@ -1977,7 +1977,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .client-btn {
         background: rgba(var(--color-primary-rgb), 0.08);
         border: 1px solid rgba(var(--color-primary-rgb), 0.25);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 13px;
         font-weight: 600;
         padding: 0 10px;
@@ -2000,7 +2000,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
       .save-btn:hover:not(:disabled) {
         background: rgba(var(--color-primary-rgb), 0.06);
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .checkout-btn {

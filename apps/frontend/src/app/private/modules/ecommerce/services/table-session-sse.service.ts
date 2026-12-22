@@ -8,7 +8,7 @@ import {
   untracked,
 } from '@angular/core';
 import { environment } from '../../../../../environments/environment';
-import { TableContextService } from './table-context.service';
+import { TableBill, TableContextService } from './table-context.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 
 /**
@@ -291,7 +291,7 @@ export class TableSessionSseService {
         // so the "Mi cuenta" modal reflects new items without a manual
         // refetch. `guest_count` is also seedable from the snapshot.
         if (parsed.bill) {
-          this.tableContext.bill.set(parsed.bill as never);
+          this.tableContext.applyBill(parsed.bill as TableBill);
         }
         const guestCount = (parsed as { guest_count?: unknown }).guest_count;
         if (typeof guestCount === 'number') {
@@ -440,6 +440,13 @@ export class TableSessionSseService {
           });
           this.tableContext.paymentPending.set(null);
         }
+        return;
+      }
+
+      case 'session_paid': {
+        this.tableContext.applySessionPaid();
+        // La cuenta se vuelve a leer: trae lo pagado y el saldo exactos.
+        this.billLastUpdated.set(Date.now());
         return;
       }
 

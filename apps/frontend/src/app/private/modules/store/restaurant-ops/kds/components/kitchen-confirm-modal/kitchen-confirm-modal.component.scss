@@ -249,7 +249,7 @@
   border: 1px solid var(--color-primary, #3b82f6);
   border-radius: 0.25rem;
   background: var(--color-primary, #3b82f6);
-  color: #fff;
+  color: var(--color-text-on-primary, #fff);
   cursor: pointer;
   padding: 0;
 
@@ -340,6 +340,6 @@
   &.is-on {
     background: var(--color-primary, #3b82f6);
     border-color: var(--color-primary, #3b82f6);
-    color: #fff;
+    color: var(--color-text-on-primary, #fff);
   }
 }

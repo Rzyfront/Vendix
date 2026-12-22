@@ -5,6 +5,7 @@ import {
   Logger,
   ConflictException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { assertNoActiveFinancialSplit } from '../../store/orders/shared/financial-split-policy';
 import { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
@@ -27,6 +28,8 @@ import { PaymentEncryptionService } from '../../store/payments/services/payment-
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
+import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
 import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
@@ -212,6 +215,11 @@ export interface BillView {
   total_paid: number;
   /** Outstanding amount the diner still owes (`grand_total − total_paid`). */
   balance_due: number;
+  /**
+   * QUI-1351 — manual payments still waiting for the cash register, so the diner
+   * can attach the receipt after reloading the page. Never the file itself.
+   */
+  pending_payments: DinerPendingPayment[];
   currency: string;
   /**
    * C.7 (ADR-12) — gate fiscal del documento, resuelto por
@@ -223,6 +231,20 @@ export interface BillView {
    */
   prints_vat_breakdown: boolean;
 }
+
+export interface DinerPendingPayment {
+  payment_id: number;
+  amount: number;
+  method_type: string;
+  has_receipt: boolean;
+}
+
+/** QUI-1351 — métodos que confirma el personal y admiten comprobante. */
+const MANUAL_TABLE_METHODS = ['cash', 'bank_transfer', 'card'] as const;
+
+/** Intentos de subir comprobante por cuenta de mesa y ventana de tiempo. */
+const DINER_RECEIPT_MAX_ATTEMPTS = 10;
+const DINER_RECEIPT_WINDOW_SECONDS = 60 * 60;
 
 /** QUI-1343 — what `dinerPaidAmount` reads from the order. */
 const DINER_PAID_SELECT = {
@@ -335,6 +357,8 @@ export class EcommerceTablesService {
     private readonly s3Service: S3Service,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly webhookHandler: WebhookHandlerService,
+    private readonly receiptUploads: PaymentReceiptUploadService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   // ------------------------------------------------------------- settings
@@ -991,7 +1015,10 @@ export class EcommerceTablesService {
     const { table, session } = await this.resolveActiveSessionByToken(token);
 
     // Reuse the store-scoped session view for the projected items/totals.
-    const view = await this.tableSessionsService.findOne(session.id);
+    // Its line photos are not used here: the diner lines below sign their own.
+    const view = await this.tableSessionsService.findOne(session.id, {
+      signImages: false,
+    });
     const order = view.order;
 
     // `findOne` intentionally omits currency; read it cheaply from the
@@ -1030,9 +1057,9 @@ export class EcommerceTablesService {
       orderRow?.stores,
     );
 
-    // Diner-safe line projection. `findOne` (the staff session view) does NOT
-    // carry per-item images, and we must not enrich that shared view. Instead
-    // read the order's lines directly with a lightweight, image-only include.
+    // Diner-safe line projection: instead of trimming `findOne` (the staff
+    // session view), read the order's lines directly with only what the diner
+    // may see, photo included.
     // `this.prisma` (StorePrismaService) scopes `order_items` relationally via
     // `orders.store_id`, and the `order_id` was already resolved from a
     // store-scoped table + active-session lookup — so this stays tenant-safe.
@@ -1178,6 +1205,7 @@ export class EcommerceTablesService {
       grand_total: Number(order?.grand_total ?? 0),
       total_paid: totalPaid,
       balance_due: balanceDue,
+      pending_payments: await this.listDinerPendingPayments(session.order_id, balanceDue),
       suggested_tip: suggestedTip,
       currency: orderRow?.currency ?? 'COP',
       prints_vat_breakdown: printsVatBreakdown,
@@ -1568,12 +1596,19 @@ export class EcommerceTablesService {
           table_id: table.id,
           table_name: table.name,
           table_session_id: session.id,
+          order_id: session.order_id,
           payment_id: payment.id,
           method_type: methodType,
           amount,
           payment_reference: dto.payment_reference ?? null,
         },
       );
+
+      // Mesa y detalle de la orden abiertos en la tienda recargan sus pagos.
+      this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, {
+        store_id,
+        order_id: session.order_id,
+      });
 
       return { payment_id: payment.id, state: 'pending' };
     }
@@ -1704,6 +1739,98 @@ export class EcommerceTablesService {
       ErrorCodes.PAY_METHOD_DISABLED_001,
       `Método de pago "${methodType}" no soportado en cobro de mesa`,
     );
+  }
+
+  /**
+   * QUI-1351 — el comensal adjunta la foto del comprobante de un pago de SU mesa
+   * mientras siga pendiente. Subirlo no confirma nada: eso lo hace caja. La
+   * respuesta no trae enlace al archivo: quien escanee el QR después no lo ve.
+   */
+  async uploadPaymentReceipt(
+    token: string,
+    paymentId: number,
+    file: Express.Multer.File | undefined,
+  ): Promise<{ payment_id: number; has_receipt: true }> {
+    const { store_id, session } = await this.resolveActiveSessionByToken(token);
+    const { enable_table_checkout } = await this.getQrSettings();
+    if (!enable_table_checkout) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_INVALID_STATUS,
+        'El cobro desde la mesa está deshabilitado. Muéstrale el comprobante al personal.',
+      );
+    }
+    const payment = await this.prisma.payments.findFirst({
+      where: {
+        id: paymentId,
+        order_id: session.order_id,
+        financial_account_id: null,
+        store_payment_method: {
+          system_payment_method: { type: { in: [...MANUAL_TABLE_METHODS] } },
+        },
+      },
+      select: { id: true, state: true },
+    });
+    if (!payment) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
+    if (payment.state !== 'pending') {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_NOT_PENDING);
+    }
+    await this.assertDinerReceiptAttempts(store_id, session.id);
+    await this.receiptUploads.uploadForDiner(session.order_id, payment.id, file);
+    return { payment_id: payment.id, has_receipt: true };
+  }
+
+  /** Los que ya no caben en lo que falta por pagar no se podrían confirmar: no se esperan. */
+  private async listDinerPendingPayments(
+    orderId: number,
+    balanceDue: number,
+  ): Promise<DinerPendingPayment[]> {
+    const rows = await this.prisma.payments.findMany({
+      where: {
+        order_id: orderId,
+        state: 'pending',
+        financial_account_id: null,
+        store_payment_method: {
+          system_payment_method: { type: { in: [...MANUAL_TABLE_METHODS] } },
+        },
+      },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        amount: true,
+        receipt_s3_key: true,
+        store_payment_method: {
+          select: { system_payment_method: { select: { type: true } } },
+        },
+      },
+    });
+    return rows.filter((row) => Number(row.amount) <= balanceDue + 0.01).map((row) => ({
+      payment_id: row.id,
+      amount: Number(row.amount),
+      method_type: row.store_payment_method?.system_payment_method?.type ?? '',
+      has_receipt: !!row.receipt_s3_key,
+    }));
+  }
+
+  /**
+   * Tope por cuenta de mesa. La hora corre desde el primer intento: insistir no
+   * la alarga. Si Redis falla, no se bloquea al comensal.
+   */
+  private async assertDinerReceiptAttempts(storeId: number, sessionId: number): Promise<void> {
+    const key = `table-receipt:${storeId}:${sessionId}`;
+    let attempts = 0;
+    try {
+      const replies = await this.redis
+        .multi()
+        .set(key, 0, 'EX', DINER_RECEIPT_WINDOW_SECONDS, 'NX')
+        .incr(key)
+        .exec();
+      attempts = Number(replies?.[1]?.[1] ?? 0);
+    } catch (error) {
+      this.logger.warn(`diner receipt limit unavailable: ${(error as Error)?.message}`);
+    }
+    if (attempts > DINER_RECEIPT_MAX_ATTEMPTS) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_RECEIPT_DINER_LIMIT);
+    }
   }
 
   /**

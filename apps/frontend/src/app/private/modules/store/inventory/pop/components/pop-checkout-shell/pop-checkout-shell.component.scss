@@ -67,7 +67,7 @@
 .footer-total-amount {
   font-size: 20px;
   font-weight: 700;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .footer-actions {

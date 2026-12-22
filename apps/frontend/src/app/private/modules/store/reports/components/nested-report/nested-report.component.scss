@@ -44,7 +44,7 @@
 
     .section-total {
       font-weight: var(--fw-bold, 700);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 

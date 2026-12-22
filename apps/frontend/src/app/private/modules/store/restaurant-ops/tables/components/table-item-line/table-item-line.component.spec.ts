@@ -37,6 +37,25 @@ describe('TableItemLineComponent (QUI-1346)', () => {
     }
   });
 
+  it('QUI-1356: foto con la cantidad encima; sin foto o si no carga, el ícono; sin dato, no reserva lugar', () => {
+    const photo = () => host().querySelector('.line__photo');
+    const image = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+    render({ line: { lead: '2×', name: 'Sopa', image } });
+    expect(photo()?.querySelector('img')?.getAttribute('src')).toBe(image);
+    expect(photo()?.textContent).toContain('2×');
+
+    photo()?.querySelector('img')?.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(photo()?.querySelector('img')).toBeNull();
+    expect(photo()?.querySelector('app-icon')).not.toBeNull();
+
+    render({ line: { lead: '2×', name: 'Sopa', image: null } });
+    expect(photo()?.querySelector('app-icon')).not.toBeNull();
+    render({ line: { lead: '50 %', name: 'Sopa' } });
+    expect(photo()).toBeNull();
+    expect(text()).toContain('50 %');
+  });
+
   it('el tiempo de un plato demorado se destaca y se anuncia', () => {
     const status = { label: 'En preparación', variant: 'warning', icon: 'chef-hat', ticketNumber: 12, elapsed: '28 min' };
     render({ line: { lead: '1×', name: 'Sopa', status } });
@@ -50,9 +69,15 @@ describe('TableItemLineComponent (QUI-1346)', () => {
       line: { lead: '2×', name: 'Hamburguesa doble con queso', total: 24000, status: { label: 'En preparación', variant: 'warning', icon: 'chef-hat', ticketNumber: 12, elapsed: '28 min' } },
       noteEditable: true, action: { label: 'Enviar', labelRest: 'a cocina', icon: 'flame', tone: 'warning' }, remove: { ariaLabel: 'Eliminar' },
     });
-    for (const rem of [34, 44, 46, 50, 55, 56, 70]) {
-      host().style.width = `${rem}rem`;
-      expect(host().querySelector<HTMLElement>('.line__main')!.offsetWidth).withContext(`${rem}rem`).toBeGreaterThanOrEqual(200);
+    // Con el dedo los botones miden 44 px reales y le quitan ancho al nombre.
+    host().style.maxWidth = 'none';
+    for (const touch of ['0px', '44px']) {
+      host().style.setProperty('--ui-touch-min', touch);
+      for (const rem of [34, 39.9, 40, 44, 46, 49.9, 50, 55, 56, 59.9, 60, 70]) {
+        host().style.width = `${rem}rem`;
+        expect(host().offsetWidth).toBeCloseTo(rem * 16, -1);
+        expect(host().querySelector<HTMLElement>('.line__main')!.offsetWidth).withContext(`${rem}rem, táctil ${touch}`).toBeGreaterThanOrEqual(200);
+      }
     }
   });
 

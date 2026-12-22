@@ -33,7 +33,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
 
     .logo-text {
       margin: 0;
@@ -121,10 +121,10 @@
 
   &:hover {
     background: rgba(0, 0, 0, 0.05);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -133,7 +133,7 @@
     top: 0.25rem;
     right: 0.25rem;
     background: var(--color-primary);
-    color: white;
+    color: var(--color-text-on-primary);
     font-size: 0.65rem;
     font-weight: 700;
     min-width: 1rem;
@@ -191,7 +191,7 @@
 
     &:hover {
       background: var(--color-background);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 }
@@ -412,7 +412,7 @@
 .current-price {
   font-size: var(--fs-xl);
   font-weight: var(--fw-bold);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .original-price {
@@ -587,7 +587,7 @@
 
 .storefront-footer {
   background: var(--color-text-primary);
-  color: var(--color-text-on-primary);
+  color: var(--vx-paper, var(--color-text-on-primary));
   margin-top: 4rem;
 }
 

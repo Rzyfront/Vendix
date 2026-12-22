@@ -36,6 +36,7 @@
   background-color: var(--color-surface);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
+  box-shadow: var(--vx-control-shadow, none);
   transition: all var(--transition-fast) ease;
 
   @media (min-width: 640px) {
@@ -85,7 +86,7 @@
 
   // Tinted, not filled (Soft UI): same accent the item had inside the menu
   &.single-action-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.25);
     background-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.1);
 
@@ -126,7 +127,7 @@
     justify-content: center;
     background-color: var(--color-surface);
     border-color: var(--color-primary);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     border-radius: 0.75rem; // 12px - matches inputsearch modern-border-radius
 
     &.actions-trigger {
@@ -497,7 +498,7 @@
   }
 
   &.action-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
 
     &:hover:not(:disabled) {
       background-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.08);

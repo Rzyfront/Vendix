@@ -67,14 +67,14 @@
   border: 1px dashed var(--color-primary);
   border-radius: var(--radius-md, 8px);
   background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface));
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-weight: 600;
   transition:
     background-color 0.15s ease,
     border-style 0.15s ease;
 
   .section-title {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     font-weight: 600;
   }
 
@@ -114,7 +114,7 @@
   place-items: center;
   border-radius: 50%;
   background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 /* Prominent total */
@@ -130,7 +130,7 @@
 .total-amount {
   font-size: 24px;
   font-weight: 700;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   margin: 4px 0 0 0;
 }
 
@@ -263,7 +263,7 @@
 
 .tab-btn.active {
   background: var(--color-surface);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   /* Sombra sutil — neutral-rgb adapta a light/dark */
   box-shadow: 0 1px 3px rgba(var(--color-neutral-900-rgb), 0.08);
 }
@@ -291,13 +291,13 @@
 
 .payment-method-btn:hover {
   border-color: var(--color-primary);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .payment-method-btn.selected {
   border: 2px solid var(--color-primary);
   background: rgba(var(--color-primary-rgb), 0.05);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .method-name {
@@ -335,7 +335,7 @@
   background: var(--color-surface);
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
   transition: border-color 0.2s;
 }
@@ -521,7 +521,7 @@
   }
 
   .pc-section-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     flex-shrink: 0;
   }
 
@@ -605,7 +605,7 @@
   .pc-option-row.selected .pc-option-icon,
   .pc-option-row.selected .pc-option-title,
   .pc-option-row.selected .pc-option-desc {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   .pc-option-radio {
@@ -666,11 +666,11 @@
     border-width: 1.5px;
     border-color: var(--color-primary);
     background: rgba(var(--color-success-rgb), 0.15);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   .payment-method-btn.selected .method-name {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   /* Banner informativo bajo el grid (superficie tenue + texto secundario). */
@@ -784,13 +784,13 @@
   .pc-change-label {
     font-size: 14px;
     font-weight: 600;
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   .pc-change-amount {
     font-size: 24px;
     font-weight: 700;
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -896,7 +896,7 @@
       var(--color-surface)
     );
     border-color: var(--color-primary);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -990,7 +990,7 @@
       var(--color-surface)
     );
     border-color: var(--color-primary);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -1112,7 +1112,7 @@
   background: transparent;
   font-size: 13px;
   font-weight: 600;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
   transition: border-color 0.2s;
 
@@ -1260,7 +1260,7 @@
 
 .pf-tip-chip-icon {
   flex: 0 0 auto;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .pf-tip-chip-check {
@@ -1331,7 +1331,7 @@
   &:hover,
   &.is-on {
     border-color: var(--color-primary);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   &.is-on {
@@ -1438,7 +1438,7 @@
   &.is-on {
     border: 1.5px solid var(--color-primary);
     background: rgba(var(--color-primary-rgb), 0.1);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     font-weight: 600;
   }
 
@@ -1559,7 +1559,7 @@
   b {
     font-size: 34px;
     line-height: 1.1;
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   @media (max-width: 640px) {
@@ -1599,7 +1599,7 @@
   &--ok {
     border-color: rgba(var(--color-primary-rgb), 0.35);
     background: rgba(var(--color-primary-rgb), 0.1);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
   &--err {
     border-color: rgba(var(--color-destructive-rgb), 0.45);
@@ -1701,7 +1701,7 @@
   }
   &--ok {
     background: rgba(var(--color-primary-rgb), 0.1);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
   &--err {
     background: rgba(var(--color-destructive-rgb), 0.1);

@@ -530,6 +530,7 @@ export class SelectorComponent implements ControlValueAccessor {
 
   get selectClasses(): string {
     const baseClasses = [
+      'vx-field',
       'appearance-none',
       'block',
       'w-full',

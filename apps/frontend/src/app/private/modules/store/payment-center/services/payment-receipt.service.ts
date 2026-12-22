@@ -20,6 +20,15 @@ export interface StoreReceiptUploadResult {
   };
 }
 
+/** Enlace temporal del comprobante (`GET …/receipt-url`, 5 minutos). */
+export interface PaymentReceiptLink {
+  url: string;
+  download_url?: string | null;
+  content_type?: string | null;
+  uploaded_at?: string | null;
+  uploaded_by?: string | null;
+}
+
 /** Dónde se sube: desde la orden (pago de esa orden) o desde Pagos (ref). */
 export type ReceiptUploadTarget =
   | { kind: 'order'; orderId: number; paymentId: number }
@@ -42,5 +51,11 @@ export class PaymentReceiptService {
         ? `${this.api}/orders/${target.orderId}/payments/${target.paymentId}/receipt`
         : `${this.api}/payment-center/payments/${encodeURIComponent(target.ref)}/receipt`;
     return this.http.post<{ data: StoreReceiptUploadResult }>(url, form).pipe(map((r) => r.data));
+  }
+
+  getLink(orderId: number, paymentId: number): Observable<PaymentReceiptLink> {
+    return this.http
+      .get<{ data: PaymentReceiptLink }>(`${this.api}/orders/${orderId}/payments/${paymentId}/receipt-url`)
+      .pipe(map((r) => r.data));
   }
 }

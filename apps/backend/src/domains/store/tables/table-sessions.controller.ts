@@ -38,6 +38,7 @@ import {
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
+import { PaymentConfirmGuard } from '../payments/guards/payment-confirm.guard';
 import { IndustryModuleGuard } from '../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../common/decorators/industry-module.decorator';
 
@@ -118,7 +119,9 @@ export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
  * Permission policy:
  *   - GET detail  → store:table_sessions:read
  *   - POST open   → store:table_sessions:create
- *   - POST add-items / PATCH customer / close / confirm payment / transfer → store:table_sessions:update
+ *   - POST add-items / PATCH customer / close / transfer → store:table_sessions:update
+ *   - POST confirm payment → además exige manejar caja o validar pagos
+ *     (`PaymentConfirmGuard`, QUI-1351)
  *   - GET pending payments → store:table_sessions:read
  *
  * Error handling: handlers do NOT catch-and-return. Business errors are
@@ -534,6 +537,17 @@ export class TableSessionsController {
   }
 
   /**
+   * QUI-1351 — pending AND already received payments of the check, with their
+   * receipt (who uploaded it and when), so it can be attached afterwards.
+   */
+  @Get(':id/payments')
+  @Permissions('store:table_sessions:read')
+  async listPayments(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.tableSessionsService.listPayments(id);
+    return this.responseService.success(result, 'Pagos de la sesión');
+  }
+
+  /**
    * Staff-side confirmation of a pending table-session payment.
    * POST /api/store/table-sessions/:id/payments/:paymentId/confirm
    *
@@ -548,12 +562,15 @@ export class TableSessionsController {
    * payments are finalized by the gateway webhook and MUST NOT be
    * re-confirmed by staff — attempting so returns PAY_METHOD_DISABLED_001.
    *
+   * QUI-1351: only whoever validates payments or handles the cash register
+   * (plus owner/admin) confirms; a waiter gets a clear 403.
+   *
    * The session REMAINS OPEN — staff can confirm multiple payments in
    * sequence until the order's grand_total is fully covered. Session /
    * table closure happens via the existing close-out paths.
    */
   @Post(':id/payments/:paymentId/confirm')
-  @Permissions('store:table_sessions:update')
+  @UseGuards(PaymentConfirmGuard)
   async confirmPayment(
     @Param('id', ParseIntPipe) id: number,
     @Param('paymentId', ParseIntPipe) paymentId: number,

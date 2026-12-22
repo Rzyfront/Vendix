@@ -191,7 +191,7 @@ import {
       }
 
       .su-chip.selected .su-price {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .su-compare {

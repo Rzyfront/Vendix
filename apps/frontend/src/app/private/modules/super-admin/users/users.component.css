@@ -130,7 +130,7 @@
 
 .status-badge.active {
   background-color: rgba(126, 215, 165, 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .status-badge.inactive {

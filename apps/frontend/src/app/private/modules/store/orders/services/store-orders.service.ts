@@ -1018,6 +1018,7 @@ export class StoreOrdersService {
     expires_at: string;
     content_type?: string | null;
     uploaded_at?: string | null;
+    uploaded_by?: string | null;
   }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/payments/${paymentId}/receipt-url`;
     return this.http.get<any>(url).pipe(

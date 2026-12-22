@@ -230,6 +230,8 @@ export interface TableSessionOrderItem {
   product_variant_id: number | null;
   variant_label: string | null;
   product_name: string;
+  /** QUI-1356 — foto firmada (variante o producto). Opcional: servidor sin actualizar. */
+  image_url?: string | null;
   quantity: number;
   unit_price: number | string;
   total_price: number | string;
@@ -532,6 +534,10 @@ export interface SplitAccountPayment {
   created_at: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
+  /** QUI-1351 — comprobante de este pago. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | null;
+  receipt_uploaded_by?: string | null;
 }
 
 export type SplitResultMode = 'equal' | 'custom' | 'items';
@@ -581,6 +587,9 @@ export interface SplitSourceItem {
   total_price?: string | number | null;
   unit_price?: string | number | null;
   variant_name?: string | null;
+  image_url?: string | null;
+  variant_image_url?: string | null;
+  products?: { image_url?: string | null } | null;
 }
 
 export interface SplitPaymentNextAction { type?: string; url?: string; message?: string; }
@@ -739,8 +748,12 @@ export interface PaymentPendingView {
   /** Total amount the diner paid (manual methods only). */
   amount: number | string;
   currency: string;
-  /** Always 'pending' — terminal rows are filtered out by the service. */
-  state: 'pending';
+  /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
+  state: string;
+  /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | Date | null;
+  receipt_uploaded_by?: string | null;
   created_at: string | Date;
   /** Gateway reference (e.g. cash voucher id, transfer reference). */
   transaction_id: string | null;

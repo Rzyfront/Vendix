@@ -1,6 +1,8 @@
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { LineServicePhase } from '../../../kds/utils/order-item-service-state.util';
+import { TableItemLineComponent, TableItemLineView } from '../table-item-line/table-item-line.component';
 import { GroupedTableItem, REGROUP_DELAY_MS, TableItemGroupsComponent } from './table-item-groups.component';
 
 @Component({
@@ -16,6 +18,53 @@ import { GroupedTableItem, REGROUP_DELAY_MS, TableItemGroupsComponent } from './
 class HostComponent {
   readonly items = signal<GroupedTableItem<string>[]>([]);
 }
+
+@Component({
+  standalone: true,
+  imports: [TableItemGroupsComponent, TableItemLineComponent],
+  template: `
+    <app-table-item-groups [items]="items">
+      <ng-template #line let-view>
+        <app-table-item-line [line]="view" [noteEditable]="true" [action]="{ label: 'Entregar', icon: 'check', tone: 'strong' }" [remove]="{ ariaLabel: 'Eliminar' }" />
+      </ng-template>
+    </app-table-item-groups>`,
+})
+class ColumnsHostComponent {
+  readonly items: GroupedTableItem<TableItemLineView>[] = [{
+    id: 1, phase: 'to_deliver',
+    item: { lead: '2×', name: 'Sopa', image: null, total: 24000, status: { label: 'Listo', variant: 'success', icon: 'check' } },
+  }];
+}
+
+it('TableItemGroupsComponent (QUI-1356): el encabezado sigue las columnas de las líneas en cada corte', () => {
+  TestBed.configureTestingModule({
+    imports: [ColumnsHostComponent],
+    providers: [
+      provideZonelessChangeDetection(),
+      { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${v}` } },
+    ],
+  });
+  const fixture = TestBed.createComponent(ColumnsHostComponent);
+  fixture.detectChanges();
+  const host = fixture.nativeElement as HTMLElement;
+  const box = (selector: string) => host.querySelector(selector)!.getBoundingClientRect();
+  host.style.display = 'block';
+  host.style.maxWidth = 'none';
+  for (const rem of [40, 49.9, 50, 59.9, 60, 70]) {
+    host.style.width = `${rem}rem`;
+    const at = `${rem}rem`;
+    expect(box('.head span:nth-child(3)').right).withContext(at).toBeCloseTo(box('.line__money').right, 0);
+    expect(box('.head span:nth-child(4)').right).withContext(at).toBeCloseTo(box('.line__actions').right, 0);
+    const [head, status, name] = [box('.head__center'), box('.line__status'), box('.line__main')];
+    if (rem < 50) {
+      expect(head.width).withContext(at).toBe(0);
+      expect(status.top).withContext(at).toBeGreaterThanOrEqual(name.bottom);
+    } else {
+      expect(head.left).withContext(at).toBeCloseTo(status.left, 0);
+      expect(head.right).withContext(at).toBeCloseTo(status.right, 0);
+    }
+  }
+});
 
 describe('TableItemGroupsComponent (QUI-1346)', () => {
   let fixture: ComponentFixture<HostComponent>;

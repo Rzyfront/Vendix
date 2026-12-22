@@ -242,7 +242,7 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
         gap: 2px;
         font-size: var(--fs-xs, 12px);
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .cart-bar__cta {
@@ -311,7 +311,7 @@ import { OrderDetailSheetComponent } from '../order-detail-sheet/order-detail-sh
         border: 1px solid var(--color-border);
         border-radius: var(--radius-lg, 12px);
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         cursor: pointer;
       }
 

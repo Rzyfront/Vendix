@@ -162,7 +162,7 @@ export interface FulfillmentSlotValue {
       .fsp__slot--selected {
         border-color: var(--color-primary);
         background: var(--color-primary-light);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .fsp__day:disabled,
       .fsp__slot:disabled {
