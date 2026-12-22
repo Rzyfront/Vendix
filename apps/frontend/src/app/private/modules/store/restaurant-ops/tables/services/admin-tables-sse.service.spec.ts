@@ -7,11 +7,14 @@ import { TablesService } from './tables.service';
 describe('AdminTablesSseService paid-session projection', () => {
   let service: AdminTablesSseService;
   let applyEvent: (event: AdminTablesEvent) => void;
+  const getFloorMap = jasmine.createSpy('getFloorMap');
 
   beforeEach(() => {
+    getFloorMap.calls.reset();
+    getFloorMap.and.returnValue(of([]));
     TestBed.configureTestingModule({
       providers: [
-        { provide: TablesService, useValue: { getFloorMap: () => of([]) } },
+        { provide: TablesService, useValue: { getFloorMap } },
         {
           provide: StreamTicketService,
           useValue: {
@@ -64,5 +67,34 @@ describe('AdminTablesSseService paid-session projection', () => {
       created_at: '2026-09-22T11:00:00.000Z',
     });
     expect(service.tablesLive().get(7)?.payment_state).toBe('confirmed');
+  });
+
+  it('QUI-1362: anular el cobro quita la marca de pagada y relee el plano; volver a cobrar la pone', () => {
+    const paid = () =>
+      applyEvent({
+        type: 'session_paid',
+        data: { table_session_id: 7, order_id: 11 },
+        created_at: '2026-12-22T11:00:00.000Z',
+      });
+    applyEvent(snapshot(null));
+    paid();
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+    applyEvent({
+      type: 'session_payment_voided',
+      data: { table_session_id: 7, order_id: 11 },
+      created_at: '2026-12-22T11:05:00.000Z',
+    });
+    expect(service.paidSessionIds().has(7)).toBeFalse();
+    expect(service.tablesLive().get(7)?.payment_state).toBe('none');
+    expect(getFloorMap).toHaveBeenCalledTimes(1);
+    paid();
+    expect(service.paidSessionIds().has(7)).toBeTrue();
+  });
+
+  it('QUI-1362: un snapshot nuevo reemplaza las mesas pagadas', () => {
+    applyEvent(snapshot('2026-12-22T11:00:00.000Z'));
+    expect([...service.paidSessionIds()]).toEqual([7]);
+    applyEvent(snapshot(null));
+    expect(service.paidSessionIds().size).toBe(0);
   });
 });

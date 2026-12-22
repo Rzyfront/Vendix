@@ -115,6 +115,12 @@ export type AdminTablesEvent =
       data: { table_session_id: number; order_id: number; payment_id?: number };
       created_at: string;
     }
+  | {
+      // QUI-1362 — se anuló el cobro de una mesa abierta.
+      type: 'session_payment_voided';
+      data: { table_session_id: number; order_id: number };
+      created_at: string;
+    }
   | { type: 'item_added'; data: Record<string, unknown>; ts?: number }
   | {
       type: 'comensal_joined' | 'comensal_left';
@@ -228,6 +234,11 @@ export class AdminTablesSseService {
    * llegue el primer `snapshot`.
    */
   readonly tablesLive = signal<Map<number, AdminTablesLivePayload>>(new Map());
+  /**
+   * Mesas cobradas según el stream. Vive aquí y no en un `effect` sobre
+   * `lastEvent`: dos eventos seguidos dejan ver solo el último.
+   */
+  readonly paidSessionIds = signal<ReadonlySet<number>>(new Set());
   readonly connectionState = signal<AdminTablesConnectionState>('idle');
   readonly lastEvent = signal<AdminTablesEvent | null>(null);
   readonly lastError = signal<string | null>(null);
@@ -301,6 +312,7 @@ export class AdminTablesSseService {
     this.reconnectStartedAt = null;
     this.consecutiveFailures.set(0);
     this.tablesLive.set(new Map());
+    this.paidSessionIds.set(new Set());
     this.lastError.set(null);
     this.hasSnapshot.set(false);
     this.connectionState.set('idle');
@@ -544,7 +556,23 @@ export class AdminTablesSseService {
         });
         return;
       }
+      case 'session_payment_voided': {
+        this.setSessionPaid(sessionId, false);
+        this.tablesLive.update((m) => {
+          const current = m.get(sessionId);
+          if (!current) return m;
+          return new Map(m).set(sessionId, {
+            ...current,
+            payment_state: 'none',
+            updated_at: Date.now(),
+          });
+        });
+        // El plano trae la marca de pagada en cada mesa: se relee.
+        void this.refetchFloorMap();
+        return;
+      }
       case 'session_paid': {
+        this.setSessionPaid(sessionId, true);
         this.tablesLive.update((m) => {
           const current = m.get(sessionId);
           if (!current) return m;
@@ -616,7 +644,19 @@ export class AdminTablesSseService {
       });
     }
     this.tablesLive.set(next);
+    this.paidSessionIds.set(
+      new Set(sessions.filter((s) => !!s?.paid_at).map((s) => s.id)),
+    );
     this.hasSnapshot.set(true);
+  }
+
+  private setSessionPaid(sessionId: number, paid: boolean): void {
+    this.paidSessionIds.update((ids) => {
+      const next = new Set(ids);
+      if (paid) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
   }
 
   // ─── helpers ───────────────────────────────────────────────────────

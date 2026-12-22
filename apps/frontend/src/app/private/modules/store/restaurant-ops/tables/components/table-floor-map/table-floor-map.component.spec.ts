@@ -29,7 +29,7 @@ describe('TableFloorMapComponent auto-layout', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null) } },
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
@@ -195,7 +195,7 @@ describe('TableFloorMapComponent cleaning pill', () => {
       imports: [TableFloorMapComponent],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null) } },
+        { provide: AdminTablesSseService, useValue: { paidSessionIds: signal(new Set()) } },
         { provide: TablesService, useValue: tablesService },
         { provide: ToastService, useValue: toast },
         { provide: AuthFacade, useValue: { userPermissions: permissions } },
@@ -308,5 +308,65 @@ describe('TableFloorMapComponent cleaning pill', () => {
 
     expect(tablesService.releaseTable).not.toHaveBeenCalled();
     expect(clicked).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 3 }));
+  });
+});
+
+// QUI-1362 — al anular el cobro la mesa deja de verse «Pagada» sin recargar.
+describe('TableFloorMapComponent mesa pagada', () => {
+  const paidSessionIds = signal<ReadonlySet<number>>(new Set());
+  let fixture: ComponentFixture<TableFloorMapComponent>;
+
+  const occupied = (paid_at: string | null, payment_state?: 'unpaid' | 'paid'): Table => ({
+    ...table(9, 0, 0),
+    status: 'occupied',
+    active_session: {
+      id: 41, order_id: 90, opened_by: 4, waiter: null,
+      opened_at: '2026-12-22T12:00:00Z', closed_at: null, guest_count: 2, paid_at,
+      ...(payment_state
+        ? {
+            account: {
+              item_count: 1, to_fire_count: 0, in_kitchen_count: 0, to_deliver_count: 0,
+              money: { grand_total: 100, balance_due: payment_state === 'paid' ? 0 : 100, payment_state },
+            },
+          }
+        : {}),
+    },
+  });
+  const isPaid = (row: Table): boolean => {
+    fixture.componentRef.setInput('tables', [row]);
+    fixture.detectChanges();
+    return fixture.componentInstance.cells()[0].isPaid;
+  };
+
+  beforeEach(async () => {
+    paidSessionIds.set(new Set());
+    await TestBed.configureTestingModule({
+      imports: [TableFloorMapComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AdminTablesSseService, useValue: { paidSessionIds } },
+        { provide: TablesService, useValue: jasmine.createSpyObj('TablesService', ['releaseTable']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(TableFloorMapComponent);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  it('sigue el aviso en vivo: pagada al cobrar y por cobrar al anular', () => {
+    expect(isPaid(occupied(null))).toBeFalse();
+    paidSessionIds.set(new Set([41]));
+    expect(isPaid(occupied(null))).toBeTrue();
+    paidSessionIds.set(new Set());
+    expect(isPaid(occupied(null))).toBeFalse();
+  });
+
+  it('una marca vieja de un cobro anulado antes de esta versión no la muestra pagada', () => {
+    expect(isPaid(occupied('2026-12-22T14:00:00Z', 'unpaid'))).toBeFalse();
+    expect(isPaid(occupied('2026-12-22T14:00:00Z', 'paid'))).toBeTrue();
+    // Cocina no recibe montos: manda la marca.
+    expect(isPaid(occupied('2026-12-22T14:00:00Z'))).toBeTrue();
   });
 });

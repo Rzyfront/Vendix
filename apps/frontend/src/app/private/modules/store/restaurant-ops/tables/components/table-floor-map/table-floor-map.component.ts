@@ -190,7 +190,6 @@ export class TableFloorMapComponent {
 
   /** Id de la mesa con destello visible (expira 1s tras el llamado). */
   private readonly callingVisibleId = signal<number | null>(null);
-  private readonly paidSessionIds = signal<Set<number>>(new Set());
   private callingTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Id de la mesa en drag (null = se está paneando el fondo o nada). */
@@ -220,19 +219,6 @@ export class TableFloorMapComponent {
   private static readonly MAX_FIT_ATTEMPTS = 5;
 
   constructor() {
-    // Only session_paid certifies a settled check. payment.confirmed can be
-    // partial, so the generic live payment_state is not enough for "Pagada".
-    effect(() => {
-      const event = this.adminTablesSse.lastEvent();
-      if (event?.type === 'snapshot') {
-        this.paidSessionIds.set(new Set(
-          event.data.sessions.filter((session) => !!session.paid_at).map((session) => session.id),
-        ));
-      } else if (event?.type === 'session_paid') {
-        this.paidSessionIds.update((ids) => new Set(ids).add(event.data.table_session_id));
-      }
-    });
-
     // Destello dorado del llamado al mesero: refleja `callingTableId`
     // en una señal interna que expira 4s después (signals + setTimeout,
     // sin NgZone). Un llamado nuevo reinicia el temporizador.
@@ -292,7 +278,8 @@ export class TableFloorMapComponent {
     const overrides = this.localPositions();
     const liveMap = this.liveCounts();
     const callingId = this.callingVisibleId();
-    const paidSessionIds = this.paidSessionIds();
+    // Only session_paid certifies a settled check: payment.confirmed can be partial.
+    const paidSessionIds = this.adminTablesSse.paidSessionIds();
     let autoIndex = 0;
     // Reserve all fixed positions before assigning grid slots, regardless of
     // their order in the input list. Drag overrides take precedence here too.
@@ -346,7 +333,11 @@ export class TableFloorMapComponent {
         guestCount: t.active_session?.guest_count ?? null,
         customerLabel: t.active_session?.customer_label?.trim() || null,
         isPaid: sessionId != null && (
-          !!t.active_session?.paid_at || paidSessionIds.has(sessionId)
+          // QUI-1362 — `paid_at` puede ser de un cobro ya anulado: si la cuenta
+          // no tiene pagos vigentes, la mesa no está pagada.
+          (!!t.active_session?.paid_at &&
+            t.active_session.account?.money?.payment_state !== 'unpaid') ||
+          paidSessionIds.has(sessionId)
         ),
         live,
         isCalling: callingId != null && callingId === t.id,
