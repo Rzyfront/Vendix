@@ -1216,7 +1216,8 @@ export class StoreEcommerceLayoutComponent {
   payWithManualMethod(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1244,7 +1245,8 @@ export class StoreEcommerceLayoutComponent {
   payWithWompi(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,

@@ -197,6 +197,17 @@ import {
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { getSettledOrderAmount } from './services/payment-validator.service';
+import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
+import {
+  assertNoOrderChargeInProgress,
+  formatTableMoney,
+  rejectTableAlreadyCharged,
+  rejectTableBalanceChanged,
+  staleTableOrderId,
+  tableBalanceChangedText,
+} from '../tables/utils/table-charge-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
   GATE_RETRY_BY_REQUESTER,
@@ -1559,13 +1570,18 @@ export class PaymentsService {
         // la ruta multimétodo valida los tramos contra ese neto. La comparten
         // `payment.received` y `credit_sale.created` (excluyentes). Los
         // borradores no son ventas: sin retención.
-        const wh: WithholdingResolution = createPosPaymentDto.is_draft
-          ? { lines: [], uvt_value_used: 0, counterparty_type: null }
-          : await this.resolvePosSufferedWithholding(
-              tx,
-              order,
-              createPosPaymentDto,
-            );
+        // QUI-1343 — saldo de una mesa con pagos previos: solo se cobra eso.
+        // Igual que un abono, no se combina con retención.
+        const tableBalanceDue =
+          ('tableBalanceDue' in orderCreation ? orderCreation.tableBalanceDue : null) ?? null;
+        const wh: WithholdingResolution =
+          createPosPaymentDto.is_draft || tableBalanceDue != null
+            ? { lines: [], uvt_value_used: 0, counterparty_type: null }
+            : await this.resolvePosSufferedWithholding(
+                tx,
+                order,
+                createPosPaymentDto,
+              );
 
         // PR #840: dine_in (table consumption) keeps direct_delivery handover
         // semantics — goods leave our hands at charge (stock commit + COGS).
@@ -1599,7 +1615,7 @@ export class PaymentsService {
           orderCreation.tableSessionOrderId == null &&
           isValuelessOrder(order);
         committedNoChargeSale = noChargeSale;
-        const directPayable = this.resolveDirectPayable(
+        const directPayable = tableBalanceDue ?? this.resolveDirectPayable(
           this.roundMoney(
             Number(
               order?.grand_total ??
@@ -1623,7 +1639,11 @@ export class PaymentsService {
         committedPartialSale = partialPlan != null;
         // The charge DTO: the partial plan turns a scalar charge into one leg,
         // so the single multi-tender path persists it (leg = paid amount).
-        const chargeDto = partialPlan?.dto ?? createPosPaymentDto;
+        const chargeDto =
+          partialPlan?.dto ??
+          (tableBalanceDue != null
+            ? this.toTableBalanceDto(createPosPaymentDto, tableBalanceDue)
+            : createPosPaymentDto);
         const paymentRoute = noChargeSale
           ? { isDigitalPayment: false, isOnDelivery: false }
           : await this.resolvePosPaymentRoute(
@@ -2318,8 +2338,12 @@ export class PaymentsService {
             isOnDelivery,
             orderCreation.discount_already_applied_to_lines,
             wh.lines,
-            partialPlan?.paid,
+            partialPlan?.paid ?? tableBalanceDue ?? undefined,
           );
+          // The prior payments may not be in `total_paid` (gateway payments).
+          if (tableBalanceDue != null) {
+            await syncOrderBalanceFromPayments(tx, order.id);
+          }
           if (
             orderCreation.tableSessionOrderId != null &&
             payment?.state === 'succeeded'
@@ -2347,7 +2371,20 @@ export class PaymentsService {
                 paidSessionId = projection?.sessionId ?? null;
               }
               if (emitSessionPaidAfterCommit == null) {
-                emitSessionPaidAfterCommit = projection?.emitAfterCommit;
+                // QUI-1343 — una cuenta ya marcada como pagada (saldo restante,
+                // o cobro anulado y repetido) no vuelve a marcarse, pero los
+                // demás equipos deben ver el saldo en $0.
+                const paidSession = projection?.sessionId;
+                emitSessionPaidAfterCommit =
+                  projection?.alreadyPaid && paidSession != null
+                    ? () =>
+                        this.tableSessionsService.emitSessionPaid(
+                          order.store_id,
+                          paidSession,
+                          order.id,
+                          projectionPayment.id,
+                        )
+                    : projection?.emitAfterCommit;
               }
             }
           }
@@ -3276,6 +3313,12 @@ export class PaymentsService {
           String(error.meta?.target ?? '').includes('financial_idempotency_key')) {
           const committed = await this.findPosWalletAttemptReplay(ctxStoreId, createPosPaymentDto);
           if (committed) return { ...committed, _idempotentReplay: true } as any;
+        }
+        // QUI-1343 — the rollback also undid the new totals: store them, so the
+        // screen shows the amount it has to charge and the retry goes through.
+        const staleOrderId = staleTableOrderId(error);
+        if (staleOrderId != null) {
+          await this.tableSessionsService.refreshOpenAccountTotals(staleOrderId);
         }
         throw error;
       });
@@ -6147,6 +6190,32 @@ export class PaymentsService {
     return { paid: paidCents / 100, dto: { ...dto, payments: legs } };
   }
 
+  /**
+   * QUI-1343 — charge of what is missing on a table check: a single method
+   * becomes ONE leg for the balance, so the multi-tender path persists it with
+   * its own sale share. `payments[]` already travels per leg and must add up to
+   * the balance.
+   */
+  private toTableBalanceDto(
+    dto: CreatePosPaymentDto,
+    balanceDue: number,
+  ): CreatePosPaymentDto {
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) return dto;
+    if (dto.store_payment_method_id == null) return dto;
+    return {
+      ...dto,
+      payments: [
+        {
+          store_payment_method_id: dto.store_payment_method_id,
+          amount: balanceDue,
+          amount_received: dto.amount_received,
+          payment_reference: dto.payment_reference,
+          bank_account_id: dto.bank_account_id,
+        },
+      ],
+    };
+  }
+
   private async posSalePaidNowBase(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
     if (dto.is_draft) return 0;
     if (dto.requires_payment === false) {
@@ -6265,10 +6334,29 @@ export class PaymentsService {
     // Orden vinculada a la sesión abierta. El caller proyecta solo cuando
     // existe una fila de pago `succeeded`, dentro de la misma transacción.
     tableSessionOrderId: number | null;
+    // QUI-1343 — what is left to charge when the check already had settled
+    // payments; null when nothing had been paid (the whole total is charged).
+    tableBalanceDue: number | null;
     // Regla de negocio (owner, 2026-09-28) — ver comentario en el `return`.
     discount_already_applied_to_lines: boolean;
   }> {
     const tableSessionId = dto.table_session_id!;
+
+    // QUI-1343 — two devices charging the same table: take the order row lock
+    // BEFORE reading the check, so the second one waits and then reads the
+    // payment the first one committed. `dtoStoreId` comes from the request
+    // context; a session of another store locks nothing and is rejected below.
+    const sessionRef = await tx.table_sessions.findUnique({
+      where: { id: tableSessionId },
+      select: { order_id: true },
+    });
+    if (sessionRef?.order_id != null) {
+      await tx.$queryRaw`
+        SELECT id FROM orders
+        WHERE id = ${sessionRef.order_id} AND store_id = ${dtoStoreId}
+        FOR UPDATE
+      `;
+    }
 
     const session = await tx.table_sessions.findUnique({
       where: { id: tableSessionId },
@@ -6306,27 +6394,55 @@ export class PaymentsService {
     // informativa: el único cobro válido es por cuenta (split/accounts/:id/pay).
     assertNoActiveFinancialSplit(session.order);
 
-    // QUI-704 — second-charge guard. Now that the session is no
-    // longer auto-closed on payment, a second applyPosPaymentToTableSession
-    // call (e.g., operator double-clicks "Cobrar" or the POS retries
-    // after a network blip) would re-merge items into a fresh order
-    // total and double-bill the customer. Block the second attempt
-    // by checking for a previously-succeeded payment on the same
-    // order — the canonical close path stays the canonical close
-    // path; the only thing that changed is that this branch no
-    // longer closes the session, so we must guard against re-entry
-    // here.
-    const existingPaid = await tx.payments.findFirst({
+    // QUI-704 / QUI-1343 — second-charge guard. The session stays open after a
+    // payment, so the BALANCE decides: a settled check with nothing owed is
+    // rejected; one that still owes money is charged only for what is missing.
+    const priorPayments = await tx.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: 'succeeded',
+        state: { in: [...SETTLED_PAYMENT_STATES] },
       },
-      select: { id: true, transaction_id: true, amount: true },
+      select: { id: true, state: true, amount: true, withheld_amount: true },
     });
-    if (existingPaid) {
-      throw new VendixHttpException(
-        ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
-        `La sesión de mesa ya fue cobrada (payment #${existingPaid.id} / ${existingPaid.transaction_id} por ${existingPaid.amount})`,
+    const hasPriorPayments = priorPayments.length > 0;
+    const priorSettled = getSettledOrderAmount({ payments: priorPayments }).toNumber();
+    if (hasPriorPayments) {
+      if (session.order.payment_form === '2') {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_PAY_CREDIT_ORDER_001,
+          'La cuenta es a crédito: registra el abono desde el detalle de la orden.',
+        );
+      }
+      // Same 1-cent tolerance as the finish guard. A credit sale or a draft
+      // cannot be created over money already received.
+      if (
+        dto.requires_payment === false ||
+        dto.is_draft === true ||
+        this.roundMoney(Number(session.order.grand_total ?? 0) - priorSettled) <= 0.01
+      ) {
+        rejectTableAlreadyCharged();
+      }
+    }
+    assertNoOrderChargeInProgress(session.order);
+
+    // The screen may be stale: compare what it showed with what the check owes
+    // now (stored total, before this charge reprices it). A single method over
+    // a previous payment must say what it saw; `payments[]` already has to add
+    // up to the balance.
+    const owedNow = this.roundMoney(
+      Number(session.order.grand_total ?? 0) - priorSettled,
+    );
+    const isScalarCharge = !(Array.isArray(dto.payments) && dto.payments.length > 0);
+    if (
+      dto.expected_amount_due != null
+        ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
+        : hasPriorPayments && isScalarCharge
+    ) {
+      rejectTableBalanceChanged(
+        dto.expected_amount_due != null
+          ? tableBalanceChangedText(owedNow)
+          : `La mesa ya tiene pagos y solo falta ${formatTableMoney(owedNow)}. Cobra ese saldo desde la mesa.`,
+        owedNow,
       );
     }
 
@@ -6381,6 +6497,7 @@ export class PaymentsService {
     const existingItems = await tx.order_items.findMany({
       where: { order_id: session.order_id, cancelled_at: null },
       include: { order_item_taxes: true },
+      orderBy: { id: 'asc' },
     });
     const mergedItems = [...existingItems, ...newItems];
 
@@ -6445,9 +6562,24 @@ export class PaymentsService {
     const resolvedTip = resolveTip(dto, newSubtotalGross, (v) =>
       this.roundMoney(v),
     );
-    const tip = resolvedTip.amount;
-    const resolvedTipType = resolvedTip.type;
-    const resolvedTipValue = resolvedTip.value;
+    // QUI-1343 — the amount on the table screen already includes the tip stored
+    // on the order (also after voiding its payment): charging it keeps that tip.
+    const priorTip = hasPriorPayments || dto.expected_amount_due != null
+      ? this.roundMoney(Number(session.order.tip_amount ?? 0))
+      : 0;
+    const tip = this.roundMoney(priorTip + resolvedTip.amount);
+    const keepsPriorTip = priorTip > 0 && !(resolvedTip.amount > 0);
+    // Two tips added up are a fixed amount: neither entry describes the sum.
+    const addsToPriorTip = priorTip > 0 && resolvedTip.amount > 0;
+    const resolvedTipType = keepsPriorTip
+      ? session.order.tip_type
+      : addsToPriorTip ? 'fixed' : resolvedTip.type;
+    const resolvedTipValue = keepsPriorTip
+      ? session.order.tip_value
+      : addsToPriorTip ? tip : resolvedTip.value;
+    const resolvedTipWaiterId = keepsPriorTip
+      ? session.order.tip_waiter_id
+      : (dto.tip_waiter_id ?? (addsToPriorTip ? session.order.tip_waiter_id : null));
     // Re-evaluate promotions + coupons over the merged subtotal so the
     // final total stays consistent with the fresh path.
     // La promo se cotiza sobre TODAS las líneas vivas de la cuenta: las ya
@@ -6464,7 +6596,11 @@ export class PaymentsService {
       )
       .filter((item): item is PromotionQuoteItemInput => item != null);
     const promotionQuote = await this.calculatePosPromotionQuote(
-      dto,
+      // QUI-1343 — same customer the open check was priced with: without it, a
+      // customer promotion shown on screen is not the one charged.
+      dto.customer_id == null && !dto.customer_alias
+        ? { ...dto, customer_id: session.order.customer_id ?? undefined }
+        : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
     );
@@ -6506,6 +6642,34 @@ export class PaymentsService {
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
+    // QUI-1343 — repricing may change the check (a promotion that expired since
+    // the last product). Never charge an amount the screen did not show. Lines
+    // or codes sent with the charge change the total on purpose.
+    const chargeChangesTotal =
+      newItems.length > 0 ||
+      !!dto.coupon_code ||
+      dto.coupon_id != null ||
+      (dto.promotion_ids?.length ?? 0) > 0;
+    if (dto.expected_amount_due != null && !chargeChangesTotal) {
+      const repricedDelta = this.roundMoney(
+        newSubtotal + newTax - totalDiscount -
+          (Number(session.order.grand_total ?? 0) -
+            Number(session.order.tip_amount ?? 0) -
+            Number(session.order.shipping_cost ?? 0)),
+      );
+      if (Math.abs(repricedDelta) > 0.01) {
+        const owedRepriced = Math.max(0, this.roundMoney(owedNow + repricedDelta));
+        rejectTableBalanceChanged(
+          tableBalanceChangedText(owedRepriced),
+          owedRepriced,
+          session.order_id,
+        );
+      }
+    }
+    const balanceDue = hasPriorPayments
+      ? this.roundMoney(grandTotal - priorSettled)
+      : null;
+    if (balanceDue != null && balanceDue <= 0.01) rejectTableAlreadyCharged();
 
     const tableRegisteredBy = user?.id ?? null;
 
@@ -6553,7 +6717,7 @@ export class PaymentsService {
         tip_amount: tip,
         tip_type: resolvedTipType,
         tip_value: resolvedTipValue,
-        tip_waiter_id: dto.tip_waiter_id ?? null,
+        tip_waiter_id: resolvedTipWaiterId,
         // Hotfix G — the cart note typed at checkout reaches the KDS and the
         // comanda (`orders.notes`) without erasing the table order's note.
         ...(tableOrderNote !== undefined ? { notes: tableOrderNote } : {}),
@@ -6711,6 +6875,7 @@ export class PaymentsService {
       kitchenFire,
       closedSessionId,
       tableSessionOrderId: session.order_id,
+      tableBalanceDue: balanceDue,
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
       // `retaxMergedPosOrderItemsForTableClose`). Consumidores que recalculan

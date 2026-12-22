@@ -29,6 +29,7 @@ import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '..
  */
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
+  let settings: ReturnType<typeof signal<unknown>>;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
     id,
@@ -74,6 +75,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   });
 
   beforeEach(async () => {
+    settings = signal<unknown>(null);
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
     api.getFloorMap.and.returnValue(of([]));
@@ -91,7 +93,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
-        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
@@ -171,6 +173,52 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(add).toBeDefined();
     expect(accessibleName(add)).toBe('Agregar producto');
     expect(fixture.nativeElement.textContent).not.toContain('Agregar items');
+  });
+
+  it('QUI-1343: pagada, «Cobrar» de la barra móvil queda deshabilitado con el motivo visible; con saldo se habilita', async () => {
+    settings.set({ restaurant: { enable_table_checkout: true } });
+    const base = session([item(1, true)]);
+    const show = async (balance_due: number) => {
+      fixture.componentInstance.session.set({
+        ...base, paid_at: '2026-12-22T14:00:00Z',
+        order: { ...base.order!, has_settled_payment: true, balance_due },
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return {
+        pay: buttons('app-button.session-cta__primary')[0],
+        text: fixture.nativeElement.textContent as string,
+        note: fixture.nativeElement.querySelector('.session-cta__note')?.textContent,
+      };
+    };
+
+    const paid = await show(0);
+    expect(paid.pay.disabled).toBeTrue();
+    expect(paid.note).toBe('La cuenta ya está pagada');
+    expect(paid.text).toContain('Pagada');
+    expect(paid.text).not.toContain('Falta por cobrar');
+
+    const owing = await show(5000);
+    expect(owing.pay.disabled).toBeFalse();
+    expect(owing.note).toBeUndefined();
+    expect(owing.text).toContain('Falta por cobrar');
+    expect(owing.text).toContain('Pago pendiente');
+
+    // QUI-1347: el resumen con saldo, descuento y aviso no pasa de 150 px.
+    fixture.componentInstance.pendingPayments.set([{ id: 1, amount: '4000' } as PaymentPendingView]);
+    fixture.componentInstance.session.update((s) => ({
+      ...s!, order: { ...s!.order!, grand_total: 12345678, discount_amount: 1234567, balance_due: 11345678 },
+    }));
+    const host = fixture.nativeElement as HTMLElement;
+    for (const width of [360, 390, 1280]) {
+      host.style.display = 'block';
+      host.style.width = `${width}px`;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const summary = host.querySelector('.account-summary') as HTMLElement;
+      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(150);
+      expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
+    }
   });
 
   it('QUI-1344: un solo botón «Enviar todos a cocina (n)», sin casillas ni textos de selección', async () => {

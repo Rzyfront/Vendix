@@ -158,6 +158,11 @@
     white-space: nowrap;
   }
 
+  .is-due {
+    color: var(--color-text-primary);
+    font-weight: 700;
+  }
+
   .is-discount {
     color: var(--color-error, #dc2626);
   }
@@ -530,6 +535,10 @@
 
   .pending-payment-action {
     justify-self: end;
+  }
+
+  .action-disabled-reason {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1225,6 +1234,13 @@
   gap: 0.25rem;
 }
 
+/* Motivo de una acción deshabilitada, debajo de su nombre. */
+.action-disabled-reason {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 .actions-sheet-item {
   display: flex;
   align-items: center;
@@ -1286,6 +1302,20 @@
     // decide el botón, no el hueco — así que el host ya no necesita imponer
     // `min-height`. El `__more` además fuerza `!w-11 !px-0` para quedar
     // cuadrado alrededor del icono.
+    /* Fuera del flujo: los botones no se mueven ni cambian de alto. */
+    .session-cta__note {
+      position: absolute;
+      right: 0;
+      bottom: 100%;
+      left: 0;
+      margin: 0;
+      padding: 0.25rem 1rem;
+      background: var(--color-surface, #fff);
+      color: var(--color-text-secondary);
+      font-size: 0.75rem;
+      text-align: center;
+    }
+
     .session-cta__more {
       flex: 0 0 auto;
     }
@@ -1316,7 +1346,7 @@
   }
 
   .session-body {
-    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   }
 }
 

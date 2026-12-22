@@ -16,6 +16,7 @@
  * no permiten un reparto honesto: componentes que no suman el total de la orden,
  * o pagos que exceden lo que queda por reconocer.
  */
+import type { Prisma } from '@prisma/client';
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
@@ -39,6 +40,13 @@ export interface PaymentSaleShareInput {
   amount: number;
   /** Montos de los otros pagos ya liquidados de la orden, en su orden. */
   prior_amounts: number[];
+  /**
+   * QUI-1343 — lo que cada pago previo YA reconoció (paralelo a
+   * `prior_amounts`; `null` = sin registro, se reproduce por reparto). Una
+   * cuenta de mesa puede crecer después de un pago parcial: repartir ese pago
+   * sobre la orden de hoy movería impuesto o propina que nunca asentó.
+   */
+  prior_recognized?: Array<PaymentSaleShare | null>;
 }
 
 export interface PaymentSaleShare {
@@ -98,8 +106,9 @@ export function computePaymentSaleShare(
     return null;
   }
 
-  let remaining = [...components];
-  let remaining_discount = discount;
+  const recognized = subtractRecognized(input, components, discount, tax_rows);
+  let remaining = [...(recognized?.remaining ?? components)];
+  let remaining_discount = recognized?.discount ?? discount;
   const take = (amount: number) => {
     const available = remaining.reduce((a, b) => a + b, 0);
     if (amount <= 0 || amount > available) return null;
@@ -115,7 +124,8 @@ export function computePaymentSaleShare(
     return { shares, disc };
   };
 
-  for (const prior of input.prior_amounts) {
+  for (const [index, prior] of input.prior_amounts.entries()) {
+    if (recognized && input.prior_recognized?.[index]) continue;
     if (!take(toCents(prior))) return null;
   }
   const current = take(toCents(input.amount));
@@ -143,6 +153,138 @@ export function computePaymentSaleShare(
         }
       : {}),
   };
+}
+
+/**
+ * Lo que queda por reconocer después de restar lo que los pagos previos YA
+ * asentaron. `null` (reparto histórico) sin registros o si no caben en la orden
+ * de hoy: por ejemplo, se quitó una línea que un pago ya había reconocido.
+ */
+function subtractRecognized(
+  input: PaymentSaleShareInput,
+  components: number[],
+  discount: number,
+  tax_rows: PaymentSaleShareInput['tax_rows'] | null,
+): { remaining: number[]; discount: number } | null {
+  const recorded = (input.prior_recognized ?? []).filter((row) => row != null);
+  if (recorded.length === 0) return null;
+  let remaining = [...components];
+  let remaining_discount = discount;
+  for (const row of recorded) {
+    const taxes = recognizedTaxCents(row, tax_rows);
+    if (!taxes) return null;
+    const parts = [
+      toCents(row.subtotal_amount) - toCents(row.discount_amount),
+      ...taxes,
+      toCents(row.shipping_amount),
+      toCents(row.tip_amount),
+    ];
+    remaining = remaining.map((value, i) => value - parts[i]);
+    remaining_discount -= toCents(row.discount_amount);
+  }
+  return remaining.some((value) => value < 0) || remaining_discount < 0
+    ? null
+    : { remaining, discount: remaining_discount };
+}
+
+/** Impuesto ya reconocido, en las mismas filas que reparte la orden. */
+function recognizedTaxCents(
+  row: PaymentSaleShare,
+  tax_rows: PaymentSaleShareInput['tax_rows'] | null | undefined,
+): number[] | null {
+  const total = toCents(row.tax_amount);
+  if (!tax_rows || total === 0) return (tax_rows ?? [null]).map(() => total);
+  const cents = tax_rows.map((tax) =>
+    (row.tax_breakdown ?? [])
+      .filter((item) => item.tax_type === tax.tax_type)
+      .reduce((sum, item) => sum + toCents(item.tax_amount), 0),
+  );
+  // Tipos repetidos, ausentes o sin desglose: no se puede ubicar sin inventar.
+  return cents.reduce((a, b) => a + b, 0) === total ? cents : null;
+}
+
+const RECOGNIZED_SALE_KEY = 'recognized_sale';
+/** QUI-1343 — parte del pago que no cabía en la cuenta: no se asienta. */
+const OVERPAID_AMOUNT_KEY = 'overpaid_amount';
+
+/** Suma de la venta que reconoce una porción, en centavos. */
+const saleTotalCents = (sale: PaymentReceivedSaleFields): number =>
+  toCents(sale.subtotal_amount) -
+  toCents(sale.discount_amount) +
+  toCents(sale.tax_amount) +
+  toCents(sale.shipping_amount) +
+  toCents(sale.tip_amount);
+
+/** ¿La porción suma exactamente `amount`? Si no, su asiento no cuadraría. */
+export const saleShareMatches = (
+  sale: PaymentReceivedSaleFields,
+  amount: number,
+): boolean => saleTotalCents(sale) === toCents(amount);
+
+/** `gateway_response` de un pago de más: asienta `sale`; `overpaid` queda por conciliar. */
+export function withOverpaidSale(
+  gateway_response: unknown,
+  sale: PaymentReceivedSaleFields,
+  overpaid: number,
+): Prisma.InputJsonObject {
+  return {
+    ...withRecognizedSale(gateway_response, sale),
+    [OVERPAID_AMOUNT_KEY]: overpaid,
+  };
+}
+
+/** Lo que un pago asienta: lo que saldó, menos lo que entró de más. */
+export function bookedPaymentAmount(
+  gateway_response: unknown,
+  settled: number,
+): number {
+  const overpaid = (gateway_response as Record<string, unknown> | null)?.[
+    OVERPAID_AMOUNT_KEY
+  ];
+  return fromCents(toCents(settled) - toCents(Number(overpaid ?? 0)));
+}
+
+/** `gateway_response` del pago con la porción de venta que reconoció. */
+export function withRecognizedSale(
+  gateway_response: unknown,
+  sale: PaymentReceivedSaleFields,
+): Prisma.InputJsonObject {
+  const current =
+    gateway_response && typeof gateway_response === 'object' && !Array.isArray(gateway_response)
+      ? (gateway_response as Prisma.InputJsonObject)
+      : {};
+  return {
+    ...current,
+    [RECOGNIZED_SALE_KEY]: {
+      subtotal_amount: sale.subtotal_amount,
+      discount_amount: sale.discount_amount,
+      tax_amount: sale.tax_amount,
+      shipping_amount: sale.shipping_amount ?? 0,
+      tip_amount: sale.tip_amount,
+      ...(sale.tax_breakdown
+        ? {
+            tax_breakdown: sale.tax_breakdown.map((row) => ({
+              tax_type: row.tax_type,
+              tax_amount: row.tax_amount,
+            })),
+          }
+        : {}),
+    },
+  };
+}
+
+/** La porción guardada, solo si suma exactamente lo que el pago asienta. */
+export function readRecognizedSale(
+  gateway_response: unknown,
+  settled: number,
+): PaymentSaleShare | null {
+  const sale = (gateway_response as Record<string, unknown> | null)?.[
+    RECOGNIZED_SALE_KEY
+  ] as PaymentSaleShare | undefined;
+  if (!sale) return null;
+  return saleShareMatches(sale, bookedPaymentAmount(gateway_response, settled))
+    ? sale
+    : null;
 }
 
 /**
@@ -346,9 +488,15 @@ export async function resolvePaymentReceivedSaleFields(
   // (`gateway_response.metadata.withholding_amount`). Para repartir la venta,
   // cada pago previo pesa lo que SALDÓ (cobrado + retención), no sólo lo
   // cobrado; sin retención es el `amount` de siempre.
-  const prior = prior_rows.map((row) => ({
-    amount: settledPaymentAmount(row),
-  }));
+  // Los que guardaron su porción van primero: se restan tal cual y los demás
+  // se reparten sobre lo que queda.
+  const prior = prior_rows
+    .map((row) => {
+      const amount = settledPaymentAmount(row);
+      return { amount, recognized: readRecognizedSale(row.gateway_response, amount) };
+    })
+    .sort((a, b) => Number(b.recognized != null) - Number(a.recognized != null));
+  const prior_recognized = prior.map((row) => row.recognized);
   // Descuento de orden: impuesto por tipo neto del descuento y 4175 sólo por
   // la parte de base. Sin descuento (o si no reconcilia) sigue el reparto
   // histórico, idéntico.
@@ -376,6 +524,7 @@ export async function resolvePaymentReceivedSaleFields(
       grand_total: Number(order.grand_total || 0),
       amount: args.amount,
       prior_amounts: prior.map((row) => Number(row.amount || 0)),
+      prior_recognized,
     });
     if (projected_share) return projected_share;
   }
@@ -392,6 +541,7 @@ export async function resolvePaymentReceivedSaleFields(
     grand_total: Number(order.grand_total || 0),
     amount: args.amount,
     prior_amounts: prior.map((row) => Number(row.amount || 0)),
+    prior_recognized,
   };
   const share = computePaymentSaleShare(legacy_share_input);
   if (!share) return legacy;
@@ -401,6 +551,7 @@ export async function resolvePaymentReceivedSaleFields(
     share,
     [...legacy_share_input.prior_amounts, legacy_share_input.amount],
     (index, amounts) =>
+      prior_recognized[index] ??
       computePaymentSaleShare({
         ...legacy_share_input,
         amount: amounts[index],
@@ -473,7 +624,11 @@ function typedShareBreakdown(
     if (!step) return undefined;
     const step_tax = toCents(step.tax_amount);
     if (step_tax > remaining.reduce((a, b) => a + b, 0)) return undefined;
-    tax_cents = allocate(step_tax, remaining);
+    const recorded = step.tax_breakdown ? recognizedTaxCents(step, rows) : null;
+    tax_cents =
+      recorded && recorded.every((value, i) => value <= remaining[i])
+        ? recorded
+        : allocate(step_tax, remaining);
     remaining = remaining.map((value, i) => value - tax_cents[i]);
   }
   if (tax_cents.reduce((a, b) => a + b, 0) !== share_tax_cents) {

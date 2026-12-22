@@ -743,6 +743,9 @@ export class TablesService {
       ...(payload.seller_code ? { seller_code: payload.seller_code } : {}),
       subtotal: payload.subtotal,
       total_amount: payload.total_amount,
+      ...(payload.expected_amount_due != null
+        ? { expected_amount_due: payload.expected_amount_due }
+        : {}),
       ...(hasMultiPayments
         ? { payments: payload.payments }
         : {
