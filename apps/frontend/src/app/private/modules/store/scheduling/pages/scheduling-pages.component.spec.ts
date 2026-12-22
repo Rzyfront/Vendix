@@ -146,7 +146,9 @@ describe('Agenda unificada F1 — Programación', () => {
     expect(api.getEvents).toHaveBeenCalledWith(
       jasmine.objectContaining({ from: '2026-11-25', order: 'asc', page: 1, limit: 20 }),
     );
-    expect(fixture.nativeElement.textContent).toContain('Programación (1)');
+    expect(
+      fixture.nativeElement.querySelector('app-list-search-bar').getAttribute('aria-label'),
+    ).toBe('Programación');
     expect(fixture.nativeElement.textContent).toContain('Corte de cabello');
   });
 

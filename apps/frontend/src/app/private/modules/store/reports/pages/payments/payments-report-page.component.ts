@@ -6,14 +6,13 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, ParamMap, Router, convertToParamMap } from '@angular/router';
 import { Subject, catchError, of, switchMap, tap } from 'rxjs';
 
 import {
   CardComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   OptionsDropdownComponent,
   ResponsiveDataViewComponent,
@@ -118,10 +117,9 @@ interface PaymentViewRow {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     CardComponent,
     DateRangeFilterComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,

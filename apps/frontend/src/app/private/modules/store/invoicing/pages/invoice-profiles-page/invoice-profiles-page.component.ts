@@ -17,7 +17,7 @@ import {
     ConfirmationModalComponent,
     StatsComponent,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ButtonComponent,
     IconComponent,
     TableColumn,
@@ -136,7 +136,7 @@ const DELETE_DIALOG_FOCUSABLE_SELECTOR = [
         ConfirmationModalComponent,
         StatsComponent,
         ResponsiveDataViewComponent,
-        InputsearchComponent,
+        ListSearchBarComponent,
         ButtonComponent,
         IconComponent,
     ],
@@ -196,60 +196,48 @@ const DELETE_DIALOG_FOCUSABLE_SELECTOR = [
             </div>
 
             <app-card [responsive]="true" [padding]="false">
-                <div
-                    class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                           md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+                <app-list-search-bar
+                  label="Perfiles de facturación"
+                  placeholder="Buscar por nombre..."
+                  (searchChange)="onSearch($event)"
+                  [showOptions]="false"
                 >
-                    <div
-                        class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-                    >
-                        <h2
-                            class="text-[13px] font-bold text-gray-600 tracking-wide
-                                   md:text-lg md:font-semibold md:text-text-primary"
-                        >
-                            Perfiles de facturación ({{ total() }})
-                        </h2>
-                        <div class="flex items-center gap-2 w-full md:w-auto">
-                            <app-inputsearch
-                                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                                placeholder="Buscar por nombre..."
-                                [debounceTime]="300"
-                                (searchChange)="onSearch($event)"
-                            ></app-inputsearch>
-                            @if (!show_onboarding()) {
-                                <!--
-                                  Segunda puerta a las plantillas DIAN. El estado
-                                  vacío ya ofrece la suya, y con perfiles ese bloque
-                                  no se pinta: sin este botón el catálogo quedaba
-                                  inalcanzable en cuanto la tienda creaba su primer
-                                  perfil. Se esconde durante el onboarding para no
-                                  ofrecer la misma acción dos veces en pantalla.
-                                -->
-                                <app-button
-                                    variant="outline"
-                                    [disabled]="saving()"
-                                    (clicked)="toggleTemplatePicker()"
-                                    data-testid="header-templates"
-                                >
-                                    <app-icon
-                                        slot="icon"
-                                        name="layout-template"
-                                        [size]="16"
-                                    ></app-icon>
-                                    Usar plantilla DIAN
-                                </app-button>
-                            }
-                            <app-button
-                                variant="primary"
-                                [disabled]="saving()"
-                                (clicked)="createProfile()"
-                            >
-                                <app-icon slot="icon" name="plus" [size]="16"></app-icon>
-                                Nuevo perfil
-                            </app-button>
-                        </div>
-                    </div>
-
+                  @if (!show_onboarding()) {
+                      <!--
+                        Segunda puerta a las plantillas DIAN. El estado
+                        vacío ya ofrece la suya, y con perfiles ese bloque
+                        no se pinta: sin este botón el catálogo quedaba
+                        inalcanzable en cuanto la tienda creaba su primer
+                        perfil. Se esconde durante el onboarding para no
+                        ofrecer la misma acción dos veces en pantalla.
+                      -->
+                      <app-button
+                        [iconOnlyMobile]="true"
+                        ariaLabel="Usar plantilla DIAN"
+                          variant="outline"
+                          [disabled]="saving()"
+                          (clicked)="toggleTemplatePicker()"
+                          data-testid="header-templates"
+                      >
+                          <app-icon
+                              slot="icon"
+                              name="layout-template"
+                              [size]="16"
+                          ></app-icon>
+                          Usar plantilla DIAN
+                      </app-button>
+                  }
+                  <app-button
+                    [iconOnlyMobile]="true"
+                    ariaLabel="Nuevo perfil"
+                      variant="primary"
+                      [disabled]="saving()"
+                      (clicked)="createProfile()"
+                  >
+                      <app-icon slot="icon" name="plus" [size]="16"></app-icon>
+                      Nuevo perfil
+                  </app-button>
+                  <ng-container ngProjectAs="[barBelow]">
                     @if (template_picker() && !show_onboarding()) {
                         <div class="mt-3">
                             <ng-container
@@ -294,7 +282,8 @@ const DELETE_DIALOG_FOCUSABLE_SELECTOR = [
                             </button>
                         }
                     </div>
-                </div>
+                  </ng-container>
+                </app-list-search-bar>
 
                 <div class="relative p-2 md:p-4">
                     <!--

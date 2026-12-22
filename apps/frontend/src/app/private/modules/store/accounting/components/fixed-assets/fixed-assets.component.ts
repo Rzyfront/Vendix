@@ -23,7 +23,7 @@ import {
   CardComponent,
   IconComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   SelectorComponent} from '../../../../../../shared/components/index';
 
 interface AssetStats {
@@ -45,7 +45,7 @@ interface AssetStats {
     CardComponent,
     IconComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     SelectorComponent,
     CurrencyPipe,
   ],
@@ -92,69 +92,52 @@ interface AssetStats {
       <!-- Unified Container: Search Header + Data -->
       <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[400px]">
         <!-- Search Header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                    md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Activos fijos"
+          placeholder="Buscar activo..."
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+          <app-selector
+            class="order-last w-full md:order-none md:w-36 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+            [options]="status_options"
+            [ngModel]="filter_status()"
+            placeholder="Estado"
+            (valueChange)="onFilterStatus($event)"
+          ></app-selector>
+
+          <app-button
+            variant="outline"
+            size="sm"
+            (clicked)="openCategoriesModal()"
           >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                       md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Activos Fijos ({{ filtered_assets().length }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar activo..."
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-              ></app-inputsearch>
+            <app-icon name="tag" [size]="16" slot="icon" ></app-icon>
+            <span class="hidden sm:inline">Categorías</span>
+          </app-button>
 
-              <app-selector
-                class="w-36 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [options]="status_options"
-                [ngModel]="filter_status()"
-                placeholder="Estado"
-                (valueChange)="onFilterStatus($event)"
-              ></app-selector>
+          <app-button
+            variant="outline"
+            size="sm"
+            (clicked)="openDepreciationDialog()"
+          >
+            <app-icon
+              name="trending-down"
+              [size]="16"
+              slot="icon"
+            ></app-icon>
+            <span class="hidden sm:inline">Depreciar</span>
+          </app-button>
 
-              <app-button
-                variant="outline"
-                size="sm"
-                (clicked)="openCategoriesModal()"
-              >
-                <app-icon name="tag" [size]="16" slot="icon" ></app-icon>
-                <span class="hidden sm:inline">Categorías</span>
-              </app-button>
-
-              <app-button
-                variant="outline"
-                size="sm"
-                (clicked)="openDepreciationDialog()"
-              >
-                <app-icon
-                  name="trending-down"
-                  [size]="16"
-                  slot="icon"
-                ></app-icon>
-                <span class="hidden sm:inline">Depreciar</span>
-              </app-button>
-
-              <app-button
-                variant="primary"
-                size="sm"
-                (clicked)="openCreateModal()"
-              >
-                <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
-                <span class="hidden sm:inline">Nuevo Activo</span>
-                <span class="sm:hidden">Nuevo</span>
-              </app-button>
-            </div>
-          </div>
-        </div>
+          <app-button
+            variant="primary"
+            size="sm"
+            (clicked)="openCreateModal()"
+          >
+            <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
+            <span class="hidden sm:inline">Nuevo Activo</span>
+            <span class="sm:hidden">Nuevo</span>
+          </app-button>
+        </app-list-search-bar>
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">

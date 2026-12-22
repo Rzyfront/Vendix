@@ -26,10 +26,9 @@ import {
   IconComponent,
   FilterValues,
   InputComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   ScrollableTab,
   ScrollableTabsComponent,
@@ -159,9 +158,8 @@ function shortLink(url: string): string {
     EmptyStateComponent,
     IconComponent,
     InputComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
-    OptionsDropdownComponent,
     ResponsiveDataViewComponent,
     ScrollableTabsComponent,
     SelectorComponent,
@@ -188,44 +186,20 @@ function shortLink(url: string): string {
       />
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div class="px-2 py-1.5 md:px-4 md:py-3 md:border-b md:border-border">
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-text-secondary tracking-wide
-                     md:text-base md:font-semibold md:text-text-primary"
-            >
-              {{ tab() === 'export' ? 'Exportar calendario' : 'Calendarios importados' }}
-              @if ((tab() === 'export' ? units() : imports()) !== null) {
-                <span class="text-text-secondary font-normal">
-                  ({{ tab() === 'export' ? exportRows().length : importRows().length }})
-                </span>
-              }
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                [placeholder]="tab() === 'export' ? 'Buscar habitación...' : 'Buscar calendario...'"
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions()"
-                [isLoading]="(units() === null && unitsError() === null) || (imports() === null && importsError() === null)"
-                (filterChange)="filterValues.set($event)"
-                (clearAllFilters)="filterValues.set({})"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          [label]="tab() === 'export' ? 'Exportar calendario' : 'Calendarios importados'"
+          [placeholder]="tab() === 'export' ? 'Buscar habitación...' : 'Buscar calendario...'"
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="(units() === null && unitsError() === null) || (imports() === null && importsError() === null)"
+          (filterChange)="filterValues.set($event)"
+          (clearAllFilters)="filterValues.set({})"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <p class="mb-3 text-xs text-text-secondary md:text-sm">

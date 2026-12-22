@@ -8,7 +8,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { map } from 'rxjs';
 import {
@@ -19,9 +18,8 @@ import {
   FilterConfig,
   IconComponent,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StickyHeaderComponent,
   StickyHeaderTab,
@@ -156,12 +154,10 @@ const EMPTY_TEXT: Record<BoardTab, { icon: string; title: string; description: s
   imports: [
     HospitalityLoadErrorComponent,
     SpinnerComponent,
-    FormsModule,
     StatsComponent,
     CardComponent,
     StickyHeaderComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     ButtonComponent,
@@ -186,6 +182,8 @@ const EMPTY_TEXT: Record<BoardTab, { icon: string; title: string; description: s
         subtitle="Reservas, llegadas, salidas y huéspedes en casa"
         icon="concierge-bell"
         tabsAriaLabel="Recepción"
+        [badgeText]="businessDate()"
+        [badgeOnMobile]="true"
         [tabs]="tabs()"
         [activeTab]="tab()"
         (tabChanged)="onTab($event)"
@@ -242,72 +240,47 @@ const EMPTY_TEXT: Record<BoardTab, { icon: string; title: string; description: s
 
           <app-card [responsive]="true" [padding]="false" overflow="visible">
             <!-- Sticky search header -->
-            <div
-              class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                     md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+            <app-list-search-bar
+              offset="header-tabs"
+              [label]="tabTitle()"
+              placeholder="Buscar por reserva, huésped o habitación…"
+              [searchValue]="search()"
+              (termChange)="onSearch($event)"
+              [filters]="filterConfigs()"
+              [filterValues]="filterValues()"
+              [actions]="dropdownActions"
+              [isLoading]="board() === null && loadError() === null"
+              (filterChange)="filterValues.set($event)"
+              (clearAllFilters)="filterValues.set({})"
+              (actionClick)="onActionClick($event)"
             >
-              <div
-                class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+              <app-button
+                variant="primary"
+                size="md"
+                [iconOnlyMobile]="true"
+                customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+                class="shrink-0"
+                ariaLabel="Nueva reserva"
+                (clicked)="openForm(false)"
+                data-testid="front-desk-new-reservation"
               >
-                <h2
-                  class="text-[13px] font-bold text-gray-600 tracking-wide
-                         md:text-lg md:font-semibold md:text-text-primary"
-                >
-                  {{ tabTitle() }}
-                  <span class="text-text-secondary font-normal">({{ rows().length }})</span>
-                  @if (businessDate()) {
-                    <span class="text-text-secondary font-normal"> · {{ businessDate() }}</span>
-                  }
-                </h2>
-
-                <div class="flex items-center gap-2 w-full md:w-auto">
-                  <app-inputsearch
-                    class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                    size="sm"
-                    placeholder="Buscar por reserva, huésped o habitación…"
-                    [debounceTime]="300"
-                    [ngModel]="search()"
-                    (ngModelChange)="onSearch($event)"
-                  />
-                  <app-button
-                    variant="primary"
-                    size="md"
-                    [iconOnlyMobile]="true"
-                    customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                    class="shrink-0"
-                    ariaLabel="Nueva reserva"
-                    (clicked)="openForm(false)"
-                    data-testid="front-desk-new-reservation"
-                  >
-                    <app-icon slot="icon" name="plus" [size]="18" />
-                    Nueva reserva
-                  </app-button>
-                  <app-button
-                    variant="outline"
-                    size="md"
-                    [iconOnlyMobile]="true"
-                    customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 bg-surface !rounded-[10px]"
-                    class="shrink-0"
-                    ariaLabel="Llegada sin reserva"
-                    (clicked)="openForm(true)"
-                    data-testid="front-desk-walk-in"
-                  >
-                    <app-icon slot="icon" name="user-plus" [size]="18" />
-                    Llegada sin reserva
-                  </app-button>
-                  <app-options-dropdown
-                    class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                    [filters]="filterConfigs()"
-                    [filterValues]="filterValues()"
-                    [actions]="dropdownActions"
-                    [isLoading]="board() === null && loadError() === null"
-                    (filterChange)="filterValues.set($event)"
-                    (clearAllFilters)="filterValues.set({})"
-                    (actionClick)="onActionClick($event)"
-                  />
-                </div>
-              </div>
-            </div>
+                <app-icon slot="icon" name="plus" [size]="18" />
+                Nueva reserva
+              </app-button>
+              <app-button
+                variant="outline"
+                size="md"
+                [iconOnlyMobile]="true"
+                customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 bg-surface !rounded-[10px]"
+                class="shrink-0"
+                ariaLabel="Llegada sin reserva"
+                (clicked)="openForm(true)"
+                data-testid="front-desk-walk-in"
+              >
+                <app-icon slot="icon" name="user-plus" [size]="18" />
+                Llegada sin reserva
+              </app-button>
+            </app-list-search-bar>
 
             <div class="px-2 pb-2 pt-3 md:p-4">
               @if (loadError() !== null) {

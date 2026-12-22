@@ -20,6 +20,7 @@ import {
   ToastService,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
+  ListSearchBarComponent,
   InputsearchComponent,
   OptionsDropdownComponent,
   FilterConfig,
@@ -142,6 +143,7 @@ function cancellationWarnings(res: unknown): string[] {
   imports: [
     FormsModule,
     ResponsiveDataViewComponent,
+    ListSearchBarComponent,
     InputsearchComponent,
     OptionsDropdownComponent,
     EmptyStateComponent,

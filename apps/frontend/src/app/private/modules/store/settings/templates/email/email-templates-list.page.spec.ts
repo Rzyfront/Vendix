@@ -149,7 +149,9 @@ describe('EmailTemplatesListPage (QUI-1199 P7)', () => {
     await setup();
     expect(api.list).toHaveBeenCalledWith('email');
     expect(cardRefs()).toEqual(['5', '6', '7']);
-    expect(text()).toContain('Plantillas de correo (3)');
+    expect(
+      fixture.nativeElement.querySelector('app-list-search-bar').getAttribute('aria-label'),
+    ).toBe('Plantillas de correo');
     expect(text()).toContain('En uso: Notificación');
     expect(text()).toContain('No está asignada a ningún envío.');
     expect(text()).toContain('Inactiva');

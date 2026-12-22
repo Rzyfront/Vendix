@@ -99,7 +99,7 @@ const PAGE_SIZE = 20;
         <div class="p-4 border-b border-border flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <h2 class="text-lg font-semibold text-text-primary">Tarifas ICA por Municipio ({{ total() }})</h2>
           <app-inputsearch
-            class="w-full md:w-72"
+            class="w-full md:flex-1"
             size="sm"
             placeholder="Buscar municipio, departamento o CIIU..."
             [debounceTime]="300"

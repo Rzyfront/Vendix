@@ -9,7 +9,6 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Subscription, finalize } from 'rxjs';
 import {
@@ -20,9 +19,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StickyHeaderComponent,
@@ -75,13 +73,11 @@ import {
   selector: 'app-scheduling-list-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -104,47 +100,37 @@ import {
       }
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          [class.sticky]="!embedded()"
-          class="top-[52px] z-10 bg-background px-2 py-1.5 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header"
+          label="Programación"
+          [total]="totalItems()"
+          itemsName="programaciones"
+          placeholder="Buscar número, cliente o servicio..."
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onAction($event)"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-sm font-bold text-text-primary md:text-lg md:font-semibold">
-              Programación ({{ totalItems() }})
-            </h2>
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64"
-                size="sm"
-                placeholder="Buscar número, cliente o servicio..."
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <app-options-dropdown
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions()"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onAction($event)"
-              />
-            </div>
-          </div>
-          @if (truncated()) {
-            <p class="mt-2 text-xs text-warning">
-              Hay demasiados pedidos en el rango: acota las fechas para verlos todos.
-            </p>
-          }
-          @if (hiddenCancelled() > 0) {
-            <div class="mt-2 flex items-center gap-2 text-xs text-text-secondary" data-testid="hidden-cancelled-hint">
-              <app-icon name="eye-off" [size]="14" />
-              <span>{{ hiddenCancelledText() }}</span>
-              <app-button variant="ghost" size="sm" (clicked)="showCancelled()">Mostrarlas</app-button>
-            </div>
-          }
-        </div>
+          <ng-container ngProjectAs="[barBelow]">
+            @if (truncated()) {
+              <p class="mt-2 text-xs text-warning">
+                Hay demasiados pedidos en el rango: acota las fechas para verlos todos.
+              </p>
+            }
+            @if (hiddenCancelled() > 0) {
+              <div class="mt-2 flex items-center gap-2 text-xs text-text-secondary" data-testid="hidden-cancelled-hint">
+                <app-icon name="eye-off" [size]="14" />
+                <span>{{ hiddenCancelledText() }}</span>
+                <app-button variant="ghost" size="sm" (clicked)="showCancelled()">Mostrarlas</app-button>
+              </div>
+            }
+          </ng-container>
+        </app-list-search-bar>
 
         @if (!loading() && sourcesLoaded() && !hasSources()) {
           <app-empty-state
