@@ -101,6 +101,18 @@ const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 const ZERO_TOTAL_SALE_LOCK_KEY = 471210;
 
 /**
+ * QUI-1280: advisory-lock namespace that serializes the credit notes and the
+ * refunds of one order: each one reads what the other already reversed.
+ */
+const ORDER_RETURN_LOCK_KEY = 471211;
+
+/**
+ * QUI-1280: returns this process posts at once under that lock. Each one uses
+ * two connections (lock and writes), so the pool must never fill with locks.
+ */
+const ORDER_RETURN_LOCK_SLOTS = 4;
+
+/**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
  * with the SAME mapping key that credited it in the accrual
  * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
@@ -611,6 +623,9 @@ export class AutoEntryService {
 
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
   private readonly source_documents = new SourceDocumentResolverService();
+
+  private order_return_slots = ORDER_RETURN_LOCK_SLOTS;
+  private readonly order_return_queue: (() => void)[] = [];
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -2286,10 +2301,12 @@ export class AutoEntryService {
 
   /**
    * QUI-1231 — single reversal lane of an invoice that booked its own revenue
-   * (the POS lane, `not_applicable`, keeps its own rules). The credit note and
-   * the refund of one return arrive in any order: each one reverses the value
-   * returned so far minus what the ledger already reversed, up to its own
-   * value. `null` = nothing shared with the other lane: post the whole entry.
+   * (the POS lane, `not_applicable`, keeps its own rules). QUI-1280: also of an
+   * invoice whose revenue `credit_sale.created` booked against the receivable.
+   * The credit note and the refund of one return arrive in any order: each one
+   * reverses the value returned so far minus what the ledger already reversed,
+   * up to its own value. `null` = nothing shared with the other lane: post the
+   * whole entry.
    */
   private async ownSaleReversal(params: {
     organization_id: number;
@@ -2301,6 +2318,7 @@ export class AutoEntryService {
   }): Promise<OwnSaleReversal | null> {
     const { organization_id, order_id, current } = params;
     const db: ReturnReader = params.transaction ?? this.prisma.withoutScope();
+    const credit_sale = await this.isBookedAsCreditSale(order_id, organization_id, db);
     const has_notes = await db.invoices.findFirst({
       where: {
         organization_id,
@@ -2308,7 +2326,7 @@ export class AutoEntryService {
         related_invoice: {
           order_id,
           organization_id,
-          accounting_status: { not: 'not_applicable' },
+          ...(credit_sale ? {} : { accounting_status: { not: 'not_applicable' } }),
         },
       },
       select: { id: true },
@@ -2318,7 +2336,7 @@ export class AutoEntryService {
     const returns =
       params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
     const invoices = returns.invoices.filter(
-      (invoice) => invoice.accounting_status !== 'not_applicable',
+      (invoice) => credit_sale || invoice.accounting_status !== 'not_applicable',
     );
     const invoice_ids = new Set(invoices.map((invoice) => invoice.id));
     const notes = returns.notes.filter(
@@ -5350,6 +5368,24 @@ export class AutoEntryService {
     });
   }
 
+  /** Did `credit_sale.created` book the sale of this order (against 1305)? */
+  private async isBookedAsCreditSale(
+    order_id: number,
+    organization_id: number,
+    db: ReturnReader,
+  ): Promise<boolean> {
+    const entry = await db.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        source_type: 'credit_sale.created',
+        source_id: order_id,
+        status: 'posted',
+      },
+      select: { id: true },
+    });
+    return !!entry;
+  }
+
   /**
    * Para una NC: ¿su factura de origen se omitió porque la venta la reconoció
    * `payment.received` (venta POS pagada)? Devuelve la orden. `null` ⇒ carril
@@ -5381,16 +5417,7 @@ export class AutoEntryService {
       return null;
     const order_id: number = original.order_id;
 
-    const credit_sale = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        source_type: 'credit_sale.created',
-        source_id: order_id,
-        status: 'posted',
-      },
-      select: { id: true },
-    });
-    if (credit_sale) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
 
     const payments = await db.payments.findMany({
       where: { order_id },
@@ -5541,7 +5568,8 @@ export class AutoEntryService {
   /**
    * NC de venta POS ya posteadas para la orden (carril NC primero): devuelve
    * el total reversado y la cuenta de caja/banco que acreditaron. `null` si
-   * ninguna NC tomó el carril.
+   * ninguna NC tomó el carril, o si la venta fue a crédito (QUI-1280): esa NC
+   * acreditó la 1305 y su carril es `ownSaleReversal`.
    */
   private async findPostedPosCreditNoteReversal(
     order_id: number,
@@ -5564,6 +5592,7 @@ export class AutoEntryService {
       select: { id: true },
     });
     if (!notes.length) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
     const entries = await db.accounting_entries.findMany({
       where: {
         organization_id,
@@ -5609,17 +5638,78 @@ export class AutoEntryService {
     const note = await this.prisma.withoutScope().invoices.findFirst({
       where: { id: credit_note_id, organization_id },
       select: {
-        related_invoice: { select: { order_id: true, accounting_status: true } },
+        related_invoice: { select: { order_id: true } },
       },
     });
-    const original = note?.related_invoice;
-    if (!original?.order_id || original.accounting_status === 'not_applicable')
-      return null;
+    const order_id = note?.related_invoice?.order_id;
+    if (!order_id) return null;
     return this.ownSaleReversal({
       organization_id,
-      order_id: original.order_id,
+      order_id,
       current: { kind: 'note', id: credit_note_id },
     });
+  }
+
+  /**
+   * QUI-1280: runs one return document of the order at a time, so a credit note
+   * and a refund posted at once do not both reverse the same sale. Without the
+   * caller's `transaction`, a separate one only holds the lock: `run` keeps its
+   * own writes, which are committed before the lock is released. If the lock
+   * cannot be taken the entry is still posted: a missing entry is worse than
+   * the unlikely overlap.
+   */
+  private async withOrderReturnLock<T>(
+    order_id: number,
+    transaction: Prisma.TransactionClient | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const lock = (tx: Prisma.TransactionClient) =>
+      tx.$executeRaw`SELECT pg_advisory_xact_lock(${ORDER_RETURN_LOCK_KEY}::integer, ${order_id}::integer)`;
+    if (transaction) {
+      await lock(transaction);
+      return run();
+    }
+    if (this.order_return_slots > 0) this.order_return_slots--;
+    else await new Promise<void>((resolve) => this.order_return_queue.push(resolve));
+    let running: Promise<T> | undefined;
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await lock(tx);
+          running = run();
+          return running;
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
+    } catch (error) {
+      // Already running: its own outcome counts, never a second run.
+      if (running) return await running;
+      this.logger.warn(
+        `No se pudo tomar el candado de devoluciones de la orden #${order_id}: ` +
+          `${error instanceof Error ? error.message : String(error)}; se contabiliza sin él.`,
+      );
+      return await run();
+    } finally {
+      // The slot goes straight to the next one in line.
+      const next = this.order_return_queue.shift();
+      if (next) next();
+      else this.order_return_slots++;
+    }
+  }
+
+  /** {@link postCreditNoteAccepted}, one return of the order at a time. */
+  async onCreditNoteAccepted(
+    data: Parameters<AutoEntryService['postCreditNoteAccepted']>[0],
+  ) {
+    const run = () => this.postCreditNoteAccepted(data);
+    // Platform notes: `invoice_id` is not an `invoices.id`, and have no refunds.
+    if (data.platform_transmission) return run();
+    const note = await this.prisma.withoutScope().invoices.findFirst({
+      where: { id: data.invoice_id, organization_id: data.organization_id },
+      select: { related_invoice: { select: { order_id: true } } },
+    });
+    const order_id = note?.related_invoice?.order_id;
+    return order_id ? this.withOrderReturnLock(order_id, undefined, run) : run();
   }
 
   /**
@@ -5635,7 +5725,7 @@ export class AutoEntryService {
    * Rows without a typed mapping (or breakdown-less events) fall back to the
    * IVA key, matching the `tax_type null → iva` contract of buildTaxBreakdown.
    */
-  async onCreditNoteAccepted(data: {
+  private async postCreditNoteAccepted(data: {
     invoice_id: number;
     organization_id: number;
     store_id?: number;
@@ -5758,7 +5848,8 @@ export class AutoEntryService {
       }
     }
 
-    // QUI-1231: an invoice that booked its own revenue has the same single lane.
+    // QUI-1231: an invoice that booked its own revenue has the same single lane,
+    // and so does a credit sale (QUI-1280).
     const lane =
       data.platform_transmission || pos_sale
         ? null
@@ -8452,6 +8543,26 @@ export class AutoEntryService {
     return this.createAutoEntry(entryData);
   }
 
+  /** {@link postRefundCompleted}, one return of the order at a time. */
+  async onRefundCompleted(
+    data: Parameters<AutoEntryService['postRefundCompleted']>[0],
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const run = () => this.postRefundCompleted(data, transaction);
+    if (!data.order_id || data.return_type === 'replacement') return run();
+    // Only a credit note shares the reversal with the refund, and it needs an
+    // invoice. The note itself may still arrive while this refund is posted.
+    const invoiced = await (transaction ?? this.prisma.withoutScope()).invoices.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        order_id: data.order_id,
+        invoice_type: { not: 'credit_note' },
+      },
+      select: { id: true },
+    });
+    return invoiced ? this.withOrderReturnLock(data.order_id, transaction, run) : run();
+  }
+
   /**
    * refund.completed: Debit Revenue + VAT (reversal), Credit Cash/Bank
    * For 'refund' type: reverse revenue + IVA, credit cash
@@ -8476,7 +8587,7 @@ export class AutoEntryService {
    * el primero no está presente. Esto garantiza que el asiento refleje de
    * dónde sale realmente el dinero, no la intención del operador.
    */
-  async onRefundCompleted(data: {
+  private async postRefundCompleted(data: {
     refund_id: number;
     organization_id: number;
     store_id?: number;
