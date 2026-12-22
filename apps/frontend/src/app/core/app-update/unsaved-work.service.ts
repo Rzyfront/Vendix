@@ -132,7 +132,7 @@ export class UnsavedWorkService {
       }
       if (this.valueOf(field) !== info.initial && !this.isPristineControl(field)) return true;
     }
-    return [...document.querySelectorAll('.ng-dirty:not(form)')].some(
+    return Array.from(document.querySelectorAll('.ng-dirty:not(form)')).some(
       (el) => !el.closest(IGNORED_SELECTOR) && !el.querySelector(IGNORED_SELECTOR),
     );
   }
