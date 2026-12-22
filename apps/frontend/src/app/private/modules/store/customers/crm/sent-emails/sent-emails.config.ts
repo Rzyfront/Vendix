@@ -23,8 +23,6 @@ export const SENT_EMAILS_MAX_PAGE = 1000;
 /** Rows one export may hold (`MAX_EXPORT_ROWS` of the API, r6 H13). */
 export const SENT_EMAILS_EXPORT_MAX = 10_000;
 
-export const SENT_EMAILS_STATS_ERROR_TEXT = 'No se pudo cargar';
-
 export const SENT_EMAILS_FILTERS: FilterConfig[] = [
   {
     key: 'origin',
@@ -48,16 +46,6 @@ export const SENT_EMAILS_FILTERS: FilterConfig[] = [
     endKey: 'date_to',
   },
 ];
-
-/**
- * r6 H1: «Abierto» is only measured for campaigns (their pixel); SES open
- * tracking stays off because it would rewrite the HTML the customer gets
- * (plan D7, D113). With another origin selected the card says so.
- */
-export function sentEmailsOpenedHint(origin: string | null | undefined): string {
-  if (origin && origin !== 'campaign') return 'No se mide en este origen';
-  return 'Solo campañas · toca para verlos';
-}
 
 /** Tooltip of the disabled export button, or `undefined` when it is usable. */
 export function sentEmailsExportTitle(total: number): string | undefined {

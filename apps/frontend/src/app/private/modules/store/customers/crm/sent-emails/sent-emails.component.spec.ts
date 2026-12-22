@@ -10,6 +10,7 @@ import type {
 } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import type { InboxFigure } from '../inbox/components/inbox-header.component';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CustomersService } from '../../services/customers.service';
 import { CrmEmailListItem, CrmEmailStats, CrmEmailsPage } from '../inbox/crm-inbox.interface';
@@ -112,7 +113,7 @@ describe('SentEmailsComponent', () => {
   }
 
   const exportAction = (host: HTMLElement) =>
-    ((host.querySelector('app-sticky-header') as HTMLElement & { actions: StickyHeaderActionButton[] }).actions ?? []).find(
+    ((host.querySelector('app-crm-inbox-header') as HTMLElement & { actions: StickyHeaderActionButton[] }).actions ?? []).find(
       (action) => action.id === 'export',
     );
 
@@ -143,8 +144,11 @@ describe('SentEmailsComponent', () => {
     expect(exportAction(host)?.disabled).toBeTrue();
   });
 
-  type StatsCard = HTMLElement & { value: number | string; smallText: string };
-  const cards = (host: HTMLElement) => Array.from(host.querySelectorAll('app-stats')) as StatsCard[];
+  const figures = (host: HTMLElement) =>
+    (host.querySelector('app-crm-inbox-header') as HTMLElement & { figures: InboxFigure[] }).figures;
+  /** The header is a stub: press the figure through the handler it is bound to. */
+  const press = (fixture: ComponentFixture<SentEmailsComponent>, id: string) =>
+    (fixture.componentInstance as unknown as { onFigure(id: string): void }).onFigure(id);
   const stats = {
     sent: 8,
     delivered: 6,
@@ -154,8 +158,7 @@ describe('SentEmailsComponent', () => {
 
   it('r4 H7: failed counters show «—» and a retry, never a 0 that reads as «no failures»', async () => {
     const { host, emails, fixture } = await setup(of(page([item])), { stats: throwError(() => new Error('down')) });
-    expect(cards(host).map((card) => card.value)).toEqual(['—', '—', '—', '—']);
-    expect(cards(host)[2].smallText).toBe('No se pudo cargar');
+    expect(figures(host).map((figure) => figure.value)).toEqual(['—', '—', '—', '—']);
     const alert = host.querySelector('[role="alert"]') as HTMLElement;
     expect(alert.textContent).toContain('No pudimos cargar los conteos');
 
@@ -165,17 +168,29 @@ describe('SentEmailsComponent', () => {
     await new Promise((resolve) => setTimeout(resolve));
     fixture.detectChanges();
     expect(emails.stats).toHaveBeenCalledTimes(2);
-    expect(cards(host).map((card) => card.value)).toEqual([8, 6, 1, 1]);
+    expect(figures(host).map((figure) => figure.value)).toEqual([8, 6, 1, 1]);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('r4 H9: the clickable counters work with the keyboard', async () => {
-    const { host, emails } = await setup(of(page([item])), { stats: of(stats) });
-    const failed = cards(host)[2];
-    expect(failed.getAttribute('role')).toBe('button');
-    expect(failed.getAttribute('tabindex')).toBe('0');
-    failed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    await new Promise((resolve) => setTimeout(resolve));
+  it('QUI-1338: no figure cards; the header line has the four figures and which ones filter', async () => {
+    const { host } = await setup(of(page([item])), { stats: of(stats) });
+    expect(host.querySelector('app-stats')).toBeNull();
+    expect(host.querySelector('.stats-container')).toBeNull();
+    expect(figures(host).map((figure) => `${figure.value} ${figure.label}`)).toEqual([
+      '8 enviados',
+      '6 entregados',
+      '1 fallido',
+      '1 abierto',
+    ]);
+    expect(figures(host).map((figure) => !!figure.clickable)).toEqual([false, false, true, true]);
+  });
+
+  it('QUI-1338: pressing «fallidos» filters the list and marks the figure', async () => {
+    const { host, fixture, emails } = await setup(of(page([item])), { stats: of(stats) });
+    expect(figures(host)[2].active).toBeFalse();
+    press(fixture, 'failed_or_bounced');
+    await settle(fixture);
+    expect(figures(host)[2].active).toBeTrue();
     expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ status: 'failed_or_bounced' }));
   });
 
@@ -240,8 +255,7 @@ describe('SentEmailsComponent', () => {
 
   it('r5 H20: the filters survive leaving the tab and coming back', async () => {
     const { fixture, emails } = await setup(of(page([item])));
-    const host = fixture.nativeElement as HTMLElement;
-    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    press(fixture, 'failed_or_bounced');
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.destroy();
@@ -335,7 +349,7 @@ describe('SentEmailsComponent', () => {
     await settle(fixture);
     expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ page: 3 }));
 
-    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    press(fixture, 'failed_or_bounced');
     await settle(fixture);
     expect(emails.list.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({ page: 1, status: 'failed_or_bounced' }),
@@ -356,8 +370,7 @@ describe('SentEmailsComponent', () => {
 
   it('r6 H8: switching store starts with clean filters and search, never the previous store ones', async () => {
     const { fixture, emails, auth } = await setup(of(page([item])));
-    const host = fixture.nativeElement as HTMLElement;
-    cards(host)[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    press(fixture, 'failed_or_bounced');
     (fixture.componentInstance as unknown as { search: { set(value: string): void } }).search.set('factura');
     await settle(fixture);
     fixture.destroy();
@@ -373,12 +386,14 @@ describe('SentEmailsComponent', () => {
 
   it('r6 H1: «Abiertos» says it is not measured when another origin than campaigns is selected', async () => {
     const { fixture, host } = await setup(of(page([item])), { stats: of(stats) });
-    expect(cards(host)[3].smallText).toBe('Solo campañas · toca para verlos');
+    expect(figures(host)[3].hint).toContain('Solo se mide en campañas');
     (fixture.componentInstance as unknown as { filters: { set(value: unknown): void } }).filters.set({
       origin: 'notification',
     });
     await settle(fixture);
-    expect(cards(host)[3].smallText).toBe('No se mide en este origen');
+    expect(figures(host)[3]).toEqual(
+      jasmine.objectContaining({ value: '—', label: 'abiertos (no se mide)', hint: 'No se mide en este origen' }),
+    );
   });
 
   it('r8 H3: caps pagination at 1000 pages, explains how to narrow filters and never asks past page 1000', async () => {
@@ -467,18 +482,15 @@ describe('SentEmailsComponent', () => {
     const component = fixture.componentInstance as unknown as { filters: { set(value: unknown): void } };
     component.filters.set({ origin: 'notification' });
     await settle(fixture);
-    const card = host.querySelector('[data-testid="sent-emails-opened-card"]') as HTMLElement & { clickable: boolean };
-    expect(card.clickable).toBeFalse();
-    expect(card.getAttribute('role')).toBeNull();
-    expect(card.getAttribute('aria-disabled')).toBe('true');
-    card.click();
+    expect(figures(host)[3].clickable).toBeFalse();
+    press(fixture, 'opened');
     await settle(fixture);
     expect(emails.list.calls.mostRecent().args[0].status).toBeUndefined();
 
     component.filters.set({ origin: 'campaign' });
     await settle(fixture);
-    expect(card.clickable).toBeTrue();
-    card.click();
+    expect(figures(host)[3].clickable).toBeTrue();
+    press(fixture, 'opened');
     await settle(fixture);
     expect(emails.list.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ status: 'read' }));
   });

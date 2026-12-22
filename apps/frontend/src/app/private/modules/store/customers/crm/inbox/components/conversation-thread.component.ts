@@ -63,10 +63,11 @@ export type ThreadAction =
     <div class="flex h-full min-h-0 flex-col">
       <!-- Header (QUI-1251): lays out by the width of its pane, see styles. -->
       <header
-        class="crm-thread-head relative z-10 border-b border-[var(--color-border)] p-3"
+        class="crm-thread-head relative z-10 border-b border-[var(--color-border)] px-3 py-2 lg:py-3"
+        [class.crm-thread-head--condensed]="condensed()"
         data-testid="thread-header"
       >
-        <div class="crm-thread-head__bar flex flex-wrap items-center gap-y-2">
+        <div class="crm-thread-head__bar flex flex-wrap items-center gap-y-1">
           <button
             type="button"
             class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/10 lg:hidden"
@@ -611,6 +612,12 @@ export type ThreadAction =
         @apply hidden;
       }
 
+      /* QUI-1338 · Writing with the on-screen keyboard: only the name row. */
+      .crm-thread-head--condensed .crm-thread-head__chips,
+      .crm-thread-head--condensed .crm-thread-head__meta {
+        @apply hidden;
+      }
+
       @container (min-width: 38rem) {
         .crm-thread-head__bar {
           @apply gap-x-3;
@@ -652,6 +659,8 @@ export class ConversationThreadComponent {
   /** QUI-1256 · Answers the inbox and may create customers. */
   readonly canCreateCustomer = input(false);
   readonly busy = input<ThreadAction | null>(null);
+  /** QUI-1338 · The on-screen keyboard is open: the header keeps the name only. */
+  readonly condensed = input(false);
 
   readonly back = output<void>();
   readonly retry = output<void>();
@@ -739,6 +748,25 @@ export class ConversationThreadComponent {
           element.scrollTop = element.scrollHeight;
         }),
       );
+    });
+    // QUI-1338 · When the keyboard opens the list gets shorter: whoever was
+    // reading the last message keeps seeing it.
+    effect((onCleanup) => {
+      const element = this.scroller()?.nativeElement;
+      if (!element) return;
+      let atEnd = true;
+      const onScroll = () => {
+        atEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+      };
+      const observer = new ResizeObserver(() => {
+        if (atEnd) element.scrollTop = element.scrollHeight;
+      });
+      element.addEventListener('scroll', onScroll, { passive: true });
+      observer.observe(element);
+      onCleanup(() => {
+        observer.disconnect();
+        element.removeEventListener('scroll', onScroll);
+      });
     });
   }
 
