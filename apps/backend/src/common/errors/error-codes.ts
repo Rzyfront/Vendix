@@ -2906,6 +2906,24 @@ export const ErrorCodes = {
     devMessage:
       'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
   },
+  REFUND_GATEWAY_PAYMENT_STATE_001: {
+    code: 'REFUND_GATEWAY_PAYMENT_STATE_001',
+    httpStatus: 409,
+    devMessage:
+      '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_SERIAL_001: {
+    code: 'REFUND_GATEWAY_SERIAL_001',
+    httpStatus: 409,
+    devMessage:
+      'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  },
+  REFUND_GATEWAY_REVERSED_001: {
+    code: 'REFUND_GATEWAY_REVERSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
     httpStatus: 409,

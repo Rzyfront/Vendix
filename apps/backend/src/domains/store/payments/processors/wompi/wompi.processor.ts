@@ -316,8 +316,12 @@ export class WompiProcessor extends BasePaymentProcessor {
   /** Espera entre consultas mientras Wompi confirma una anulación. */
   private readonly voidConfirmDelayMs: number = 1500;
   private static readonly VOID_CONFIRM_ATTEMPTS = 4;
-  /** Límite de cada llamada: 6 llamadas y las pausas caben en 95 s. */
-  private static readonly REFUND_CALL_TIMEOUT_MS = 15_000;
+  /**
+   * Límite de cada llamada. En el peor caso son 5 consultas, la anulación y las
+   * pausas: 44,5 s, por debajo de los 60 s que espera el proxy.
+   */
+  private static readonly REFUND_QUERY_TIMEOUT_MS = 5_000;
+  private static readonly REFUND_VOID_TIMEOUT_MS = 15_000;
 
   /**
    * QUI-1359 — devuelve el pago anulando la transacción en Wompi.
@@ -340,7 +344,7 @@ export class WompiProcessor extends BasePaymentProcessor {
       ...(gatewayResponse !== undefined ? { gatewayResponse } : {}),
     });
 
-    const timeoutMs = WompiProcessor.REFUND_CALL_TIMEOUT_MS;
+    const queryTimeoutMs = WompiProcessor.REFUND_QUERY_TIMEOUT_MS;
     let client: WompiClient;
     let current: WompiTransactionData;
     try {
@@ -359,7 +363,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         payment.store_payment_method.custom_config,
       );
       client = this.factory.getClient(`store-${payment.store_id}`, config);
-      current = (await client.getTransaction(paymentId, timeoutMs)).data;
+      current = (await client.getTransaction(paymentId, queryTimeoutMs)).data;
     } catch (error) {
       // Todavía no se ha pedido nada: reintentar es seguro.
       return rejected(
@@ -390,7 +394,11 @@ export class WompiProcessor extends BasePaymentProcessor {
     let rejection: string | null = null;
     let voidResponse: unknown;
     try {
-      const response = await client.voidTransaction(paymentId, undefined, timeoutMs);
+      const response = await client.voidTransaction(
+        paymentId,
+        undefined,
+        WompiProcessor.REFUND_VOID_TIMEOUT_MS,
+      );
       voidResponse = response;
       const own = response?.data?.status;
       if (own === WompiTransactionStatus.ERROR || own === WompiTransactionStatus.DECLINED) {
@@ -413,7 +421,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         await new Promise((resolve) => setTimeout(resolve, this.voidConfirmDelayMs));
       }
       try {
-        const { data } = await client.getTransaction(paymentId, timeoutMs);
+        const { data } = await client.getTransaction(paymentId, queryTimeoutMs);
         if (data.status === WompiTransactionStatus.VOIDED) return voided(data);
       } catch {
         // Sin respuesta: se vuelve a consultar o queda por confirmar.

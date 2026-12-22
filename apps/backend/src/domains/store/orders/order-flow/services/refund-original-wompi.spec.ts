@@ -1,6 +1,7 @@
 import { PaymentGatewayService } from '../../../payments/services/payment-gateway.service';
 import { WompiProcessor } from '../../../payments/processors/wompi/wompi.processor';
 import { WompiClientFactory } from '../../../payments/processors/wompi/wompi.factory';
+import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
@@ -46,6 +47,8 @@ function build() {
     refunds: [] as any[],
     refundItems: [] as any[],
     stockReturned: 0,
+    /** Vacío: el producto no lleva seriales. */
+    serials: [] as Array<{ id: number; serial_number: string; status: string }>,
   };
   const remote: Remote = {
     status: 'APPROVED',
@@ -112,9 +115,19 @@ function build() {
       findMany: jest.fn(async ({ where }: any) =>
         db.refunds.filter((row: any) => row.state === where.state).map(refundView)),
     },
+    sales_document_serials: {
+      findMany: jest.fn(async () => db.serials.map((serial: any) => ({ serial_number_id: serial.id, serial }))),
+      create: jest.fn(async () => ({})),
+    },
+    inventory_serial_numbers: {
+      findFirst: jest.fn(async ({ where }: any) => db.serials.find((row: any) => row.id === where.id) ?? null),
+      updateMany: jest.fn(async ({ where, data }: any) =>
+        Object.assign(db.serials.find((row: any) => row.id === where.id), data)),
+    },
     accounting_entry_failures: { create: jest.fn(async () => ({ id: 1 })) },
     refund_items: {
       findMany: jest.fn(async () => []),
+      updateMany: jest.fn(async () => ({ count: 1 })),
       create: jest.fn(async ({ data }: any) => {
         const row = { id: 700 + db.refundItems.length, ...data };
         db.refundItems.push(row);
@@ -186,12 +199,13 @@ function build() {
     prisma, emitter as any, new RefundCalculationService(prisma), stock as any, {} as any,
     { assertSessionForSales: jest.fn() } as any,
     { resolveSaleActor: jest.fn(async () => null) } as any,
-    { isSerialized: async () => false } as any, {} as any, {} as any, {} as any,
+    { isSerialized: async () => db.serials.length > 0 } as any,
+    new InventorySerialNumbersService(prisma), {} as any, {} as any,
     gateway, delivery as any, undefined, undefined,
     coverage as any, history as any,
   );
-  const refund = (quantity = 2, method = 'original_payment'): Promise<any> => service.createRefund(1, {
-    items: [{ order_item_id: 11, quantity, inventory_action: 'restock' }],
+  const refund = (quantity = 2, method = 'original_payment', inventory_action = 'restock'): Promise<any> => service.createRefund(1, {
+    items: [{ order_item_id: 11, quantity, inventory_action }],
     include_shipping: false, refund_method: method, reason: 'No le quedó',
   } as any);
   /** «Resolver manualmente» desde el historial de la orden. */
@@ -486,7 +500,7 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
 
   it('si Wompi devolvió pero no se pudo cerrar, queda «En proceso» y no se pide otra vez', async () => {
     const h = build();
-    h.stock.updateStock.mockRejectedValueOnce(new Error('bodega bloqueada'));
+    h.prisma.orders.update.mockRejectedValueOnce(new Error('orden bloqueada'));
     await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
     expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
     intact(h);
@@ -498,6 +512,115 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     await h.resolve('completed');
     expect(h.db().order.state).toBe('refunded');
     expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('si Wompi ya devolvió no se puede marcar «Fallido»: liberaría el saldo para devolver otra vez', async () => {
+    const h = build();
+    h.prisma.orders.update.mockRejectedValueOnce(new Error('orden bloqueada'));
+    await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+    await expect(h.resolve('failed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REVERSED_001' });
+    expect(h.db().refunds[0].state).toBe('processing');
+    await expect(h.refund(2, 'bank_transfer')).rejects.toThrow();
+  });
+
+  const stockAlwaysFails = (h: ReturnType<typeof build>) =>
+    h.stock.updateStock.mockRejectedValue(new Error('bodega eliminada'));
+  const closedWithoutStock = (h: ReturnType<typeof build>) => {
+    expect(h.db().refunds).toHaveLength(1);
+    expect(h.db().refunds[0]).toMatchObject({
+      state: 'completed', gateway_response: { stock_pending: true, stock_error: 'bodega eliminada' },
+    });
+    expect(h.db().payments[0].state).toBe('refunded');
+    expect(h.db().order.state).toBe('refunded');
+    expect(h.db().stockReturned).toBe(0);
+    expect(h.events('refund.completed')).toHaveLength(1);
+    expect(h.voids).toHaveLength(1);
+  };
+
+  it('si Wompi devolvió y el inventario nunca se puede mover, el dinero se cierra y el inventario queda avisado', async () => {
+    const h = build();
+    stockAlwaysFails(h);
+    expect(await h.refund()).toMatchObject({ state: 'completed', gateway_response: { gateway_reversed: true } });
+    closedWithoutStock(h);
+    await expect(h.refund(2, 'bank_transfer')).rejects.toThrow();
+  });
+
+  it('sin confirmar y cerrada como «Completado», un inventario que nunca se puede mover tampoco la traba', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    stockAlwaysFails(h);
+    expect(await h.resolve('completed')).toMatchObject({
+      state: 'completed', gateway_response: { awaiting_gateway: false, stock_pending: true },
+    });
+    closedWithoutStock(h);
+    expect(h.delivery.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  describe('producto con serial', () => {
+    const withSerials = (status: string) => {
+      const h = build();
+      h.db().serials = [1, 2].map((id) => ({ id, serial_number: `SN-${id}`, status: id === 1 ? status : 'sold' }));
+      return h;
+    };
+
+    it.each(['in_stock', 'damaged'])('si un serial figura «%s» se avisa antes de pedir el dinero a Wompi', async (status) => {
+      const h = withSerials(status);
+      const error = await h.refund().catch((e) => e);
+      expect(error.errorCode).toBe('REFUND_GATEWAY_SERIAL_001');
+      expect(error.message).toContain('SN-1');
+      expect(error.message).not.toContain('SN-2');
+      expect(h.voids).toHaveLength(0);
+      expect(h.db().refunds).toHaveLength(0);
+      intact(h);
+
+      // La salida que propone el mensaje sí funciona.
+      expect((await h.refund(2, 'original_payment', 'no_return')).state).toBe('completed');
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it('vendido: vuelve a estar en stock', async () => {
+      const h = withSerials('sold');
+      expect((await h.refund()).gateway_response).not.toHaveProperty('stock_pending');
+      expect(h.db().serials.map((serial: any) => serial.status)).toEqual(['in_stock', 'in_stock']);
+      expect(h.db().stockReturned).toBe(2);
+    });
+
+    it('si el serial cambia mientras Wompi responde, el dinero se cierra igual y nada queda a medias', async () => {
+      const h = withSerials('sold');
+      const accept = h.remote.onVoid;
+      h.remote.onVoid = () => { h.db().serials[1].status = 'damaged'; return accept(); };
+      expect(await h.refund()).toMatchObject({ state: 'completed', gateway_response: { stock_pending: true } });
+      expect(h.db().order.state).toBe('refunded');
+      expect(h.db().stockReturned).toBe(0);
+      expect(h.db().serials.map((serial: any) => serial.status)).toEqual(['sold', 'damaged']);
+    });
+  });
+
+  it('un pago que ya tuvo una devolución se rechaza sin dejar un reembolso fallido', async () => {
+    const h = build();
+    h.db().payments[0].state = 'partially_refunded';
+    await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_PAYMENT_STATE_001' });
+    expect(h.db().refunds).toHaveLength(0);
+    expect(h.voids).toHaveLength(0);
+  });
+
+  it('en el peor caso las llamadas a Wompi terminan antes de los 60 s del proxy', async () => {
+    const limits: number[] = [];
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      limits.push(ms);
+      return new AbortController().signal;
+    });
+    try {
+      const h = build();
+      h.remote.onVoid = () => new TypeError('socket hang up');
+      await h.refund();
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(limits).toHaveLength(6);
+    const pauses = 3 * 1500;
+    expect(limits.reduce((sum, ms) => sum + ms, pauses)).toBeLessThan(50_000);
   });
 
   it('si quedó «Fallido» pero Wompi sí devolvió, se reabre para no devolver dos veces', async () => {

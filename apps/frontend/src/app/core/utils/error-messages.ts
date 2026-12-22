@@ -415,6 +415,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
   REFUND_GATEWAY_NOT_CLOSED_001:
     'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  REFUND_GATEWAY_PAYMENT_STATE_001:
+    '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_SERIAL_001:
+    'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  REFUND_GATEWAY_REVERSED_001:
+    'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
   REFUND_WRITE_OFF_STOCK_001:
     'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:

@@ -2903,6 +2903,15 @@
                         La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada: ahí vuelven los productos al inventario.
                       </p>
                     }
+                    @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-stock-pending"
+                      >
+                        El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.
+                      </p>
+                    }
                     @if (refund.reason) {
                       <p class="text-xs text-gray-500 mb-1">
                         {{ refund.reason }}
@@ -4636,7 +4645,9 @@
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
           >
             <option value="completed">Completado (el dinero salió)</option>
-            <option value="failed">Fallido (cerrar sin reversión)</option>
+            @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+              <option value="failed">Fallido (cerrar sin reversión)</option>
+            }
           </select>
         </div>
 

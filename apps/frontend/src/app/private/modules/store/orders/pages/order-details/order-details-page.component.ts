@@ -5857,6 +5857,10 @@ export class OrderDetailsPageComponent {
             );
             this.orderRefunds.set(next);
           }
+          if (updated?.state === 'completed' && updated.gateway_response?.stock_pending) {
+            this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+            return;
+          }
           this.toastService.success(
             payload.target_state === 'completed'
               ? 'Reembolso marcado como completado'
@@ -5994,12 +5998,17 @@ export class OrderDetailsPageComponent {
     void this.router.navigate(['/admin/help/support']);
   }
 
+  private readonly REFUND_STOCK_PENDING_TEXT =
+    'El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.';
+
   onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
     if (state === 'processing') {
       this.toastService.warning(
         'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
       );
+    } else if (state === 'stock_pending') {
+      this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
     } else {
       this.toastService.success('Reembolso procesado exitosamente');
     }

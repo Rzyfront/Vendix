@@ -1807,6 +1807,17 @@ describe('orders.tools · contrato T4', () => {
       );
     });
 
+    it.each([
+      ['en proceso', { state: 'processing' }, 'EN PROCESO'],
+      ['devuelto sin mover inventario', { state: 'completed', gateway_response: { stock_pending: true } }, 'NO volvieron al inventario'],
+    ])('QUI-1359: la nota no da por terminado un reembolso %s', async (_name, created, text) => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, ...created });
+      expect((await run(tools, 'refund_order', ARGS)).nota).toContain(text);
+    });
+
     it('(e) preview cita cobertura y método (lo que porta el AI_AGENT_005)', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue(FINISHED);

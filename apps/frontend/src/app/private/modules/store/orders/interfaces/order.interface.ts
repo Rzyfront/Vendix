@@ -1659,6 +1659,8 @@ export interface RefundRecord {
     awaiting_gateway?: boolean;
     /** QUI-1359: la pasarela devolvió el dinero, falta cerrarlo en Vendix. */
     gateway_reversed?: boolean;
+    /** QUI-1359: sus productos no han vuelto al inventario. */
+    stock_pending?: boolean;
   } | null;
   processed_at?: string;
   created_at: string;

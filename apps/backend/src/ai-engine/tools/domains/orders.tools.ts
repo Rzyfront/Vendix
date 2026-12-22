@@ -2784,7 +2784,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               estado: created?.state ?? created?.status ?? null,
               metodo: validated.dto.refund_method,
             },
-            nota: 'El reembolso quedó registrado; el dinero sale por el método elegido.',
+            nota:
+              created?.state === 'processing'
+                ? 'El reembolso quedó EN PROCESO: la pasarela todavía no confirma que devolvió el dinero. No lo pidas otra vez; se revisa en el historial de reembolsos de la orden.'
+                : created?.gateway_response?.stock_pending
+                  ? 'El dinero ya se devolvió, pero los productos NO volvieron al inventario: hay que ajustar las existencias a mano.'
+                  : 'El reembolso quedó registrado; el dinero sale por el método elegido.',
           });
         } catch (error: any) {
           const info = describeError(error);

@@ -856,7 +856,10 @@ export class OrderRefundModalComponent {
   // ── Signal Outputs ──────────────────────────────────────────
   isOpenChange = output<boolean>();
   closed = output<void>();
-  /** Emite el estado con el que quedó: `processing` = la pasarela aún no confirma. */
+  /**
+   * Emite el estado con el que quedó: `processing` = la pasarela aún no confirma;
+   * `stock_pending` = dinero devuelto, pero los productos no volvieron.
+   */
   refundSubmitted = output<string | undefined>();
   /**
    * Se cierra tras un envío con error: pudo dejar un reembolso «En proceso» o
@@ -1632,7 +1635,11 @@ export class OrderRefundModalComponent {
         next: (refund) => {
           this.isProcessing.set(false);
           this.submitFailed = false;
-          this.refundSubmitted.emit(refund?.state);
+          this.refundSubmitted.emit(
+            refund?.state === 'completed' && refund.gateway_response?.stock_pending
+              ? 'stock_pending'
+              : refund?.state,
+          );
           this.onModalClosed();
         },
         error: (err) => {

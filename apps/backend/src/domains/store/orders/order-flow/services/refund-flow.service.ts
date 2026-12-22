@@ -172,6 +172,8 @@ interface OpenGatewayRefund {
   awaiting_gateway?: boolean;
   gateway_reversed?: boolean;
   stock_pending?: boolean;
+  /** Why the stock could not move, when the refund was completed without it. */
+  stock_error?: string;
   /** Until then the request that asked the gateway owns the refund. */
   answer_due_at?: string;
 }
@@ -208,6 +210,16 @@ export interface CancellationPendingLeg {
 export type CancellationLegRefundResult = Awaited<
   ReturnType<RefundFlowService['recordCancellationCashRefund']>
 > & { leg: CancellationPendingLeg };
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** Drops what a rolled back transaction had collected. */
+function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
+  postCommit.cancelledTicketIds.length = 0;
+  postCommit.updatedTicketIds.length = 0;
+  postCommit.reclassJobs.length = 0;
+}
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
 
@@ -1423,7 +1435,10 @@ export class RefundFlowService {
     if (undeliveredCancels.length > 0 && awaitsReversal) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
-    if (awaitsReversal) this.assertGatewayCanReturn(channelPayments, paymentType, cashRefund);
+    if (awaitsReversal) {
+      this.assertGatewayCanReturn(channelPayments, paymentType, cashRefund);
+      await this.assertSerialsCanReturn(calculation.items, order.order_items);
+    }
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
     // efectivo del cajón exige la caja abierta de quien lo ejecuta. Sin este
@@ -1464,10 +1479,12 @@ export class RefundFlowService {
     //   1. claim: registers the refund as `processing` (it reserves the ceiling,
     //      so a second click is rejected) and returns. Nothing else moves.
     //   2. close, only if the gateway confirmed it: stock, payments, order.
-    // Without a confirmation it stays claimed (`parkGatewayRefund`).
+    // Without a confirmation it stays claimed (`parkGatewayRefund`). If only the
+    // stock step fails, the close runs again without it: the money already left.
     // Every other refund keeps doing everything in a single pass.
     let gatewayClaim: { id: number } | null = null;
     let reversal: GatewayReversalOutcome | null = null;
+    let stockFailure: { cause: unknown } | null = null;
     // Id of the refund line per order item: the claim creates them, the close reads them.
     const refundItemIdByOrderItem = new Map<number, number>();
 
@@ -1697,7 +1714,7 @@ export class RefundFlowService {
         if (awaitsReversal && !gatewayClaim) return refund;
 
         // 3. Process inventory per item
-        await this.moveRefundStock(tx, {
+        if (!stockFailure) await this.moveRefundStock(tx, {
           orderId,
           storeId: order.store_id,
           organizationId: order.stores?.organization_id,
@@ -1711,6 +1728,9 @@ export class RefundFlowService {
           stockByCancelCore,
           undeliveredCancels,
           postCommit: dishPostCommit,
+        }).catch((cause: unknown) => {
+          if (gatewayClaim) stockFailure = { cause };
+          throw cause;
         });
 
         // QUI-1210 S4 — undelivered refunded lines leave the order (same tx)
@@ -1772,8 +1792,14 @@ export class RefundFlowService {
             ...(reversal
               ? {
                   refund_transaction_id: reversal.refundId ?? null,
-                  gateway_response: (reversal.gatewayResponse ??
-                    Prisma.JsonNull) as Prisma.InputJsonValue,
+                  gateway_response: (stockFailure
+                    ? {
+                        gateway_reversed: true,
+                        stock_pending: true,
+                        stock_error: errorText(stockFailure.cause),
+                        gateway: reversal.gatewayResponse ?? null,
+                      }
+                    : (reversal.gatewayResponse ?? Prisma.JsonNull)) as Prisma.InputJsonValue,
                 }
               : {}),
           },
@@ -1842,6 +1868,12 @@ export class RefundFlowService {
     }
 
     return runRefundTx()
+      .catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        this.logStockLeftPending(orderId, gatewayClaim?.id, error);
+        clearDishPostCommit(dishPostCommit);
+        return runRefundTx();
+      })
       .then(async (completedRefund) => {
         // QUI-1210 S4 — KDS/stock events of the lines the refund cancelled.
         if (afterCancelCommit) {
@@ -2380,6 +2412,14 @@ export class RefundFlowService {
     });
   }
 
+  /** The refund closes with its stock untouched; the order shows a notice. */
+  private logStockLeftPending(orderId: number, refundId: number | undefined, cause: unknown): void {
+    this.logger.error(
+      `Refund #${refundId} (order #${orderId}): stock could not move, closing the money without it: ${errorText(cause)}`,
+      cause instanceof Error ? cause.stack : undefined,
+    );
+  }
+
   /** Best-effort KDS events and COGS reclass collected by `moveRefundStock`. */
   private async drainDishPostCommit(
     postCommit: DishRefundPostCommit,
@@ -2464,6 +2504,7 @@ export class RefundFlowService {
    */
   private assertGatewayCanReturn(
     payments: ReadonlyArray<{
+      state: string;
       transaction_id?: string | null;
       amount?: unknown;
       gateway_response?: unknown;
@@ -2483,6 +2524,48 @@ export class RefundFlowService {
         Math.round(Number(payments[0].amount ?? 0) * 100) !== Math.round(cashRefund * 100))
     ) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+    }
+    // `reversePaymentWithProcessor` only takes a payment that is still whole.
+    if (payments[0].state !== 'succeeded') {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — `returnSerialsForRefund` rejects a serial that stopped being sold
+   * (its status can be edited by hand). Checked before asking for the money.
+   */
+  private async assertSerialsCanReturn(
+    items: RefundStockItem[],
+    orderItems: RefundStockOrderItem[],
+  ): Promise<void> {
+    const blocked: string[] = [];
+    for (const item of items) {
+      if (item.inventory_action === 'no_return') continue;
+      const line = orderItems.find((oi) => oi.id === item.order_item_id);
+      // Same lines that `moveRefundStock` leaves out of the serial step.
+      if (!line?.products) continue;
+      if (line.products.product_type === 'prepared' && line.skip_kds !== true) continue;
+      if (!lineConsumesOwnStock(line) && line.inventory_committed !== true) continue;
+      if (!(await this.serialEnforcement.isSerialized(line.products.id))) continue;
+      const links = await this.prisma.sales_document_serials.findMany({
+        where: { document_item_type: 'order_item', document_item_id: line.id },
+        orderBy: { id: 'asc' },
+        take: item.quantity,
+        select: { serial: { select: { serial_number: true, status: true } } },
+      });
+      for (const { serial } of links) {
+        if (serial.status !== 'sold' && serial.status !== 'returned') {
+          blocked.push(serial.serial_number);
+        }
+      }
+    }
+    if (blocked.length > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.REFUND_GATEWAY_SERIAL_001,
+        `${ErrorCodes.REFUND_GATEWAY_SERIAL_001.devMessage} Serial: ${blocked.join(', ')}.`,
+        { serial_numbers: blocked },
+      );
     }
   }
 
@@ -3556,7 +3639,8 @@ export class RefundFlowService {
    *   refunds sin ítems (cancelación) no tienen nada que aplicar.
    *   Excepción (QUI-1359): un refund de pasarela sin confirmar
    *   (`gateway_response.stock_pending`) todavía no movió inventario; se
-   *   mueve aquí al completarlo, y nunca si se marca `failed`.
+   *   mueve aquí al completarlo, y nunca si se marca `failed`. Si no se
+   *   puede mover, se completa igual y queda `stock_pending` como aviso.
    */
   async manuallyResolveRefund(
     orderId: number,
@@ -3684,6 +3768,10 @@ export class RefundFlowService {
     if (openGateway.answer_due_at && Date.parse(openGateway.answer_due_at) > Date.now()) {
       throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_ANSWERING_001);
     }
+    // The money did leave: `failed` would free the ceiling to return it twice.
+    if (targetState === 'failed' && openGateway.gateway_reversed === true) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REVERSED_001);
+    }
     const movesPendingStock =
       targetState === 'completed' &&
       openGateway.stock_pending === true &&
@@ -3741,7 +3829,9 @@ export class RefundFlowService {
     const processedAt = newState === refunds_state_enum.completed
       ? new Date()
       : refund.processed_at ?? null;
-    const updateData = {
+    const updateData: Prisma.refundsUncheckedUpdateManyInput & {
+      gateway_response?: Prisma.InputJsonObject;
+    } = {
       state: newState,
       resolved_by_user_id: userId,
       resolution_notes: trimmedNotes,
@@ -3758,8 +3848,8 @@ export class RefundFlowService {
       } : {}),
     };
     let deliveryId: number | null = null;
-    try {
-      await this.prisma.$transaction(async (tx) => {
+    let stockFailure: { cause: unknown } | null = null;
+    const runResolveTx = () => this.prisma.$transaction(async (tx) => {
         // Serialize two manual completions for the same order, so the prior
         // shipping/tip allocation snapshot has a deterministic predecessor.
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
@@ -3829,7 +3919,7 @@ export class RefundFlowService {
           } });
           deliveryId = delivery.id;
 
-          if (movesPendingStock) {
+          if (movesPendingStock && !stockFailure) {
             await this.movePendingGatewayStock(tx, {
               orderId,
               storeId: order.store_id,
@@ -3837,6 +3927,9 @@ export class RefundFlowService {
               userId,
               refund,
               postCommit: dishPostCommit,
+            }).catch((cause: unknown) => {
+              stockFailure = { cause };
+              throw cause;
             });
           }
 
@@ -3887,6 +3980,20 @@ export class RefundFlowService {
           // entero revierte en vez de dejar caché y ledger descuadrados.
           await this.coverageService?.recomputeLineCache(tx, orderId);
         }
+      });
+    try {
+      await runResolveTx().catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        // QUI-1359 — the money left: stock that cannot move never blocks closing it.
+        this.logStockLeftPending(orderId, refundId, error);
+        clearDishPostCommit(dishPostCommit);
+        updateData.gateway_response = {
+          ...openGateway,
+          awaiting_gateway: false,
+          stock_pending: true,
+          stock_error: errorText(error),
+        } as Prisma.InputJsonObject;
+        return runResolveTx();
       });
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002') {

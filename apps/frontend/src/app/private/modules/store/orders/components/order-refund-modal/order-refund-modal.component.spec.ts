@@ -359,6 +359,13 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         expect(stale).not.toHaveBeenCalled();
       });
 
+      it('avisa a la orden que el dinero salió pero los productos no volvieron', () => {
+        const { submitted } = submit(
+          of({ state: 'completed', gateway_response: { stock_pending: true } }),
+        );
+        expect(submitted).toEqual(['stock_pending']);
+      });
+
       it('un rechazo deja el modal abierto con el motivo para reintentar', () => {
         const { component, submitted } = submit(
           throwError(() => new Error('La pasarela no aceptó la devolución. El pago sigue vigente.')),
