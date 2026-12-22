@@ -277,7 +277,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
   });
 
   describe('QUI-1346: grupo, estado y acción de cada producto', () => {
-    const NOW = Date.now();
+    // Por prueba: en la suite completa pasan minutos entre cargar el archivo y correrla.
+    let NOW = 0;
+    beforeEach(() => (NOW = Date.now()));
     const kitchenItem = (
       id: number,
       status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired',

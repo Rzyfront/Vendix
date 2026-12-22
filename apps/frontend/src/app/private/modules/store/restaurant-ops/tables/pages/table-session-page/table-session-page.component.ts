@@ -356,7 +356,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * Clock tick (ms), refreshed every 60s. Drives `elapsedSinceOpen` and
-   * `firedMinutesFor` without a per-row `setInterval` — a single ticker for
+   * `elapsedLabel` without a per-row `setInterval` — a single ticker for
    * the whole page, cleaned up via `takeUntilDestroyed` in the constructor.
    */
   private readonly now = signal(Date.now());

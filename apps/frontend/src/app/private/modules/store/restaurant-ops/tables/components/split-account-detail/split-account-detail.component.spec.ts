@@ -38,7 +38,7 @@ const base = (o: Partial<SplitFinancialAccount> = {}): SplitFinancialAccount => 
 describe('SplitAccountDetailComponent', () => {
   let fixture: ComponentFixture<SplitAccountDetailComponent>;
   const text = (): string =>
-    (document.body.textContent ?? '').replace(/\s+/g, ' ');
+    (document.querySelector('[role="dialog"]')?.textContent ?? '').replace(/\s+/g, ' ');
 
   const create = (account: SplitFinancialAccount, mode: SplitResultMode | null, canInvoice = true) => {
     fixture = TestBed.createComponent(SplitAccountDetailComponent);
