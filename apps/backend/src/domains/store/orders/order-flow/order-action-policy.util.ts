@@ -15,6 +15,7 @@ import type { KitchenMode } from '../../settings/interfaces/store-settings.inter
 import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   RETAINED_TOLERANCE,
+  hasUntraceableAbono,
   hasPendingRefund,
   continuesInNewOrder,
   isEmptiedOrder,
@@ -26,6 +27,7 @@ import {
   isOrderFullyPaid,
   getCompletedRefundAmount,
 } from '../../payments/services/payment-validator.service';
+import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
 /**
@@ -78,6 +80,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
       /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
        * Lo saldado por el pago es `amount + withheld_amount`. */
       withheld_amount: Prisma.Decimal | number | string;
+      gateway_response?: unknown;
     }
   >;
   refunds?: ReadonlyArray<{
@@ -360,6 +363,7 @@ export function getEmptiedCancelBlocker(
   // Si ya se devolvió todo no hay nada que repartir: se puede cancelar.
   return returnedRefunds(order).length > 0 &&
     isCreditSaleWithAbono(order) &&
+    hasUntraceableAbono(order) &&
     retainedMoney(order).gt(RETAINED_TOLERANCE)
     ? 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     : null;
@@ -560,16 +564,28 @@ export function getUnpaidBalanceForFinish(
 }
 
 /**
- * QUI-1311 — venta a crédito sin ítems activos: solo se puede cancelar, que es
- * lo que anula la deuda. Finalizarla la dejaría viva y sin salida. La comparten
- * «Finalizar», «Procesar orden completa» y el cambio de estado.
+ * QUI-1311 — orden sin ítems activos que no se puede finalizar, solo cancelar:
+ *   · venta a crédito: cancelar es lo que anula la deuda;
+ *   · con dinero que entró sin venta que asentar: cancelar es lo que lo devuelve.
+ * Finalizarla la dejaría así y sin salida. La comparten «Finalizar», «Procesar
+ * orden completa» y el cambio de estado.
  */
-export function isEmptiedCreditSale(order: {
+export function isEmptiedOnlyCancelable(order: {
   state: string;
   payment_form?: string | null;
   order_items?: Parameters<typeof isEmptiedOrder>[0]['order_items'];
+  payments?: ReadonlyArray<{ state: string; amount?: unknown; gateway_response?: unknown }> | null;
 }): boolean {
-  return order.payment_form === '2' && isEmptiedOrder(order);
+  if (!isEmptiedOrder(order)) return false;
+  return (
+    order.payment_form === '2' ||
+    (order.payments ?? []).some(
+      (p) =>
+        SETTLED_PAYMENT_STATES.has(p.state) &&
+        p.state !== 'refunded' &&
+        unbookedPaymentAmount(p) > 0,
+    )
+  );
 }
 
 /** `confirm_delivery` — accepts `delivered`/`processing` (mirrors
@@ -581,7 +597,7 @@ export function canConfirmDelivery(order: OrderActionSnapshot): OrderActionResul
   if (order.state !== 'delivered' && order.state !== 'processing') {
     return { enabled: false };
   }
-  if (isEmptiedCreditSale(order)) {
+  if (isEmptiedOnlyCancelable(order)) {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   // Reparto financiero activo: solo se puede cerrar cuando todas las cuentas
@@ -739,6 +755,7 @@ export interface FastTrackSnapshot {
     state: string;
     amount?: Prisma.Decimal | number | string;
     withheld_amount: Prisma.Decimal | number | string;
+    gateway_response?: unknown;
   }>;
   refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
   delivery_type?: string | null;
@@ -757,7 +774,7 @@ export function canFastTrack(order: FastTrackSnapshot): OrderActionResult {
   if (FAST_TRACK_TERMINAL_STATES.has(order.state)) {
     return { enabled: false, reason: ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001.code };
   }
-  if (isEmptiedCreditSale(order)) {
+  if (isEmptiedOnlyCancelable(order)) {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   if (

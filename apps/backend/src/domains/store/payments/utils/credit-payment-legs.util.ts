@@ -151,6 +151,22 @@ export function creditUnappliedAmount(
   );
 }
 
+/**
+ * REGLA ÚNICA del dinero en línea que no es de la venta (QUI-1311). Todo el que
+ * cancele, avise o devuelva sale de aquí o de `unbookedPaymentAmount`:
+ *   · Sobrante de un ABONO A CRÉDITO: al entrar quedó en libros como saldo a
+ *     favor del cliente (2805, `installment_payment.unapplied`). Es del cliente,
+ *     no de la venta: cancelar no lo devuelve ni lo cuenta como retenido.
+ *   · Cualquier otro dinero «por conciliar» (contado, mesa u orden vacía) no
+ *     tiene asiento: cancelar lo devuelve y tampoco asienta la salida.
+ * Un pago está en un grupo o en el otro, nunca en los dos.
+ */
+export function customerCreditAmount(
+  payment: { amount?: unknown; gateway_response?: unknown } | null | undefined,
+): number {
+  return readCreditOnlineLeg(payment) ? creditUnappliedAmount(payment) : 0;
+}
+
 /** El pago en línea ya se aprobó alguna vez, aunque después se haya devuelto. */
 export function wasCreditOnlineApproved(
   payment: { paid_at?: unknown; gateway_response?: unknown } | null | undefined,

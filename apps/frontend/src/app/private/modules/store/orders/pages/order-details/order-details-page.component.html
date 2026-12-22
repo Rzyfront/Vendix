@@ -4746,6 +4746,12 @@
                 se registra su devolución al cliente por el mismo medio de pago.
               </p>
             }
+            @if (cancelCustomerCredit() > 0) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-customer-credit">
+                El cliente conserva {{ cancelCustomerCredit() | currency }} a favor: es lo que pagó de
+                más en línea y no se devuelve al cancelar.
+              </p>
+            }
             @for (invoice of order()?.uncredited_invoices ?? []; track invoice.id) {
               <!-- QUI-1311: avisa cuánto falta por acreditar y deja cancelar. -->
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-uncredited-invoice">

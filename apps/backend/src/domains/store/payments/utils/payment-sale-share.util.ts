@@ -19,7 +19,7 @@
 import type { Prisma } from '@prisma/client';
 import type { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
-import { creditUnappliedAmount } from './credit-payment-legs.util';
+import { creditUnappliedAmount, readCreditOnlineLeg } from './credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './order-sale-tax-payload.util';
 import { settledPaymentAmount } from './payment-settled-amount.util';
 
@@ -247,12 +247,14 @@ export function bookedPaymentAmount(
 
 /**
  * Lo que un pago recibido NO asentó como venta: el sobrante de un pago de más, o
- * todo lo que quedó por conciliar (p. ej. aprobado después de anularlo).
+ * todo lo que quedó por conciliar (p. ej. aprobado después de anularlo). El
+ * sobrante de un abono a crédito SÍ está asentado (`customerCreditAmount`).
  */
 export function unbookedPaymentAmount(payment: {
   amount?: unknown;
   gateway_response?: unknown;
 }): number {
+  if (readCreditOnlineLeg(payment)) return 0;
   const overpaid = (payment.gateway_response as Record<string, unknown> | null)?.[
     OVERPAID_AMOUNT_KEY
   ];

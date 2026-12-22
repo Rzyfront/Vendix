@@ -760,6 +760,7 @@ describe('OrdersService', () => {
         mockPrismaService.refunds.findMany.mockReset().mockResolvedValue([]);
         mockPrismaService.dispatch_notes.findMany.mockReset().mockResolvedValue([]);
         mockPrismaService.lodging_folios.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.payments.findMany.mockReset().mockResolvedValue([]);
       });
 
       it('no la ofrece cuando el servidor la rechazaría', async () => {
@@ -769,10 +770,20 @@ describe('OrdersService', () => {
           row(3),
           row(4),
           row(5, {
-            payment_form: '2', total_paid: 100,
+            // $20 de los $120 abonados entraron por Cartera: no tienen pago.
+            payment_form: '2', total_paid: 120,
             payments: [{ id: 50, state: 'succeeded', amount: 100, withheld_amount: 0 }],
           }),
+          // Abono en línea de $100 que solo bajó $60 de la deuda.
+          row(6, {
+            payment_form: '2', total_paid: 60,
+            payments: [{ id: 60, state: 'succeeded', amount: 100, withheld_amount: 0 }],
+          }),
         ]);
+        mockPrismaService.payments.findMany.mockResolvedValue([{
+          id: 60,
+          gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 60 },
+        }]);
         mockPrismaService.refunds.findMany.mockResolvedValue([
           { order_id: 2, state: 'processing', amount: 10, payment_id: null },
           { order_id: 5, state: 'completed', amount: 40, payment_id: 50 },
@@ -792,10 +803,11 @@ describe('OrdersService', () => {
           [3, false, 'ORD_EMPTIED_DISPATCH_PENDING_001'],
           [4, false, 'ORD_RESERVATION_LOCKED_001'],
           [5, false, 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'],
+          [6, true, null],
         ]);
         expect(mockPrismaService.refunds.findMany).toHaveBeenCalledTimes(1);
         // Lo que la confirmación dice que se devolverá.
-        expect(result.data.map((o: any) => o.retained_money)).toEqual([0, 0, 0, 0, 60]);
+        expect(result.data.map((o: any) => o.retained_money)).toEqual([0, 0, 0, 0, 80, 60]);
       });
 
       it('sin órdenes vaciadas no hace consultas de más', async () => {
@@ -806,6 +818,7 @@ describe('OrdersService', () => {
         expect(mockPrismaService.refunds.findMany).not.toHaveBeenCalled();
         expect(mockPrismaService.dispatch_notes.findMany).not.toHaveBeenCalled();
         expect(mockPrismaService.lodging_folios.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.payments.findMany).not.toHaveBeenCalled();
       });
     });
 

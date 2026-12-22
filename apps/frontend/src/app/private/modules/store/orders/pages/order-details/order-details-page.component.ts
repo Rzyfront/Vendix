@@ -158,6 +158,7 @@ import { CourierNameModalComponent } from '../../components/courier-name-modal/c
 import {
   canModifyEmptiedOrder,
   isEmptiedOrder,
+  customerCreditMoney,
   retainedOrderMoney,
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
@@ -5541,6 +5542,11 @@ export class OrderDetailsPageComponent {
   /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
   readonly cancelRetainedMoney = computed(() =>
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
+  );
+
+  /** QUI-1311 — lo pagado de más en línea: no se devuelve, queda a favor. */
+  readonly cancelCustomerCredit = computed(() =>
+    this.isEmptied() ? customerCreditMoney(this.order()) : 0,
   );
 
   /** Disparados aún en `pending`: se auto-cancelan, sin decisión. */

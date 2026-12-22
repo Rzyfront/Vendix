@@ -55,7 +55,7 @@ import {
   canDeliverItem,
   canEditOrder,
   getEmptiedCancelBlocker,
-  isEmptiedCreditSale,
+  isEmptiedOnlyCancelable,
   pushEmptiedOrderExits,
   canReactivateAsRole,
   canFastTrack,
@@ -216,7 +216,9 @@ import {
   CREDIT_DISCARD_SOURCE,
   CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_PENDING_STATES,
+  belongsToSale,
   creditUnappliedAmount,
+  customerCreditAmount,
   wasCreditOnlineApproved,
   fromCents,
   pendingCreditOnlineCents,
@@ -1577,7 +1579,9 @@ export class OrderFlowService {
         grand_total: true,
         remaining_balance: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: {
+          select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
+        },
         order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
         stores: { select: { organization_id: true } },
       },
@@ -1591,7 +1595,7 @@ export class OrderFlowService {
     // reconciliación). Los cierres automáticos ya lo pre-chequean y saltan en
     // silencio; acá se falla fuerte para el resto.
     if (newState === 'finished') {
-      if (previous_order && isEmptiedCreditSale(previous_order)) {
+      if (previous_order && isEmptiedOnlyCancelable(previous_order)) {
         throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
       }
       const blockedLine = await this.findLineAwaitingKitchenDelivery(orderId);
@@ -8662,6 +8666,10 @@ export class OrderFlowService {
    */
   async confirmDelivery(orderId: number) {
     let order = await this.getOrder(orderId);
+    // QUI-1311 — se rechaza antes de mover la orden.
+    if (isEmptiedOnlyCancelable(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
+    }
 
     // QUI-1307 — «Finalizar Orden» de una orden de $0 (cupón del 100 %,
     // servicio «Sin costo») en `draft`/`created`: no hay nada que cobrar, así
@@ -9968,14 +9976,19 @@ export class OrderFlowService {
       const activePayments = freshOrder.payments.filter(
         (p) =>
           p.state === 'pending' ||
-          (closesAsRefunded(p.state) && (p.state !== 'refunded' || returnedIds.has(p.id))) ||
+          (closesAsRefunded(p.state) && belongsToSale(p) && (p.state !== 'refunded' || returnedIds.has(p.id))) ||
           ((p.state === 'succeeded' || p.state === 'captured') && returnedIds.has(p.id)),
       );
       for (const payment of activePayments) {
         await tx.payments.update({
           where: { id: payment.id },
           data: {
-            state: closesAsRefunded(payment.state) ? 'refunded' : 'cancelled',
+            // Con saldo a favor adentro el pago no está devuelto del todo.
+            state: !closesAsRefunded(payment.state)
+              ? 'cancelled'
+              : customerCreditAmount(payment) > 0
+                ? 'partially_refunded'
+                : 'refunded',
             updated_at: new Date(),
           },
         });
@@ -10299,6 +10312,19 @@ export class OrderFlowService {
       );
     }
     if (emptied) warnings.push(...(await this.uncreditedInvoiceWarnings(order)));
+    // QUI-1311 — el sobrante de un abono en línea no se devuelve con la venta:
+    // ya está en los libros a favor del cliente. Se avisa para que no se pierda.
+    const customerCreditCents = emptied
+      ? order.payments
+          .filter((payment) => SETTLED_PAYMENT_STATES.has(payment.state))
+          .reduce((sum, payment) => sum + toCents(customerCreditAmount(payment)), 0)
+      : 0;
+    if (customerCreditCents > 0) {
+      warnings.push(
+        `El cliente conserva $${fromCents(customerCreditCents).toLocaleString('es-CO', { maximumFractionDigits: 2 })} a favor: ` +
+          'es lo que pagó de más en línea y no se devuelve al cancelar.',
+      );
+    }
     for (const booking of keptBookingsWithDeposit) {
       warnings.push(`La reserva ${booking.booking_number} tiene anticipo; cancélala desde Reservas.`);
     }
@@ -10382,6 +10408,7 @@ export class OrderFlowService {
         payment_id: true,
         withholding_reversed: true,
         shipping_refund: true,
+        tax_refund: true,
       },
     });
     if (hasPendingRefund(refunds)) {
@@ -10422,8 +10449,9 @@ export class OrderFlowService {
 
     const remainders = remaindersByPayment(order.payments, refunds);
     let retained = new Prisma.Decimal(0);
-    // Dinero que entró sin asiento de venta (pago en línea aprobado después de
-    // anularlo, o sobrante): se devuelve, pero no hay venta que reversar.
+    // Dinero que entró sin asiento de venta (`unbookedPaymentAmount`): se
+    // devuelve, pero no hay venta que reversar. El sobrante de un abono en línea
+    // no llega aquí: `remaindersByPayment` ya lo dejó fuera (saldo a favor).
     const unbooked = new Map<number, Prisma.Decimal>();
     const payments = order.payments.flatMap((payment) => {
       const rest = remainders.get(payment.id);
@@ -10441,12 +10469,12 @@ export class OrderFlowService {
     const settlement = { payments, remainders, hasReturnedMoney, unbooked };
     // Los conceptos (impuesto, envío, propina) solo se reparten sobre lo asentado.
     const booked = [...unbooked.values()].reduce((sum, value) => sum.minus(value), retained);
-    // Crédito sin devoluciones: lo abonado pagó una parte de toda la venta.
-    if (!hasReturnedMoney && (order.payment_form === '2' || carteraAbonos.gt(0))) {
+    // Crédito: lo abonado que resta pagó una parte de toda la venta.
+    if (order.payment_form === '2' || (!hasReturnedMoney && carteraAbonos.gt(0))) {
       return {
         ...settlement,
         refundTotals: {
-          ...(await this.creditAbonoRefundTotals(order, booked, client)),
+          ...(await this.creditAbonoRefundTotals(order, booked, client, returned)),
           retained_remainder: retained,
         },
       };
@@ -10509,6 +10537,7 @@ export class OrderFlowService {
     order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
     retained: Prisma.Decimal,
     client: Prisma.TransactionClient | StorePrismaService,
+    returned: ReturnType<typeof returnedRefunds> = [],
   ) {
     const lines = await client.order_items.findMany({
       where: { order_id: order.id },
@@ -10532,10 +10561,19 @@ export class OrderFlowService {
       .plus(tip);
     const share = sold.gt(0) ? Prisma.Decimal.min(retained.div(sold), 1) : zero;
     const part = (value: Prisma.Decimal) => value.mul(share).toDecimalPlaces(2);
+    // Nunca se devuelve más impuesto ni envío del que queda por devolver.
+    const left = (value: Prisma.Decimal, key: 'tax_refund' | 'shipping_refund') =>
+      Prisma.Decimal.min(
+        part(value),
+        Prisma.Decimal.max(
+          returned.reduce((rest, r) => rest.minus(r[key] ?? 0), value),
+          0,
+        ),
+      );
     return {
       grand_total: retained,
-      tax_amount: part(tax),
-      shipping_cost: part(shipping),
+      tax_amount: left(tax, 'tax_refund'),
+      shipping_cost: left(shipping, 'shipping_refund'),
       shipping_tax_amount: part(new Prisma.Decimal(order.shipping_tax_amount ?? 0)),
       tip_amount: part(tip),
     };
@@ -10827,9 +10865,13 @@ export class OrderFlowService {
     // QUI-1287: con un sobrante «Por conciliar» lo recibido puede pasar el total
     // de la orden. El tope del reembolso igual lo rechazaría dentro del tx: se
     // avisa aquí, antes de emitir la nota crédito, y con el motivo claro.
-    const unappliedCents = order.payments
-      .filter((payment) => coveredIds.has(payment.id))
-      .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
+    // QUI-1311 — vaciada: `remainders` ya trae por pago lo que se devuelve, sin
+    // el sobrante, y su tope es exacto. No hay nada que comparar.
+    const unappliedCents = remainders
+      ? 0
+      : order.payments
+          .filter((payment) => coveredIds.has(payment.id))
+          .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
     if (unappliedCents > 0) {
       // Los abonos de Cuentas por cobrar también se devuelven: mismos que
       // `voidOrderCreditBalances` convierte en pierna de reembolso.
@@ -13429,7 +13471,7 @@ export class OrderFlowService {
 
     // QUI-1311 — se rechaza antes del primer paso: despachar y entregar para
     // chocar al finalizar dejaría la orden a medias.
-    if (isEmptiedCreditSale(order)) {
+    if (isEmptiedOnlyCancelable(order)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
     }
 

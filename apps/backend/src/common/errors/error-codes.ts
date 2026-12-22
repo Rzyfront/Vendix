@@ -1916,7 +1916,7 @@ export const ErrorCodes = {
     code: 'ORD_EMPTIED_NO_ITEMS_001',
     httpStatus: 409,
     devMessage:
-      'La orden no tiene ítems activos: no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda.',
+      'La orden no tiene ítems activos: no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
   },
   ORD_EMPTIED_CONTINUED_001: {
     code: 'ORD_EMPTIED_CONTINUED_001',

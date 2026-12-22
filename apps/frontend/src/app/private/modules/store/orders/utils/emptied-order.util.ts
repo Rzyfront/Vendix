@@ -1,5 +1,5 @@
 import type { Order, OrderItem } from '../interfaces/order.interface';
-import { sumSettledPayments } from './order-settlement.util';
+import { onlineAbonoUnapplied, sumSettledPayments } from './order-settlement.util';
 
 /** Línea sin nada vigente: cancelada, o reembolsada en toda su cantidad. */
 function isLineClosed(item: OrderItem): boolean {
@@ -34,10 +34,18 @@ export function canModifyEmptiedOrder(
   );
 }
 
+/** Lo que el cliente pagó de más en línea y conserva a favor al cancelar. */
+export function customerCreditMoney(order: Pick<Order, 'payments'> | null | undefined): number {
+  return (order?.payments ?? [])
+    .filter((p) => sumSettledPayments([p]) > 0)
+    .reduce((sum, p) => sum + onlineAbonoUnapplied(p), 0);
+}
+
 /**
  * Dinero cobrado que sigue sin devolver y que la cancelación le regresa al
  * cliente. En una venta a crédito, los abonos recibidos en Cuentas por Cobrar
- * solo están en `total_paid`. Espejo de `retainedMoney` del backend.
+ * solo están en `total_paid`. El sobrante de un abono en línea no se devuelve: ya
+ * es saldo a favor del cliente. Espejo de `retainedMoney` del backend.
  */
 export function retainedOrderMoney(
   order:
@@ -45,7 +53,7 @@ export function retainedOrderMoney(
     | null
     | undefined,
 ): number {
-  const settled = sumSettledPayments(order?.payments ?? []);
+  const settled = sumSettledPayments(order?.payments ?? []) - customerCreditMoney(order);
   const received =
     order?.payment_form === '2' ? Math.max(settled, Number(order.total_paid ?? 0)) : settled;
   // El reembolso de un pago ya anulado no descuenta lo que se cobró después.

@@ -401,7 +401,7 @@ interface LodgingOrderProjection {
 /** QUI-1311 — datos de una orden vaciada que deciden si se puede cancelar. */
 type EmptiedCancelFacts = Pick<
   OrderActionSnapshot,
-  'refunds' | 'undeliveredDispatchNote' | 'lodging_folio'
+  'refunds' | 'undeliveredDispatchNote' | 'lodging_folio' | 'payments'
 >;
 
 @Injectable()
@@ -1777,7 +1777,7 @@ export class OrdersService {
           cancellation_policy,
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
           ...(facts
-            ? { retained_money: retainedMoney({ ...order, refunds: facts.refunds }).toNumber() }
+            ? { retained_money: retainedMoney({ ...order, ...facts }).toNumber() }
             : {}),
           net_total: netTotal.toNumber(),
           completed_refund_amount: completedRefundTotal.toNumber(),
@@ -1796,11 +1796,14 @@ export class OrdersService {
    * hay órdenes vaciadas.
    */
   private async loadEmptiedCancelFacts(
-    orders: ReadonlyArray<Parameters<typeof isEmptiedOrder>[0] & { id: number }>,
+    orders: ReadonlyArray<
+      Parameters<typeof isEmptiedOrder>[0] &
+        Pick<OrderActionSnapshot, 'payments'> & { id: number }
+    >,
   ) {
     const ids = orders.filter((order) => isEmptiedOrder(order)).map((order) => order.id);
     if (ids.length === 0) return new Map<number, EmptiedCancelFacts>();
-    const [refunds, notes, folios] = await Promise.all([
+    const [refunds, notes, folios, payments] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: { in: ids } },
         select: { order_id: true, state: true, amount: true, payment_id: true },
@@ -1813,11 +1816,20 @@ export class OrdersService {
         where: { order_id: { in: ids } },
         select: { id: true, order_id: true },
       }),
+      // El sobrante de un abono en línea no se devuelve: solo está en este dato.
+      this.prisma.payments.findMany({
+        where: { order_id: { in: ids } },
+        select: { id: true, gateway_response: true },
+      }),
     ]);
+    const responses = new Map(payments.map((row) => [row.id, row.gateway_response]));
     return new Map<number, EmptiedCancelFacts>(
       ids.map((id) => [
         id,
         {
+          payments: orders
+            .find((order) => order.id === id)
+            ?.payments?.map((p) => ({ ...p, gateway_response: responses.get(p.id ?? 0) })),
           refunds: refunds.filter((refund) => refund.order_id === id),
           undeliveredDispatchNote: notes.some((note) => note.order_id === id),
           lodging_folio: folios.find((folio) => folio.order_id === id) ?? null,

@@ -158,6 +158,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     state: 'created' | 'pending_payment',
     payment: Record<string, unknown>,
     shipping = 0,
+    over: Record<string, unknown> = {},
   ) {
     sequence += 1;
     const order = await db.orders.create({
@@ -184,6 +185,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
         payments: {
           create: [{ amount: PRICE + shipping, store_payment_method_id: onlineMethodId, ...payment } as any],
         },
+        ...over,
       },
     });
     return order.id;
@@ -434,6 +436,54 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(completed).toHaveLength(1);
       expect(completed[0]).toMatchObject({ amount: shipping, shipping, tax: 0 });
       expect(completed[0].accounting_delivery).toBe(shipping > 0 ? undefined : 'not_booked');
+    },
+  );
+
+  it.each([
+    // [caso, deuda al aprobarse, lo que se devuelve, saldo a favor]
+    ['cabe en la deuda', PRICE, PRICE, 0],
+    ['con sobrante', 12_000, 12_000, 8_000],
+    ['sin deuda: todo es sobrante', 0, 0, PRICE],
+  ])(
+    'abono a crédito pendiente que se paga con la orden ya vacía (%s): «Cancelar» devuelve solo lo que bajó la deuda',
+    async (_name, debt, returned, kept) => {
+      const reference = `credit-${run}-${sequence}`;
+      const orderId = await onlineOrder(
+        'pending_payment',
+        {
+          state: 'pending', gateway_reference: reference,
+          gateway_response: { payment_type: 'online', credit_payment_leg: true },
+        },
+        0,
+        { payment_form: '2', credit_type: 'free', remaining_balance: debt },
+      );
+      const approve = () =>
+        (webhook as any).updatePaymentStatus(reference, 'succeeded', { status: 'APPROVED' });
+
+      await Promise.allSettled([approve(), approve()]);
+
+      // Libros: lo aplicado baja cartera; el sobrante queda a favor, una sola vez.
+      expect(emitted('installment_payment.received').map((e) => e.amount)).toEqual(debt > 0 ? [debt] : []);
+      expect(emitted('credit.online_payment_unapplied').map((e) => e.unapplied_amount)).toEqual(kept > 0 ? [kept] : []);
+      const paid = await snapshot(orderId);
+      expect([paid.state, Number(paid.total_paid), Number(paid.remaining_balance)]).toEqual(['pending_payment', debt, 0]);
+
+      const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+      const done = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
+      expect(done).toHaveLength(1);
+      const order = await snapshot(orderId);
+      expect(order.state).toBe('cancelled');
+      // La pasarela no devolvió: queda por pagar a mano y la salida se asienta al pagarla.
+      expect(order.refunds.map((r) => [Number(r.amount), r.state])).toEqual(
+        returned > 0 ? [[returned, 'processing']] : [],
+      );
+      expect(emitted('refund.completed')).toHaveLength(0);
+      expect(order.payments.map((p) => p.state)).toEqual([returned > 0 ? 'cancelled' : 'succeeded']);
+      const warnings: string[] = done[0].value.warnings ?? [];
+      expect(warnings.some((w) => w.includes('El cliente conserva'))).toBe(kept > 0);
+      // Cancelar no toca el saldo a favor: no lo asienta otra vez.
+      expect(emitted('credit.online_payment_unapplied')).toHaveLength(kept > 0 ? 1 : 0);
     },
   );
 

@@ -666,6 +666,17 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
         expect(mockPrisma.audit_logs.create).toHaveBeenCalledTimes(1);
       });
 
+      it('QUI-1311: si solo se devuelve una parte del pago, no anula el cobro completo en Wompi', async () => {
+        mockPrisma.payments.findFirst.mockResolvedValue({
+          ...paymentOf(802, 'wompi', 'tx-1'), amount: new Prisma.Decimal(100000),
+        });
+        mockPrisma.refunds.update.mockResolvedValue({});
+        await expect(
+          service.completeCancellationNonCashRefunds(credit, [legOf(383, 802)]),
+        ).resolves.toEqual({ manual_payout_total: 60000 });
+        expect(mockPaymentGateway.reversePaymentWithProcessor).not.toHaveBeenCalled();
+      });
+
       it('si Wompi sí devuelve, se cierra como completada', async () => {
         mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(802, 'wompi', 'tx-1'));
         mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({ status: 'succeeded', refundId: 'r-1', gatewayResponse: {} });

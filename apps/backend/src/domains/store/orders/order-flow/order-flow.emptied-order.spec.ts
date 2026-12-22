@@ -1,5 +1,6 @@
 import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { Prisma } from '@prisma/client';
+import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
@@ -46,6 +47,15 @@ const LATE = {
     reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation',
   },
 };
+/** Abono a crédito en línea: `applied` bajó la deuda; el resto es saldo a favor. */
+const creditLeg = (id: number, state: string, amount: number, applied: number) =>
+  online(id, state, amount, {
+    paid_at: new Date(),
+    gateway_response: {
+      credit_payment_leg: true, applied_amount: applied,
+      ...(applied < amount ? { reconciliation_required: true } : {}),
+    },
+  });
 const refund = (payment_id: number | null, amount: number, over: Record<string, unknown> = {}) => ({
   state: 'completed',
   amount: D(amount),
@@ -142,6 +152,25 @@ describe('orden sin ítems activos — reglas puras', () => {
     ).toEqual({ enabled: true });
   });
 
+  it('crédito: el sobrante de un abono en línea es del cliente, ni retiene ni bloquea', () => {
+    const credit = (payments: any[], refunds: any[], total_paid: number) =>
+      snapshot({ payment_form: '2', total_paid, payments, refunds });
+    const cases: Array<[any, number]> = [
+      // Entró 100 y la deuda era 60: solo 60 son de la venta.
+      [credit([creditLeg(10, 'succeeded', 100, 60)], [], 60), 60],
+      // Nada cupo en la deuda.
+      [credit([creditLeg(10, 'succeeded', 100, 0)], [], 0), 0],
+      // Lo aplicado ya se devolvió: el sobrante no se devuelve también.
+      [credit([creditLeg(10, 'partially_refunded', 100, 60)], [refund(10, 60)], 60), 0],
+      // Devolución anterior y un pago tardío que sí bajó la deuda.
+      [credit([pay(10, 'refunded', 50), creditLeg(11, 'succeeded', 80, 80)], [refund(10, 50)], 130), 80],
+    ];
+    for (const [order, retained] of cases) {
+      expect(retainedMoney(order).toNumber()).toBe(retained);
+      expect(canCancel(order)).toEqual({ enabled: true });
+    }
+  });
+
   it('una devolución en curso bloquea las dos salidas con su motivo', () => {
     const order = snapshot({ refunds: [refund(10, 100, { state: 'pending_approval' })] });
     const blocked = { enabled: false, reason: 'ORD_EMPTIED_REFUND_PENDING_001' };
@@ -236,6 +265,20 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(canConfirmDelivery(live)).toEqual({ enabled: true });
     expect(canFastTrack(live)).toEqual({ enabled: true });
     expect(canConfirmDelivery({ ...credit, payment_form: '1' })).toEqual({ enabled: true });
+  });
+
+  it('contado con dinero sin asentar: solo se cancela, que es lo que lo devuelve', () => {
+    const paid = (over: Record<string, unknown>, state = 'succeeded') => snapshot({
+      state: 'processing', grand_total: 0, delivery_type: 'direct_delivery', hasOrderItems: true,
+      payments: [online(10, state, 50, over)], refunds: [],
+    });
+    const blocked = { enabled: false, reason: 'ORD_EMPTIED_NO_ITEMS_001' };
+    expect(canConfirmDelivery(paid(LATE))).toEqual(blocked);
+    expect(canFastTrack(paid(LATE))).toEqual(blocked);
+    expect(canCancel(paid(LATE))).toEqual({ enabled: true });
+    // Ya devuelto, o asentado como siempre: no cambia nada.
+    expect(canConfirmDelivery(paid(LATE, 'refunded'))).toEqual({ enabled: true });
+    expect(canConfirmDelivery(paid({}))).toEqual({ enabled: true });
   });
 
   it('una venta a crédito sin ítems no recibe abonos', () => {
@@ -415,7 +458,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       expect([totals.grand_total, totals.shipping_cost, totals.tip_amount].map(Number)).toEqual([0, 0, 0]);
       expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([[10, 'cancelled']]);
       // Los abonos se buscan siempre dentro de esta orden y esta tienda.
-      expect(db.ar_payments.findMany.mock.calls[0][0].where.accounts_receivable).toMatchObject({
+      expect(db.accounts_receivable.findMany.mock.calls[0][0].where).toMatchObject({
         source_id: ORDER_ID, store_id: 4,
       });
     });
@@ -433,14 +476,20 @@ describe('OrderFlowService — orden sin ítems activos', () => {
 
     it('un pago de más en mesa solo deja sin asentar el sobrante', () => {
       expect(unbookedPaymentAmount({ amount: 50, gateway_response: { reconciliation_required: true, overpaid_amount: 20 } })).toBe(20);
-      expect(unbookedPaymentAmount({ amount: 50, gateway_response: { reconciliation_required: true, applied_amount: 40 } })).toBe(10);
+      // El sobrante de un abono a crédito sí quedó asentado, a favor del cliente.
+      expect(unbookedPaymentAmount(creditLeg(10, 'succeeded', 50, 40))).toBe(0);
+      expect(customerCreditAmount(creditLeg(10, 'succeeded', 50, 40))).toBe(10);
+      expect(customerCreditAmount({ amount: 50, gateway_response: LATE.gateway_response })).toBe(0);
       expect(unbookedPaymentAmount({ amount: 50, gateway_response: { transaction: {} } })).toBe(0);
     });
   });
 
-  it('una venta a crédito sin ítems no se finaliza por ningún camino', async () => {
+  it.each([
+    ['venta a crédito', { payment_form: '2', payments: [] }],
+    ['contado con dinero sin asentar', { payments: [online(10, 'succeeded', 50, LATE)] }],
+  ])('%s sin ítems: no se finaliza por ningún camino', async (_name, over) => {
     const { service, db, order } = build(
-      { state: 'delivered', payment_form: '2', payments: [], order_items: [CANCELLED], grand_total: D(0), delivery_type: 'direct_delivery' },
+      { state: 'delivered', order_items: [CANCELLED], grand_total: D(0), delivery_type: 'direct_delivery', ...over },
       [],
     );
     db.orders.findUnique.mockResolvedValue(order);
@@ -516,6 +565,62 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
       expect(legs.map((l: any) => [l.payment_id, l.ar_payment_id])).toEqual([[10, undefined]]);
       expect(totals.retained_remainder.toNumber()).toBe(59.5);
+    });
+
+    describe('abono en línea con sobrante', () => {
+      const run = async (over: Record<string, any>, refunds: any[] = []) => {
+        const ctx = credit(over, [], refunds);
+        const result: any = await ctx.service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+        const [, totals, legs] = ctx.refundFlow.recordCancellationPendingRefunds.mock.calls[0] ?? [null, null, []];
+        return {
+          totals,
+          legs: legs.map((l: any) => [l.payment_id, l.amount.toNumber(), l.unbooked_amount]),
+          states: ctx.db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state]),
+          warnings: result.warnings,
+          debt: ctx.db.accounts_receivable.update.mock.calls[0][0].data,
+        };
+      };
+      const keeps = (amount: string) => [
+        `El cliente conserva $${amount} a favor: es lo que pagó de más en línea y no se devuelve al cancelar.`,
+      ];
+
+      it('devuelve solo lo que bajó la deuda, con su asiento, y avisa el saldo a favor', async () => {
+        const r = await run({ total_paid: D(59.5), payments: [creditLeg(10, 'succeeded', 100, 59.5)] });
+        expect(r.legs).toEqual([[10, 59.5, undefined]]);
+        expect([r.totals.retained_remainder, r.totals.tax_amount].map(Number)).toEqual([59.5, 9.5]);
+        expect(r.warnings).toEqual(keeps('40,5'));
+        expect(r.debt).toMatchObject({ balance: 0, status: 'cancelled' });
+      });
+
+      it('si nada bajó la deuda: cancela sin devolver y el pago sigue recibido', async () => {
+        const r = await run({ total_paid: D(0), payments: [creditLeg(10, 'succeeded', 100, 0)] });
+        expect(r.legs).toEqual([]);
+        expect(r.states).toEqual([]);
+        expect(r.warnings).toEqual(keeps('100'));
+        expect(r.debt).toMatchObject({ status: 'cancelled' });
+      });
+
+      it('lo aplicado ya se devolvió: no devuelve el sobrante ni cierra el pago como devuelto del todo', async () => {
+        const r = await run(
+          { total_paid: D(59.5), payments: [creditLeg(10, 'partially_refunded', 100, 59.5)] },
+          [refund(10, 59.5)],
+        );
+        expect(r.legs).toEqual([]);
+        expect(r.states).toEqual([[10, 'partially_refunded']]);
+        expect(r.warnings).toEqual(keeps('40,5'));
+      });
+
+      it('devolución anterior y pago tardío que bajó la deuda: devuelve solo ese pago', async () => {
+        const r = await run(
+          { total_paid: D(119), payments: [pay(10, 'refunded', 59.5), creditLeg(11, 'succeeded', 59.5, 59.5)] },
+          [refund(10, 59.5, { tax_refund: D(9.5) })],
+        );
+        expect(r.legs).toEqual([[11, 59.5, undefined]]);
+        // El impuesto por devolver es el que falta, no el de toda la venta.
+        expect(r.totals.tax_amount.toNumber()).toBe(9.5);
+        expect(r.states).toEqual([[11, 'refunded']]);
+        expect(r.warnings).toBeUndefined();
+      });
     });
 
     it('con todo ya devuelto se cancela sin devolver otra vez', async () => {

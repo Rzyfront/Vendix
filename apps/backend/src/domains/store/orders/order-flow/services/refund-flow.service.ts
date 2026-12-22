@@ -4,6 +4,7 @@ import {
   fromCents,
   saleMoneyCents,
   hasApprovedOnlineCreditPayment,
+  toCents,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
@@ -862,6 +863,11 @@ export class RefundFlowService {
     // Con `keepGatewayFunds` no hay reversa: el dinero se queda en la tienda
     // (el llamador lo registra como anticipo de la reserva).
     let gatewayClosedRefund = false;
+    // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
+    // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
+    const isPartial =
+      payment != null &&
+      toCents(breakdown.cash ?? breakdown.amount) + 1 < toCents(payment.amount);
     if (
       !options.keepGatewayFunds &&
       payment &&
@@ -872,6 +878,7 @@ export class RefundFlowService {
       let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
+        if (isPartial) throw new Error('La pasarela solo anula el cobro completo');
         const outcome = await this.dispatchRefundProcessor(
           { id: order.id, payments: [{ ...payment, state: 'succeeded' }] },
           refund,

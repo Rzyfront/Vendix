@@ -1,4 +1,4 @@
-import { isEmptiedOrder, retainedOrderMoney } from './emptied-order.util';
+import { customerCreditMoney, isEmptiedOrder, retainedOrderMoney } from './emptied-order.util';
 import type { Order } from '../interfaces/order.interface';
 
 const order = (over: Record<string, unknown>) => over as unknown as Order;
@@ -46,5 +46,26 @@ describe('emptied-order.util (QUI-1311)', () => {
     const credit = { payment_form: '2', total_paid: 40, payments: [], refunds: [] };
     expect(retainedOrderMoney(order(credit))).toBe(40);
     expect(retainedOrderMoney(order({ ...credit, payment_form: '1' }))).toBe(0);
+  });
+
+  it('el sobrante de un abono en línea se queda a favor del cliente: no se devuelve', () => {
+    const paid = (applied_amount: number, state = 'succeeded') => order({
+      payment_form: '2',
+      total_paid: applied_amount,
+      payments: [{
+        id: 1, state, amount: 100,
+        gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount },
+      }],
+      refunds: [],
+    });
+    expect([retainedOrderMoney(paid(60)), customerCreditMoney(paid(60))]).toEqual([60, 40]);
+    expect([retainedOrderMoney(paid(0)), customerCreditMoney(paid(0))]).toEqual([0, 100]);
+    expect(customerCreditMoney(paid(0, 'pending'))).toBe(0);
+    // De contado, lo que entró sin asentar sí se devuelve.
+    const cash = order({
+      payment_form: '1',
+      payments: [{ id: 1, state: 'succeeded', amount: 50, gateway_response: { reconciliation_required: true } }],
+    });
+    expect([retainedOrderMoney(cash), customerCreditMoney(cash)]).toEqual([50, 0]);
   });
 });

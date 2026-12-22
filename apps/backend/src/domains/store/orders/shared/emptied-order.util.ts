@@ -1,5 +1,6 @@
 import { Prisma, order_delivery_type_enum } from '@prisma/client';
 import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import { customerCreditAmount } from '../../payments/utils/credit-payment-legs.util';
 
 /**
  * QUI-1311 — orden sin ítems activos: tiene líneas y todas están canceladas o
@@ -92,6 +93,7 @@ interface EmptiedPayment {
   state: string;
   amount?: Money;
   withheld_amount?: Money;
+  gateway_response?: unknown;
   store_payment_method?: {
     system_payment_method?: { type?: string | null } | null;
   } | null;
@@ -103,6 +105,7 @@ interface EmptiedRefund {
   payment_id?: number | null;
   withholding_reversed?: Money;
   shipping_refund?: Money;
+  tax_refund?: Money;
 }
 
 const ZERO = new Prisma.Decimal(0);
@@ -186,6 +189,10 @@ function isRefundOfVoidedPayment(
   return (payments ?? []).some((p) => p.id === refund.payment_id && p.state === 'cancelled');
 }
 
+/** Dinero de la venta en un pago: sin el sobrante que ya es saldo a favor. */
+const saleCash = (payment: EmptiedPayment): Prisma.Decimal =>
+  dec(payment.amount).minus(customerCreditAmount(payment));
+
 export interface PaymentRemainder {
   /** Dinero cobrado que sigue en la tienda. */
   cash: Prisma.Decimal;
@@ -204,7 +211,7 @@ export function remaindersByPayment(
 ): Map<number, PaymentRemainder> {
   const settled = payments.filter((p) => SETTLED_STATES.has(p.state));
   const result = new Map<number, PaymentRemainder>(
-    settled.map((p) => [p.id, { cash: dec(p.amount), withheld: dec(p.withheld_amount) }]),
+    settled.map((p) => [p.id, { cash: saleCash(p), withheld: dec(p.withheld_amount) }]),
   );
   let looseCash = ZERO;
   let looseWithheld = ZERO;
@@ -251,7 +258,8 @@ export function returnedRefunds(order: {
 }
 
 /**
- * Dinero cobrado que sigue sin devolver en toda la orden. En una venta a
+ * Dinero de la venta que sigue sin devolver en toda la orden (el sobrante de un
+ * abono en línea ya es saldo a favor del cliente y no cuenta). En una venta a
  * crédito, un abono recibido en Cuentas por Cobrar no deja fila en `payments`:
  * solo sube `orders.total_paid` (QUI-979). `cartera_abonos` lo reemplaza cuando
  * el llamador ya leyó esos abonos.
@@ -265,7 +273,7 @@ export function retainedMoney(order: {
 }): Prisma.Decimal {
   const settled = (order.payments ?? [])
     .filter((p) => SETTLED_STATES.has(p.state))
-    .reduce((sum, p) => sum.plus(dec(p.amount)).plus(dec(p.withheld_amount)), ZERO);
+    .reduce((sum, p) => sum.plus(saleCash(p)).plus(dec(p.withheld_amount)), ZERO);
   let received = settled;
   if (order.cartera_abonos != null) {
     received = settled.plus(dec(order.cartera_abonos));
@@ -274,6 +282,21 @@ export function retainedMoney(order: {
   }
   const returned = returnedRefunds(order).reduce((sum, r) => sum.plus(dec(r.amount)), ZERO);
   return Prisma.Decimal.max(received.minus(returned), 0);
+}
+
+/**
+ * Un crédito con devoluciones solo se puede repartir por pago. Si además tuvo
+ * abonos en Cuentas por Cobrar (sin fila en `payments`), no se sabe cuánto resta
+ * de cada uno. `total_paid` por encima de los pagos es ese dinero sin fila.
+ */
+export function hasUntraceableAbono(order: {
+  total_paid?: Money;
+  payments?: ReadonlyArray<EmptiedPayment> | null;
+}): boolean {
+  const traced = (order.payments ?? [])
+    .filter((p) => SETTLED_STATES.has(p.state))
+    .reduce((sum, p) => sum.plus(saleCash(p)).plus(dec(p.withheld_amount)), ZERO);
+  return dec(order.total_paid).minus(traced).gt(RETAINED_TOLERANCE);
 }
 
 /** Centavos de redondeo no son dinero por devolver. */
