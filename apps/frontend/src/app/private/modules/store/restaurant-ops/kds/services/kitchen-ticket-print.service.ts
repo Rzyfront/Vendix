@@ -76,6 +76,12 @@ export class KitchenTicketPrintService {
   /** QUI-1333 r4 — reintentos de la marca `manual_printed_at` (híbrida). */
   static readonly MANUAL_MARK_RETRIES = 2;
   static readonly MANUAL_MARK_RETRY_DELAY_MS = 1_500;
+  /**
+   * QUI-1358 — tope de cada petición de impresión. Se corta la petición y no
+   * solo la espera del botón: una hoja colgada retendría la cola y saldría
+   * repetida junto con el reintento.
+   */
+  static readonly PRINT_REQUEST_TIMEOUT_MS = 30_000;
   private readonly recentAutoPrints = new Map<number, number>();
   private printChain: Promise<void> = Promise.resolve();
 
@@ -176,13 +182,18 @@ export class KitchenTicketPrintService {
    * Impresion manual (boton "Imprimir comanda"): siempre imprime. En híbrida,
    * QUI-1333: cada comanda que sale deja la marca `manual_printed_at`, así una
    * cancelación parcial posterior manda su hoja de corrección.
+   *
+   * La promesa se resuelve (nunca rechaza) cuando terminan todas las hojas, con
+   * o sin éxito: sirve para bloquear el botón mientras imprime (QUI-1358).
    */
-  printTickets(ticketIds: number[]): void {
+  async printTickets(ticketIds: number[]): Promise<void> {
     if (!ticketIds?.length) return;
     const onPrinted = this.isHybridKitchen()
       ? (id: number) => this.markManualPrint(id)
       : undefined;
-    for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit', { onPrinted });
+    await Promise.all(
+      this.collapseForMode(ticketIds).map((id) => this.enqueue(id, 'explicit', { onPrinted })),
+    );
   }
 
   /**
@@ -237,10 +248,15 @@ export class KitchenTicketPrintService {
     return this.isPhysicalKitchen() ? valid.slice(0, 1) : valid;
   }
 
-  private enqueue(ticketId: number, trigger: PrintTrigger, opts: EnqueueOptions = {}): void {
+  private enqueue(
+    ticketId: number,
+    trigger: PrintTrigger,
+    opts: EnqueueOptions = {},
+  ): Promise<void> {
     this.printChain = this.printChain
       .then(() => this.printOne(ticketId, trigger, opts))
       .catch(() => undefined);
+    return this.printChain;
   }
 
   private async printOne(
@@ -254,6 +270,7 @@ export class KitchenTicketPrintService {
         documentId,
         title: `Comanda #${ticketId}`,
         trigger,
+        timeoutMs: KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no

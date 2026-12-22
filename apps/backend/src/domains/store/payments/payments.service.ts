@@ -194,6 +194,7 @@ import {
   MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
+import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -1552,6 +1553,15 @@ export class PaymentsService {
           tx,
           await this.enforcePosDiscountApproval(createPosPaymentDto, order),
         );
+        // QUI-1357 — motivo, valor y persona de cada precio cambiado, en la
+        // misma transacción (venta nueva, borrador cobrado o cuenta de mesa).
+        await recordItemPriceOverrides(this.orderHistory, tx, {
+          orderId: order.id,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id ?? null,
+          origin: 'pos',
+          items: order.order_items,
+        });
         // Pedido programado: toma el cupo bajo el bloqueo de la tienda en la
         // misma transacción; franja llena o sin anticipación revierte la venta.
         if (createPosPaymentDto.schedule && !createPosPaymentDto.is_draft) {

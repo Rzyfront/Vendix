@@ -183,6 +183,12 @@ import {
   shippingCostWithinMarginOrNull,
   type PosManualShippingAudit,
 } from './order-history/shipping-override-audit.util';
+import {
+  loadPriceOverrideUserNames,
+  recordItemPriceOverrides,
+  takeMatchingPriceOverride,
+  toPriceOverrideView,
+} from './order-history/item-price-override.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -1330,6 +1336,13 @@ export class OrdersService {
               }),
             });
           }
+          await recordItemPriceOverrides(this.orderHistoryService, tx, {
+            orderId: createdOrder.id,
+            storeId: store_id,
+            organizationId: context?.organization_id ?? null,
+            origin: 'order_api',
+            items: createdOrder.order_items,
+          });
           await recordTriggerEvent(tx, 'order.created', {
             store_id: createdOrder.store_id,
             order_id: createdOrder.id,
@@ -2388,6 +2401,20 @@ export class OrdersService {
       );
       lodgingReservation.deposits = received;
       lodgingReservation.deposit_movements = movements;
+    }
+
+    // QUI-1357 — motivo del cambio de precio, precio anterior y quién lo hizo.
+    // Va ANTES de los finales: compara contra el `final_unit_price` persistido.
+    // Cocina no lo recibe (ADR-10).
+    if (order.order_items?.length && !this.isKitchenRole()) {
+      const names = await loadPriceOverrideUserNames(
+        this.prisma as unknown as Prisma.TransactionClient,
+        order.order_items,
+      );
+      for (const item of order.order_items) {
+        const priceOverride = toPriceOverrideView(item, names);
+        if (priceOverride) item.price_override = priceOverride;
+      }
     }
 
     // Final con impuesto por línea (display-only, aditivo): `unit_price`
@@ -5088,6 +5115,14 @@ export class OrdersService {
         before: auditBefore ?? null,
         origin: 'order_items_update',
       });
+      await recordItemPriceOverrides(this.orderHistoryService, tx, {
+        orderId: id,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        origin: 'order_items_update',
+        items: updatedOrder?.order_items,
+      });
 
       // Return updated order with all includes
       return tx.orders.findFirst({
@@ -6462,8 +6497,38 @@ export class OrdersService {
         keptByIndex,
       );
 
+      // QUI-1357 — el editor recrea las líneas: el motivo del cambio de precio
+      // y quién lo hizo se conservan mientras ese cambio siga vigente.
+      const priceOverridePool = [...previousItems];
+      const editorOverrideLines: Array<{
+        is_price_overridden: boolean;
+        price_override_reason?: string;
+      }> = [];
       for (const [index, item] of dto.items.entries()) {
         const planned = plannedEditorLines[index];
+        const keptOverride =
+          item.is_price_overridden === false
+            ? null
+            : takeMatchingPriceOverride(priceOverridePool, {
+                ...item,
+                final_unit_price: planned.final_unit_price,
+              });
+        const overrideReason =
+          item.price_override_reason ??
+          keptOverride?.price_override_reason ??
+          undefined;
+        const isPriceOverridden =
+          item.is_price_overridden ??
+          (keptOverride !== null || Boolean(overrideReason));
+        const overriddenByUserId = keptOverride
+          ? (keptOverride.price_overridden_by_user_id ?? undefined)
+          : isPriceOverridden
+            ? userId || undefined
+            : undefined;
+        editorOverrideLines.push({
+          is_price_overridden: isPriceOverridden,
+          price_override_reason: overrideReason,
+        });
         const itemData = (() => {
           const tierSnap = tierSnapshots[index];
           const variant_image_url =
@@ -6551,10 +6616,9 @@ export class OrdersService {
                 : item.final_unit_price ?? item.unit_price,
             // P0-1: bruto del plan fiscal (base + impuesto del servidor).
             final_unit_price: planned.final_unit_price,
-            is_price_overridden:
-              item.is_price_overridden ??
-              Boolean(item.price_override_reason),
-            price_override_reason: item.price_override_reason,
+            is_price_overridden: isPriceOverridden,
+            price_override_reason: overrideReason,
+            price_overridden_by_user_id: overriddenByUserId,
             weight: item.weight,
             weight_unit: item.weight_unit,
             // UoM de venta snapshot (mismo comportamiento que `create`).
@@ -7206,6 +7270,13 @@ export class OrdersService {
         before: auditBefore ?? null,
         origin: 'order_editor',
         actorUserId: userId || null,
+      });
+      await recordItemPriceOverrides(this.orderHistoryService, tx, {
+        orderId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        origin: 'order_editor',
+        items: editorOverrideLines,
       });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.

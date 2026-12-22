@@ -646,6 +646,15 @@ export interface OrderItem {
   stock_units_consumed?: number | null;
   /** Precio editado a mano en el POS: la tarifa del cliente no lo pisa. */
   is_price_overridden?: boolean | null;
+  /**
+   * QUI-1357 — precio cambiado a mano (aditivo; cocina no lo recibe). Interno:
+   * no se imprime ni se muestra al cliente. `null` en un dato = no se guardó.
+   */
+  price_override?: {
+    reason: string | null;
+    previous_price: number | null;
+    changed_by: string | null;
+  } | null;
   /** Producto por peso (Decimal llega como string). */
   weight?: number | string | null;
   weight_unit?: string | null;
@@ -1414,6 +1423,9 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  // QUI-1357 — precio de un ítem cambiado a mano: `amount` = precio cobrado;
+  // payload {product_name, previous_price, charged_price, reason, origin}.
+  | 'item_price_overridden'
   | 'order_scheduled'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.

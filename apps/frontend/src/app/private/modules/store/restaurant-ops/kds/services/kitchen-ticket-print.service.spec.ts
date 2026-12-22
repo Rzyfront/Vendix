@@ -217,6 +217,10 @@ describe('KitchenTicketPrintService', () => {
       [10, 'explicit'],
       [11, 'explicit'],
     ]);
+    // QUI-1358: con tope, una petición colgada no retiene la cola ni el botón.
+    expect(printViaGateway.calls.argsFor(0)[0].timeoutMs).toBe(
+      KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
+    );
   });
 
   describe('MINOR-4 — marca de impresión manual', () => {
@@ -283,5 +287,19 @@ describe('KitchenTicketPrintService', () => {
         expect(console.error).toHaveBeenCalled();
       });
     });
+  });
+
+  it('QUI-1358 — printTickets avisa cuándo terminan todas las hojas, también si la impresora falla', async () => {
+    restaurant({ kitchen_mode: 'hybrid' });
+    let release!: (v: unknown) => void;
+    printViaGateway.and.returnValues(Promise.resolve(ok), new Promise((r) => (release = r)));
+    let done = false;
+    const printing = service().printTickets([10, 11]).then(() => (done = true));
+    await flush();
+    expect(done).toBeFalse();
+    release(null);
+    await printing;
+    expect(done).toBeTrue();
+    expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir la comanda');
   });
 });

@@ -72,6 +72,11 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  /** QUI-1357: precio de un ítem cambiado a mano en la venta. `amount` =
+   * precio unitario cobrado. Payload: `origin`, `product_id`,
+   * `product_variant_id`, `product_name`, `quantity`, `previous_price` (null si
+   * no se guardó), `charged_price`, `reason`. Interno: nunca va al cliente. */
+  | 'item_price_overridden'
   /** Pedido programado: la orden tomó un cupo de la agenda de cumplimiento
    * (`ScheduledOrdersService.createForOrder`), en la misma transacción.
    * Actor = quien lo programó (cliente en la tienda en línea o usuario del
@@ -135,6 +140,9 @@ export interface RecordOrderEventInput {
   toState?: order_state_enum | null;
   source?: OrderEventSource;
   actorUserId?: number | null;
+  /** QUI-1357: no quedó guardado quién hizo el cambio. Con `true` y sin
+   * `actorUserId` el evento va sin persona, en vez de la de la sesión. */
+  actorUnknown?: boolean;
   /** Nombre del actor cuando no es un usuario (p. ej. cliente invitado con
    * alias). Con `actorUserId`, el nombre se resuelve del usuario. */
   actorLabel?: string | null;

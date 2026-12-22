@@ -77,6 +77,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   let templates: { getLinkedTemplateForProduct: jest.Mock; getActiveTemplateById: jest.Mock };
   let prisma: any;
   let notifications: { push: jest.Mock };
+  let orderHistory: { record: jest.Mock };
   let stockLevelManager: { reserveStock: jest.Mock; getDefaultLocationForProduct: jest.Mock; releaseReservationQuantity: jest.Mock; releaseReservationsByReference: jest.Mock };
   let stockValidator: { resolveInventoryPolicy: jest.Mock };
   let allocator: { allocateForLine: jest.Mock; absorbShortfall: jest.Mock };
@@ -109,6 +110,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       service_stations: { findFirst: jest.fn().mockResolvedValue({ intake_template_id: null }) },
       $transaction: jest.fn(),
     };
+    orderHistory = { record: jest.fn().mockResolvedValue({ id: 1 }) };
     service = new ServiceSessionsService(
       prisma,
       notifications as any,
@@ -127,6 +129,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       { emit: jest.fn() } as any,
       {} as any,
       { send: jest.fn().mockResolvedValue(null) } as any,
+      orderHistory as any,
     );
   });
 
@@ -244,6 +247,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
           { total_price: 1500, tax_amount_item: 285, quantity: 1, weight: null, price_unit_quantity: null, order_item_taxes: [{ tax_amount: 285 }] },
         ]),
       },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       service_progress_events: { create: jest.fn() },
     };
     prisma.$transaction.mockImplementation((fn: any) => fn({ $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), ...tx }));
@@ -271,6 +275,46 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
     expect(result.items).toHaveLength(2);
     expect(notifications.push).toHaveBeenCalledTimes(1);
     expect(notifications.push.mock.calls[0][1].data).toMatchObject({ session_id: 77, event_type: 'item_added', grand_total: 3785 });
+  });
+
+  it('QUI-1357: el precio cambiado guarda motivo, persona y precio anterior con impuesto, y deja un evento', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, organization_id: 4, user_id: 9, roles: ['cashier'], permissions: ['store:pos:price_override'] } as any);
+    prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
+    const rows: any[] = [];
+    const tx = {
+      products: { findFirst: jest.fn(({ where }: any) => Promise.resolve({ id: where.id, name: `P${where.id}`, base_price: 100000, product_type: 'service', track_inventory: false, allow_pos_price_override: true })) },
+      product_variants: { count: jest.fn().mockResolvedValue(0) },
+      orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
+      product_tax_assignments: {
+        findMany: jest.fn().mockResolvedValue([{ product_id: 2, is_inclusive: false, tax_categories: { tax_type: 'iva', tax_rates: [{ id: 5, name: 'IVA 19%', rate: 0.19 }] } }]),
+      },
+      order_items: {
+        create: jest.fn(({ data }: any) => { const row = { id: rows.length + 1, ...data, order_item_taxes: [] }; rows.push(row); return Promise.resolve(row); }),
+        findMany: jest.fn(() => Promise.resolve(rows)),
+      },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      service_progress_events: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation((fn: any) => fn({ $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: prisma.service_sessions, ...tx }));
+
+    await service.addItemsBulk(77, [
+      { product_id: 2, quantity: 1, unit_price: 90000, price_override_reason: ' Cliente frecuente ' },
+      // Mismo precio publicado: no hubo cambio, el motivo no se guarda.
+      { product_id: 2, quantity: 1, unit_price: 100000, price_override_reason: 'Sobra' },
+    ]);
+
+    const [changed, same] = tx.order_items.create.mock.calls.map(([args]: any) => args.data);
+    expect(changed).toMatchObject({ is_price_overridden: true, price_override_reason: 'Cliente frecuente', price_overridden_by_user_id: 9 });
+    expect(Number(changed.final_unit_price)).toBe(107100);
+    expect(Number(changed.catalog_unit_price)).toBe(100000);
+    expect(Number(changed.catalog_final_price)).toBe(119000);
+    expect(same.is_price_overridden).toBe(false);
+    expect(same.price_override_reason).toBeUndefined();
+    expect(orderHistory.record).toHaveBeenCalledTimes(1);
+    expect(orderHistory.record.mock.calls[0][1]).toMatchObject({
+      orderId: 88, storeId: 1, organizationId: 4, type: 'item_price_overridden', actorUserId: 9, amount: 107100,
+      payload: { origin: 'service_station', previous_price: 119000, charged_price: 107100, reason: 'Cliente frecuente' },
+    });
   });
 
   it('IVA incluido: el precio publicado se mantiene y se despeja la base', async () => {
@@ -1471,7 +1515,7 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
       production_orders: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(),
     };
-    service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { send: jest.fn().mockResolvedValue(null) } as any);
+    service = new ServiceSessionsService(prisma, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { send: jest.fn().mockResolvedValue(null) } as any, {} as any);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -1744,6 +1788,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       prisma, { push: jest.fn() } as any, { getStoreCurrency: jest.fn().mockResolvedValue('COP') } as any, {} as any, {} as any, {} as any, {} as any, {} as any,
       {} as any, {} as any, {} as any, shippingTax as any, deposits as any, orderFlow as any, events as any, moduleRef as any,
       { send: jest.fn().mockResolvedValue(null) } as any,
+      {} as any,
     );
     jest.spyOn(service as any, 'emit').mockImplementation(() => undefined);
   });
