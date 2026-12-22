@@ -4679,6 +4679,14 @@
                 se registra su devolución al cliente por el mismo medio de pago.
               </p>
             }
+            @for (invoice of order()?.uncredited_invoices ?? []; track invoice.id) {
+              <!-- QUI-1311: avisa cuánto falta por acreditar y deja cancelar. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-uncredited-invoice">
+                La factura {{ invoice.invoice_number ?? '#' + invoice.id }} tiene
+                {{ invoice.amount | currency }} sin nota crédito. Puedes cancelar la orden y emitirla
+                después desde Facturación.
+              </p>
+            }
           </div>
         </div>
 

@@ -22,6 +22,19 @@ export function isEmptiedOrder(
 }
 
 /**
+ * ¿Se puede seguir vendiendo desde esta orden vaciada? Si ya tuvo dinero, los
+ * productos van a una orden nueva: su factura no se toca y no la bloquea.
+ */
+export function canModifyEmptiedOrder(
+  order: Pick<Order, 'state' | 'order_items' | 'available_actions'> | null | undefined,
+): boolean {
+  return (
+    isEmptiedOrder(order) &&
+    (order?.available_actions ?? []).some((a) => a.code === 'edit_order' && a.enabled)
+  );
+}
+
+/**
  * Dinero cobrado que sigue sin devolver y que la cancelación le regresa al
  * cliente. En una venta a crédito, los abonos recibidos en Cuentas por Cobrar
  * solo están en `total_paid`. Espejo de `retainedMoney` del backend.

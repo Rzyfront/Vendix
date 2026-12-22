@@ -30,6 +30,7 @@ import {
   isOrderInvoiceLocked,
 } from './utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from './utils/undelivered-dispatch-note.util';
+import { findUncreditedInvoices } from './utils/uncredited-invoices.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -2602,6 +2603,10 @@ export class OrdersService {
           undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
         }
       : {};
+    // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
+    const uncredited_invoices = isEmptiedOrder(order)
+      ? await findUncreditedInvoices(this.prisma, { id, store_id: (order as any).store_id })
+      : null;
     // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
     // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
     const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
@@ -2700,6 +2705,7 @@ export class OrdersService {
       })),
       account_invoices,
       ...links,
+      ...(uncredited_invoices ? { uncredited_invoices } : {}),
       order_events: undefined,
       order_items: orderItemsWithActions,
       cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),

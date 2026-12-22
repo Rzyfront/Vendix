@@ -1,3 +1,4 @@
+import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
@@ -444,6 +445,25 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     credited = 110;
     const full: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
     expect(full.warnings).toBeUndefined();
+  });
+
+  it('la confirmación recibe el valor sin acreditar de facturas de venta y de exportación', async () => {
+    const { db } = build();
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? [{ related_invoice_id: 70, total_amount: D(40) }, { related_invoice_id: 71, total_amount: D(50) }]
+        : [
+            { id: 70, invoice_number: 'FE-70', total_amount: D(100) },
+            { id: 71, invoice_number: 'EX-71', total_amount: D(50) },
+          ],
+    );
+    expect(await findUncreditedInvoices(db, { id: ORDER_ID, store_id: 4 })).toEqual([
+      { id: 70, invoice_number: 'FE-70', amount: 60 },
+    ]);
+    expect(db.invoices.findMany.mock.calls[0][0].where).toEqual({
+      order_id: ORDER_ID, store_id: 4, status: 'accepted',
+      invoice_type: { in: ['sales_invoice', 'export_invoice'] },
+    });
   });
 
   it('sin ninguna nota crédito también cancela y avisa todo lo facturado', async () => {

@@ -155,7 +155,11 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
-import { isEmptiedOrder, retainedOrderMoney } from '../../utils/emptied-order.util';
+import {
+  canModifyEmptiedOrder,
+  isEmptiedOrder,
+  retainedOrderMoney,
+} from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
@@ -3152,34 +3156,13 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'info',
         icon: 'info',
-        label: order.available_actions?.some((a) => a.code === 'edit_order' && a.enabled)
+        label: canModifyEmptiedOrder(order)
           ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
           : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
       } as OrderActionConfig);
     }
 
-    // Con división activa la orden principal es solo informativa: se ocultan
-    // las acciones de cobro/factura (el backend las rechaza con
-    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
-    const SPLIT_HIDDEN_BUTTONS = new Set([
-      'pay',
-      'credit-payment',
-      'confirm-payment',
-      'cancel-payment',
-      'ship', // collect_payment ("Pasar a Cobro")
-      'cancel',
-    ]);
-    const invoiceLocked = this.invoiceLocked();
-    const buttons = hideDeadDispatchButton(
-      buildOrderActionButtons(order),
-      this.canGenerateRemision(),
-      this.requiresDispatchFlow(),
-    ).filter(
-      (b) =>
-        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
-        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
-        !(invoiceLocked && b.id === 'edit-order'),
-    );
+    const buttons = this.orderButtons(order);
 
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
@@ -3211,6 +3194,32 @@ export class OrderDetailsPageComponent {
 
     return [...alerts, ...visibleButtons];
   });
+
+  /** Botones del backend que esta pantalla muestra para la orden. */
+  private orderButtons(order: Order): OrderActionConfig[] {
+    // Con división activa la orden principal es solo informativa: se ocultan
+    // las acciones de cobro/factura (el backend las rechaza con
+    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
+    const SPLIT_HIDDEN_BUTTONS = new Set([
+      'pay',
+      'credit-payment',
+      'confirm-payment',
+      'cancel-payment',
+      'ship', // collect_payment ("Pasar a Cobro")
+      'cancel',
+    ]);
+    const editLocked = this.editLockedByInvoice();
+    return hideDeadDispatchButton(
+      buildOrderActionButtons(order),
+      this.canGenerateRemision(),
+      this.requiresDispatchFlow(),
+    ).filter(
+      (b) =>
+        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
+        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
+        !(editLocked && b.id === 'edit-order'),
+    );
+  }
 
   /**
    * order-truth-and-invoice-tz plan — texto del tooltip para un botón con
@@ -6621,11 +6630,19 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /**
+   * La factura emitida bloquea «Modificar», salvo en una orden sin ítems
+   * activos que el backend deja seguir en una orden nueva (QUI-1311).
+   */
+  editLockedByInvoice(): boolean {
+    return this.invoiceLocked() && !canModifyEmptiedOrder(this.order());
+  }
+
   /** QUI-650: editar ítems en el mismo detalle (sin navegar al POS). */
   openItemsEditModal(): void {
     const order = this.order();
     if (!order || order.active_financial_split_id) return;
-    if (this.invoiceLocked()) {
+    if (this.editLockedByInvoice()) {
       this.toastService.info(this.invoiceLockedMessage);
       return;
     }

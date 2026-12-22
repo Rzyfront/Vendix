@@ -107,6 +107,7 @@ import {
   isOrderInvoiceLocked,
 } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
+import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { nextPosOrderNumber } from '../utils/pos-order-number.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
 import { createHash } from 'crypto';
@@ -10891,39 +10892,10 @@ export class OrderFlowService {
     store_id: number;
   }): Promise<string[]> {
     try {
-      const invoices = await this.prisma.invoices.findMany({
-        where: {
-          order_id: order.id,
-          store_id: order.store_id,
-          invoice_type: 'sales_invoice',
-          status: 'accepted',
-        },
-        select: { id: true, invoice_number: true, total_amount: true },
-      });
-      if (invoices.length === 0) return [];
-      const notes = await this.prisma.invoices.findMany({
-        where: {
-          related_invoice_id: { in: invoices.map((invoice) => invoice.id) },
-          invoice_type: 'credit_note',
-          status: 'accepted',
-        },
-        select: { related_invoice_id: true, total_amount: true },
-      });
-      return invoices.flatMap((invoice) => {
-        const open = notes
-          .filter((note) => note.related_invoice_id === invoice.id)
-          .reduce(
-            (rest, note) => rest.minus(note.total_amount ?? 0),
-            new Prisma.Decimal(invoice.total_amount ?? 0),
-          );
-        if (open.lte(RETAINED_TOLERANCE)) return [];
-        const number = invoice.invoice_number ?? `#${invoice.id}`;
-        const value = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(
-          open.toNumber(),
-        );
-        return [
-          `La factura ${number} todavía tiene $${value} sin nota crédito. Emítela desde Facturación.`,
-        ];
+      const invoices = await findUncreditedInvoices(this.prisma, order);
+      return invoices.map(({ id, invoice_number, amount }) => {
+        const value = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(amount);
+        return `La factura ${invoice_number ?? `#${id}`} todavía tiene $${value} sin nota crédito. Emítela desde Facturación.`;
       });
     } catch (error) {
       this.logger.error(

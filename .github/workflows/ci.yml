@@ -1062,6 +1062,7 @@ jobs:
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
           --include='**/orders/utils/emptied-order.util.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts'
           --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
