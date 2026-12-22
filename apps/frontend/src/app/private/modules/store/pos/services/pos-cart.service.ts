@@ -45,6 +45,7 @@ export type {
   PendingBooking,
   UpdateCartItemPriceRequest,
 } from '../models/cart.model';
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { PosCustomer } from '../models/customer.model';
 import { PosProductService, Product, PosProductVariant } from './pos-product.service';
 import {
@@ -123,6 +124,9 @@ export interface PromotionTierProgress {
 export class PosCartService {
   private static readonly STORAGE_PREFIX = 'vendix_pos_cart_';
   private static readonly TTL_MS = 4 * 60 * 60 * 1000; // 4 horas
+  /** QUI-1332 — cambios sin guardar de una orden en edición, solo para cruzar una recarga. */
+  private static readonly EDIT_STASH_KEY = 'vendix_pos_edit_before_update';
+  private static readonly EDIT_STASH_TTL_MS = 3 * 60 * 1000;
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
@@ -157,6 +161,74 @@ export class PosCartService {
   ) {
     this.initWithholdingPreview();
     this.initPersistence();
+    this.destroyRef.onDestroy(
+      inject(UnsavedWorkService).register({
+        hasWork: () => this.cartState().items.length > 0,
+        preserve: () => this.preserveForReload(),
+        discard: () => this.discardEditStash(),
+      }),
+    );
+  }
+
+  /**
+   * QUI-1332 — deja la venta a salvo antes de recargar la app. El carrito ya se guarda solo, con
+   * 250 ms de espera: aquí se escribe de una vez y se comprueba. Una orden en edición se vuelve a
+   * pedir al servidor al cargar, así que sus cambios sin guardar viajan aparte.
+   */
+  private preserveForReload(): string | null {
+    const state = this.cartState();
+    if (state.items.length === 0 && state.linkedOrderId == null) return null;
+    const label = 'la venta en curso';
+    const key = this.getStorageKey();
+    try {
+      if (!key) return label;
+      this.saveToStorage(state);
+      if (state.items.length > 0) {
+        const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+        if (saved?.state?.items?.length !== state.items.length) return label;
+      }
+      if (state.linkedOrderId != null) {
+        sessionStorage.setItem(
+          PosCartService.EDIT_STASH_KEY,
+          JSON.stringify({ state, savedAt: Date.now(), storeId: this.authFacade.userStore()?.id }),
+        );
+      }
+      return null;
+    } catch {
+      return label;
+    }
+  }
+
+  private discardEditStash(): void {
+    try {
+      sessionStorage.removeItem(PosCartService.EDIT_STASH_KEY);
+    } catch {
+      // Sin almacenamiento tampoco hay copia.
+    }
+  }
+
+  /**
+   * QUI-1332 — tras actualizar la app, repone los cambios sin guardar de la orden que se estaba
+   * editando encima de lo que devolvió el servidor. Se usa una sola vez.
+   */
+  restoreEditAfterUpdate(orderId: number): boolean {
+    try {
+      const raw = sessionStorage.getItem(PosCartService.EDIT_STASH_KEY);
+      sessionStorage.removeItem(PosCartService.EDIT_STASH_KEY);
+      const stash = JSON.parse(raw ?? 'null');
+      if (
+        !stash?.state ||
+        stash.state.linkedOrderId !== orderId ||
+        stash.storeId !== this.authFacade.userStore()?.id ||
+        Date.now() - stash.savedAt > PosCartService.EDIT_STASH_TTL_MS
+      ) {
+        return false;
+      }
+      this.cartState.set(this.reviveState(stash.state));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private initPersistence(): void {
@@ -252,30 +324,35 @@ export class PosCartService {
         return null;
       }
 
-      let loadedCustomer = parsed.state.customer;
-      if (loadedCustomer) {
-        const full = [loadedCustomer.first_name, loadedCustomer.last_name].filter(Boolean).join(' ').trim();
-        loadedCustomer = {
-          ...loadedCustomer,
-          name:
-            loadedCustomer.name?.trim() ||
-            full ||
-            loadedCustomer.legal_name?.trim() ||
-            loadedCustomer.business_name?.trim() ||
-            loadedCustomer.email?.trim() ||
-            'Cliente',
-        };
-      }
-
-      return {
-        ...parsed.state,
-        customer: loadedCustomer,
-        createdAt: parsed.state.createdAt ? new Date(parsed.state.createdAt) : new Date(),
-        updatedAt: parsed.state.updatedAt ? new Date(parsed.state.updatedAt) : new Date(),
-      };
+      return this.reviveState(parsed.state);
     } catch {
       return null;
     }
+  }
+
+  /** Estado guardado como JSON → estado vivo (fechas y nombre del cliente). */
+  private reviveState(state: any): CartState {
+    let loadedCustomer = state.customer;
+    if (loadedCustomer) {
+      const full = [loadedCustomer.first_name, loadedCustomer.last_name].filter(Boolean).join(' ').trim();
+      loadedCustomer = {
+        ...loadedCustomer,
+        name:
+          loadedCustomer.name?.trim() ||
+          full ||
+          loadedCustomer.legal_name?.trim() ||
+          loadedCustomer.business_name?.trim() ||
+          loadedCustomer.email?.trim() ||
+          'Cliente',
+      };
+    }
+
+    return {
+      ...state,
+      customer: loadedCustomer,
+      createdAt: state.createdAt ? new Date(state.createdAt) : new Date(),
+      updatedAt: state.updatedAt ? new Date(state.updatedAt) : new Date(),
+    };
   }
 
   public clearStorage(): void {
@@ -813,6 +890,7 @@ export class PosCartService {
    * nuevo la orden guardada.
    */
   markSaved(): void {
+    this.discardEditStash();
     const current = this.cartState();
     if (!current.hasUnsavedChanges) return;
     this.cartState.set({ ...current, hasUnsavedChanges: false });
