@@ -459,6 +459,10 @@ export class TableSessionPageComponent implements OnInit {
     () => this.authFacade.printsVatBreakdown() && this.orderTax() > 0,
   );
 
+  readonly hasPendingPaymentsNotice = computed(
+    () => !this.isClosed() && this.pendingPayments().length > 0,
+  );
+
   /**
    * Elapsed since the session opened, degrading by magnitude so a stale
    * table never reads as "482 h 26 min": `< 1h` → "X min", `< 48h` →
@@ -1242,6 +1246,7 @@ export class TableSessionPageComponent implements OnInit {
     const total = item.discounted_total_price ?? item.final_total_price ?? item.total_price;
     return {
       lead: `${item.quantity}×`,
+      image: this.stableImage(item.image_url),
       name: item.product_name,
       variant: item.variant_label,
       addons: (item.order_item_options ?? []).map((option) =>
@@ -1260,6 +1265,23 @@ export class TableSessionPageComponent implements OnInit {
       unitPrice:
         item.quantity > 1 ? Number(item.final_unit_price ?? item.unit_price) : null,
     };
+  }
+
+  /** Foto ya mostrada → dirección con la que cargó. */
+  private readonly shownImages = new Map<string, { url: string; at: number }>();
+
+  /**
+   * El servidor firma la foto de nuevo en cada aviso de cocina: con la dirección
+   * nueva se descargaría otra vez y parpadearía. Se conserva la primera mientras
+   * la firma (24 h) siga vigente.
+   */
+  private stableImage(url: string | null | undefined): string | null {
+    if (!url) return null;
+    const key = url.split('?')[0];
+    const shown = this.shownImages.get(key);
+    if (shown && Date.now() - shown.at < 12 * 60 * 60 * 1000) return shown.url;
+    this.shownImages.set(key, { url, at: Date.now() });
+    return url;
   }
 
   private cancellationSuffix(item: TableSessionOrderItem): string | null {

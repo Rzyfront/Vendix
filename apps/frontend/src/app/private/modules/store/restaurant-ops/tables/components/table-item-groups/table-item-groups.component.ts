@@ -49,6 +49,7 @@ export const REGROUP_DELAY_MS = 800;
   templateUrl: './table-item-groups.component.html',
   styleUrl: './table-item-groups.component.scss',
   host: {
+    '[class.no-actions]': '!showActions()',
     '(pointerdown)': 'hold()',
     '(document:pointerup)': 'release()',
     '(document:pointercancel)': 'release()',
@@ -61,6 +62,8 @@ export class TableItemGroupsComponent<T> {
   private readonly injector = inject(Injector);
 
   readonly items = input.required<readonly GroupedTableItem<T>[]>();
+  /** Cuenta sin acciones (cerrada): la columna no ocupa lugar. */
+  readonly showActions = input(true);
 
   /** Contexto: la línea (`$implicit`). */
   readonly lineTemplate = contentChild.required<TemplateRef<{ $implicit: T }>>('line');

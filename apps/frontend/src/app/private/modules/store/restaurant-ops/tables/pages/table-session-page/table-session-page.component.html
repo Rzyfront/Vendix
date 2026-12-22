@@ -83,43 +83,53 @@
         />
       }
       <div class="session-stack">
-        <!-- ── Resumen de cuenta: franja de 150 px o menos (QUI-1347) ── -->
+        <!-- ── Resumen de cuenta: 195 px o menos (QUI-1356) ── -->
         <app-card [padding]="false">
           <section class="account-summary" aria-labelledby="account-summary-title">
             <div class="account-summary__head">
-              <h3 id="account-summary-title" class="account-summary__title">Resumen de cuenta</h3>
-              <!--
-                carril D / lina — D1: tres estados distinguibles: pagada y
-                cerrada, pagada pero ocupada (cobrada sin liberar la mesa) y
-                pendiente.
-              -->
-              @if (hasFinancialSplit()) {
-                <app-badge class="account-summary__badge" variant="info" size="sm">
-                  <app-icon name="split" [size]="12"></app-icon>
-                  Cuenta dividida
-                </app-badge>
-              } @else if (isClosed() && showsAsPaid()) {
-                <app-badge class="account-summary__badge" variant="success" size="sm">
-                  <app-icon name="circle-check" [size]="12"></app-icon>
-                  Pagada / Cerrada
-                </app-badge>
-              } @else if (isClosed()) {
-                <app-badge class="account-summary__badge" variant="warning" size="sm">
-                  <app-icon name="clock" [size]="12"></app-icon>
-                  Cerrada · pago pendiente
-                </app-badge>
-              } @else if (showsAsPaid()) {
-                <app-badge class="account-summary__badge" variant="info" size="sm">
-                  <app-icon name="circle-check" [size]="12"></app-icon>
-                  Pagada
-                </app-badge>
-              } @else {
-                <app-badge class="account-summary__badge" variant="warning" size="sm">
-                  <app-icon name="clock" [size]="12"></app-icon>
-                  Pago pendiente
-                </app-badge>
-              }
-              <!-- QUI-1345 — nota de la mesa: el ícono se marca si ya hay nota. -->
+              <div class="account-summary__heading">
+                <h3 id="account-summary-title" class="account-summary__title">Resumen de cuenta</h3>
+                <div class="account-summary__status">
+                  <!--
+                    carril D / lina — D1: tres estados distinguibles: pagada y
+                    cerrada, pagada pero ocupada (cobrada sin liberar la mesa) y
+                    pendiente.
+                  -->
+                  @if (hasFinancialSplit()) {
+                    <app-badge class="account-summary__badge" variant="info" size="sm">
+                      <app-icon name="split" [size]="12"></app-icon>
+                      Cuenta dividida
+                    </app-badge>
+                  } @else if (isClosed() && showsAsPaid()) {
+                    <app-badge class="account-summary__badge" variant="success" size="sm">
+                      <app-icon name="circle-check" [size]="12"></app-icon>
+                      Pagada / Cerrada
+                    </app-badge>
+                  } @else if (isClosed()) {
+                    <app-badge class="account-summary__badge" variant="warning" size="sm">
+                      <app-icon name="clock" [size]="12"></app-icon>
+                      Cerrada · pago pendiente
+                    </app-badge>
+                  } @else if (showsAsPaid()) {
+                    <app-badge class="account-summary__badge" variant="info" size="sm">
+                      <app-icon name="circle-check" [size]="12"></app-icon>
+                      Pagada
+                    </app-badge>
+                  } @else {
+                    <app-badge class="account-summary__badge" variant="warning" size="sm">
+                      <app-icon name="clock" [size]="12"></app-icon>
+                      Pago pendiente
+                    </app-badge>
+                  }
+                  @if (isMixedOrder()) {
+                    <span class="account-summary__mixed" title="Pedido mixto: mesa y para llevar">
+                      <app-icon name="shopping-bag" [size]="12"></app-icon>
+                      <span><span class="sr-only">Pedido </span>Mixto</span>
+                    </span>
+                  }
+                </div>
+              </div>
+              <!-- QUI-1356 — nota de la mesa, igual al botón «Nota» del carrito del POS. -->
               @if (!isClosed() || hasInformalNotes()) {
                 <button
                   type="button"
@@ -130,107 +140,113 @@
                   aria-haspopup="dialog"
                   (click)="isInformalNotesOpen.set(true)"
                 >
-                  <span class="note-button__face">
-                    <app-icon name="sticky-note" [size]="17"></app-icon>
-                  </span>
+                  <app-icon name="notebook-pen" [size]="14"></app-icon>
+                  <span>Nota</span>
                 </button>
               }
             </div>
 
             <div class="account-summary__money">
-              <span class="account-summary__total">
-                <span class="sr-only">Total </span>{{ orderTotal() | currency }}
-              </span>
-              <!-- C.7 (§5.3, base gross): el IVA es una nota informativa fuera
-                   de la aritmética, solo con desglose respaldado. -->
-              <div class="account-summary__facts">
-                <!-- QUI-1343 — con pagos parciales manda lo que falta; toma el
-                     lugar del promedio para no pasar de 150 px. -->
-                @if (pendingBalance() > 0) {
-                  <span class="is-due">Falta por cobrar {{ pendingBalance() | currency }}</span>
+              <div class="account-summary__main">
+                @let total = (orderTotal() | currency);
+                <!-- Desde $10.000.000 baja un paso de letra para caber en 340 px. -->
+                <span class="account-summary__total" [class.is-long]="total.length > 10">
+                  <span class="sr-only">Total </span>{{ total }}
+                </span>
+                <!-- E2 — el aviso no suma alto: la lista vive en su ventana. -->
+                @if (hasPendingPaymentsNotice()) {
+                  <button
+                    type="button"
+                    class="pending-payments-notice"
+                    aria-haspopup="dialog"
+                    (click)="isPendingPaymentsOpen.set(true)"
+                  >
+                    <app-icon name="bell-ring" [size]="12"></app-icon>
+                    <span>
+                      {{ pendingPayments().length }}
+                      <span class="pending-payments-notice__word">{{ pendingPayments().length === 1 ? 'pago' : 'pagos' }}</span>
+                      por confirmar
+                    </span>
+                  </button>
+                } @else if (receivedPayments().length > 0) {
+                  <!-- QUI-1351 — ya confirmados: ver o subir su comprobante. -->
+                  <button
+                    type="button"
+                    class="pending-payments-notice pending-payments-notice--received"
+                    aria-haspopup="dialog"
+                    (click)="isPendingPaymentsOpen.set(true)"
+                  >
+                    <app-icon name="receipt" [size]="12"></app-icon>
+                    <span>
+                      {{ receivedPayments().length }}
+                      {{ receivedPayments().length === 1 ? 'pago' : 'pagos' }}
+                      <span class="pending-payments-notice__word">{{ receivedPayments().length === 1 ? 'recibido' : 'recibidos' }}</span>
+                    </span>
+                  </button>
                 } @else {
-                  <span>{{ perGuestAverage() | currency }} por comensal</span>
-                }
-                @if (orderDiscount() > 0) {
-                  <span class="is-discount">Descuento -{{ orderDiscount() | currency }}</span>
-                }
-                @if (showTableVatNote()) {
-                  <span>IVA incluido {{ orderTax() | currency }}</span>
-                }
-                @if (isMixedOrder()) {
-                  <span class="is-mixed">
-                    <app-icon name="shopping-bag" [size]="11"></app-icon>
-                    Pedido mixto
-                  </span>
+                  <span class="account-summary__caption" aria-hidden="true">Total</span>
                 }
               </div>
-              <!-- E2 — el aviso no suma alto: la lista vive en su ventana. -->
-              @if (!isClosed() && pendingPayments().length > 0) {
-                <button
-                  type="button"
-                  class="pending-payments-notice"
-                  aria-haspopup="dialog"
-                  (click)="isPendingPaymentsOpen.set(true)"
-                >
-                  <app-icon name="bell-ring" [size]="13"></app-icon>
-                  <span>
-                    {{ pendingPayments().length }}
-                    <span class="pending-payments-notice__word">{{ pendingPayments().length === 1 ? 'pago' : 'pagos' }}</span>
-                    por confirmar
-                  </span>
-                </button>
-              } @else if (receivedPayments().length > 0) {
-                <!-- QUI-1351 — ya confirmados: ver o subir su comprobante. -->
-                <button
-                  type="button"
-                  class="pending-payments-notice pending-payments-notice--received"
-                  aria-haspopup="dialog"
-                  (click)="isPendingPaymentsOpen.set(true)"
-                >
-                  <app-icon name="receipt" [size]="13"></app-icon>
-                  <span>
-                    {{ receivedPayments().length }}
-                    {{ receivedPayments().length === 1 ? 'pago' : 'pagos' }}
-                    <span class="pending-payments-notice__word">{{ receivedPayments().length === 1 ? 'recibido' : 'recibidos' }}</span>
-                  </span>
-                </button>
-              }
+              <!-- C.7 (§5.3, base gross): el IVA es una nota informativa fuera
+                   de la aritmética, solo con desglose respaldado. -->
+              <dl class="account-summary__facts">
+                <!-- QUI-1343 — con pagos parciales manda lo que falta; toma el
+                     lugar del promedio para no pasar de 195 px. -->
+                @if (pendingBalance() > 0) {
+                  <div class="is-due">
+                    <dt>Falta por cobrar</dt>
+                    <dd>{{ pendingBalance() | currency }}</dd>
+                  </div>
+                } @else {
+                  <div>
+                    <dt>Por comensal</dt>
+                    <dd>{{ perGuestAverage() | currency }}</dd>
+                  </div>
+                }
+                @if (orderDiscount() > 0) {
+                  <div class="is-discount">
+                    <dt>Descuento</dt>
+                    <dd>-{{ orderDiscount() | currency }}</dd>
+                  </div>
+                }
+                @if (showTableVatNote()) {
+                  <div>
+                    <dt>IVA incluido</dt>
+                    <dd>{{ orderTax() | currency }}</dd>
+                  </div>
+                }
+              </dl>
             </div>
 
-            <!-- Una sola línea: si no cabe se recorta el cliente, nada más. En
-                 móvil las palabras quedan solo para el lector de pantalla
-                 (ícono + número), así el nombre tiene dónde leerse. -->
-            <div class="account-summary__meta">
+            <!-- QUI-1356 — cliente a todo el ancho y, debajo, dos casillas
+                 iguales; un texto largo se recorta, nunca cambia el ancho. -->
+            <dl class="account-summary__tiles">
               <!--
                 carril D / lina — D1: `customerName` siempre devuelve string
                 (cliente formal, alias solo, o "Consumidor Final").
               -->
-              <span class="is-customer" [title]="customerName()">
-                <app-icon name="user-check" [size]="13"></app-icon>
-                <span class="account-summary__customer">{{ customerName() }}</span>
-              </span>
-              <span>
-                <app-icon name="users" [size]="13"></app-icon>
-                {{ session()?.guest_count ?? 1 }}
-                <span class="account-summary__word">{{ (session()?.guest_count ?? 1) === 1 ? 'comensal' : 'comensales' }}</span>
-              </span>
-              <span>
-                <app-icon name="utensils" [size]="13"></app-icon>
-                {{ items().length }}
-                <span class="account-summary__word">{{ items().length === 1 ? 'producto' : 'productos' }}</span>
-              </span>
-              <span>
-                <app-icon name="clock" [size]="13"></app-icon>
-                <span class="account-summary__word">Abierta hace</span>
-                {{ elapsedSinceOpen() }}
-              </span>
-            </div>
+              <div class="tile tile--wide" [title]="customerName()">
+                <app-icon name="user-check" [size]="16"></app-icon>
+                <dt>Cliente</dt>
+                <dd>{{ customerName() }}</dd>
+              </div>
+              <div class="tile">
+                <app-icon name="utensils" [size]="16"></app-icon>
+                <dt>{{ items().length === 1 ? 'Producto' : 'Productos' }}</dt>
+                <dd>{{ items().length }}</dd>
+              </div>
+              <div class="tile">
+                <app-icon name="clock" [size]="16"></app-icon>
+                <dt>Tiempo abierta</dt>
+                <dd>{{ elapsedSinceOpen() }}</dd>
+              </div>
+            </dl>
           </section>
         </app-card>
 
         <!-- ── Items (Main Area) ────────────────────────────────────── -->
         <div class="items-column">
-          <app-card [responsivePadding]="true" [showHeader]="true">
+          <app-card [padding]="false" [responsivePadding]="true" [showHeader]="true">
             <!-- Card header: title + "Agregar producto" -->
             <div slot="header" class="items-card-header">
               <div class="header-title-group">
@@ -299,7 +315,7 @@
               }
 
               <!-- QUI-1346 — agrupados por lo que falta hacer con cada producto. -->
-              <app-table-item-groups [items]="groupedItems()">
+              <app-table-item-groups [items]="groupedItems()" [showActions]="!isClosed()">
                 <ng-template #groupAction let-group>
                   <!-- QUI-1344 — envía todo lo pendiente de una vez, sin ventana. -->
                   @if (group === 'to_fire' && !isClosed() && pendingCount() > 0) {

@@ -159,6 +159,15 @@ export class SplitAccountsPanelComponent {
 
   readonly sourceOrderId = input.required<number>();
   readonly items = input<SplitSourceItem[]>([]);
+  /** La mesa trae la foto resuelta; la orden, la de la variante o la del producto. */
+  readonly itemImages = computed(() => {
+    const images = new Map<number, string>();
+    for (const item of this.items()) {
+      const url = item.image_url || item.variant_image_url || item.products?.image_url;
+      if (url) images.set(item.id, url);
+    }
+    return images;
+  });
   readonly allowCreate = input(true);
   readonly refreshKey = input(0);
   readonly changed = output<SplitResult | null>();

@@ -230,6 +230,8 @@ export interface TableSessionOrderItem {
   product_variant_id: number | null;
   variant_label: string | null;
   product_name: string;
+  /** QUI-1356 — foto firmada (variante o producto). Opcional: servidor sin actualizar. */
+  image_url?: string | null;
   quantity: number;
   unit_price: number | string;
   total_price: number | string;
@@ -585,6 +587,9 @@ export interface SplitSourceItem {
   total_price?: string | number | null;
   unit_price?: string | number | null;
   variant_name?: string | null;
+  image_url?: string | null;
+  variant_image_url?: string | null;
+  products?: { image_url?: string | null } | null;
 }
 
 export interface SplitPaymentNextAction { type?: string; url?: string; message?: string; }

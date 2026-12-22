@@ -9,6 +9,7 @@ import { PaymentReceiptControlComponent } from '../../../../payment-center/compo
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import type {
+  SplitAccountLine,
   SplitAccountPayment,
   SplitFinancialAccount,
   SplitResultMode,
@@ -49,6 +50,8 @@ export class SplitAccountDetailComponent {
   readonly electronicInvoicingLive = input(false);
   readonly timezone = input('America/Bogota');
   readonly busy = input(false);
+  /** Foto por producto de la cuenta original (`order_item_id`). */
+  readonly images = input<ReadonlyMap<number, string>>(new Map<number, string>());
   readonly orderId = input<number | null>(null);
   readonly actionRequested = output<SplitPrimaryAction>();
   /** QUI-1351 — llegó un comprobante: el panel recarga la división. */
@@ -102,9 +105,11 @@ export class SplitAccountDetailComponent {
     this.account().lines.map((line) => ({
       id: line.id,
       view: {
-        lead: `${Math.round(Number(line.share_ratio) * 10000) / 100} %`,
+        lead: '',
+        image: this.imageOf(line),
         name: line.product_name,
         variant: line.variant_name,
+        detail: `${Math.round(Number(line.share_ratio) * 10000) / 100} % del producto`,
         total: money(line.total),
       },
     })),
@@ -117,6 +122,7 @@ export class SplitAccountDetailComponent {
         id: line.id,
         view: {
           lead: `${qty}×`,
+          image: this.imageOf(line),
           name: line.product_name,
           variant: line.variant_name,
           detail: `Precio ${this.currencyFormat.format(qty > 0 ? money(line.subtotal) / qty : money(line.subtotal))} · Impuesto ${this.currencyFormat.format(tax)}`,
@@ -144,6 +150,10 @@ export class SplitAccountDetailComponent {
       paymentId: p.id,
     })),
   );
+
+  private imageOf(line: SplitAccountLine): string | null {
+    return (line.order_item_id != null && this.images().get(line.order_item_id)) || null;
+  }
 
   confirmPayment(paymentId: number): void {
     this.actionRequested.emit({ kind: 'confirm', label: 'Confirmar recibido', paymentId });

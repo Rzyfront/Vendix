@@ -297,6 +297,9 @@
 .option-line {
   flex: 1 1 100%;
   min-width: 0;
+  border-radius: var(--radius-lg, 0.75rem);
+  background: color-mix(in srgb, var(--color-text-primary) 2%, var(--color-surface));
+  box-shadow: var(--vx-section-shadow, var(--shadow-sm));
 }
 
 .loading {

@@ -238,19 +238,25 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(owing.text).toContain('Falta por cobrar');
     expect(owing.text).toContain('Pago pendiente');
 
-    // QUI-1347: el resumen con saldo, descuento y aviso no pasa de 150 px.
+    // QUI-1356: el resumen con saldo, descuento y aviso no pasa de 195 px, con cuatro casillas iguales.
     fixture.componentInstance.pendingPayments.set([{ id: 1, amount: '4000' } as PaymentPendingView]);
     fixture.componentInstance.session.update((s) => ({
       ...s!, order: { ...s!.order!, grand_total: 12345678, discount_amount: 1234567, balance_due: 11345678 },
     }));
     const host = fixture.nativeElement as HTMLElement;
-    for (const width of [360, 390, 1280]) {
+    for (const width of [360, 390, 768, 1280, 1440]) {
       host.style.display = 'block';
       host.style.width = `${width}px`;
       fixture.detectChanges();
       await fixture.whenStable();
       const summary = host.querySelector('.account-summary') as HTMLElement;
-      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(150);
+      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(193); // 195 con el borde de la tarjeta
+      const wide = host.querySelector('.tile--wide') as HTMLElement;
+      const list = host.querySelector('.account-summary__tiles') as HTMLElement;
+      expect(wide.offsetWidth).withContext(`cliente ${width}px`).toBe(list.offsetWidth);
+      const tiles = Array.from(host.querySelectorAll<HTMLElement>('.tile:not(.tile--wide)'), (tile) => tile.offsetWidth);
+      expect(tiles.length).toBe(2);
+      expect(Math.max(...tiles) - Math.min(...tiles)).withContext(`${width}px`).toBeLessThanOrEqual(1);
       expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
     }
   });
@@ -268,7 +274,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(buttons('app-button.fire-all').length).toBe(0);
   });
 
-  it('QUI-1345: el ícono de nota tiene nombre, se marca si hay nota y en mesa cerrada solo sale con nota', async () => {
+  it('QUI-1356: el botón «Nota» tiene nombre, se marca si hay nota y en mesa cerrada solo sale con nota', async () => {
     const show = async (informal_notes: string | null, closed_at: string | null) => {
       fixture.componentInstance.session.set({ ...session([]), informal_notes, closed_at });
       fixture.detectChanges();
@@ -278,6 +284,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
 
     const empty = await show(null, null);
     expect(empty?.getAttribute('aria-label')).toBe('Agregar nota a la mesa');
+    expect(empty?.textContent?.trim()).toBe('Nota');
     expect(empty?.classList).not.toContain('has-note');
     const marked = await show('Torta', null);
     expect(marked?.getAttribute('aria-label')).toBe('Ver o editar la nota de la mesa');
