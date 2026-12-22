@@ -135,6 +135,10 @@ describe('Página del banco de un abono por PSE', () => {
   });
 
   describe('al crear el pago', () => {
+    // Reloj simulado: con el real, una máquina lenta agotaba la espera y el test fallaba.
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
     const start = async (answers: Array<() => Promise<any>>) => {
       const getTransaction = jest.fn(() => (answers.shift() ?? (async () => ({ data: txn() })))());
       const processor = new WompiProcessor({ getClient: () => ({ getTransaction }) } as any, {} as any, {} as any);
@@ -142,8 +146,6 @@ describe('Página del banco de un abono por PSE', () => {
         success: true, status: 'pending', transactionId: 'w-1', gatewayResponse: txn(),
         nextAction: { type: 'redirect', url: BACK },
       } as any);
-      const wait = processor.waitForNextStep.bind(processor);
-      jest.spyOn(processor, 'waitForNextStep').mockImplementation((result, data) => wait(result, data, 60, 5));
       const updateMany = jest.fn(async (_args: any) => ({ count: 1 }));
       const payment = creditLeg({
         orders: { currency: 'COP' },
@@ -155,9 +157,12 @@ describe('Página del banco de un abono por PSE', () => {
         { decryptConfig: () => ({ public_key: 'pk', private_key: 'sk' }) } as any,
       );
       gateway.registerProcessor('wompi', processor);
-      const result = await gateway.processReservedCreditPayment(502, 4, {
+      const processing = gateway.processReservedCreditPayment(502, 4, {
         wompi_payment_method: { type: 'PSE' }, return_url: BACK,
       });
+      // Límite real de la espera: 10 s, con una consulta por segundo.
+      await jest.advanceTimersByTimeAsync(10_000);
+      const result = await processing;
       return { result, updateMany, getTransaction, saved: updateMany.mock.calls.at(-1)![0].data };
     };
 

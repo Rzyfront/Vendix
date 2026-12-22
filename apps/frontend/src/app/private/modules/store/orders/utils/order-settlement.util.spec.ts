@@ -164,4 +164,20 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
       onlineAbonoUnapplied(paid({ reconciliation_required: true, applied_amount: 10000 })),
     ).toBe(20000);
   });
+
+  it('un pago ya devuelto no queda por conciliar', () => {
+    const payment = (state: string) => ({
+      state,
+      amount: 60000,
+      gateway_response: {
+        credit_payment_leg: true,
+        reconciliation_required: true,
+        applied_amount: 50000,
+      },
+    });
+    expect(onlineAbonoUnapplied(payment('captured'))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment('partially_refunded'))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment('cancelled'))).toBe(0);
+    expect(onlineAbonoUnapplied(payment('refunded'))).toBe(0);
+  });
 });
