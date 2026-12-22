@@ -485,6 +485,40 @@ describe('OrderFlowService — orden sin ítems activos', () => {
   });
 
   it.each([
+    ['contado', '1', {}],
+    ['crédito', '2', { gateway_response: { credit_payment_leg: true } }],
+  ])('%s con el pago en línea sin pagar: cancela sin devolver nada y anula el cobro', async (_name, payment_form, over) => {
+    const { service, db, refundFlow } = build(
+      {
+        state: 'pending_payment', payment_form, order_items: [CANCELLED], grand_total: D(0), shipping_cost: D(0),
+        total_paid: D(0), payments: [online(10, 'pending', 50, over)],
+      },
+      [],
+    );
+    const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(refundFlow.recordCancellationPendingRefunds).not.toHaveBeenCalled();
+    expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+    expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([[10, 'cancelled']]);
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('mesa con un pago en línea de más: devuelve todo y solo el sobrante sale sin asiento', async () => {
+    const { service, refundFlow } = build(
+      {
+        state: 'processing', order_items: [CANCELLED], grand_total: D(0), shipping_cost: D(0),
+        payments: [online(10, 'succeeded', 50, {
+          paid_at: new Date(), gateway_response: { reconciliation_required: true, overpaid_amount: 20 },
+        })],
+      },
+      [],
+    );
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+    expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber(), l.unbooked_amount.toNumber()])).toEqual([[10, 50, 20]]);
+    expect([totals.retained_remainder, totals.grand_total].map(Number)).toEqual([50, 30]);
+  });
+
+  it.each([
     ['venta a crédito', { payment_form: '2', payments: [] }],
     ['contado con dinero sin asentar', { payments: [online(10, 'succeeded', 50, LATE)] }],
   ])('%s sin ítems: no se finaliza por ningún camino', async (_name, over) => {
