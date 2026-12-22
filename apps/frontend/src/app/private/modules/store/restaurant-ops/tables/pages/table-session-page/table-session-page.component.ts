@@ -564,7 +564,12 @@ export class TableSessionPageComponent implements OnInit {
     return !!session?.paid_at || (session != null && this.paidFromSseSessionId() === session.id);
   });
 
-  readonly accountPaidReason = 'La cuenta ya está pagada';
+  /** Una venta reembolsada no se vuelve a cobrar: se cierra y se abre otra. */
+  get accountPaidReason(): string {
+    return this.session()?.order?.state === 'refunded'
+      ? 'La cuenta se reembolsó. Cierra la mesa y ábrela de nuevo para cobrar.'
+      : 'La cuenta ya está pagada';
+  }
   readonly partiallyPaidRoomReason = 'La cuenta ya tiene pagos: cobra lo que falta';
 
   /**

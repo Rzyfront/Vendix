@@ -41,7 +41,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 2.25rem;
+  min-height: max(2.25rem, var(--ui-touch-min, 0px));
   padding: 0 0.25rem 0 0;
   border: none;
   border-radius: var(--radius-md, 0.5rem);

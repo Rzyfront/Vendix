@@ -4293,8 +4293,13 @@ export class OrderDetailsPageComponent {
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
   protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
 
+  /** Mismo contenido que la huella del servidor: métodos, montos y cuota. */
   private abonoIdempotencyKey(dto: PayOrderDto): string {
-    const content = JSON.stringify([this.orderId, dto]);
+    const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
+    const legs = dto.payments?.length
+      ? dto.payments.map((leg) => [leg.store_payment_method_id, cents(leg.amount)])
+      : [[dto.store_payment_method_id, cents(dto.amount)]];
+    const content = JSON.stringify([this.orderId, legs, dto.installment_id ?? null]);
     if (this.abonoAttempt?.content !== content) {
       this.abonoAttempt = { content, key: crypto.randomUUID() };
     }

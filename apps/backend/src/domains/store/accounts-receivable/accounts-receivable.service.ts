@@ -257,6 +257,17 @@ export class AccountsReceivableService {
         if (!dto.payment_id && isEmptiedOrder({ state: order.state, order_items })) {
           throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
         }
+        // QUI-1287: el aviso del cobro llega después de guardarlo. Si en ese
+        // momento ya lo anularon, no puede bajar la cartera.
+        if (dto.payment_id) {
+          const source = await tx.payments.findFirst({
+            where: { id: dto.payment_id, order_id: ar.source_id },
+            select: { state: true },
+          });
+          if (source?.state === 'cancelled') {
+            throw new BadRequestException('El pago ya fue anulado');
+          }
+        }
       }
 
       await tx.$executeRawUnsafe(
@@ -491,24 +502,42 @@ export class AccountsReceivableService {
       throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
     }
 
-    if (ar.status === 'paid') {
-      throw new BadRequestException(
-        'No se puede castigar una cuenta ya pagada',
-      );
-    }
-
-    if (ar.status === 'written_off') {
-      throw new BadRequestException('Esta cuenta ya fue castigada');
-    }
-
-    const updated = await this.prisma.accounts_receivable.update({
-      where: { id: ar_id },
-      data: {
-        status: 'written_off',
-        notes:
-          `${ar.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]${reason?.trim() ? ` Motivo: ${reason.trim()}` : ''}`.trim(),
+    // QUI-1287: un abono o una condonación pueden llegar al mismo tiempo. Mismos
+    // bloqueos que `registerPayment`: se castiga el saldo releído, una sola vez.
+    const { updated, written_off_balance } = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        if (ar.source_id && (ar.source_type === 'credit_sale' || ar.source_type === 'order')) {
+          await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
+        }
+        await tx.$executeRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtext($1))',
+          `ar_payment:${ar_id}`,
+        );
+        const current = await tx.accounts_receivable.findFirst({
+          where: { id: ar_id, store_id: ar.store_id },
+        });
+        if (!current) {
+          throw new NotFoundException(`Cuenta por cobrar #${ar_id} no encontrada`);
+        }
+        if (current.status === 'paid') {
+          throw new BadRequestException(
+            'No se puede castigar una cuenta ya pagada',
+          );
+        }
+        if (current.status === 'written_off') {
+          throw new BadRequestException('Esta cuenta ya fue castigada');
+        }
+        const row = await tx.accounts_receivable.update({
+          where: { id: ar_id },
+          data: {
+            status: 'written_off',
+            notes:
+              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]${reason?.trim() ? ` Motivo: ${reason.trim()}` : ''}`.trim(),
+          },
+        });
+        return { updated: row, written_off_balance: Number(current.balance) };
       },
-    });
+    );
 
     // Emit event for auto-entry (accounting)
     this.event_emitter.emit('ar.written_off', {
@@ -516,7 +545,7 @@ export class AccountsReceivableService {
       store_id: ar.store_id,
       organization_id: ar.organization_id,
       customer_id: ar.customer_id,
-      amount: Number(ar.balance),
+      amount: written_off_balance,
       document_number: ar.document_number,
       user_id,
       ...(reason?.trim() ? { reason: reason.trim() } : {}),

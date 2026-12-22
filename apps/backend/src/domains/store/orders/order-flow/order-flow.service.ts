@@ -4759,6 +4759,105 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1287 — «Anular pago» quita TODOS los pagos de la orden: en las cuotas
+   * solo queda abonado lo que entró por Cuentas por cobrar, que se asignó de la
+   * primera cuota en adelante. Por eso se descuenta desde la última. Parte del
+   * estado de las cuotas, así que repetirlo no cambia nada.
+   */
+  private async restoreInstallmentsAfterVoid(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    stillPaid: Prisma.Decimal,
+  ): Promise<void> {
+    const installments = await tx.order_installments.findMany({
+      where: {
+        order_id: orderId,
+        state: { in: ['pending', 'partial', 'overdue', 'paid', 'forgiven'] },
+      },
+    });
+    let excessCents =
+      installments.reduce((sum, row) => sum + toCents(row.amount_paid), 0) -
+      toCents(stillPaid);
+    const lastFirst = [...installments].sort(
+      (a, b) => b.installment_number - a.installment_number,
+    );
+    for (const row of lastFirst) {
+      if (excessCents <= 0) break;
+      const paidCents = toCents(row.amount_paid);
+      const backCents = Math.min(paidCents, excessCents);
+      if (backCents <= 0) continue;
+      excessCents -= backCents;
+      await tx.order_installments.update({
+        where: { id: row.id },
+        data: {
+          amount_paid: fromCents(paidCents - backCents),
+          remaining_balance: fromCents(toCents(row.remaining_balance) + backCents),
+          state: paidCents > backCents ? 'partial' : 'pending',
+          paid_at: null,
+        },
+      });
+    }
+  }
+
+  /**
+   * QUI-1287 — devuelve a Cuentas por cobrar lo que bajaron los pagos anulados.
+   * `ar_payments` es el espejo del pago (que queda `cancelled` y en el historial
+   * de la orden): se borra para que nadie lo cuente ni lo devuelva otra vez. La
+   * repetición no encuentra filas y no hace nada. Corre bajo el bloqueo de la
+   * orden, el mismo que toma `registerPayment`.
+   */
+  private async restoreReceivableAfterVoid(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    paymentIds: number[],
+  ): Promise<void> {
+    const receivables = await tx.accounts_receivable.findMany({
+      where: {
+        source_id: order.id,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        status: { not: 'cancelled' },
+      },
+      include: { ar_payments: { orderBy: { payment_date: 'desc' } } },
+    });
+    for (const ar of receivables) {
+      const voided = ar.ar_payments.filter(
+        (row) => row.payment_id != null && paymentIds.includes(row.payment_id),
+      );
+      if (voided.length === 0) continue;
+      const voidedIds = voided.map((row) => row.id);
+      const backCents = voided.reduce((sum, row) => sum + toCents(row.amount), 0);
+      const paidCents = Math.max(toCents(ar.paid_amount) - backCents, 0);
+      const next = await tx.order_installments.findFirst({
+        where: {
+          order_id: order.id,
+          state: { in: ['pending', 'partial', 'overdue'] },
+        },
+        orderBy: { installment_number: 'asc' },
+      });
+      await tx.ar_payments.deleteMany({
+        where: { id: { in: voidedIds }, accounts_receivable_id: ar.id },
+      });
+      await tx.accounts_receivable.update({
+        where: { id: ar.id },
+        data: {
+          paid_amount: fromCents(paidCents),
+          balance: fromCents(toCents(ar.balance) + backCents),
+          // Una cuenta castigada sigue castigada; el vencimiento lo pone el proceso diario.
+          ...(ar.status === 'written_off'
+            ? {}
+            : { status: paidCents > 0 ? 'partial' : 'open' }),
+          last_payment_date:
+            ar.ar_payments.find((row) => !voidedIds.includes(row.id))
+              ?.payment_date ?? null,
+          ...(next ? { due_date: next.due_date } : {}),
+          updated_at: new Date(),
+        },
+      });
+    }
+  }
+
+  /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
    *   pago» corrects a wrongly registered payment method so it can be
@@ -4951,13 +5050,23 @@ export class OrderFlowService {
       // customer still paid it, so it stays in the order totals. Wiping it
       // would also reopen the order for item edits (QUI-1259).
       const receivableAbonos = await this.sumReceivableAbonosInTx(tx, freshOrder);
+      // A crédito la deuda no es `grand_total`: puede llevar intereses o cuotas
+      // condonadas. Lo pagado más lo pendiente es la deuda vigente.
+      const isCreditOrder = freshOrder.payment_form === '2';
+      const owed =
+        isCreditOrder && freshOrder.remaining_balance != null
+          ? new Prisma.Decimal(freshOrder.total_paid ?? 0).plus(
+              freshOrder.remaining_balance,
+            )
+          : new Prisma.Decimal(freshOrder.grand_total);
       const unpaidTotals = {
         total_paid: receivableAbonos,
-        remaining_balance: Prisma.Decimal.max(
-          new Prisma.Decimal(freshOrder.grand_total).minus(receivableAbonos),
-          0,
-        ),
+        remaining_balance: Prisma.Decimal.max(owed.minus(receivableAbonos), 0),
       };
+      if (isCreditOrder) {
+        await this.restoreInstallmentsAfterVoid(tx, orderId, receivableAbonos);
+        await this.restoreReceivableAfterVoid(tx, freshOrder, cancelledPaymentIds);
+      }
 
       if (freshIsFulfilledCancel) {
         // B4/B1b — NOT `created`, and NOT collapsed to `delivered` either:
@@ -10153,11 +10262,13 @@ export class OrderFlowService {
     // ADR-13: las piernas no efectivo se reembolsan y cierran en el acto, tras
     // el commit. `completeCancellationNonCashRefunds` nunca lanza (loguea y
     // audita); el try/catch es cinturón extra para no romper la anulación.
+    let manualPayoutTotal = 0;
     if (nonCashRefunds.length > 0) {
       try {
-        await this.refundFlowService!.completeCancellationNonCashRefunds(
+        const outcome = await this.refundFlowService!.completeCancellationNonCashRefunds(
           order, nonCashRefunds, { keepGatewayFunds: options.keepGatewayFunds === true },
         );
+        manualPayoutTotal = outcome?.manual_payout_total ?? 0;
       } catch (error) {
         this.logger.error(
           `Order #${orderId}: non-cash cancellation refunds completion failed`,
@@ -10171,6 +10282,12 @@ export class OrderFlowService {
         `(kitchenDisposition=${dto.kitchenDisposition ?? 'n/a'} ticketsCancelled=${cancelledTicketIds.length})`,
     );
     const warnings: string[] = [];
+    if (manualPayoutTotal > 0) {
+      warnings.push(
+        `La venta se canceló, pero la pasarela no devolvió $${manualPayoutTotal.toLocaleString('es-CO', { maximumFractionDigits: 2 })}. ` +
+          'Devuélvelo a mano al cliente y luego ciérralo en Historial de Reembolsos.',
+      );
+    }
     if (unadjusted.length > 0) {
       const numbers = unadjusted
         .map((entry) => entry.order_number ?? `#${entry.production_order_id}`)
@@ -10732,7 +10849,7 @@ export class OrderFlowService {
         cashReversal?.withheld,
         ...receivableAbonos.map((abono) => abono.amount),
         ...nonCashLegs.flatMap((leg) => [leg.amount, leg.withheld_amount]),
-      ].reduce((sum: number, value) => sum + toCents(value), 0);
+      ].reduce((sum: number, value) => sum + toCents(value), unappliedCents);
       if (receivedCents > toCents(order.grand_total) + 1) {
         throw new VendixHttpException(
           ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
@@ -10951,6 +11068,8 @@ export class OrderFlowService {
         amount: true,
         withheld_amount: true,
         transaction_id: true,
+        paid_at: true,
+        gateway_response: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
@@ -10966,7 +11085,9 @@ export class OrderFlowService {
       )
       .map((row) => ({
       payment_id: row.id,
-      amount: new Prisma.Decimal(row.amount as any),
+      // QUI-1287: el sobrante «Por conciliar» no es de la venta. Ya está en los
+      // libros como saldo a favor del cliente y sigue visible en el pago.
+      amount: new Prisma.Decimal(row.amount as any).minus(creditUnappliedAmount(row)),
       withheld_amount: paymentWithheldDecimal(row),
       // A deposit advance reads as method-less (as before it carried the deposit's method).
       method_type: isDepositAdvancePayment(row.transaction_id)
@@ -12900,6 +13021,9 @@ export class OrderFlowService {
       );
       this.eventEmitter.emit('credit.online_payment_unapplied', {
         store_id: order.store_id,
+        organization_id: order.stores?.organization_id ?? null,
+        store_payment_method_id: payment.store_payment_method_id,
+        customer_id: order.customer_id ?? null,
         order_id: order.id,
         order_number: order.order_number ?? null,
         payment_id: payment.id,
@@ -12944,6 +13068,7 @@ export class OrderFlowService {
         amount: Number(payment.amount),
         reason: reason ?? null,
         customer_id: order.customer_id ?? null,
+        credit_online_leg: true,
         ...(raw?.source === CREDIT_EXPIRED_SOURCE ? { expired: true } : {}),
       });
     }
@@ -12959,99 +13084,100 @@ export class OrderFlowService {
    * Only owner/admin can perform this action
    */
   async forgiveInstallment(orderId: number, installmentId: number) {
-    const order = await this.prisma.orders.findFirst({
+    const scoped = await this.prisma.orders.findFirst({
       where: { id: orderId },
-      include: { order_installments: true },
+      select: { id: true, store_id: true },
     });
-
-    if (!order) {
+    if (!scoped) {
       throw new VendixHttpException(
         ErrorCodes.ORD_FIND_001,
         'La orden no existe en este comercio.',
       );
     }
-    if (order.payment_form !== '2') {
-      throw new VendixHttpException(
-        ErrorCodes.ORD_VALIDATE_001,
-        'Esta orden no es de tipo crédito. Solo se pueden condonar cuotas en órdenes a crédito.',
-      );
-    }
-    await this.assertNotEmptied(this.prisma, orderId);
 
-    const installment = order.order_installments.find(
-      (i: any) => i.id === installmentId,
-    );
-    if (!installment) {
-      throw new VendixHttpException(
-        ErrorCodes.ORD_FIND_001,
-        'La cuota no existe o no pertenece a esta orden.',
-      );
-    }
-    if (installment.state === 'paid' || installment.state === 'forgiven') {
-      throw new VendixHttpException(
-        ErrorCodes.ORD_STATUS_001,
-        `La cuota ya está en estado terminal (${installment.state}) y no se puede condonar.`,
-      );
-    }
+    // QUI-1287 — un abono o un aviso de Wompi puede llegar al mismo tiempo: la
+    // orden se bloquea y el saldo y la cuota se leen dentro de la transacción.
+    const { state, settled } = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, orderId, scoped.store_id);
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: scoped.store_id },
+        select: { state: true, payment_form: true, remaining_balance: true },
+      });
+      if (order?.payment_form !== '2') {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_VALIDATE_001,
+          'Esta orden no es de tipo crédito. Solo se pueden condonar cuotas en órdenes a crédito.',
+        );
+      }
+      await this.assertNotEmptied(tx, orderId);
+      const installment = await tx.order_installments.findFirst({
+        where: { id: installmentId, order_id: orderId },
+      });
+      if (!installment) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_FIND_001,
+          'La cuota no existe o no pertenece a esta orden.',
+        );
+      }
+      if (['paid', 'forgiven', 'cancelled'].includes(installment.state)) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_STATUS_001,
+          `La cuota ya está en estado terminal (${installment.state}) y no se puede condonar.`,
+        );
+      }
 
-    const forgivenAmount = Number(installment.remaining_balance);
-
-    // Update installment
-    await this.prisma.order_installments.update({
-      where: { id: installmentId },
-      data: { state: 'forgiven', remaining_balance: 0 },
+      const forgivenCents = toCents(installment.remaining_balance);
+      const remainingCents = Math.max(
+        toCents(order.remaining_balance) - forgivenCents,
+        0,
+      );
+      await tx.order_installments.update({
+        where: { id: installmentId },
+        data: { state: 'forgiven', remaining_balance: 0 },
+      });
+      await tx.orders.update({
+        where: { id: orderId },
+        data: { remaining_balance: fromCents(remainingCents) },
+      });
+      const next = await tx.order_installments.findFirst({
+        where: {
+          order_id: orderId,
+          state: { in: ['pending', 'partial', 'overdue'] },
+        },
+        orderBy: { installment_number: 'asc' },
+      });
+      await this.forgiveReceivableInTx(
+        tx,
+        { id: orderId, store_id: scoped.store_id },
+        forgivenCents,
+        next?.due_date ?? null,
+      );
+      return {
+        state: order.state as OrderState,
+        settled: !next && remainingCents <= 1,
+      };
     });
 
-    // Update order balance
-    const newRemaining = Math.max(
-      Number(order.remaining_balance) - forgivenAmount,
-      0,
-    );
-    const orderUpdate: any = {
-      remaining_balance: Math.round(newRemaining * 100) / 100,
-    };
-
-    // Check if all installments are now paid/forgiven
-    const remaining = await this.prisma.order_installments.findMany({
-      where: {
-        order_id: orderId,
-        state: { in: ['pending', 'partial', 'overdue'] },
-      },
-    });
-
-    let shouldFinish = false;
-    if (remaining.length === 0 && newRemaining <= 0.01) {
-      // F2-guard (AUTOMATIC path): mirror `registerCreditPayment` — the
-      // forgiveness is recorded regardless, but we do NOT finish the order
-      // while kitchen items are still undelivered, and we do NOT throw. The
-      // order finishes later via manual `confirmDelivery` or the
-      // auto-finish job.
+    // F2-guard (AUTOMATIC path): mirror `closeSettledCreditOrder` — the
+    // forgiveness stands regardless; the order only finishes when its state
+    // allows it and the kitchen has nothing pending.
+    if (settled && (VALID_TRANSITIONS[state] ?? []).includes('finished')) {
       if (await this.hasPendingKitchenItems(orderId)) {
         this.logger.log(
           `Order #${orderId} fully settled (forgiveness) but kept open: kitchen items still pending (not finishing).`,
         );
       } else {
-        this.validateTransition(order.state as OrderState, 'finished');
-        shouldFinish = true;
+        // docs/plans/no-overselling-stock-guard-plan.md step 5 — never write
+        // `state: 'finished'` directly: `updateOrderState` is the only path
+        // that runs the atomic stock commit before the state write. A
+        // shortfall throws INV_STOCK_002 and the order stays open (the
+        // installment forgiveness above still stands — it is credit
+        // bookkeeping, independent of whether stock allows the order to
+        // close).
+        await this.updateOrderState(orderId, 'finished', {
+          finished_at: new Date(),
+        });
       }
-    }
-
-    await this.prisma.orders.update({
-      where: { id: orderId },
-      data: orderUpdate,
-    });
-
-    if (shouldFinish) {
-      // docs/plans/no-overselling-stock-guard-plan.md step 5 — never write
-      // `state: 'finished'` directly: `updateOrderState` is the only path
-      // that runs the atomic stock commit before the state write. A
-      // shortfall throws INV_STOCK_002 and the order stays open (the
-      // installment forgiveness above still stands — it is credit
-      // bookkeeping, independent of whether stock allows the order to
-      // close).
-      await this.updateOrderState(orderId, 'finished', {
-        finished_at: new Date(),
-      });
     }
 
     this.logger.log(
@@ -13063,6 +13189,45 @@ export class OrderFlowService {
       include: {
         order_installments: { orderBy: { installment_number: 'asc' } },
         payments: true,
+      },
+    });
+  }
+
+  /**
+   * Lo condonado tampoco se debe en Cuentas por cobrar: pasa a
+   * `cancelled_amount`, igual que el saldo de una orden cancelada.
+   */
+  private async forgiveReceivableInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    forgivenCents: number,
+    nextDueDate: Date | null,
+  ): Promise<void> {
+    const ar = await tx.accounts_receivable.findFirst({
+      where: {
+        source_id: order.id,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        status: { in: ['open', 'partial', 'overdue'] },
+      },
+    });
+    if (!ar) return;
+    const balanceCents = toCents(ar.balance);
+    const cents = Math.min(forgivenCents, balanceCents);
+    if (cents <= 0) return;
+    const settled = balanceCents - cents <= 0;
+    const paid = toCents(ar.paid_amount) > 0;
+    await tx.accounts_receivable.update({
+      where: { id: ar.id },
+      data: {
+        cancelled_amount: fromCents(toCents(ar.cancelled_amount) + cents),
+        balance: fromCents(balanceCents - cents),
+        ...(settled ? { status: paid ? 'paid' : 'cancelled' } : {}),
+        ...(settled && !paid
+          ? { cancelled_at: new Date(), cancellation_reason: 'Cuotas condonadas' }
+          : {}),
+        ...(nextDueDate ? { due_date: nextDueDate } : {}),
+        updated_at: new Date(),
       },
     });
   }

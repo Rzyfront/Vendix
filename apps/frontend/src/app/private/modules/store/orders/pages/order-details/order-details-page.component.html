@@ -2893,6 +2893,15 @@
                         Resolver manualmente
                       </button>
                     }
+                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-manual-payout"
+                      >
+                        La pasarela no devolvió este dinero. Devuélvelo a mano al cliente y luego pulsa «Resolver manualmente».
+                      </p>
+                    }
                     @if (refund.reason) {
                       <p class="text-xs text-gray-500 mb-1">
                         {{ refund.reason }}

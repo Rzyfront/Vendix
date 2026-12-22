@@ -1231,6 +1231,29 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
     expect(result).toEqual({ id: 999 });
   });
 
+  it('un abono a crédito (installment_payment) también se revierte: DR CxC / CR caja', async () => {
+    const { service, createAutoEntry } = createService((args: any) =>
+      args.where.source_type === 'installment_payment'
+        ? originalEntryFixture({
+            accounting_entry_lines: [
+              { debit_amount: 100, credit_amount: 0, third_party_id: null, account: { code: '110505' } },
+              { debit_amount: 0, credit_amount: 100, third_party_id: null, account: { code: '130505' } },
+            ],
+          })
+        : null,
+    );
+    await service.onPaymentVoided({ payment_id: 321, organization_id: 1, store_id: 2, order_id: 70 });
+    expect(createAutoEntry).toHaveBeenCalledTimes(1);
+    expect(createAutoEntry.mock.calls[0][0]).toMatchObject({
+      source_type: 'payment.voided',
+      source_id: 321,
+      lines: [
+        { account_code: '110505', debit_amount: 0, credit_amount: 100 },
+        { account_code: '130505', debit_amount: 100, credit_amount: 0 },
+      ],
+    });
+  });
+
   it('no-op: si nunca existió asiento payment.received para ese pago, no crea nada', async () => {
     const { service, createAutoEntry, accounting_entries } = createService(
       () => null,
@@ -1244,7 +1267,7 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
       order_id: 70,
     });
 
-    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(1);
+    expect(accounting_entries.findFirst).toHaveBeenCalledTimes(2);
     expect(createAutoEntry).not.toHaveBeenCalled();
     expect(result).toBeNull();
     expect(debug).toHaveBeenCalledWith(expect.stringContaining('#321'));

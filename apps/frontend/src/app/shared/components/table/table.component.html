@@ -111,14 +111,15 @@
                       " [style.background-color]="
                         getBadgeBackgroundColor(
                           column,
-                          getNestedValue(item, column.key)
+                          getNestedValue(item, column.key),
+                          item
                         )
                       " [style.color]="
-                        getBadgeTextColor(column, getNestedValue(item, column.key))
+                        getBadgeTextColor(column, getNestedValue(item, column.key), item)
                       " [style.--vx-badge-ink]="
-                        getBadgeTextColor(column, getNestedValue(item, column.key))
+                        getBadgeTextColor(column, getNestedValue(item, column.key), item)
                       " [style.border-color]="
-                        getBadgeBorderColor(column, getNestedValue(item, column.key))
+                        getBadgeBorderColor(column, getNestedValue(item, column.key), item)
                       ">
                       {{
                       column.transform

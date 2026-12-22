@@ -794,19 +794,26 @@ export class RefundFlowService {
    * "en todo caso que se complete"). Per leg: API-reversible gateway →
    * attempt `dispatchRefundProcessor` first; whatever the outcome the refund
    * ends `completed` (a gateway failure is audited + warned so the merchant
-   * returns the money on its own). Then `refund_resolved` history, the
+   * returns the money on its own). QUI-1287 exception: on a CREDIT sale a
+   * reversal the gateway did not complete stays `processing` until somebody
+   * returns the money and closes it (`manuallyResolveRefund`, which owns the
+   * history, cash and accounting effects). Then `refund_resolved` history, the
    * non-cash cash-ledger counter-movement, wallet credit (store_credit) and a
    * single `refund.completed`. Never throws: the cancellation already
    * committed; every failure is logged + audited.
    */
   async completeCancellationNonCashRefunds(
-    order: { id: number; store_id: number; grand_total: Prisma.Decimal },
+    order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     results: CancellationLegRefundResult[],
     options: { keepGatewayFunds?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<{ manual_payout_total: number }> {
+    let manual = new Prisma.Decimal(0);
     for (const result of results) {
       try {
-        await this.completeCancellationNonCashLeg(order, result, options);
+        const closed = await this.completeCancellationNonCashLeg(order, result, options);
+        if (closed === 'manual_payout') {
+          manual = manual.plus(result.breakdown.cash ?? result.breakdown.amount);
+        }
       } catch (error) {
         this.logger.error(
           `Order #${order.id}: cancellation refund #${result.refund.id} completion failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -818,13 +825,14 @@ export class RefundFlowService {
         );
       }
     }
+    return { manual_payout_total: manual.toNumber() };
   }
 
   private async completeCancellationNonCashLeg(
-    order: { id: number; store_id: number; grand_total: Prisma.Decimal },
+    order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     result: CancellationLegRefundResult,
     options: { keepGatewayFunds?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<'manual_payout' | void> {
     const { refund, breakdown, leg } = result;
     const userId = RequestContextService.getUserId();
     const paymentIds = leg.payment_id != null ? [leg.payment_id] : [];
@@ -861,6 +869,7 @@ export class RefundFlowService {
       (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(methodType)
     ) {
       let gatewayOk = false;
+      let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
         const outcome = await this.dispatchRefundProcessor(
@@ -869,6 +878,7 @@ export class RefundFlowService {
           Number(breakdown.cash ?? breakdown.amount),
         );
         gatewayOk = outcome.status === 'completed';
+        gatewayWorking = outcome.status === 'processing';
         // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
         gatewayClosedRefund = gatewayOk;
         gatewayMessage = outcome.message;
@@ -876,13 +886,35 @@ export class RefundFlowService {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
       if (!gatewayOk) {
+        const staysPending = order.payment_form === '2';
         this.logger.warn(
           `Order #${order.id}: gateway reversal of refund #${refund.id} (payment #${payment.id}, ${methodType}) did not complete` +
-            `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund closed anyway — the merchant must return the money manually`,
+            `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund ${staysPending ? 'left pending' : 'closed anyway'} — the merchant must return the money manually`,
         );
         await this.auditCancellationRefundIssue(
           order, refund.id, paymentIds, 'gateway_reversal_failed', gatewayMessage,
         );
+        if (staysPending) {
+          // `failed` es terminal y no se puede resolver a mano: vuelve a
+          // `processing`. La referencia vuelve a ser la provisional para que el
+          // comprobante real la reemplace, salvo que la pasarela siga en curso.
+          await this.prisma.refunds.updateMany({
+            where: { id: refund.id, state: { in: ['processing', 'failed'] } },
+            data: {
+              state: 'processing',
+              processed_at: null,
+              ...(gatewayWorking
+                ? {}
+                : { refund_transaction_id: refund.refund_transaction_id }),
+              gateway_response: {
+                manual_payout_required: true,
+                message: gatewayMessage ?? null,
+              },
+              updated_at: new Date(),
+            },
+          });
+          return 'manual_payout';
+        }
       }
     }
 
