@@ -22,7 +22,7 @@ import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../s
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
-import { DEFAULT_MAPPING_KEYS, defaultAccountLabelClass, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
+import { DEFAULT_MAPPING_KEYS, defaultAccountBlockedTextFor, defaultAccountLabelClass, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
 import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 @Component({
@@ -172,12 +172,16 @@ export class ExpenseCategoriesComponent {
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
   );
 
+  private readonly defaultAccountBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
+  );
+
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
   /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
   readonly rows = computed(() =>
-    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), !!this.defaultAccountProblem()) })),
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), this.defaultAccountBlockedText()) })),
   );
 
   /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */

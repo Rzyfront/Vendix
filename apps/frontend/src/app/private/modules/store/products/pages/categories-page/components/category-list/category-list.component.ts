@@ -29,6 +29,7 @@ import { AccountMappingDefaultsService } from '../../../../../../../../shared/se
 import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
+  defaultAccountBlockedTextFor,
   defaultAccountLabel,
   defaultAccountLabelClass,
   defaultAccountProblemFor,
@@ -90,6 +91,9 @@ export class CategoryListComponent {
   readonly defaultAccountProblem = computed(() =>
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
   );
+  private readonly defaultAccountBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
   /** L46 — nombre del plan de cada código de cuenta de las categorías visibles. */
   private readonly accountNames = toSignal(
     toObservable(
@@ -103,7 +107,7 @@ export class CategoryListComponent {
     const trimmed = code?.trim();
     return trimmed
       ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
-      : defaultAccountLabel(this.defaultAccount(), !!this.defaultAccountProblem());
+      : defaultAccountLabel(this.defaultAccount(), this.defaultAccountBlockedText());
   }
 
   /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
