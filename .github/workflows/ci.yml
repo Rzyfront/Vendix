@@ -1043,6 +1043,7 @@ jobs:
           --include='**/pos/components/pos-cash-movement-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'
+          --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'
           --include='**/pos/components/pos-category-pills/pos-category-pills.component.spec.ts'
           --include='**/pos/components/pos-product-selection.category-pills.spec.ts'
           --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
