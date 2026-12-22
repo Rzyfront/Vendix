@@ -837,6 +837,8 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'mesa',
         label: 'Mesa',
+        // Mesa o estación, nunca las dos: solo la que tenga la orden.
+        show: (item) => !!item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>
@@ -849,6 +851,7 @@ export class OrdersListComponent {
       detailKeys.push({
         key: 'estacion',
         label: 'Estación',
+        show: (item) => !!item?.estacion && !item?.mesa,
         transform: (value: unknown) =>
           value == null || value === '' ? '—' : (value as string),
         infoIconTransform: (value: unknown) =>

@@ -145,6 +145,11 @@ export class ItemListComponent {
     avatarClick(item, event);
   }
 
+  /** Detail fields this card shows: the ones without `show` or whose `show` accepts the item. */
+  getDetailFields(item: any): ItemListDetailField[] {
+    return (this.cardConfig().detailKeys ?? []).filter((field) => field.show?.(item) ?? true);
+  }
+
   getBadgeValue(item: any): any {
     const key = this.cardConfig().badgeKey;
     if (key) {
