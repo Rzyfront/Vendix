@@ -109,6 +109,7 @@ interface AssetStats {
           <app-button
             variant="outline"
             size="sm"
+            ariaLabel="Categorías"
             (clicked)="openCategoriesModal()"
           >
             <app-icon name="tag" [size]="16" slot="icon" ></app-icon>
@@ -118,6 +119,7 @@ interface AssetStats {
           <app-button
             variant="outline"
             size="sm"
+            ariaLabel="Depreciar"
             (clicked)="openDepreciationDialog()"
           >
             <app-icon

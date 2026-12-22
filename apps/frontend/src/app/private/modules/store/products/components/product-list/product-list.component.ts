@@ -33,7 +33,6 @@ import {
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,

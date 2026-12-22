@@ -70,7 +70,7 @@ import './templates.component.css';
           label="Plantillas"
           [total]="pagination.total"
           itemsName="plantillas"
-          placeholder="Search templates..."
+          placeholder="Buscar plantillas..."
           [debounceTime]="1000"
           (searchChange)="onSearchChange($event)"
           [showOptions]="false"

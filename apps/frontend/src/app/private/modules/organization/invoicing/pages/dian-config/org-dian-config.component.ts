@@ -157,11 +157,15 @@ function nitDigits(value: unknown): string {
         >
           <app-button
             size="sm"
-            customClasses="min-h-11"
+            class="shrink-0"
+            [iconOnlyMobile]="true"
+            customClasses="min-h-11 !w-11 !px-0 md:!w-auto md:!px-3"
+            [ariaLabel]="activationLabel()"
             [disabled]="needsStore() || activating()"
             (clicked)="goToActivation()"
           >
-            {{ requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica' }}
+            <app-icon slot="icon" name="zap" [size]="16" />
+            {{ activationLabel() }}
           </app-button>
         </app-list-search-bar>
 
@@ -307,6 +311,10 @@ export class OrgDianConfigComponent {
    * answers 400 without a store), so the activation opens inside the selected
    * store instead of landing on a locked card.
    */
+  readonly activationLabel = computed(() =>
+    this.requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica',
+  );
+
   goToActivation(): void {
     if (!this.requiresStoreSelector()) {
       void this.router.navigate(['/admin/invoicing/activation']);

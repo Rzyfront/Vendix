@@ -47,7 +47,7 @@ import {
         (searchChange)="onSearch($event)"
         [showOptions]="false"
       >
-        <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
+        <app-button variant="primary" size="sm" ariaLabel="Nuevo Override" (clicked)="openCreateModal()">
           <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
           <span class="hidden sm:inline">Nuevo Override</span>
         </app-button>

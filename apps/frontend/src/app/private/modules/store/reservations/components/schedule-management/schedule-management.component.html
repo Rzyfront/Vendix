@@ -15,6 +15,7 @@
     <app-card [responsive]="true" [padding]="false" customClasses="md:max-h-[600px] md:overflow-y-auto">
       <!-- Search header -->
       <app-list-search-bar
+        [offset]="embedded() ? 'none' : 'stats'"
         label="Proveedores"
         [total]="filteredProviders().length"
         itemsName="proveedores"

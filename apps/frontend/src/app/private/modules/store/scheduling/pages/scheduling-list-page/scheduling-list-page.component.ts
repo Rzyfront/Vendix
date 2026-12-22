@@ -101,7 +101,7 @@ import {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <app-list-search-bar
-          offset="header"
+          [offset]="embedded() ? 'none' : 'header'"
           label="Programación"
           [total]="totalItems()"
           itemsName="programaciones"

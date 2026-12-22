@@ -355,6 +355,8 @@ describe('Agenda unificada F1 — pestañas embebidas', () => {
     list.detectChanges();
     TestBed.flushEffects();
     expect(list.nativeElement.querySelector('app-sticky-header')).toBeNull();
+    // QUI-1352: fija, la barra taparía el comienzo de la lista en celular.
+    expect(list.nativeElement.querySelector('app-list-search-bar').classList).not.toContain('sticky');
     const ids = shell.buttons().filter((b) => b.visible !== false).map((b) => b.id);
     expect(ids).toContain(agendaUrl('configuracion', 'equipo'));
     expect(ids).toContain('create-booking');

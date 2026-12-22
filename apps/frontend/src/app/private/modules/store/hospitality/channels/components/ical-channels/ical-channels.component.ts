@@ -189,6 +189,8 @@ function shortLink(url: string): string {
         <app-list-search-bar
           offset="none"
           [label]="tab() === 'export' ? 'Exportar calendario' : 'Calendarios importados'"
+          [total]="tab() === 'export' ? exportRows().length : importRows().length"
+          [itemsName]="tab() === 'export' ? 'habitaciones' : 'calendarios'"
           [placeholder]="tab() === 'export' ? 'Buscar habitación...' : 'Buscar calendario...'"
           [searchValue]="search()"
           (termChange)="onSearch($event)"

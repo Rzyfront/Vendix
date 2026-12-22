@@ -142,6 +142,8 @@ const HELP = {
         <app-list-search-bar
           offset="header-tabs"
           label="Base de la contribución a Fontur"
+          [total]="rows().length"
+          itemsName="líneas"
           placeholder="Buscar tipo de habitación..."
           [searchValue]="search()"
           (termChange)="onSearch($event)"
