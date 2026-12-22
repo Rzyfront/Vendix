@@ -33,7 +33,7 @@
         margin: 0 0 1rem 0;
 
         strong {
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           font-weight: 600;
         }
       }

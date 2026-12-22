@@ -13,7 +13,7 @@
   color: var(--color-text-secondary, #6b7280);
 }
 
-/* ── Resumen 2/5 y productos 3/5 en computador; apilados en móvil y tablet ── */
+/* ── Resumen a la izquierda y productos en el resto; apilados en móvil y tablet ── */
 .session-stack {
   display: flex;
   flex-direction: column;
@@ -25,277 +25,352 @@
   }
 }
 
-/* El resumen y cada producto ya se acomodan al ancho de su columna (@container). */
+/* 390 px en pantallas amplias; baja hasta 340 px para no apretar los nombres
+   de los productos cuando el menú lateral quita ancho. */
 @media (min-width: 1024px) {
   .session-stack {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-columns: clamp(340px, 31vw, 390px) minmax(0, 1fr);
     align-items: start;
     gap: 1rem;
   }
 }
 
 /*
- * QUI-1347 — resumen de cuenta: máximo 150 px de alto TOTAL (borde incluido)
- * a cualquier ancho. Tres filas; en móvil el detalle del dinero puede bajar a
- * su propia línea y aun así cabe. No añadir filas ni agrandar sin volver a
- * medir en 390, 768 y 1280 px con todos los datos a la vez.
+ * Resumen de cuenta: máximo 195 px de alto TOTAL (borde incluido) a cualquier
+ * ancho (QUI-1356): título, dinero y casillas. No añadir filas ni agrandar sin
+ * volver a medir en 390, 768, 1280 y 1440 px con todos los datos.
  */
 .account-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.5rem 1rem;
+  /* `--color-text-secondary` del tema claro no llega a 4.5:1. */
+  --summary-soft: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
+
+  /* Unidad de alto: en tamaño «grande» crece la letra, no el resumen. */
+  --u: 1rem;
+
   /* El ancho útil depende del menú lateral, no solo de la pantalla. */
   container-type: inline-size;
 }
 
-.account-summary__head {
+:host-context([data-ui-scale='large']) .account-summary {
+  --u: calc(1rem / 1.1);
+}
+
+/* En los tamaños pequeños sobra alto hasta 195 px: se usa para dar aire. */
+:host-context([data-ui-scale='small']) .account-summary,
+:host-context([data-ui-scale='compact']) .account-summary {
+  --u: 1.2rem;
+}
+
+:host-context([data-ui-scale='medium']) .account-summary {
+  --u: 1.1rem;
+}
+
+.account-summary__head,
+.account-summary__money {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  height: 2rem;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-inline: 1rem;
+}
+
+.account-summary__head {
+  padding-top: calc(0.75 * var(--u));
+}
+
+.account-summary__heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(0.25 * var(--u));
+  min-width: 0;
 }
 
 .account-summary__title {
   margin: 0;
   overflow: hidden;
   color: var(--color-text-primary);
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 700;
+  line-height: max(1.125 * var(--u), 1.1em);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.account-summary__status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: calc(1.25 * var(--u));
 }
 
 .account-summary__badge {
   flex: 0 0 auto;
   white-space: nowrap;
-}
 
-/* 44×44 para el dedo sin crecer la fila: el margen negativo absorbe el resto. */
-.note-button {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  margin: -0.375rem -0.375rem -0.375rem auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-
-  .note-button__face {
+  app-icon {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border-radius: var(--radius-md, 8px);
-    transition: background-color 0.15s ease;
-  }
-
-  &:hover .note-button__face {
-    background: color-mix(in srgb, var(--color-border) 45%, transparent);
-  }
-
-  &:focus-visible {
-    outline: none;
-
-    .note-button__face {
-      outline: 2px solid var(--color-primary);
-      outline-offset: 1px;
-    }
-  }
-
-  /* Con nota: relleno y punto, para que nadie la pase por alto. */
-  &.has-note {
-    color: var(--color-warning-700, #b45309);
-
-    .note-button__face {
-      background: var(--color-warning-100, #fef3c7);
-    }
-
-    &::after {
-      position: absolute;
-      top: 0.25rem;
-      right: 0.25rem;
-      width: 0.625rem;
-      height: 0.625rem;
-      border: 2px solid var(--color-surface);
-      border-radius: 50%;
-      background: var(--color-warning);
-      content: '';
-    }
+    margin-right: 0.25rem;
   }
 }
 
-.account-summary__money {
-  display: flex;
+.account-summary__mixed {
+  display: inline-flex;
   align-items: center;
-  gap: 0.125rem 0.875rem;
-}
-
-.account-summary__total {
-  color: var(--color-primary);
-  font-size: 1.5rem;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1.75rem;
-  white-space: nowrap;
-}
-
-/* Cifras de dinero: no pueden leerse como texto deshabilitado. */
-.account-summary__facts {
-  display: flex;
-  flex: 1 1 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 0.75rem;
+  gap: 0.25rem;
   min-width: 0;
-  color: color-mix(in srgb, var(--color-text-primary) 78%, transparent);
+  color: var(--summary-soft);
   font-size: 0.75rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.0625rem;
-
-  > span {
-    white-space: nowrap;
-  }
-
-  .is-due {
-    color: var(--color-text-primary);
-    font-weight: 700;
-  }
-
-  .is-discount {
-    color: var(--color-error, #dc2626);
-  }
-
-  .is-mixed {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    color: var(--color-warning-700, #b45309);
-    font-weight: 600;
-  }
-}
-
-/* E2 — aviso corto que abre la ventana con la lista. */
-.pending-payments-notice {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0.3rem;
-  height: 1.75rem;
-  margin-left: auto;
-  padding: 0 0.625rem;
-  border: none;
-  border-radius: 999px;
-  background: var(--color-warning-100, #fef3c7);
-  color: var(--color-warning-700, #b45309);
-  font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
 
-  /* Área táctil de 44 px sin sumar alto al resumen. Crece solo hacia abajo:
-     arriba le quitaría toques al ícono de nota. */
-  &::before {
-    position: absolute;
-    inset: 0 0 -1rem;
-    content: '';
+  app-icon {
+    display: inline-flex;
+    flex: none;
   }
-
-  &:hover {
-    background: var(--color-warning-200, #fde68a);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--color-primary);
-    outline-offset: 1px;
-  }
-}
-
-.account-summary__meta {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  color: color-mix(in srgb, var(--color-text-primary) 78%, transparent);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.125rem;
 
   > span {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 0.25rem;
-    white-space: nowrap;
-  }
-
-  > .is-customer {
-    flex: 0 1 auto;
-    min-width: 0;
-    color: var(--color-text-primary);
-    font-weight: 600;
-  }
-
-  .account-summary__customer {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 }
 
-@container (max-width: 40rem) {
-  .account-summary__title {
-    font-size: 0.9375rem;
-  }
+/* Igual al botón «Nota» del carrito del POS. */
+.note-button {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: max(2rem, 0.75 * var(--ui-touch-min, 0px));
+  min-height: 0;
+  padding: 0 0.625rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 0.75rem);
+  background: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface));
+  color: var(--summary-soft);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
 
-  /* El aviso sube junto al total; el detalle, si no cabe al lado, baja a su
-     propia línea (hasta tres renglones sin pasar de 150 px). */
-  .account-summary__money {
-    flex-wrap: wrap;
-  }
-
-  .account-summary__facts {
-    flex: 0 1 auto;
-    order: 1;
-    line-height: 1rem;
-  }
-
-  .account-summary__meta {
-    line-height: 1rem;
-  }
-
-  .account-summary__word {
+  /* 44×44 para el dedo sin crecer la fila. */
+  &::before {
     position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+    inset: min(0px, (100% - var(--ui-touch-min, 0px)) / 2) 0;
+    content: '';
+  }
+
+  &:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 11%, var(--color-surface));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 1px;
+  }
+
+  &.has-note {
+    border-color: color-mix(in srgb, var(--color-primary) 25%, var(--color-surface));
+    background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+    color: var(--vx-primary-text, var(--color-primary-on-tint));
+
+    &:hover {
+      background: color-mix(in srgb, var(--color-primary) 18%, var(--color-surface));
+    }
   }
 }
 
-/* Celulares de 360 px: total de ocho cifras y aviso siguen en la misma línea;
-   «pagos» queda solo para el lector de pantalla. */
-@container (max-width: 20.5rem) {
-  .account-summary__title {
-    font-size: 0.875rem;
+.account-summary__money {
+  min-height: calc(3 * var(--u));
+  margin-block: calc(0.5 * var(--u));
+}
+
+.account-summary__main {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.account-summary__total {
+  color: var(--vx-primary-text, var(--color-primary-on-tint));
+  font-size: 1.5rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: calc(1.75 * var(--u));
+  white-space: nowrap;
+}
+
+.account-summary__caption {
+  color: var(--summary-soft);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: max(var(--u), 1.2em);
+}
+
+/* Rótulos y cifras en dos columnas pegadas al borde derecho. */
+.account-summary__facts {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  justify-content: end;
+  gap: 0 0.5rem;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: max(var(--u), 1.2em);
+
+  > div {
+    display: contents;
   }
 
+  dt {
+    overflow: hidden;
+    color: var(--summary-soft);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  dd {
+    margin: 0;
+    color: var(--color-text-primary);
+    font-weight: 700;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .is-due dt {
+    color: var(--color-text-primary);
+    font-weight: 700;
+  }
+
+  .is-discount dd {
+    color: rgb(var(--color-error-800-rgb));
+  }
+}
+
+/* ── Cuatro casillas iguales, separadas por líneas suaves: 2 × 2, o en fila si caben ── */
+.account-summary__tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-border);
+}
+
+/* El cliente toma la fila completa. */
+.tile--wide {
+  grid-column: 1 / -1;
+}
+
+.tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'icon value'
+    'icon label';
+  align-content: center;
+  align-items: center;
+  column-gap: 0.625rem;
+  height: max(2.25 * var(--u), 2.625em);
+  padding-inline: 1rem 0.5rem;
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-surface));
+  font-size: 0.75rem;
+
+  dt,
+  dd {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  dt {
+    grid-area: label;
+    color: var(--summary-soft);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: max(0.8125 * var(--u), 1.2em);
+  }
+
+  dd {
+    grid-area: value;
+    color: var(--color-text-primary);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: max(var(--u), 1.2em);
+  }
+
+  app-icon {
+    display: inline-flex;
+    grid-area: icon;
+    color: var(--summary-soft);
+  }
+}
+
+/* E2 — aviso corto que abre la ventana con la lista. */
+.pending-payments-notice--received.pending-payments-notice {
+  background: var(--color-background, #f3f4f6);
+  color: var(--summary-soft);
+
+  /* Sin esto tomaría el ámbar del aviso por confirmar. */
+  &:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-background));
+  }
+}
+
+.pending-payments-notice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: calc(1.25 * var(--u));
+  min-height: 0;
+  padding: 0 0.5rem;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: rgb(var(--color-warning-100-rgb));
+  color: rgb(var(--color-warning-800-rgb));
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1rem;
+  white-space: nowrap;
+  cursor: pointer;
+
+  /* Zona de 44 px sin sumar alto: crece sobre el total y las casillas, que no
+     se tocan. */
+  &::before {
+    position: absolute;
+    inset: min(0px, (100% - var(--ui-touch-min, 0px)) / 2) 0;
+    content: '';
+  }
+
+  &:hover {
+    background: rgb(var(--color-warning-200-rgb));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 1px;
+  }
+}
+
+/* Columna de resumen (340 a 390 px) y celular. */
+@container (max-width: 30rem) {
   .account-summary__money {
-    column-gap: 0.5rem;
+    gap: 0.5rem;
   }
 
-  .account-summary__total {
-    font-size: 1.25rem;
+  .account-summary__total.is-long {
+    font-size: 1.125rem;
   }
 
   .pending-payments-notice__word {
@@ -307,10 +382,22 @@
   }
 }
 
-@media (max-width: 640px) {
-  .account-summary {
-    padding-block: 0.375rem;
+/* Tablet: título y estado en un renglón, total más grande. */
+@container (min-width: 30.01rem) {
+  .account-summary__heading {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
   }
+
+  .account-summary__title {
+    font-size: 1rem;
+  }
+
+  .account-summary__total {
+    font-size: 1.75rem;
+  }
+
 }
 
 /* ── Items card header (title + Agregar items) ─────────────────────────── */
@@ -354,7 +441,7 @@
     padding: 0 0.4rem;
     border-radius: 999px;
     background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary-on-tint));
     font-size: 0.75rem;
     font-weight: 700;
   }
@@ -406,7 +493,7 @@
     .amount {
       font-size: 0.92rem;
       font-weight: 700;
-      color: var(--color-primary, #2f6f4e);
+      color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
       font-variant-numeric: tabular-nums;
     }
   }
@@ -416,7 +503,7 @@
     flex-direction: column;
     gap: 0.125rem;
     font-size: 0.72rem;
-    color: var(--color-text-secondary, #6b7280);
+    color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
     text-align: right;
 
     .time,
@@ -443,6 +530,32 @@
   .action-disabled-reason {
     grid-column: 1 / -1;
   }
+
+  .pending-payment-receipt {
+    grid-column: 1 / -1;
+  }
+
+  .pending-payment-cashier {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
+  }
+
+  &--received {
+    border-color: transparent;
+    background: var(--color-background, #f9fafb);
+  }
+}
+
+.received-payments-title {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
 }
 
 @media (max-width: 640px) {
@@ -471,14 +584,19 @@
 /* ── Item list ─────────────────────────────────────────────────────────── */
 /* QUI-1210: one-line notice for a charged account (lines are refunded from the order detail). */
 .charged-line-notice {
-  margin: 0 0 0.5rem;
+  margin: 0.75rem 1rem;
   padding: 0.35rem 0.75rem;
   font-size: 0.8125rem;
   line-height: 1.25rem;
-  color: var(--color-text-secondary);
+  /* `--color-text-secondary` del tema claro no llega a 4.5:1. */
+  color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md, 0.5rem);
+
+  @media (min-width: 640px) {
+    margin-inline: 1.5rem;
+  }
 }
 
 /* ── Empty state ───────────────────────────────────────────────────────── */
@@ -498,7 +616,7 @@
     height: 3.25rem;
     border-radius: 50%;
     background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     margin-bottom: 0.25rem;
   }
 

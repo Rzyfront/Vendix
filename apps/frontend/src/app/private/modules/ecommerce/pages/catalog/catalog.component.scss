@@ -127,7 +127,7 @@
         var(--color-primary) 45%,
         var(--color-border)
       );
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: color-mix(
         in srgb,
         var(--color-primary) 8%,
@@ -239,7 +239,7 @@
       margin-left: auto;
       border-radius: 999px;
       background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-size: 0.75rem;
       font-weight: 700;
     }
@@ -322,7 +322,7 @@
     var(--color-primary) 10%,
     var(--color-surface)
   );
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;

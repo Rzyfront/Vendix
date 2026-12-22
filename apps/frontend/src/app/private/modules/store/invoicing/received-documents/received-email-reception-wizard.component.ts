@@ -150,7 +150,7 @@ const EMPTY_CODE: ReceivedEmailGmailCode = { available: false, code: null, expir
     .email-consent input{min-width:1.25rem;min-height:1.25rem;margin-top:.2rem;accent-color:var(--color-primary)}
     .email-guide p{margin-top:.75rem}.email-guide ol{list-style:decimal;padding-left:1.5rem;line-height:1.6}
     .email-filter{display:block;padding:.75rem;margin-top:.75rem;overflow-wrap:anywhere;white-space:normal;background:var(--color-surface);border:1px solid var(--color-border);border-radius:.5rem;color:var(--color-text-primary)}
-    .email-link{display:inline-flex;align-items:center;min-height:44px;padding:.5rem .75rem;color:var(--color-primary);text-decoration:underline;border-radius:.5rem}
+    .email-link{display:inline-flex;align-items:center;min-height:44px;padding:.5rem .75rem;color:var(--vx-primary-text, var(--color-primary));text-decoration:underline;border-radius:.5rem}
     .email-link:focus-visible,summary:focus-visible{outline:2px solid var(--color-primary);outline-offset:3px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
   `],
 })

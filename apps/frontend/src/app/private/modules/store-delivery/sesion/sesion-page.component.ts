@@ -579,7 +579,7 @@ import type { DispatchRoute } from '../interfaces/repartos.interface';
         height: 40px;
         flex-shrink: 0;
         border-radius: 0.625rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
         border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.18);
       }

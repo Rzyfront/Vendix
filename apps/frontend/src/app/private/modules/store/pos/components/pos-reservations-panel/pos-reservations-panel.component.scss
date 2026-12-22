@@ -43,7 +43,7 @@
   padding: 0 8px;
   border-radius: var(--radius-pill);
   background: var(--color-success-700);
-  color: var(--color-text-on-primary);
+  color: var(--vx-on-success, var(--color-text-on-primary));
   font-size: 12px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -70,7 +70,7 @@
 
   &:hover {
     background: var(--color-surface-hover);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   &:active {
@@ -134,7 +134,7 @@
   height: 64px;
   border-radius: 50%;
   background: var(--color-primary-light);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 // Timeline layout

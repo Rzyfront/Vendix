@@ -1322,7 +1322,7 @@
           <p class="text-xs text-[var(--color-text-secondary)]">Generando código QR de alta resolución...</p>
         </div>
       } @else if (qrDataUrl()) {
-        <div class="p-3.5 rounded-2xl bg-white border border-[var(--color-border)] shadow-sm">
+        <div class="p-3.5 rounded-2xl vx-keep-white bg-white border border-[var(--color-border)] shadow-sm">
           <img
             [src]="qrDataUrl()"
             [alt]="'QR de ' + (qrStation()?.name || '')"

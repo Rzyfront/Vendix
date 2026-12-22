@@ -12,6 +12,8 @@ import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availabil
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
 
 describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
+  let receiptUploads: any;
+  let eventEmitter: any;
   let service: EcommerceTablesService;
   let prismaMock: any;
   let tablesService: any;
@@ -109,6 +111,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     const s3Service = { signUrl: jest.fn() };
     const redis = {};
 
+    receiptUploads = { uploadForDiner: jest.fn().mockResolvedValue({}) };
+    eventEmitter = { emit: jest.fn() };
     service = new EcommerceTablesService(
       prismaMock as any,
       tablesService as any,
@@ -125,6 +129,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       s3Service as any,
       redis as any,
       {} as any, // webhookHandler
+      receiptUploads as any,
+      eventEmitter as any,
     );
   });
 
@@ -147,6 +153,77 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       status: 'available',
     });
   };
+
+  describe('QUI-1351: comprobante del comensal', () => {
+    const FILE = { buffer: Buffer.from('x') } as Express.Multer.File;
+    const arrange = (row: unknown, attempts = 1) => {
+      jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
+        store_id: STORE_ID, table: { id: TABLE_ID, name: 'M5' }, session: { id: SESSION_ID, order_id: ORDER_ID },
+      });
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ enable_table_checkout: true });
+      prismaMock.payments = {
+        findFirst: jest.fn().mockResolvedValue(row),
+        findMany: jest.fn().mockResolvedValue([
+          { id: 8, amount: '106000', receipt_s3_key: 'k', store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
+        ]),
+      };
+      const chain: any = { set: jest.fn(() => chain), incr: jest.fn(() => chain), expire: jest.fn(() => chain), exec: jest.fn(async () => [[null, null], [null, attempts]]) };
+      (service as any).redis = { multi: () => chain };
+      return chain;
+    };
+
+    it('lo sube al pago pendiente de SU mesa; la respuesta no trae enlace al archivo', async () => {
+      arrange({ id: 8, state: 'pending' });
+      await expect(service.uploadPaymentReceipt(TOKEN, 8, FILE)).resolves.toEqual({ payment_id: 8, has_receipt: true });
+      expect(prismaMock.payments.findFirst.mock.calls[0][0].where).toMatchObject({ id: 8, order_id: ORDER_ID });
+      expect(receiptUploads.uploadForDiner).toHaveBeenCalledWith(ORDER_ID, 8, FILE);
+    });
+
+    it('el pago de otra mesa no existe para este enlace', async () => {
+      arrange(null);
+      await expect(service.uploadPaymentReceipt(TOKEN, 99, FILE)).rejects.toMatchObject({ errorCode: 'PAYVAL_PAYMENT_NOT_FOUND' });
+      expect(receiptUploads.uploadForDiner).not.toHaveBeenCalled();
+    });
+
+    it('cuando caja ya confirmó, no recibe más archivos', async () => {
+      arrange({ id: 8, state: 'succeeded' });
+      await expect(service.uploadPaymentReceipt(TOKEN, 8, FILE)).rejects.toMatchObject({ errorCode: 'PAYVAL_RECEIPT_DINER_NOT_PENDING' });
+      expect(receiptUploads.uploadForDiner).not.toHaveBeenCalled();
+    });
+
+    it('pasado el máximo de intentos de la mesa, lo dice y no sube', async () => {
+      const chain = arrange({ id: 8, state: 'pending' }, 11);
+      await expect(service.uploadPaymentReceipt(TOKEN, 8, FILE)).rejects.toMatchObject({ errorCode: 'PAYVAL_RECEIPT_DINER_LIMIT' });
+      expect(receiptUploads.uploadForDiner).not.toHaveBeenCalled();
+      // El vencimiento se fija solo con el primer intento: insistir no lo alarga.
+      expect(chain.set).toHaveBeenCalledWith(expect.any(String), 0, 'EX', 3600, 'NX');
+      expect(chain.expire).not.toHaveBeenCalled();
+    });
+
+    it('la cuenta del comensal dice qué pagos esperan a caja y si ya envió comprobante, sin la llave del archivo', async () => {
+      arrange(null);
+      tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: {} });
+      prismaMock.orders.findFirst.mockResolvedValue({ grand_total: 106000, total_paid: 0 });
+      prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
+      const bill = await service.getBill(TOKEN);
+      expect(bill.pending_payments).toEqual([
+        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true },
+      ]);
+    });
+
+    it('un pago pendiente que ya no cabe en lo que falta no deja al comensal esperando', async () => {
+      arrange(null);
+      tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: {} });
+      prismaMock.orders.findFirst.mockResolvedValue({
+        grand_total: 106000, total_paid: 106000,
+        payments: [{ state: 'succeeded', amount: 106000, withheld_amount: 0 }],
+      });
+      prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
+      const bill = await service.getBill(TOKEN);
+      expect(bill.balance_due).toBe(0);
+      expect(bill.pending_payments).toEqual([]);
+    });
+  });
 
   describe('QUI-1343: regreso del comensal desde Wompi', () => {
     const wompiPayment = (state: string) => ({
@@ -485,7 +562,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       (service as any).storePaymentMethodsService = {
         findOne: jest.fn().mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type: 'cash' } }),
       };
-      prismaMock.payments = { create: jest.fn().mockResolvedValue({ id: 9 }) };
+      prismaMock.payments = { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({ id: 9 }) };
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: { grand_total: TOTAL } });
     };
@@ -600,7 +677,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           { product_name: 'X', variant_image_url: null, products: null, notes: null, ...line },
         ]),
       };
+      prismaMock.payments = { findMany: jest.fn().mockResolvedValue([]) };
       const bill = await service.getBill(TOKEN);
+      expect(tableSessionsService.findOne).toHaveBeenCalledWith(SESSION_ID, { signImages: false });
       return bill.items[0];
     };
 
@@ -683,6 +762,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         { ...base, product_name: 'B', unit_price: 50, total_price: 50, tax_amount_item: 9.5, cancelled_at: cancelledAt },
       ]);
       prismaMock.order_items = { findMany };
+      prismaMock.payments = { findMany: jest.fn().mockResolvedValue([]) };
 
       const bill = await service.getBill(TOKEN);
 
@@ -741,6 +821,22 @@ describe('EcommerceTablesController — session_moved en el stream del comensal'
 
   beforeEach(() => {
     controller = new EcommerceTablesController({} as any, {} as any);
+  });
+
+  describe('QUI-1351: la cuenta quedó pagada', () => {
+    const paid = {
+      type: 'session_paid',
+      data: { table_session_id: SOURCE_SESSION_ID, order_id: 888901, payment_id: 5 },
+    };
+    const binding = { table_id: SOURCE_TABLE_ID, session_id: SOURCE_SESSION_ID, order_id: 888901 };
+
+    it('le llega al comensal de esa mesa, sin el id de la orden, y a ninguna otra', () => {
+      expect(match(paid, binding)).toBe(true);
+      expect(match(paid, { ...binding, session_id: TARGET_SESSION_ID })).toBe(false);
+      const projected = (controller as any).projectForDiner(paid);
+      expect(projected).toMatchObject({ type: 'session_paid', table_session_id: SOURCE_SESSION_ID });
+      expect(projected).not.toHaveProperty('order_id');
+    });
   });
 
   describe('matchesDiner (default-deny)', () => {

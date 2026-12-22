@@ -6362,7 +6362,8 @@ export async function seedPermissionsAndRoles(
   // subconjunto de LECTURA de productos y clientes refleja el que cashier ya
   // tiene (listado explícito, no derivado). ADR-2 cierra: el waiter SÍ cobra y
   // parte cuenta — `store:table_sessions:update` se asigna completo, con sus
-  // cuatro capacidades (add-items, cerrar mesa, confirmar pago, partir cuenta).
+  // tres capacidades (add-items, cerrar mesa, partir cuenta). Confirmar un pago
+  // pendiente pide además manejar caja o validar pagos (QUI-1351).
   //
   // QUI-730b amplió la lista con los permisos que la función central del rol
   // exige (medido contra el backend vivo, ver ticket QUI-730). Decisiones:

@@ -147,7 +147,7 @@ interface GroupedTab {
                 style="background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface))"
               >
                 <app-icon name="brain" [size]="16" color="var(--color-primary)"></app-icon>
-                <span class="text-sm font-semibold" style="color: var(--color-primary)"
+                <span class="text-sm font-semibold" style="color: var(--vx-primary-text, var(--color-primary))"
                   >Pre-diagnostico IA</span
                 >
               </div>

@@ -242,7 +242,7 @@ interface SpotlightPosition {
         background: rgba(var(--color-primary-rgb, 16, 185, 129), 0.15);
         border: 1px solid var(--color-primary, #10b981);
         border-radius: 6px;
-        color: var(--color-primary, #10b981);
+        color: var(--vx-primary-text, var(--color-primary, #10b981));
         cursor: pointer;
         display: flex;
         align-items: center;
@@ -445,7 +445,7 @@ interface SpotlightPosition {
       .tooltip-action {
         margin: 0;
         font-weight: 500;
-        color: var(--color-primary, #10b981);
+        color: var(--vx-primary-text, var(--color-primary, #10b981));
       }
 
       .tooltip-footer {

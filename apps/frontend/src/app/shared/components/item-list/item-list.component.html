@@ -122,6 +122,7 @@
                     <span
                       [ngClass]="getBadgeClasses(item)"
                       [ngStyle]="getBadgeStyle(item)"
+                      [style.--vx-badge-ink]="getBadgeStyle(item)['color']"
                       class="status-badge-compact"
                     >
                       {{ getBadgeText(item) }}

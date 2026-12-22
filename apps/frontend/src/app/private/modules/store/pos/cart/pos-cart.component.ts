@@ -1088,7 +1088,7 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
                     <button
                       type="button"
                       (click)="openCouponModal()"
-                      class="text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
+                      class="vx-primary-strong text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
                       title="Ingresar cupón o código de promoción"
                     >
                       <span>¿Tienes código promo? Ingrésalo aquí</span>
@@ -1572,7 +1572,7 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
        * residual a11y anotado junto al stepper en el template.
        */
       :host ::ng-deep .cart-stepper-sm app-quantity-control .qc-wrapper > div {
-        background-color: #fff;
+        background-color: var(--vx-paper, #fff);
         border-color: var(--color-border);
       }
 
@@ -1651,7 +1651,7 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
 
       .save-btn,
       .customer-action-btn {
-        background: #ffffff;
+        background: var(--vx-paper, #ffffff);
         border: 1px solid var(--color-border);
         color: var(--color-text-primary);
         font-weight: 700;
@@ -1668,7 +1668,7 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
       .custom-item-btn {
         background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
         border: 1px solid color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .custom-item-btn:hover:not(:disabled) {

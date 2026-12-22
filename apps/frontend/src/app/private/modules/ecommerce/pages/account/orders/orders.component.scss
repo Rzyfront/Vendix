@@ -15,7 +15,7 @@
         margin-bottom: 0.5rem;
 
         &:hover {
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
         }
     }
 
@@ -127,7 +127,7 @@
 
         &.success {
             background: var(--color-success-light);
-            color: var(--color-success);
+            color: var(--vx-success-text, var(--color-success));
         }
 
         &.warning {
@@ -198,7 +198,7 @@
 
         &:hover:not(:disabled) {
             border-color: var(--color-primary);
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
         }
 
         &:disabled {

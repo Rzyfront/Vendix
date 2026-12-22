@@ -200,9 +200,9 @@
 .stat-primary {
   border-color: color-mix(in srgb, var(--color-primary) 20%, var(--color-border));
   background: color-mix(in srgb, var(--color-primary) 5%, var(--color-surface));
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 
-  .stat-number { color: var(--color-primary); }
+  .stat-number { color: var(--vx-primary-text, var(--color-primary)); }
 }
 
 .stat-warning {
@@ -299,7 +299,7 @@
 
   &.active {
     background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 

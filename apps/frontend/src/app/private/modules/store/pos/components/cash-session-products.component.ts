@@ -221,7 +221,7 @@ const SORT_OPTIONS: { value: SessionProductSort; label: string }[] = [
     .csp-export { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     .csp-export:disabled { opacity: 0.5; cursor: default; }
     .csp-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px 0; color: var(--color-neutral-600); font-size: 14px; }
-    .csp-link { border: 0; background: none; color: var(--color-primary); text-decoration: underline; cursor: pointer; font-size: 14px; }
+    .csp-link { border: 0; background: none; color: var(--vx-primary-text, var(--color-primary)); text-decoration: underline; cursor: pointer; font-size: 14px; }
     .csp-spin { animation: csp-spin 0.8s linear infinite; }
     @keyframes csp-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .csp-spin { animation: none; } }

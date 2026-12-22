@@ -184,13 +184,13 @@
 
   &:hover {
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
 
   &.is-on {
     background-color: var(--color-primary-50, #eff6ff);
     border-color: var(--color-primary, #3b82f6);
-    color: var(--color-primary, #3b82f6);
+    color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   }
 }
 

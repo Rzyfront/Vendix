@@ -1498,6 +1498,15 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
   POS_TABLE_CHARGE_IN_PROGRESS_001:
     'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
+  // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
+    'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  PAYVAL_RECEIPT_DINER_TOO_LARGE:
+    'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
+  PAYVAL_RECEIPT_DINER_NOT_PENDING:
+    'Este pago ya no está pendiente: no necesitas subir el comprobante.',
+  PAYVAL_RECEIPT_DINER_LIMIT:
+    'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:

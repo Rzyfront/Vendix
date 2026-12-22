@@ -232,7 +232,7 @@
   gap: 4px;
 
   &.order-link {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     font-weight: 500;
   }
 }

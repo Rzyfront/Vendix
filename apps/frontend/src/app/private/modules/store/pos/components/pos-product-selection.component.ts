@@ -794,8 +794,9 @@ export function scannedPriceTierIdOf(product: {
                     >
                       <app-icon
                         name="scale"
+                        class="text-white"
                         [size]="12"
-                        [color]="'#ffffff'"
+                        [color]="'currentColor'"
                       ></app-icon>
                       <span class="text-white">Peso</span>
                     </div>
@@ -1077,7 +1078,7 @@ export function scannedPriceTierIdOf(product: {
 
       /* Price styling */
       .price-primary {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: var(--fw-bold);
       }
 

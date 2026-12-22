@@ -348,9 +348,10 @@
             Ver mi cuenta
           </app-button>
           @if (table_context.enableTableCheckout()) {
-          <app-button variant="primary" size="sm" (clicked)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed()">
+          <app-button variant="primary" size="sm" (clicked)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed() || table_context.billSettled()">
             <app-icon slot="icon" name="circle-dollar-sign" [size]="16"></app-icon>
             @if (table_context.paymentConfirmed()) { Pago confirmado }
+            @else if (table_context.billSettled()) { Cuenta pagada }
             @else if (table_context.paymentPending()) { Esperando confirmación… }
             @else { Pagar la cuenta }
           </app-button>
@@ -364,9 +365,10 @@
       <div class="table-banner-mobile">
         @if (table_context.isOpenTab() && table_context.enableTableCheckout()) {
         <app-button variant="primary" size="sm" [fullWidth]="true" class="table-banner-mobile__cta"
-          (clicked)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed()">
+          (clicked)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed() || table_context.billSettled()">
           <app-icon slot="icon" name="circle-dollar-sign" [size]="16"></app-icon>
           @if (table_context.paymentConfirmed()) { Pago confirmado }
+          @else if (table_context.billSettled()) { Cuenta pagada }
           @else if (table_context.paymentPending()) { Esperando confirmación… }
           @else { Pagar la cuenta }
         </app-button>
@@ -455,10 +457,11 @@
           ></app-quantity-control>
         </div>
         @if (table_context.enableTableCheckout()) {
-        <button type="button" class="table-action-row table-action-row--primary" (click)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed()">
+        <button type="button" class="table-action-row table-action-row--primary" (click)="openPaymentModal()" [disabled]="!!table_context.paymentConfirmed() || table_context.billSettled()">
           <app-icon name="circle-dollar-sign" [size]="20"></app-icon>
           <span>
             @if (table_context.paymentConfirmed()) { Pago confirmado }
+            @else if (table_context.billSettled()) { Cuenta pagada }
             @else if (table_context.paymentPending()) { Esperando confirmación… }
             @else { Pagar la cuenta }
           </span>
@@ -917,18 +920,35 @@
       <p>Tu pago de {{ ok.amount | currency }} ya fue validado. ¡Buen provecho!</p>
     </div>
   </div>
-  } @else if (table_context.paymentPending(); as pending) {
+  } @else if (table_context.billSettled()) {
+  <div class="pay-status pay-status--ok">
+    <app-icon name="check-circle-2" size="22" class="text-success"></app-icon>
+    <div>
+      <strong>La cuenta ya está pagada</strong>
+      <p>No tienes que pagar nada más. ¡Buen provecho!</p>
+    </div>
+  </div>
+  } @else if (!choosing_other_method() && table_context.paymentPending(); as pending) {
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
     <div>
-      <strong>Esperando confirmación del mesero</strong>
+      <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
     </div>
   </div>
+  @if (table_context.manualPaymentPending()) {
+  <app-table-receipt-upload [paymentId]="pending.payment_id" />
+  }
+  @if (can_choose_other_method()) {
+  <app-button variant="ghost" size="sm" [fullWidth]="true" (clicked)="choosing_other_method.set(true)">
+    Elegir otro método
+  </app-button>
+  }
   } @else {
   <p class="bill-empty">
-    Selecciona cómo quieres pagar la cuenta de
-    {{ table_context.bill()?.grand_total | currency }}.
+    Selecciona cómo quieres pagar
+    {{ (table_context.bill()?.total_paid ?? 0) > 0 ? 'lo que falta de la cuenta:' : 'la cuenta de' }}
+    {{ table_bill_amount() | currency }}.
   </p>
   <div class="pay-method-list">
     @for (m of table_context.paymentMethods(); track m.id) {

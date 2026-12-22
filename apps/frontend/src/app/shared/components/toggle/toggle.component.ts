@@ -112,6 +112,7 @@ export class ToggleComponent implements ControlValueAccessor {
 
   get buttonClasses(): string {
     const baseClasses = [
+      'vx-switch',
       'relative',
       'inline-flex',
       'h-6',

@@ -73,6 +73,7 @@ import { assertSaleNatureLines } from '../products/services/product-usage-nature
 import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budget-cap.util';
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
@@ -2676,6 +2677,13 @@ export class OrdersService {
         return [];
       });
 
+    // QUI-1351 — la ventana de confirmar un pago dice quién subió su comprobante.
+    const receiptUploaders = await loadReceiptUploaders(
+      this.prisma,
+      (order as any).store_id,
+      order.payments ?? [],
+    );
+
     return {
       ...order,
       service_session,
@@ -2688,6 +2696,7 @@ export class OrdersService {
           p.financial_account_id != null
             ? (accountLabelById.get(p.financial_account_id) ?? null)
             : null,
+        receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
       account_invoices,
       ...links,
@@ -3289,6 +3298,7 @@ export class OrdersService {
     expires_at: string;
     content_type: string | null;
     uploaded_at: string | null;
+    uploaded_by: string | null;
   }> {
     const payment = await this.prisma.payments.findFirst({
       where: { id: paymentId, order_id: orderId },
@@ -3307,6 +3317,11 @@ export class OrdersService {
     if (!payment.receipt_s3_key) {
       throw new VendixHttpException(ErrorCodes.PAY_RECEIPT_NOT_FOUND_001);
     }
+
+    const storeId = RequestContextService.getStoreId();
+    const uploaders = storeId
+      ? await loadReceiptUploaders(this.prisma, storeId, [payment])
+      : new Map<number, string>();
 
     const TTL_SECONDS = 300;
     // QUI-1197: `download_url` firma con `Content-Disposition: attachment`
@@ -3333,6 +3348,7 @@ export class OrdersService {
       expires_at,
       content_type: head?.contentType ?? null,
       uploaded_at: payment.receipt_uploaded_at?.toISOString() ?? null,
+      uploaded_by: uploaders.get(payment.id) ?? null,
     };
   }
 
@@ -5131,6 +5147,10 @@ export class OrdersService {
           RequestContextService.getContext()?.organization_id ?? null,
         origin: 'order_items_update',
         items: updatedOrder?.order_items,
+        edit: {
+          previousItems: existingOrder?.order_items ?? [],
+          actorUserId: ctx?.user_id,
+        },
       });
 
       // Return updated order with all includes
@@ -7286,6 +7306,7 @@ export class OrdersService {
         organizationId: context?.organization_id ?? null,
         origin: 'order_editor',
         items: editorOverrideLines,
+        edit: { previousItems, actorUserId: userId },
       });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.

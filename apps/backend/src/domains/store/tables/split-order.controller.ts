@@ -23,6 +23,7 @@ import {
 } from './dto/split-order.dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { PaymentConfirmGuard } from '../payments/guards/payment-confirm.guard';
 import { IndustryModuleGuard } from '../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../common/decorators/industry-module.decorator';
 
@@ -136,7 +137,7 @@ export class SplitOrderController {
 
   @Post(':orderId/split/accounts/:accountId/payments/:paymentId/confirm')
   @HttpCode(200)
-  @Permissions('store:pos:access')
+  @UseGuards(PaymentConfirmGuard)
   async confirm(
     @Param('orderId', ParseIntPipe) orderId: number,
     @Param('accountId', ParseIntPipe) accountId: number,

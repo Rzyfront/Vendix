@@ -8129,6 +8129,10 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1351 — comprobante que sube el comensal desde su mesa.
+  PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
+  PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },
+  PAYVAL_RECEIPT_DINER_LIMIT: { code: 'PAYVAL_RECEIPT_DINER_LIMIT', httpStatus: 429, devMessage: 'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.' },
   PAYVAL_RECEIPT_REQUEST_SOURCE: { code: 'PAYVAL_RECEIPT_REQUEST_SOURCE', httpStatus: 400, devMessage: 'Este cobro recibe el comprobante desde su enlace de pago.' },
   PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
   PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
@@ -9809,6 +9813,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar',
+  },
+  // QUI-1351 — confirmar un pago pendiente de mesa es de quien maneja caja.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001: {
+    code: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
   },
   POS_TABLE_SESSION_PROJECTION_FAILED_001: {
     code: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',

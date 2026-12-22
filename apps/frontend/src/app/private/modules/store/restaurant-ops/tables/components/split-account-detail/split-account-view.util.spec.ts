@@ -20,6 +20,7 @@ describe('primaryAction (cuenta pagada)', () => {
     expect(
       primaryAction(paidAccount(), {
         canPay: true,
+        canConfirm: true,
         canInvoice: true,
         electronicInvoicingLive: true,
       })?.kind,
@@ -29,6 +30,7 @@ describe('primaryAction (cuenta pagada)', () => {
   it('sin FE viva ofrece Imprimir ticket aunque tenga permiso de facturar', () => {
     const action = primaryAction(paidAccount(), {
       canPay: true,
+      canConfirm: true,
       canInvoice: true,
       electronicInvoicingLive: false,
     });
@@ -39,7 +41,7 @@ describe('primaryAction (cuenta pagada)', () => {
   it('una cuenta ya facturada conserva Ver factura', () => {
     const action = primaryAction(
       paidAccount({ invoice_id: 9, invoice: { invoice_number: 'FV-1' } as never }),
-      { canPay: true, canInvoice: true, electronicInvoicingLive: false },
+      { canPay: true, canConfirm: true, canInvoice: true, electronicInvoicingLive: false },
     );
     expect(action?.kind).toBe('view_invoice');
   });

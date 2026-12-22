@@ -164,7 +164,7 @@
           }
 
           @if (submission()?.status !== 'pending' && submission()?.responses?.length) {
-            <button class="text-xs flex items-center gap-1" style="color: var(--color-primary)"
+            <button class="text-xs flex items-center gap-1" style="color: var(--vx-primary-text, var(--color-primary))"
                     (click)="showIntakeData.set(!showIntakeData())">
               <app-icon [name]="showIntakeData() ? 'chevron-up' : 'chevron-down'" [size]="12"></app-icon>
               {{ showIntakeData() ? 'Ocultar datos' : 'Ver datos del formulario' }}

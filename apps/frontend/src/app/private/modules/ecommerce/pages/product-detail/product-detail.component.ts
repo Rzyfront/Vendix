@@ -362,7 +362,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                         Total por {{ quantity() }} {{ quantity() === 1 ? (selectedPresentation()?.name || 'unidad') : (selectedPresentation()?.name ? quantity() + ' ' + selectedPresentation()?.name : 'unidades') }}:
                       </span>
                       <div class="flex items-baseline gap-2">
-                        <span class="text-xl font-bold text-primary dark:text-primary-light">
+                        <span class="text-xl font-bold text-[color:var(--vx-primary-text,var(--color-primary))]">
                           {{ totalFinalPrice() | currency }}
                         </span>
                         @if (hasActiveDiscount()) {
@@ -974,7 +974,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           color: inherit;
           text-decoration: none;
           &:hover {
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
           }
         }
       }
@@ -1088,7 +1088,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
       }
       .brand-name {
         font-size: 0.8rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 700;
         text-transform: uppercase;
       }
@@ -1161,7 +1161,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           padding: 0.2rem 0.5rem;
           border-radius: 999px;
           background: var(--color-success-light);
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-size: var(--fs-xs);
           font-weight: var(--fw-bold);
           line-height: 1;
@@ -1378,7 +1378,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.4rem;
           padding: 0.55rem 1rem;
           background: var(--color-primary);
-          color: #fff;
+          color: var(--color-text-on-primary);
           border: 0;
           border-radius: var(--radius-lg);
           font-size: 0.875rem;
@@ -1480,7 +1480,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
             color: var(--color-text-secondary);
             &.active {
               background: var(--color-primary);
-              color: white;
+              color: var(--color-text-on-primary);
               border-color: var(--color-primary);
             }
           }
@@ -1510,7 +1510,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         }
         .rv-verified {
           font-size: 0.65rem;
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-weight: 600;
         }
         .rv-stars {
@@ -1568,7 +1568,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         .rv-response-label {
           font-size: 0.75rem;
           font-weight: 700;
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           display: block;
           margin-bottom: 0.25rem;
         }
@@ -1604,7 +1604,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           font-size: 0.8rem;
           &.active {
             background: var(--color-primary);
-            color: white;
+            color: var(--color-text-on-primary);
             border-color: var(--color-primary);
           }
         }
@@ -1653,7 +1653,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           p {
             margin: 0;
             font-size: 0.875rem;
-            color: var(--color-success);
+            color: var(--vx-success-text, var(--color-success));
           }
         }
         .rv-info {

@@ -423,7 +423,7 @@ class BrandingAssetUploadError {
       }
 
       .section-icon--primary {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb), 0.12);
       }
 

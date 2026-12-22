@@ -222,7 +222,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
         animation: order-success-in 0.25s ease-out;
       }
       .order-success-overlay .success-icon {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         filter: drop-shadow(0 2px 12px rgba(0, 0, 0, 0.45));
       }
       .order-success-overlay .success-title {

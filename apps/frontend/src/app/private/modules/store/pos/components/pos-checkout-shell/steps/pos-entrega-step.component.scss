@@ -22,7 +22,7 @@
 }
 
 .section-title__icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   display: inline-flex;
 }
 
@@ -92,7 +92,7 @@
 
 .option-row--selected .option-row__icon {
   background: var(--color-surface);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   border-color: var(--color-primary);
 }
 
@@ -204,7 +204,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 13px;
   font-weight: 600;
   text-decoration: underline;

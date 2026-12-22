@@ -160,7 +160,7 @@ import { CardComponent } from '../../../../../../shared/components/card/card.com
                   <button
                     (click)="toggleShowMore()"
                     class="flex items-center gap-1.5 text-xs font-medium transition-colors px-3 py-1.5 rounded-lg"
-                    style="color: var(--color-primary); background: var(--color-surface);"
+                    style="color: var(--vx-primary-text, var(--color-primary)); background: var(--color-surface);"
                   >
                     <app-icon
                       [name]="isExpanded ? 'chevron-up' : 'chevron-down'"

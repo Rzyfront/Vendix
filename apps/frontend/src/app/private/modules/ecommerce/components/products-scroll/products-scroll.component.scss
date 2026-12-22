@@ -28,7 +28,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   text-decoration: none;
   font-size: var(--fs-sm);
   font-weight: var(--fw-medium);

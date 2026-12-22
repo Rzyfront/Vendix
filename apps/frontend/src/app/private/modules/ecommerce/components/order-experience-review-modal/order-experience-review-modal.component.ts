@@ -151,7 +151,7 @@ const QUICK_TAG_STARS: Record<OrderReviewQuickTag, number> = {
       .chip--active {
         border-color: var(--color-primary);
         background: var(--color-primary);
-        color: var(--color-on-primary, #fff);
+        color: var(--color-text-on-primary, #fff);
       }
       .exp-footer {
         display: flex;

@@ -18,7 +18,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.2);
 }
@@ -99,7 +99,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.22);
 }
@@ -164,7 +164,7 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.25);
 }
