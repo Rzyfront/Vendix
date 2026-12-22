@@ -2286,10 +2286,12 @@ export class AutoEntryService {
 
   /**
    * QUI-1231 — single reversal lane of an invoice that booked its own revenue
-   * (the POS lane, `not_applicable`, keeps its own rules). The credit note and
-   * the refund of one return arrive in any order: each one reverses the value
-   * returned so far minus what the ledger already reversed, up to its own
-   * value. `null` = nothing shared with the other lane: post the whole entry.
+   * (the POS lane, `not_applicable`, keeps its own rules). QUI-1280: also of an
+   * invoice whose revenue `credit_sale.created` booked against the receivable.
+   * The credit note and the refund of one return arrive in any order: each one
+   * reverses the value returned so far minus what the ledger already reversed,
+   * up to its own value. `null` = nothing shared with the other lane: post the
+   * whole entry.
    */
   private async ownSaleReversal(params: {
     organization_id: number;
@@ -2301,6 +2303,7 @@ export class AutoEntryService {
   }): Promise<OwnSaleReversal | null> {
     const { organization_id, order_id, current } = params;
     const db: ReturnReader = params.transaction ?? this.prisma.withoutScope();
+    const credit_sale = await this.isBookedAsCreditSale(order_id, organization_id, db);
     const has_notes = await db.invoices.findFirst({
       where: {
         organization_id,
@@ -2308,7 +2311,7 @@ export class AutoEntryService {
         related_invoice: {
           order_id,
           organization_id,
-          accounting_status: { not: 'not_applicable' },
+          ...(credit_sale ? {} : { accounting_status: { not: 'not_applicable' } }),
         },
       },
       select: { id: true },
@@ -2318,7 +2321,7 @@ export class AutoEntryService {
     const returns =
       params.returns ?? (await this.orderReturns(organization_id, order_id, current, db));
     const invoices = returns.invoices.filter(
-      (invoice) => invoice.accounting_status !== 'not_applicable',
+      (invoice) => credit_sale || invoice.accounting_status !== 'not_applicable',
     );
     const invoice_ids = new Set(invoices.map((invoice) => invoice.id));
     const notes = returns.notes.filter(
@@ -5329,6 +5332,24 @@ export class AutoEntryService {
     });
   }
 
+  /** Did `credit_sale.created` book the sale of this order (against 1305)? */
+  private async isBookedAsCreditSale(
+    order_id: number,
+    organization_id: number,
+    db: ReturnReader,
+  ): Promise<boolean> {
+    const entry = await db.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        source_type: 'credit_sale.created',
+        source_id: order_id,
+        status: 'posted',
+      },
+      select: { id: true },
+    });
+    return !!entry;
+  }
+
   /**
    * Para una NC: ¿su factura de origen se omitió porque la venta la reconoció
    * `payment.received` (venta POS pagada)? Devuelve la orden. `null` ⇒ carril
@@ -5360,16 +5381,7 @@ export class AutoEntryService {
       return null;
     const order_id: number = original.order_id;
 
-    const credit_sale = await db.accounting_entries.findFirst({
-      where: {
-        organization_id,
-        source_type: 'credit_sale.created',
-        source_id: order_id,
-        status: 'posted',
-      },
-      select: { id: true },
-    });
-    if (credit_sale) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
 
     const payments = await db.payments.findMany({
       where: { order_id },
@@ -5520,7 +5532,8 @@ export class AutoEntryService {
   /**
    * NC de venta POS ya posteadas para la orden (carril NC primero): devuelve
    * el total reversado y la cuenta de caja/banco que acreditaron. `null` si
-   * ninguna NC tomó el carril.
+   * ninguna NC tomó el carril, o si la venta fue a crédito (QUI-1280): esa NC
+   * acreditó la 1305 y su carril es `ownSaleReversal`.
    */
   private async findPostedPosCreditNoteReversal(
     order_id: number,
@@ -5543,6 +5556,7 @@ export class AutoEntryService {
       select: { id: true },
     });
     if (!notes.length) return null;
+    if (await this.isBookedAsCreditSale(order_id, organization_id, db)) return null;
     const entries = await db.accounting_entries.findMany({
       where: {
         organization_id,
@@ -5588,15 +5602,14 @@ export class AutoEntryService {
     const note = await this.prisma.withoutScope().invoices.findFirst({
       where: { id: credit_note_id, organization_id },
       select: {
-        related_invoice: { select: { order_id: true, accounting_status: true } },
+        related_invoice: { select: { order_id: true } },
       },
     });
-    const original = note?.related_invoice;
-    if (!original?.order_id || original.accounting_status === 'not_applicable')
-      return null;
+    const order_id = note?.related_invoice?.order_id;
+    if (!order_id) return null;
     return this.ownSaleReversal({
       organization_id,
-      order_id: original.order_id,
+      order_id,
       current: { kind: 'note', id: credit_note_id },
     });
   }
@@ -5737,7 +5750,8 @@ export class AutoEntryService {
       }
     }
 
-    // QUI-1231: an invoice that booked its own revenue has the same single lane.
+    // QUI-1231: an invoice that booked its own revenue has the same single lane,
+    // and so does a credit sale (QUI-1280).
     const lane =
       data.platform_transmission || pos_sale
         ? null

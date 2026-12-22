@@ -314,6 +314,21 @@ const build = () => {
     });
   };
 
+  /** Credit sale: `credit_sale.created` recognised the sale against 1305. */
+  const creditSale = (base = 1000) =>
+    post({
+      source_type: 'credit_sale.created',
+      source_id: ORDER,
+      organization_id: ORG,
+      store_id: STORE,
+      description: `Venta a crédito #${ORDER}`,
+      lines: [
+        { account_code: '130505', debit_amount: money(base * 1.19), credit_amount: 0 },
+        { account_code: '413505', debit_amount: 0, credit_amount: base },
+        { account_code: '240802', debit_amount: 0, credit_amount: money(base * 0.19) },
+      ],
+    });
+
   const note = async (
     id: number,
     base: number,
@@ -575,7 +590,7 @@ const build = () => {
         0,
       ) / 100;
 
-  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
+  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
 };
 
 type Ctx = ReturnType<typeof build>;
@@ -780,6 +795,138 @@ describe('Devoluciones de una factura que contabilizó su propio ingreso (QUI-12
       .forEach((i) => (i.order_id = 71));
     await other.refund(31, 400);
     expect(other.balance('417505')).toBe(800);
+  });
+});
+
+/**
+ * QUI-1280 — Como responsable de la contabilidad, quiero que una devolución de
+ * una venta a crédito se descuente una sola vez, llegue primero el reembolso o
+ * la nota crédito, para que los ingresos y el IVA queden correctos.
+ */
+describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', () => {
+  const round = (n: number) => Math.round(n * 100) / 100 || 0;
+  const sold = async (paid = 0) => {
+    const ctx = build();
+    ctx.creditSale();
+    await ctx.invoice(10);
+    // The credit sale booked the revenue: the invoice posts nothing.
+    expect(ctx.t.invoices[0].accounting_status).toBe('not_applicable');
+    if (paid) ctx.collect(paid);
+    return ctx;
+  };
+  /** `returned` and `refunded` are bases (without tax). */
+  const expectBooks = (
+    ctx: Ctx,
+    p: { paid: number; returned: number; refunded: number },
+  ) => {
+    expect(round(ctx.balance('413505') + ctx.balance('417505'))).toBe(round(p.returned - 1000));
+    expect(ctx.balance('240802')).toBe(round((p.returned - 1000) * 0.19));
+    expect(ctx.balance('110505')).toBe(round(p.paid - p.refunded * 1.19));
+    // Sale − collected − returned + money given back.
+    expect(ctx.balance('130505')).toBe(
+      round(1190 - p.paid - (p.returned - p.refunded) * 1.19),
+    );
+  };
+  const inOrder = async (events: (() => Promise<unknown>)[], note_first: boolean) => {
+    for (const run of note_first ? events : [...events].reverse()) await run();
+  };
+
+  for (const note_first of [true, false]) {
+    const order = note_first ? 'nota y luego reembolso' : 'reembolso y luego nota';
+    for (const paid of [0, 500, 1190]) {
+      for (const base of [1000, 400]) {
+        for (const refund_id of [31, undefined]) {
+          const link = refund_id ? 'nota ligada' : 'nota sin ligar';
+          it(`${order} · abonado ${paid} · devuelto ${base} · ${link}`, async () => {
+            const ctx = await sold(paid);
+            await inOrder(
+              [() => ctx.note(20, base, { refund_id }), () => ctx.refund(31, base)],
+              note_first,
+            );
+            expectBooks(ctx, { paid, returned: base, refunded: base });
+          });
+        }
+      }
+    }
+
+    it(`${order}: devolución completa con abono parcial, solo se devuelve lo abonado`, async () => {
+      const ctx = await sold(476);
+      await inOrder(
+        [() => ctx.note(20, 1000, { refund_id: 31 }), () => ctx.refund(31, 400)],
+        note_first,
+      );
+      for (const code of ['240802', '110505', '130505']) expect(ctx.balance(code)).toBe(0);
+      expect(round(ctx.balance('413505') + ctx.balance('417505'))).toBe(0);
+    });
+
+    it(`${order}: dos devoluciones distintas se restan por separado`, async () => {
+      const ctx = await sold(1190);
+      await inOrder(
+        [
+          () => ctx.note(20, 400, { product: A }),
+          () => ctx.refund(31, 300, { product: B }),
+        ],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 700, refunded: 300 });
+    });
+
+    it(`${order}: repetir los eventos no cambia los asientos`, async () => {
+      const ctx = await sold(500);
+      const events = [
+        () => ctx.note(20, 400, { refund_id: 31 }),
+        () => ctx.refund(31, 400),
+      ];
+      await inOrder(events, note_first);
+      const entries = JSON.stringify(ctx.t.accounting_entries);
+      await inOrder(events, note_first);
+      await inOrder(events, !note_first);
+      expect(JSON.stringify(ctx.t.accounting_entries)).toBe(entries);
+      expectBooks(ctx, { paid: 500, returned: 400, refunded: 400 });
+    });
+
+    it(`${order}: devolución (return_order)`, async () => {
+      const ctx = await sold(1190);
+      await inOrder(
+        [() => ctx.note(20, 400), () => ctx.refund(31, 400, { return_order: true })],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 400, refunded: 400 });
+    });
+
+    it(`${order}: factura refacturada a otro titular, se devuelve la nueva`, async () => {
+      const ctx = await sold(1190);
+      ctx.t.invoice_data_requests.push({
+        order_id: ORDER, invoice_id: 10, status: 'completed', new_invoice_id: 11,
+      });
+      ctx.t.invoices.push({ ...ctx.t.invoices[0], id: 11, created_at: new Date(2026, 0, 1, 1) });
+      await ctx.note(20, 1000, { of: 10, parts: { [A]: 595, [B]: 595 } });
+      expectBooks(ctx, { paid: 1190, returned: 0, refunded: 0 });
+      await inOrder(
+        [
+          () => ctx.note(21, 1000, { of: 11, refund_id: 31 }),
+          () => ctx.refund(31, 1000, { no_items: true }),
+        ],
+        note_first,
+      );
+      expectBooks(ctx, { paid: 1190, returned: 1000, refunded: 1000 });
+    });
+  }
+
+  it('nota sin reembolso: baja lo que debe el cliente, sin tocar la caja', async () => {
+    const ctx = await sold();
+    await ctx.note(20, 1000);
+    expectBooks(ctx, { paid: 0, returned: 1000, refunded: 0 });
+    expect(ctx.balance('130505')).toBe(0);
+  });
+
+  it('varias devoluciones con los dos documentos, llegando intercaladas', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 400);
+    await ctx.note(21, 300, { refund_id: 32, product: B });
+    await ctx.note(20, 400, { refund_id: 31 });
+    await ctx.refund(32, 300, { product: B });
+    expectBooks(ctx, { paid: 1190, returned: 700, refunded: 700 });
   });
 });
 
