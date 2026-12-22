@@ -37,7 +37,8 @@ export interface WithholdingDbClient {
   suppliers: { findFirst: (args: any) => any };
   store_settings: { findFirst: (args: any) => any };
   organization_settings: { findFirst: (args: any) => any };
-  uvt_values: { findFirst: (args: any) => any };
+  uvt_values: { findMany: (args: any) => any };
+  official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
   withholding_calculations: { createMany: (args: any) => any };
 }

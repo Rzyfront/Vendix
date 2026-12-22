@@ -47,8 +47,12 @@ describe('FiscalConfigChecklistService', () => {
       invoice_resolutions: {
         count: jest.fn().mockResolvedValue(1),
       },
-      uvt_values: {
-        findFirst: jest.fn().mockResolvedValue({ id: 1, value_cop: '49799' }),
+      uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+      official_uvt_values: {
+        findFirst: jest.fn().mockResolvedValue({
+          year: new Date().getFullYear(),
+          value_cop: '49799',
+        }),
       },
       ...overrides.unscoped,
     };
@@ -106,6 +110,27 @@ describe('FiscalConfigChecklistService', () => {
     }
   });
 
+  it('sin la UVT del año avisa que está usando la anterior (QUI-1207)', async () => {
+    const year = new Date().getFullYear();
+    const { service } = createService({
+      unscoped: {
+        official_uvt_values: {
+          findFirst: jest
+            .fn()
+            .mockResolvedValue({ year: year - 1, value_cop: '49799' }),
+        },
+      },
+    });
+
+    const result = await service.build(context as any);
+    const uvt = result.items.find((item) => item.key === 'uvt_current_year')!;
+
+    expect(uvt.complete).toBe(false);
+    expect(uvt.detail).toBe(
+      `Falta la UVT ${year}: se está usando la de ${year - 1} (49799)`,
+    );
+  });
+
   it('computes a partial percentage when sources are missing', async () => {
     const { service } = createService({
       prefill: {
@@ -121,7 +146,7 @@ describe('FiscalConfigChecklistService', () => {
         },
       },
       unscoped: {
-        uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+        official_uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
       },
     });
 

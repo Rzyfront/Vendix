@@ -1,3 +1,4 @@
+import { resolveUvt } from '@common/services/uvt-resolver';
 import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
@@ -89,7 +90,7 @@ export class FiscalConfigChecklistService {
       status,
       withholdingCount,
       resolutionCount,
-      uvtRow,
+      uvt,
       emission_pending,
     ] = await Promise.all([
         this.fiscalStatus.buildWizardPrefill({ organization_id, store_id }),
@@ -100,13 +101,15 @@ export class FiscalConfigChecklistService {
         client.invoice_resolutions.count({
           where: { accounting_entity_id, is_active: true },
         }),
-        client.uvt_values.findFirst({
-          where: { organization_id, year: currentYear, ...entityScope },
-          select: { id: true, value_cop: true },
+        resolveUvt(client, {
+          organization_id,
+          year: currentYear,
+          accounting_entity_id,
         }),
         this.pending.all({ organization_id, store_id }),
       ]);
 
+    const uvtComplete = Boolean(uvt && !uvt.is_fallback);
     const accountingActive =
       status.fiscal_status.accounting.state !== 'INACTIVE';
     const payrollActive = status.fiscal_status.payroll.state !== 'INACTIVE';
@@ -272,13 +275,15 @@ export class FiscalConfigChecklistService {
       {
         key: 'uvt_current_year',
         label: `Valor de la UVT ${currentYear} (unidad tributaria)`,
-        complete: Boolean(uvtRow),
-        detail: uvtRow
-          ? `UVT ${currentYear} registrada: ${uvtRow.value_cop}`
-          : `No hay valor UVT registrado para ${currentYear}`,
+        complete: uvtComplete,
+        detail: !uvt
+          ? `No hay valor UVT registrado para ${currentYear}`
+          : uvt.is_fallback
+            ? `Falta la UVT ${currentYear}: se está usando la de ${uvt.year_used} (${uvt.value})`
+            : `UVT ${currentYear}: ${uvt.value}${uvt.source === 'official' ? ' (valor oficial DIAN)' : ' (valor propio de la organización)'}`,
         link_hint: 'fiscal/uvt',
         severity: 'required',
-        action: this.actionFor(Boolean(uvtRow), 'Registrar UVT', 'fiscal/uvt'),
+        action: this.actionFor(uvtComplete, 'Registrar UVT', 'fiscal/uvt'),
       },
       this.conditionalItem({
         key: 'payroll_config',

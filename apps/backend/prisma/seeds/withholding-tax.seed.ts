@@ -6,7 +6,7 @@ import { matchSystemAccount } from '../../src/common/services/data/system-accoun
 /**
  * Withholding Tax (Retención en la Fuente) Seed
  *
- * Seeds UVT values and default withholding concepts for Colombian tax compliance.
+ * Seeds the official UVT values and default withholding concepts for Colombian tax compliance.
  * Keeps legacy organization defaults with accounting_entity_id=null.
  * Entity-specific records are managed at runtime by fiscal scope services.
  */
@@ -17,39 +17,28 @@ export async function seedWithholdingTax(
   const client = prisma || getPrismaClient();
   console.log('🌱 Seeding withholding tax data...');
 
-  // ===== UVT Values =====
-  // UVT oficial DIAN: 2025 = $49.799 (Resolución DIAN 000193 de dic-2024),
-  // 2026 = $52.374 (Resolución DIAN de dic-2025).
-  const uvt_values = [
-    { year: 2025, value_cop: 49799 },
-    { year: 2026, value_cop: 52374 },
+  // ===== UVT oficial (QUI-1207) =====
+  // La heredan todas las organizaciones; `uvt_values` queda para sobrescribir.
+  const official_uvt = [
+    {
+      year: 2025,
+      value_cop: 49799,
+      source_ref: 'Resolución DIAN 000193 del 4 de diciembre de 2024',
+    },
+    {
+      year: 2026,
+      value_cop: 52374,
+      source_ref: 'Resolución DIAN 000238 del 15 de diciembre de 2025',
+    },
   ];
 
-  for (const uvt of uvt_values) {
-    const existing = await client.uvt_values.findFirst({
-      where: {
-        organization_id,
-        accounting_entity_id: null,
-        year: uvt.year,
-      },
-      select: { id: true },
+  for (const uvt of official_uvt) {
+    // `update: {}`: no pisa un valor corregido por el súper admin.
+    await client.official_uvt_values.upsert({
+      where: { year: uvt.year },
+      update: {},
+      create: { ...uvt, effective_from: new Date(Date.UTC(uvt.year, 0, 1)) },
     });
-
-    if (existing) {
-      await client.uvt_values.update({
-        where: { id: existing.id },
-        data: { value_cop: uvt.value_cop },
-      });
-    } else {
-      await client.uvt_values.create({
-        data: {
-          organization_id,
-          accounting_entity_id: null,
-          year: uvt.year,
-          value_cop: uvt.value_cop,
-        },
-      });
-    }
     console.log(`  ✅ UVT ${uvt.year}: $${uvt.value_cop.toLocaleString('es-CO')}`);
   }
 

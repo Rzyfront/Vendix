@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  resolveUvt,
+  type UvtDbClient,
+} from '@common/services/uvt-resolver';
 import { WithholdingCalculationResult } from './interfaces/withholding.interface';
 import { deriveCounterpartyType } from './withholding-classification.util';
 
@@ -9,21 +13,23 @@ export class WithholdingCalculatorService {
   constructor(private readonly prisma: StorePrismaService) {}
 
   /**
-   * Fetch the organization UVT value (COP) for a given year.
+   * UVT (COP) the organization uses in a given year: its own override, the
+   * official one, or the previous year's when the year has none (QUI-1207).
    * Shared by the calculator and the resolver so UVT lookup logic lives once.
-   * Throws WHT_UVT_NOT_FOUND when missing (existing behavior preserved).
+   * Throws WHT_UVT_NOT_FOUND only when there is no earlier value either.
    */
   async getUvtValue(
     organization_id: number,
     year: number,
-    client?: { uvt_values: { findFirst: (args: any) => any } },
+    client?: UvtDbClient,
   ): Promise<number> {
     // `client` permite pasar el `tx` de una transacción en curso: sin él la
     // consulta sale por otra conexión del pool mientras la transacción sostiene
     // locks. El `organization_id` explícito mantiene la lectura tenant-safe
     // aunque el `tx` no lleve el scoping de la extensión.
-    const uvt = await (client ?? this.prisma).uvt_values.findFirst({
-      where: { organization_id, year },
+    const uvt = await resolveUvt(client ?? this.prisma, {
+      organization_id,
+      year,
     });
 
     if (!uvt) {
@@ -41,7 +47,7 @@ export class WithholdingCalculatorService {
       );
     }
 
-    return Number(uvt.value_cop);
+    return uvt.value;
   }
 
   async calculateWithholding(params: {
