@@ -215,6 +215,14 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(canEditOrder(order, ADMIN)).toEqual({ enabled: true });
   });
 
+  it('con una atención de estación abierta no sigue en otra orden; Cancelar sí', () => {
+    const order = snapshot({ openServiceSession: true });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_SERVICE_SESSION_001' });
+    expect(canCancel(order)).toEqual({ enabled: true });
+    // Sin dinero sigue en la misma orden, que es la de la atención.
+    expect(canEditOrder(snapshot({ ...UNPAID, openServiceSession: true }), ADMIN)).toEqual({ enabled: true });
+  });
+
   it('una orden que ya continúa en otra no crea una segunda', () => {
     expect(canEditOrder(snapshot({ continues_in: { id: 9 } }), ADMIN)).toEqual({
       enabled: false, reason: 'ORD_EMPTIED_CONTINUED_001',
@@ -436,6 +444,18 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(legs[0].amount.toNumber()).toBe(5);
     expect(totals.tip_amount.toNumber()).toBe(5);
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+  });
+
+  it('contado en línea que la pasarela no devolvió: avisa cuánto devolver a mano', async () => {
+    const { service, refundFlow } = build({
+      state: 'delivered', payments: [online(10, 'partially_refunded', 110)],
+    });
+    refundFlow.completeCancellationNonCashRefunds.mockResolvedValue({ manual_payout_total: 10 });
+    const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(refundFlow.completeCancellationNonCashRefunds.mock.calls[0][2]).toEqual({
+      keepGatewayFunds: false, keepUnreturnedPending: true,
+    });
+    expect(result.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
   });
 
   describe('pago en línea anulado que el cliente paga después', () => {

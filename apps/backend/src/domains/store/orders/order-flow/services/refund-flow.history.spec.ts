@@ -696,6 +696,49 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
       });
     });
 
+    describe('contado sin ítems activos (QUI-1311)', () => {
+      const keep = { keepUnreturnedPending: true };
+      const legOf = (amount: number, unbooked = 0) => {
+        const result = resultOf(383, 802, 'wompi');
+        result.breakdown.amount = new Prisma.Decimal(amount);
+        result.leg.unbooked_amount = new Prisma.Decimal(unbooked);
+        return result;
+      };
+      beforeEach(() => {
+        mockPrisma.payments.findFirst.mockResolvedValue({
+          ...paymentOf(802, 'wompi', 'tx-1'), amount: new Prisma.Decimal(8500),
+        });
+        mockPrisma.refunds.update.mockResolvedValue({});
+        mockPaymentGateway.reversePaymentWithProcessor.mockReset();
+        mockPaymentGateway.reversePaymentWithProcessor.mockRejectedValue(new Error('Payment cannot be refunded'));
+      });
+
+      it.each([
+        ['parcial', 500, 0, 0],
+        ['completa, con una parte sin asiento', 8500, 8000, 1],
+      ])('devolución %s: queda pendiente, avisa el monto y no asienta la salida', async (_n, amount, unbooked, calls) => {
+        await expect(
+          service.completeCancellationNonCashRefunds(order, [legOf(amount, unbooked)], keep),
+        ).resolves.toEqual({ manual_payout_total: amount });
+        expect(mockPaymentGateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(calls);
+        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(1);
+        const { data } = mockPrisma.refunds.updateMany.mock.calls[0][0];
+        expect(data.state).toBe('processing');
+        expect(data.gateway_response.manual_payout_required).toBe(true);
+        expect(data.gateway_response.unbooked_amount).toBe(unbooked > 0 ? unbooked : undefined);
+        expect(eventEmitter.emit).not.toHaveBeenCalledWith('refund.completed', expect.anything());
+        expect(mockMovements.recordRefundMovement).not.toHaveBeenCalled();
+      });
+
+      it('si la pasarela sí devuelve, se cierra como completada y sin aviso', async () => {
+        mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({ status: 'succeeded', refundId: 'r', gatewayResponse: {} });
+        await expect(
+          service.completeCancellationNonCashRefunds(order, [legOf(8500)], keep),
+        ).resolves.toEqual({ manual_payout_total: 0 });
+        expect(eventEmitter.emit).toHaveBeenCalledWith('refund.completed', expect.anything());
+      });
+    });
+
     it('wompi que reversa con éxito: dispatch ya dejó completed; igual registra historial, movimiento y un solo refund.completed', async () => {
       mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(806, 'wompi', 'tx-2'));
       mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({

@@ -1923,6 +1923,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La orden ya continúa en otra orden. Agrega los ítems allí.',
   },
+  ORD_EMPTIED_SERVICE_SESSION_001: {
+    code: 'ORD_EMPTIED_SERVICE_SESSION_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle ítems, o cancela la orden.',
+  },
   ORD_EMPTIED_CREDIT_001: {
     code: 'ORD_EMPTIED_CREDIT_001',
     httpStatus: 409,

@@ -108,6 +108,7 @@ import {
   isOrderInvoiceLocked,
 } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
+import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
 import { nextPosOrderNumber } from '../utils/pos-order-number.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
@@ -5592,6 +5593,7 @@ export class OrderFlowService {
         ? {
             reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, orderId),
             undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, orderId),
+            openServiceSession: await hasOpenServiceSession(this.prisma, orderId),
             continues_in: (await findOrderLinks(this.prisma, orderId)).continues_in,
           }
         : {}),
@@ -10279,7 +10281,13 @@ export class OrderFlowService {
     if (nonCashRefunds.length > 0) {
       try {
         const outcome = await this.refundFlowService!.completeCancellationNonCashRefunds(
-          order, nonCashRefunds, { keepGatewayFunds: options.keepGatewayFunds === true },
+          order,
+          nonCashRefunds,
+          {
+            keepGatewayFunds: options.keepGatewayFunds === true,
+            // QUI-1311 — lo que la pasarela no devuelva no se da por devuelto.
+            ...(emptied ? { keepUnreturnedPending: true } : {}),
+          },
         );
         manualPayoutTotal = outcome?.manual_payout_total ?? 0;
       } catch (error) {

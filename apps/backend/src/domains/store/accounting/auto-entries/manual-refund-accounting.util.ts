@@ -28,6 +28,8 @@ export interface ManualRefundFiscalRow {
   tax_refund: Money | null;
   shipping_refund: Money | null;
   notes: string | null;
+  /** Lleva `UNBOOKED_REFUND_KEY` si parte del dinero nunca se asentó. */
+  gateway_response?: unknown;
   refund_items: {
     tax_amount: Money | null;
     order_items: { order_item_taxes: { tax_type: string | null; tax_amount: Money }[] };
@@ -42,6 +44,17 @@ export class UnexplainedRefundAmountError extends Error {
 
 const cents = (value: Money | number | null | undefined) =>
   new Prisma.Decimal(value ?? 0).times(100).toDecimalPlaces(0).toNumber();
+
+/** QUI-1311 — clave de `refunds.gateway_response`: dinero devuelto que entró sin
+ * asiento (quedó por conciliar), así que su salida tampoco se asienta. */
+export const UNBOOKED_REFUND_KEY = 'unbooked_amount';
+
+const unbookedCents = (row: ManualRefundFiscalRow): number =>
+  cents(Number((row.gateway_response as Record<string, unknown> | null)?.[UNBOOKED_REFUND_KEY] ?? 0));
+
+/** ADR-13 legs always store the tip outside `subtotal_refund`: residual = tip. */
+const isAdr13Leg = (notes: string | null | undefined): boolean =>
+  !!notes && notes.startsWith('Cancelación ADR-13;');
 
 /** Cancellation-evidence markers: legacy (`Cancelación;…`) + ADR-12 legs (`Cancelación ADR-12;…`). */
 const hasCancellationMarker = (notes: string | null | undefined): boolean =>
@@ -70,6 +83,7 @@ export function buildManualRefundFiscalPayload(
     if (residual < 0 || (residual > 0 && row.refund_items.length > 0 && tipCeiling === 0)) {
       throw new UnexplainedRefundAmountError(`refund #${row.id} has unexplained amount`);
     }
+    if (isAdr13Leg(row.notes)) return residual;
     // QUI-1293 — un reembolso por ítems que devolvió propina la guarda en
     // `amount` y fuera de `subtotal_refund`: el residuo ES la propina (el tope
     // acumulado contra `order.tip_amount` se valida abajo).
@@ -106,6 +120,12 @@ export function buildManualRefundFiscalPayload(
     throw new UnexplainedRefundAmountError('amount differs from product, tax, shipping and available tip');
   }
   if (embeddedTip) subtotal -= tip;
+  // El dinero sin asiento entró completo en el subtotal de la pierna.
+  const unbooked = unbookedCents(refund);
+  if (unbooked < 0 || unbooked > subtotal) {
+    throw new UnexplainedRefundAmountError('unbooked money exceeds the refund subtotal');
+  }
+  subtotal -= unbooked;
 
   const productRows = refund.refund_items.length > 0
     ? refund.refund_items.flatMap((item) =>
@@ -150,7 +170,7 @@ export function buildManualRefundFiscalPayload(
   }
   const refundedTotal = prior.reduce((sum, row) => sum + cents(row.amount), 0) + amount;
   return {
-    amount: amount / 100,
+    amount: (amount - unbooked) / 100,
     subtotal: subtotal / 100,
     tax_amount: (productTax + shippingTax) / 100,
     tax_breakdown: taxBreakdown,

@@ -5,8 +5,13 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
+import {
+  MANUAL_REFUND_DELIVERY_KEY,
+  ManualRefundDeliveryService,
+} from '../../accounting/auto-entries/manual-refund-delivery.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { OrderFlowService } from '../order-flow/order-flow.service';
+import { RefundPayoutChannel } from '../order-flow/dto/resolve-refund.dto';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../order-flow/services/refund-flow.service';
 import { WebhookHandlerService } from '../../payments/services/webhook-handler.service';
@@ -47,10 +52,18 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   const sessions = { assertSessionForSales: async () => undefined };
   const none = undefined;
 
+  // El asiento se corta en el motor contable: aquí importa con qué valores llega.
+  const postRefund = jest.fn(async (_payload: any) => ({ id: 1 }));
+  const delivery = new ManualRefundDeliveryService(
+    prisma,
+    { onRefundCompleted: postRefund } as any,
+    { enqueueRetry: async () => undefined, recordAttempt: async () => undefined } as any,
+    { isSubflowEnabled: async () => true } as any,
+  );
   const refundFlow = new RefundFlowService(
     prisma, events as any, new RefundCalculationService(prisma), stock as any,
     settings as any, {} as any, {} as any, {} as any, {} as any, {} as any,
-    {} as any, {} as any, {} as any, none, none, none, history,
+    {} as any, {} as any, delivery, none, none, none, history,
   );
   const orderFlow = new OrderFlowService(
     prisma, events as any, settings as any, sessions as any, {} as any, stock as any,
@@ -374,11 +387,30 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(order.state).toBe('cancelled');
     expect(
       order.refunds.map((r) => [Number(r.amount), Number(r.tax_refund), Number(r.shipping_refund), r.state]),
-    ).toEqual([[PRICE, 0, 0, 'completed']]);
-    const completed = events.emit.mock.calls.filter(([name]) => name === 'refund.completed');
-    expect(completed).toHaveLength(1);
-    expect(completed[0][1]).toMatchObject({ amount: 0, subtotal: 0, accounting_delivery: 'not_booked' });
+    ).toEqual([[PRICE, 0, 0, 'processing']]);
+    // La pasarela no lo devolvió: se avisa y queda pendiente, sin asiento.
+    expect(events.emit.mock.calls.filter(([name]) => name === 'refund.completed')).toHaveLength(0);
+    const [done] = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<any>[];
+    expect(done.value.warnings).toEqual([expect.stringContaining('Devuélvelo a mano')]);
+    expect(await payByHand(orderId, order.refunds[0].id)).toEqual([]);
   });
+
+  /** La tienda devuelve el dinero y pulsa «Resolver manualmente»: lo que se asienta. */
+  async function payByHand(orderId: number, refundId: number) {
+    postRefund.mockClear();
+    await asStaff(() =>
+      refundFlow.manuallyResolveRefund(
+        orderId, refundId, 'completed', 'Devuelto por transferencia', userId,
+        `manual-${run}-${refundId}`, RefundPayoutChannel.BANK_TRANSFER,
+      ),
+    );
+    expect((await db.refunds.findUniqueOrThrow({ where: { id: refundId } })).state).toBe('completed');
+    const delivery = await db.accounting_entry_failures.findFirstOrThrow({
+      where: { handler_key: MANUAL_REFUND_DELIVERY_KEY, source_id: refundId },
+    });
+    expect(delivery.resolved_at).not.toBeNull();
+    return postRefund.mock.calls.map(([payload]) => payload);
+  }
 
   const emitted = (event: string) =>
     events.emit.mock.calls
@@ -431,7 +463,20 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
       const order = await snapshot(orderId);
       expect(order.state).toBe('cancelled');
-      expect(order.refunds.map((r) => [Number(r.amount), r.state])).toEqual([[PRICE + shipping, 'completed']]);
+      expect(order.refunds.map((r) => [Number(r.amount), r.state])).toEqual([
+        [PRICE + shipping, online ? 'processing' : 'completed'],
+      ]);
+      if (online) {
+        // Pendiente hasta devolverlo a mano; ahí sale por lo mismo que entró.
+        expect(emitted('refund.completed')).toHaveLength(0);
+        const posted = await payByHand(orderId, order.refunds[0].id);
+        expect(posted).toEqual(
+          shipping > 0
+            ? [expect.objectContaining({ amount: shipping, subtotal: 0, shipping, tax_amount: 0, tip_amount: 0 })]
+            : [],
+        );
+        return;
+      }
       const completed = emitted('refund.completed');
       expect(completed).toHaveLength(1);
       expect(completed[0]).toMatchObject({ amount: shipping, shipping, tax: 0 });

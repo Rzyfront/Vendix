@@ -108,6 +108,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   reopenInvoiceBlock?: 'issued' | 'draft' | null;
   /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
   continues_in?: { id: number } | null;
+  /** QUI-1311 — resuelto por el llamador (`hasOpenServiceSession`). */
+  openServiceSession?: boolean;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -696,7 +698,12 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   }
   // Con dinero o un cobro en línea la venta sigue en otra orden: la factura y la remisión de esta
   // se quedan con ella.
-  if (continuesInNewOrder(order.payments)) return { enabled: true };
+  if (continuesInNewOrder(order.payments)) {
+    // La atención abierta seguiría apuntando a esta orden y cobraría sin lo nuevo.
+    return order.openServiceSession
+      ? { enabled: false, reason: ErrorCodes.ORD_EMPTIED_SERVICE_SESSION_001.code }
+      : { enabled: true };
+  }
   if (order.reopenInvoiceBlock === 'issued') {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
   }

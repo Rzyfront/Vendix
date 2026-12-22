@@ -33,6 +33,7 @@ import {
   hasUndeliveredDispatchNote,
   UNDELIVERED_DISPATCH_NOTE_WHERE,
 } from './utils/undelivered-dispatch-note.util';
+import { hasOpenServiceSession } from './utils/open-service-session.util';
 import { findUncreditedInvoices } from './utils/uncredited-invoices.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
@@ -2683,6 +2684,7 @@ export class OrdersService {
           continues_in: links.continues_in,
           reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, id),
           undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
+          openServiceSession: await hasOpenServiceSession(this.prisma, id),
         }
       : {};
     // La confirmación de «Cancelar» avisa cuánto falta por acreditar.

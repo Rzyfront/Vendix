@@ -73,6 +73,7 @@ import {
 } from '../shared/emptied-order.util';
 import { findReopenInvoiceBlock } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
+import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -2517,7 +2518,7 @@ export class OrderItemChangesService {
     if (isCreditSaleWithAbono(order)) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_CREDIT_PAID_001);
     }
-    const [refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote, links] = await Promise.all([
+    const [refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote, openServiceSession, links] = await Promise.all([
       db.refunds.findMany({
         where: { order_id: order.id },
         select: { state: true, amount: true, payment_id: true },
@@ -2525,11 +2526,12 @@ export class OrderItemChangesService {
       db.lodging_folios.findFirst({ where: { order_id: order.id }, select: { id: true } }),
       findReopenInvoiceBlock(db, order.id),
       hasUndeliveredDispatchNote(db, order.id),
+      hasOpenServiceSession(db, order.id),
       findOrderLinks(db, order.id),
     ]);
     const snapshot: OrderActionSnapshot = {
       ...order, refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote,
-      continues_in: links.continues_in,
+      openServiceSession, continues_in: links.continues_in,
     };
     const verdict = canReopenEmptiedOrder(snapshot);
     if (!verdict.enabled) {

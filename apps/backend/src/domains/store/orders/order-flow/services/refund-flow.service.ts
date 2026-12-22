@@ -73,6 +73,7 @@ import {
   MANUAL_REFUND_DELIVERY_SOURCE,
   type ManualRefundDeliveryPayload,
 } from '../../../accounting/auto-entries/manual-refund-delivery.service';
+import { UNBOOKED_REFUND_KEY } from '../../../accounting/auto-entries/manual-refund-accounting.util';
 import {
   resolveEffectiveRefundChannel,
   awaitsExternalReversal,
@@ -204,6 +205,13 @@ export function selectRefundableLegs<T extends RefundLeg>(
         belongsToSale(p),
     )
     .sort((a, b) => a.id - b.id);
+}
+
+/** QUI-1311 — dinero de la pierna que nunca se asentó, guardado en el reembolso
+ * para que su cierre manual (`ManualRefundDeliveryService`) no lo asiente. */
+function unbookedSnapshot(leg: CancellationPendingLeg) {
+  const unbooked = Number(leg.unbooked_amount ?? 0);
+  return unbooked > 0 ? { gateway_response: { [UNBOOKED_REFUND_KEY]: unbooked } } : {};
 }
 
 /**
@@ -685,6 +693,8 @@ export class RefundFlowService {
           notes: `Cancelación ADR-13; pierna ${leg.method_label}`,
           refund_method: 'original_payment',
           refund_transaction_id: refundTransactionId,
+          // QUI-1311 — si se cierra a mano, el asiento sale sin esta parte.
+          ...unbookedSnapshot(leg),
           state: 'processing',
           processed_by_user_id: RequestContextService.getUserId(),
           requested_at: new Date(),
@@ -795,8 +805,9 @@ export class RefundFlowService {
    * "en todo caso que se complete"). Per leg: API-reversible gateway →
    * attempt `dispatchRefundProcessor` first; whatever the outcome the refund
    * ends `completed` (a gateway failure is audited + warned so the merchant
-   * returns the money on its own). QUI-1287 exception: on a CREDIT sale a
-   * reversal the gateway did not complete stays `processing` until somebody
+   * returns the money on its own). Exception: on a CREDIT sale (QUI-1287) or an
+   * order without active items (QUI-1311, `keepUnreturnedPending`) a reversal
+   * the gateway did not complete stays `processing` until somebody
    * returns the money and closes it (`manuallyResolveRefund`, which owns the
    * history, cash and accounting effects). Then `refund_resolved` history, the
    * non-cash cash-ledger counter-movement, wallet credit (store_credit) and a
@@ -806,7 +817,7 @@ export class RefundFlowService {
   async completeCancellationNonCashRefunds(
     order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     results: CancellationLegRefundResult[],
-    options: { keepGatewayFunds?: boolean } = {},
+    options: { keepGatewayFunds?: boolean; keepUnreturnedPending?: boolean } = {},
   ): Promise<{ manual_payout_total: number }> {
     let manual = new Prisma.Decimal(0);
     for (const result of results) {
@@ -832,7 +843,7 @@ export class RefundFlowService {
   private async completeCancellationNonCashLeg(
     order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     result: CancellationLegRefundResult,
-    options: { keepGatewayFunds?: boolean } = {},
+    options: { keepGatewayFunds?: boolean; keepUnreturnedPending?: boolean } = {},
   ): Promise<'manual_payout' | void> {
     const { refund, breakdown, leg } = result;
     const userId = RequestContextService.getUserId();
@@ -893,7 +904,7 @@ export class RefundFlowService {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
       if (!gatewayOk) {
-        const staysPending = order.payment_form === '2';
+        const staysPending = order.payment_form === '2' || options.keepUnreturnedPending === true;
         this.logger.warn(
           `Order #${order.id}: gateway reversal of refund #${refund.id} (payment #${payment.id}, ${methodType}) did not complete` +
             `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund ${staysPending ? 'left pending' : 'closed anyway'} — the merchant must return the money manually`,
@@ -916,6 +927,7 @@ export class RefundFlowService {
               gateway_response: {
                 manual_payout_required: true,
                 message: gatewayMessage ?? null,
+                ...unbookedSnapshot(leg).gateway_response,
               },
               updated_at: new Date(),
             },

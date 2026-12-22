@@ -209,6 +209,7 @@ describe('OrderItemChangesService (QUI-650)', () => {
       ctx.db.lodging_folios = { findFirst: jest.fn().mockResolvedValue(null) };
       ctx.db.invoices = { findMany: jest.fn().mockResolvedValue(invoice ? [invoice] : []) };
       ctx.db.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.service_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
       ctx.db.table_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
       // Base mínima con dos órdenes: la nueva existe desde que se crea.
       const links: any[] = [];
@@ -351,6 +352,15 @@ describe('OrderItemChangesService (QUI-650)', () => {
       await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
         errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',
       });
+    });
+
+    it('con una atención de estación abierta no se crea la orden nueva', async () => {
+      const ctx = emptied();
+      ctx.db.service_sessions.findFirst.mockResolvedValue({ id: 5 });
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_SERVICE_SESSION_001' });
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
     });
 
     it('una orden terminal con ítems vigentes sigue sin poder modificarse', async () => {

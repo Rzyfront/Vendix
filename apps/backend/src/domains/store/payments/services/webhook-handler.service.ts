@@ -45,6 +45,7 @@ import {
   type GatewayTablePaymentEvent,
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
 import { getSettledOrderAmount } from './payment-validator.service';
 import { syncOrderBalanceFromPayments } from '../utils/order-balance-sync.util';
 import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
@@ -856,8 +857,16 @@ export class WebhookHandlerService {
   ): Promise<void> {
     try {
       const client = this.prisma.withoutScope();
-      const order = await client.orders.findUnique({ where: { id: orderId } });
+      const order = await client.orders.findUnique({
+        where: { id: orderId },
+        include: {
+          order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+        },
+      });
       if (!order || order.active_financial_split_id) return;
+      // QUI-1311 — una orden sin ítems activos no se cierra sola: la persona
+      // elige entre cancelarla y seguir vendiendo.
+      if (isEmptiedOrder(order)) return;
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }

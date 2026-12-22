@@ -65,6 +65,45 @@ describe('manual refund fiscal reconstruction', () => {
     expect(result).toEqual(expect.objectContaining({ subtotal: 100, tip_amount: 10 }));
   });
 
+  describe('QUI-1311 — pierna ADR-13 pendiente que se cierra a mano', () => {
+    const leg = (overrides: Record<string, unknown>) =>
+      refund({ tax_refund: D(0), notes: 'Cancelación ADR-13; pierna pago #7 (wompi)', ...overrides });
+
+    it('asienta solo lo que había entrado a los libros', () => {
+      const row = leg({
+        amount: D(8012), subtotal_refund: D(8000), shipping_refund: D(12),
+        gateway_response: { manual_payout_required: true, unbooked_amount: 8000 },
+      });
+      expect(buildManualRefundFiscalPayload(order(), row, [])).toEqual(
+        expect.objectContaining({ amount: 12, subtotal: 0, shipping: 12, tip_amount: 0 }),
+      );
+    });
+
+    it('si nada se asentó, no queda nada por reversar', () => {
+      const row = leg({
+        amount: D(8000), subtotal_refund: D(8000), shipping_refund: D(0),
+        gateway_response: { unbooked_amount: 8000 },
+      });
+      expect(buildManualRefundFiscalPayload(order(), row, [])).toEqual(
+        expect.objectContaining({ amount: 0, subtotal: 0 }),
+      );
+    });
+
+    it('la propina devuelta sale de su pasivo', () => {
+      const row = leg({ amount: D(22), subtotal_refund: D(0), shipping_refund: D(12) });
+      expect(buildManualRefundFiscalPayload(order(), row, [])).toEqual(
+        expect.objectContaining({ amount: 22, subtotal: 0, shipping: 12, tip_amount: 10 }),
+      );
+    });
+
+    it('no acepta más dinero sin asiento que el devuelto', () => {
+      const row = leg({
+        amount: D(100), subtotal_refund: D(100), shipping_refund: D(0), gateway_response: { unbooked_amount: 101 },
+      });
+      expect(() => buildManualRefundFiscalPayload(order(), row, [])).toThrow(/unbooked money/);
+    });
+  });
+
   describe('QUI-1293 — reembolso por ítems que devolvió propina', () => {
     const itemRow = (overrides: Record<string, unknown> = {}) =>
       refund({
