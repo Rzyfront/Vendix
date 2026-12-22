@@ -43,6 +43,7 @@ export interface OrderCancellationPolicy {
     | 'ORD_CANCEL_OPEN_TABLE_001'
     | 'ORD_EMPTIED_REFUND_PENDING_001'
     | 'ORD_EMPTIED_DISPATCH_PENDING_001'
+    | 'ORD_RESERVATION_LOCKED_001'
     | null;
 }
 

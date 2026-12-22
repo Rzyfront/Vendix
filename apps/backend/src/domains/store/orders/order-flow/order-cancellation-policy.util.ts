@@ -6,7 +6,8 @@ export type CancellationBlockerCode =
   | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
   | 'ORD_CANCEL_OPEN_TABLE_001'
   | 'ORD_EMPTIED_REFUND_PENDING_001'
-  | 'ORD_EMPTIED_DISPATCH_PENDING_001';
+  | 'ORD_EMPTIED_DISPATCH_PENDING_001'
+  | 'ORD_RESERVATION_LOCKED_001';
 
 /** Structural snapshot: callers must load lines and payment-method relations. */
 export interface OrderCancellationSnapshot {

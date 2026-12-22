@@ -29,7 +29,10 @@ import {
   findReopenInvoiceBlock,
   isOrderInvoiceLocked,
 } from './utils/invoice-lock.util';
-import { hasUndeliveredDispatchNote } from './utils/undelivered-dispatch-note.util';
+import {
+  hasUndeliveredDispatchNote,
+  UNDELIVERED_DISPATCH_NOTE_WHERE,
+} from './utils/undelivered-dispatch-note.util';
 import { findUncreditedInvoices } from './utils/uncredited-invoices.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
@@ -118,6 +121,7 @@ import {
 import { OrderFlowService } from './order-flow/order-flow.service';
 import {
   getOrderCancellationPolicy,
+  type OrderCancellationPolicy,
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
 import {
@@ -128,6 +132,7 @@ import {
   canPay,
   canCancelPaymentAsRole,
   canCancel,
+  getEmptiedCancelBlocker,
   canAssignShipping,
   canConfirmDelivery,
   canRefund,
@@ -392,6 +397,12 @@ interface LodgingOrderProjection {
     } | null;
   } | null;
 }
+
+/** QUI-1311 — datos de una orden vaciada que deciden si se puede cancelar. */
+type EmptiedCancelFacts = Pick<
+  OrderActionSnapshot,
+  'refunds' | 'undeliveredDispatchNote' | 'lodging_folio'
+>;
 
 @Injectable()
 export class OrdersService {
@@ -1668,6 +1679,7 @@ export class OrdersService {
           // A state such as processing alone cannot prove cancellation is safe.
           payments: {
             select: {
+              id: true,
               state: true,
               transaction_id: true,
               // QUI-1314 — saldo por cobrar de la fila (`pending_balance`).
@@ -1736,9 +1748,14 @@ export class OrdersService {
       this.prisma.orders.count({ where }),
     ]);
 
+    const emptiedFacts = await this.loadEmptiedCancelFacts(orders);
+
     return {
       data: orders.map((order) => {
-        const cancellation_policy = getOrderCancellationPolicy(order);
+        const cancellation_policy = this.listCancellationPolicy(
+          order,
+          emptiedFacts.get(order.id),
+        );
         // The minimal payment projection is policy input, not a partial
         // Payment[] response that consumers could mistake for receipt data.
         const completedRefundTotal = (order.refunds ?? []).reduce(
@@ -1766,6 +1783,54 @@ export class OrdersService {
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  /**
+   * QUI-1311 — lo que `cancelOrder` revisa en una orden sin ítems activos y la
+   * fila no trae. Una consulta por dato para toda la página, y ninguna si no
+   * hay órdenes vaciadas.
+   */
+  private async loadEmptiedCancelFacts(
+    orders: ReadonlyArray<Parameters<typeof isEmptiedOrder>[0] & { id: number }>,
+  ) {
+    const ids = orders.filter((order) => isEmptiedOrder(order)).map((order) => order.id);
+    if (ids.length === 0) return new Map<number, EmptiedCancelFacts>();
+    const [refunds, notes, folios] = await Promise.all([
+      this.prisma.refunds.findMany({
+        where: { order_id: { in: ids } },
+        select: { order_id: true, state: true, amount: true, payment_id: true },
+      }),
+      this.prisma.dispatch_notes.findMany({
+        where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
+        select: { order_id: true },
+      }),
+      this.prisma.lodging_folios.findMany({
+        where: { order_id: { in: ids } },
+        select: { id: true, order_id: true },
+      }),
+    ]);
+    return new Map<number, EmptiedCancelFacts>(
+      ids.map((id) => [
+        id,
+        {
+          refunds: refunds.filter((refund) => refund.order_id === id),
+          undeliveredDispatchNote: notes.some((note) => note.order_id === id),
+          lodging_folio: folios.find((folio) => folio.order_id === id) ?? null,
+        },
+      ]),
+    );
+  }
+
+  /** Política de la fila: en una orden vaciada, la misma respuesta que `cancelOrder`. */
+  private listCancellationPolicy(
+    order: OrderActionSnapshot,
+    facts: EmptiedCancelFacts | undefined,
+  ): OrderCancellationPolicy {
+    if (!facts) return getOrderCancellationPolicy(order);
+    const snapshot = { ...order, ...facts };
+    const policy = getOrderCancellationPolicy(snapshot);
+    const blocker = getEmptiedCancelBlocker(snapshot);
+    return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */

@@ -1,4 +1,11 @@
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+
+/** Remisión de salida que todavía se puede entregar. */
+export const UNDELIVERED_DISPATCH_NOTE_WHERE = {
+  direction: 'outbound',
+  status: { in: ['draft', 'confirmed'] },
+} satisfies Prisma.dispatch_notesWhereInput;
 
 /**
  * QUI-1311 — ¿la orden tiene una remisión de salida sin entregar? Esté o no en
@@ -13,11 +20,7 @@ export async function hasUndeliveredDispatchNote(
   orderId: number,
 ): Promise<boolean> {
   const note = await prisma.dispatch_notes.findFirst({
-    where: {
-      order_id: orderId,
-      direction: 'outbound',
-      status: { in: ['draft', 'confirmed'] },
-    },
+    where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: orderId },
     select: { id: true },
   });
   return note != null;
