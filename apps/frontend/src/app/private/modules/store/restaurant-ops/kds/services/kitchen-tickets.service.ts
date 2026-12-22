@@ -21,6 +21,8 @@ export interface FireOrderItemsResult {
   kitchen_ticket_id: number;
   /** One ticket per KDS station; primary first. */
   kitchen_ticket_ids?: number[];
+  /** Líneas que de verdad fueron a cocina; el backend omite, p. ej., las producidas por lotes. */
+  fired_item_ids?: number[];
   cogs_total: number;
   order_id: number;
   ticket?: KitchenTicket;
