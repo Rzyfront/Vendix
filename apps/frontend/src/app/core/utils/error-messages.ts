@@ -370,7 +370,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ORD_EMPTIED_NO_ITEMS_001:
     'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones. Cancélala para anular la deuda.',
   ORD_EMPTIED_CONTINUED_001:
-    'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí.',
+    'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí. Si esa orden está cancelada, reactívala primero.',
   ORD_EMPTIED_CREDIT_001:
     'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
