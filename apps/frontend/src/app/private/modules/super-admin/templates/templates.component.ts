@@ -2,7 +2,7 @@ import {Component, OnInit, OnDestroy, signal, DestroyRef, inject} from '@angular
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { RouterModule } from '@angular/router';
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 
 import {
@@ -25,7 +25,7 @@ import {
 // Import shared components
 import {
   ModalComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ButtonComponent,
   DialogService,
@@ -46,13 +46,12 @@ import './templates.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
     ReactiveFormsModule,
     TemplateStatsComponent,
     EmptyStateComponent,
     TemplateCreateModalComponent,
     TemplateEditModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     IconComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
@@ -66,56 +65,44 @@ import './templates.component.css';
 
       <!-- Templates List -->
       <div class="bg-surface rounded-card shadow-card border border-border">
-        <div class="px-6 py-4 border-b border-border">
-          <div
-            class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
-          >
-            <div class="flex-1 min-w-0">
-              <h2 class="text-lg font-semibold text-text-primary">
-                All Templates ({{ pagination.total }})
-              </h2>
-            </div>
-
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-            >
-              <app-inputsearch
-                class="w-full sm:w-64"
+        <app-list-search-bar
+          offset="none"
+          label="Plantillas"
+          [total]="pagination.total"
+          itemsName="plantillas"
+          placeholder="Search templates..."
+          [debounceTime]="1000"
+          (searchChange)="onSearchChange($event)"
+          [showOptions]="false"
+        >
+            <div class="flex gap-2 items-center">
+              <app-button
+                variant="outline"
                 size="sm"
-                placeholder="Search templates..."
-                [debounceTime]="1000"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <div class="flex gap-2 items-center">
-                <app-button
-                  variant="outline"
-                  size="sm"
-                  (clicked)="refreshTemplates()"
-                  [disabled]="isLoading()"
-                  title="Refresh"
-                >
-                  <app-icon name="refresh" [size]="16" slot="icon" ></app-icon>
-                </app-button>
-                <app-button
-                  variant="primary"
-                  size="sm"
-                  (clicked)="openCreateTemplateModal()"
-                  title="New Template"
-                >
-                  <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
-                  <span class="hidden sm:inline">New Template</span>
-                </app-button>
-              </div>
+                (clicked)="refreshTemplates()"
+                [disabled]="isLoading()"
+                title="Refresh"
+              >
+                <app-icon name="refresh" [size]="16" slot="icon" ></app-icon>
+              </app-button>
+              <app-button
+                variant="primary"
+                size="sm"
+                (clicked)="openCreateTemplateModal()"
+                title="New Template"
+              >
+                <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
+                <span class="hidden sm:inline">New Template</span>
+              </app-button>
             </div>
 
-            <div class="flex items-center gap-2 mt-2 sm:mt-0">
-              <span class="text-sm text-text-secondary">
-                Page {{ pagination.page }} of {{ pagination.totalPages }}
-              </span>
-            </div>
+
+          <div class="hidden whitespace-nowrap md:block">
+            <span class="text-sm text-text-secondary">
+              Page {{ pagination.page }} of {{ pagination.totalPages }}
+            </span>
           </div>
-        </div>
+        </app-list-search-bar>
 
         <!-- Loading State -->
         @if (isLoading()) {
