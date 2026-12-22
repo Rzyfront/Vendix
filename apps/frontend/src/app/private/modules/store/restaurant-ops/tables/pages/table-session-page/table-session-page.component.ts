@@ -555,8 +555,10 @@ export class TableSessionPageComponent implements OnInit {
   /**
    * «Pagada» en pantalla. `paid_at` sobrevive a un pago anulado: si ya no hay
    * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
+   * Un pago en línea completo no deja `paid_at`: manda el saldo.
    */
   readonly showsAsPaid = computed(() => {
+    if (this.isAccountSettled()) return true;
     if (!this.isPaid() || this.pendingBalance() > 0) return false;
     const order = this.session()?.order;
     return this.hasFinancialSplit()

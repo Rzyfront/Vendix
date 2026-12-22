@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { staleTableOrderId } from '../tables/utils/table-charge-guard.util';
 import { OpenOrderPromotionService } from '../promotions/open-order-promotion.service';
 
 /**
@@ -278,6 +279,50 @@ describe('Cuenta de mesa con promoción de producto', () => {
     expect(data.grand_total).toBe(116800);
     expect(data).toMatchObject({ tip_amount: 5000, tip_type: 'fixed', tip_waiter_id: 8 });
     expect(result.tableBalanceDue).toBe(56800);
+  });
+
+  describe('QUI-1343: el monto cobrado es el que mostró la pantalla', () => {
+    const openCheck = (grand_total: number, order: any = {}) =>
+      tx.table_sessions.findUnique.mockResolvedValue({
+        id: 5, store_id: 105, closed_at: null, order_id: ORDER_ID,
+        order: { id: ORDER_ID, store_id: 105, customer_id: null, grand_total, ...order },
+      });
+
+    it.each([
+      ['primer cobro', 0, 111800, 129800],
+      ['saldo restante', 60000, 51800, 69800],
+    ])('la promoción venció (%s): 409 con el monto nuevo, sin registrar otro', async (_case, paid, shown, owed) => {
+      await openAccount().repriceInTx(tx, ORDER_ID); // la pantalla muestra 111.800
+      openCheck(111800);
+      tx.payments = {
+        findMany: jest.fn().mockResolvedValue(
+          paid ? [{ id: 1, state: 'succeeded', amount: paid, withheld_amount: 0 }] : [],
+        ),
+      };
+      engine.quoteDiscounts.mockResolvedValue({ total_discount: 0, items: [], applied_promotions: [] });
+      const error = await charge(payments(), { expected_amount_due: shown }).catch((e: any) => e);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(error.getResponse().details).toEqual({ balance_due: owed });
+      expect(staleTableOrderId(error)).toBe(ORDER_ID);
+      expect(ordersUpdate).not.toHaveBeenCalled();
+
+      // Con el total ya actualizado, el reintento cobra: no queda en bucle.
+      openCheck(129800);
+      await charge(payments(), { expected_amount_due: owed });
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(129800);
+    });
+
+    it('la propina nueva no cuenta como cambio del saldo', async () => {
+      openCheck(111800);
+      await charge(payments(), { expected_amount_due: 111800, tip_amount: 5000, tip_type: 'fixed', tip_value: 5000 });
+      expect(ordersUpdate.mock.calls[0][0].data.grand_total).toBe(116800);
+    });
+
+    it('cotiza con el cliente de la cuenta, igual que lo mostrado', async () => {
+      openCheck(111800, { customer_id: 44 });
+      await charge(payments(), { expected_amount_due: 111800 });
+      expect(engine.quoteDiscounts.mock.calls[0][0].customer_id).toBe(44);
+    });
   });
 
   // Hotfix G — la nota del carrito escrita al cobrar la mesa llega a

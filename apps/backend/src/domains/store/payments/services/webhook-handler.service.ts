@@ -275,7 +275,12 @@ export class WebhookHandlerService {
     transactionId: string,
     status: string,
     gatewayResponse: any,
-    options?: { matchedPayment?: any; extraUpdate?: Record<string, any> },
+    options?: {
+      matchedPayment?: any;
+      extraUpdate?: Record<string, any>;
+      /** What the gateway says it really charged. */
+      chargedAmount?: number;
+    },
   ): Promise<WebhookPaymentTransition> {
     const client = this.prisma.withoutScope();
     const initial = options?.matchedPayment ??
@@ -364,15 +369,20 @@ export class WebhookHandlerService {
           ...(gatewayResponse && typeof gatewayResponse === 'object' ? gatewayResponse : { gateway_event: gatewayResponse }),
           financial_request: (prior as any)?.financial_request,
         } : gatewayResponse;
+        const chargedAmount = approved && !posReservedPayment
+          ? await this.tableAmountToCorrect(tx, order.store_id, payment, options?.chargedAmount)
+          : null;
         const cas = await tx.payments.updateMany({
           where: { id: payment.id, order_id: order.id,
             state: lateApproval ? payment.state : { notIn: [...PAYMENT_TERMINAL_STATES] } },
           data: { state: status, gateway_response: response, updated_at: new Date(),
-            ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}) },
+            ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}),
+            ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
         if (cas.count === 0) return base;
         if (approved && !lateApproval && locked.state === 'draft') {
-          await this.settleOpenTableCheck(tx, order.store_id, payment, response);
+          await this.settleOpenTableCheck(tx, order.store_id,
+            chargedAmount != null ? { ...payment, amount: chargedAmount } : payment, response);
         }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
           // An adopted table/order was promoted before this attempt. A declined
@@ -421,6 +431,30 @@ export class WebhookHandlerService {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, false);
     }
     return result;
+  }
+
+  /**
+   * QUI-1343 — a table check may grow between opening the online payment and
+   * paying it. The money that counts is what the gateway charged: returns it
+   * when the payment row says something else, or null when nothing changes.
+   */
+  private async tableAmountToCorrect(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    payment: { id: number; order_id: number; amount: unknown; financial_account_id?: number | null },
+    charged: number | undefined,
+  ): Promise<number | null> {
+    if (charged == null || !(charged > 0) || payment.financial_account_id) return null;
+    if (Math.round(charged * 100) === Math.round(Number(payment.amount) * 100)) return null;
+    const session = await tx.table_sessions.findFirst({
+      where: { store_id: storeId, order_id: payment.order_id },
+      select: { id: true },
+    });
+    if (!session) return null;
+    this.logger.warn(
+      `Payment ${payment.id}: the gateway charged ${charged}, the row had ${Number(payment.amount)}; recording what was charged`,
+    );
+    return charged;
   }
 
   /**
@@ -1489,6 +1523,8 @@ export class WebhookHandlerService {
       matchedPayment: payment,
       extraUpdate:
         Object.keys(extraUpdate).length > 0 ? extraUpdate : undefined,
+      chargedAmount:
+        txn?.amount_in_cents != null ? Number(txn.amount_in_cents) / 100 : undefined,
     });
   }
 

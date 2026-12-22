@@ -1603,18 +1603,35 @@ export class EcommerceTablesService {
         wompiConfig,
       );
 
-      // Reuse reference if one was already issued for this order so
-      // the Widget reuses the same pending transaction instead of
-      // orphaning the previous one.
-      const existingPayment = await this.prisma.payments.findFirst({
-        where: { order_id: session.order_id },
+      // QUI-1343 — a reference belongs to ONE amount: reuse it only while its
+      // Wompi payment is pending for the same amount. If the check grew, a new
+      // payment is created, so what is registered is what the widget charges.
+      const pendingOnline = await this.prisma.payments.findMany({
+        where: {
+          order_id: session.order_id,
+          state: 'pending',
+          financial_account_id: null,
+          gateway_reference: { not: null },
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        },
+        select: { id: true, amount: true, gateway_reference: true },
         orderBy: { created_at: 'desc' },
       });
+      const reusable = pendingOnline.find(
+        (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
+      );
+      await this.assertNoOverlappingWompiCharge(
+        client,
+        pendingOnline.filter((p) => p.id !== reusable?.id),
+        amount,
+        balanceDue,
+        currencyCode,
+      );
       let reference: string;
       let paymentId: number;
-      if (existingPayment?.gateway_reference) {
-        reference = existingPayment.gateway_reference;
-        paymentId = existingPayment.id;
+      if (reusable?.gateway_reference) {
+        reference = reusable.gateway_reference;
+        paymentId = reusable.id;
       } else {
         reference = `vendix_${store_id}_${session.order_id}_${Date.now()}`;
         const created = await this.prisma.payments.create({
@@ -1677,6 +1694,40 @@ export class EcommerceTablesService {
   }
 
   /**
+   * QUI-1343 — another online payment of this check may still be in progress at
+   * Wompi (PSE, for example). If both together exceed what is owed, the diner
+   * would pay twice. An attempt that never reached Wompi blocks nothing.
+   */
+  private async assertNoOverlappingWompiCharge(
+    client: WompiClient,
+    others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
+    amount: number,
+    balanceDue: number,
+    currency: string,
+  ): Promise<void> {
+    let inProgress = 0;
+    for (const other of others) {
+      try {
+        const found = await client.getTransactionsByReference(other.gateway_reference!);
+        const live = (found?.data ?? []).find((t) =>
+          ['PENDING', 'APPROVED'].includes(String(t.status)),
+        );
+        if (live) inProgress += Number(live.amount_in_cents ?? Number(other.amount) * 100) / 100;
+      } catch (err) {
+        this.logger.warn(
+          `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
+        `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+      );
+    }
+  }
+
+  /**
    * Force-confirms a Wompi payment registered via `payTable` by polling
    * the Wompi API for the transaction state. Mirrors
    * `CheckoutService.confirmWompiPayment` so the diner's return from
@@ -1734,7 +1785,7 @@ export class EcommerceTablesService {
       );
     }
 
-    const pushConfirmed = (state: string) =>
+    const pushConfirmed = (state: string, amount = Number(payment.amount)) =>
       this.sseService.push(store_id, {
         id: Date.now(),
         type: 'payment.confirmed',
@@ -1743,7 +1794,7 @@ export class EcommerceTablesService {
         data: {
           table_session_id: session.id,
           payment_id: payment.id,
-          amount: Number(payment.amount),
+          amount,
           method: 'wompi',
           state,
         },
@@ -1859,7 +1910,7 @@ export class EcommerceTablesService {
     await this.webhookHandler.applyWompiTransaction(txn);
     const finalPayment = await this.prisma.payments.findUnique({
       where: { id: payment.id },
-      select: { state: true, transaction_id: true },
+      select: { state: true, transaction_id: true, amount: true },
     });
     const finalOrder = await this.prisma.orders.findFirst({
       where: { id: payment.order_id },
@@ -1869,19 +1920,21 @@ export class EcommerceTablesService {
     // Terminal success → post-commit diner push + staff notification.
     const finalState = finalPayment?.state ?? payment.state;
     if (finalState === 'succeeded' || finalState === 'captured') {
-      pushConfirmed(finalState);
+      // The row now holds what Wompi really charged.
+      const paidAmount = Number(finalPayment?.amount ?? payment.amount);
+      pushConfirmed(finalState, paidAmount);
       await this.notificationsService.createAndBroadcast(
         store_id,
         'table_payment_confirmed',
         'Pago confirmado de mesa',
-        `Mesa ${table.name} — wompi — ${this.formatMoney(Number(payment.amount))}`,
+        `Mesa ${table.name} — wompi — ${this.formatMoney(paidAmount)}`,
         {
           table_id: table.id,
           table_name: table.name,
           table_session_id: session.id,
           payment_id: payment.id,
           method_type: 'wompi',
-          amount: Number(payment.amount),
+          amount: paidAmount,
         },
       );
     }

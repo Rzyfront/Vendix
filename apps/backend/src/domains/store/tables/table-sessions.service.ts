@@ -1628,12 +1628,39 @@ export class TableSessionsService {
    */
   private async repriceOpenAccountAfterItemChange(
     orderId: number,
+    opts: { fromPayments?: boolean } = {},
   ): Promise<void> {
     const promotion = this.openOrderPromotion;
     if (!promotion) return;
     try {
       await this.prisma.$transaction(
         async (tx: any) => {
+          if (opts.fromPayments) {
+            await tx.$queryRaw`
+              SELECT id FROM orders
+              WHERE id = ${orderId} AND store_id = ${RequestContextService.getStoreId()}
+              FOR UPDATE
+            `;
+            // Otro equipo pudo cobrarla o dividirla mientras tanto.
+            const current = await tx.orders.findFirst({
+              where: { id: orderId },
+              select: {
+                grand_total: true,
+                payment_form: true,
+                active_financial_split_id: true,
+                payments: { select: { state: true, amount: true, withheld_amount: true } },
+              },
+            });
+            if (
+              !current ||
+              current.payment_form === '2' ||
+              current.active_financial_split_id != null ||
+              (hasSettledLinePayment(current.payments) &&
+                orderBalanceDue(current.grand_total, current.payments) <= 0.01)
+            ) {
+              return;
+            }
+          }
           const before = await tx.orders.findFirst({
             where: { id: orderId },
             select: {
@@ -1677,6 +1704,7 @@ export class TableSessionsService {
               updated_at: new Date(),
             },
           });
+          if (opts.fromPayments) await syncOrderBalanceFromPayments(tx, orderId);
         },
         { timeout: 20_000, maxWait: 5_000 },
       );
@@ -1685,6 +1713,15 @@ export class TableSessionsService {
         `No se pudo recotizar la promo de la cuenta order=${orderId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * QUI-1343 — el cobro se rechazó porque el total guardado ya no vale (venció
+   * una promoción): se guarda el actual para que la pantalla lo muestre y el
+   * reintento no se rechace siempre. Bloquea la orden; nunca lanza.
+   */
+  refreshOpenAccountTotals(orderId: number): Promise<void> {
+    return this.repriceOpenAccountAfterItemChange(orderId, { fromPayments: true });
   }
 
   /**

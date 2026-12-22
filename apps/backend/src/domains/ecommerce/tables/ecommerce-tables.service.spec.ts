@@ -405,6 +405,63 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
   });
 
+  describe('QUI-1343: payTable en línea cuando la cuenta crece', () => {
+    const arrange = (total: number, pending: any[], txns: any[] = []) => {
+      jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
+        store_id: STORE_ID, table: { id: TABLE_ID, name: 'M5' }, session: { id: SESSION_ID, order_id: ORDER_ID },
+      });
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ enable_table_checkout: true });
+      prismaMock.orders.findFirst.mockResolvedValue({
+        id: ORDER_ID, grand_total: total, total_paid: 0, currency: 'COP', active_financial_split_id: null,
+      });
+      const method = { id: 1, state: 'enabled', custom_config: { a: 1 }, system_payment_method: { type: 'wompi' } };
+      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue(method) };
+      prismaMock.payments = {
+        findMany: jest.fn().mockResolvedValue(pending),
+        create: jest.fn().mockResolvedValue({ id: 9 }),
+      };
+      const client = {
+        generateIntegritySignature: jest.fn(() => 'firma'),
+        getAcceptanceTokens: async () => ({ acceptance_token: 'a', personal_auth_token: 'b' }),
+        getTransactionsByReference: jest.fn(async () => ({ data: txns })),
+      };
+      (service as any).paymentEncryptionService = { decryptConfig: () => ({ public_key: 'pub' }) };
+      (service as any).wompiClientFactory = { getClient: () => client };
+      return client;
+    };
+    const pay = () => service.payTable(TOKEN, { store_payment_method_id: 1 } as any) as Promise<any>;
+    const opened = { id: 8, amount: 50000, gateway_reference: 'ref-50' };
+
+    it('50.000 abierto sin pagar y la cuenta sube a 60.000: pago y referencia nuevos por 60.000', async () => {
+      arrange(60000, [opened]);
+      const result = await pay();
+      const created = prismaMock.payments.create.mock.calls[0][0].data;
+      expect(created).toMatchObject({ amount: 60000, state: 'pending' });
+      expect(result.payment_id).toBe(9);
+      expect(result.wompi_data).toMatchObject({ amount_in_cents: 6000000, reference: created.gateway_reference });
+      expect(created.gateway_reference).not.toBe('ref-50');
+    });
+
+    it('con el mismo monto reutiliza el pago pendiente', async () => {
+      const client = arrange(50000, [opened]);
+      const result = await pay();
+      expect(result).toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50', amount_in_cents: 5000000 } });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      expect(client.getTransactionsByReference).not.toHaveBeenCalled();
+    });
+
+    it.each(['PENDING', 'APPROVED'])('con el pago de 50.000 %s en Wompi no abre otro por 60.000', async (status) => {
+      arrange(60000, [opened], [{ id: 'w', status, amount_in_cents: 5000000 }]);
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('un intento rechazado en Wompi no estorba', async () => {
+      arrange(60000, [opened], [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]);
+      await expect(pay()).resolves.toMatchObject({ payment_id: 9 });
+    });
+  });
+
   describe('payTable — cuenta dividida', () => {
     it('rechaza con SPLIT_ACCOUNT_LOCKED y no inserta pagos si la orden tiene split activo', async () => {
       jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({

@@ -32,11 +32,30 @@ export function rejectTableAlreadyCharged(): never {
   );
 }
 
-export function rejectTableBalanceChanged(message: string, balanceDue: number): never {
+/** The charge was rejected because the stored total of the order is outdated. */
+class StaleTableTotalException extends VendixHttpException {
+  constructor(message: string, balanceDue: number, readonly orderId: number) {
+    super(ErrorCodes.POS_TABLE_BALANCE_CHANGED_001, message, { balance_due: balanceDue });
+  }
+}
+
+export function rejectTableBalanceChanged(
+  balanceDue: number,
+  /** Order whose stored total is outdated (an expired promotion, for example). */
+  staleOrderId?: number,
+): never {
+  const message = `El saldo de la cuenta cambió: falta ${formatTableMoney(balanceDue)} por cobrar. Revisa el monto e intenta de nuevo.`;
+  if (staleOrderId != null) {
+    throw new StaleTableTotalException(message, balanceDue, staleOrderId);
+  }
   throw new VendixHttpException(ErrorCodes.POS_TABLE_BALANCE_CHANGED_001, message, {
     balance_due: balanceDue,
   });
 }
+
+/** The order to reprice once the rejected charge rolled back; null otherwise. */
+export const staleTableOrderId = (error: unknown): number | null =>
+  error instanceof StaleTableTotalException ? error.orderId : null;
 
 export const formatTableMoney = (value: number): string =>
   formatMoneyEs(Math.round(value * 100));

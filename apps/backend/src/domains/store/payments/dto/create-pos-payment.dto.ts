@@ -548,8 +548,9 @@ export class CreatePosPaymentDto {
 
   /**
    * QUI-1343 — cobro de una mesa: lo que la pantalla mostraba por cobrar, sin
-   * la propina nueva. Si la cuenta ya debe otra cosa se rechaza con 409 en vez
-   * de registrar un monto distinto al que se le recibió al cliente.
+   * la propina nueva. Si la cuenta ya debe otra cosa, también por una promoción
+   * que venció, se rechaza con 409 en vez de registrar un monto distinto al que
+   * se le recibió al cliente.
    */
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

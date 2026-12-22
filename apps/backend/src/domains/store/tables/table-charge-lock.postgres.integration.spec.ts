@@ -249,6 +249,59 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     expect(await received(check.orderId)).toBe(0);
   });
 
+  it('abre el pago en línea por 50.000, la cuenta sube a 60.000 y Wompi cobra 60.000: saldo 0', async () => {
+    const check = await openCheck();
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 60_000, grand_total: 60_000 },
+    });
+    await db.order_items.updateMany({
+      where: { order_id: check.orderId },
+      data: { unit_price: 60_000, total_price: 60_000 },
+    });
+    const reference = `vendix_${storeId}_${check.orderId}_crece`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: 50_000, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    webhookEvents.emit.mockClear();
+
+    await webhook.applyWompiTransaction({
+      id: `w-${run}-crece`, status: 'APPROVED', reference, amount_in_cents: 6_000_000,
+    });
+
+    expect(Number((await db.payments.findUniqueOrThrow({ where: { id: wompi.id } })).amount)).toBe(60_000);
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([60_000, 0]);
+    const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
+    expect(entries).toHaveLength(1);
+    expect(entries[0][1]).toMatchObject({ amount: 60_000, subtotal_amount: 60_000 });
+    await expect(charge(check, 10_000)).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
+    });
+    webhookEvents.emit.mockClear();
+  });
+
+  it('el total guardado quedó viejo: se actualiza con la orden bloqueada, y una cuenta saldada no se toca', async () => {
+    const check = await openCheck();
+    await addPayment(check.orderId, 60_000, 'succeeded');
+    const repricer = Object.assign(Object.create(TableSessionsService.prototype), sessions, {
+      openOrderPromotion: {
+        repriceInTx: async () => ({ subtotal: TOTAL, tax_amount: 0, discount_amount: 0, items_total: 110_000 }),
+      },
+    }) as TableSessionsService;
+    await asStaff(() => repricer.refreshOpenAccountTotals(check.orderId));
+    const grown = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(grown.grand_total), Number(grown.remaining_balance)]).toEqual([110_000, 50_000]);
+
+    await addPayment(check.orderId, 50_000, 'succeeded');
+    (repricer as any).openOrderPromotion.repriceInTx = async () => ({ tax_amount: 0, discount_amount: 0, items_total: 120_000 });
+    await asStaff(() => repricer.refreshOpenAccountTotals(check.orderId));
+    expect(Number((await db.orders.findUniqueOrThrow({ where: { id: check.orderId } })).grand_total)).toBe(110_000);
+  });
+
   /**
    * El comensal paga por QR $59.500 (50.000 + IVA 9.500), se agrega un producto
    * de $10.000 sin impuesto y el mesero cobra el saldo con $5.000 de propina.

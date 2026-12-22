@@ -1,3 +1,4 @@
+import { rejectTableBalanceChanged } from '../tables/utils/table-charge-guard.util';
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
@@ -7569,6 +7570,19 @@ describe('PaymentsService', () => {
       });
       expect(tx.payments.create).not.toHaveBeenCalled();
       expect(tx.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1343: si el total guardado quedó viejo, lo actualiza tras deshacer el cobro', async () => {
+      const { tx } = arrangeTableWithPrior(0, { grand_total: new Prisma.Decimal(90000) });
+      const sessions = (service as any).tableSessionsService;
+      sessions.refreshOpenAccountTotals = jest.fn().mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockImplementation(async () =>
+        rejectTableBalanceChanged(100000, 4242));
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(sessions.refreshOpenAccountTotals).toHaveBeenCalledWith(4242);
+      expect(tx.payments.create).not.toHaveBeenCalled();
     });
 
     it('QUI-1343: el detalle de la orden la está cobrando: la mesa no cobra', async () => {

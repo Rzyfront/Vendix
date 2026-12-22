@@ -202,9 +202,9 @@ import { getSettledOrderAmount } from './services/payment-validator.service';
 import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
-  formatTableMoney,
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
+  staleTableOrderId,
 } from '../tables/utils/table-charge-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
@@ -3311,6 +3311,12 @@ export class PaymentsService {
           String(error.meta?.target ?? '').includes('financial_idempotency_key')) {
           const committed = await this.findPosWalletAttemptReplay(ctxStoreId, createPosPaymentDto);
           if (committed) return { ...committed, _idempotentReplay: true } as any;
+        }
+        // QUI-1343 — the rollback also undid the new totals: store them, so the
+        // screen shows the amount it has to charge and the retry goes through.
+        const staleOrderId = staleTableOrderId(error);
+        if (staleOrderId != null) {
+          await this.tableSessionsService.refreshOpenAccountTotals(staleOrderId);
         }
         throw error;
       });
@@ -6430,10 +6436,7 @@ export class PaymentsService {
         ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
         : hasPriorPayments && isScalarCharge
     ) {
-      rejectTableBalanceChanged(
-        `El saldo de la cuenta cambió: falta ${formatTableMoney(owedNow)} por cobrar. Revisa el monto e intenta de nuevo.`,
-        owedNow,
-      );
+      rejectTableBalanceChanged(owedNow);
     }
 
     // Same multi-tarifa validation as the regular path. `dto.items`
@@ -6487,6 +6490,7 @@ export class PaymentsService {
     const existingItems = await tx.order_items.findMany({
       where: { order_id: session.order_id, cancelled_at: null },
       include: { order_item_taxes: true },
+      orderBy: { id: 'asc' },
     });
     const mergedItems = [...existingItems, ...newItems];
 
@@ -6584,7 +6588,11 @@ export class PaymentsService {
       )
       .filter((item): item is PromotionQuoteItemInput => item != null);
     const promotionQuote = await this.calculatePosPromotionQuote(
-      dto,
+      // QUI-1343 — same customer the open check was priced with: without it, a
+      // customer promotion shown on screen is not the one charged.
+      dto.customer_id == null && !dto.customer_alias
+        ? { ...dto, customer_id: session.order.customer_id ?? undefined }
+        : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
     );
@@ -6626,6 +6634,28 @@ export class PaymentsService {
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
+    // QUI-1343 — repricing may change the check (a promotion that expired since
+    // the last product). Never charge an amount the screen did not show. Lines
+    // or codes sent with the charge change the total on purpose.
+    const chargeChangesTotal =
+      newItems.length > 0 ||
+      !!dto.coupon_code ||
+      dto.coupon_id != null ||
+      (dto.promotion_ids?.length ?? 0) > 0;
+    if (dto.expected_amount_due != null && !chargeChangesTotal) {
+      const repricedDelta = this.roundMoney(
+        newSubtotal + newTax - totalDiscount -
+          (Number(session.order.grand_total ?? 0) -
+            Number(session.order.tip_amount ?? 0) -
+            Number(session.order.shipping_cost ?? 0)),
+      );
+      if (Math.abs(repricedDelta) > 0.01) {
+        rejectTableBalanceChanged(
+          Math.max(0, this.roundMoney(owedNow + repricedDelta)),
+          session.order_id,
+        );
+      }
+    }
     const balanceDue = hasPriorPayments
       ? this.roundMoney(grandTotal - priorSettled)
       : null;

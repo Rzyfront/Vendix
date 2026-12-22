@@ -204,4 +204,18 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
       tax_breakdown: [{ tax_type: 'iva', tax_amount: 5000 }],
     }));
   });
+
+  it.each([
+    ['mesa', { id: 5 }, 60000],
+    ['orden sin mesa', null, undefined],
+  ])('QUI-1343: Wompi cobró 60.000 y la fila decía 50.000 (%s)', async (_case, session, recorded) => {
+    const { handler, payment, tx } = make();
+    Object.assign(payment, { amount: 50000, gateway_reference: 'vendix_3_12_1700000000000', gateway_response: {} });
+    tx.table_sessions = { findFirst: jest.fn().mockResolvedValue(session) };
+    jest.spyOn(handler as any, 'findWompiPayment').mockResolvedValue({ ...payment });
+    await handler.applyWompiTransaction({
+      id: 'w-1', status: 'APPROVED', reference: payment.gateway_reference, amount_in_cents: 6000000,
+    });
+    expect(tx.payments.updateMany.mock.calls[0][0].data.amount).toBe(recorded);
+  });
 });
