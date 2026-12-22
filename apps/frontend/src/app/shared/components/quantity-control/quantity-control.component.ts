@@ -205,6 +205,7 @@ export class QuantityControlComponent {
 
   get containerClasses(): string {
     const baseClasses = [
+      'vx-stepper',
       'flex',
       'items-center',
       'bg-muted/50',

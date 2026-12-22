@@ -36,6 +36,7 @@
   background-color: var(--color-surface);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
+  box-shadow: var(--vx-control-shadow, none);
   transition: all var(--transition-fast) ease;
 
   @media (min-width: 640px) {

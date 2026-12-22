@@ -31,26 +31,26 @@ describe('ButtonComponent variants', () => {
   }
 
   const outlineCases: Array<[ButtonVariant, string, string]> = [
-    ['outline', 'btn-outline-border', 'text-[var(--color-primary)]'],
+    ['outline', 'btn-outline-border', 'text-[color:var(--btn-outline-text)]'],
     [
       'outline-secondary',
       'btn-outline-secondary-border',
-      'text-[var(--color-secondary)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-danger',
       'btn-outline-danger-border',
-      'text-[var(--color-destructive)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-warning',
       'btn-outline-warning-border',
-      'text-[var(--color-warning)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
     [
       'outline-success',
       'btn-outline-success-border',
-      'text-[var(--color-success)]',
+      'text-[color:var(--btn-outline-text)]',
     ],
   ];
 
@@ -87,8 +87,8 @@ describe('ButtonComponent variants', () => {
         'secondary',
         ['bg-[var(--color-secondary)]', 'btn-shadow-secondary'],
       ],
-      ['danger', ['bg-[var(--color-destructive)]', 'btn-shadow-danger']],
-      ['success', ['bg-[var(--color-success)]', 'btn-shadow-success']],
+      ['danger', ['bg-[var(--vx-danger-fill,var(--color-destructive))]', 'btn-shadow-danger']],
+      ['success', ['bg-[var(--vx-success-fill,var(--color-success))]', 'btn-shadow-success']],
       [
         'ghost',
         [

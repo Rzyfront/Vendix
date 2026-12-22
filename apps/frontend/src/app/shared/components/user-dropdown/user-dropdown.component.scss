@@ -84,7 +84,7 @@
       justify-content: center;
       font-weight: 600;
       font-size: var(--fs-xs);
-      color: white;
+      color: var(--color-text-on-primary);
       background: var(--color-primary);
       flex-shrink: 0;
     }
@@ -224,7 +224,7 @@
         justify-content: center;
         font-weight: 600;
         font-size: var(--fs-base);
-        color: white;
+        color: var(--color-text-on-primary);
         background: var(--color-primary);
         flex-shrink: 0;
       }

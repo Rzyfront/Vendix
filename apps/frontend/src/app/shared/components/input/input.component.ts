@@ -395,6 +395,7 @@ export class InputComponent implements ControlValueAccessor {
   get inputClasses(): string {
     // Clases base comunes
     const baseClasses = [
+      'vx-field',
       'block',
       'w-full',
       'border',

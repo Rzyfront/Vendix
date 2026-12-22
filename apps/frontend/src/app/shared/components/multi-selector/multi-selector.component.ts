@@ -360,6 +360,7 @@ export class MultiSelectorComponent implements ControlValueAccessor {
 
   get triggerClasses(): string {
     const baseClasses = [
+      'vx-field',
       'w-full',
       'px-3',
       'py-2',

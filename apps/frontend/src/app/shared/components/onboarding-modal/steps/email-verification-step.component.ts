@@ -251,7 +251,7 @@ import { interval } from 'rxjs';
 
       .action-btn-primary {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
         box-shadow: 0 4px 12px
           rgba(var(--color-primary-rgb, 99, 211, 166), 0.25);
       }

@@ -149,23 +149,23 @@ export type ButtonIconPosition = 'left' | 'right';
 
       /* Colored glow shadows - POS style */
       .btn-shadow-primary {
-        box-shadow: 0 4px 12px rgba(var(--color-primary-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-primary-rgb), 0.3));
       }
 
       .btn-shadow-secondary {
-        box-shadow: 0 4px 12px rgba(var(--color-secondary-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-secondary-rgb), 0.3));
       }
 
       .btn-shadow-danger {
-        box-shadow: 0 4px 12px rgba(var(--color-destructive-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-destructive-rgb), 0.3));
       }
 
       .btn-shadow-success {
-        box-shadow: 0 4px 12px rgba(var(--color-success-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-success-rgb), 0.3));
       }
 
       .btn-shadow-warning {
-        box-shadow: 0 4px 12px rgba(var(--color-warning-rgb), 0.3);
+        box-shadow: var(--vx-btn-shadow, 0 4px 12px rgba(var(--color-warning-rgb), 0.3));
       }
 
       /* ── Outline: "hover filled" ──
@@ -179,41 +179,41 @@ export type ButtonIconPosition = 'left' | 'right';
          icono proyectado hereda currentColor y cambia con el texto. Quien pase
          utilidades con !important en customClasses conserva su look. */
       .btn-outline-border {
-        --btn-outline-rgb: var(--color-primary-rgb);
         --btn-outline-fill: var(--color-primary);
+        --btn-outline-text: var(--vx-primary-text, var(--color-primary));
         --btn-outline-on: var(--color-text-on-primary);
       }
 
       .btn-outline-secondary-border {
-        --btn-outline-rgb: var(--color-secondary-rgb);
         --btn-outline-fill: var(--color-secondary);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-text: var(--vx-secondary-text, var(--color-secondary));
+        --btn-outline-on: var(--vx-on-secondary, var(--color-text-on-primary));
       }
 
       .btn-outline-danger-border {
-        --btn-outline-rgb: var(--color-destructive-rgb);
-        --btn-outline-fill: var(--color-destructive);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-fill: var(--vx-danger-fill, var(--color-destructive));
+        --btn-outline-text: var(--vx-danger-text, var(--color-destructive));
+        --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
       }
 
       /* Naranja claro: el blanco no llega a contraste legible, va texto oscuro. */
       .btn-outline-warning-border {
-        --btn-outline-rgb: var(--color-warning-rgb);
         --btn-outline-fill: var(--color-warning);
+        --btn-outline-text: var(--vx-warning-text, var(--color-warning));
         --btn-outline-on: var(--color-text-on-warning, #1c1917);
       }
 
       .btn-outline-success-border {
-        --btn-outline-rgb: var(--color-success-rgb);
-        --btn-outline-fill: var(--color-success);
-        --btn-outline-on: var(--color-text-on-primary);
+        --btn-outline-fill: var(--vx-success-fill, var(--color-success));
+        --btn-outline-text: var(--vx-success-text, var(--color-success));
+        --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
       }
 
       /* Sin background en reposo a propósito: el fondo por defecto ya es
          transparente y fijarlo aquí pisaría un bg-* legítimo de customClasses
          (p. ej. los botones de icono de toolbar con bg-surface). */
       .btn-outline-fill {
-        border: 1px solid rgba(var(--btn-outline-rgb), 0.5);
+        border: 1px solid color-mix(in srgb, var(--btn-outline-text) var(--vx-tone-mix, 50%), transparent);
       }
 
       .btn-outline-fill:hover:not(:disabled) {
@@ -265,6 +265,8 @@ export class ButtonComponent {
 
   get buttonClasses(): string {
     const baseClasses = [
+      // Marcas que lee src/styles/ui-volume.scss (QUI-1340).
+      'vx-btn',
       'font-semibold',
       'rounded-xl',
       'transition-all',
@@ -299,6 +301,7 @@ export class ButtonComponent {
     // Variant classes — POS-inspired style
     const variantClasses = {
       primary: [
+        'vx-btn--solid',
         'bg-[var(--color-primary)]',
         'hover:brightness-110',
         'text-[var(--color-text-on-primary)]',
@@ -306,6 +309,7 @@ export class ButtonComponent {
         'btn-shadow-primary',
       ],
       secondary: [
+        'vx-btn--solid',
         'bg-[var(--color-secondary)]',
         'hover:brightness-110',
         'text-[var(--color-text-on-secondary)]',
@@ -313,51 +317,59 @@ export class ButtonComponent {
         'btn-shadow-secondary',
       ],
       outline: [
+        'vx-btn--outline',
         'btn-outline-border',
         'btn-outline-fill',
-        'text-[var(--color-primary)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-primary)]/50',
       ],
       'outline-secondary': [
+        'vx-btn--outline',
         'btn-outline-secondary-border',
         'btn-outline-fill',
-        'text-[var(--color-secondary)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-secondary)]/50',
       ],
       'outline-danger': [
+        'vx-btn--outline',
         'btn-outline-danger-border',
         'btn-outline-fill',
-        'text-[var(--color-destructive)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-destructive)]/50',
       ],
       'outline-warning': [
+        'vx-btn--outline',
         'btn-outline-warning-border',
         'btn-outline-fill',
-        'text-[var(--color-warning)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-orange-500/50',
       ],
       'outline-success': [
+        'vx-btn--outline',
         'btn-outline-success-border',
         'btn-outline-fill',
-        'text-[var(--color-success)]',
+        'text-[color:var(--btn-outline-text)]',
         'focus:ring-[var(--color-success)]/50',
       ],
       ghost: [
+        'vx-btn--ghost',
         'text-[var(--color-text-primary)]',
         'hover:bg-[var(--color-background)]',
         'focus:ring-[var(--color-border)]',
       ],
       danger: [
-        'bg-[var(--color-destructive)]',
+        'vx-btn--solid',
+        'bg-[var(--vx-danger-fill,var(--color-destructive))]',
         'hover:brightness-110',
-        'text-[var(--color-text-on-primary)]',
+        'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-destructive)]/50',
         'btn-shadow-danger',
       ],
       success: [
-        'bg-[var(--color-success)]',
+        'vx-btn--solid',
+        'bg-[var(--vx-success-fill,var(--color-success))]',
         'hover:brightness-110',
-        'text-[var(--color-text-on-primary)]',
+        'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-success)]/50',
         'btn-shadow-success',
       ],

@@ -214,6 +214,7 @@ export class TextareaComponent implements ControlValueAccessor {
 
   get textareaClasses(): string {
     const baseClasses = [
+      'vx-field',
       'block',
       'w-full',
       'border',
