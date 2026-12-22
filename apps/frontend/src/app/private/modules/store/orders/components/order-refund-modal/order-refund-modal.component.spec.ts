@@ -347,12 +347,16 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
           jasmine.createSpy('createRefund').and.returnValue(response);
         const submitted: Array<string | undefined> = [];
         component.refundSubmitted.subscribe((state) => submitted.push(state));
+        const stale = jasmine.createSpy('orderStale');
+        component.orderStale.subscribe(stale);
         component.submitRefund();
-        return { component, submitted };
+        return { component, submitted, stale };
       };
 
       it('avisa a la orden que la devolución quedó en proceso', () => {
-        expect(submit(of({ state: 'processing' })).submitted).toEqual(['processing']);
+        const { submitted, stale } = submit(of({ state: 'processing' }));
+        expect(submitted).toEqual(['processing']);
+        expect(stale).not.toHaveBeenCalled();
       });
 
       it('un rechazo deja el modal abierto con el motivo para reintentar', () => {
@@ -362,6 +366,17 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
         expect(submitted).toEqual([]);
         expect(component.submitError()).toContain('El pago sigue vigente');
         expect(component.canSubmit()).toBeTrue();
+      });
+
+      it('tras un error, al cerrar pide recargar la orden una sola vez', () => {
+        const { component, stale } = submit(
+          throwError(() => new Error('No se pudo terminar de registrar en Vendix.')),
+        );
+        // Con el modal abierto no: recargar la orden borraría el motivo.
+        expect(stale).not.toHaveBeenCalled();
+        component.onModalClosed();
+        component.onModalClosed();
+        expect(stale).toHaveBeenCalledTimes(1);
       });
     });
 

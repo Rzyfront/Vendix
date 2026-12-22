@@ -69,6 +69,8 @@ export class WompiClient {
        *  (used by /transactions). Wompi's /payment_sources endpoint expects
        *  the canonical `X-Wompi-Idempotency-Key` header. */
       idempotencyHeader?: string;
+      /** Aborts the call after this time; without it the call has no limit. */
+      timeoutMs?: number;
     },
   ): Promise<T> {
     this.ensureConfigured();
@@ -89,6 +91,10 @@ export class WompiClient {
     const fetchOptions: RequestInit = { method, headers };
     if (options?.body) {
       fetchOptions.body = JSON.stringify(options.body);
+    }
+
+    if (options?.timeoutMs) {
+      fetchOptions.signal = AbortSignal.timeout(options.timeoutMs);
     }
 
     this.logger.debug(`Wompi ${method} ${url}`);
@@ -149,10 +155,12 @@ export class WompiClient {
 
   async getTransaction(
     transactionId: string,
+    timeoutMs?: number,
   ): Promise<WompiTransactionResponse> {
     return this.request<WompiTransactionResponse>(
       'GET',
       `/transactions/${transactionId}`,
+      { timeoutMs },
     );
   }
 
@@ -168,11 +176,12 @@ export class WompiClient {
   async voidTransaction(
     transactionId: string,
     idempotencyKey?: string,
+    timeoutMs?: number,
   ): Promise<WompiVoidResponse> {
     return this.request<WompiVoidResponse>(
       'POST',
       `/transactions/${transactionId}/void`,
-      { idempotencyKey },
+      { idempotencyKey, timeoutMs },
     );
   }
 

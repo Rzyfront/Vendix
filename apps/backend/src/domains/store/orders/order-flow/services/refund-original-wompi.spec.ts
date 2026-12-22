@@ -3,6 +3,7 @@ import { WompiProcessor } from '../../../payments/processors/wompi/wompi.process
 import { WompiClientFactory } from '../../../payments/processors/wompi/wompi.factory';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
+import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
 
 /**
  * QUI-1359 — «Pago original» sobre una venta de contado pagada toda por Wompi.
@@ -20,6 +21,8 @@ type Remote = {
   /** Qué hace Wompi al recibir la anulación. */
   onVoid: () => { status: number; body: unknown } | Error;
   offline?: boolean;
+  /** Wompi recibe la llamada y nunca contesta: solo la corta el límite de tiempo. */
+  hang?: boolean;
 };
 
 function build() {
@@ -63,11 +66,14 @@ function build() {
   const prisma: any = {
     $queryRaw: jest.fn(async () => []),
     orders: {
-      findFirst: jest.fn(async () => ({
+      findFirst: jest.fn(async (args: any) => ({
         ...db.order,
         order_items: db.items,
         payments: db.payments.map((row: any) => ({ ...row })),
-        refunds: db.refunds.filter((row: any) => row.state !== 'failed').map(refundView),
+        refunds: db.refunds
+          .filter((row: any) => (args?.select?.refunds?.where?.state
+            ? row.state === args.select.refunds.where.state : row.state !== 'failed'))
+          .map(refundView),
       })),
       update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
     },
@@ -90,11 +96,23 @@ function build() {
         db.refunds.push(row);
         return { ...row };
       }),
-      findFirst: jest.fn(async ({ where }: any) =>
-        db.refunds.find((row: any) => row.id === where.id && row.state === where.state) ?? null),
+      findFirst: jest.fn(async ({ where }: any) => {
+        const row = db.refunds.find((r: any) => r.id === where.id && (!where.state || r.state === where.state));
+        return row ? refundView(row) : null;
+      }),
       update: jest.fn(async ({ where, data }: any) =>
-        refundView(Object.assign(db.refunds.find((row: any) => row.id === where.id), data))),
+        refundView(Object.assign(
+          db.refunds.find((row: any) => row.id === where.id && (!where.state || row.state === where.state)), data,
+        ))),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const rows = db.refunds.filter((row: any) => row.id === where.id && where.state.in.includes(row.state));
+        rows.forEach((row: any) => Object.assign(row, data));
+        return { count: rows.length };
+      }),
+      findMany: jest.fn(async ({ where }: any) =>
+        db.refunds.filter((row: any) => row.state === where.state).map(refundView)),
     },
+    accounting_entry_failures: { create: jest.fn(async () => ({ id: 1 })) },
     refund_items: {
       findMany: jest.fn(async () => []),
       create: jest.fn(async ({ data }: any) => {
@@ -124,6 +142,10 @@ function build() {
 
   global.fetch = jest.fn(async (_url: string, init: any) => {
     if (remote.offline) throw new TypeError('fetch failed');
+    if (remote.hang) {
+      if (!init.signal) throw new Error('llamada sin límite de tiempo');
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
     const reply = (status: number, body: unknown) => ({
       ok: status < 400, status,
       json: async () => {
@@ -158,19 +180,27 @@ function build() {
   const emitter = { emit: jest.fn() };
   const history = { record: jest.fn() };
   const stock = { updateStock: jest.fn(async ({ quantity_change }: any) => { db.stockReturned += quantity_change; }) };
+  const delivery = { deliver: jest.fn(), enqueue: jest.fn() };
+  const coverage = { recomputeLineCache: jest.fn() };
   const service = new RefundFlowService(
     prisma, emitter as any, new RefundCalculationService(prisma), stock as any, {} as any,
     { assertSessionForSales: jest.fn() } as any,
     { resolveSaleActor: jest.fn(async () => null) } as any,
     { isSerialized: async () => false } as any, {} as any, {} as any, {} as any,
-    gateway, {} as any, undefined, undefined,
-    { recomputeLineCache: jest.fn() } as any, history as any,
+    gateway, delivery as any, undefined, undefined,
+    coverage as any, history as any,
   );
   const refund = (quantity = 2, method = 'original_payment'): Promise<any> => service.createRefund(1, {
     items: [{ order_item_id: 11, quantity, inventory_action: 'restock' }],
     include_shipping: false, refund_method: method, reason: 'No le quedó',
   } as any);
+  /** «Resolver manualmente» desde el historial de la orden. */
+  const resolve = (state: 'completed' | 'failed', id = 900): Promise<any> => service.manuallyResolveRefund(
+    1, id, state, 'Revisado en Wompi', 3,
+    ...(state === 'completed' ? ['COMP-1', RefundPayoutChannel.GATEWAY] as const : []),
+  );
   return {
+    resolve, delivery, coverage,
     db: () => db, remote, voids, refund, prisma, stock, history,
     events: (name: string) => emitter.emit.mock.calls.filter((call) => call[0] === name),
   };
@@ -277,6 +307,14 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     intact(h);
   });
 
+  it('si ya consta que pagó con PSE, se rechaza sin dejar un reembolso fallido', async () => {
+    const h = build();
+    h.db().payments[0].gateway_response = { transaction: { id: TX, payment_method_type: 'PSE' } };
+    await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_CARD_ONLY_001' });
+    expect(h.db().refunds).toHaveLength(0);
+    expect((await h.refund(2, 'bank_transfer')).state).toBe('completed');
+  });
+
   it('sin conexión antes de pedirla queda fallida: no salió dinero', async () => {
     const h = build();
     h.remote.offline = true;
@@ -302,14 +340,107 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     const result = await h.refund();
 
     expect(result).toMatchObject({
-      state: 'processing', refund_transaction_id: null, processed_at: null,
-      gateway_response: { awaiting_gateway: true },
+      state: 'processing',
+      gateway_response: { awaiting_gateway: true, stock_pending: true },
     });
     intact(h);
     await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
     await expect(h.refund(2, 'cash')).rejects.toThrow();
     expect(h.voids).toHaveLength(1);
+    expect(result.refund_transaction_id ?? null).toBeNull();
+    expect(result.processed_at ?? null).toBeNull();
+    // Sin confirmación el producto tampoco vuelve al inventario.
+    expect(h.db().stockReturned).toBe(0);
+  });
+
+  it('sin confirmar y cerrada como «Fallido»: el inventario no se mueve y el reintento lo repone una vez', async () => {
+    const h = build();
+    const accept = h.remote.onVoid;
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    await h.resolve('failed');
+    expect(h.db().refunds[0].state).toBe('failed');
+    expect(h.db().stockReturned).toBe(0);
+    intact(h);
+
+    h.remote.onVoid = accept;
+    expect((await h.refund()).state).toBe('completed');
     expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('sin confirmar y cerrada como «Completado»: ahí vuelve el producto y se marcan pago y orden', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    await h.resolve('completed');
+    expect(h.db().refunds[0]).toMatchObject({
+      state: 'completed', refund_transaction_id: 'COMP-1',
+      gateway_response: { awaiting_gateway: false, stock_pending: false },
+    });
+    expect(h.db().payments[0].state).toBe('refunded');
+    expect(h.db().order.state).toBe('refunded');
+    expect(h.db().stockReturned).toBe(2);
+    expect(h.events('refund.completed')).toHaveLength(1);
+
+    await expect(h.resolve('completed')).rejects.toMatchObject({ errorCode: 'REF_RESOLUTION_CONFLICT_001' });
+    expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('un reembolso antiguo en proceso, que ya había movido inventario, no lo repone otra vez', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    h.db().refunds[0].gateway_response = null;
+    await h.resolve('completed');
+    expect(h.db().order.state).toBe('refunded');
+    expect(h.db().stockReturned).toBe(0);
+  });
+
+  it('no se puede cerrar a mano mientras Wompi responde', async () => {
+    const h = build();
+    const accept = h.remote.onVoid;
+    let manual: Promise<any> | undefined;
+    h.remote.onVoid = () => {
+      manual = h.resolve('failed').catch((error) => error);
+      return accept();
+    };
+    expect((await h.refund()).state).toBe('completed');
+    expect((await manual).errorCode).toBe('REFUND_GATEWAY_ANSWERING_001');
+    expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('si el proceso murió tras reservar, vencido el plazo se cierra a mano y el producto vuelve', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    const claimed = (answer_due_at: number) => {
+      h.db().refunds[0].gateway_response = {
+        awaiting_gateway: true, stock_pending: true, answer_due_at: new Date(answer_due_at).toISOString(),
+      };
+    };
+    claimed(Date.now() + 60_000);
+    await expect(h.resolve('completed')).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_ANSWERING_001' });
+    claimed(Date.now() - 1);
+    await h.resolve('completed');
+    expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('si Wompi no contesta, la llamada se corta por tiempo y no queda esperando', async () => {
+    const h = build();
+    h.remote.hang = true;
+    const error = await h.refund().catch((e) => e);
+    expect(error.errorCode).toBe('REFUND_GATEWAY_REJECTED_001');
+    expect(error.message).toContain('timeout');
+    intact(h);
+  });
+
+  it('si la anulación se corta por tiempo no se da por fallida', async () => {
+    const h = build();
+    h.remote.onVoid = () => {
+      h.remote.hang = true;
+      return new DOMException('The operation was aborted due to timeout', 'TimeoutError') as any;
+    };
+    expect((await h.refund()).state).toBe('processing');
   });
 
   it('si el pago ya estaba anulado en Wompi, se registra sin pedirlo otra vez', async () => {
@@ -361,6 +492,22 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     intact(h);
     await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_IN_PROGRESS_001' });
     expect(h.voids).toHaveLength(1);
+
+    // Al completarla a mano, el producto que no alcanzó a volver sí vuelve.
+    expect(h.db().stockReturned).toBe(0);
+    await h.resolve('completed');
+    expect(h.db().order.state).toBe('refunded');
+    expect(h.db().stockReturned).toBe(2);
+  });
+
+  it('si quedó «Fallido» pero Wompi sí devolvió, se reabre para no devolver dos veces', async () => {
+    const h = build();
+    const accept = h.remote.onVoid;
+    h.remote.onVoid = () => { h.db().refunds[0].state = 'failed'; return accept(); };
+    await expect(h.refund()).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
+    expect(h.db().refunds[0]).toMatchObject({ state: 'processing', gateway_response: { gateway_reversed: true } });
+    await expect(h.refund(2, 'cash')).rejects.toThrow();
+    expect(h.db().stockReturned).toBe(0);
   });
 
   it('si alguien la cerró a mano mientras Wompi respondía, no se cierra dos veces', async () => {

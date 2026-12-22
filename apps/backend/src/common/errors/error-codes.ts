@@ -2876,6 +2876,12 @@ export const ErrorCodes = {
     devMessage:
       'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
   },
+  REFUND_GATEWAY_CARD_ONLY_001: {
+    code: 'REFUND_GATEWAY_CARD_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  },
   REFUND_GATEWAY_REJECTED_001: {
     code: 'REFUND_GATEWAY_REJECTED_001',
     httpStatus: 409,
@@ -2887,6 +2893,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  },
+  REFUND_GATEWAY_ANSWERING_001: {
+    code: 'REFUND_GATEWAY_ANSWERING_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
   },
   REFUND_GATEWAY_NOT_CLOSED_001: {
     code: 'REFUND_GATEWAY_NOT_CLOSED_001',

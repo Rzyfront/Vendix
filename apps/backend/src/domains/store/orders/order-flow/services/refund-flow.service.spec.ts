@@ -1785,7 +1785,14 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledTimes(1);
-      expect(mockPrisma.refunds.update).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.refunds.update).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+        where: { id: 999, state: { in: ['processing', 'failed'] } },
+        data: expect.objectContaining({
+          state: 'processing',
+          gateway_response: expect.objectContaining({ gateway_reversed: true, stock_pending: true }),
+        }),
+      });
       expect(
         eventEmitter.emit.mock.calls.filter(
           ([name]) => name === 'refund.completed',
@@ -1810,17 +1817,17 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         reason: 'test',
       } as any);
 
-      // 1. state actualizado a 'processing' (la pasarela sigue
-      // trabajando; el processor ya movió la plata pero todavía no
-      // confirma).
-      const updates = mockPrisma.refunds.update.mock.calls.filter(
-        ([args]) => args?.where?.id === 999,
-      );
-      const processingUpdate = updates.find(
-        ([args]) => args?.data?.state === 'processing',
-      );
-      expect(processingUpdate).toBeDefined();
-      expect(processingUpdate![0].data.processed_at).toBeNull();
+      // 1. Nace en 'processing' y ahí sigue: solo se guarda la respuesta, con
+      // el inventario pendiente. Ninguna escritura lo cierra.
+      expect(mockPrisma.refunds.create.mock.calls[0][0].data.state).toBe('processing');
+      const updates = mockPrisma.refunds.update.mock.calls.map(([args]) => args);
+      expect(updates).toHaveLength(1);
+      expect(updates[0].where).toEqual({ id: 999, state: 'processing' });
+      expect(updates[0].data).not.toHaveProperty('state');
+      expect(updates[0].data).not.toHaveProperty('processed_at');
+      expect(updates[0].data.gateway_response).toMatchObject({
+        awaiting_gateway: true, stock_pending: true,
+      });
 
       // 2. refund.completed NO se emite — emitir ahora generaría un
       // asiento contable para una reversión que todavía no terminó en

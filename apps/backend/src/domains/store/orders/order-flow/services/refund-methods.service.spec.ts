@@ -289,6 +289,30 @@ describe('RefundMethodsService — refund overhaul availability', () => {
     });
   });
 
+  describe('QUI-1359 — pago por Wompi según el medio', () => {
+    const wompi = (gateway_response: unknown) => ({
+      id: 1, store_id: 10, customer_id: 5,
+      payments: [{
+        id: 100, state: 'succeeded', amount: 50000, paid_at: new Date(), transaction_id: 'tx-1', gateway_response,
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      }],
+    });
+
+    it.each([
+      ['aviso de Wompi con PSE', { event: 'transaction.updated', data: { transaction: { payment_method_type: 'PSE' } } }, false],
+      ['consulta con Nequi', { transaction: { payment_method_type: 'NEQUI' } }, false],
+      ['tarjeta', { transaction: { payment_method_type: 'CARD' } }, true],
+      ['sin medio guardado: lo decide Wompi al pedirla', {}, true],
+      ['sin respuesta guardada', null, true],
+    ])('%s', async (_name, response, available) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(wompi(response));
+      const { methods } = await service.getAvailableMethods(1);
+      const original = findMethod(methods, 'original_payment');
+      expect(original.available).toBe(available);
+      if (!available) expect(original.reason_unavailable).toContain('hechos con tarjeta');
+    });
+  });
+
   describe('regression guard — el servicio NO consulta store_settings', () => {
     it('getAvailableMethods nunca lee store_settings', async () => {
       // REFUND OVERHAUL: el gate de caja registradora leía

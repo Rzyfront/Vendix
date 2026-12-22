@@ -316,6 +316,8 @@ export class WompiProcessor extends BasePaymentProcessor {
   /** Espera entre consultas mientras Wompi confirma una anulación. */
   private readonly voidConfirmDelayMs: number = 1500;
   private static readonly VOID_CONFIRM_ATTEMPTS = 4;
+  /** Límite de cada llamada: 6 llamadas y las pausas caben en 95 s. */
+  private static readonly REFUND_CALL_TIMEOUT_MS = 15_000;
 
   /**
    * QUI-1359 — devuelve el pago anulando la transacción en Wompi.
@@ -338,6 +340,7 @@ export class WompiProcessor extends BasePaymentProcessor {
       ...(gatewayResponse !== undefined ? { gatewayResponse } : {}),
     });
 
+    const timeoutMs = WompiProcessor.REFUND_CALL_TIMEOUT_MS;
     let client: WompiClient;
     let current: WompiTransactionData;
     try {
@@ -356,7 +359,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         payment.store_payment_method.custom_config,
       );
       client = this.factory.getClient(`store-${payment.store_id}`, config);
-      current = (await client.getTransaction(paymentId)).data;
+      current = (await client.getTransaction(paymentId, timeoutMs)).data;
     } catch (error) {
       // Todavía no se ha pedido nada: reintentar es seguro.
       return rejected(
@@ -387,7 +390,7 @@ export class WompiProcessor extends BasePaymentProcessor {
     let rejection: string | null = null;
     let voidResponse: unknown;
     try {
-      const response = await client.voidTransaction(paymentId);
+      const response = await client.voidTransaction(paymentId, undefined, timeoutMs);
       voidResponse = response;
       const own = response?.data?.status;
       if (own === WompiTransactionStatus.ERROR || own === WompiTransactionStatus.DECLINED) {
@@ -410,7 +413,7 @@ export class WompiProcessor extends BasePaymentProcessor {
         await new Promise((resolve) => setTimeout(resolve, this.voidConfirmDelayMs));
       }
       try {
-        const { data } = await client.getTransaction(paymentId);
+        const { data } = await client.getTransaction(paymentId, timeoutMs);
         if (data.status === WompiTransactionStatus.VOIDED) return voided(data);
       } catch {
         // Sin respuesta: se vuelve a consultar o queda por confirmar.

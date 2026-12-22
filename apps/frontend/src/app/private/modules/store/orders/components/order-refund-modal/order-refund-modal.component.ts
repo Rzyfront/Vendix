@@ -858,6 +858,12 @@ export class OrderRefundModalComponent {
   closed = output<void>();
   /** Emite el estado con el que quedó: `processing` = la pasarela aún no confirma. */
   refundSubmitted = output<string | undefined>();
+  /**
+   * Se cierra tras un envío con error: pudo dejar un reembolso «En proceso» o
+   * «Fallido» en el historial. Se avisa al cerrar porque recargar la orden con el
+   * modal abierto lo reinicia y borra el motivo.
+   */
+  orderStale = output<void>();
 
   // ── Services ────────────────────────────────────────────────
   private ordersService = inject(StoreOrdersService);
@@ -906,6 +912,7 @@ export class OrderRefundModalComponent {
     () => this.hasTip() && this.ledgerTipPending() > 0,
   );
   refundMethod = signal<RefundMethod>('original_payment');
+  private submitFailed = false;
   preview = signal<RefundCalculationResult | null>(null);
   /** QUI-576 (regla A) — retención sufrida que la devolución reversa (0 sin retención). */
   readonly withholdingReversal = computed(() =>
@@ -1624,6 +1631,7 @@ export class OrderRefundModalComponent {
       .subscribe({
         next: (refund) => {
           this.isProcessing.set(false);
+          this.submitFailed = false;
           this.refundSubmitted.emit(refund?.state);
           this.onModalClosed();
         },
@@ -1633,13 +1641,16 @@ export class OrderRefundModalComponent {
             extractApiErrorMessage(err) ||
               'No se pudo procesar el reembolso. Intenta de nuevo.',
           );
+          this.submitFailed = true;
         },
       });
   }
 
   onModalClosed(): void {
+    const orderStale = this.submitFailed;
     this.resetState();
     this.closed.emit();
+    if (orderStale) this.orderStale.emit();
     this.isOpenChange.emit(false);
   }
 
@@ -1655,6 +1666,7 @@ export class OrderRefundModalComponent {
     this.customTipRaw.set('');
     this.ledgerTipPending.set(0);
     this.submitError.set(null);
+    this.submitFailed = false;
     this.refundMethod.set('original_payment');
     this.preview.set(null);
     this.previewError.set(null);
