@@ -1,16 +1,20 @@
-import { Component, computed, input, model, output } from '@angular/core';
+import { Component, computed, inject, input, model, output } from '@angular/core';
 import {
   BadgeComponent,
   ButtonComponent,
   ModalComponent,
 } from '../../../../../../../shared/components';
-import { CurrencyPipe } from '../../../../../../../shared/pipes';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import type {
   SplitAccountPayment,
   SplitFinancialAccount,
   SplitResultMode,
 } from '../../interfaces';
+import {
+  TableItemLineComponent,
+  TableItemLineView,
+} from '../table-item-line/table-item-line.component';
 import {
   STATUS_BADGE,
   STATUS_LABEL,
@@ -27,10 +31,12 @@ import {
 @Component({
   selector: 'app-split-account-detail',
   standalone: true,
-  imports: [ModalComponent, BadgeComponent, ButtonComponent, CurrencyPipe],
+  imports: [ModalComponent, BadgeComponent, ButtonComponent, CurrencyPipe, TableItemLineComponent],
   templateUrl: './split-account-detail.component.html',
 })
 export class SplitAccountDetailComponent {
+  private readonly currencyFormat = inject(CurrencyFormatService);
+
   readonly isOpen = model(false);
   readonly account = input.required<SplitFinancialAccount>();
   readonly mode = input<SplitResultMode | null>(null);
@@ -84,24 +90,30 @@ export class SplitAccountDetailComponent {
       { label: 'Propina', value: money(a.tip_amount), negative: false },
     ];
   });
-  readonly shares = computed(() =>
+  readonly shares = computed<{ id: number; view: TableItemLineView }[]>(() =>
     this.account().lines.map((line) => ({
       id: line.id,
-      name: this.lineName(line),
-      percent: Math.round(Number(line.share_ratio) * 10000) / 100,
-      total: money(line.total),
+      view: {
+        lead: `${Math.round(Number(line.share_ratio) * 10000) / 100} %`,
+        name: line.product_name,
+        variant: line.variant_name,
+        total: money(line.total),
+      },
     })),
   );
-  readonly itemLines = computed(() =>
+  readonly itemLines = computed<{ id: number; view: TableItemLineView }[]>(() =>
     this.account().lines.map((line) => {
       const qty = Number(line.original_quantity ?? 0);
+      const tax = money(line.tax);
       return {
         id: line.id,
-        name: this.lineName(line),
-        quantity: qty,
-        unitPrice: qty > 0 ? money(line.subtotal) / qty : money(line.subtotal),
-        tax: money(line.tax),
-        total: money(line.total),
+        view: {
+          lead: `${qty}×`,
+          name: line.product_name,
+          variant: line.variant_name,
+          detail: `Precio ${this.currencyFormat.format(qty > 0 ? money(line.subtotal) / qty : money(line.subtotal))} · Impuesto ${this.currencyFormat.format(tax)}`,
+          total: money(line.total),
+        },
       };
     }),
   );
@@ -120,11 +132,6 @@ export class SplitAccountDetailComponent {
     })),
   );
 
-  private lineName(line: { product_name: string; variant_name: string | null }): string {
-    return line.variant_name
-      ? `${line.product_name} · ${line.variant_name}`
-      : line.product_name;
-  }
   confirmPayment(paymentId: number): void {
     this.actionRequested.emit({ kind: 'confirm', label: 'Confirmar recibido', paymentId });
   }

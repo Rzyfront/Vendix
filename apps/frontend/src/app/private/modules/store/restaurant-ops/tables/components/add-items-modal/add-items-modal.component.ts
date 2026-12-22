@@ -13,6 +13,11 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import {
+  TableItemLineComponent,
+  TableItemLineRemove,
+  TableItemLineView,
+} from '../table-item-line/table-item-line.component';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -365,6 +370,7 @@ export function estimatePromotionDiscounts(
     CurrencyPipe,
     PosOptionSelectorComponent,
     OrderDetailSheetComponent,
+    TableItemLineComponent,
   ],
   templateUrl: './add-items-modal.component.html',
   styleUrl: './add-items-modal.component.scss',
@@ -1243,6 +1249,31 @@ export class AddItemsModalComponent {
     ].filter((part): part is string => !!part);
     return parts.join(' · ') || 'Sin adiciones';
   }
+
+  /** QUI-1346 — la combinación, con la misma línea que se verá en la cuenta. */
+  readonly optionLineViews = computed(() => {
+    const out = new Map<number, { key: string; view: TableItemLineView; remove: TableItemLineRemove }[]>();
+    for (const [productId, lines] of this.optionLinesByProduct()) {
+      const product = this.productById().get(productId);
+      if (!product) continue;
+      out.set(
+        productId,
+        lines.map((line) => ({
+          key: line.key,
+          view: {
+            lead: `${line.quantity}×`,
+            name: this.variantLabelOf(product, line.variantId ?? null) || product.name,
+            addons: line.selection.labels,
+          },
+          remove: {
+            ariaLabel: `Quitar uno de ${product.name} (${this.optionLineLabel(product, line)})`,
+            icon: 'x',
+          },
+        })),
+      );
+    }
+    return out;
+  });
 
   /** ¿Este producto exige elegir variante? */
   hasVariants(product: AddItemsProductOption): boolean {
