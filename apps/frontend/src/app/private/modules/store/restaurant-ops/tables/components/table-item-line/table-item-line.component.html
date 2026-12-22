@@ -1,0 +1,148 @@
+@let l = line();
+<div class="line" [class.is-cancelled]="!!l.cancelled" [class.has-controls]="hasControls()" [class.is-inline]="hasControls() && onlyRemove()">
+  <span class="line__lead">{{ l.lead }}</span>
+
+  <div class="line__main">
+    <div class="line__title">
+      <span class="line__name">{{ l.name }}</span>
+      @if (l.takeaway) {
+        <span class="line__tag line__tag--takeaway" title="Este plato va empacado para llevar">
+          <app-icon name="shopping-bag" [size]="12"></app-icon>
+          Para llevar
+        </span>
+      }
+      @if (l.promotion) {
+        <span class="line__tag line__tag--promo" [attr.title]="'Promoción aplicada: ' + l.promotion">
+          <app-icon name="tag" [size]="12"></app-icon>
+          <span class="line__tag-text">{{ l.promotion }}</span>
+        </span>
+      }
+    </div>
+    <!-- QUI-736: la variante va aparte; el nombre es el que se vendió e imprimió. -->
+    @if (l.variant) {
+      <p class="line__variant"><span class="sr-only">Variante: </span>{{ l.variant }}</p>
+    }
+    @if (l.addons?.length) {
+      <p class="line__addons">
+        @for (addon of l.addons; track $index) {
+          <span class="line__addon">+ {{ addon }}</span>
+        }
+      </p>
+    }
+    @if (l.detail) {
+      <p class="line__detail">{{ l.detail }}</p>
+    }
+    @if (l.note) {
+      <p class="line__note" [class.is-busy]="noteBusy()">
+        <app-icon name="message-square" [size]="13"></app-icon>
+        <span><span class="sr-only">Nota: </span>{{ l.note }}</span>
+      </p>
+    }
+    @if (l.cancelled?.reason; as reason) {
+      <p class="line__detail">Motivo: {{ reason }}</p>
+    }
+  </div>
+
+  @if (l.total != null) {
+    <div class="line__money">
+      <span class="line__total" [class.is-promo]="l.listTotal != null || l.savings != null">{{ l.total | currency }}</span>
+      @if (l.listTotal != null) {
+        <span class="line__money-sub">
+          <span class="sr-only">Antes: </span><s>{{ l.listTotal | currency }}</s>
+        </span>
+      }
+      @if (l.savings != null) {
+        <span class="line__money-sub is-promo">{{ -l.savings | currency }}</span>
+      }
+      @if (l.unitPrice != null) {
+        <span class="line__money-sub">{{ l.unitPrice | currency }} c/u</span>
+      }
+    </div>
+  }
+
+  @if (hasControls()) {
+    <div class="line__controls">
+      <div class="line__status">
+        @if (l.status; as status) {
+          <app-badge [variant]="status.variant" size="sm" [attr.title]="status.hint || null">
+            <span class="line__status-label">
+              <app-icon class="line__status-icon" [name]="status.icon" [size]="12"></app-icon>
+              {{ status.label }}{{ l.cancelled?.suffix ? ' · ' + l.cancelled?.suffix : '' }}
+            </span>
+          </app-badge>
+          @if (status.ticketNumber != null || status.elapsed) {
+            <span
+              class="line__ticket"
+              [class.is-late]="status.late"
+              [attr.title]="status.late ? 'Se demora: ya pasó el tiempo de preparación' : null"
+            >
+              @if (status.late) {
+                <app-icon name="timer" [size]="13"></app-icon>
+                <span class="sr-only">Se demora. </span>
+              }
+              @if (status.ticketNumber != null) {
+                <span><span class="sr-only">Ticket </span>#{{ status.ticketNumber }}</span>
+              }
+              @if (status.elapsed) {
+                <span>{{ status.elapsed }}</span>
+              }
+            </span>
+          }
+          @if (status.hint) {
+            <span class="sr-only">{{ status.hint }}</span>
+          }
+        }
+      </div>
+
+      <div class="line__actions">
+        @if (action(); as act) {
+          <button
+            type="button"
+            class="line__action"
+            [class.line__action--strong]="act.tone === 'strong'"
+            [class.line__action--warning]="act.tone === 'warning'"
+            [class.line__action--quiet]="act.tone === 'quiet'"
+            [disabled]="act.loading"
+            [attr.aria-label]="act.ariaLabel || null"
+            [attr.aria-busy]="act.loading || null"
+            [attr.title]="act.hint || null"
+            (click)="actionClicked.emit()"
+          >
+            <app-icon class="line__action-icon" [name]="act.loading ? 'loader-2' : act.icon" [size]="15" [class.is-spinning]="act.loading"></app-icon>
+            <span>{{ act.label }}@if (act.labelRest) {<span class="line__action-rest"> {{ act.labelRest }}</span>}</span>
+          </button>
+        }
+        @if (noteEditable()) {
+          <button
+            type="button"
+            class="line__icon line__icon--note"
+            [class.has-note]="!!l.note"
+            [disabled]="noteBusy()"
+            [attr.aria-label]="noteLabel()"
+            [attr.title]="l.note ? 'Editar nota' : 'Agregar nota'"
+            (click)="noteClicked.emit()"
+          >
+            <app-icon name="message-square" [size]="17"></app-icon>
+          </button>
+        }
+        @if (remove(); as rm) {
+          <button
+            type="button"
+            class="line__icon line__icon--remove"
+            [disabled]="!!rm.disabledReason || rm.loading"
+            [attr.aria-label]="rm.ariaLabel"
+            [attr.aria-busy]="rm.loading || null"
+            [attr.title]="rm.disabledReason || rm.ariaLabel"
+            (click)="removeClicked.emit()"
+          >
+            <app-icon
+              [name]="rm.loading ? 'loader-2' : (rm.icon ?? 'trash-2')"
+              [size]="17"
+              [class.is-spinning]="rm.loading"
+            ></app-icon>
+          </button>
+        }
+      </div>
+    </div>
+  }
+</div>
