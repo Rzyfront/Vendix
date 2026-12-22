@@ -176,13 +176,18 @@ export class KitchenTicketPrintService {
    * Impresion manual (boton "Imprimir comanda"): siempre imprime. En híbrida,
    * QUI-1333: cada comanda que sale deja la marca `manual_printed_at`, así una
    * cancelación parcial posterior manda su hoja de corrección.
+   *
+   * La promesa se resuelve (nunca rechaza) cuando terminan todas las hojas, con
+   * o sin éxito: sirve para bloquear el botón mientras imprime (QUI-1358).
    */
-  printTickets(ticketIds: number[]): void {
+  async printTickets(ticketIds: number[]): Promise<void> {
     if (!ticketIds?.length) return;
     const onPrinted = this.isHybridKitchen()
       ? (id: number) => this.markManualPrint(id)
       : undefined;
-    for (const id of this.collapseForMode(ticketIds)) this.enqueue(id, 'explicit', { onPrinted });
+    await Promise.all(
+      this.collapseForMode(ticketIds).map((id) => this.enqueue(id, 'explicit', { onPrinted })),
+    );
   }
 
   /**
@@ -237,10 +242,15 @@ export class KitchenTicketPrintService {
     return this.isPhysicalKitchen() ? valid.slice(0, 1) : valid;
   }
 
-  private enqueue(ticketId: number, trigger: PrintTrigger, opts: EnqueueOptions = {}): void {
+  private enqueue(
+    ticketId: number,
+    trigger: PrintTrigger,
+    opts: EnqueueOptions = {},
+  ): Promise<void> {
     this.printChain = this.printChain
       .then(() => this.printOne(ticketId, trigger, opts))
       .catch(() => undefined);
+    return this.printChain;
   }
 
   private async printOne(

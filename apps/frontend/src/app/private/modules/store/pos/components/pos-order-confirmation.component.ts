@@ -11,7 +11,7 @@ import {
   DestroyRef } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { firstValueFrom, switchMap } from 'rxjs';
+import { Subscription, firstValueFrom, switchMap } from 'rxjs';
 
 
 import {
@@ -68,6 +68,8 @@ import {
   UpdateAddressPayload,
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
@@ -392,10 +394,29 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
           Nueva compra
         </app-button>
     
+        <!-- QUI-1358 — comanda de la venta (restaurante con cocina física o
+             híbrida). Fila propia y con texto también en móvil: en la fila de
+             abajo solo se ven iconos y se confundiría con «Imprimir». -->
+        @if (showKitchenPrint()) {
+          <app-button
+            variant="outline"
+            size="md"
+            [fullWidth]="true"
+            data-testid="confirm-kitchen-print"
+            (clicked)="printKitchenTickets()"
+            [loading]="kitchenPrintBusy()"
+            [showTextWhileLoading]="true"
+            title="Imprimir la comanda de cocina de esta venta"
+          >
+            <app-icon name="chef-hat" [size]="16" slot="icon"></app-icon>
+            Imprimir comanda
+          </app-button>
+        }
+
         <!-- Acciones secundarias: ghost, compactos, en fila -->
         <div class="confirm-footer-row">
           @if (isPartialOrder() && orderId) {
-            <app-button variant="ghost" size="md" (clicked)="onCollectBalance()" title="Cobrar el saldo pendiente">
+            <app-button variant="ghost" [size]="footerRowSize()" (clicked)="onCollectBalance()" title="Cobrar el saldo pendiente">
               <app-icon name="banknote" [size]="16" slot="icon" ></app-icon>
               <span class="hidden sm:inline">Cobrar saldo</span>
             </app-button>
@@ -407,7 +428,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
                acción en vuelo ignora el segundo clic, y toda espera tiene salida. -->
           <app-button
             variant="ghost"
-            size="md"
+            [size]="footerRowSize()"
             data-testid="confirm-print"
             (clicked)="printReceipt()"
             [loading]="printing()"
@@ -420,7 +441,7 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
           <!-- Emite el documento de verdad (no sólo crea el borrador). Sobre una
                factura ya aceptada NO reemite (sería un hecho económico
                distinto): la reimprime. Con un envío en curso consulta. -->
-          <app-button variant="ghost" size="md" data-testid="confirm-invoice" (clicked)="createInvoice()" [loading]="creatingInvoice()" [title]="invoiceButtonTitle()">
+          <app-button variant="ghost" [size]="footerRowSize()" data-testid="confirm-invoice" (clicked)="createInvoice()" [loading]="creatingInvoice()" [title]="invoiceButtonTitle()">
             <app-icon name="file-text" [size]="16" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Factura</span>
           </app-button>
@@ -429,13 +450,13 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
           <div class="confirm-footer-sep"></div>
     
           @if (derivedIsShippingSale() && orderId) {
-            <app-button variant="ghost" size="md" (clicked)="dispatchOrder()" [loading]="dispatching()" title="Enviar la orden a despacho">
+            <app-button variant="ghost" [size]="footerRowSize()" (clicked)="dispatchOrder()" [loading]="dispatching()" title="Enviar la orden a despacho">
               <app-icon name="send" [size]="16" slot="icon" ></app-icon>
               <span class="hidden sm:inline">Despachar</span>
             </app-button>
           }
 
-          <app-button variant="ghost" size="md" data-testid="confirm-detail" (clicked)="goToOrderDetail()" title="Ver detalle de la orden">
+          <app-button variant="ghost" [size]="footerRowSize()" data-testid="confirm-detail" (clicked)="goToOrderDetail()" title="Ver detalle de la orden">
             <app-icon name="external-link" [size]="16" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Ver detalle</span>
           </app-button>
@@ -924,6 +945,10 @@ export class PosOrderConfirmationComponent {
       state !== 'draft' &&
       state !== 'created';
   });
+  /** Con las cinco acciones (abono con envío) el tamaño normal corta los textos. */
+  readonly footerRowSize = computed<'sm' | 'md'>(() =>
+    this.derivedIsShippingSale() && this.isPartialOrder() ? 'sm' : 'md',
+  );
   readonly derivedIsPaid = computed(() => {
     const d = this.orderData();
     if (!d) return false;
@@ -1263,6 +1288,92 @@ private authFacade = inject(AuthFacade);
     return this.printsVatBreakdown() || !(this.orderTax > 0);
   }
 
+  // ── QUI-1358 — «Imprimir comanda» ───────────────────────────────────────
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
+
+  /** Tickets de cocina de la venta, leídos de la orden guardada. */
+  private readonly kitchenTickets = signal<{
+    state: 'loading' | 'ready' | 'error';
+    ids: number[];
+  }>({ state: 'ready', ids: [] });
+  /** Orden cuya comanda se está imprimiendo: bloquea el segundo toque. */
+  private readonly kitchenPrintingOrderId = signal<number | null>(null);
+
+  /** Id de la venta abierta si la tienda imprime comandas; si no, `null`. */
+  private readonly kitchenOrderId = computed<number | null>(() => {
+    if (!this.isOpen() || !this.authFacade.isRestaurant()) return null;
+    if (!this.kitchenTicketPrint.canPrintTickets()) return null;
+    const id = Number(this.orderData()?.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  });
+
+  /**
+   * Con tickets el botón siempre sale. Sin ellos solo mientras se esperan los
+   * de una venta que sí lleva platos, o si no se pudieron leer (el toque
+   * reintenta).
+   */
+  readonly showKitchenPrint = computed(() => {
+    if (this.kitchenOrderId() === null) return false;
+    const { state, ids } = this.kitchenTickets();
+    return ids.length > 0 || (state !== 'ready' && !!this.orderData()?.kitchenExpected);
+  });
+
+  readonly kitchenPrintBusy = computed(
+    () =>
+      this.kitchenTickets().state === 'loading' ||
+      (this.kitchenPrintingOrderId() !== null &&
+        this.kitchenPrintingOrderId() === this.kitchenOrderId()),
+  );
+
+  /**
+   * Lee la orden en vez de usar la respuesta del cobro: así cubre también lo
+   * enviado a cocina antes de cobrar (mesa, mostrador). Solo lectura.
+   */
+  private loadKitchenTickets(orderId: number, printWhenReady = false): Subscription {
+    this.kitchenTickets.set({ state: 'loading', ids: [] });
+    return this.storeOrdersService
+      .getOrderById(String(orderId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          if (this.kitchenOrderId() !== orderId) return;
+          const ids = saleKitchenTicketIds(
+            order?.order_items,
+            this.kitchenTicketPrint.isPhysicalKitchen(),
+          );
+          this.kitchenTickets.set({ state: 'ready', ids });
+          if (!printWhenReady) return;
+          if (ids.length > 0) this.printKitchenTickets();
+          else this.toastService.info('Esta venta no tiene comandas para imprimir.');
+        },
+        error: (err: unknown) => {
+          if (this.kitchenOrderId() !== orderId) return;
+          console.error('No se pudieron leer las comandas de la venta', err);
+          this.kitchenTickets.set({ state: 'error', ids: [] });
+          if (printWhenReady) {
+            this.toastService.error('No se pudo cargar la comanda. Intenta de nuevo.');
+          }
+        },
+      });
+  }
+
+  /** Solo imprime (o reimprime): no envía a cocina ni toca inventario. */
+  printKitchenTickets(): void {
+    const orderId = this.kitchenOrderId();
+    if (orderId === null || this.kitchenPrintBusy()) return;
+    const { state, ids } = this.kitchenTickets();
+    if (state === 'error') {
+      this.loadKitchenTickets(orderId, true);
+      return;
+    }
+    if (ids.length === 0) return;
+    this.kitchenPrintingOrderId.set(orderId);
+    // El servicio avisa si la impresora falla; al terminar se puede reintentar.
+    void this.kitchenTicketPrint.printTickets(ids).finally(() => {
+      if (this.kitchenPrintingOrderId() === orderId) this.kitchenPrintingOrderId.set(null);
+    });
+  }
+
   // DIAN config gate (pre-invoice)
   readonly dianStatus = toSignal(this.store.select(selectDianConfigStatus), {
     initialValue: {
@@ -1361,6 +1472,13 @@ private authFacade = inject(AuthFacade);
           void this.maybeAutoPrint();
         });
       }
+    });
+    // QUI-1358: al abrir el resumen se buscan las comandas de esa venta.
+    effect((onCleanup) => {
+      const orderId = this.kitchenOrderId();
+      if (orderId === null) return;
+      const reading = untracked(() => this.loadKitchenTickets(orderId));
+      onCleanup(() => reading.unsubscribe());
     });
     // R3: un clic en «Factura» con la config DIAN todavía cargando ya no se
     // traga: espera el resultado de la carga y sigue desde ahí.
