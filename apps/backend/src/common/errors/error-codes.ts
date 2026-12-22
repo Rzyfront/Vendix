@@ -1882,6 +1882,18 @@ export const ErrorCodes = {
     devMessage:
       'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle ítems, o cancela la orden para devolverlo.',
   },
+  ORD_EMPTIED_DRAFT_INVOICE_001: {
+    code: 'ORD_EMPTIED_DRAFT_INVOICE_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una factura en borrador con los ítems anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
+  },
+  ORD_EMPTIED_DISPATCH_PENDING_001: {
+    code: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  },
   ORD_EMPTIED_CREDIT_001: {
     code: 'ORD_EMPTIED_CREDIT_001',
     httpStatus: 409,

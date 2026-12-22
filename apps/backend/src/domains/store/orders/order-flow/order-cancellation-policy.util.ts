@@ -5,7 +5,8 @@ export type CancellationBlockerCode =
   | 'ORD_CANCEL_STOCK_COMMITTED_001'
   | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
   | 'ORD_CANCEL_OPEN_TABLE_001'
-  | 'ORD_EMPTIED_REFUND_PENDING_001';
+  | 'ORD_EMPTIED_REFUND_PENDING_001'
+  | 'ORD_EMPTIED_DISPATCH_PENDING_001';
 
 /** Structural snapshot: callers must load lines and payment-method relations. */
 export interface OrderCancellationSnapshot {
@@ -23,6 +24,9 @@ export interface OrderCancellationSnapshot {
   }>;
   /** QUI-1311 — ausente = no cargado; la escritura los relee bajo el lock. */
   refunds?: ReadonlyArray<{ state?: string | null }>;
+  /** QUI-1311 — resuelto por el llamador (`hasUndeliveredDispatchNote`) solo en una
+   * orden sin ítems activos; ausente = no consultado. */
+  undeliveredDispatchNote?: boolean;
   payments?: ReadonlyArray<{
     state: string;
     transaction_id?: string | null;
@@ -219,7 +223,9 @@ export function getOrderCancellationPolicy(
   // tienda lo devuelve `cancelOrder`; una devolución a medias se termina antes.
   const emptied = isEmptiedOrder(order);
   const blocker = emptied
-    ? hasPendingRefund(order.refunds) ? 'ORD_EMPTIED_REFUND_PENDING_001' : null
+    ? hasPendingRefund(order.refunds)
+      ? 'ORD_EMPTIED_REFUND_PENDING_001'
+      : order.undeliveredDispatchNote ? 'ORD_EMPTIED_DISPATCH_PENDING_001' : null
     : getCancellationBlocker(order);
   const reason_code = blocker ?? (
     order.state === 'draft' &&

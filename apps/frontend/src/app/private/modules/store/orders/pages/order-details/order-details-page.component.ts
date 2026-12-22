@@ -1266,7 +1266,10 @@ export function orderEventLabel(
   );
   if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
-    return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
+    // QUI-1311 — una orden «creada» que se volvió a usar no tiene estado de origen.
+    return evt.from_state
+      ? `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`
+      : `Estado: ${orderStateLabel(evt.to_state)}`;
   }
   if (evt.event_type === 'payment_registered') {
     // QUI-1063 — pago que creó la aplicación del anticipo de la reserva.

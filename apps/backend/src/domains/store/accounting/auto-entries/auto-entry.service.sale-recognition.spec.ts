@@ -103,6 +103,7 @@ describe('AutoEntryService · reconocimiento único de la venta', () => {
       refunds: {
         findMany: jest.fn().mockResolvedValue(opts.refunds ?? []),
       },
+      order_events: { findFirst: jest.fn().mockResolvedValue(null) },
       return_orders: {
         findMany: jest.fn().mockResolvedValue(opts.returnOrders ?? []),
       },

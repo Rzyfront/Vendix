@@ -837,6 +837,7 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.reopened-order-cogs.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/analytics/services/sales-analytics.service.spec.ts

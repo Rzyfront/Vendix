@@ -53,6 +53,7 @@ function build() {
     invoices: [],
     refunds: [],
     return_orders: [],
+    order_events: [],
     invoice_data_requests: [],
     accounting_entry_failures: [],
   };

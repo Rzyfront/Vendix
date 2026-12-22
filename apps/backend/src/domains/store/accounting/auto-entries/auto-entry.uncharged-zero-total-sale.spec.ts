@@ -62,6 +62,7 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
       accounting_entries: entries,
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_events: { findFirst: jest.fn().mockResolvedValue(null) },
       payments: { findMany: jest.fn().mockResolvedValue([]) },
     };
     // Emulates Postgres `pg_advisory_xact_lock` per (namespace, order_id):

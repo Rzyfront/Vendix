@@ -24,7 +24,12 @@ import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from './utils/invoice-lock.util';
+import {
+  assertOrderNotInvoiceLocked,
+  findReopenInvoiceBlock,
+  isOrderInvoiceLocked,
+} from './utils/invoice-lock.util';
+import { hasUndeliveredDispatchNote } from './utils/undelivered-dispatch-note.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -2555,16 +2560,23 @@ export class OrdersService {
       REFUNDABLE_ORDER_STATES.includes(order.state)
         ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
         : false;
-    const refundInvoiceLocked = isPreDeliveryRefundState(order.state) || isEmptiedOrder(order)
+    const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
       ? await isOrderInvoiceLocked(this.prisma, id)
       : false;
+    // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
+    const emptiedFacts = isEmptiedOrder(order)
+      ? {
+          reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, id),
+          undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
+        }
+      : {};
     // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
     // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
     const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
       ? !!(await findZeroTotalDraftOwner(this.prisma, order))
       : false;
     const available_actions = this.buildOrderAvailableActions(
-      order,
+      { ...order, ...emptiedFacts },
       hasIssuedSalesInvoice,
       hasLiveAdvance,
       refundInvoiceLocked,
@@ -2648,7 +2660,7 @@ export class OrdersService {
       })),
       account_invoices,
       order_items: orderItemsWithActions,
-      cancellation_policy: getOrderCancellationPolicy(order),
+      cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),

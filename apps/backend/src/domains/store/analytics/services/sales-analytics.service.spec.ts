@@ -986,7 +986,10 @@ describe('SalesAnalyticsService', () => {
       expect(prisma.orders.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           select: expect.objectContaining({
-            refunds: expect.objectContaining({ where: { state: 'completed' } }),
+            // QUI-1311 — sin los reembolsos de una venta anterior de la orden.
+            refunds: expect.objectContaining({
+              where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
+            }),
           }),
         }),
       );

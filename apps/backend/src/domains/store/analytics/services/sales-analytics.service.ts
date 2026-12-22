@@ -2148,8 +2148,9 @@ export class SalesAnalyticsService {
         tip_waiter_id: true,
         // QUI-1293 / QUI-1300 — reembolsos completados con la misma regla de
         // atribución que el cálculo y el tiquete (`totalRefundedTipCents`).
+        // QUI-1311 — sin los de una venta anterior de la misma orden.
         refunds: {
-          where: { state: 'completed' },
+          where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
           select: {
             amount: true,
             subtotal_refund: true,

@@ -100,6 +100,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** Resolved by the caller (`isOrderInvoiceLocked`) — same rule as
    * `assertOrderNotInvoiceLocked`; read by `canRefund` before delivery. */
   invoiceLocked?: boolean;
+  /** QUI-1311 — resuelto por el llamador (`findReopenInvoiceBlock`): factura
+   * que impide volver a abrir una orden sin ítems activos. */
+  reopenInvoiceBlock?: 'issued' | 'draft' | null;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -652,11 +655,17 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   if (order.payment_form === '2') {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CREDIT_001.code };
   }
-  if (order.invoiceLocked) {
+  if (order.reopenInvoiceBlock === 'issued') {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+  }
+  if (order.reopenInvoiceBlock === 'draft') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
   }
   if (hasPendingRefund(order.refunds)) {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
+  }
+  if (order.undeliveredDispatchNote) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001.code };
   }
   // El dinero que sigue en la tienda pagaría los ítems nuevos o se perdería.
   if (

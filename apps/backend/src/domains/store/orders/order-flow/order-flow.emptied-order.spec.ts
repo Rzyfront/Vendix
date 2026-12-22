@@ -129,10 +129,22 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(canEditOrder(order, ADMIN)).toEqual(blocked);
   });
 
+  it('una remisión sin entregar bloquea las dos salidas con su motivo', () => {
+    const blocked = { enabled: false, reason: 'ORD_EMPTIED_DISPATCH_PENDING_001' };
+    expect(canCancel(snapshot({ undeliveredDispatchNote: true }))).toEqual(blocked);
+    expect(canEditOrder(snapshot({ undeliveredDispatchNote: true }), ADMIN)).toEqual(blocked);
+    const active = snapshot({
+      state: 'processing', undeliveredDispatchNote: true, payments: [], refunds: [],
+      order_items: [{ id: 3, quantity: 1, cancelled_at: null }],
+    });
+    expect(canCancel(active)).toEqual({ enabled: true });
+  });
+
   it('conserva rol, cuentas divididas, factura, folio de hotel y mesa abierta', () => {
     expect(canEditOrder(snapshot(), { roles: ['cashier'] }).reason).toBe('FORBIDDEN');
     expect(canCancel(snapshot({ active_financial_split_id: 3 })).enabled).toBe(false);
-    expect(canEditOrder(snapshot({ invoiceLocked: true }), ADMIN).reason).toBe('ORD_INVOICED_LOCKED_001');
+    expect(canEditOrder(snapshot({ reopenInvoiceBlock: 'issued' }), ADMIN).reason).toBe('ORD_INVOICED_LOCKED_001');
+    expect(canEditOrder(snapshot({ reopenInvoiceBlock: 'draft' }), ADMIN).reason).toBe('ORD_EMPTIED_DRAFT_INVOICE_001');
     expect(canCancel(snapshot({ lodging_folio: { id: 1 } })).reason).toBe('ORD_RESERVATION_LOCKED_001');
     const table = snapshot({ state: 'draft', payments: [], refunds: [], table_sessions: [{ id: 1, closed_at: null }] });
     expect(canCancel(table).reason).toBe('ORD_CANCEL_OPEN_TABLE_001');
@@ -213,6 +225,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       'orders', 'order_items', 'payments', 'refunds', 'invoices', 'accounts_receivable',
       'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions',
       'promotions', 'cash_register_movements', 'inventory_transactions', 'table_sessions',
+      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes',
     ]) db[name] = model();
     db.orders.update.mockResolvedValue({ ...order, state: 'cancelled' });
     db.orders.findUnique.mockResolvedValue({ internal_notes: order.internal_notes });
@@ -418,6 +431,90 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(full.warnings).toBeUndefined();
   });
 
+  it('sin ninguna nota crédito también cancela y avisa todo lo facturado', async () => {
+    const { service, db } = build();
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? []
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(100) }],
+    );
+    const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(db.orders.updateMany).toHaveBeenCalled();
+    expect(result.warnings).toEqual([
+      'La factura FE-70 todavía tiene $100 sin nota crédito. Emítela desde Facturación.',
+    ]);
+  });
+
+  it('no cancela mientras tenga una remisión sin entregar, esté o no en una planilla', async () => {
+    const { service, db } = build({ state: 'shipped' });
+    db.dispatch_notes.findFirst.mockResolvedValue({ id: 5 });
+    await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.dispatch_notes.findFirst.mock.calls[0][0].where).toEqual({
+      order_id: ORDER_ID,
+      direction: 'outbound',
+      status: { in: ['draft', 'confirmed'] },
+    });
+  });
+
+  describe('cierre automático', () => {
+    const run = async (candidate: Record<string, unknown>, restaurant = false) => {
+      const { service, db } = build();
+      db.orders.findMany
+        .mockResolvedValueOnce(restaurant ? [] : [{ id: ORDER_ID }])
+        .mockResolvedValueOnce(restaurant ? [{ id: ORDER_ID }] : [])
+        .mockResolvedValueOnce([{ id: ORDER_ID, remaining_balance: 0, ...candidate }]);
+      jest.spyOn(service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+      const update = jest.spyOn(service, 'updateOrderState').mockResolvedValue({} as any);
+      const finished = await service.autoFinishDeliveredOrders();
+      return { finished, update, select: db.orders.findMany.mock.calls[2][0].select };
+    };
+
+    it('crédito de restaurante sin abonos con todos los platos cancelados: sigue abierta', async () => {
+      const { finished, update, select } = await run(
+        { state: 'processing', payment_form: '2', grand_total: D(0), payments: [], order_items: [CANCELLED] },
+        true,
+      );
+      expect(finished).toBe(0);
+      expect(update).not.toHaveBeenCalled();
+      expect(select).toMatchObject({
+        state: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+      });
+    });
+
+    it('entregada con envío y solo los productos reembolsados: sigue abierta', async () => {
+      const order = {
+        state: 'delivered', payment_form: '1', grand_total: D(110),
+        payments: [pay(10, 'partially_refunded', 110)],
+      };
+      const emptied = await run({ ...order, order_items: [REFUNDED] });
+      expect(emptied.finished).toBe(0);
+      expect(emptied.update).not.toHaveBeenCalled();
+      // Con un ítem vigente se finaliza como siempre.
+      const active = await run({ ...order, order_items: [REFUNDED, { ...REFUNDED, refunded_qty: 1 }] });
+      expect(active.finished).toBe(1);
+    });
+
+    it('la remisión entregada la deja en entregada, sin finalizarla', async () => {
+      const reconcile = async (order_items: any[]) => {
+        const { service, db } = build();
+        db.orders.findFirst.mockResolvedValue({
+          id: ORDER_ID, state: 'shipped', delivery_type: 'home_delivery', remaining_balance: 0, order_items,
+        });
+        db.dispatch_notes.findMany.mockResolvedValue([{ id: 1, status: 'delivered' }]);
+        jest.spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
+        const update = jest.spyOn(service, 'updateOrderState').mockResolvedValue({} as any);
+        await service.reconcileOrderFromDispatch(ORDER_ID, 4);
+        return update.mock.calls.map((c) => c[1]);
+      };
+      expect(await reconcile([REFUNDED])).toEqual(['delivered']);
+      expect(await reconcile([{ ...REFUNDED, refunded_qty: 0 }])).toEqual(['delivered', 'finished']);
+    });
+  });
+
   it('no cancela mientras haya una devolución en curso', async () => {
     const { service, db } = build({}, [refund(10, 100, { state: 'processing' })]);
     await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
@@ -456,5 +553,33 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(JSON.parse(notes)._flow_metadata).toMatchObject({ delivered_at: null, reopened_from: 'refunded' });
     expect(stock.updateStock).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('reabrir: la retención de la venta devuelta deja de contar en la orden, sin borrarse', async () => {
+    const { service, db } = build();
+    db.withholding_calculations.findMany.mockResolvedValue([{ id: 41 }, { id: 42 }]);
+    await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
+
+    expect(db.withholding_calculations.findMany.mock.calls[0][0].where).toEqual({
+      order_id: ORDER_ID, role: 'suffered',
+    });
+    expect(db.withholding_calculations.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [41, 42] }, order_id: ORDER_ID },
+      data: { order_id: null },
+    });
+  });
+
+  it('reabrir una orden que ya estaba creada también deja el evento que separa las ventas', async () => {
+    const { service, db } = build({ state: 'created' });
+    const record = jest.fn();
+    (service as any).orderHistoryService = { record };
+    await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
+    expect(record).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        type: 'state_changed', fromState: null, toState: 'created',
+        payload: { reopened_emptied_order: true },
+      }),
+    );
   });
 });

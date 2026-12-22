@@ -100,7 +100,12 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from '../utils/invoice-lock.util';
+import {
+  assertOrderNotInvoiceLocked,
+  findReopenInvoiceBlock,
+  isOrderInvoiceLocked,
+} from '../utils/invoice-lock.util';
+import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -5370,9 +5375,16 @@ export class OrderFlowService {
         REFUNDABLE_ORDER_STATES.includes(state)
           ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
           : undefined,
-      invoiceLocked: isPreDeliveryRefundState(state) || isEmptiedOrder(order)
+      invoiceLocked: isPreDeliveryRefundState(state)
         ? await isOrderInvoiceLocked(this.prisma, orderId)
         : undefined,
+      // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
+      ...(isEmptiedOrder(order)
+        ? {
+            reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, orderId),
+            undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, orderId),
+          }
+        : {}),
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
     // QUI-1311 — sin ítems activos: «Modificar» y «Cancelar» en todo estado abierto.
@@ -8602,6 +8614,9 @@ export class OrderFlowService {
           state: true,
           delivery_type: true,
           remaining_balance: true,
+          order_items: {
+            select: { cancelled_at: true, quantity: true, refunded_qty: true },
+          },
         },
       });
 
@@ -8688,7 +8703,8 @@ export class OrderFlowService {
 
       let target: OrderState | null = null;
       if (allFulfilled && balanceZero) {
-        target = 'finished';
+        // QUI-1311 — sin ítems activos la orden no se cierra sola.
+        target = isEmptiedOrder(order) ? 'delivered' : 'finished';
       } else if (allFulfilled && !balanceZero) {
         target = 'delivered';
       } else if (anyFulfilled && !allFulfilled) {
@@ -9568,7 +9584,11 @@ export class OrderFlowService {
       }
       // Gate DIAN (antes de mutar): factura electrónica aceptada sin su nota
       // crédito aceptada bloquea con 409 tipado — precondición, no efecto.
-      await this.assertNoBlockingFiscalInvoice(tx, orderId, freshOrder.store_id);
+      // QUI-1311 — sin ítems activos no bloquea (decisión de Rafael): avisa
+      // cuánto queda sin nota crédito (`uncreditedInvoiceWarnings`).
+      if (!settlement) {
+        await this.assertNoBlockingFiscalInvoice(tx, orderId, freshOrder.store_id);
+      }
       previousState = freshOrder.state as OrderState;
       claimableStates = force || emptied ? [previousState] : CANCELABLE_STATES;
       let existingMetadata: Record<string, any> = {};
@@ -10128,6 +10148,9 @@ export class OrderFlowService {
     if (hasPendingRefund(refunds)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001);
     }
+    if (await hasUndeliveredDispatchNote(client, order.id)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001);
+    }
     const returned = returnedRefunds({ payments: order.payments, refunds });
     const hasReturnedMoney = returned.length > 0;
     const blocker = getEmptiedCancelBlocker({ ...order, refunds });
@@ -10306,6 +10329,20 @@ export class OrderFlowService {
     const order = await this.getOrder(orderId, tx);
     const settled = order.payments.filter((p) => SETTLED_PAYMENT_STATES.has(p.state));
     await this.closeRefundedLinesInTx(tx, order, reason);
+    // La retención de la venta devuelta conserva su fila (año, cliente y valor)
+    // pero deja de ser de esta orden: la factura, el total retenido y las
+    // devoluciones de la venta nueva leen las filas por orden.
+    const withholdings = await tx.withholding_calculations.findMany({
+      where: { order_id: orderId, role: 'suffered' },
+      select: { id: true },
+    });
+    const withholdingIds = withholdings.map((row) => row.id);
+    if (withholdingIds.length > 0) {
+      await tx.withholding_calculations.updateMany({
+        where: { id: { in: withholdingIds }, order_id: orderId },
+        data: { order_id: null },
+      });
+    }
     if (settled.length > 0) {
       // Un reembolso repartido entre varios pagos no tiene enlace: se le pone
       // el primero para que quede claro que es de este ciclo.
@@ -10332,6 +10369,9 @@ export class OrderFlowService {
         finished_at: null,
         reopened_at: new Date(),
         reopened_from: order.state,
+        ...(withholdingIds.length > 0
+          ? { previous_sale_withholding_ids: withholdingIds }
+          : {}),
       },
       tx,
     );
@@ -10353,17 +10393,18 @@ export class OrderFlowService {
         updated_at: new Date(),
       },
     });
-    if (order.state !== 'created') {
-      await this.orderHistoryService?.record(tx, {
-        orderId,
-        storeId: order.store_id,
-        organizationId: order.stores?.organization_id,
-        type: 'state_changed',
-        fromState: order.state,
-        toState: 'created',
-        payload: { [REOPENED_EMPTIED_ORDER_KEY]: true },
-      });
-    }
+    // Siempre se registra: la contabilidad separa las ventas de la orden por la
+    // fecha de este evento. El historial descarta un cambio al mismo estado, así
+    // que una orden que ya estaba en `created` va sin estado de origen.
+    await this.orderHistoryService?.record(tx, {
+      orderId,
+      storeId: order.store_id,
+      organizationId: order.stores?.organization_id,
+      type: 'state_changed',
+      fromState: order.state === 'created' ? null : order.state,
+      toState: 'created',
+      payload: { [REOPENED_EMPTIED_ORDER_KEY]: true },
+    });
   }
 
   /**
@@ -10737,7 +10778,7 @@ export class OrderFlowService {
 
   /**
    * QUI-1311 — cancelar una orden sin ítems activos devuelve el resto (envío,
-   * propina) aunque la factura solo tenga nota crédito por los productos. No
+   * propina) aunque a la factura le falte nota crédito, en parte o toda. No
    * bloquea: avisa cuánto queda facturado sin acreditar. Corre después del
    * commit, así que nunca falla la cancelación.
    */
@@ -11419,9 +11460,20 @@ export class OrderFlowService {
           remaining_balance: true,
           payment_form: true,
           payments: { select: { state: true, amount: true, withheld_amount: true } },
+          state: true,
+          order_items: {
+            select: { cancelled_at: true, quantity: true, refunded_qty: true },
+          },
         },
       });
       for (const candidate of candidates ?? []) {
+        // QUI-1311 — sin ítems activos la orden no se cierra sola: finalizarla
+        // le quitaría «Cancelar» y «Modificar» (y dejaría viva la deuda de un
+        // crédito, que solo se anula al cancelar).
+        if (isEmptiedOrder(candidate)) {
+          idsToFinish.delete(candidate.id);
+          continue;
+        }
         if (getUnpaidBalanceForFinish(candidate) > 0.01) {
           idsToFinish.delete(candidate.id);
           skippedUnpaid++;

@@ -25,6 +25,7 @@ const matches = (row: any, where: any): boolean =>
     if (key === 'NOT') return ![cond].flat().some((c: any) => matches(row, c));
     const value = row?.[key] ?? null;
     if (cond === null || typeof cond !== 'object') return value === cond;
+    if ('path' in cond && 'equals' in cond) return value?.[cond.path[0]] === cond.equals;
     if (cond instanceof Date) return value?.getTime() === cond.getTime();
     const ops: Record<string, (c: any) => boolean> = {
       in: (c) => c.includes(value),
@@ -108,6 +109,7 @@ const build = () => {
     return_orders: [],
     payments: [],
     invoice_data_requests: [],
+    order_events: [],
     accounting_entries: [],
     accounting_entry_failures: [],
     invoice_items: [],
@@ -607,7 +609,7 @@ const build = () => {
         0,
       ) / 100;
 
-  return { service, t, db, $transaction, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
+  return { service, t, tick, post, db, $transaction, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
 };
 
 type Ctx = ReturnType<typeof build>;
@@ -1961,5 +1963,114 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
     expect(ctx.balance('240802')).toBe(-114);
     expect(ctx.balance('236570')).toBe(-15);
     expect(t.accounting_entry_failures[0].resolved_at).not.toBeNull();
+  });
+});
+
+/**
+ * QUI-1311 — Como responsable de la contabilidad, quiero que una orden que se
+ * devolvió completa y se volvió a usar no mezcle sus dos ventas, para que cada
+ * devolución se reste una sola vez y cada venta quede en los ingresos.
+ *
+ * Venta 1 de $50.000 cobrada y devuelta sin factura; se modifica la orden; venta
+ * 2 de $80.000 con factura electrónica, que se cancela con nota crédito.
+ */
+describe('Orden que se volvió a usar después de devolverla completa (QUI-1311)', () => {
+  const part = (base: number, product = A): Part[] => [{ product, base, tax: 0, type: 'iva' }];
+
+  const posCollect = (ctx: Ctx, id: number, amount: number, invoiced = false) => {
+    if (!ctx.t.payments.some((p) => p.id === id)) {
+      ctx.t.payments.push({ id, order_id: ORDER, created_at: ctx.tick() });
+    }
+    ctx.post({
+      source_type: 'payment.received',
+      source_id: id,
+      organization_id: ORG,
+      store_id: STORE,
+      description: invoiced ? `Recaudo factura - Pago #${id}` : `Venta POS #${id}`,
+      lines: [
+        { account_code: '110505', debit_amount: amount, credit_amount: 0 },
+        { account_code: invoiced ? '130505' : '413505', debit_amount: 0, credit_amount: amount },
+      ],
+    });
+  };
+  const reopened = async (first = 50000, refund_posted = true) => {
+    const ctx = build();
+    posCollect(ctx, 801, first);
+    if (refund_posted) await ctx.refundOf(31, part(first, B));
+    else ctx.refundRow(31, part(first, B));
+    ctx.t.order_events.push({
+      id: 9001,
+      order_id: ORDER,
+      event_type: 'state_changed',
+      payload: { reopened_emptied_order: true },
+      created_at: ctx.tick(),
+    });
+    return ctx;
+  };
+  const expectClosed = (ctx: Ctx, first: number, second = 80000) => {
+    expect(ctx.balance('413505')).toBe(-(first + second));
+    expect(ctx.balance('417505')).toBe(first + second);
+    for (const code of ['110505', '130505', '280505']) expect(ctx.balance(code) || 0).toBe(0);
+  };
+
+  // El reembolso anterior puede ser menor, igual o mayor que la nota.
+  for (const first of [50000, 80000, 100000]) {
+    for (const note_first of [true, false]) {
+      it(`venta 1 de ${first}, ${note_first ? 'nota y luego reembolso' : 'reembolso y luego nota'}: una sola reversa`, async () => {
+        const ctx = await reopened(first);
+        posCollect(ctx, 802, 80000);
+        await ctx.invoiceOf(10, part(80000));
+        expect(ctx.t.invoices[0].accounting_status).toBe('not_applicable');
+        const events = [
+          () => ctx.noteOf(20, part(80000)),
+          () => ctx.refundOf(32, part(80000)),
+        ];
+        if (!note_first) events.reverse();
+        for (const run of [...events, ...events]) await run();
+        expectClosed(ctx, first);
+      });
+    }
+  }
+
+  it('el reembolso de $80.000 solo cruza el saldo a favor que dejó la nota', async () => {
+    const ctx = await reopened();
+    posCollect(ctx, 802, 80000);
+    await ctx.invoiceOf(10, part(80000));
+    await ctx.noteOf(20, part(80000));
+    await ctx.refundOf(32, part(80000));
+    const entry = ctx.t.accounting_entries.find((e) => e.source_id === 32)!;
+    expect(entry.source_type).toBe('refund.reclassification');
+    expect(
+      entry.accounting_entry_lines.map((l: any) => [l.account.code, l.debit_amount, l.credit_amount]),
+    ).toEqual([
+      ['280505', 80000, 0],
+      ['110505', 0, 80000],
+    ]);
+  });
+
+  it('el reembolso de la venta anterior que se contabiliza tarde reversa su propia venta', async () => {
+    const ctx = await reopened(50000, false);
+    posCollect(ctx, 802, 80000);
+    await ctx.invoiceOf(10, part(80000));
+    await ctx.noteOf(20, part(80000));
+    await ctx.refundOf(31, part(50000, B));
+    await ctx.refundOf(32, part(80000));
+    expectClosed(ctx, 50000);
+  });
+
+  it('la factura aceptada antes de cobrar reconoce la venta nueva completa', async () => {
+    for (const note_first of [true, false]) {
+      const ctx = await reopened();
+      await ctx.invoiceOf(10, part(80000));
+      expect(ctx.balance('130505')).toBe(80000);
+      posCollect(ctx, 802, 80000, true);
+      const events = [
+        () => ctx.noteOf(20, part(80000)),
+        () => ctx.refundOf(32, part(80000)),
+      ];
+      if (!note_first) events.reverse();
+      for (const run of events) await run();
+      expectClosed(ctx, 50000);
+    }
   });
 });

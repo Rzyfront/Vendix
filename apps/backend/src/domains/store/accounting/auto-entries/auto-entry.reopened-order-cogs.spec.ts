@@ -75,6 +75,7 @@ describe('AutoEntryService · costo de una orden que se volvió a abrir (QUI-131
       order_items: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       payments: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       refunds: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
       orders: {
         findUnique: jest.fn().mockResolvedValue({ internal_notes: null }),
         update: jest.fn().mockResolvedValue({}),

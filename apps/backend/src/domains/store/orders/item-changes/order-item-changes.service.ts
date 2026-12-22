@@ -65,7 +65,8 @@ import {
   isEmptiedReopen,
 } from '../order-flow/order-action-policy.util';
 import { SETTLED_PAYMENT_STATES } from '../order-flow/order-cancellation-policy.util';
-import { isOrderInvoiceLocked } from '../utils/invoice-lock.util';
+import { findReopenInvoiceBlock } from '../utils/invoice-lock.util';
+import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -2412,7 +2413,6 @@ export class OrderItemChangesService {
     return retaxedTaxAmountItem(l, base, taxTotal);
   }
 
-  /** Mensaje propio de edición (el de cancelar un ítem no aplica a add/update). */
   /** QUI-1311 — ¿la orden no tiene ítems activos y hay que volver a abrirla?
    * Solo consulta las líneas si la orden no se puede editar tal como está. */
   private async needsReopen(db: any, order: any): Promise<boolean> {
@@ -2444,15 +2444,18 @@ export class OrderItemChangesService {
     if (isCreditSaleWithAbono(order)) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_CREDIT_PAID_001);
     }
-    const [refunds, lodging_folio, invoiceLocked] = await Promise.all([
+    const [refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote] = await Promise.all([
       db.refunds.findMany({
         where: { order_id: order.id },
         select: { state: true, amount: true, payment_id: true },
       }),
       db.lodging_folios.findFirst({ where: { order_id: order.id }, select: { id: true } }),
-      isOrderInvoiceLocked(db, order.id),
+      findReopenInvoiceBlock(db, order.id),
+      hasUndeliveredDispatchNote(db, order.id),
     ]);
-    const snapshot: OrderActionSnapshot = { ...order, refunds, lodging_folio, invoiceLocked };
+    const snapshot: OrderActionSnapshot = {
+      ...order, refunds, lodging_folio, reopenInvoiceBlock, undeliveredDispatchNote,
+    };
     const verdict = canReopenEmptiedOrder(snapshot);
     if (!verdict.enabled) {
       throw new VendixHttpException(
@@ -2480,6 +2483,7 @@ export class OrderItemChangesService {
     };
   }
 
+  /** Mensaje propio de edición (el de cancelar un ítem no aplica a add/update). */
   private editBlockMessage(
     reason: 'paid' | 'terminal_state' | undefined,
     state: string,

@@ -203,7 +203,8 @@ describe('OrderItemChangesService (QUI-650)', () => {
         findMany: jest.fn().mockResolvedValue(refunds ?? [{ state: 'completed', amount: 100, payment_id: 70 }]),
       };
       ctx.db.lodging_folios = { findFirst: jest.fn().mockResolvedValue(null) };
-      ctx.db.invoices = { findFirst: jest.fn().mockResolvedValue(invoice) };
+      ctx.db.invoices = { findMany: jest.fn().mockResolvedValue(invoice ? [invoice] : []) };
+      ctx.db.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
       ctx.db.products.findMany.mockResolvedValue([
         {
           id: 50, name: 'Limonada', product_type: 'physical', is_sellable: true, state: 'active',
@@ -263,6 +264,20 @@ describe('OrderItemChangesService (QUI-650)', () => {
       await expect(
         emptied({}, undefined, { id: 1, status: 'accepted' }).service.preview(ORDER_ID, dto),
       ).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+    });
+
+    it('con una factura en borrador el guardado rechaza con ese motivo, no con uno genérico', async () => {
+      await expect(
+        emptied({}, undefined, { status: 'draft' }).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_DRAFT_INVOICE_001' });
+    });
+
+    it('con una remisión sin entregar no se vuelve a abrir', async () => {
+      const ctx = emptied();
+      ctx.db.dispatch_notes.findFirst.mockResolvedValue({ id: 5 });
+      await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
+        errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+      });
     });
 
     it('una orden terminal con ítems vigentes sigue sin poder modificarse', async () => {
