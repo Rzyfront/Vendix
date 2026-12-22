@@ -23,6 +23,14 @@ import {
   untracked,
 } from '@angular/core';
 import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
+import { TablePaymentModalComponent } from '../../../restaurant-ops/tables/components/table-payment-modal/table-payment-modal.component';
+import type { PaymentPendingView } from '../../../restaurant-ops/tables/interfaces/table.interface';
+import {
+  PAYMENT_CONFIRM_BY_CASHIER,
+  canConfirmTablePayments,
+  canUploadPaymentReceipts,
+  isManualPaymentMethod,
+} from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
@@ -581,6 +589,7 @@ interface PaymentReceiptPreview {
   downloadUrl: string | null;
   contentType: string | null;
   uploadedAt?: string | null;
+  uploadedBy?: string | null;
 }
 
 type ItemCancellationDestination = 'waste' | 'reuse';
@@ -1407,7 +1416,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, 
+  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, TablePaymentModalComponent,
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -3634,8 +3643,9 @@ export class OrderDetailsPageComponent {
   readonly paymentReceiptSubtitle = computed(() => {
     const receipt = this.paymentReceiptPreview();
     if (!receipt) return '';
+    const by = receipt.uploadedBy ? ` por ${receipt.uploadedBy}` : '';
     return receipt.uploadedAt
-      ? `Subido ${this.formatDate(receipt.uploadedAt)}`
+      ? `Subido${by} · ${this.formatDate(receipt.uploadedAt)}`
       : 'Archivo adjunto por el cliente';
   });
 
@@ -5879,6 +5889,7 @@ export class OrderDetailsPageComponent {
         downloadUrl: res.download_url ?? null,
         contentType: res.content_type ?? null,
         uploadedAt: res.uploaded_at ?? payment.receipt_uploaded_at,
+        uploadedBy: res.uploaded_by ?? null,
       });
       this.showPaymentReceiptModal.set(true);
     } catch (err: unknown) {
@@ -5894,12 +5905,89 @@ export class OrderDetailsPageComponent {
 
   /**
    * QUI-1197: subir o reemplazar el comprobante de un pago desde la orden.
-   * Mismo permiso que el backend (`store:orders:update`; el dueño también) y
-   * nunca en pagos anulados.
+   * Mismos permisos que el backend (editar órdenes o manejar caja; el dueño
+   * también) y nunca en pagos anulados.
    */
   canUploadPaymentReceipt(payment: Payment): boolean {
     if (['cancelled', 'failed'].includes(payment.state)) return false;
-    return this.authFacade.isOwner() || this.hasNamedPermission('store:orders:update');
+    return this.authFacade.isOwner() || canUploadPaymentReceipts(this.authFacade);
+  }
+
+  // ─── QUI-1351 — confirmar desde la orden un pago pendiente de su mesa ─────
+  protected readonly confirmedByCashier = PAYMENT_CONFIRM_BY_CASHIER;
+  readonly canConfirmTablePayment = computed(() => canConfirmTablePayments(this.authFacade));
+  private readonly confirmingPaymentId = signal<number | null>(null);
+  readonly isConfirmingTablePayment = signal(false);
+
+  /**
+   * Pago manual pendiente de una mesa abierta: aquí se ofrece la misma ventana
+   * de la mesa. Los de una cuenta dividida se confirman en su cuenta.
+   */
+  isTablePaymentToConfirm(payment: Payment): boolean {
+    const session = this.tableSession();
+    const method = payment.store_payment_method?.system_payment_method?.type;
+    return (
+      !!session &&
+      !session.closed_at &&
+      payment.state === 'pending' &&
+      payment.financial_account_id == null &&
+      !this.splitLocked() &&
+      isManualPaymentMethod(method)
+    );
+  }
+
+  /** Sale de la orden viva: si otra persona lo confirma, la ventana se cierra. */
+  readonly tablePaymentToConfirm = computed<PaymentPendingView | null>(() => {
+    const payment = (this.order()?.payments ?? []).find((p) => p.id === this.confirmingPaymentId());
+    if (!payment || !this.isTablePaymentToConfirm(payment)) return null;
+    const method = payment.store_payment_method;
+    return {
+      id: payment.id,
+      order_id: payment.order_id,
+      amount: payment.amount,
+      currency: payment.currency,
+      state: payment.state,
+      created_at: payment.created_at ?? '',
+      transaction_id: payment.transaction_id ?? null,
+      has_receipt: !!payment.receipt_s3_key,
+      receipt_uploaded_at: payment.receipt_uploaded_at ?? null,
+      method: {
+        store_payment_method_id: method?.id ?? 0,
+        type: method?.system_payment_method?.type ?? null,
+        display_name: method?.display_name ?? method?.system_payment_method?.display_name ?? null,
+      },
+    };
+  });
+
+  openTablePaymentConfirm(payment: Payment): void {
+    this.confirmingPaymentId.set(payment.id);
+  }
+
+  closeTablePaymentConfirm(): void {
+    this.confirmingPaymentId.set(null);
+  }
+
+  confirmTablePayment(paymentId: number): void {
+    const session = this.tableSession();
+    if (!session || this.isConfirmingTablePayment()) return;
+    this.isConfirmingTablePayment.set(true);
+    this.tablesService
+      .confirmPayment(session.id, paymentId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.isConfirmingTablePayment.set(false);
+          this.closeTablePaymentConfirm();
+          this.toastService.success('Pago confirmado');
+          this.refreshOrder();
+        },
+        error: (err: unknown) => {
+          this.isConfirmingTablePayment.set(false);
+          this.toastService.error(typeof err === 'string' ? err : 'No se pudo confirmar el pago');
+          // La cuenta pudo cambiar en otro equipo: se trae el estado real.
+          this.refreshOrder();
+        },
+      });
   }
 
   /** Tras subir: recarga la orden (botón «Ver comprobante» e historial). */
@@ -7247,7 +7335,7 @@ export class OrderDetailsPageComponent {
       });
   }
 
-  private refreshOrder(): void {
+  protected refreshOrder(): void {
     const id = this.order()?.id;
     if (!id) return;
     this.ordersService

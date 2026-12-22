@@ -277,6 +277,13 @@ export interface TableBill {
    * `tax_amount` sea positivo (regla anti-huérfana §5.3).
    */
   prints_vat_breakdown?: boolean;
+  /** QUI-1351 — pagos manuales que caja aún no confirma. */
+  pending_payments?: Array<{
+    payment_id: number;
+    amount: number;
+    method_type: string;
+    has_receipt: boolean;
+  }>;
   /** Propina sugerida informativa (no se paga por QR). null si no aplica. */
   suggested_tip?: {
     label: string;
@@ -406,6 +413,18 @@ export class TableContextService {
 
   /** Mirrored from the `payment.pending` SSE event. */
   readonly paymentPending = signal<PaymentTablePendingView | null>(null);
+  /**
+   * QUI-1351 — el pago en espera lo confirma una persona (no la pasarela).
+   * `method` trae el tipo o, justo después de pagar, el id del método elegido.
+   */
+  readonly manualPaymentPending = computed(() => {
+    const method = this.paymentPending()?.method;
+    if (!method) return false;
+    const chosen = this._paymentMethods().find((option) => String(option.id) === method);
+    return ['cash', 'bank_transfer', 'card'].includes(chosen?.type ?? method);
+  });
+  /** QUI-1351 — pagos a los que este comensal (o su mesa) ya envió comprobante. */
+  readonly receiptSentFor = signal<ReadonlySet<number>>(new Set());
   /** Mirrored from the `payment.confirmed` SSE event. */
   readonly paymentConfirmed = signal<PaymentTableConfirmedView | null>(null);
   readonly paying_table = signal(false);
@@ -763,9 +782,45 @@ export class TableContextService {
       })
       .pipe(
         map((response) => response.data),
-        tap((bill) => this.bill.set(bill)),
+        tap((bill) => {
+          this.bill.set(bill);
+          this.restorePendingPayment(bill);
+        }),
         finalize(() => this.loading_bill.set(false)),
       );
+  }
+
+  /**
+   * QUI-1351 — tras recargar la página se retoma la espera del pago y si ya se
+   * envió el comprobante. No pisa un estado que este celular ya conoce.
+   */
+  private restorePendingPayment(bill: TableBill): void {
+    const pending = bill.pending_payments ?? [];
+    const sent = pending.filter((payment) => payment.has_receipt).map((payment) => payment.payment_id);
+    if (sent.length) this.receiptSentFor.update((ids) => new Set([...ids, ...sent]));
+    const last = pending[pending.length - 1];
+    if (!last || this.paymentPending() || this.paymentConfirmed()) return;
+    this.paymentPending.set({
+      payment_id: last.payment_id,
+      amount: last.amount,
+      method: last.method_type,
+      state: 'pending',
+    });
+  }
+
+  /** QUI-1351 — foto o PDF del comprobante de un pago pendiente de esta mesa. */
+  uploadPaymentReceipt(paymentId: number, file: File): Observable<void> {
+    const moved = this.movedGuard<void>();
+    if (moved) return moved;
+    const form = new FormData();
+    form.append('file', file, file.name || 'comprobante');
+    return this.http
+      .post<{ success: boolean }>(
+        `${this.api_url}/${this.requireToken()}/payments/${paymentId}/receipt`,
+        form,
+        { headers: this.getHeaders() },
+      )
+      .pipe(map(() => this.receiptSentFor.update((ids) => new Set([...ids, paymentId]))));
   }
 
   /**

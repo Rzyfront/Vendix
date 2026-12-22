@@ -179,6 +179,21 @@
                     por confirmar
                   </span>
                 </button>
+              } @else if (receivedPayments().length > 0) {
+                <!-- QUI-1351 — ya confirmados: ver o subir su comprobante. -->
+                <button
+                  type="button"
+                  class="pending-payments-notice pending-payments-notice--received"
+                  aria-haspopup="dialog"
+                  (click)="isPendingPaymentsOpen.set(true)"
+                >
+                  <app-icon name="receipt" [size]="13"></app-icon>
+                  <span>
+                    {{ receivedPayments().length }}
+                    {{ receivedPayments().length === 1 ? 'pago' : 'pagos' }}
+                    <span class="pending-payments-notice__word">{{ receivedPayments().length === 1 ? 'recibido' : 'recibidos' }}</span>
+                  </span>
+                </button>
               }
             </div>
 
@@ -808,7 +823,7 @@
     [isOpen]="isPendingPaymentsOpen()"
     (isOpenChange)="isPendingPaymentsOpen.set($event)"
     size="sm"
-    title="Pagos por confirmar"
+    [title]="pendingPayments().length > 0 ? 'Pagos por confirmar' : 'Pagos recibidos'"
   >
     <ul class="pending-payments-list" role="list">
       @for (payment of pendingPayments(); track trackByPaymentId($index, payment)) {
@@ -834,22 +849,71 @@
               </span>
             }
           </div>
-          <app-button
-            class="pending-payment-action"
-            variant="primary"
-            size="sm"
-            [disabled]="!!confirmBlockedReason(payment)"
-            (clicked)="openConfirmPayment(payment)"
-          >
-            <app-icon slot="icon" name="check-circle" [size]="13"></app-icon>
-            Confirmar
-          </app-button>
-          @if (confirmBlockedReason(payment); as reason) {
-            <small class="action-disabled-reason">{{ reason }}</small>
+          @if (canConfirmPayments()) {
+            <app-button
+              class="pending-payment-action"
+              variant="primary"
+              size="sm"
+              [disabled]="isClosed() || !!confirmBlockedReason(payment)"
+              (clicked)="openConfirmPayment(payment)"
+            >
+              <app-icon slot="icon" name="check-circle" [size]="13"></app-icon>
+              Confirmar
+            </app-button>
+            @if (confirmBlockedReason(payment); as reason) {
+              <small class="action-disabled-reason">{{ reason }}</small>
+            }
+          } @else {
+            <span class="pending-payment-cashier">
+              <app-icon name="lock" [size]="12"></app-icon>
+              {{ confirmedByCashier }}
+            </span>
           }
+          <app-payment-receipt-control
+            class="pending-payment-receipt"
+            [orderId]="payment.order_id"
+            [paymentId]="payment.id"
+            [receiptAvailable]="!!payment.has_receipt"
+            [uploadedAt]="payment.receipt_uploaded_at ?? null"
+            [uploadedBy]="payment.receipt_uploaded_by ?? null"
+            (changed)="onPaymentReceiptChanged()"
+          />
         </li>
       }
     </ul>
+    @if (receivedPayments().length > 0) {
+      @if (pendingPayments().length > 0) {
+        <h4 class="received-payments-title">Pagos recibidos</h4>
+      }
+      <ul class="pending-payments-list" role="list" data-testid="received-payments">
+        @for (payment of receivedPayments(); track payment.id) {
+          <li class="pending-payment-row pending-payment-row--received">
+            <div class="pending-payment-main">
+              <span class="method">
+                <app-icon name="check-circle" [size]="13"></app-icon>
+                {{ paymentMethodLabel(payment) }}
+              </span>
+              <strong class="amount">{{ +payment.amount | currency }}</strong>
+            </div>
+            <div class="pending-payment-meta">
+              <span class="time">
+                <app-icon name="clock" [size]="11"></app-icon>
+                {{ payment.created_at | date: 'short' }}
+              </span>
+            </div>
+            <app-payment-receipt-control
+              class="pending-payment-receipt"
+              [orderId]="payment.order_id"
+              [paymentId]="payment.id"
+              [receiptAvailable]="!!payment.has_receipt"
+              [uploadedAt]="payment.receipt_uploaded_at ?? null"
+              [uploadedBy]="payment.receipt_uploaded_by ?? null"
+              (changed)="onPaymentReceiptChanged()"
+            />
+          </li>
+        }
+      </ul>
+    }
     <div slot="footer" class="modal-footer-actions">
       <app-button variant="outline" size="md" (clicked)="isPendingPaymentsOpen.set(false)">Cerrar</app-button>
     </div>
@@ -916,6 +980,7 @@
     [tableName]="session()?.table?.name ?? ''"
     (isOpenChange)="isConfirmOpen.set($event)"
     (confirmPayment)="onConfirmPayment($event)"
+    (receiptChanged)="onPaymentReceiptChanged()"
   />
 
   <app-assign-customer-modal

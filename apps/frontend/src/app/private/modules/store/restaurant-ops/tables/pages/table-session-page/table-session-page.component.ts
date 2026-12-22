@@ -10,6 +10,11 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
+import {
+  PAYMENT_CONFIRM_BY_CASHIER,
+  canConfirmTablePayments,
+} from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize, forkJoin, interval, Observable, switchMap, tap } from 'rxjs';
 import {
@@ -155,6 +160,7 @@ interface SecondaryAction {
     SpinnerComponent,
     DropdownComponent,
     ModalComponent,
+    PaymentReceiptControlComponent,
     ItemCancellationModalComponent,
     CurrencyPipe,
     AddItemsModalComponent,
@@ -347,6 +353,11 @@ export class TableSessionPageComponent implements OnInit {
   // ── Pending payments (E2 — staff confirmation) ────────────────────
   /** Pending manual payments for the order backing this session. */
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
+  /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
+  readonly receivedPayments = signal<PaymentPendingView[]>([]);
+  /** Solo confirma quien maneja caja; los demás leen «Lo confirma caja». */
+  readonly canConfirmPayments = computed(() => canConfirmTablePayments(this.authFacade));
+  protected readonly confirmedByCashier = PAYMENT_CONFIRM_BY_CASHIER;
   /** QUI-1347 — ventana con la lista, abierta desde el aviso del resumen. */
   readonly isPendingPaymentsOpen = signal(false);
   readonly isLoadingPendingPayments = signal(false);
@@ -577,6 +588,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Por qué no se puede confirmar un pago del comensal; `null` si se puede. */
   confirmBlockedReason(payment: PaymentPendingView): string | null {
+    if (!this.canConfirmPayments()) return PAYMENT_CONFIRM_BY_CASHIER;
     if (this.isAccountSettled()) return this.accountPaidReason;
     const due = this.session()?.order?.balance_due;
     return due != null && Number(payment.amount) > due + 0.01
@@ -877,11 +889,23 @@ export class TableSessionPageComponent implements OnInit {
       untracked(() => this.mergeTicketsForOrder(orderId, tickets));
     });
 
-    // QUI-1347: sin pagos por confirmar no hay lista que mostrar.
+    // QUI-1347: sin pagos no hay lista que mostrar.
     effect(() => {
-      if (this.isClosed() || this.pendingPayments().length === 0) {
+      if (this.pendingPayments().length + this.receivedPayments().length === 0) {
         this.isPendingPaymentsOpen.set(false);
       }
+    });
+
+    // QUI-1351 — otra persona confirmó este mismo pago: no se ofrece dos veces.
+    effect(() => {
+      const target = this.pendingConfirmPayment();
+      if (!target || !this.isConfirmOpen() || this.isConfirmingPayment()) return;
+      if (!this.receivedPayments().some((payment) => payment.id === target.id)) return;
+      untracked(() => {
+        this.isConfirmOpen.set(false);
+        this.pendingConfirmPayment.set(null);
+        this.toastService.info('Este pago ya se confirmó en otro equipo.');
+      });
     });
 
     // The staff event carries the session identity, not its persisted paid_at.
@@ -908,9 +932,22 @@ export class TableSessionPageComponent implements OnInit {
     // sin recargar, aquí se seguiría pidiendo el total.
     effect(() => {
       const event = this.adminTablesSse.lastEvent();
-      if (event?.type !== 'payment.confirmed' && event?.type !== 'table_payment_confirmed') return;
+      if (!event) return;
       const sessionId = Number(this.route.snapshot.paramMap.get('id'));
-      if (Number(event.data['table_session_id']) !== sessionId) return;
+      const data = event.data as Record<string, unknown> | undefined;
+      const isPaymentEvent =
+        event.type === 'payment.pending' ||
+        event.type === 'payment.confirmed' ||
+        event.type === 'table_payment_pending' ||
+        event.type === 'table_payment_confirmed';
+      // QUI-1351 — un pago nuevo, su confirmación desde la orden o su
+      // comprobante también llegan como cambio de la orden de esta mesa.
+      const isOrderPayment = event.type === 'order.list_updated' && data?.['reason'] === 'payment';
+      if (isPaymentEvent) {
+        if (Number(data?.['table_session_id']) !== sessionId) return;
+      } else if (!isOrderPayment || Number(data?.['order_id']) !== untracked(this.session)?.order_id) {
+        return;
+      }
       untracked(() => {
         this.loadSession(sessionId, { silent: true });
         this.loadPendingPayments(sessionId, { silent: true });
@@ -2269,21 +2306,30 @@ export class TableSessionPageComponent implements OnInit {
   loadPendingPayments(sessionId: number, opts: { silent?: boolean } = {}): void {
     if (!opts.silent) this.isLoadingPendingPayments.set(true);
     this.tablesService
-      .listPendingPayments(sessionId)
+      .listPayments(sessionId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (rows) => {
-          this.pendingPayments.set(rows ?? []);
+          this.pendingPayments.set((rows ?? []).filter((row) => row.state === 'pending'));
+          this.receivedPayments.set((rows ?? []).filter((row) => row.state !== 'pending'));
           if (!opts.silent) this.isLoadingPendingPayments.set(false);
         },
         error: () => {
           // Don't toast on refetch failures — they are usually background
           // and the next interaction will retry. Initial load still gets
           // a clear empty state.
+          if (opts.silent) return;
           this.pendingPayments.set([]);
-          if (!opts.silent) this.isLoadingPendingPayments.set(false);
+          this.receivedPayments.set([]);
+          this.isLoadingPendingPayments.set(false);
         },
       });
+  }
+
+  /** Tras subir un comprobante: quién y cuándo salen del servidor. */
+  onPaymentReceiptChanged(): void {
+    const sessionId = this.session()?.id;
+    if (sessionId) this.loadPendingPayments(sessionId, { silent: true });
   }
 
   /** Open the modal in 'confirm' mode for a single pending row. */
@@ -2319,7 +2365,7 @@ export class TableSessionPageComponent implements OnInit {
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);
-          this.toastService.success('Pago confirmado por staff');
+          this.toastService.success('Pago confirmado');
           // Silent refetch: keeps the page body intact while the
           // pending row disappears and the order balance updates.
           this.loadPendingPayments(sessionId, { silent: true });

@@ -18,6 +18,8 @@ import type { TablePaymentSubmit } from '../../components/table-payment-modal/ta
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 
 describe('TableSessionPageComponent waiter delivery', () => {
+  const permissions = signal<string[]>([]);
+  const accountPayments = signal<any[]>([]);
   let component: TableSessionPageComponent;
   let api: jasmine.SpyObj<TablesService>;
   let kitchen: jasmine.SpyObj<KitchenTicketsService>;
@@ -72,6 +74,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
   });
 
   beforeEach(async () => {
+    permissions.set(['store:payments:validate']);
+    accountPayments.set([]);
     api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem', 'closeSession']);
     api.getFinancialSplit.and.returnValue(of(null));
     settings = signal<unknown>(null);
@@ -80,7 +84,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     Object.defineProperty(api, 'floorTables', { value: floorTables });
     api.getFloorMap.and.returnValue(of([]));
     kitchen = jasmine.createSpyObj('KitchenTicketsService', ['markDelivered', 'previewFire', 'fireOrderItems']);
-    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
@@ -97,7 +101,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: KdsSseService, useValue: kdsSse },
         { provide: AdminTablesSseService, useValue: { lastEvent: sseEvent, connect: () => {}, disconnect: () => {} } },
         { provide: StoreSettingsFacade, useValue: { settings } },
-        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [] } },
+        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [] } },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
@@ -1323,7 +1327,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.openPay();
       // Los efectos corren con la detección de cambios, que también dispara ngOnInit.
       Object.assign(kdsSse, { connect: () => {} });
-      Object.assign(api, { listPendingPayments: () => of([]) });
+      Object.assign(api, { listPayments: () => of(accountPayments()) });
       api.getSession.and.returnValue(new Subject<TableSession>());
       sseEvent.set({ type: 'session_paid', data: { table_session_id: 7, order_id: 30 } });
       TestBed.tick();
@@ -1335,7 +1339,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     /** Los efectos corren con la detección de cambios, que también dispara ngOnInit. */
     const live = () => {
       Object.assign(kdsSse, { connect: () => {} });
-      Object.assign(api, { listPendingPayments: () => of([]) });
+      Object.assign(api, { listPayments: () => of(accountPayments()) });
     };
 
     it('un pago parcial confirmado en otro equipo actualiza lo que falta por cobrar', () => {
@@ -1350,6 +1354,49 @@ describe('TableSessionPageComponent waiter delivery', () => {
       TestBed.tick();
       expect(component.amountToCharge()).toBe(8000);
       expect(component.isPayOpen()).toBeTrue();
+    });
+
+    it('QUI-1351: un pago nuevo o confirmado desde la orden llega solo a la mesa', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      TestBed.tick();
+      expect(component.pendingPayments().length).toBe(0);
+
+      accountPayments.set([{ id: 9, state: 'pending' }]);
+      sseEvent.set({ type: 'payment.pending', data: { table_session_id: 7 } });
+      TestBed.tick();
+      expect(component.pendingPayments().map((p) => p.id)).toEqual([9]);
+
+      // La misma ventana abierta aquí se cierra: no se confirma dos veces.
+      component.openConfirmPayment(component.pendingPayments()[0]);
+      expect(component.isConfirmOpen()).toBeTrue();
+      accountPayments.set([{ id: 9, state: 'succeeded' }]);
+      sseEvent.set({ type: 'order.list_updated', data: { order_id: 30, reason: 'payment' } });
+      TestBed.tick();
+      expect(component.pendingPayments().length).toBe(0);
+      expect(component.receivedPayments().map((p) => p.id)).toEqual([9]);
+      expect(component.isConfirmOpen()).toBeFalse();
+    });
+
+    it('QUI-1351: el pago de otra orden no recarga esta mesa', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      TestBed.tick();
+      accountPayments.set([{ id: 9, state: 'pending' }]);
+      sseEvent.set({ type: 'order.list_updated', data: { order_id: 999, reason: 'payment' } });
+      TestBed.tick();
+      expect(component.pendingPayments().length).toBe(0);
+    });
+
+    it('QUI-1351: sin permiso de caja se ve «Lo confirma caja» y no se abre la confirmación', () => {
+      permissions.set(['store:table_sessions:update']);
+      component.session.set(account(false, 20000));
+      const pending = { id: 9, amount: '20000' } as any;
+      expect(component.confirmBlockedReason(pending)).toBe('Lo confirma caja');
+      component.openConfirmPayment(pending);
+      expect(component.isConfirmOpen()).toBeFalse();
     });
 
     it('envía el monto que vio el cajero', () => {

@@ -921,10 +921,13 @@
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
     <div>
-      <strong>Esperando confirmación del mesero</strong>
+      <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
     </div>
   </div>
+  @if (table_context.manualPaymentPending()) {
+  <app-table-receipt-upload [paymentId]="pending.payment_id" />
+  }
   } @else {
   <p class="bill-empty">
     Selecciona cómo quieres pagar la cuenta de

@@ -43,6 +43,7 @@ import {
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
 import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
 import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
+import { TableReceiptUploadComponent } from '../../modules/ecommerce/components/table-receipt-upload/table-receipt-upload.component';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -133,6 +134,8 @@ interface FooterSettings {
     NotificationsDropdownComponent,
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
+    // QUI-1351 — comprobante del pago de mesa.
+    TableReceiptUploadComponent,
   ],
   // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
   // la pantalla anterior.
@@ -1232,7 +1235,7 @@ export class StoreEcommerceLayoutComponent {
           });
           if (result.state === 'pending') {
             this.toast_service.success(
-              'Pago enviado, esperando confirmación del mesero',
+              'Pago enviado. Caja lo confirmará en un momento.',
             );
           }
         },

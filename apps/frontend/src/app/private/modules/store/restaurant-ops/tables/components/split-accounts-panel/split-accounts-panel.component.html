@@ -337,12 +337,15 @@
     [account]="detail"
     [mode]="group()?.mode ?? null"
     [currency]="group()?.currency ?? ''"
+    [orderId]="sourceOrderId()"
     [canPay]="canPay()"
+    [canConfirm]="canConfirmReceived()"
     [canInvoice]="canInvoice()"
     [electronicInvoicingLive]="electronicInvoicingLive()"
     [timezone]="timezone()"
     [busy]="busy()"
     (actionRequested)="onDetailAction($event)"
+    (receiptChanged)="reload(true)"
   />
 }
 
