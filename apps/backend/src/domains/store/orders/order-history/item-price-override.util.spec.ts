@@ -139,7 +139,7 @@ describe('item-price-override.util', () => {
   });
 
   describe('recordItemPriceOverrides', () => {
-    const setup = (rows: any[], events: any[] = []) => {
+    const setup = (rows: any[], events: any[] = [], edit?: any) => {
       const record = jest.fn().mockResolvedValue({ id: 1 });
       const tx = {
         order_items: { findMany: jest.fn().mockResolvedValue(rows) },
@@ -152,6 +152,7 @@ describe('item-price-override.util', () => {
           organizationId: 7,
           origin: 'pos',
           items: rows,
+          edit,
         });
       return { record, tx, run };
     };
@@ -191,6 +192,37 @@ describe('item-price-override.util', () => {
       const { record, run } = setup([line({ price_overridden_by_user_id: null })]);
       await run();
       expect(record.mock.calls[0][1]).toMatchObject({ actorUserId: null, actorUnknown: true });
+    });
+
+    it('Luis cambia el motivo de un precio que puso Ana: el evento es de Luis', async () => {
+      const { record, run } = setup(
+        [line({ price_override_reason: 'Convenio' })],
+        [],
+        { previousItems: [line()], actorUserId: 5 },
+      );
+      await run();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record.mock.calls[0][1]).toMatchObject({
+        actorUserId: 5,
+        actorUnknown: false,
+        payload: { reason: 'Convenio' },
+      });
+    });
+
+    it('Luis escribe el motivo que faltaba en una de dos líneas iguales: solo ese evento es suyo', async () => {
+      const { record, run } = setup(
+        [line(), line({ id: 12 })],
+        [],
+        { previousItems: [line(), line({ id: 12, price_override_reason: null })], actorUserId: 5 },
+      );
+      await run();
+      expect(record.mock.calls.map(([, event]) => event.actorUserId)).toEqual([9, 5]);
+    });
+
+    it('Luis guarda la orden sin tocar el motivo: el cambio sigue a nombre de Ana', async () => {
+      const { record, run } = setup([line()], [], { previousItems: [line()], actorUserId: 5 });
+      await run();
+      expect(record.mock.calls[0][1].actorUserId).toBe(9);
     });
 
     it('cobrar un borrador ya registrado no lo repite; la segunda línea igual sí se registra', async () => {

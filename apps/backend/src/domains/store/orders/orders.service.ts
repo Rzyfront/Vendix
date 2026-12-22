@@ -5122,6 +5122,10 @@ export class OrdersService {
           RequestContextService.getContext()?.organization_id ?? null,
         origin: 'order_items_update',
         items: updatedOrder?.order_items,
+        edit: {
+          previousItems: existingOrder?.order_items ?? [],
+          actorUserId: ctx?.user_id,
+        },
       });
 
       // Return updated order with all includes
@@ -7277,6 +7281,7 @@ export class OrdersService {
         organizationId: context?.organization_id ?? null,
         origin: 'order_editor',
         items: editorOverrideLines,
+        edit: { previousItems, actorUserId: userId },
       });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.
