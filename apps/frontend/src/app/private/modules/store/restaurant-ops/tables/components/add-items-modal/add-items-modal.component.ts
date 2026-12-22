@@ -1672,13 +1672,12 @@ export class AddItemsModalComponent {
       // QUI-1277 — una línea por combinación (variante + adiciones); el
       // servidor valida las reglas y calcula el precio. La variante elegida
       // viaja en su línea (CP-POLLO-ARABE-727 C.4, QUI-736).
-      // `option_ids` solo viaja con adiciones: sin ellas la línea va sin el
-      // campo, así un backend que aún no lo conoce (ventana de despliegue) la
-      // acepta. El selector ya exige los grupos obligatorios. La estación no
-      // ofrece adiciones.
+      // QUI-1362 — la mesa manda `option_ids` siempre, vacío si no se eligió
+      // nada: así el servidor exige los grupos obligatorios aunque esta pantalla
+      // no los haya podido leer. La estación no ofrece adiciones y no lo manda.
       const optionLines = this.optionLinesOf(productId);
       if (optionLines.length === 0) {
-        items.push(line);
+        items.push(this.isStation() ? line : { ...line, option_ids: [] });
         continue;
       }
       for (const { quantity, selection, variantId } of optionLines) {
@@ -1686,7 +1685,7 @@ export class AddItemsModalComponent {
           ...line,
           quantity,
           ...(variantId != null && { product_variant_id: variantId }),
-          ...(selection.option_ids.length ? { option_ids: selection.option_ids } : {}),
+          ...(this.isStation() ? {} : { option_ids: selection.option_ids }),
           ...(selection.option_notes?.length && { option_notes: selection.option_notes }),
         });
       }
