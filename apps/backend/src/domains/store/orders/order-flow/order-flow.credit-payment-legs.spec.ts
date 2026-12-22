@@ -317,6 +317,14 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(kept.finish_blocked_reason).toBeTruthy();
   });
 
+  it('al saldar una venta ya finalizada no dice que falta la entrega', async () => {
+    const h = build({ state: 'finished' });
+    const result = await h.pay(combined([leg(CASH, 40000), leg(TRANSFER, 60000)]));
+    expect(result).toMatchObject({ payment_recorded: true, finished: true });
+    expect(result).not.toHaveProperty('finish_blocked_reason');
+    expect(h.finish).not.toHaveBeenCalled();
+  });
+
   describe('doble clic', () => {
     const dto = combined([leg(CASH, 20000), leg(TRANSFER, 10000)], { idempotency_key: 'k-1' });
 

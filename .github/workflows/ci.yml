@@ -1081,6 +1081,7 @@ jobs:
           --include='**/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts'
           --include='**/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts'
           --include='**/shared/components/payment-collector/payment-collector.component.spec.ts'
+          --include='**/shared/components/payment-collector/payment-wompi-fields.component.spec.ts'
           --include='**/store/inventory/pop/**/*.spec.ts'
           --include='**/shared/components/item-list/item-list.tooltip.spec.ts'
           --include='**/orders/components/orders-list/orders-list.kds.spec.ts'

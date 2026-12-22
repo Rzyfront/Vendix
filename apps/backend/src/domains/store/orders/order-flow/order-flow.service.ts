@@ -9708,7 +9708,20 @@ export class OrderFlowService {
       for (const payment of activePayments) {
         await tx.payments.update({
           where: { id: payment.id },
-          data: { state: 'cancelled', updated_at: new Date() },
+          data: {
+            state: 'cancelled',
+            updated_at: new Date(),
+            // QUI-1287: como en «Anular pago», el cliente aún puede pagar el
+            // tramo en línea; la conciliación lo sigue consultando.
+            ...(payment.state === 'pending' && readCreditOnlineLeg(payment)
+              ? {
+                  gateway_response: {
+                    ...(payment.gateway_response as Record<string, any>),
+                    [CREDIT_DISCARDED_KEY]: true,
+                  },
+                }
+              : {}),
+          },
         });
       }
 
@@ -11963,6 +11976,9 @@ export class OrderFlowService {
     // later staff confirmPayment retry repairs a missed projection without
     // duplicating effects.
     await this.projectPaidOrderToTable(order.id, paymentId);
+
+    // Ya estaba finalizada (se entregó antes de saldarse): no hay nada que cerrar.
+    if (order.state === 'finished') return { finished: true };
 
     // F2-guard (AUTOMATIC path): do NOT finish a fully-paid order while the
     // kitchen still has undelivered items. It will finish later (manual

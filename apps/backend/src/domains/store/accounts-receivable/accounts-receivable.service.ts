@@ -288,7 +288,7 @@ export class AccountsReceivableService {
         );
         if (pending > 0 && toCents(dto.amount) > toCents(current_balance) - pending) {
           throw new BadRequestException(
-            `Hay un pago en línea por confirmar de $${fromCents(pending)}: el abono supera el saldo disponible.`,
+            `Hay un pago en línea por confirmar de $${fromCents(pending).toLocaleString('es-CO', { maximumFractionDigits: 2 })}: el abono supera el saldo disponible.`,
           );
         }
       }

@@ -264,7 +264,7 @@ describe('AccountsReceivableService — saldos de crédito (QUI-979)', () => {
 
     await expect(
       service.registerPayment(55, { amount: 20001 } as any, 9),
-    ).rejects.toThrow('pago en línea por confirmar');
+    ).rejects.toThrow('pago en línea por confirmar de $60.000:');
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
     await expect(
       service.registerPayment(55, { amount: 20000 } as any, 9),
