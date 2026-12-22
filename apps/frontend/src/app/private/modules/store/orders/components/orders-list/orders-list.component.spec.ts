@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
+import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -204,6 +204,23 @@ describe('OrdersListComponent semantic mobile actions', () => {
       expect(component.pendingBalanceFilter()).toBeFalse();
       expect(filters().pending_balance).toBeUndefined();
       expect(navigatedParams()['pending_balance']).toBeNull();
+    });
+
+    it('la tarjeta muestra mesa o estación, solo la que tenga la orden', () => {
+      const auth = TestBed.inject(AuthFacade) as unknown as Record<string, WritableSignal<boolean>>;
+      auth['isRestaurant'].set(true);
+      auth['isServiceIndustry'].set(true);
+      component.tables.set([{ id: 3, name: 'Mesa 3' } as never]);
+      component.hasStations.set(true);
+      const shown = (item: object) =>
+        component.cardConfig().detailKeys!
+          .filter((d) => d.show?.(item) ?? true)
+          .map((d) => d.label)
+          .filter((label) => label === 'Mesa' || label === 'Estación');
+      expect(shown({ mesa: 'Mesa 3', estacion: null })).toEqual(['Mesa']);
+      expect(shown({ mesa: null, estacion: 'Silla 1' })).toEqual(['Estación']);
+      expect(shown({ mesa: 'Mesa 3', estacion: 'Silla 1' })).toEqual(['Mesa']);
+      expect(shown({ mesa: null, estacion: null })).toEqual([]);
     });
 
     it('la fila y la tarjeta muestran lo que falta por cobrar, o «—» si no debe nada', () => {

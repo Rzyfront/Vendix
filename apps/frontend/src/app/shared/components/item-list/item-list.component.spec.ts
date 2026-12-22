@@ -231,4 +231,21 @@ describe('ItemListComponent mobile action partition', () => {
       component.getRowTrackKey({ meta: { record: { id: '' } } }, 0),
     ]).size).toBe(3);
   });
+
+  it('oculta el dato cuyo `show` rechaza el elemento; sin `show` siempre sale', async () => {
+    fixture.componentRef.setInput('data', [{ ...row, mesa: 'Mesa 5' }, { ...row, id: 13, mesa: null }]);
+    fixture.componentRef.setInput('cardConfig', {
+      titleKey: 'order_number',
+      detailKeys: [
+        { key: 'total', label: 'Total' },
+        { key: 'mesa', label: 'Mesa', show: (item: any) => !!item.mesa },
+      ],
+    });
+    await render();
+    const labels = fixture.debugElement
+      .queryAll(By.css('.card-details-grid'))
+      .map((grid) => grid.queryAll(By.css('.detail-item')).map((d) => d.nativeElement.textContent.replace(/\s+/g, ' ').trim()));
+    expect(labels.map((card) => card.length)).toEqual([2, 1]);
+    expect(labels[0][1]).toContain('Mesa 5');
+  });
 });
