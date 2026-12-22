@@ -3291,7 +3291,11 @@ export class TableSessionsService {
   }
 
   // ---------------------------------------------------------------- read
-  async findOne(id: number): Promise<TableSessionView> {
+  /** `signImages: false` para quien no usa la foto de cada línea (la cuenta del comensal firma las suyas). */
+  async findOne(
+    id: number,
+    { signImages = true }: { signImages?: boolean } = {},
+  ): Promise<TableSessionView> {
     const session = await this.prisma.table_sessions.findFirst({
       where: { id },
       include: {
@@ -3545,7 +3549,9 @@ export class TableSessionsService {
         // Cosmético: la cuenta sigue mostrando precio y descuento.
       }
     }
-    const imageUrlByItemId = await this.signLineImages(order?.order_items ?? []);
+    const imageUrlByItemId = await this.signLineImages(
+      signImages ? (order?.order_items ?? []) : [],
+    );
     return {
       ...rest,
       table: session.table

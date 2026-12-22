@@ -601,6 +601,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         ]),
       };
       const bill = await service.getBill(TOKEN);
+      expect(tableSessionsService.findOne).toHaveBeenCalledWith(SESSION_ID, { signImages: false });
       return bill.items[0];
     };
 

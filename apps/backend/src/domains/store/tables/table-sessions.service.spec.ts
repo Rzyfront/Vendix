@@ -3292,6 +3292,11 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       ]);
       expect(signUrl).toHaveBeenCalledTimes(3);
       expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledTimes(1);
+
+      // La cuenta del comensal firma sus propias fotos: aquí no se firman otra vez.
+      signUrl.mockClear();
+      await service.findOne(83, { signImages: false });
+      expect(signUrl).not.toHaveBeenCalled();
     });
 
     it('QUI-1304: findOne proyecta la estación del ticket y la hora de la línea para «Mis entregas»', async () => {

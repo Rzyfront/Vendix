@@ -991,7 +991,10 @@ export class EcommerceTablesService {
     const { table, session } = await this.resolveActiveSessionByToken(token);
 
     // Reuse the store-scoped session view for the projected items/totals.
-    const view = await this.tableSessionsService.findOne(session.id);
+    // Its line photos are not used here: the diner lines below sign their own.
+    const view = await this.tableSessionsService.findOne(session.id, {
+      signImages: false,
+    });
     const order = view.order;
 
     // `findOne` intentionally omits currency; read it cheaply from the
@@ -1030,9 +1033,9 @@ export class EcommerceTablesService {
       orderRow?.stores,
     );
 
-    // Diner-safe line projection. `findOne` (the staff session view) does NOT
-    // carry per-item images, and we must not enrich that shared view. Instead
-    // read the order's lines directly with a lightweight, image-only include.
+    // Diner-safe line projection: instead of trimming `findOne` (the staff
+    // session view), read the order's lines directly with only what the diner
+    // may see, photo included.
     // `this.prisma` (StorePrismaService) scopes `order_items` relationally via
     // `orders.store_id`, and the `order_id` was already resolved from a
     // store-scoped table + active-session lookup — so this stays tenant-safe.
