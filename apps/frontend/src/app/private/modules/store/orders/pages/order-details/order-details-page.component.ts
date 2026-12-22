@@ -172,6 +172,8 @@ import {
   DeliveryType,
   OrderActionConfig,
   PayOrderDto,
+  PayOrderResponse,
+  OnlineAbonoStatus,
   RefundRecord,
   RefundCoverageResult,
   RefundCoverageLine,
@@ -204,6 +206,9 @@ import {
   buildWithholdingDisplayLines,
   summarizeOrderSettlement,
   sumSettledPayments,
+  isPendingOnlineAbono,
+  onlineAbonoNextStep,
+  onlineAbonoUnapplied,
 } from '../../utils/order-settlement.util';
 
 /** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
@@ -2404,6 +2409,8 @@ export class OrderDetailsPageComponent {
    * registrarlo tal como el cliente lo pagó.
    */
   readonly payModalMethods = computed<StorePaymentMethod[]>(() => {
+    // QUI-1287: el abono a crédito admite todos los métodos de la tienda.
+    if (this.isCreditOrder()) return this.paymentMethods();
     if (!this.isCodPending() && !this.isManualPayPending())
       return this.paymentMethods();
     const base = this.codActualMethods();
@@ -4277,6 +4284,138 @@ export class OrderDetailsPageComponent {
     this.showPayModal.set(true);
   }
 
+  // ── QUI-1287: abono a crédito con varios métodos ────────────
+  /** Clave del intento en curso; cambia cuando cambia lo que se va a cobrar. */
+  private abonoAttempt: { content: string; key: string } | null = null;
+  readonly verifyingPaymentId = signal<number | null>(null);
+  readonly discardingPaymentId = signal<number | null>(null);
+  protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
+  protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
+  protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
+
+  private abonoIdempotencyKey(dto: PayOrderDto): string {
+    const content = JSON.stringify([this.orderId, dto]);
+    if (this.abonoAttempt?.content !== content) {
+      this.abonoAttempt = { content, key: crypto.randomUUID() };
+    }
+    return this.abonoAttempt.key;
+  }
+
+  private onAbonoRegistered(res: PayOrderResponse): void {
+    this.abonoAttempt = null;
+    const online = res.online_payment;
+    if (!online) return;
+    const amount = this.currencyService.format(online.amount);
+    if (online.state === 'failed') {
+      this.toastService.error(
+        `El pago en línea de ${amount} no se aprobó y no bajó el saldo. ${online.message ?? ''}`.trim(),
+      );
+      return;
+    }
+    if (online.state !== 'pending') return;
+    const next = online.next_action;
+    const step =
+      next?.url || next?.qr_image
+        ? ' Complétalo desde el Historial de Pagos de esta orden.'
+        : next?.preparing
+          ? ' El banco aún prepara su página: toca «Verificar pago» en el Historial de Pagos en unos segundos.'
+          : '';
+    this.toastService.info(
+      `El pago en línea de ${amount} queda pendiente: el saldo baja cuando se confirme.${step}`,
+    );
+  }
+
+  /** «Verificar pago» de un abono en línea pendiente. */
+  verifyOnlineAbono(paymentId: number): void {
+    if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
+    this.verifyingPaymentId.set(paymentId);
+    this.ordersService
+      .verifyOnlineAbono(paymentId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (status) => {
+          this.verifyingPaymentId.set(null);
+          this.onOnlineAbonoStatus(status);
+        },
+        error: () => {
+          this.verifyingPaymentId.set(null);
+          this.toastService.error('No se pudo verificar el pago. Intenta de nuevo.');
+        },
+      });
+  }
+
+  /** «Descartar» un abono en línea pendiente para volver a usar su monto. */
+  async discardOnlineAbono(payment: Payment): Promise<void> {
+    if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
+    const amount = this.currencyService.format(Number(payment.amount));
+    const confirmed = await this.dialogService.confirm({
+      title: '¿Descartar el pago en línea?',
+      message: `Los ${amount} vuelven a quedar disponibles para cobrarlos por otro medio. Hazlo solo si el cliente ya no va a pagar en línea: si aun así paga, el dinero se aplica al saldo que quede y lo que sobre queda por conciliar.`,
+      confirmText: 'Descartar pago',
+      cancelText: 'Volver',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
+    const paymentId = Number(payment.id);
+    this.discardingPaymentId.set(paymentId);
+    this.ordersService
+      .discardOnlineAbono(paymentId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (status) => {
+          this.discardingPaymentId.set(null);
+          if (status.state === 'failed') {
+            this.toastService.success(
+              `Pago en línea descartado. Los ${amount} vuelven a estar disponibles.`,
+            );
+            this.loadData();
+            return;
+          }
+          // Wompi ya lo había resuelto: se aplicó en vez de descartarse.
+          this.onOnlineAbonoStatus(status);
+        },
+        error: (err: { errorCode?: string | null }) => {
+          this.discardingPaymentId.set(null);
+          this.toastService.error(
+            err?.errorCode === 'PAY_CREDIT_DISCARD_UNVERIFIED'
+              ? 'Wompi no responde y no se sabe si el cliente ya pagó, así que no se descartó. Intenta de nuevo en unos minutos.'
+              : 'No se pudo descartar el pago. Actualiza la orden e intenta de nuevo.',
+          );
+        },
+      });
+  }
+
+  /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
+  private onOnlineAbonoStatus(status: OnlineAbonoStatus): void {
+    if (status.state === 'pending' || status.state === 'authorized') {
+      const next = status.next_action;
+      if (next?.url || next?.qr_image) {
+        this.toastService.info(
+          'El pago sigue pendiente. Complétalo desde el Historial de Pagos de esta orden.',
+        );
+        this.loadData();
+        return;
+      }
+      this.toastService.info(
+        next?.preparing
+          ? 'El banco todavía no entrega su página de pago. Verifica de nuevo en unos segundos.'
+          : 'El pago en línea sigue sin confirmarse.',
+      );
+      return;
+    }
+    const unapplied = status.unapplied_amount ?? 0;
+    if (status.state !== 'succeeded' && status.state !== 'captured') {
+      this.toastService.error('El pago en línea no se aprobó. El saldo no cambió.');
+    } else if (unapplied > 0) {
+      this.toastService.warning(
+        `Wompi recibió el pago, pero ${this.currencyService.format(unapplied)} no se aplicó al saldo y queda por conciliar.`,
+      );
+    } else {
+      this.toastService.success('Pago en línea confirmado. El saldo ya se actualizó.');
+    }
+    this.loadData();
+  }
+
   /**
    * User-facing copy for the 4 multi-tender error codes `flow/pay` can
    * surface. Stored locally because these codes do not exist in the shared
@@ -4289,7 +4428,7 @@ export class OrderDetailsPageComponent {
    * kitchen pending, finish blocked, …) still arrive wrapped as a 409
    * `ORD_FLOW_PAYMENT_FAILED_001` with the typed cause in `details.cause_code`.
    */
-  private readonly MULTI_TENDER_COPY: Record<string, string> = {
+  private static readonly MULTI_TENDER_COPY: Record<string, string> = {
     PAY_MULTI_TENDER_SUM_MISMATCH:
       'La suma de los métodos no coincide con el total a cobrar. Revisa los montos.',
     PAY_MULTI_TENDER_METHOD_NOT_ALLOWED:
@@ -4298,6 +4437,18 @@ export class OrderDetailsPageComponent {
       'Solo se permite un tramo en efectivo en el cobro en varios métodos.',
     PAY_MULTI_TENDER_CASH_INSUFFICIENT:
       'El monto recibido en efectivo es menor que el monto del tramo.',
+  };
+
+  /** QUI-1287 — el abono admite todos los métodos: el texto de contado no aplica. */
+  private static readonly ABONO_COPY: Record<string, string> = {
+    ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
+    PAY_CREDIT_EXCEEDS_BALANCE:
+      'El abono supera el saldo disponible. Actualiza la orden y revisa los montos.',
+    PAY_CREDIT_IDEMPOTENCY_CONFLICT:
+      'Este abono ya se registró. Actualiza la orden antes de volver a abonar.',
+    // Vacío a propósito: el servidor explica el motivo exacto (Wallet inactiva,
+    // «Contra entrega», datos del pago en línea…) y ese es el texto que se ve.
+    PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
   };
 
   private normalizeOrderPayload(raw: any): Order {
@@ -4450,12 +4601,10 @@ export class OrderDetailsPageComponent {
     // 'online'). El escalar `store_payment_method_id` se conserva porque el
     // DTO lo exige (`@IsInt()` sin `@IsOptional()`); el normalizador
     // prefiere `payments[]` cuando trae elementos. `leg.method` es eco de UI
-    // y NUNCA viaja. El crédito nunca entra aquí: el abono sigue escalar
-    // por `flowCreditPayment` (el modal ya apaga la sección con
-    // `[allowMultiTender]="!isCreditOrder()"`; este guard es la segunda
-    // línea, porque un submit puede venir de un estado anterior).
+    // y NUNCA viaja. El abono a crédito usa el mismo `payments[]` por
+    // `flowCreditPayment` (QUI-1287); su suma puede ser menor al saldo.
     const legs = submit.legs ?? [];
-    if (!isCredit && legs.length >= 2) {
+    if (legs.length >= 2) {
       dto.payment_type = 'direct';
       dto.payments = legs.map((leg) => ({
         store_payment_method_id: leg.storePaymentMethodId,
@@ -4477,6 +4626,11 @@ export class OrderDetailsPageComponent {
       dto.amount = submit.amount;
       if (submit.installmentId != null)
         dto.installment_id = submit.installmentId;
+      if (submit.wompi) {
+        dto.wompi_payment_method = submit.wompi.payload as Record<string, unknown>;
+        dto.return_url = window.location.href;
+      }
+      dto.idempotency_key = this.abonoIdempotencyKey(dto);
     } else if (this.isManualPayPending()) {
       // …and for the Fase 2 (paso 8) manual-registration lane, where `flow/pay`
       // charges `amount`: partial when below the balance, exact otherwise.
@@ -4516,11 +4670,16 @@ export class OrderDetailsPageComponent {
         const changeMsg = res.payment?.change
           ? ` — Cambio: ${this.currencyService.format(res.payment.change)}`
           : '';
-        this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
+        // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
+        const paymentRecorded = !isCredit || res.payment_recorded !== false;
+        if (paymentRecorded) {
+          this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
+        }
+        if (isCredit) this.onAbonoRegistered(res);
         this.loadData();
         // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
         // ofrecer cerrarla (después del pago, sin tocar el cobro).
-        this.maybeOfferCloseTableAfterPayment();
+        if (paymentRecorded) this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);
@@ -4542,9 +4701,12 @@ export class OrderDetailsPageComponent {
           typeof causeDetails?.cause_code === 'string'
             ? causeDetails.cause_code
             : '';
-        const code = this.MULTI_TENDER_COPY[surface] ? surface : cause;
+        const copy = isCredit
+          ? OrderDetailsPageComponent.ABONO_COPY
+          : OrderDetailsPageComponent.MULTI_TENDER_COPY;
+        const code = copy[surface] ? surface : cause;
         const message =
-          (code && this.MULTI_TENDER_COPY[code]) ||
+          (code && copy[code]) ||
           parsed.userMessage ||
           (err as { message?: string })?.message ||
           'Error al registrar el pago';

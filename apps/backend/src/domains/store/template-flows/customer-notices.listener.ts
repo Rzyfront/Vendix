@@ -491,9 +491,12 @@ export class CustomerNoticesListener {
 
   @OnEvent('installment_payment.received', { async: true })
   async onInstallmentPaid(
-    event: CustomerEvent & { credit_id?: number; credit_number: string; installment_id?: number; installment_number?: number; payment_id: number; amount: number; order_id?: number },
+    event: CustomerEvent & { credit_id?: number; credit_number: string; installment_id?: number; installment_number?: number; payment_id: number; amount: number; order_id?: number;
+      /** QUI-1287: abono combinado: el total en su primer pago y `null` en los demás. */
+      customer_notice_amount?: number | null },
   ) {
     await this.guard('installment_payment.received', async () => {
+      if (event.customer_notice_amount === null) return;
       if (!event.store_id || !event.customer_id) return;
       if (await this.flowOff(event.store_id, NOTICE_FLOW.installment_paid)) return;
       if (!(await this.claim(`installment_paid:${event.store_id}:${event.payment_id}`))) return;
@@ -502,7 +505,7 @@ export class CustomerNoticesListener {
         customer_id: event.customer_id,
       }, {
         title: 'Recibimos tu pago',
-        lines: [`Registramos tu pago de ${money(event.amount)} a tu crédito ${event.credit_number}.`, 'Gracias por tu pago.'],
+        lines: [`Registramos tu pago de ${money(event.customer_notice_amount ?? event.amount)} a tu crédito ${event.credit_number}.`, 'Gracias por tu pago.'],
       });
     });
   }

@@ -460,6 +460,15 @@ describe('CustomerNoticesListener · crédito y separados', () => {
     expect(redis.set).toHaveBeenCalledWith(expect.stringContaining('66'), '1', 'EX', expect.any(Number), 'NX');
   });
 
+  it('QUI-1287: un abono con varios métodos envía un solo aviso con el total', async () => {
+    const { listener, notices } = build();
+    const base = { store_id: STORE, credit_id: 31, credit_number: 'ORD-31', customer_id: 5, order_id: 31 };
+    await listener.onInstallmentPaid({ ...base, payment_id: 66, amount: 20000, customer_notice_amount: 50000 });
+    await listener.onInstallmentPaid({ ...base, payment_id: 67, amount: 30000, customer_notice_amount: null });
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(lastCall(notices).notice.lines[0]).toContain('50.000');
+  });
+
   it('un pago de crédito sin cliente no envía nada', async () => {
     const { listener, notices } = build();
     await listener.onInstallmentPaid({ store_id: STORE, credit_id: 31, credit_number: 'X', installment_id: 0, installment_number: 0, payment_id: 66, amount: 1, customer_id: null as any, order_id: 31 });

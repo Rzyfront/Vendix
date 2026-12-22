@@ -23,6 +23,7 @@ import {
   UpdateOrderStatusDto,
   PayOrderDto,
   PayOrderResponse,
+  OnlineAbonoStatus,
   ShipOrderDto,
   DeliverOrderDto,
   CancelOrderDto,
@@ -649,6 +650,25 @@ export class StoreOrdersService {
       map((response: any) => response.data || response),
       catchError((error) => throwError(() => this.buildApiError(error))),
     );
+  }
+
+  /** QUI-1287 — consulta en Wompi el pago en línea de un abono y aplica su estado. */
+  verifyOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('confirm-wompi-payment', paymentId);
+  }
+
+  /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
+  discardOnlineAbono(paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.postOnlineAbono('discard-wompi-payment', paymentId);
+  }
+
+  private postOnlineAbono(action: string, paymentId: number): Observable<OnlineAbonoStatus> {
+    return this.http
+      .post<any>(`${this.apiUrl}/store/payments/credit/${action}/${paymentId}`, {})
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
   }
 
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {

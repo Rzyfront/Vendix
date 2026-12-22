@@ -12,6 +12,12 @@ import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { isEmptiedOrder } from '../orders/shared/emptied-order.util';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import {
+  CREDIT_ONLINE_PENDING_STATES,
+  fromCents,
+  pendingCreditOnlineCents,
+  toCents,
+} from '../payments/utils/credit-payment-legs.util';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
@@ -273,6 +279,28 @@ export class AccountsReceivableService {
         throw new BadRequestException(
           `No se puede registrar un pago en una cuenta con estado "${currentAr.status}"`,
         );
+      }
+
+      // QUI-1287: un abono en línea por confirmar ya tiene apartado su monto.
+      if (
+        !dto.payment_id &&
+        currentAr.source_id &&
+        (currentAr.source_type === 'credit_sale' || currentAr.source_type === 'order')
+      ) {
+        const pending = pendingCreditOnlineCents(
+          await tx.payments.findMany({
+            where: {
+              order_id: currentAr.source_id,
+              state: { in: [...CREDIT_ONLINE_PENDING_STATES] },
+            },
+            select: { state: true, amount: true, gateway_response: true },
+          }),
+        );
+        if (pending > 0 && toCents(dto.amount) > toCents(current_balance) - pending) {
+          throw new BadRequestException(
+            `Hay un pago en línea por confirmar de $${fromCents(pending).toLocaleString('es-CO', { maximumFractionDigits: 2 })}: el abono supera el saldo disponible.`,
+          );
+        }
       }
 
       // 1. Create ar_payment record

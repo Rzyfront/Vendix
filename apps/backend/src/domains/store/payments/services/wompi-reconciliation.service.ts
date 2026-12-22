@@ -10,6 +10,23 @@ import {
 } from '../processors/wompi/wompi.types';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WebhookHandlerService } from './webhook-handler.service';
+import {
+  CREDIT_DISCARD_SOURCE,
+  CREDIT_EXPIRED_SOURCE,
+  CREDIT_ONLINE_LEG_KEY,
+  readCreditOnlineLeg,
+} from '../utils/credit-payment-legs.util';
+
+/**
+ * `not_found` / `pending`: Wompi answered. `lookup_failed`: it could not be
+ * asked, so nothing can be concluded. `skipped`: the store has no credentials.
+ */
+type ReconcileOutcome =
+  | 'transitioned'
+  | 'not_found'
+  | 'pending'
+  | 'lookup_failed'
+  | 'skipped';
 
 /**
  * Periodic reconciliation cron for Wompi payments stuck in `pending`.
@@ -59,6 +76,10 @@ export class WompiReconciliationService {
   private static readonly BATCH_SIZE = 50;
   private static readonly MIN_AGE_MS = 5 * 60 * 1000; // 5 min
   private static readonly MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 h
+  // QUI-1287: online legs of credit abonos hold part of the balance, so they
+  // must expire instead of staying pending forever.
+  private static readonly CREDIT_LEG_NOT_FOUND_MS = 30 * 60 * 1000; // 30 min
+  private static readonly CREDIT_LEG_UNREACHABLE_MS = 72 * 60 * 60 * 1000; // 72 h
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -127,8 +148,34 @@ export class WompiReconciliationService {
     // (webhook flow does the exact same thing).
     const stalePayments = await this.prisma.withoutScope().payments.findMany({
       where: {
-        state: 'pending',
-        created_at: { lt: minAgeCutoff, gt: maxAgeCutoff },
+        created_at: { lt: minAgeCutoff },
+        OR: [
+          { state: 'pending', created_at: { gt: maxAgeCutoff } },
+          {
+            state: 'pending',
+            gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
+          },
+          // Never approved, whatever closed it here (void, discard, cancel,
+          // refund, cleanup): the customer may still pay it, so a missed
+          // webhook must not lose that money. A `failed` leg that staff did not
+          // discard and did not expire was rejected by Wompi: asking again only
+          // takes a batch slot from payments that can still change. Written as
+          // positive matches because a negated JSON path drops rows without it.
+          {
+            paid_at: null,
+            created_at: { gt: maxAgeCutoff },
+            gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
+            OR: [
+              { state: { not: 'failed' } },
+              ...[CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE].map((source) => ({
+                gateway_response: {
+                  path: ['gateway_event', 'source'],
+                  equals: source,
+                },
+              })),
+            ],
+          },
+        ],
         store_payment_method: {
           system_payment_method: { type: 'wompi' },
         },
@@ -156,8 +203,12 @@ export class WompiReconciliationService {
     for (const payment of stalePayments) {
       try {
         const result = await this.reconcileOne(payment);
-        if (result === 'transitioned') succeeded++;
-        else unchanged++;
+        if (
+          result === 'transitioned' ||
+          (await this.expireCreditLegIfDue(payment, result, now))
+        ) {
+          succeeded++;
+        } else unchanged++;
         this.consecutiveErrors = 0; // reset on success
       } catch (err) {
         failed++;
@@ -186,20 +237,47 @@ export class WompiReconciliationService {
   }
 
   /**
-   * Returns 'transitioned' when the payment moved out of pending,
-   * 'unchanged' when Wompi still reports pending or has no record yet.
+   * QUI-1287: gives the reserved balance back when the online leg of a credit
+   * abono was never paid. A failed lookup only expires it after 72 h.
+   */
+  private async expireCreditLegIfDue(
+    payment: any,
+    outcome: ReconcileOutcome,
+    now: number,
+  ): Promise<boolean> {
+    if (payment.state !== 'pending' || !readCreditOnlineLeg(payment)) return false;
+    const age = now - new Date(payment.created_at).getTime();
+    const limit =
+      outcome === 'not_found'
+        ? WompiReconciliationService.CREDIT_LEG_NOT_FOUND_MS
+        : outcome === 'lookup_failed'
+          ? WompiReconciliationService.CREDIT_LEG_UNREACHABLE_MS
+          : WompiReconciliationService.MAX_AGE_MS;
+    if (age < limit) return false;
+    const expired = await this.webhookHandler.expireCreditOnlinePayment(payment);
+    if (expired) {
+      this.logger.log(
+        `Online credit payment ${payment.id} expired (${outcome}); its balance is available again`,
+      );
+    }
+    return expired;
+  }
+
+  /**
+   * Returns 'transitioned' when the payment moved out of pending; otherwise why
+   * it did not (see `ReconcileOutcome`).
    * Throws on transport / decryption errors so the outer loop can count
    * them toward the circuit breaker.
    */
   private async reconcileOne(
     payment: any,
-  ): Promise<'transitioned' | 'unchanged'> {
+  ): Promise<ReconcileOutcome> {
     const storePaymentMethod = payment.store_payment_method;
     if (!storePaymentMethod?.custom_config) {
       this.logger.debug(
         `Payment ${payment.id}: store_payment_method has no custom_config — skipping`,
       );
-      return 'unchanged';
+      return 'skipped';
     }
 
     // Decrypt per-tenant Wompi credentials. Same pattern used by
@@ -214,7 +292,7 @@ export class WompiReconciliationService {
       this.logger.debug(
         `Payment ${payment.id}: incomplete Wompi credentials — skipping`,
       );
-      return 'unchanged';
+      return 'skipped';
     }
 
     const wompiConfig: WompiConfig = {
@@ -235,6 +313,7 @@ export class WompiReconciliationService {
     //                            looks like a real Wompi id, not the
     //                            legacy `wompi_*` placeholder format)
     let txn: WompiTransactionData | null = null;
+    let lookupFailed = false;
 
     if (payment.gateway_reference) {
       try {
@@ -251,6 +330,7 @@ export class WompiReconciliationService {
           }, txns[0]);
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `Reconciliation getTransactionsByReference failed for payment ${payment.id}: ${(err as Error).message}`,
         );
@@ -268,6 +348,7 @@ export class WompiReconciliationService {
           txn = response.data;
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `Reconciliation getTransaction failed for payment ${payment.id}: ${(err as Error).message}`,
         );
@@ -278,12 +359,12 @@ export class WompiReconciliationService {
       this.logger.debug(
         `Payment ${payment.id}: Wompi has no matching transaction yet`,
       );
-      return 'unchanged';
+      return lookupFailed ? 'lookup_failed' : 'not_found';
     }
 
     if (txn.status === WompiTransactionStatus.PENDING) {
       this.logger.debug(`Payment ${payment.id}: Wompi still reports PENDING`);
-      return 'unchanged';
+      return 'pending';
     }
 
     // Reuse the same atomic, idempotent state machine the webhook uses.
@@ -302,6 +383,6 @@ export class WompiReconciliationService {
       return 'transitioned';
     }
 
-    return 'unchanged';
+    return 'pending';
   }
 }

@@ -1905,6 +1905,7 @@ export class AccountingEventsListener {
     amount: number;
     store_id: number;
     store_payment_method_id?: number;
+    bank_account_id?: number | null;
     credit_number: string;
     installment_number: number;
     customer_id: number;
@@ -1938,6 +1939,9 @@ export class AccountingEventsListener {
           store_id: event.store_id,
           organization_id,
           store_payment_method_id: event.store_payment_method_id,
+          ...(event.bank_account_id != null
+            ? { bank_account_id: event.bank_account_id }
+            : {}),
           credit_number: event.credit_number,
           installment_number: event.installment_number,
           customer_id: event.customer_id,

@@ -8,6 +8,7 @@ import {
 } from '../../interfaces';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../../services/payment-encryption.service';
+import { readCreditOnlineNextStep } from '../../utils/credit-payment-legs.util';
 import { WompiClientFactory } from './wompi.factory';
 import { WompiInvalidAcceptanceTokenError } from './wompi.client';
 import {
@@ -190,6 +191,58 @@ export class WompiProcessor extends BasePaymentProcessor {
       }
       return this.handleError(error, 'processPayment');
     }
+  }
+
+  /**
+   * PSE, Bancolombia y similares no traen la página del banco en la respuesta
+   * inicial: Wompi pide volver a consultar la transacción hasta que aparezca.
+   * Espera como máximo `budgetMs`; si no alcanza, devuelve lo último que se supo
+   * y «Verificar pago» lo intenta de nuevo. Nunca lanza.
+   */
+  async waitForNextStep(
+    result: PaymentResult,
+    paymentData: PaymentData,
+    budgetMs = 10_000,
+    intervalMs = 1_000,
+  ): Promise<PaymentResult> {
+    const transactionId = result.transactionId;
+    const needsStep = (txn: WompiTransactionData) =>
+      txn.status === WompiTransactionStatus.PENDING &&
+      readCreditOnlineNextStep(txn).preparing;
+    if (!transactionId || !result.gatewayResponse || !needsStep(result.gatewayResponse)) {
+      return result;
+    }
+    const client = this.factory.getClient(
+      `store-${paymentData.storeId}`,
+      this.resolveConfig(paymentData),
+    );
+    let latest: WompiTransactionData = result.gatewayResponse;
+    const deadline = Date.now() + budgetMs;
+    while (needsStep(latest) && Date.now() + intervalMs < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const response = await Promise.race([
+          client.getTransaction(transactionId),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), Math.max(deadline - Date.now(), 0));
+          }),
+        ]);
+        if (response?.data?.id) latest = response.data;
+      } catch {
+        // Un fallo de red al consultar no cambia el pago: se reintenta.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const status = this.mapWompiStatus(latest.status);
+    return {
+      ...result,
+      success: !['failed', 'cancelled'].includes(status),
+      status,
+      message: latest.status_message || result.message,
+      gatewayResponse: latest,
+    };
   }
 
   // ── Card-On-File / Recurrent (MIT) ─────────────

@@ -32,6 +32,7 @@ import {
 } from '../../interfaces/order.interface';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
+import { hasApprovedOnlineAbono } from '../../utils/order-settlement.util';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -1317,8 +1318,21 @@ export class OrderRefundModalComponent {
           // si la orden es anónima (customer_id null), deshabilitamos la
           // opción con la razón correspondiente.
           const customerId = this.order()?.customer_id;
+          // QUI-1287: el servidor rechaza «Pago original» con un abono en línea.
+          const onlineBlocked = hasApprovedOnlineAbono(this.order()?.payments);
+          if (onlineBlocked && this.refundMethod() === 'original_payment') {
+            this.refundMethod.set('cash');
+          }
           this.availableMethods.set([
-            { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: true },
+            {
+              value: 'original_payment',
+              label: 'Pago original',
+              icon: 'rotate-ccw',
+              available: !onlineBlocked,
+              reason_unavailable: onlineBlocked
+                ? 'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
+                : undefined,
+            },
             { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
             { value: 'bank_transfer', label: 'Transferencia', icon: 'landmark', available: true },
             {

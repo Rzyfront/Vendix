@@ -7,6 +7,7 @@ import {
   formatStoreTime,
   resolveStoreTimezone,
 } from 'src/common/utils/store-timezone.util';
+import { creditUnappliedAmount } from '../../../payments/utils/credit-payment-legs.util';
 import { settledPaymentDecimal } from '../../../payments/utils/payment-settled-amount.util';
 import {
   resolvePrintGeometry,
@@ -137,6 +138,7 @@ export class RefundTicketService {
             id: true,
             amount: true,
             withheld_amount: true,
+            gateway_response: true,
             store_payment_method: {
               select: {
                 display_name: true,
@@ -391,6 +393,7 @@ export class RefundTicketService {
       id: number;
       amount: Prisma.Decimal.Value;
       withheld_amount?: Prisma.Decimal.Value | null;
+      gateway_response?: unknown;
     }>;
     refunds?: Array<{
       state: string;
@@ -406,7 +409,9 @@ export class RefundTicketService {
       payments.map((p) => [p.id, settledPaymentDecimal(p)]),
     );
     let paid = payments.reduce(
-      (sum, p) => sum.plus(settledPaymentDecimal(p)),
+      // QUI-1287: igual que el cálculo del reembolso, el sobrante «Por
+      // conciliar» es del cliente y no cuenta como pagado de la venta.
+      (sum, p) => sum.plus(settledPaymentDecimal(p)).minus(creditUnappliedAmount(p)),
       new Prisma.Decimal(0),
     );
 

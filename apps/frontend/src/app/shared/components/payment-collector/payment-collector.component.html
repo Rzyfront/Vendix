@@ -832,7 +832,7 @@
     }
 
     <!-- Amount override -->
-    @if (config().allowAmountOverride) {
+    @if (config().allowAmountOverride && !isAbonoMulti()) {
       <section class="pc-card">
         <div class="section-header">
           <div class="section-indicator"></div>
@@ -873,8 +873,8 @@
 
     <!-- Prominent total -->
     <section class="pc-card">
-      <p class="total-label">Total a cobrar</p>
-      <p class="total-amount">{{ effectiveTotal() | currency }}</p>
+      <p class="total-label">{{ isAbonoMulti() ? 'Total del abono' : 'Total a cobrar' }}</p>
+      <p class="total-amount">{{ chargeTotal() | currency }}</p>
     </section>
 
     @if (mode() === 'contado') {
@@ -1002,6 +1002,13 @@
                         }
                       </div>
                     }
+                    @if (leg.methodType === PaymentMethodType.WOMPI) {
+                      <app-payment-wompi-fields [(slice)]="wompiSlice" />
+                      <span class="pc-hint">
+                        Queda pendiente y baja el saldo cuando se confirme. Los demás métodos se
+                        registran de una vez.
+                      </span>
+                    }
                     @if (legNeedsReference(leg)) {
                     <div class="pc-multi-row">
                       <label class="pc-multi-field">
@@ -1051,7 +1058,18 @@
                 </div>
               }
             }
-            @if (remaining() > 0) {
+            @if (creditAbono() && remaining() >= 0) {
+              <p class="pc-hint" role="status" data-testid="abono-remaining">
+                Saldo después de este abono: {{ remaining() | currency }}
+              </p>
+            } @else if (creditAbono()) {
+              <p class="pc-warn pc-multi-balance" role="alert">
+                <app-icon name="alert-triangle" [size]="18" />
+                <span>
+                  Los métodos superan el saldo pendiente en {{ 0 - remaining() | currency }}
+                </span>
+              </p>
+            } @else if (remaining() > 0) {
               <p class="pc-warn pc-multi-balance">
                 <app-icon name="alert-triangle" [size]="18" />
                 <span>Falta {{ remaining() | currency }}</span>

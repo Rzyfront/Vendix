@@ -844,7 +844,12 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
+          src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
+          src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
+          src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-dish.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
           src/domains/ecommerce/account/account.service.spec.ts
@@ -879,6 +884,8 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
+          src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
+          src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
@@ -1077,6 +1084,8 @@ jobs:
           --include='**/pages/categories-page/components/category-form-modal.component.spec.ts'
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
@@ -1111,6 +1120,7 @@ jobs:
           --include='**/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts'
           --include='**/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts'
           --include='**/shared/components/payment-collector/payment-collector.component.spec.ts'
+          --include='**/shared/components/payment-collector/payment-wompi-fields.component.spec.ts'
           --include='**/store/inventory/pop/**/*.spec.ts'
           --include='**/shared/components/item-list/item-list.tooltip.spec.ts'
           --include='**/orders/components/orders-list/orders-list.kds.spec.ts'

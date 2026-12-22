@@ -870,6 +870,8 @@ export interface Payment {
   gateway_response?: {
     change?: number;
     payment_reference?: string;
+    /** QUI-1287 — tramo en línea de un abono a crédito. */
+    credit_payment_leg?: boolean;
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1248,6 +1250,11 @@ export interface PayOrderDto {
    * `forbidNonWhitelisted` convierte cualquier otro en un 400.
    */
   payments?: OrderPaymentLeg[];
+  /** QUI-1287 — clave del intento: un doble clic no registra dos veces el abono. */
+  idempotency_key?: string;
+  /** QUI-1287 — datos del medio en línea (Nequi, PSE…) del tramo Wompi del abono. */
+  wompi_payment_method?: Record<string, unknown>;
+  return_url?: string;
   /** QUI-1284 — código de vendedor digitado en el POS; lo valida el servidor. */
   seller_code?: string;
   // Propina (T3). Mismos nombres que `CreatePosPaymentDto` y que el
@@ -1331,7 +1338,37 @@ export interface PayOrderResponse {
   payment: {
     transaction_id: string;
     change?: number;
+    amount?: number;
   };
+  /** QUI-1287 — tramo en línea del abono: no baja el saldo hasta confirmarse. */
+  online_payment?: OnlineAbonoPayment;
+  /** `false` cuando el abono es solo en línea y aún no entra dinero. */
+  payment_recorded?: boolean;
+}
+
+export interface OnlineAbonoPayment {
+  payment_id: number;
+  amount: number;
+  state: string;
+  next_action: OnlineAbonoNextAction | null;
+  message?: string;
+}
+
+export interface OnlineAbonoNextAction {
+  type: string;
+  url: string | null;
+  qr_image: string | null;
+  /** El banco todavía no entrega su página de pago. */
+  preparing?: boolean;
+}
+
+/** Respuesta de «Verificar pago» y «Descartar» de un abono en línea. */
+export interface OnlineAbonoStatus {
+  state: string;
+  message?: string;
+  next_action?: OnlineAbonoNextAction | null;
+  /** Dinero que Wompi recibió y no cupo en el saldo. */
+  unapplied_amount?: number;
 }
 
 /**

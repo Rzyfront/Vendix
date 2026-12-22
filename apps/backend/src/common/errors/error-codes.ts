@@ -856,6 +856,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Wallet balance does not cover the wallet legs in this atomic POS payment',
   },
+  // QUI-1287 — abono a crédito (uno o varios métodos)
+  PAY_CREDIT_EXCEEDS_BALANCE: {
+    code: 'PAY_CREDIT_EXCEEDS_BALANCE',
+    httpStatus: 400,
+    devMessage:
+      'Credit payment exceeds the pending balance, counting online payments awaiting confirmation',
+  },
+  PAY_CREDIT_IDEMPOTENCY_CONFLICT: {
+    code: 'PAY_CREDIT_IDEMPOTENCY_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'The idempotency key was already used for a different credit payment',
+  },
+  PAY_CREDIT_DISCARD_UNVERIFIED: {
+    code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
+    httpStatus: 409,
+    devMessage:
+      'Wompi could not be asked about this online payment, so it was not discarded',
+  },
   // Fase 2 paso 5 (pos-draft-without-cash-session-plan) — carril "registrar
   // pago": el parcial (`dto.amount` < saldo) sólo se admite sobre una orden en
   // `pending_payment`. Sobre cualquier otro estado el operador debe cobrar el
@@ -2884,6 +2902,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Refund amount cannot be fully allocated across the order payments (remaining capacity is lower than the refund)',
+  },
+  // QUI-1287 — venta con un abono a crédito en línea, o con un pago en línea y otros métodos.
+  REFUND_ORIGINAL_MIXED_ONLINE_001: {
+    code: 'REFUND_ORIGINAL_MIXED_ONLINE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
