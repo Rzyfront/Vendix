@@ -1,3 +1,4 @@
+import { UnsavedWorkService } from '../../../../core/app-update/unsaved-work.service';
 import {
   Component,
   signal,
@@ -1427,6 +1428,15 @@ export class PosComponent {
       this.vexiHosts.unregister(this.vexiHostAdapter),
     );
 
+    // QUI-1332 — antes de recargar por una versión nueva: el carrito se conserva solo
+    // (PosCartService); lo que vive en esta pantalla se avisa.
+    this.destroyRef.onDestroy(
+      inject(UnsavedWorkService).register({
+        hasWork: () => this.unsavedOnReload() !== null,
+        preserve: () => this.unsavedOnReload(),
+      }),
+    );
+
     // The cart travels with every turn as prompt context, not as a tool result.
     // `ui_pos_read_cart` is a `clientSide` tool, so the browser runs it and the
     // server never learns the answer — for a *read* that is the whole point of
@@ -1541,6 +1551,18 @@ export class PosComponent {
       const serviceSession = this.cashRegisterService.activeSession();
       this.activeSession.set(serviceSession);
     });
+  }
+
+  /** QUI-1332 — lo que una recarga borraría de esta pantalla, en palabras del cajero. */
+  private unsavedOnReload(): string | null {
+    if (this.showCheckoutModal() || this.chargeModalOpen() || this.showSplitAccounts()) {
+      return 'el cobro que tienes abierto';
+    }
+    if (this.showReservationModal()) return 'la reserva que estás agendando';
+    if (this.editingQuotationId() && this.cartItems().length > 0) {
+      return 'los cambios de la cotización que estás editando';
+    }
+    return null;
   }
 
   @HostListener('window:resize')
@@ -4618,6 +4640,9 @@ export class PosComponent {
                 this.editingOrderNumber.set(order.order_number);
                 this.editingOrder.set(order);
                 this.mode.set('edit');
+                if (this.cartService.restoreEditAfterUpdate(Number(orderId))) {
+                  this.toastService.info('Conservamos los cambios que tenías sin guardar en esta orden.');
+                }
                 // Modificar una orden de mesa sin cobrar: la orden ya trae su
                 // sesion de mesa abierta. Se hidrata en la integracion para que
                 // el checkout no vuelva a pedir mesa y el cobro use la MISMA

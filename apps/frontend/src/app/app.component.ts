@@ -18,6 +18,8 @@ import { AppLoadingComponent } from './shared/components/app-loading/app-loading
 import { StoreUnavailableBannerComponent } from './shared/components/store-unavailable-banner/store-unavailable-banner.component';
 import { DomainResolutionErrorComponent } from './shared/components/domain-resolution-error/domain-resolution-error.component';
 import { StoreAvailabilityService } from './core/services/store-availability.service';
+import { AppUpdateService } from './core/app-update/app-update.service';
+import { UpdateNoticeComponent } from './shared/components/update-notice/update-notice.component';
 import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widget.component';
 
 @Component({
@@ -31,6 +33,7 @@ import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widg
     StoreUnavailableBannerComponent,
     DomainResolutionErrorComponent,
     VexiPublicWidgetComponent,
+    UpdateNoticeComponent,
   ],
   // Bootstrap state machine — order is intentional:
   //   1. resolutionError  → branded error view (kitten + retry). Highest priority
@@ -58,10 +61,13 @@ import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widg
       @if (isBrowser) {
         <app-toast-container></app-toast-container>
         <app-global-user-modals></app-global-user-modals>
+        <app-update-notice />
         <!-- Vexi público F2: only on public store apps with vexi_public on;
              the widget decides, and its chunk loads after the page is idle. -->
         @defer (on idle) {
           <app-vexi-public-widget />
+        } @error {
+          <!-- Nadie lo pidió: si no baja, no se muestra ningún error (QUI-1332). -->
         }
       }
       <!-- Public storefront: full-screen "store unavailable" banner. Rendered
@@ -109,6 +115,8 @@ export class AppComponent {
 
   constructor() {
     trackMarketingSurface();
+    // QUI-1332: antes de la primera navegación, para atender también una pantalla que no cargue.
+    if (this.isBrowser) inject(AppUpdateService).start();
 
     // Flip to the resolved view only AFTER hydration is complete, so the root
     // @if matches the prerendered <app-loading> branch during hydration.

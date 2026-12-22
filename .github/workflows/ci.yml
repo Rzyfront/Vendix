@@ -130,6 +130,12 @@ jobs:
       - name: Industry Parity Audit
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && (steps.filter.outputs.backend == 'true' || steps.filter.outputs.frontend == 'true') }}
         run: bash scripts/industry-parity-audit.sh
+      # QUI-1332: versión por contenido, limpieza segura de S3 y orden del deploy (sin tocar AWS).
+      - name: App Version y limpieza del deploy
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.frontend == 'true' }}
+        run: |
+          node --test apps/frontend/scripts/app-version.test.cjs
+          node infra/cloudfront/spa-rewrite.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
@@ -965,6 +971,8 @@ jobs:
         run: >-
           npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox
           --progress=false
+          --include='**/core/app-update/*.spec.ts'
+          --include='**/shared/components/update-notice/update-notice.component.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
@@ -997,6 +1005,7 @@ jobs:
           --include='**/pos/utils/register-stock-gate.util.spec.ts'
           --include='**/pos/utils/phone-format-hint.util.spec.ts'
           --include='**/pos/services/pos-cart.service.spec.ts'
+          --include='**/pos/services/pos-restaurant-integration.service.spec.ts'
           --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
           --include='**/pos/utils/manual-weigh.util.spec.ts'
           --include='**/pos/utils/line-units.util.spec.ts'

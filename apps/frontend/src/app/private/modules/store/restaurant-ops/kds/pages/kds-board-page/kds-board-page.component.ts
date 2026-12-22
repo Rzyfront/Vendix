@@ -64,6 +64,7 @@ import {
 import { KitchenTicketPrintService } from '../../services/kitchen-ticket-print.service';
 import { KdsTicketCardComponent } from '../../components/kds-ticket-card/kds-ticket-card.component';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
+import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
 
 /**
  * KDS Board — real-time kitchen display.
@@ -108,6 +109,7 @@ export const KDS_VIEW_FILTERS: ReadonlyArray<{ id: KdsViewFilter; label: string 
     KitchenConfirmModalComponent,
     KdsSessionStatusBarComponent,
     KdsVoiceBarComponent,
+    UpdateNoticeComponent,
   ],
   templateUrl: './kds-board-page.component.html',
   styleUrl: './kds-board-page.component.scss',

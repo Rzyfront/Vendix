@@ -119,6 +119,14 @@ assert.notStrictEqual(result(handler(event('/pricing', 'vendix.online', {}, 'POS
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
 
+// QUI-1332: el archivo de versión y la shell con la que se compara pasan sin cambios en todos los hosts;
+// si no, las apps abiertas recibirían HTML (o la portada comercial) y nunca sabrían de una versión nueva.
+for (const host of ['vendix.online', ...STORE_HOSTS]) {
+  assert.strictEqual(result(handler(event('/app-version.json', host))), '/app-version.json', `${host} versión`);
+  assert.strictEqual(result(handler(event('/index.html', host))), '/index.html', `${host} shell`);
+}
+console.log('ok QUI-1332 app-version.json');
+
 // CloudFront Functions acepta como máximo 10 KB de código.
 assert.ok(Buffer.byteLength(src) <= 10240, `spa-rewrite.js pesa ${Buffer.byteLength(src)} bytes (máximo 10240)`);
 console.log(`ok tamaño ${Buffer.byteLength(src)} / 10240 bytes`);
