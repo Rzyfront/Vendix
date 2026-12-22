@@ -1,0 +1,100 @@
+import { HttpClient, provideHttpClient, withInterceptors } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { unsavedWorkInterceptor } from './unsaved-work.interceptor';
+import { UnsavedWorkService } from './unsaved-work.service';
+
+describe('UnsavedWorkService (QUI-1332)', () => {
+  let work: UnsavedWorkService;
+  let host: HTMLElement;
+
+  // Karma toma cualquier `beforeunload` como una recarga de la página de pruebas.
+  const karmaUnload = window.onbeforeunload;
+
+  beforeEach(() => {
+    window.onbeforeunload = null;
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(withInterceptors([unsavedWorkInterceptor])), provideHttpClientTesting()],
+    });
+    work = TestBed.inject(UnsavedWorkService);
+    work.startTracking(document);
+    host = document.body.appendChild(document.createElement('div'));
+  });
+  afterEach(() => {
+    host.remove();
+    window.onbeforeunload = karmaUnload;
+  });
+
+  function type(html: string, value: string): HTMLInputElement {
+    host.innerHTML = html;
+    const field = host.querySelector<HTMLInputElement>('input, textarea')!;
+    field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    return field;
+  }
+
+  it('detecta un campo escrito y deja de contarlo si vuelve a su valor inicial', () => {
+    expect(work.hasWork()).toBeFalse();
+    const field = type('<textarea>hola</textarea>', 'hola y más');
+    expect(work.hasWork()).toBeTrue();
+    expect(work.preserve()).toEqual(['los datos que escribiste en esta pantalla']);
+    field.value = 'hola';
+    expect(work.hasWork()).toBeFalse();
+  });
+
+  it('no cuenta buscadores ni cantidades del carrito', () => {
+    for (const html of ['<input type="search">', '<input placeholder="Buscar producto">',
+      '<app-inputsearch><input></app-inputsearch>', '<app-quantity-control><input></app-quantity-control>']) {
+      type(html, '3');
+      expect(work.hasWork()).withContext(html).toBeFalse();
+    }
+  });
+
+  it('deja de contar un campo cuando su formulario lo marca como guardado', () => {
+    type('<app-input class="ng-dirty"><div><input></div></app-input>', 'x');
+    expect(work.hasWork()).toBeTrue();
+    host.querySelector('app-input')!.className = 'ng-pristine';
+    expect(work.hasWork()).toBeFalse();
+  });
+
+  it('un paso de asistente que ya no está en pantalla cuenta hasta que algo se guarde', () => {
+    type('<input>', 'dato').remove();
+    expect(work.hasWork()).toBeTrue();
+    work.mutationStarted();
+    work.mutationFinished(true);
+    expect(work.hasWork()).toBeFalse();
+  });
+
+  it('respeta las pantallas que ya preguntan al cerrar la pestaña', () => {
+    const listener = (event: Event) => event.preventDefault();
+    window.addEventListener('beforeunload', listener);
+    expect(work.hasWork()).toBeTrue();
+    window.removeEventListener('beforeunload', listener);
+    expect(work.hasWork()).toBeFalse();
+  });
+
+  it('junta lo que cada pantalla no puede conservar', () => {
+    const off = work.register({ hasWork: () => true, preserve: () => 'el cobro que tienes abierto' });
+    work.register({ hasWork: () => false, preserve: () => null });
+    expect(work.preserve()).toEqual(['el cobro que tienes abierto']);
+    off();
+    expect(work.preserve()).toEqual([]);
+  });
+
+  it('cuenta lo que se está guardando, pero no las consultas', async () => {
+    const http = TestBed.inject(HttpClient);
+    const backend = TestBed.inject(HttpTestingController);
+    http.get('/lista').subscribe();
+    expect(work.hasMutationInFlight()).toBeFalse();
+    http.post('/ventas', {}).subscribe();
+    expect(work.hasWork()).toBeTrue();
+    expect(await work.waitForMutations(0)).toBeFalse();
+    backend.expectOne('/ventas').flush({});
+    expect(await work.waitForMutations(0)).toBeTrue();
+    http.put('/ventas/1', {}).subscribe({ error: () => undefined });
+    backend.expectOne('/ventas/1').flush('x', { status: 500, statusText: 'x' });
+    expect(work.hasMutationInFlight()).toBeFalse();
+    backend.expectOne('/lista');
+  });
+});

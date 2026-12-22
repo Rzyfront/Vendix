@@ -1,3 +1,4 @@
+import { UnsavedWorkService } from '../../../../../core/app-update/unsaved-work.service';
 import { Injectable, inject, signal, computed, DestroyRef } from '@angular/core';
 import type {
   FirePreview,
@@ -220,7 +221,45 @@ export class PosRestaurantIntegrationService {
     this.resetPreparedFired();
   }
 
+  /** QUI-1332 — mesa que el POS tiene abierta, solo para cruzar una recarga por versión nueva. */
+  private static readonly TABLE_STASH_KEY = 'vendix_pos_table_before_update';
+  private static readonly TABLE_STASH_TTL_MS = 3 * 60 * 1000;
+
+  private preserveTableSession(): string | null {
+    const session = this.currentTableSession();
+    if (!session) return null;
+    try {
+      sessionStorage.setItem(
+        PosRestaurantIntegrationService.TABLE_STASH_KEY,
+        JSON.stringify({ session, savedAt: Date.now() }),
+      );
+      return null;
+    } catch {
+      return 'la mesa que tienes abierta en el POS';
+    }
+  }
+
+  private restoreTableSession(): void {
+    try {
+      const raw = sessionStorage.getItem(PosRestaurantIntegrationService.TABLE_STASH_KEY);
+      sessionStorage.removeItem(PosRestaurantIntegrationService.TABLE_STASH_KEY);
+      const stash = JSON.parse(raw ?? 'null');
+      if (stash?.session && Date.now() - stash.savedAt <= PosRestaurantIntegrationService.TABLE_STASH_TTL_MS) {
+        this.currentTableSession.set(stash.session);
+      }
+    } catch {
+      // Sin almacenamiento o dañado: se vuelve a elegir la mesa.
+    }
+  }
+
   constructor() {
+    this.restoreTableSession();
+    this.destroyRef.onDestroy(
+      inject(UnsavedWorkService).register({
+        hasWork: () => this.currentTableSession() !== null,
+        preserve: () => this.preserveTableSession(),
+      }),
+    );
     // T10 A2: la suscripcion a `selectStoreSettings` YA NO alimenta un
     // signal privado — el predicado viene del facade. La suscripcion
     // queda para el efecto secundario de refrescar/limpiar `activeMenu`
