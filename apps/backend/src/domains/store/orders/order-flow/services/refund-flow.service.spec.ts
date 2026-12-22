@@ -271,7 +271,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockPrisma.invoices.findFirst).not.toHaveBeenCalled();
     });
 
-    it('QUI-1231: la propina anulada viaja aparte solo si la factura registró su propio ingreso', async () => {
+    it('QUI-1311: la propina de una cancelación viaja aparte con o sin factura contabilizada', async () => {
       const breakdown = {
         amount: new Prisma.Decimal('110.00'),
         cash: new Prisma.Decimal('110.00'),
@@ -295,16 +295,10 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         );
         const payload = eventEmitter.emit.mock.calls[0][1];
         expect(payload.amount).toBe(110);
-        expect(payload.tip_amount).toBe(invoice ? 10 : undefined);
+        // El cobro la acreditó a su pasivo: la devolución sale de ahí, no de 4175.
+        expect(payload.tip_amount).toBe(10);
+        expect(payload.subtotal).toBe(100);
       }
-      // POS invoices (`not_applicable`) and other organizations do not count.
-      expect(mockPrisma.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            order_id: 9001, organization_id: 1, accounting_status: 'posted',
-          }),
-        }),
-      );
     });
   });
 

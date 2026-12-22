@@ -41,6 +41,9 @@ export interface OrderCancellationPolicy {
     | 'ORD_CANCEL_STOCK_COMMITTED_001'
     | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     | 'ORD_CANCEL_OPEN_TABLE_001'
+    | 'ORD_EMPTIED_REFUND_PENDING_001'
+    | 'ORD_EMPTIED_DISPATCH_PENDING_001'
+    | 'ORD_RESERVATION_LOCKED_001'
     | null;
 }
 
@@ -287,12 +290,17 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    /** Pago que devolvió (null si se repartió entre varios). */
+    payment_id?: number | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
     refund_items?: { refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];
+  /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
+  continues_in?: { id: number; order_number: string } | null;
+  continues_from?: { id: number; order_number: string } | null;
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
   /** QUI-1284 — quién registró la orden. */
@@ -387,6 +395,9 @@ export interface Order {
     status: string;
     fully_reversed?: boolean;
   } | null;
+  /** QUI-1311 — solo en el detalle de una orden sin ítems activos: facturas
+   * aceptadas y el valor que les falta por acreditar. */
+  uncredited_invoices?: { id: number; invoice_number: string | null; amount: number }[];
   /** Table session if order was placed at a restaurant table */
   table_sessions?: OrderTableSession[];
   /** QUI-1169 r2: station session the order belongs to (scalar of the order row). */
@@ -1464,6 +1475,8 @@ export type OrderEventType =
   // payload {product_name, previous_price, charged_price, reason, origin}.
   | 'item_price_overridden'
   | 'order_scheduled'
+  // QUI-1311 — la orden siguió en otra: payload {to_order_*} o {from_order_*}.
+  | 'order_continued'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
   | 'legacy_audit'
@@ -1870,7 +1883,11 @@ export interface ItemChangesApplyResult {
   /** `null` cuando el guardado hizo commit pero falló la relectura (`reload_required`). */
   order: Order | null;
   reload_required?: boolean;
-  summary: ItemChangesPreview;
+  summary?: ItemChangesPreview;
+  /** QUI-1311 — la orden ya tuvo dinero: los productos quedaron en esta. */
+  new_order?: { id: number; order_number: string };
+  /** QUI-1311 — ya continuaba en `order`: este guardado no agregó nada. */
+  already_continued?: boolean;
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];

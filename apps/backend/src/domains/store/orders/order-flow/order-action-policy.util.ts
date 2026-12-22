@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import {
+  CANCELABLE_ORDER_STATES,
   FULFILLED_PAYMENT_CANCELABLE_STATES,
   PAYMENT_CANCELABLE_STATES,
   SETTLED_PAYMENT_STATES,
@@ -12,6 +13,14 @@ import {
 } from './order-cancellation-policy.util';
 import type { KitchenMode } from '../../settings/interfaces/store-settings.interface';
 import { isFinancialSplitSettled } from '../shared/financial-split-policy';
+import {
+  RETAINED_TOLERANCE,
+  hasPendingRefund,
+  hasReceivedMoney,
+  isEmptiedOrder,
+  retainedMoney,
+  returnedRefunds,
+} from '../shared/emptied-order.util';
 import {
   getSettledOrderAmount,
   isOrderFullyPaid,
@@ -63,13 +72,21 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   total_paid?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
+      id?: number;
+      paid_at?: Date | string | null;
       amount?: Prisma.Decimal | number | string;
       /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
        * Lo saldado por el pago es `amount + withheld_amount`. */
       withheld_amount: Prisma.Decimal | number | string;
     }
   >;
-  refunds?: ReadonlyArray<{ state?: string | null; amount?: Prisma.Decimal | number | string }>;
+  refunds?: ReadonlyArray<{
+    state?: string | null;
+    amount?: Prisma.Decimal | number | string;
+    payment_id?: number | null;
+  }>;
+  /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
+  lodging_folio?: { id: number } | null;
   shipping_method_id?: number | null;
   delivery_type?: string | null;
   /** Resolved shipping-method type for the assigned method, when any
@@ -83,6 +100,11 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** Resolved by the caller (`isOrderInvoiceLocked`) — same rule as
    * `assertOrderNotInvoiceLocked`; read by `canRefund` before delivery. */
   invoiceLocked?: boolean;
+  /** QUI-1311 — resuelto por el llamador (`findReopenInvoiceBlock`): factura
+   * que impide volver a abrir una orden sin ítems activos. */
+  reopenInvoiceBlock?: 'issued' | 'draft' | null;
+  /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
+  continues_in?: { id: number } | null;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -316,10 +338,31 @@ export function canCancel(order: OrderActionSnapshot): OrderActionResult {
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
+  // QUI-1311 — fuera de los estados cancelables de siempre, la orden vaciada de
+  // un hotel la cierra Hotelería y un crédito con abonos devueltos solo en
+  // parte no permite saber cuánto resta de cada abono.
+  if (isEmptiedOrder(order)) {
+    const blocker = getEmptiedCancelBlocker(order);
+    if (blocker) return { enabled: false, reason: blocker };
+  }
   const policy = getOrderCancellationPolicy(order);
   return policy.can_cancel
     ? { enabled: true }
     : { enabled: false, ...(policy.reason_code ? { reason: policy.reason_code } : {}) };
+}
+
+/** QUI-1311 — bloqueos propios de cancelar una orden sin ítems activos; los
+ * comparten `canCancel` y `OrderFlowService.cancelOrder`. */
+export function getEmptiedCancelBlocker(
+  order: OrderActionSnapshot,
+): 'ORD_RESERVATION_LOCKED_001' | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' | null {
+  if (order.lodging_folio) return 'ORD_RESERVATION_LOCKED_001';
+  // Si ya se devolvió todo no hay nada que repartir: se puede cancelar.
+  return returnedRefunds(order).length > 0 &&
+    isCreditSaleWithAbono(order) &&
+    retainedMoney(order).gt(RETAINED_TOLERANCE)
+    ? 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
+    : null;
 }
 
 /** `confirm_payment` — un clic que confirma el cobro de la orden completa; con
@@ -551,7 +594,8 @@ export function canEditOrder(
   order: OrderActionSnapshot,
   ctx: OrderActionRoleContext,
 ): OrderActionResult {
-  if (!EDITABLE_ORDER_STATES.has(order.state)) return { enabled: false };
+  const reopening = isEmptiedReopen(order);
+  if (!EDITABLE_ORDER_STATES.has(order.state) && !reopening) return { enabled: false };
   if (!isOwnerOrAdmin(ctx)) return { enabled: false, reason: 'FORBIDDEN' };
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
@@ -559,6 +603,76 @@ export function canEditOrder(
   // QUI-1259 — mirrors the guard of both order editors (`PUT /items`, `PUT /editor`).
   if (isCreditSaleWithAbono(order)) {
     return { enabled: false, reason: ErrorCodes.ORD_EDIT_CREDIT_PAID_001.code };
+  }
+  return reopening ? canReopenEmptiedOrder(order) : { enabled: true };
+}
+
+/**
+ * QUI-1311 — orden sin ítems activos que no se edita tal como está: ya salió de
+ * `draft`/`created` (se vuelve a abrir) o tuvo dinero (sigue en otra orden).
+ */
+export function isEmptiedReopen(order: OrderActionSnapshot): boolean {
+  return (
+    isEmptiedOrder(order) &&
+    (!EDITABLE_ORDER_STATES.has(order.state) || hasReceivedMoney(order.payments))
+  );
+}
+
+/**
+ * QUI-1311 — las dos salidas de una orden sin ítems activos en los estados que
+ * no las ofrecen por sí mismos. Las usan los dos armadores de
+ * `available_actions`, así el detalle y el endpoint dicen lo mismo.
+ */
+export function pushEmptiedOrderExits(
+  actions: Array<{ code: string; label_key: string } & OrderActionResult>,
+  order: OrderActionSnapshot,
+  ctx: OrderActionRoleContext,
+): void {
+  if (!isEmptiedOrder(order)) return;
+  if (!EDITABLE_ORDER_STATES.has(order.state)) {
+    actions.push({
+      code: 'edit_order',
+      label_key: 'ORD_ACTION_EDIT_ORDER',
+      ...canEditOrder(order, ctx),
+    });
+  }
+  if (!(CANCELABLE_ORDER_STATES as ReadonlyArray<string>).includes(order.state)) {
+    actions.push({ code: 'cancel', label_key: 'ORD_ACTION_CANCEL', ...canCancel(order) });
+  }
+}
+
+/** Reglas para seguir vendiendo desde una orden vaciada, en ella o en una
+ * nueva; las comparten el botón «Modificar» y `OrderItemChangesService`. */
+export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionResult {
+  if (order.lodging_folio) {
+    return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
+  }
+  // La deuda, las cuotas y el asiento de una venta a crédito no siguen al total
+  // nuevo: el cliente quedaría debiendo otro valor. Cancelar sí los anula.
+  if (order.payment_form === '2') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CREDIT_001.code };
+  }
+  if (order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CONTINUED_001.code };
+  }
+  if (hasPendingRefund(order.refunds)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
+  }
+  // El dinero que sigue en la tienda se devuelve primero: nunca pasa a la nueva.
+  if (retainedMoney(order).gt(RETAINED_TOLERANCE)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_MONEY_RETAINED_001.code };
+  }
+  // Con dinero la venta sigue en otra orden: la factura y la remisión de esta
+  // se quedan con ella.
+  if (hasReceivedMoney(order.payments)) return { enabled: true };
+  if (order.reopenInvoiceBlock === 'issued') {
+    return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+  }
+  if (order.reopenInvoiceBlock === 'draft') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
+  }
+  if (order.undeliveredDispatchNote) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001.code };
   }
   return { enabled: true };
 }
@@ -648,6 +762,7 @@ export interface CreditPaymentSnapshot {
   state: string;
   payment_form?: string | null;
   remaining_balance?: Prisma.Decimal | number | string | null;
+  order_items?: OrderActionSnapshot['order_items'];
 }
 export function canCreditPayment(
   order: CreditPaymentSnapshot & { active_financial_split_id?: number | null },
@@ -655,6 +770,10 @@ export function canCreditPayment(
   if (order.payment_form !== '2') return { enabled: false };
   if (order.active_financial_split_id) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  // QUI-1311 — abonar una orden sin ítems la finalizaría con el dinero adentro.
+  if (isEmptiedOrder(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   if (order.state === 'pending_payment') return { enabled: true };
   if (order.state === 'finished') {

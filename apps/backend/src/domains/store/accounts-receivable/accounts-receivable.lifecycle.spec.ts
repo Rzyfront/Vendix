@@ -35,6 +35,7 @@ function setup() {
       update: jest.fn().mockResolvedValue({ id: 55 }),
     },
     orders: { findFirst: jest.fn().mockResolvedValue(order) },
+    order_items: { findMany: jest.fn().mockResolvedValue([]) },
     order_installments: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     agreement_installments: { findFirst: jest.fn().mockResolvedValue(null) },
     ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
@@ -110,6 +111,18 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     const { service, tx } = setup();
     lifecycleLock.mockResolvedValue({ id: 42, state: 'cancelled' });
     await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toBeInstanceOf(BadRequestException);
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1311: no recibe un abono de una orden cuyos ítems están todos cancelados', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_NO_ITEMS_001',
+    });
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
     expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
   });

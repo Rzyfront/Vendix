@@ -66,6 +66,7 @@ import {
   cancelCreditNoteConfirm,
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
+import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import { environment } from '../../../../../../../environments/environment';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 import { rememberInHomePanel } from '../../../dashboard/home-panels/home-panel-memory.service';
@@ -2189,7 +2190,12 @@ export class OrdersListComponent {
     }
     const confirmed = await this.dialogService.confirm({
       title: 'Cancelar Orden',
-      message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.`,
+      message: `¿Estás seguro de que deseas cancelar la orden ${order.order_number}? Esta acción no se puede deshacer.${
+        // QUI-1311 — lo cobrado que siga sin devolver nunca se pierde.
+        isEmptiedOrder(order)
+          ? ' Si queda dinero cobrado sin devolver, se registra su devolución al cliente. Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.'
+          : ''
+      }`,
       confirmText: 'Cancelar Orden',
       cancelText: 'Volver',
     });

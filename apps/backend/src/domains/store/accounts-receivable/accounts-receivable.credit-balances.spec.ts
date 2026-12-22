@@ -198,6 +198,7 @@ describe('AccountsReceivableService — saldos de crédito (QUI-979)', () => {
         findMany: jest.fn().mockResolvedValue([] as any[]),
         findFirst: jest.fn().mockResolvedValue({ state: 'succeeded' }),
       },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
       orders: {
         findFirst: jest
           .fn()

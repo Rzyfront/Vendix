@@ -1,0 +1,656 @@
+import { findUncreditedInvoices } from '../utils/uncredited-invoices.util';
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { OrderFlowService } from './order-flow.service';
+import {
+  canCancel,
+  canCreditPayment,
+  canEditOrder,
+  pushEmptiedOrderExits,
+} from './order-action-policy.util';
+import { getOrderCancellationPolicy } from './order-cancellation-policy.util';
+import {
+  hasReceivedMoney,
+  isEmptiedOrder,
+  remaindersByPayment,
+  retainedMoney,
+} from '../shared/emptied-order.util';
+
+/**
+ * QUI-1311 — una orden cuyos ítems quedaron todos cancelados o reembolsados no
+ * se cierra sola: se puede cancelar o modificar para agregarle ítems.
+ */
+const D = (n: number) => new Prisma.Decimal(n);
+const pay = (id: number, state: string, amount: number, type = 'cash') => ({
+  id,
+  state,
+  amount: D(amount),
+  withheld_amount: D(0),
+  transaction_id: null as string | null,
+  store_payment_method: { system_payment_method: { type, processing_mode: 'DIRECT' } },
+});
+const refund = (payment_id: number | null, amount: number, over: Record<string, unknown> = {}) => ({
+  state: 'completed',
+  amount: D(amount),
+  payment_id,
+  withholding_reversed: D(0),
+  shipping_refund: D(0),
+  ...over,
+});
+const CANCELLED = { id: 1, quantity: 1, refunded_qty: null, cancelled_at: new Date() };
+const REFUNDED = {
+  id: 2,
+  quantity: 2,
+  refunded_qty: 2,
+  cancelled_at: null,
+  inventory_committed: true,
+  delivered_at: new Date(),
+};
+const ADMIN = { roles: ['owner'] };
+
+const snapshot = (over: Record<string, unknown> = {}): any => ({
+  state: 'delivered',
+  grand_total: 100,
+  order_items: [CANCELLED, REFUNDED],
+  payments: [pay(10, 'refunded', 100)],
+  refunds: [refund(10, 100)],
+  ...over,
+});
+
+const UNPAID = { payments: [], refunds: [] };
+
+describe('orden sin ítems activos — reglas puras', () => {
+  it.each(['draft', 'created', 'pending_payment', 'processing', 'shipped', 'pending_delivery', 'delivered', 'refunded'])(
+    '%s: mezcla de canceladas y reembolsadas cuenta como vaciada y se puede cancelar',
+    (state) => {
+      const order = snapshot({ state });
+      expect(isEmptiedOrder(order)).toBe(true);
+      expect(getOrderCancellationPolicy(order).can_cancel).toBe(true);
+      expect(canCancel(order)).toEqual({ enabled: true });
+      expect(canEditOrder(order, ADMIN)).toEqual({ enabled: true });
+    },
+  );
+
+  it.each(['finished', 'cancelled'])('%s: no se reabre ni se cancela', (state) => {
+    const order = snapshot({ state });
+    expect(isEmptiedOrder(order)).toBe(false);
+    expect(canCancel(order).enabled).toBe(false);
+    expect(canEditOrder(order, ADMIN).enabled).toBe(false);
+  });
+
+  it('con un ítem vigente todo sigue como antes', () => {
+    const order = snapshot({
+      order_items: [CANCELLED, { ...REFUNDED, refunded_qty: 1 }],
+    });
+    expect(isEmptiedOrder(order)).toBe(false);
+    expect(getOrderCancellationPolicy(order)).toMatchObject({
+      can_cancel: false,
+      reason_code: 'ORD_CANCEL_STOCK_COMMITTED_001',
+    });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: false });
+  });
+
+  it('dinero retenido: se puede cancelar (lo devuelve) pero no agregar ítems', () => {
+    const order = snapshot({ payments: [pay(10, 'refunded', 110)] });
+    expect(retainedMoney(order).toNumber()).toBe(10);
+    expect(canCancel(order).enabled).toBe(true);
+    expect(canEditOrder(order, ADMIN)).toEqual({
+      enabled: false,
+      reason: 'ORD_EMPTIED_MONEY_RETAINED_001',
+    });
+  });
+
+  it('venta a crédito sin abonos: solo se puede cancelar, que es lo que anula la deuda', () => {
+    const order = snapshot({
+      state: 'pending_payment', payment_form: '2', total_paid: 0, payments: [], refunds: [],
+    });
+    expect(canCancel(order)).toEqual({ enabled: true });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_CREDIT_001' });
+  });
+
+  it('crédito con abonos devueltos: se cancela si ya se devolvió todo, no si falta una parte', () => {
+    const credit = (total_paid: number, over: Record<string, unknown> = {}) =>
+      snapshot({ payment_form: '2', total_paid, ...over });
+    expect(canCancel(credit(100))).toEqual({ enabled: true });
+    // $50 más recibidos en Cartera: no tienen fila en `payments`.
+    expect(canCancel(credit(150))).toEqual({
+      enabled: false,
+      reason: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+    });
+    // El reembolso de un pago ya anulado no cuenta.
+    expect(
+      canCancel(
+        credit(50, { payments: [pay(10, 'cancelled', 100), pay(11, 'succeeded', 50)] }),
+      ),
+    ).toEqual({ enabled: true });
+  });
+
+  it('una devolución en curso bloquea las dos salidas con su motivo', () => {
+    const order = snapshot({ refunds: [refund(10, 100, { state: 'pending_approval' })] });
+    const blocked = { enabled: false, reason: 'ORD_EMPTIED_REFUND_PENDING_001' };
+    expect(canCancel(order)).toEqual(blocked);
+    expect(canEditOrder(order, ADMIN)).toEqual(blocked);
+  });
+
+  it('una remisión sin entregar bloquea las dos salidas con su motivo', () => {
+    const blocked = { enabled: false, reason: 'ORD_EMPTIED_DISPATCH_PENDING_001' };
+    expect(canCancel(snapshot({ undeliveredDispatchNote: true }))).toEqual(blocked);
+    expect(canEditOrder(snapshot({ ...UNPAID, undeliveredDispatchNote: true }), ADMIN)).toEqual(blocked);
+    const active = snapshot({
+      state: 'processing', undeliveredDispatchNote: true, payments: [], refunds: [],
+      order_items: [{ id: 3, quantity: 1, cancelled_at: null }],
+    });
+    expect(canCancel(active)).toEqual({ enabled: true });
+  });
+
+  it('conserva rol, cuentas divididas, factura, folio de hotel y mesa abierta', () => {
+    expect(canEditOrder(snapshot(), { roles: ['cashier'] }).reason).toBe('FORBIDDEN');
+    expect(canCancel(snapshot({ active_financial_split_id: 3 })).enabled).toBe(false);
+    expect(canEditOrder(snapshot({ ...UNPAID, reopenInvoiceBlock: 'issued' }), ADMIN).reason).toBe('ORD_INVOICED_LOCKED_001');
+    expect(canEditOrder(snapshot({ ...UNPAID, reopenInvoiceBlock: 'draft' }), ADMIN).reason).toBe('ORD_EMPTIED_DRAFT_INVOICE_001');
+    expect(canCancel(snapshot({ lodging_folio: { id: 1 } })).reason).toBe('ORD_RESERVATION_LOCKED_001');
+    const table = snapshot({ state: 'draft', payments: [], refunds: [], table_sessions: [{ id: 1, closed_at: null }] });
+    expect(canCancel(table).reason).toBe('ORD_CANCEL_OPEN_TABLE_001');
+  });
+
+  it('agrega cada botón una sola vez según el estado', () => {
+    const codes = (state: string) => {
+      const actions: any[] = [];
+      pushEmptiedOrderExits(actions, snapshot({ state }), ADMIN);
+      return actions.map((a) => a.code);
+    };
+    expect(codes('refunded')).toEqual(['edit_order', 'cancel']);
+    expect(codes('processing')).toEqual(['edit_order']);
+    expect(codes('created')).toEqual([]);
+  });
+
+  it('con dinero, la factura y la remisión son de la orden anterior: no impiden seguir en una nueva', () => {
+    const order = snapshot({ reopenInvoiceBlock: 'issued', undeliveredDispatchNote: true });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: true });
+  });
+
+  it('una orden que ya continúa en otra no crea una segunda', () => {
+    expect(canEditOrder(snapshot({ continues_in: { id: 9 } }), ADMIN)).toEqual({
+      enabled: false, reason: 'ORD_EMPTIED_CONTINUED_001',
+    });
+  });
+
+  it('reconoce el dinero recibido aunque se haya devuelto o anulado', () => {
+    expect(hasReceivedMoney([])).toBe(false);
+    expect(hasReceivedMoney([{ state: 'pending' }, { state: 'failed' }, { state: 'cancelled', paid_at: null }])).toBe(false);
+    expect(hasReceivedMoney([{ state: 'refunded' }])).toBe(true);
+    expect(hasReceivedMoney([{ state: 'cancelled', paid_at: new Date() }])).toBe(true);
+  });
+
+  it('una venta a crédito sin ítems no recibe abonos', () => {
+    const credit = snapshot({ ...UNPAID, state: 'pending_payment', payment_form: '2', remaining_balance: 80 });
+    expect(canCreditPayment(credit)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_NO_ITEMS_001' });
+    expect(canCreditPayment({ ...credit, order_items: [{ id: 3, quantity: 1, cancelled_at: null }] })).toEqual({ enabled: true });
+  });
+
+  it('reparte un reembolso sin pago enlazado primero sobre el efectivo', () => {
+    const rest = remaindersByPayment(
+      [pay(10, 'refunded', 60, 'card'), pay(11, 'refunded', 50, 'cash')],
+      [refund(null, 100)],
+    );
+    expect(rest.get(11)!.cash.toNumber()).toBe(0);
+    expect(rest.get(10)!.cash.toNumber()).toBe(10);
+  });
+});
+
+describe('OrderFlowService — orden sin ítems activos', () => {
+  const ORDER_ID = 1311;
+
+  const build = (over: Record<string, any> = {}, refunds: any[] = [refund(10, 100)]) => {
+    const order: any = {
+      id: ORDER_ID,
+      store_id: 4,
+      order_number: 'ORD-1311',
+      state: 'refunded',
+      active_financial_split_id: null,
+      service_session_id: null,
+      internal_notes: JSON.stringify({ _flow_metadata: { delivered_at: '2026-12-01' } }),
+      stores: { id: 4, organization_id: 1 },
+      grand_total: D(110),
+      tax_amount: D(0),
+      shipping_cost: D(10),
+      shipping_tax_amount: D(0),
+      shipping_tax_type: null,
+      tip_amount: null,
+      tip_type: null,
+      discount_amount: D(0),
+      payment_form: '1',
+      total_paid: D(110),
+      dispatch_fulfillment: 'none',
+      lodging_folio: null,
+      payments: [pay(10, 'refunded', 100)],
+      order_items: [CANCELLED, { ...REFUNDED, inventory_consumed_at_fire: true }],
+      ...over,
+    };
+    const model = () => ({
+      findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    });
+    const db: any = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: order.state }]),
+    };
+    for (const name of [
+      'orders', 'order_items', 'payments', 'refunds', 'invoices', 'accounts_receivable',
+      'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions',
+      'promotions', 'cash_register_movements', 'inventory_transactions', 'table_sessions',
+      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes', 'order_events',
+    ]) db[name] = model();
+    db.orders.update.mockResolvedValue({ ...order, state: 'cancelled' });
+    db.orders.findUnique.mockResolvedValue({ internal_notes: order.internal_notes });
+    db.refunds.findMany.mockResolvedValue(refunds);
+    // Cocina: el plato reembolsado se disparó; no se vuelve a reintegrar.
+    db.order_items.findMany.mockImplementation(async (args: any) =>
+      args.select?.kitchen_ticket_items
+        ? [{
+            id: 2, inventory_consumed_at_fire: true, cancelled_at: null,
+            products: { product_type: 'prepared' }, kitchen_ticket_items: [],
+          }]
+        : [],
+    );
+    db.payments.findMany.mockImplementation(async (args: any) => {
+      const wantsNonCash = args.where.OR != null;
+      return order.payments.filter(
+        (p: any) =>
+          args.where.id.in.includes(p.id) &&
+          (p.store_payment_method.system_payment_method.type === 'cash') !== wantsNonCash,
+      );
+    });
+    db.$transaction = jest.fn(async (fn: any) => fn(db));
+    const stock = { releaseReservationsByReference: jest.fn().mockResolvedValue(undefined), updateStock: jest.fn() };
+    const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
+    const sessions = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
+    const service = new OrderFlowService(
+      db, emitter as any, {} as any, sessions as any, {} as any, stock as any,
+      {} as any, {} as any, { logCustom: jest.fn() } as any, undefined as any,
+    );
+    const refundFlow = {
+      recordCancellationCashRefund: jest.fn().mockResolvedValue({ refund: { id: 81 }, breakdown: {} }),
+      recordCancellationPendingRefunds: jest.fn().mockResolvedValue([{ refund: { id: 82 } }]),
+      completeCancellationCashRefund: jest.fn().mockResolvedValue({}),
+      emitCancellationCashRefund: jest.fn().mockResolvedValue(undefined),
+      completeCancellationNonCashRefunds: jest.fn().mockResolvedValue(undefined),
+    };
+    (service as any).refundFlowService = refundFlow;
+    const cashOut = jest.spyOn(service as any, 'registerCancelCashOut').mockResolvedValue(true);
+    jest.spyOn(service, 'getOrder').mockResolvedValue(order);
+    return { service, db, order, stock, refundFlow, emitter, cashOut };
+  };
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('cancela una orden reembolsada por completo sin devolver dinero ni insumos otra vez', async () => {
+    const { service, db, refundFlow, stock, cashOut } = build();
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: ORDER_ID, state: { in: ['refunded'] } } }),
+    );
+    expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+    expect(refundFlow.recordCancellationPendingRefunds).not.toHaveBeenCalled();
+    expect(cashOut).not.toHaveBeenCalled();
+    expect(db.payments.update).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    // La línea entregada y reembolsada sale del total.
+    expect(db.order_items.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [2] }, order_id: ORDER_ID, cancelled_at: null } }),
+    );
+  });
+
+  it('devuelve solo el efectivo que faltaba (envío) y deja el pago como reembolsado', async () => {
+    const { service, db, refundFlow, cashOut } = build({ payments: [pay(10, 'refunded', 110)] });
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+    const [, totals, ids, amount] = refundFlow.recordCancellationCashRefund.mock.calls[0];
+    expect(ids).toEqual([10]);
+    expect(amount.toNumber()).toBe(10);
+    expect(totals.retained_remainder.toNumber()).toBe(10);
+    expect(totals.shipping_cost.toNumber()).toBe(10);
+    expect(totals.tax_amount.toNumber()).toBe(0);
+    expect(cashOut).toHaveBeenCalledTimes(1);
+    expect(db.payments.update).toHaveBeenCalledTimes(1);
+    expect(db.payments.update.mock.calls[0][0]).toMatchObject({ where: { id: 10 }, data: { state: 'refunded' } });
+  });
+
+  it('pago con tarjeta reembolsado en parte: una sola pierna por el resto', async () => {
+    const { service, refundFlow } = build({
+      state: 'delivered',
+      payments: [pay(10, 'partially_refunded', 105, 'card')],
+      shipping_cost: D(0),
+      tip_amount: D(5),
+    });
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+    const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+    expect(legs).toHaveLength(1);
+    expect(legs[0].payment_id).toBe(10);
+    expect(legs[0].amount.toNumber()).toBe(5);
+    expect(totals.tip_amount.toNumber()).toBe(5);
+    expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+  });
+
+  it('pago mixto con propina retenida: ningún pago queda anulado con su reembolso restando', async () => {
+    const { service, db, refundFlow } = build({
+      payments: [pay(10, 'partially_refunded', 60), pay(11, 'succeeded', 45, 'card'), pay(12, 'succeeded', 0)],
+      shipping_cost: D(0),
+      tip_amount: D(5),
+    });
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+    const [, , legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+    expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber()])).toEqual([[11, 5]]);
+    expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([
+      [10, 'refunded'], [11, 'refunded'], [12, 'refunded'],
+    ]);
+  });
+
+  describe('venta a crédito', () => {
+    const credit = (over: Record<string, any>, abonos: any[], refunds: any[] = []) => {
+      const ctx = build(
+        {
+          state: 'pending_payment', payment_form: '2', internal_notes: null,
+          order_items: [CANCELLED], payments: [], shipping_cost: D(0), grand_total: D(0), ...over,
+        },
+        refunds,
+      );
+      ctx.db.accounts_receivable.findMany.mockResolvedValue([
+        { id: 7, status: 'partial', balance: D(79), cancelled_amount: D(0), ar_payments: abonos },
+      ]);
+      const kitchen = ctx.db.order_items.findMany.getMockImplementation();
+      ctx.db.order_items.findMany.mockImplementation(async (args: any) =>
+        args.select?.tax_amount_item && args.where.cancelled_at === undefined
+          ? [{ total_price: D(100), tax_amount_item: null, quantity: 1, order_item_taxes: [{ tax_amount: D(19) }] }]
+          : kitchen(args),
+      );
+      return ctx;
+    };
+
+    it('devuelve el abono recibido en Cartera con su parte de impuesto y anula la deuda', async () => {
+      const { service, db, refundFlow } = credit({ total_paid: D(59.5) }, [
+        { id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' },
+      ]);
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs).toHaveLength(1);
+      expect(legs[0]).toMatchObject({ ar_payment_id: 31, method_type: 'cash' });
+      expect(totals.retained_remainder.toNumber()).toBe(59.5);
+      expect(totals.tax_amount.toNumber()).toBe(9.5);
+      expect(db.accounts_receivable.update.mock.calls[0][0].data).toMatchObject({
+        balance: 0, status: 'cancelled',
+      });
+    });
+
+    it('un abono cobrado en la orden se devuelve una sola vez, por su pago', async () => {
+      const { service, refundFlow } = credit(
+        { total_paid: D(59.5), payments: [pay(10, 'succeeded', 59.5, 'card')] },
+        [{ id: 31, payment_id: 10, amount: D(59.5), payment_method: 'card' }],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs.map((l: any) => [l.payment_id, l.ar_payment_id])).toEqual([[10, undefined]]);
+      expect(totals.retained_remainder.toNumber()).toBe(59.5);
+    });
+
+    it('con todo ya devuelto se cancela sin devolver otra vez', async () => {
+      const { service, db, refundFlow } = credit(
+        { total_paid: D(59.5) },
+        [{ id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' }],
+        [refund(null, 59.5)],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      expect(refundFlow.recordCancellationPendingRefunds).not.toHaveBeenCalled();
+      expect(db.accounts_receivable.update.mock.calls[0][0].data).toMatchObject({ status: 'cancelled' });
+    });
+
+    it('con una parte devuelta no cancela, aunque la orden no tenga al día lo abonado', async () => {
+      const { service, db } = credit(
+        { total_paid: D(0) },
+        [{ id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' }],
+        [refund(null, 20)],
+      );
+      await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(db.orders.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  it('avisa lo que queda facturado sin nota crédito al devolver el resto', async () => {
+    const { service, db } = build({ payments: [pay(10, 'refunded', 110)] });
+    let credited = 100;
+    db.invoices.findFirst.mockResolvedValue({ id: 71 });
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? [{ related_invoice_id: 70, total_amount: D(credited) }]
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(110) }],
+    );
+    const partial: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(partial.warnings).toEqual([
+      'La factura FE-70 todavía tiene $10 sin nota crédito. Emítela desde Facturación.',
+    ]);
+
+    credited = 110;
+    const full: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(full.warnings).toBeUndefined();
+  });
+
+  it('la confirmación recibe el valor sin acreditar de facturas de venta y de exportación', async () => {
+    const { db } = build();
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? [{ related_invoice_id: 70, total_amount: D(40) }, { related_invoice_id: 71, total_amount: D(50) }]
+        : [
+            { id: 70, invoice_number: 'FE-70', total_amount: D(100) },
+            { id: 71, invoice_number: 'EX-71', total_amount: D(50) },
+          ],
+    );
+    expect(await findUncreditedInvoices(db, { id: ORDER_ID, store_id: 4 })).toEqual([
+      { id: 70, invoice_number: 'FE-70', amount: 60 },
+    ]);
+    expect(db.invoices.findMany.mock.calls[0][0].where).toEqual({
+      order_id: ORDER_ID, store_id: 4, status: 'accepted',
+      invoice_type: { in: ['sales_invoice', 'export_invoice'] },
+    });
+  });
+
+  it('sin ninguna nota crédito también cancela y avisa todo lo facturado', async () => {
+    const { service, db } = build();
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? []
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(100) }],
+    );
+    const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(db.orders.updateMany).toHaveBeenCalled();
+    expect(result.warnings).toEqual([
+      'La factura FE-70 todavía tiene $100 sin nota crédito. Emítela desde Facturación.',
+    ]);
+  });
+
+  it('no cancela mientras tenga una remisión sin entregar, esté o no en una planilla', async () => {
+    const { service, db } = build({ state: 'shipped' });
+    db.dispatch_notes.findFirst.mockResolvedValue({ id: 5 });
+    await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.dispatch_notes.findFirst.mock.calls[0][0].where).toEqual({
+      order_id: ORDER_ID,
+      direction: 'outbound',
+      status: { in: ['draft', 'confirmed'] },
+    });
+  });
+
+  describe('cierre automático', () => {
+    const run = async (candidate: Record<string, unknown>, restaurant = false) => {
+      const { service, db } = build();
+      db.orders.findMany
+        .mockResolvedValueOnce(restaurant ? [] : [{ id: ORDER_ID }])
+        .mockResolvedValueOnce(restaurant ? [{ id: ORDER_ID }] : [])
+        .mockResolvedValueOnce([{ id: ORDER_ID, remaining_balance: 0, ...candidate }]);
+      jest.spyOn(service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
+      const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
+      const finished = await service.autoFinishDeliveredOrders();
+      return { finished, update, select: db.orders.findMany.mock.calls[2][0].select };
+    };
+
+    it('crédito de restaurante sin abonos con todos los platos cancelados: sigue abierta', async () => {
+      const { finished, update, select } = await run(
+        { state: 'processing', payment_form: '2', grand_total: D(0), payments: [], order_items: [CANCELLED] },
+        true,
+      );
+      expect(finished).toBe(0);
+      expect(update).not.toHaveBeenCalled();
+      expect(select).toMatchObject({
+        state: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+      });
+    });
+
+    it('entregada con envío y solo los productos reembolsados: sigue abierta', async () => {
+      const order = {
+        state: 'delivered', payment_form: '1', grand_total: D(110),
+        payments: [pay(10, 'partially_refunded', 110)],
+      };
+      const emptied = await run({ ...order, order_items: [REFUNDED] });
+      expect(emptied.finished).toBe(0);
+      expect(emptied.update).not.toHaveBeenCalled();
+      // Con un ítem vigente se finaliza como siempre.
+      const active = await run({ ...order, order_items: [REFUNDED, { ...REFUNDED, refunded_qty: 1 }] });
+      expect(active.finished).toBe(1);
+    });
+
+    it('la remisión entregada la deja en entregada, sin finalizarla', async () => {
+      const reconcile = async (order_items: any[]) => {
+        const { service, db } = build();
+        db.orders.findFirst.mockResolvedValue({
+          id: ORDER_ID, state: 'shipped', delivery_type: 'home_delivery', remaining_balance: 0, order_items,
+        });
+        db.dispatch_notes.findMany.mockResolvedValue([{ id: 1, status: 'delivered' }]);
+        jest.spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
+        const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
+        await service.reconcileOrderFromDispatch(ORDER_ID, 4);
+        return update.mock.calls.map((c) => c[1]);
+      };
+      expect(await reconcile([REFUNDED])).toEqual(['delivered']);
+      expect(await reconcile([{ ...REFUNDED, refunded_qty: 0 }])).toEqual(['delivered', 'finished']);
+    });
+
+  });
+
+  it('no cancela mientras haya una devolución en curso', async () => {
+    const { service, db } = build({}, [refund(10, 100, { state: 'processing' })]);
+    await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_REFUND_PENDING_001',
+    });
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('una orden entregada con ítems vigentes sigue sin poder cancelarse', async () => {
+    const { service, db } = build({ state: 'delivered', order_items: [{ ...REFUNDED, refunded_qty: 0 }] });
+    await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+      errorCode: 'ORD_STATUS_001',
+    });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('un abono o una condonación no cierra una orden a crédito sin ítems', async () => {
+    const { service, db } = build();
+    db.orders.findFirst.mockResolvedValue({
+      id: ORDER_ID, store_id: 4, state: 'pending_payment', payment_form: '2', remaining_balance: D(80),
+      service_session_id: null, active_financial_split_id: null, payments: [],
+      order_items: [CANCELLED], order_installments: [{ id: 5, state: 'pending', remaining_balance: D(80) }],
+    });
+    const blocked = { errorCode: 'ORD_EMPTIED_NO_ITEMS_001' };
+    await expect(service.registerCreditPayment(ORDER_ID, { amount: 80 } as any)).rejects.toMatchObject(blocked);
+    await expect(service.forgiveInstallment(ORDER_ID, 5)).rejects.toMatchObject(blocked);
+    expect(db.order_installments.update).not.toHaveBeenCalled();
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('sin dinero: vuelve a abrir la misma orden, sin descuento ni propina', async () => {
+    const { service, db, stock, emitter } = build({ state: 'shipped', payments: [] }, []);
+    await service.reopenEmptiedOrderInTx(db, ORDER_ID);
+
+    expect(db.orders.update.mock.calls.at(-1)[0]).toMatchObject({
+      where: { id: ORDER_ID },
+      data: { state: 'created', discount_amount: 0, tip_amount: null },
+    });
+    expect(db.payments.updateMany).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    expect(emitter.emit).not.toHaveBeenCalled();
+  });
+
+  describe('con dinero: orden nueva enlazada', () => {
+    const run = async (over: Record<string, any> = {}, openSession: any = null) => {
+      const ctx = build({
+        channel: 'pos', delivery_type: 'dine_in', currency: 'COP', customer_id: 7, customer_alias: null,
+        origin_cash_session_id: 3, coupon_id: 8, coupon_code: 'X', discount_amount: D(5), tip_amount: D(7), ...over,
+      });
+      const { db, service } = ctx;
+      const record = jest.fn();
+      (service as any).orderHistoryService = { record };
+      db.$executeRaw = jest.fn().mockResolvedValue(1);
+      db.$queryRaw = jest.fn().mockResolvedValueOnce([{ seq: 41 }]).mockResolvedValue([]);
+      db.table_sessions.findFirst.mockResolvedValue(openSession);
+      db.orders.create = jest.fn().mockImplementation(async ({ data }: any) => ({ id: 1400, order_number: data.order_number }));
+      const created = await service.createContinuationOrderInTx(db, ORDER_ID);
+      return { ...ctx, record, created, data: db.orders.create.mock.calls[0][0].data };
+    };
+
+    it('copia cliente y canal, no el dinero, y deja la anterior idéntica', async () => {
+      const { db, data, record, created, stock, emitter, refundFlow } = await run({ delivery_type: 'home_delivery' });
+
+      expect(data).toMatchObject({
+        store_id: 4, state: 'created', channel: 'pos', customer_id: 7, delivery_type: 'direct_delivery',
+        origin_cash_session_id: null,
+      });
+      for (const field of [
+        'discount_amount', 'coupon_id', 'coupon_code', 'tip_amount', 'shipping_cost', 'shipping_method_id',
+        'shipping_address_id', 'payment_form', 'total_paid', 'internal_notes',
+      ]) expect(data).not.toHaveProperty(field);
+
+      // Ni la orden anterior ni nada suyo se escribe: solo gana el enlace en su historial.
+      for (const [name, model] of Object.entries<any>(db)) {
+        if (typeof model === 'function') continue;
+        expect([name, model.update.mock.calls.length, model.updateMany.mock.calls.length]).toEqual([name, 0, 0]);
+      }
+      expect(stock.releaseReservationsByReference).not.toHaveBeenCalled();
+      expect(emitter.emit).not.toHaveBeenCalled();
+      expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+      expect(record.mock.calls.map(([, e]: any) => [e.orderId, e.type, e.payload])).toEqual([
+        [ORDER_ID, 'order_continued', { to_order_id: 1400, to_order_number: created.order_number }],
+        [1400, 'order_continued', { from_order_id: ORDER_ID, from_order_number: 'ORD-1311' }],
+      ]);
+    });
+
+    it('mesa abierta: la nueva queda en la misma sesión, sin pagar', async () => {
+      const { db, data } = await run({}, { id: 55 });
+      expect(data).toMatchObject({ state: 'draft', delivery_type: 'dine_in' });
+      expect(db.table_sessions.updateMany).toHaveBeenCalledWith({
+        where: { id: 55, order_id: ORDER_ID, closed_at: null },
+        data: expect.objectContaining({ order_id: 1400, paid_at: null }),
+      });
+    });
+
+    it('mesa cerrada: la orden nueva va sin mesa y no la reabre', async () => {
+      const { db, data } = await run();
+      expect(db.table_sessions.findFirst.mock.calls[0][0].where).toMatchObject({ closed_at: null });
+      expect(data).toMatchObject({ state: 'created', delivery_type: 'direct_delivery' });
+      expect(db.table_sessions.updateMany).not.toHaveBeenCalled();
+    });
+  });
+});

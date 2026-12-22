@@ -522,6 +522,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -598,6 +599,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -610,9 +612,11 @@ export class RefundFlowService {
     }
     // B19: el tramo de cancelación sale del propio pago (que puede estar ya
     // anulado en esta tx): el tope por pagos no aplica a este carril.
-    const ceiling = await this.calculationService.calculate(
-      { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
-    );
+    const ceiling = order.retained_remainder
+      ? { max_refundable: order.retained_remainder.toNumber() }
+      : await this.calculationService.calculate(
+          { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
+        );
     // QUI-576 — el techo se mide contra lo documental (lo saldado).
     const plannedTotal = legs.reduce(
       (acc, leg) =>
@@ -749,8 +753,6 @@ export class RefundFlowService {
     // y acredita la 1355xx. Sin retención el payload es el histórico.
     const withholdingReversalLines = result.breakdown.withholdingReversalLines ?? [];
     const tip = Number(result.breakdown.tip ?? 0);
-    const returnsTip =
-      tip > 0 && (await this.tipWasKeptOutOfInvoice(order.id, store.organization_id));
     this.eventEmitter.emit('refund.completed', {
       refund_id: result.refund.id,
       order_id: order.id,
@@ -769,30 +771,10 @@ export class RefundFlowService {
       ...(withholdingReversalLines.length > 0
         ? { withholding_reversal: withholdingReversalLines }
         : {}),
-      ...(returnsTip ? { tip_amount: tip } : {}),
+      // Every collection credits the tip to its own liability, invoiced or not:
+      // the refund always takes it from there, same as `createRefund`.
+      ...(tip > 0 ? { tip_amount: tip } : {}),
     });
-  }
-
-  /**
-   * QUI-1231 — an invoice that booked its own revenue never carries the tip:
-   * the collection credited it to its own liability, so the refund has to take
-   * it from there. The POS lane (`not_applicable`) keeps its entry unchanged.
-   */
-  private async tipWasKeptOutOfInvoice(
-    orderId: number,
-    organizationId: number,
-  ): Promise<boolean> {
-    const invoice = await this.prisma.invoices.findFirst({
-      where: {
-        order_id: orderId,
-        organization_id: organizationId,
-        invoice_type: { in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'] },
-        status: { notIn: ['cancelled', 'voided', 'rejected'] },
-        accounting_status: 'posted',
-      },
-      select: { id: true },
-    });
-    return !!invoice;
   }
 
   /**

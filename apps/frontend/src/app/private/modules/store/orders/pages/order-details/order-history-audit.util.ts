@@ -24,6 +24,7 @@ export const ORDER_HISTORY_FILTERS: ReadonlyArray<{
 const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_created: 'state',
   order_scheduled: 'state',
+  order_continued: 'state',
   state_changed: 'state',
   state_forced: 'state',
   item_added: 'items',

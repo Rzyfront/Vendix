@@ -154,6 +154,9 @@ describe('OrdersService', () => {
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
+    // QUI-1311 — `findAll`: datos de cancelación de las órdenes vaciadas.
+    dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+    lodging_folios: { findMany: jest.fn().mockResolvedValue([]) },
     // Release-854 follow-up — `findOne` expone `active_sales_invoice` vía
     // `findActiveSalesInvoice` (helper compartido con la guarda de `update`).
     // Default `null` en el beforeEach: ninguna orden de prueba tiene factura
@@ -740,6 +743,67 @@ describe('OrdersService', () => {
         ]);
         // La proyección de pagos sigue sin salir en la respuesta.
         expect((result.data[1] as any).payments).toBeUndefined();
+      });
+    });
+
+    describe('QUI-1311 — «Cancelar» de una orden sin ítems activos', () => {
+      const row = (id: number, extra: Record<string, unknown> = {}) => ({
+        id, state: 'delivered', grand_total: 0, payment_form: '1', payments: [], refunds: [],
+        order_items: [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }],
+        ...extra,
+      });
+      const page = (rows: unknown[]) => {
+        mockPrismaService.orders.findMany.mockResolvedValue(rows);
+        mockPrismaService.orders.count.mockResolvedValue(rows.length);
+      };
+      beforeEach(() => {
+        mockPrismaService.refunds.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.dispatch_notes.findMany.mockReset().mockResolvedValue([]);
+        mockPrismaService.lodging_folios.findMany.mockReset().mockResolvedValue([]);
+      });
+
+      it('no la ofrece cuando el servidor la rechazaría', async () => {
+        page([
+          row(1),
+          row(2),
+          row(3),
+          row(4),
+          row(5, {
+            payment_form: '2', total_paid: 100,
+            payments: [{ id: 50, state: 'succeeded', amount: 100, withheld_amount: 0 }],
+          }),
+        ]);
+        mockPrismaService.refunds.findMany.mockResolvedValue([
+          { order_id: 2, state: 'processing', amount: 10, payment_id: null },
+          { order_id: 5, state: 'completed', amount: 40, payment_id: 50 },
+        ]);
+        mockPrismaService.dispatch_notes.findMany.mockResolvedValue([{ order_id: 3 }]);
+        mockPrismaService.lodging_folios.findMany.mockResolvedValue([{ id: 9, order_id: 4 }]);
+
+        const result = await service.findAll({} as any);
+
+        expect(
+          result.data.map((o: any) => [
+            o.id, o.cancellation_policy.can_cancel, o.cancellation_policy.reason_code,
+          ]),
+        ).toEqual([
+          [1, true, null],
+          [2, false, 'ORD_EMPTIED_REFUND_PENDING_001'],
+          [3, false, 'ORD_EMPTIED_DISPATCH_PENDING_001'],
+          [4, false, 'ORD_RESERVATION_LOCKED_001'],
+          [5, false, 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'],
+        ]);
+        expect(mockPrismaService.refunds.findMany).toHaveBeenCalledTimes(1);
+      });
+
+      it('sin órdenes vaciadas no hace consultas de más', async () => {
+        page([row(1, { order_items: [{ cancelled_at: null, quantity: 1, refunded_qty: 0 }] })]);
+
+        await service.findAll({} as any);
+
+        expect(mockPrismaService.refunds.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.dispatch_notes.findMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.lodging_folios.findMany).not.toHaveBeenCalled();
       });
     });
 
@@ -1512,6 +1576,7 @@ describe('OrdersService', () => {
       expect(args.include.refunds.select).toEqual({
         state: true,
         amount: true,
+        payment_id: true,
         refund_items: { select: { refund_amount: true } },
       });
     });

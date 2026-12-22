@@ -1,3 +1,4 @@
+import { ORDER_LINK_EVENTS, isEmptiedOrder, readOrderLinks } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
@@ -23,7 +24,16 @@ import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { resolveKitchenMode } from '../kitchen-fire/kitchen-mode.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from './utils/invoice-lock.util';
+import {
+  assertOrderNotInvoiceLocked,
+  findReopenInvoiceBlock,
+  isOrderInvoiceLocked,
+} from './utils/invoice-lock.util';
+import {
+  hasUndeliveredDispatchNote,
+  UNDELIVERED_DISPATCH_NOTE_WHERE,
+} from './utils/undelivered-dispatch-note.util';
+import { findUncreditedInvoices } from './utils/uncredited-invoices.util';
 import { executeApplyOrderCoupon } from './utils/apply-order-coupon.util';
 import type { OrderItemOptionSnapshot } from '../product-options/option-pricing.service';
 import {
@@ -111,6 +121,7 @@ import {
 import { OrderFlowService } from './order-flow/order-flow.service';
 import {
   getOrderCancellationPolicy,
+  type OrderCancellationPolicy,
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
 import {
@@ -121,6 +132,7 @@ import {
   canPay,
   canCancelPaymentAsRole,
   canCancel,
+  getEmptiedCancelBlocker,
   canAssignShipping,
   canConfirmDelivery,
   canRefund,
@@ -133,6 +145,7 @@ import {
   canCreditPayment,
   requiresPaymentRegistration,
   canEditOrder,
+  pushEmptiedOrderExits,
   canDispatchOrder,
   canManualShip,
   canReadyForPickupBeforePayment,
@@ -384,6 +397,12 @@ interface LodgingOrderProjection {
     } | null;
   } | null;
 }
+
+/** QUI-1311 — datos de una orden vaciada que deciden si se puede cancelar. */
+type EmptiedCancelFacts = Pick<
+  OrderActionSnapshot,
+  'refunds' | 'undeliveredDispatchNote' | 'lodging_folio'
+>;
 
 @Injectable()
 export class OrdersService {
@@ -1645,6 +1664,8 @@ export class OrdersService {
               inventory_committed: true,
               inventory_consumed_at_fire: true,
               delivered_at: true,
+              // QUI-1311 — orden sin ítems activos: se puede cancelar.
+              refunded_qty: true,
               products: { select: { product_type: true } },
               // Keep all real KDS attempts for this order line. Consumers
               // prefer an in-flight attempt over an older terminal attempt.
@@ -1658,6 +1679,7 @@ export class OrdersService {
           // A state such as processing alone cannot prove cancellation is safe.
           payments: {
             select: {
+              id: true,
               state: true,
               transaction_id: true,
               // QUI-1314 — saldo por cobrar de la fila (`pending_balance`).
@@ -1726,9 +1748,14 @@ export class OrdersService {
       this.prisma.orders.count({ where }),
     ]);
 
+    const emptiedFacts = await this.loadEmptiedCancelFacts(orders);
+
     return {
       data: orders.map((order) => {
-        const cancellation_policy = getOrderCancellationPolicy(order);
+        const cancellation_policy = this.listCancellationPolicy(
+          order,
+          emptiedFacts.get(order.id),
+        );
         // The minimal payment projection is policy input, not a partial
         // Payment[] response that consumers could mistake for receipt data.
         const completedRefundTotal = (order.refunds ?? []).reduce(
@@ -1756,6 +1783,54 @@ export class OrdersService {
       }),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  /**
+   * QUI-1311 — lo que `cancelOrder` revisa en una orden sin ítems activos y la
+   * fila no trae. Una consulta por dato para toda la página, y ninguna si no
+   * hay órdenes vaciadas.
+   */
+  private async loadEmptiedCancelFacts(
+    orders: ReadonlyArray<Parameters<typeof isEmptiedOrder>[0] & { id: number }>,
+  ) {
+    const ids = orders.filter((order) => isEmptiedOrder(order)).map((order) => order.id);
+    if (ids.length === 0) return new Map<number, EmptiedCancelFacts>();
+    const [refunds, notes, folios] = await Promise.all([
+      this.prisma.refunds.findMany({
+        where: { order_id: { in: ids } },
+        select: { order_id: true, state: true, amount: true, payment_id: true },
+      }),
+      this.prisma.dispatch_notes.findMany({
+        where: { ...UNDELIVERED_DISPATCH_NOTE_WHERE, order_id: { in: ids } },
+        select: { order_id: true },
+      }),
+      this.prisma.lodging_folios.findMany({
+        where: { order_id: { in: ids } },
+        select: { id: true, order_id: true },
+      }),
+    ]);
+    return new Map<number, EmptiedCancelFacts>(
+      ids.map((id) => [
+        id,
+        {
+          refunds: refunds.filter((refund) => refund.order_id === id),
+          undeliveredDispatchNote: notes.some((note) => note.order_id === id),
+          lodging_folio: folios.find((folio) => folio.order_id === id) ?? null,
+        },
+      ]),
+    );
+  }
+
+  /** Política de la fila: en una orden vaciada, la misma respuesta que `cancelOrder`. */
+  private listCancellationPolicy(
+    order: OrderActionSnapshot,
+    facts: EmptiedCancelFacts | undefined,
+  ): OrderCancellationPolicy {
+    if (!facts) return getOrderCancellationPolicy(order);
+    const snapshot = { ...order, ...facts };
+    const policy = getOrderCancellationPolicy(snapshot);
+    const blocker = getEmptiedCancelBlocker(snapshot);
+    return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2120,6 +2195,7 @@ export class OrdersService {
           select: {
             state: true,
             amount: true,
+            payment_id: true,
             refund_items: { select: { refund_amount: true } },
           },
         },
@@ -2326,6 +2402,8 @@ export class OrdersService {
             status: true,
           },
         },
+        // QUI-1311 — orden anterior o nueva cuando una vaciada con dinero siguió en otra.
+        order_events: ORDER_LINK_EVENTS,
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
         // + horario para el aviso de programación del detalle.
         fulfillment_schedule: {
@@ -2581,13 +2659,26 @@ export class OrdersService {
     const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
       ? await isOrderInvoiceLocked(this.prisma, id)
       : false;
+    const links = readOrderLinks(order.order_events);
+    // QUI-1311 — solo los leen las dos salidas de una orden sin ítems activos.
+    const emptiedFacts = isEmptiedOrder(order)
+      ? {
+          continues_in: links.continues_in,
+          reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, id),
+          undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, id),
+        }
+      : {};
+    // La confirmación de «Cancelar» avisa cuánto falta por acreditar.
+    const uncredited_invoices = isEmptiedOrder(order)
+      ? await findUncreditedInvoices(this.prisma, { id, store_id: (order as any).store_id })
+      : null;
     // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
     // flujo gestiona el borrador (misma consulta que la guarda del endpoint).
     const zeroTotalDraftOwned = isZeroTotalFinishCandidate(order)
       ? !!(await findZeroTotalDraftOwner(this.prisma, order))
       : false;
     const available_actions = this.buildOrderAvailableActions(
-      order,
+      { ...order, ...emptiedFacts },
       hasIssuedSalesInvoice,
       hasLiveAdvance,
       refundInvoiceLocked,
@@ -2678,8 +2769,11 @@ export class OrdersService {
         receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
       account_invoices,
+      ...links,
+      ...(uncredited_invoices ? { uncredited_invoices } : {}),
+      order_events: undefined,
       order_items: orderItemsWithActions,
-      cancellation_policy: getOrderCancellationPolicy(order),
+      cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
@@ -2981,6 +3075,8 @@ export class OrdersService {
       invoiceLocked,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
+    // QUI-1311 — espejo de `OrderFlowService.getAvailableActions`.
+    pushEmptiedOrderExits(actions, snapshot, roleCtx);
 
     if (state === 'draft' || state === 'created') {
       actions.push({
