@@ -98,6 +98,22 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).toContain('Hola por WhatsApp');
   });
 
+  it('QUI-1337: a failed WhatsApp shows the Spanish reason, not the text of Meta', async () => {
+    await render([
+      message({
+        channel: 'whatsapp',
+        status: 'failed',
+        template_name: 'promo',
+        error_message: '[132001] template name does not exist in es',
+        status_reason: 'WhatsApp no encontró esa plantilla aprobada en ese idioma.',
+      }),
+    ]);
+    expect(host.querySelector('[data-testid="failure-reason"]')?.textContent).toBe(
+      'WhatsApp no encontró esa plantilla aprobada en ese idioma.',
+    );
+    expect(host.textContent).not.toContain('does not exist');
+  });
+
   it('an internal note renders the note, not the email card', async () => {
     await render([message({ channel: 'internal_note', body: 'Llamar mañana', subject: 'Nota' })]);
     expect(cards().length).toBe(0);

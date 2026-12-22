@@ -558,8 +558,8 @@ export type ThreadAction =
                         </span>
                       }
                     </div>
-                    @if (message.status === 'failed' && message.error_message) {
-                      <p class="mt-1 text-xs text-error">{{ message.error_message }}</p>
+                    @if (message.status === 'failed' && (message.status_reason || message.error_message); as reason) {
+                      <p class="mt-1 text-xs text-error" data-testid="failure-reason">{{ reason }}</p>
                     }
                   </div>
                 </div>

@@ -693,6 +693,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
   CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.

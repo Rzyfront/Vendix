@@ -43,6 +43,7 @@ interface SelectorOption {
   label: string;
   disabled?: boolean;
   description?: string;
+  detail?: string; // solo con `searchable`: texto bajo el label, tambien buscable
   icon?: string;
 }
 ```

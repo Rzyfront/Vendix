@@ -1,0 +1,218 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { NEVER, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import { CrmInboxService } from '../crm-inbox.service';
+import { CrmInboxTemplate, CrmInboxTemplates, CrmTemplateInput } from '../crm-inbox.interface';
+import { TemplatePickerModalComponent } from './template-picker-modal.component';
+
+const PROMO: CrmInboxTemplate = {
+  id: 31,
+  name: 'promo_sistema_ventas_restaurantes',
+  language: 'es_CO',
+  category: 'MARKETING',
+  design: {
+    name: 'promo_sistema_ventas_restaurantes',
+    language: 'es_CO',
+    category: 'MARKETING',
+    header: null,
+    body: { text: 'Hola {{1}}, conoce la facturación para {{2}} hoy.', examples: ['María', 'tu negocio'] },
+    footer: null,
+    buttons: [],
+  },
+  fields: [
+    { key: 'body.0', label: 'Variable 1 · Cliente: Nombre', example: 'María', value: 'Ana' },
+    { key: 'body.1', label: 'Variable 2', example: 'tu negocio', value: '' },
+  ],
+};
+const SIMPLE: CrmInboxTemplate = {
+  ...PROMO,
+  id: 32,
+  name: 'horario_navidad',
+  category: 'UTILITY',
+  design: { ...PROMO.design, body: { text: 'Abrimos hasta las 8.', examples: [] } },
+  fields: [],
+};
+const CATALOG: CrmInboxTemplates = { connected: true, hidden_count: 0, templates: [PROMO, SIMPLE] };
+
+describe('TemplatePickerModalComponent (QUI-1337)', () => {
+  let fixture: ComponentFixture<TemplatePickerModalComponent>;
+  let inbox: jasmine.SpyObj<CrmInboxService>;
+  let picked: CrmTemplateInput[];
+  const host = () => fixture.nativeElement as HTMLElement;
+  const find = <T extends HTMLElement>(selector: string) => host().querySelector<T>(selector);
+  const button = (text: string) =>
+    Array.from(host().querySelectorAll('button')).find((b) => b.textContent?.includes(text))!;
+
+  async function settle() {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  async function open(response: ReturnType<CrmInboxService['templates']>, canOpenTemplates = true) {
+    inbox = jasmine.createSpyObj<CrmInboxService>('CrmInboxService', ['templates']);
+    inbox.templates.and.returnValue(response);
+    TestBed.configureTestingModule({
+      imports: [TemplatePickerModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: CrmInboxService, useValue: inbox },
+        { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: () => canOpenTemplates } },
+        { provide: MenuFilterService, useValue: { isPanelPathVisible: () => true } },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyFormatStyle: signal('comma_dot'),
+            currencyDecimals: signal(0),
+            loadCurrency: () => undefined,
+            format: String,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(TemplatePickerModalComponent);
+    fixture.componentRef.setInput('conversationId', 5);
+    fixture.componentRef.setInput('isOpen', true);
+    picked = [];
+    fixture.componentInstance.picked.subscribe((value) => picked.push(value));
+    await settle();
+  }
+
+  async function search(text: string) {
+    if (!find('input[placeholder^="Escribe parte"]')) {
+      find<HTMLButtonElement>('app-selector button')!.click();
+      await settle();
+    }
+    const box = find<HTMLInputElement>('input[placeholder^="Escribe parte"]')!;
+    box.value = text;
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    return Array.from(host().querySelectorAll<HTMLButtonElement>('app-selector .py-1 button'));
+  }
+
+  it('busca por nombre o por texto sin acentos y muestra categoría, idioma y extracto', async () => {
+    await open(of(CATALOG));
+    expect(inbox.templates).toHaveBeenCalledOnceWith(5);
+    expect((await search('')).length).toBe(2);
+
+    const [byText, ...rest] = await search('facturacion');
+    expect(rest.length).toBe(0);
+    expect(byText.textContent).toContain('promo_sistema_ventas_restaurantes');
+    expect(byText.textContent).toContain('Marketing · Español (Colombia)');
+    expect(byText.textContent).toContain('Hola …, conoce la facturación');
+
+    expect((await search('horario navidad')).length).toBe(1);
+    expect((await search('zzz')).length).toBe(0);
+  });
+
+  it('toma el idioma de la plantilla, no deja enviar incompleta y previsualiza lo escrito', async () => {
+    await open(of(CATALOG));
+    (await search('restaurantes'))[0].click();
+    await settle();
+
+    expect(find('[data-testid="template-language"]')!.textContent).toContain('Español (Colombia)');
+    const inputs = Array.from(host().querySelectorAll<HTMLInputElement>('[data-testid="template-fields"] input'));
+    expect(inputs.map((input) => input.value)).toEqual(['Ana', '']);
+    expect(find('[data-testid="wa-preview-body"]')!.textContent).toBe(
+      'Hola Ana, conoce la facturación para {{2}} hoy.',
+    );
+    expect(button('Enviar plantilla').disabled).toBeTrue();
+    expect(find('[data-testid="template-incomplete"]')).not.toBeNull();
+
+    inputs[1].value = ' restaurantes ';
+    inputs[1].dispatchEvent(new Event('input'));
+    await settle();
+    expect(find('[data-testid="wa-preview-body"]')!.textContent).toBe(
+      'Hola Ana, conoce la facturación para restaurantes hoy.',
+    );
+    button('Enviar plantilla').click();
+    expect(picked).toEqual([
+      { name: PROMO.name, language: 'es_CO', variables: ['Ana', 'restaurantes'] },
+    ]);
+  });
+
+  it('las variables fuera del cuerpo viajan con su clave', async () => {
+    const template: CrmInboxTemplate = {
+      ...PROMO,
+      fields: [
+        { key: 'header', label: 'Encabezado', example: '', value: 'Ana' },
+        { key: 'body.0', label: 'Variable 1', example: '', value: 'uno' },
+        { key: 'body.1', label: 'Variable 2', example: '', value: 'dos' },
+        { key: 'button.0', label: 'Final del enlace', example: '', value: 'promo' },
+      ],
+    };
+    await open(of({ ...CATALOG, templates: [template] }));
+    (await search(''))[0].click();
+    await settle();
+    button('Enviar plantilla').click();
+    expect(picked).toEqual([
+      {
+        name: PROMO.name,
+        language: 'es_CO',
+        variables: ['uno', 'dos'],
+        parameters: [
+          { key: 'header', value: 'Ana' },
+          { key: 'button.0', value: 'promo' },
+        ],
+      },
+    ]);
+  });
+
+  it('una plantilla sin variables queda lista al elegirla', async () => {
+    await open(of(CATALOG));
+    (await search('horario'))[0].click();
+    await settle();
+    button('Enviar plantilla').click();
+    expect(picked).toEqual([{ name: 'horario_navidad', language: 'es_CO', variables: [] }]);
+  });
+
+  it('sin plantillas aprobadas lo explica y enlaza a Plantillas', async () => {
+    await open(of({ connected: true, hidden_count: 1, templates: [] }));
+    expect(find('[data-testid="templates-empty"]')!.textContent).toContain('no hay plantillas aprobadas');
+    expect(find<HTMLAnchorElement>('[data-testid="templates-empty"] a')!.getAttribute('href')).toBe(
+      '/admin/settings/templates/whatsapp',
+    );
+    expect(find('[data-testid="templates-hidden"]')!.textContent).toContain('Una plantilla aprobada no aparece');
+    expect(button('Enviar plantilla').disabled).toBeTrue();
+  });
+
+  it('quien no puede abrir Plantillas recibe a quién pedirlas, sin enlace', async () => {
+    await open(of({ connected: true, hidden_count: 0, templates: [] }), false);
+    expect(find('[data-testid="templates-empty"]')!.textContent).toContain('Pide a quien administra');
+    expect(find('[data-testid="templates-empty"] a')).toBeNull();
+  });
+
+  it('muestra la carga y, si falla, deja reintentar', async () => {
+    await open(NEVER);
+    expect(find('[data-testid="templates-loading"]')).not.toBeNull();
+    TestBed.resetTestingModule();
+
+    await open(throwError(() => new Error('offline')));
+    expect(find('[data-testid="templates-error"]')).not.toBeNull();
+    inbox.templates.and.returnValue(of(CATALOG));
+    button('Reintentar').click();
+    await settle();
+    expect(find('app-selector')).not.toBeNull();
+  });
+
+  it('en 390 px ni la lista ni la vista previa se salen de la ventana', async () => {
+    await open(of(CATALOG));
+    const content = find<HTMLElement>('.min-h-80')!;
+    // 390 px minus the padding of the full-screen modal.
+    content.style.width = '342px';
+    const options = await search('');
+    expect(content.scrollWidth).toBeLessThanOrEqual(342);
+    options[0].click();
+    await settle();
+    expect(find('[data-testid="wa-preview"]')).not.toBeNull();
+    expect(content.scrollWidth).toBeLessThanOrEqual(342);
+  });
+});
