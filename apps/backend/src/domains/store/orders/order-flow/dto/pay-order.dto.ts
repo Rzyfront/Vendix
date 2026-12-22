@@ -8,6 +8,7 @@ import {
   IsNumber,
   Min,
   IsString,
+  IsObject,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
@@ -87,8 +88,9 @@ export class PayOrderDto {
   seller_code?: string | null;
 
   /**
-   * Cobro multimétodo de contado: 2..5 tramos cuya suma debe ser igual al
-   * total a cobrar (`amountToCharge`). Sólo se acepta con
+   * Cobro multimétodo: 2..5 tramos. De contado, su suma debe ser igual al
+   * total a cobrar (`amountToCharge`); en un abono a crédito
+   * (`credit-payment`, QUI-1287) puede ser menor al saldo. Sólo se acepta con
    * `payment_type: 'direct'`. Si no llega, el cobro sigue el camino escalar de
    * siempre. Ver `normalizePaymentLegs`.
    */
@@ -99,6 +101,21 @@ export class PayOrderDto {
   @ValidateNested({ each: true })
   @Type(() => PaymentLegDto)
   payments?: PaymentLegDto[];
+
+  /**
+   * QUI-1287 — solo `credit-payment`: datos del medio en línea (Nequi, PSE,
+   * tarjeta tokenizada…) del tramo Wompi del abono. El monto, la moneda y la
+   * referencia salen siempre del pago reservado en el servidor.
+   */
+  @IsOptional()
+  @IsObject()
+  wompi_payment_method?: Record<string, unknown>;
+
+  /** URL a la que vuelve el navegador después de la página del banco. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  return_url?: string;
 
   // ── Propina (T3) ────────────────────────────────────────────────────────
   // Mismos nombres y validadores que `CreatePosPaymentDto`: el frontend usa

@@ -5251,6 +5251,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       kitchen_ticket_items: ['findMany'],
       invoices: ['findMany', 'findFirst'],
       accounts_receivable: ['findMany', 'update'],
+      ar_payments: ['findMany'],
       order_installments: ['updateMany'],
       cash_register_movements: ['findFirst', 'findMany'],
     });
@@ -5346,6 +5347,22 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledWith({
       where: { order_id: ORDER_ID, store_id: 100, closed_at: null },
       select: { id: true },
+    });
+  });
+
+  it('QUI-1287: cancelar conserva los datos con que se sigue vigilando el pago en línea de un abono', async () => {
+    const online = {
+      id: 901, state: 'pending', amount: 30000, transaction_id: 'w-1',
+      gateway_response: { credit_payment_leg: true, credit_installment_id: 12 },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([]), payments: [online],
+    });
+
+    await service.cancelOrder(ORDER_ID, DTO);
+
+    expect(prismaMock.payments.update).toHaveBeenCalledWith({
+      where: { id: 901 }, data: { state: 'cancelled', updated_at: expect.any(Date) },
     });
   });
 
@@ -5912,6 +5929,67 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     );
     // Sin salida de efectivo: la transferencia no toca el cajón.
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['120.00', false],
+    ['70.00', true],
+  ])('QUI-1287: pago en línea de %s con sobrante por conciliar en una orden de 100 → cancela: %s', async (paid, cancels) => {
+    const online = {
+      ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal(paid) }),
+      gateway_response: { reconciliation_required: true, applied_amount: 20 },
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+    });
+    const creditNotes = jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined);
+    prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+    prismaMock.ar_payments.findMany.mockResolvedValue([]);
+
+    const attempt = service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any);
+    if (cancels) {
+      await expect(attempt).resolves.toMatchObject({ state: 'cancelled' });
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(creditNotes).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ['60.00', false],
+    ['40.00', true],
+  ])('QUI-1287: pago en línea de 60 con sobrante y abono de %s en Cuentas por cobrar → cancela: %s', async (abono, cancels) => {
+    const online = {
+      ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal('60.00') }),
+      gateway_response: { reconciliation_required: true, applied_amount: 40 },
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+    });
+    const creditNotes = jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined);
+    prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+    prismaMock.ar_payments.findMany.mockResolvedValue([{ amount: new Prisma.Decimal(abono) }]);
+
+    const attempt = service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any);
+    if (cancels) {
+      await expect(attempt).resolves.toMatchObject({ state: 'cancelled' });
+      expect(creditNotes).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(creditNotes).not.toHaveBeenCalled();
+    }
+    // Los ya cubiertos por un pago de la orden no se suman dos veces.
+    expect(prismaMock.ar_payments.findMany.mock.calls[0][0].where).toMatchObject({
+      accounts_receivable: { source_id: ORDER_ID },
+      OR: [{ payment_id: null }, { payment_id: { notIn: [7801] } }],
+    });
   });
 
   it('ADR-13: un fallo en el cierre post-commit no rompe la anulación', async () => {
@@ -6912,6 +6990,7 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {
@@ -7270,6 +7349,7 @@ describe('OrderFlowService — gate de caja para cobros (CASH_SESSION_REQUIRED_0
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {

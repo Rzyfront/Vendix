@@ -1801,3 +1801,116 @@ describe('PaymentCreditFieldsComponent — número de cuotas (L-cuotas)', () => 
     expect(component.terms()?.numInstallments).toBe(4);
   });
 });
+
+describe('PaymentCollectorComponent — abono a crédito con varios métodos (QUI-1287)', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+  const wompi: PaymentMethod = {
+    id: '9', type: PaymentMethodType.WOMPI, name: 'Wompi', icon: 'globe', enabled: true,
+  };
+  const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('amount', 100000);
+    fixture.componentRef.setInput('remainingBalance', 100000);
+    fixture.componentRef.setInput('paymentMethods', [
+      multiCashMethod,
+      multiCardMethod,
+      multiWalletMethod,
+      wompi,
+    ]);
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('allowWompi', true);
+    fixture.componentRef.setInput('allowWallet', true);
+    fixture.componentRef.setInput('creditAbono', true);
+    fixture.detectChanges();
+    component.setMultiEnabled(true);
+    component.addLeg();
+    fixture.detectChanges();
+  });
+
+  it('acepta una suma menor al saldo y muestra cuánto queda', () => {
+    component.setLegAmount(0, 20000);
+    component.setLegAmount(1, 30000);
+    component.setLegReference(1, 'REF-1');
+    fixture.detectChanges();
+    expect(component.isMultiValid()).toBeTrue();
+    expect(component.chargeTotal()).toBe(50000);
+    expect(text()).toContain('Saldo después de este abono: $50.000');
+  });
+
+  it('bloquea una suma mayor al saldo con un mensaje claro', () => {
+    component.setLegAmount(0, 80000);
+    component.setLegAmount(1, 30000);
+    fixture.detectChanges();
+    expect(component.isMultiValid()).toBeFalse();
+    expect(text()).toContain('Los métodos superan el saldo pendiente en $10.000');
+  });
+
+  it('ofrece Wallet y Wompi; Wompi exige completar sus datos', () => {
+    const types = component.directMethodsForLeg(1).map((m) => m.type);
+    expect(types).toContain(PaymentMethodType.WALLET);
+    expect(types).toContain(PaymentMethodType.WOMPI);
+
+    component.setLegMethod(1, wompi);
+    component.setLegAmount(0, 20000);
+    component.setLegAmount(1, 30000);
+    fixture.detectChanges();
+    expect(component.isMultiValid()).toBeFalse();
+
+    component.wompiSlice.set({ subMethod: 'NEQUI', payload: { type: 'NEQUI' } } as never);
+    expect(component.isMultiValid()).toBeTrue();
+  });
+
+  it('quitar otro método conserva los datos de Wompi; quitar uno anterior o Wompi los borra', () => {
+    const slice = { subMethod: 'NEQUI', payload: { type: 'NEQUI' } } as never;
+    component.setLegMethod(1, multiCardMethod);
+    component.setLegMethod(0, wompi);
+    fixture.detectChanges();
+    component.wompiSlice.set(slice);
+    component.removeLeg(1);
+    expect(component.wompiSlice()).toEqual(slice);
+
+    component.addLeg(multiCashMethod);
+    component.removeLeg(0);
+    expect(component.wompiSlice()).toBeNull();
+
+    component.addLeg(wompi);
+    fixture.detectChanges();
+    component.wompiSlice.set(slice);
+    component.removeLeg(0);
+    expect(component.wompiSlice()).toBeNull();
+  });
+
+  it('no ofrece Contra entrega en el abono, con uno ni con varios métodos; de contado sí sigue', () => {
+    const cod = { id: '9', name: 'Contra entrega', type: 'cash_on_delivery', icon: 'truck', enabled: true };
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod, cod]);
+    fixture.detectChanges();
+    const cards = () => component.allCards().map((m) => m.type);
+    expect(cards()).not.toContain(PaymentMethodType.CASH_ON_DELIVERY);
+    expect(component.directMethodsForLeg(1).map((m) => m.type)).not.toContain(
+      PaymentMethodType.CASH_ON_DELIVERY,
+    );
+    fixture.componentRef.setInput('creditAbono', false);
+    fixture.detectChanges();
+    expect(cards()).toContain(PaymentMethodType.CASH_ON_DELIVERY);
+  });
+
+  it('sin abono a crédito Wompi no puede ser un tramo', () => {
+    fixture.componentRef.setInput('creditAbono', false);
+    fixture.detectChanges();
+    expect(component.directMethodsForLeg(1).map((m) => m.type)).not.toContain(
+      PaymentMethodType.WOMPI,
+    );
+  });
+});

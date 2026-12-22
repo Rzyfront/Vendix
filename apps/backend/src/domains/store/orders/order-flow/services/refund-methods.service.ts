@@ -1,6 +1,8 @@
+import { belongsToSale } from '../../../payments/utils/credit-payment-legs.util';
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
+import { onlinePaymentBlocksOriginalRefund } from './refund-flow.service';
 
 export interface RefundMethodOption {
   value: 'original_payment' | 'cash' | 'bank_transfer' | 'store_credit';
@@ -33,6 +35,9 @@ export interface AvailableRefundMethods {
  *     del gateway — no exigimos `is_active` ni `state='enabled'` aquí
  *     porque ese chequeo ya lo hace `RefundFlowService` al ejecutar el
  *     refund, y negarlo a nivel UI ocultaba el 100% de los pagos reales.
+ *     QUI-1287: no se ofrece si la venta a crédito tiene un abono en línea
+ *     aprobado, ni si un pago en línea convive con otros métodos
+ *     (`onlinePaymentBlocksOriginalRefund`; `createRefund` lo rechaza igual).
  *
  *   - `cash`: siempre disponible. La caja se valida al ejecutar el refund;
  *     exigir `pos.cash_register.enabled` aquí dejaba a la tienda muda en
@@ -60,8 +65,17 @@ export class RefundMethodsService {
           where: {
             state: { in: ['succeeded', 'pending', 'partially_refunded'] },
           },
-          select: { id: true },
-          take: 1,
+          select: {
+            id: true,
+            state: true,
+            amount: true,
+            paid_at: true,
+            transaction_id: true,
+            gateway_response: true,
+            store_payment_method: {
+              select: { system_payment_method: { select: { type: true } } },
+            },
+          },
         },
       },
     });
@@ -92,7 +106,13 @@ export class RefundMethodsService {
       orderBy: { name: 'asc' },
     });
 
-    const originalPaymentAvailable = order.payments.length > 0;
+    const hasPayments = order.payments.some(belongsToSale);
+    const onlineBlocked = await onlinePaymentBlocksOriginalRefund(
+      this.prisma,
+      { id: orderId, store_id: order.store_id },
+      order.payments,
+    );
+    const originalPaymentAvailable = hasPayments && !onlineBlocked;
 
     const methods: RefundMethodOption[] = [
       {
@@ -102,7 +122,9 @@ export class RefundMethodsService {
         available: originalPaymentAvailable,
         reason_unavailable: originalPaymentAvailable
           ? undefined
-          : 'La orden no tiene pagos registrados',
+          : onlineBlocked
+            ? 'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
+            : 'La orden no tiene pagos registrados',
       },
       {
         value: 'cash',

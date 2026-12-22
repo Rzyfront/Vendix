@@ -96,6 +96,7 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
       refund_items: { create: jest.fn().mockResolvedValue({ id: 1 }), findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       payments: { update: jest.fn().mockResolvedValue({}) },
+      ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
       // Firma real de Prisma: `$transaction(fn, options)`; el 2º arg son las
       // opciones (timeout/maxWait), NO un handler. El rechazo de la tx se
       // propaga y lo mapea el `.then(onFulfilled, onRejected)` del servicio

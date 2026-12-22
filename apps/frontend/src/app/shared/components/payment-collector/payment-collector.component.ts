@@ -203,6 +203,15 @@ export class PaymentCollectorComponent implements OnInit {
    */
   readonly allowPartial = input<boolean>(false);
 
+  /**
+   * QUI-1287 — abono a una venta a crédito. En «Varios métodos» la suma de los
+   * tramos ES el abono: puede ser menor al saldo (`remainingBalance`) pero nunca
+   * mayor, y admite también Wallet y Wompi (uno) si el catálogo los ofrece.
+   * «Contra entrega» no se ofrece, con uno ni con varios métodos. Apagado (por
+   * defecto) nada cambia para contado y POS.
+   */
+  readonly creditAbono = input<boolean>(false);
+
   // ── Capability inputs (undefined → context default) ────────────────────
   // NOTE: signal inputs cannot be `private` (NG1053), and because a parent
   // template binds them by their alias they must be public (`protected` trips
@@ -589,6 +598,9 @@ export class PaymentCollectorComponent implements OnInit {
           return cfg.allowWallet;
         case PaymentMethodType.WOMPI:
           return cfg.allowWompi;
+        case PaymentMethodType.CASH_ON_DELIVERY:
+          // QUI-1287: una promesa de pago no abona una venta a crédito.
+          return !this.creditAbono();
         case PaymentMethodType.CASH:
           return cfg.allowCash;
         case PaymentMethodType.BANK_TRANSFER:
@@ -670,8 +682,20 @@ export class PaymentCollectorComponent implements OnInit {
   );
 
   // ── Derived amounts ──────────────────────────────────────────────────────
-  readonly effectiveBase = computed<number>(
+  readonly effectiveBase = computed<number>(() =>
+    this.isAbonoMulti()
+      ? (this.remainingBalance() ?? this.amount())
+      : this.abonoTarget(),
+  );
+  /** Monto sugerido: el digitado o el de la cuota elegida; si no, el saldo. */
+  readonly abonoTarget = computed<number>(
     () => this.amountOverride() ?? this.remainingBalance() ?? this.amount(),
+  );
+  /** Abono a crédito repartido en tramos: el tope es el saldo, no el total. */
+  readonly isAbonoMulti = computed<boolean>(() => this.creditAbono() && this.multiEnabled());
+  /** Lo que se cobra ahora: en un abono por tramos, su suma. */
+  readonly chargeTotal = computed<number>(() =>
+    this.isAbonoMulti() ? this.legsTotal() : this.effectiveTotal(),
   );
 
   readonly effectiveTotal = computed<number>(
@@ -860,13 +884,18 @@ export class PaymentCollectorComponent implements OnInit {
     !this.hasWalletLeg() || (!!this.customer() && !!this.walletInfo() &&
       this.toCents(this.walletInfo()!.balance) >= this.toCents(this.multiWalletAmount())),
   );
+  /** Un tramo Wompi exige elegir el medio en línea y completar sus datos. */
+  readonly hasWompiLeg = computed<boolean>(() =>
+    this.multiEnabled() && this.legs().some((leg) => leg.methodType === PaymentMethodType.WOMPI),
+  );
 
   /** Multi gate body: non-empty, ≤ cap, Σ == total, every leg valid on its own. */
   readonly isMultiValid = computed<boolean>(() => {
     const legs = this.legs();
     if (legs.length === 0 || legs.length > this.maxMultiLegs) return false;
     if (this.remaining() < 0) return false;
-    if (this.remaining() > 0) {
+    if (this.hasWompiLeg() && this.wompiSlice() == null) return false;
+    if (this.remaining() > 0 && !this.creditAbono()) {
       // Abono across several methods: only direct methods, never wallet.
       if (!this.partialAllowed() || this.legsTotal() <= 0) return false;
       if (legs.some((l) => l.methodType === PaymentMethodType.WALLET)) return false;
@@ -882,25 +911,35 @@ export class PaymentCollectorComponent implements OnInit {
    * any leg uses it (single-cash rule); per-leg pickers use
    * {@link directMethodsForLeg} so a leg keeps its own method selectable.
    */
-  readonly directMethods = computed<PaymentMethod[]>(() => {
-    const cashUsed = this.legs().some((l) => l.methodType === PaymentMethodType.CASH);
-    return this.resolvedMethods().filter((m) => {
-      if (this.methodRowId(m) == null) return false;
-      switch (m.type) {
-        case PaymentMethodType.CASH:
-          return !cashUsed;
-        case PaymentMethodType.CARD:
-        case PaymentMethodType.BANK_TRANSFER:
-        case PaymentMethodType.VOUCHER:
-        case PaymentMethodType.PAYPAL:
-          return true;
-        case PaymentMethodType.WALLET:
-          return this.context() === 'pos' && this.config().allowWallet;
-        default:
-          return false;
-      }
-    });
-  });
+  readonly directMethods = computed<PaymentMethod[]>(() =>
+    this.resolvedMethods().filter((m) => this.canBeLeg(m, this.legs())),
+  );
+
+  /**
+   * Whether `method` can be a leg next to `others`. Cash and Wompi are used at
+   * most once; `ownId` keeps a leg's current method selectable.
+   */
+  private canBeLeg(method: PaymentMethod, others: PaymentLeg[], ownId?: number): boolean {
+    const rowId = this.methodRowId(method);
+    if (rowId == null) return false;
+    const freeOrOwn = () =>
+      rowId === ownId || !others.some((leg) => leg.methodType === method.type);
+    switch (method.type) {
+      case PaymentMethodType.CASH:
+        return freeOrOwn();
+      case PaymentMethodType.CARD:
+      case PaymentMethodType.BANK_TRANSFER:
+      case PaymentMethodType.VOUCHER:
+      case PaymentMethodType.PAYPAL:
+        return true;
+      case PaymentMethodType.WALLET:
+        return (this.context() === 'pos' || this.creditAbono()) && this.config().allowWallet;
+      case PaymentMethodType.WOMPI:
+        return this.creditAbono() && this.config().allowWompi && freeOrOwn();
+      default:
+        return false;
+    }
+  }
 
   /**
    * QUI-1159 — methods offered for the credit initial payment: direct methods
@@ -1102,7 +1141,8 @@ export class PaymentCollectorComponent implements OnInit {
     effect(() => {
       const total = this.effectiveTotal();
       untracked(() => {
-        if (!this.multiEnabled()) return;
+        // Abono por tramos: el total es un tope, no el monto que se reparte.
+        if (!this.multiEnabled() || this.creditAbono()) return;
         if (this.manuallyEditedLegs()) {
           this.resyncLegOneAfterAdd = false;
           return;
@@ -1373,6 +1413,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.multiEnabled.set(on);
     this.manuallyEditedLegs.set(false);
     this.resyncLegOneAfterAdd = false;
+    this.wompiSlice.set(null);
     if (on) this.seedFirstLeg();
     else {
       this.legsForm.clear();
@@ -1390,7 +1431,9 @@ export class PaymentCollectorComponent implements OnInit {
     const method = preferred ?? options[0];
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
-    const amount = Math.max(0, this.remaining());
+    const amount = this.creditAbono()
+      ? Math.max(0, (this.toCents(this.abonoSeed()) - this.toCents(this.legsTotal())) / 100)
+      : Math.max(0, this.remaining());
     // QUI-576 (P3-5) — 1 → 2 tramos con el tramo 1 sin editar: el effect lo
     // resincroniza si el total cambia por el número de tramos. Solo cambia
     // cuando el tramo 1 era un método no directo (Wallet, Wompi o contra
@@ -1447,6 +1490,10 @@ export class PaymentCollectorComponent implements OnInit {
     if (this.legsForm.length <= 1) return;
     if (index < 0 || index >= this.legsForm.length) return;
     this.resyncLegOneAfterAdd = false;
+    // Los campos de Wompi solo se vuelven a montar si se quita su tramo o uno
+    // anterior: ahí se borran sus datos. Si no, siguen en pantalla y valen.
+    const wompiIndex = this.legs().findIndex((leg) => leg.methodType === PaymentMethodType.WOMPI);
+    if (wompiIndex >= index) this.wompiSlice.set(null);
     this.legsForm.removeAt(index);
   }
 
@@ -1482,26 +1529,8 @@ export class PaymentCollectorComponent implements OnInit {
    */
   directMethodsForLeg(index: number): PaymentMethod[] {
     const ownId = this.legGroupOrNull(index)?.controls.storePaymentMethodId.value;
-    const legs = this.legs();
-    const cashUsedElsewhere = legs.some(
-      (l, i) => i !== index && l.methodType === PaymentMethodType.CASH,
-    );
-    return this.resolvedMethods().filter((m) => {
-      if (this.methodRowId(m) == null) return false;
-      switch (m.type) {
-        case PaymentMethodType.CASH:
-          return !cashUsedElsewhere || this.methodRowId(m) === ownId;
-        case PaymentMethodType.CARD:
-        case PaymentMethodType.BANK_TRANSFER:
-        case PaymentMethodType.VOUCHER:
-        case PaymentMethodType.PAYPAL:
-          return true;
-        case PaymentMethodType.WALLET:
-          return this.context() === 'pos' && this.config().allowWallet;
-        default:
-          return false;
-      }
-    });
+    const others = this.legs().filter((_, i) => i !== index);
+    return this.resolvedMethods().filter((m) => this.canBeLeg(m, others, ownId));
   }
 
   /**
@@ -1514,6 +1543,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (!group) return;
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
+    if (this.legMethod(index)?.type === PaymentMethodType.WOMPI) this.wompiSlice.set(null);
     const amount = group.controls.amount.value;
     group.setValue({
       storePaymentMethodId: rowId,
@@ -1603,6 +1633,8 @@ export class PaymentCollectorComponent implements OnInit {
    */
   legNeedsReference(leg: PaymentLeg): boolean {
     if (!this.config().allowReference) return false;
+    // Igual que en un solo método: Wompi no pide referencia.
+    if (leg.methodType === PaymentMethodType.WOMPI) return false;
     if (acceptsOptionalReferenceFor(leg.methodType)) return true;
     const method = this.legMethodById(leg.storePaymentMethodId);
     if (method) return method.requiresReference ?? requiresReferenceFor(leg.methodType);
@@ -1783,6 +1815,10 @@ export class PaymentCollectorComponent implements OnInit {
     } else if (!valid && this.config().allowAmountOverride) {
       this.amountOverrideControl.setValue(null);
     }
+    // Abono por tramos aún sin repartir: el único tramo sigue a la cuota elegida.
+    if (this.isAbonoMulti() && this.legsForm.length === 1 && !this.manuallyEditedLegs()) {
+      this.writeLegOneProgrammatic(this.abonoSeed());
+    }
   }
 
   // ── Keypad / quick cash ──────────────────────────────────────────────────
@@ -1852,6 +1888,11 @@ export class PaymentCollectorComponent implements OnInit {
     });
   }
 
+  /** Abono a repartir: lo sugerido (cuota o monto digitado) sin pasar del saldo. */
+  private abonoSeed(): number {
+    return Math.min(this.abonoTarget(), this.remainingBalance() ?? this.amount());
+  }
+
   /** Seed leg 1 with the live total (cash preferred, received pre-filled). */
   private seedFirstLeg(): void {
     if (this.legsForm.length > 0) return;
@@ -1861,7 +1902,7 @@ export class PaymentCollectorComponent implements OnInit {
     const method = methods.find((m) => m.type === PaymentMethodType.CASH) ?? first;
     const rowId = this.methodRowId(method);
     if (rowId == null) return;
-    const total = this.effectiveTotal();
+    const total = this.creditAbono() ? this.abonoSeed() : this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
     this.lastAppliedTipToLegs = this.tipAmount();
     this.suppressLegEdit = true;
@@ -1980,11 +2021,17 @@ export class PaymentCollectorComponent implements OnInit {
         return { section: 'method', message: 'Agrega un método de pago' };
       }
       const remainder = this.remaining();
-      if (remainder > 0) {
+      if (remainder > 0 && !this.creditAbono()) {
         return { section: 'method', message: `Falta ${this.currencyFormat.format(remainder)}` };
       }
       if (remainder < 0) {
-        return { section: 'method', message: `Sobra ${this.currencyFormat.format(-remainder)}` };
+        const excess = this.currencyFormat.format(-remainder);
+        return {
+          section: 'method',
+          message: this.creditAbono()
+            ? `Los métodos superan el saldo pendiente en ${excess}`
+            : `Sobra ${excess}`,
+        };
       }
       if (legs.some((l) => !(l.amount > 0))) {
         return { section: 'method', message: 'Cada tramo debe ser mayor a cero' };
@@ -2003,6 +2050,9 @@ export class PaymentCollectorComponent implements OnInit {
       }
       if (!this.multiWalletSufficient()) {
         return { section: 'method', message: 'El saldo Wallet no cubre los tramos asignados a Wallet' };
+      }
+      if (this.hasWompiLeg() && this.wompiSlice() == null) {
+        return { section: 'method', message: 'Completa los datos del pago con Wompi' };
       }
       const shortCash = legs.find(
         (l) => l.methodType === PaymentMethodType.CASH && (l.amountReceived ?? 0) < l.amount,
@@ -2217,14 +2267,18 @@ export class PaymentCollectorComponent implements OnInit {
       if (legs.length === 1) {
         // Un tramo: payload clásico, sin `legs` (valor por valor idéntico al
         // que emitiría la rama single para el mismo método).
-        return this.buildSingleLegSubmit(legs[0], base, customerId);
+        return this.buildSingleLegSubmit(
+          legs[0],
+          this.creditAbono() ? legs[0].amount : base,
+          customerId,
+        );
       }
       const first = legs[0];
       const cashLeg = legs.find((l) => l.methodType === PaymentMethodType.CASH);
       const out: PaymentSubmit = {
         storePaymentMethodId: first.storePaymentMethodId,
         methodType: first.methodType,
-        amount: this.effectiveTotal(),
+        amount: this.chargeTotal(),
         mode: 'contado',
         customerId,
         method: this.legMethodById(first.storePaymentMethodId) ?? this.syntheticLegMethod(first),
@@ -2235,6 +2289,7 @@ export class PaymentCollectorComponent implements OnInit {
         out.amountReceived = cashLeg.amountReceived ?? 0;
         out.change = cashLeg.change ?? 0;
       }
+      if (this.hasWompiLeg() && this.wompiSlice()) out.wompi = this.wompiSlice()!;
       this.applyTip(out);
       if (this.selectedInstallmentId() != null) out.installmentId = this.selectedInstallmentId()!;
       return out;
@@ -2351,6 +2406,9 @@ export class PaymentCollectorComponent implements OnInit {
     }
     if (leg.methodType === PaymentMethodType.BANK_TRANSFER) {
       out.bankAccountId = leg.bankAccountId ?? undefined;
+    }
+    if (leg.methodType === PaymentMethodType.WOMPI && this.wompiSlice()) {
+      out.wompi = this.wompiSlice()!;
     }
     if (this.selectedInstallmentId() != null) out.installmentId = this.selectedInstallmentId()!;
     return out;

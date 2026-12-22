@@ -69,10 +69,14 @@
     [allowTip]="!isCreditOrder()"
     [tipPolicy]="tipPolicy()"
     [tipBase]="tipBase()"
-    [allowMultiTender]="!isCreditOrder()"
+    [allowMultiTender]="true"
+    [creditAbono]="isCreditOrder()"
     [allowCredit]="false"
-    [allowWompi]="false"
-    [allowWallet]="false"
+    [allowWompi]="isCreditOrder()"
+    [allowWallet]="abonoCustomer() !== null"
+    [customer]="abonoCustomer()"
+    [walletInfo]="walletInfo()"
+    (walletLookup)="onWalletLookup($event)"
     [showKeypad]="true"
     (submit)="submitPayment($event)"
     (closed)="close()"
@@ -83,13 +87,21 @@
     <p class="credit-cap" role="status">
       Saldo pendiente máximo: <strong>{{ creditBalance() | currency }}</strong>
     </p>
-    @if (creditAmountExceedsBalance(collector.effectiveTotal())) {
+    @if (pendingOnlineAbono() > 0) {
+      <p class="credit-cap" role="status" data-testid="pending-online-abono">
+        Hay un pago en línea de {{ pendingOnlineAbono() | currency }} por confirmar; ese monto ya
+        está apartado del saldo.
+      </p>
+    }
+    @if (collector.isAbonoMulti()) {
+      <!-- El cobrador ya explica el excedente de los tramos. -->
+    } @else if (creditAmountExceedsBalance(collector.effectiveTotal())) {
       <p class="credit-cap-error" role="alert">
         El abono de {{ collector.effectiveTotal() | currency }} supera el saldo
         pendiente de {{ creditBalance() | currency }}. Reduce el importe en
         {{ collector.effectiveTotal() - creditBalance() | currency }} para continuar.
       </p>
-    } @else if (creditBalance() <= 0 && !depositCoversAll()) {
+    } @else if (creditBalance() <= 0 && !depositCoversAll() && pendingOnlineAbono() === 0) {
       <p class="credit-cap-error" role="alert">
         Esta venta a crédito ya no tiene saldo pendiente por cobrar.
       </p>

@@ -119,10 +119,15 @@ export class WompiClient {
         );
       }
 
-      throw new Error(
-        data?.error?.message ??
-          data?.error?.reason ??
-          `Wompi API error: ${response.status}`,
+      // `statusCode` lets callers tell a definitive rejection (4xx) from an
+      // unknown outcome (5xx / network).
+      throw Object.assign(
+        new Error(
+          data?.error?.message ??
+            data?.error?.reason ??
+            `Wompi API error: ${response.status}`,
+        ),
+        { statusCode: response.status },
       );
     }
 

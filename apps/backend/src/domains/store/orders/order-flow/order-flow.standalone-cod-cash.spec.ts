@@ -171,6 +171,41 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       );
     });
 
+    // QUI-1287 — Wompi aprueba 10.000 mientras se liquida la parada: el saldo que
+    // manda es el que se lee con la orden bloqueada.
+    it.each([
+      ['a crédito', '2'],
+      ['de contado', '1'],
+    ])('venta %s: un pago en línea aprobado al mismo tiempo no pierde su rebaja', async (_name, payment_form) => {
+      const { service, prismaMock } = build({ order: { payment_form } });
+      let locked = false;
+      prismaMock.$queryRaw.mockImplementation(async () => { locked = true; return [{ id: ORDER_ID }]; });
+      const base = await prismaMock.orders.findFirst();
+      prismaMock.orders.findFirst.mockImplementation(async () =>
+        locked ? { ...base, total_paid: 10000, remaining_balance: 20000 } : base);
+
+      await service.applyDispatchCodPayment(
+        input({ stopId: 5, amount: 15000, correlationKey: 'dispatch_route_stop:5' }),
+      );
+
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { total_paid: 25000, remaining_balance: 5000 } }),
+      );
+    });
+
+    it('dos avisos simultáneos de la misma parada: el segundo no rebaja ni avisa', async () => {
+      const { service, prismaMock, eventEmitter } = build();
+      let locked = false;
+      prismaMock.$queryRaw.mockImplementation(async () => { locked = true; return [{ id: ORDER_ID }]; });
+      prismaMock.payments.findFirst.mockImplementation(async () => (locked ? { id: PAYMENT_ID } : null));
+
+      await service.applyDispatchCodPayment(input({ stopId: 5, correlationKey: 'dispatch_route_stop:5' }));
+
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
     it('QUI-1328: tras el commit avisa que bajó el saldo; si la transacción falla, no', async () => {
       const ok = build();
       await ok.service.applyDispatchCodPayment(input({ stopId: 5 }));

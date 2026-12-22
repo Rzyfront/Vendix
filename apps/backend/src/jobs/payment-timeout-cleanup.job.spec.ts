@@ -39,6 +39,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       payments: {
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
