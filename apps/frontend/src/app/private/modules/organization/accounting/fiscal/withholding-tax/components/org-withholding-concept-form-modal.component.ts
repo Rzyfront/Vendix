@@ -31,7 +31,7 @@ import {
   OrgWithholdingConcept,
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
-import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/withholding-account-prefixes.util';
+import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/account-prefixes';
 import { OrgAccountingService } from '../../../services/org-accounting.service';
 import {
   defaultAccountProblemFor,
