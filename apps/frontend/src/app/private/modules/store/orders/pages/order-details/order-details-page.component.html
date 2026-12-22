@@ -1381,6 +1381,25 @@
                               <span class="min-w-0 break-words"><span class="sr-only">Nota: </span>{{ row.note }}</span>
                             </p>
                           }
+                          <!-- QUI-1357: precio cambiado a mano. Motivo completo,
+                               siempre a la vista (sin tooltip ni recorte). -->
+                          @if (item.price_override; as override) {
+                            <div class="oi-desk-group" data-testid="order-item-price-override">
+                              <app-badge variant="warning" size="sm">
+                                <span class="oi-desk-text"><app-icon name="pencil" [size]="12" />Precio modificado</span>
+                              </app-badge>
+                              <p class="oi-override-reason mt-1 text-xs text-text-secondary" data-testid="order-item-price-override-reason">
+                                <span class="font-semibold">Motivo:&nbsp;</span>{{ override.reason || 'sin motivo registrado' }}
+                              </p>
+                              @if (override.previous_price !== null || override.changed_by) {
+                                <p class="oi-override-reason text-xs text-text-secondary" data-testid="order-item-price-override-meta">
+                                  @if (override.previous_price !== null) {<span>Precio anterior: {{ override.previous_price | currency }}</span>}
+                                  @if (override.previous_price !== null && override.changed_by) {<span aria-hidden="true"> · </span>}
+                                  @if (override.changed_by) {<span>Lo cambió: {{ override.changed_by }}</span>}
+                                </p>
+                              }
+                            </div>
+                          }
                           @if (item.promotion_label || item.applied_price_tier_name_snapshot || row.packageStock) {
                             <div class="oi-desk-group flex flex-wrap gap-1">
                               @if (item.promotion_label) {

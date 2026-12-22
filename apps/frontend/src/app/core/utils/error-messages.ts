@@ -1487,6 +1487,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1313 — el backend manda el texto con el monto; este es el respaldo.
   TABLE_SESSION_UNPAID_BALANCE:
     'La cuenta de esta mesa tiene saldo por cobrar. Cóbrala antes de cerrar o liberar la mesa.',
+  POS_TABLE_SESSION_ALREADY_CHARGED:
+    'La cuenta ya está pagada: no queda saldo por cobrar.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  POS_TABLE_BALANCE_CHANGED_001:
+    'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  POS_TABLE_CHARGE_IN_PROGRESS_001:
+    'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:

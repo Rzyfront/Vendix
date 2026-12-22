@@ -75,6 +75,8 @@ export interface PosServiceSessionItemLine {
   product_variant_id?: number;
   quantity: number;
   unit_price?: number;
+  /** QUI-1357: motivo del precio editado; interno, máx. 500 como en el POS. */
+  price_override_reason?: string;
   description?: string;
 }
 
@@ -354,7 +356,11 @@ export class PosServiceStationIntegrationService {
       const line: PosServiceSessionItemLine = { product_id: productId, quantity };
       // Solo un precio editado por el cajero viaja: así el servidor no confunde un redondeo
       // con una edición (que exige allow_pos_price_override + store:pos:price_override).
-      if (it.isPriceOverridden) line.unit_price = unitPrice;
+      if (it.isPriceOverridden) {
+        line.unit_price = unitPrice;
+        const reason = it.priceOverrideReason?.trim();
+        if (reason) line.price_override_reason = reason;
+      }
       if (it.variant_id != null) line.product_variant_id = Number(it.variant_id);
       const note = it.notes?.trim();
       if (note) line.description = note.slice(0, 255);

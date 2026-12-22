@@ -1184,6 +1184,48 @@ describe('OrdersService', () => {
         .store_payment_method.include.system_payment_method).toBe(true);
     });
 
+    describe('QUI-1357 — motivo del cambio de precio en el detalle', () => {
+      const overridden = {
+        id: 71, product_id: 1, product_name: 'Corte', quantity: 1,
+        unit_price: 25000, total_price: 25000, final_unit_price: 25000,
+        catalog_final_price: 30000, is_price_overridden: true,
+        price_override_reason: 'Cliente frecuente', price_overridden_by_user_id: 9,
+      };
+      const arrange = (state: string) => {
+        mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+          id: 7, state, payments: [],
+          order_items: [{ ...overridden }, { ...overridden, id: 72, is_price_overridden: false, price_override_reason: null }],
+        });
+        mockPrismaService.users.findMany.mockResolvedValueOnce([
+          { id: 9, first_name: 'Ana', last_name: 'Pérez', email: 'a@b.co' },
+        ]);
+      };
+
+      it.each(['created', 'finished', 'cancelled', 'refunded'])(
+        'estado %s: motivo, precio anterior y persona solo en la línea cambiada',
+        async (state) => {
+          arrange(state);
+          const items = (await service.findOne(7)).order_items as any[];
+          expect(items[0].price_override).toEqual({
+            reason: 'Cliente frecuente', previous_price: 30000, changed_by: 'Ana Pérez',
+          });
+          expect(items[1].price_override).toBeUndefined();
+        },
+      );
+
+      it('cocina no recibe el bloque', async () => {
+        arrange('processing');
+        const roles = jest.spyOn(RequestContextService, 'getRoles').mockReturnValue(['kitchen']);
+        try {
+          const items = (await service.findOne(7)).order_items as any[];
+          expect(items[0].price_override).toBeUndefined();
+        } finally {
+          roles.mockRestore();
+          mockPrismaService.users.findMany.mockReset().mockResolvedValue([]);
+        }
+      });
+    });
+
     it('preserves cash cancellation policy while exposing the existing payment snapshot', async () => {
       const payments = [{
         id: 8,
@@ -4688,6 +4730,33 @@ describe('OrdersService', () => {
               include: expect.objectContaining({ order_item_options: true }),
             }),
           );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1357: guardar desde el editor conserva el motivo y quién cambió el precio', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeWithOptions(105, 19);
+          mockPrismaService.order_items.findMany.mockResolvedValue([
+            { ...previousLine, is_price_overridden: true, price_override_reason: 'Convenio', price_overridden_by_user_id: 9 },
+          ] as any);
+          await service.updateOrderFromEditor(500, {
+            ...fullDto,
+            items: [fullDto.items[0], customLine],
+          });
+
+          const [kept, added] = createdLines();
+          expect(kept).toMatchObject({
+            is_price_overridden: true,
+            price_override_reason: 'Convenio',
+            price_overridden_by_user_id: 9,
+          });
+          expect(Number(kept.unit_price)).toBe(100);
+          expect(added.is_price_overridden).toBe(false);
+          expect(added.price_override_reason).toBeUndefined();
         } finally {
           contextSpy.mockRestore();
         }

@@ -13,11 +13,12 @@ import { DataCollectionModule } from '../data-collection/data-collection.module'
 import { InventoryModule } from '../inventory/inventory.module';
 import { ServiceDepositsModule } from '../service-deposits/service-deposits.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { ShippingModule } from '../shipping/shipping.module'; // ShippingTaxService: impuesto del alquiler de estación
 import { TemplateFlowsModule } from '../template-flows/template-flows.module'; // QUI-1196: plantilla del enlace de acceso
 
 @Module({
-  imports: [ResponseModule, NotificationsModule, SettingsModule, ServiceAllocationModule, ServiceSessionAccessModule, EmailModule, DataCollectionModule, InventoryModule, ShippingModule, ServiceDepositsModule, OrderFlowModule, TemplateFlowsModule],
+  imports: [ResponseModule, NotificationsModule, SettingsModule, ServiceAllocationModule, ServiceSessionAccessModule, EmailModule, DataCollectionModule, InventoryModule, ShippingModule, ServiceDepositsModule, OrderFlowModule, OrderHistoryModule, TemplateFlowsModule],
   controllers: [ServiceSessionsController],
   providers: [ServiceSessionsService, ServiceIndustryGuard, ServiceSessionOrderCancelledListener],
   exports: [ServiceSessionsService],
