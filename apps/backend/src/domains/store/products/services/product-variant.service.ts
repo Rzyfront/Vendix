@@ -63,7 +63,10 @@ export class ProductVariantService {
     await this.autoEntryService.validateProductAccountCodes(
       organization_id,
       [account_code],
-      { already_stored: [stored_account_code] },
+      {
+        already_stored: [stored_account_code],
+        store_id: RequestContextService.getStoreId(),
+      },
     );
   }
 

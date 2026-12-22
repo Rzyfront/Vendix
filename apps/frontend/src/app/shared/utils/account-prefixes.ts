@@ -7,15 +7,22 @@
 /** Ingreso: 41 y 42, sin 4175 (devoluciones en ventas, que es contra-ingreso). */
 export const REVENUE_ACCOUNT_PREFIXES: readonly string[] = ['41', '42', '!4175'];
 
-/** IVA generado por pagar: 2408. */
-export const VAT_PAYABLE_ACCOUNT_PREFIXES: readonly string[] = ['2408'];
-
-/** Retenciones por pagar: retefuente 2365, reteiva 2367, reteica 2368. */
-export const WITHHOLDING_PAYABLE_ACCOUNT_PREFIXES: readonly string[] = [
-  '2365',
-  '2367',
-  '2368',
-];
+/**
+ * Retención por pagar según el tipo del concepto (`withholdingConceptAccountRule`):
+ * retefuente 2365, reteiva 2367, reteica 2368.
+ */
+export function withholdingAccountPrefixesFor(
+  type: string | null | undefined,
+): readonly string[] {
+  switch (type) {
+    case 'reteiva':
+      return ['2367'];
+    case 'reteica':
+      return ['2368'];
+    default:
+      return ['2365'];
+  }
+}
 
 /** Gasto de la categoría de gasto: clases 5, 6 y 7 sin 54 (renta) ni 59 (cierre). */
 export const EXPENSE_CATEGORY_ACCOUNT_PREFIXES: readonly string[] = [

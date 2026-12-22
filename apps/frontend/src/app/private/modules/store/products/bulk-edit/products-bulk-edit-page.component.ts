@@ -64,7 +64,7 @@ import {
   FormControl,
   FormGroup,
 } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import type { Observable } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -78,6 +78,7 @@ import {
 } from '../../../../../shared/components/index';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
 import { UomService } from '../../inventory/services/uom.service';
+import { readProductListReturnParams } from '../utils/product-list-url.util';
 import {
   ProductState,
   type Product,
@@ -178,6 +179,7 @@ export class ProductsBulkEditPageComponent {
   private readonly kdsStationsService = inject(KdsStationsService);
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -868,7 +870,12 @@ export class ProductsBulkEditPageComponent {
 
   onHeaderAction(actionId: string): void {
     if (actionId === 'back') {
-      void this.router.navigate(['/admin/products']);
+      // QUI-1331: vuelve al listado con los filtros con los que se salió.
+      void this.router.navigate(['/admin/products'], {
+        queryParams: readProductListReturnParams(
+          this.route.snapshot.queryParams,
+        ),
+      });
       return;
     }
     if (actionId === 'apply') {

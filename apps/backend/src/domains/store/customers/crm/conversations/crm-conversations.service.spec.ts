@@ -203,7 +203,57 @@ function setup(agentState?: Record<string, jest.Mock>) {
   );
   // QUI-1254: profile notes written from an inbox internal note.
   const notes = scopedTable([], people);
+  // QUI-1337: connected channel and its template catalog.
+  const channels = scopedTable(
+    [STORE_A, STORE_B].map((store_id, i) => ({
+      id: 5 + i,
+      store_id,
+      channel_type: 'whatsapp',
+      provider: 'meta_cloud',
+      status: 'connected',
+    })),
+    people,
+  );
+  const template = (overrides: Row): Row => ({
+    store_id: STORE_A,
+    social_channel_id: 5,
+    language: 'es_CO',
+    status: 'APPROVED',
+    is_active: true,
+    components: [{ type: 'BODY', text: 'Hola {{1}}, tienes un aviso.' }],
+    variable_bindings: [],
+    header_media: null,
+    ...overrides,
+  });
+  const templates = scopedTable(
+    [
+      template({ id: 1, name: 'recordatorio' }),
+      template({ id: 2, name: 'borrador', status: 'DRAFT' }),
+      template({ id: 3, name: 'pendiente', status: 'PENDING' }),
+      template({ id: 4, name: 'rechazada', status: 'REJECTED' }),
+      template({ id: 5, name: 'apagada', is_active: false }),
+      template({ id: 6, name: 'de_otra_tienda', store_id: STORE_B, social_channel_id: 6 }),
+      template({
+        id: 7,
+        name: 'completa',
+        header_media: { format: 'IMAGE', s3_key: 'org/store/promo.png' },
+        components: [
+          { type: 'HEADER', format: 'IMAGE' },
+          { type: 'BODY', text: 'Hola {{1}}, código {{2}} para ti.' },
+          { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://t.co/{{1}}' }] },
+        ],
+      }),
+      template({
+        id: 8,
+        name: 'sin_archivo',
+        components: [{ type: 'HEADER', format: 'IMAGE' }, { type: 'BODY', text: 'Hola' }],
+      }),
+    ],
+    people,
+  );
   const prisma: Record<string, any> = {
+    social_channels: channels,
+    crm_message_templates: templates,
     crm_conversations: conversations,
     crm_messages: messages,
     crm_notes: notes,
@@ -243,6 +293,7 @@ function setup(agentState?: Record<string, jest.Mock>) {
   };
   const s3 = {
     signUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
+    getPresignedUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const smsSpend = { assertAvailable: jest.fn().mockResolvedValue(undefined) };
@@ -758,15 +809,86 @@ describe('CrmConversationsService', () => {
       const { service, prisma, outbound } = setup();
       as('ownerA');
       const message = await service.send(4, {
-        template: { name: 'recordatorio', language: 'es', variables: ['Ana'] },
+        template: { name: 'recordatorio', language: 'es_CO', variables: ['Ana'] },
         client_request_id: 'req-00000005',
       });
       const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
-      expect(row).toMatchObject({ template_name: 'recordatorio', template_language: 'es', template_variables: ['Ana'], body: null });
+      expect(row).toMatchObject({ template_name: 'recordatorio', template_language: 'es_CO', template_variables: ['Ana'], body: null });
       expect(outbound.enqueue).toHaveBeenCalledWith(message.id, {
         source: 'http:crm/enviar-mensaje',
       });
       expect(prisma.crm_conversations.rows.find((c) => c.id === 4)).toMatchObject({ status: 'open', closed_at: null });
+    });
+
+    describe('QUI-1337 · la plantilla se valida antes de llamar a WhatsApp', () => {
+      const sendTemplate = async (template: Row, conversationId = 4) => {
+        const ctx = setup();
+        ctx.prisma.crm_conversations.rows.push(SMS_CONVERSATION());
+        as('ownerA');
+        const result = await ctx.service
+          .send(conversationId, { template: template as never, client_request_id: 'req-tpl-0001' })
+          .then((message) => ({ message, error: null }), (error) => ({ message: null, error }));
+        return { ...ctx, ...result };
+      };
+
+      it.each([
+        ['aprobada solo en otro idioma', { name: 'recordatorio', language: 'es', variables: ['Ana'] }],
+        ['en borrador', { name: 'borrador', language: 'es_CO', variables: ['Ana'] }],
+        ['en revisión', { name: 'pendiente', language: 'es_CO', variables: ['Ana'] }],
+        ['rechazada', { name: 'rechazada', language: 'es_CO', variables: ['Ana'] }],
+        ['apagada', { name: 'apagada', language: 'es_CO', variables: ['Ana'] }],
+        ['de otra tienda', { name: 'de_otra_tienda', language: 'es_CO', variables: ['Ana'] }],
+        ['sin su archivo', { name: 'sin_archivo', language: 'es_CO' }],
+      ])('%s: CRM_INBOX_010, sin mensaje ni cola', async (_name, template) => {
+        const { error, prisma, outbound, redisStore } = await sendTemplate(template);
+        expect(error).toMatchObject({ errorCode: 'CRM_INBOX_010' });
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+        // The same request id can be used again after fixing the template.
+        expect(redisStore.size).toBe(0);
+      });
+
+      it('el error dice la plantilla y el idioma en español', async () => {
+        const { error } = await sendTemplate({ name: 'recordatorio', language: 'es', variables: ['Ana'] });
+        expect(error.message).toContain('«recordatorio» no está aprobada y activa en Español.');
+      });
+
+      it.each([
+        [undefined, 'Variable 1'],
+        [['   '], 'Variable 1'],
+        [['Ana', 'de más'], 'no corresponden'],
+      ])('variables %j: CRM_INBOX_011 y no se encola', async (variables, text) => {
+        const { error, outbound } = await sendTemplate({ name: 'recordatorio', language: 'es_CO', variables });
+        expect(error).toMatchObject({ errorCode: 'CRM_INBOX_011' });
+        expect(error.message).toContain(text);
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('imagen y botón: van con el mensaje, y sin el dato del botón no sale', async () => {
+        const base = { name: 'completa', language: 'es_CO', variables: ['Ana\nMaría', 'X1'] };
+        const incomplete = await sendTemplate(base);
+        expect(incomplete.error).toMatchObject({ errorCode: 'CRM_INBOX_011' });
+        expect(incomplete.error.message).toContain('Final del enlace «Ver»');
+
+        const { message, prisma } = await sendTemplate({
+          ...base,
+          parameters: [{ key: 'button.0', value: 'promo' }],
+        });
+        expect(prisma.crm_messages.rows.find((r: Row) => r.id === message!.id)!.template_variables).toEqual({
+          variables: ['Ana María', 'X1'],
+          header_media: { type: 'image', url: 'https://signed.example/org/store/promo.png' },
+          buttons: [{ index: 0, sub_type: 'url', value: 'promo' }],
+        });
+      });
+
+      it('por SMS no se envían plantillas', async () => {
+        const { error, outbound } = await sendTemplate(
+          { name: 'recordatorio', language: 'es_CO', variables: ['Ana'] },
+          6,
+        );
+        expect(error).toMatchObject({ errorCode: 'CRM_INBOX_010' });
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
     });
 
     it('SMS con el tope del mes agotado: CRM_SMS_SPEND_LIMIT y no se encola', async () => {

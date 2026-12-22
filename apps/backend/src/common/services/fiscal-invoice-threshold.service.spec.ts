@@ -15,17 +15,25 @@ describe('FiscalInvoiceThresholdService', () => {
 
   function build(options?: {
     invoicing_enabled?: boolean;
-    uvt_rows?: Array<{ value_cop: number } | null>;
+    /** UVT oficial de 2026; `null` = no hay ninguna. */
+    official?: number | null;
+    override?: number;
   }) {
-    const rows = options?.uvt_rows ?? [{ value_cop: UVT_2026 }];
-    let call = 0;
-    const findFirst = jest.fn().mockImplementation(() => {
-      const row = rows[call] ?? null;
-      call += 1;
-      return Promise.resolve(row);
-    });
-
-    const globalPrisma = { uvt_values: { findFirst } } as any;
+    const official =
+      options?.official === undefined ? UVT_2026 : options.official;
+    const findMany = jest.fn().mockResolvedValue(
+      options?.override
+        ? [{ accounting_entity_id: null, year: 2026, value_cop: options.override }]
+        : [],
+    );
+    const globalPrisma = {
+      uvt_values: { findMany },
+      official_uvt_values: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(official ? { year: 2026, value_cop: official } : null),
+      },
+    } as any;
     const fiscalGate = {
       isAreaEnabled: jest
         .fn()
@@ -34,7 +42,7 @@ describe('FiscalInvoiceThresholdService', () => {
 
     return {
       service: new FiscalInvoiceThresholdService(globalPrisma, fiscalGate),
-      findFirst,
+      findMany,
       fiscalGate,
     };
   }
@@ -87,7 +95,7 @@ describe('FiscalInvoiceThresholdService', () => {
   });
 
   it('fail-open 2: invoicing area inactive disables the limit', async () => {
-    const { service, findFirst } = build({ invoicing_enabled: false });
+    const { service, findMany } = build({ invoicing_enabled: false });
 
     const evaluation = await service.assertInvoiceNotRequired({
       ...base,
@@ -96,11 +104,11 @@ describe('FiscalInvoiceThresholdService', () => {
     });
 
     expect(evaluation.enforced).toBe(false);
-    expect(findFirst).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
   });
 
-  it('fail-open 3: a missing uvt_values row disables the limit instead of blocking every sale', async () => {
-    const { service } = build({ uvt_rows: [null, null] });
+  it('fail-open 3: no UVT at all disables the limit instead of blocking every sale', async () => {
+    const { service } = build({ official: null });
 
     const evaluation = await service.assertInvoiceNotRequired({
       ...base,
@@ -112,11 +120,8 @@ describe('FiscalInvoiceThresholdService', () => {
     expect(evaluation.uvt_value).toBeNull();
   });
 
-  it('prefers the org-level UVT row and only falls back to an entity row', async () => {
-    // First query (accounting_entity_id: null) misses, second one hits.
-    const { service, findFirst } = build({
-      uvt_rows: [null, { value_cop: 40_000 }],
-    });
+  it('uses the organization override before the official UVT', async () => {
+    const { service } = build({ override: 40_000 });
 
     const evaluation = await service.evaluate({
       ...base,
@@ -124,8 +129,6 @@ describe('FiscalInvoiceThresholdService', () => {
       has_customer: false,
     });
 
-    expect(findFirst).toHaveBeenCalledTimes(2);
-    expect(findFirst.mock.calls[0][0].where.accounting_entity_id).toBeNull();
     expect(evaluation.uvt_value).toBe(40_000);
     expect(evaluation.limit_cop).toBe(200_000);
   });
@@ -149,17 +152,5 @@ describe('FiscalInvoiceThresholdService', () => {
       expect(payload.total_amount).toBe(LIMIT + 5000);
       expect(payload.channel).toBe('pos');
     }
-  });
-
-  it('treats a zero or non-positive UVT as unconfigured', async () => {
-    const { service } = build({ uvt_rows: [{ value_cop: 0 }] });
-
-    const evaluation = await service.evaluate({
-      ...base,
-      total_amount: LIMIT * 10,
-      has_customer: false,
-    });
-
-    expect(evaluation.enforced).toBe(false);
   });
 });

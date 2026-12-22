@@ -1,4 +1,9 @@
-import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
+import {
+  CUSTOM_ELEMENTS_SCHEMA,
+  WritableSignal,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
@@ -8,6 +13,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
 import { CrmAgentStateView, CrmConversation } from './crm-inbox.interface';
+import { InboxConnection, InboxFigure } from './components/inbox-header.component';
 import { InboxComponent } from './inbox.component';
 
 /**
@@ -464,5 +470,149 @@ describe('InboxComponent customer of the conversation', () => {
     expect(component['selected']()?.id).toBe(2);
     expect(component['selected']()?.customer).toBeNull();
     expect(component['conversations']().find((row) => row.id === 9)?.customer?.id).toBe(90);
+  });
+});
+
+/** QUI-1338: the figures live in the header line, not in cards. */
+describe('InboxComponent compact header (QUI-1338)', () => {
+  type Header = HTMLElement & {
+    figures: InboxFigure[];
+    connection: InboxConnection | null;
+    minimal: boolean;
+    summary: string;
+  };
+  let fixture: ComponentFixture<InboxComponent>;
+  let host: HTMLElement;
+  let list: jasmine.Spy;
+  let stats: jasmine.Spy;
+  let state: WritableSignal<string>;
+  let signals: Subject<CrmStreamSignal>;
+
+  async function settle(ms = 0): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    fixture.detectChanges();
+  }
+
+  async function setup(
+    options: { canAssign?: boolean; c?: string; statsFail?: boolean } = {},
+  ): Promise<void> {
+    state = signal('open');
+    signals = new Subject<CrmStreamSignal>();
+    list = jasmine
+      .createSpy('list')
+      .and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    stats = jasmine
+      .createSpy('stats')
+      .and.returnValue(
+        options.statsFail
+          ? throwError(() => new Error('down'))
+          : of({ open: 12, unassigned: 3, mine: 1, unread: 5 }),
+      );
+    TestBed.configureTestingModule({
+      imports: [InboxComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CrmInboxService,
+          useValue: {
+            list,
+            stats,
+            get: () => throwError(() => new Error('down')),
+            messages: () => of({ data: [], has_more: false, next_before_id: null }),
+          },
+        },
+        { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: ActivatedRoute,
+          useValue: { snapshot: { queryParamMap: convertToParamMap(options.c ? { c: options.c } : {}) } },
+        },
+        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasPermission: (permission: string) =>
+              permission === 'store:crm_inbox:assign' && (options.canAssign ?? true),
+            isOwner: () => false,
+            userId: () => 1,
+            userStore: () => ({ id: 77 }),
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(InboxComponent, {
+      set: {
+        imports: [],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [
+          {
+            provide: CrmInboxStreamService,
+            useValue: { state, signals: signals.asObservable(), connect: () => undefined },
+          },
+        ],
+      },
+    });
+    fixture = TestBed.createComponent(InboxComponent);
+    host = fixture.nativeElement as HTMLElement;
+    await settle();
+  }
+
+  const header = () => host.querySelector('app-crm-inbox-header') as Header;
+  const texts = () => header().figures.map((figure) => `${figure.value} ${figure.label}`);
+
+  it('has no figure cards: the header line shows them', async () => {
+    await setup();
+    expect(host.querySelector('app-stats')).toBeNull();
+    expect(host.querySelector('.stats-container')).toBeNull();
+    expect(texts()).toEqual(['12 abiertas', '3 sin asignar', '1 mía', '5 sin leer']);
+  });
+
+  it('«sin asignar» only shows to whoever can assign', async () => {
+    await setup({ canAssign: false });
+    expect(texts()).toEqual(['12 abiertas', '1 mía', '5 sin leer']);
+  });
+
+  it('the figures that filtered keep filtering, and «sin leer» stays informative', async () => {
+    await setup();
+    expect(header().figures.map((figure) => figure.clickable)).toEqual([true, true, true, false]);
+    for (const id of ['open', 'unassigned', 'mine'] as const) {
+      fixture.componentInstance['onFigure'](id);
+      await settle();
+      expect(fixture.componentInstance['filter']()).toBe(id);
+      expect(header().figures.filter((figure) => figure.active).map((figure) => figure.id)).toEqual([id]);
+    }
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it('the figures follow the live events', async () => {
+    await setup();
+    stats.and.returnValue(of({ open: 13, unassigned: 4, mine: 1, unread: 6 }));
+    signals.next({ kind: 'resync' } as CrmStreamSignal);
+    await settle(450);
+    expect(texts()).toEqual(['13 abiertas', '4 sin asignar', '1 mía', '6 sin leer']);
+  });
+
+  it('figures that did not load read «—», never 0', async () => {
+    await setup({ statsFail: true });
+    expect(header().figures.map((figure) => figure.value)).toEqual(['—', '—', '—', '—']);
+  });
+
+  it('tells the state of the live connection', async () => {
+    await setup();
+    expect(header().connection).toEqual({ label: 'En vivo', live: true });
+    state.set('reconnecting');
+    await settle();
+    expect(header().connection).toEqual({ label: 'Reconectando…', live: false });
+  });
+
+  it('with a chat open the header goes minimal and keeps the unread count', async () => {
+    await setup({ c: '3' });
+    expect(header().minimal).toBeTrue();
+    expect(header().summary).toBe('5 sin leer');
+    fixture.componentInstance['deselect']();
+    await settle();
+    expect(header().minimal).toBeFalse();
   });
 });

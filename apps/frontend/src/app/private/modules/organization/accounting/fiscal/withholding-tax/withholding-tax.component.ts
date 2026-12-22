@@ -125,6 +125,11 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
           este periodo quedan pendientes y se calculan solas cuando se publique.
           <app-button variant="outline" size="sm" (clicked)="openUvtModal()">Registrar UVT</app-button>
         </app-alert-banner>
+      } @else if (stats()?.current_uvt_is_fallback) {
+        <app-alert-banner variant="warning" icon="alert-triangle" [heading]="'Falta la UVT ' + currentYear">
+          Mientras se publica en Vendix, tus retenciones y topes se calculan con la de
+          {{ stats()?.current_uvt_year }} ({{ formatCurrency(stats()?.current_uvt || 0) }}).
+        </app-alert-banner>
       }
 
       <div class="flex gap-2 my-3" role="tablist" aria-label="Retenciones">
@@ -196,6 +201,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         [saving]="savingUvt()"
         [suggestedYear]="currentYear"
         (save)="onSaveUvt($event)"
+        (inherit)="onInheritUvt($event)"
       />
 
       <app-org-withholding-concept-form-modal
@@ -410,6 +416,7 @@ export class OrgWithholdingTaxComponent {
       active_concepts: Number(data.active_concepts) || 0,
       current_uvt: Number(data.current_uvt_value ?? data.current_uvt) || null,
       current_uvt_year: data.current_uvt_year ?? null,
+      current_uvt_is_fallback: data.current_uvt_is_fallback === true,
       month_withholdings:
         Number(data.monthly?.total_withheld ?? data.month_withholdings) || 0,
       year_withholdings:
@@ -426,6 +433,28 @@ export class OrgWithholdingTaxComponent {
         error: () => this.uvtValues.set([]),
       });
     this.isUvtModalOpen.set(true);
+  }
+
+  /** Quita el valor propio del año: la organización vuelve al oficial. */
+  onInheritUvt(year: number): void {
+    this.savingUvt.set(true);
+    this.service
+      .inheritUvtValue(year, this.currentQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.savingUvt.set(false);
+          this.isUvtModalOpen.set(false);
+          this.toast.success(`La UVT ${year} vuelve al valor oficial`);
+          this.loadStats();
+        },
+        error: (err) => {
+          this.savingUvt.set(false);
+          this.toast.error(
+            this.errors.humanize(err, 'No se pudo volver al valor oficial.'),
+          );
+        },
+      });
   }
 
   onSaveUvt(dto: CreateUvtValueDto): void {

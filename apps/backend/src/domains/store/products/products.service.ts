@@ -464,7 +464,7 @@ export class ProductsService {
       await this.autoEntryService.validateProductAccountCodes(
         organization_id,
         [code],
-        { already_stored: stored },
+        { already_stored: stored, store_id: RequestContextService.getStoreId() },
       );
     }
   }

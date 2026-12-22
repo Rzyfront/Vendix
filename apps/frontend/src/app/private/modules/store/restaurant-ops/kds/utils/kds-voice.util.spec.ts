@@ -433,4 +433,18 @@ describe('KdsVoiceTracker (QUI-1272)', () => {
     expect(sync([])).toEqual([]);
     expect(sync([ticket()])).toEqual([]);
   });
+
+  it('QUI-1329: un cerrado que solo está en el índice no se anuncia ni al traerlo; deshacerlo sí', () => {
+    const done = { id: 7, status: 'delivered' as const, updated_at: at(1) };
+    const closed = new Map([[7, { ...done, has_dishes: true, has_deliveries: false }]]);
+    const see = (tickets: KitchenTicket[], refs = closed) =>
+      kinds(tracker.sync(tickets, DAY, T0, refs));
+
+    expect(see([])).toEqual([]);
+    expect(see([ticket(done)])).toEqual([]); // «Ver más»
+    expect(see([])).toEqual([]); // vuelve a salir de memoria
+    expect(
+      see([ticket({ id: 7, status: 'in_preparation', updated_at: at(5) })], new Map()),
+    ).toEqual(['reverted']);
+  });
 });

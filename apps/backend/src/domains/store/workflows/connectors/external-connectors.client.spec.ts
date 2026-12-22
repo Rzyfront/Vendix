@@ -6,6 +6,7 @@ import {
   markRequestNotSent,
 } from '../webhooks/webhook-transport';
 import { HttpCallError } from '../engine/actions/http.actions';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { ExternalConnectorsClient } from './external-connectors.client';
 
 const TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
@@ -32,7 +33,8 @@ function build(stored: ResolvedCredential[], replies: OutboundHttpResponse[] = [
   };
   const limits = { consume: jest.fn().mockResolvedValue({ allowed: true }), refusal: jest.fn() };
   const audit = { recordNow: jest.fn().mockResolvedValue({}) };
-  const client = new ExternalConnectorsClient(secrets as never, limits as never, audit as never);
+  const recorder = { capture: jest.fn().mockResolvedValue(undefined) };
+  const client = new ExternalConnectorsClient(secrets as never, limits as never, audit as never, recorder as never);
   const sent: OutboundHttpRequest[] = [];
   const queue = [...replies];
   client.transport = jest.fn(async (req: OutboundHttpRequest) => {
@@ -50,7 +52,7 @@ function build(stored: ResolvedCredential[], replies: OutboundHttpResponse[] = [
     smtpOptions.push(options);
     return smtp as never;
   };
-  return { client, secrets, limits, audit, sent, smtp, smtpOptions };
+  return { client, secrets, limits, audit, recorder, sent, smtp, smtpOptions };
 }
 
 const UNCONFIRMED = {
@@ -358,6 +360,96 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
       await fail({ code: 'EMESSAGE', responseCode: 451, command: 'DATA' }).toMatchObject({ retryable: true });
       await fail({ code: 'ETIMEDOUT', timeoutType: 'SOCKET_TIMEOUT', command: 'CONN' }).toMatchObject(UNCONFIRMED);
       await fail({ code: 'ECONNECTION', command: 'CONN' }).toMatchObject(UNCONFIRMED);
+    });
+  });
+
+  describe('QUI-1279 · «Correos enviados»', () => {
+    const log = { outbound_log: { store_id: 1, origin: 'flow' as const, origin_key: 'workflow_email' } };
+    const keys = () => [
+      key('SMTP_PASS', 'clave-super-secreta', 'smtp.tienda.co'),
+      key('RESEND', 're_0123456789abcdef', 'api.resend.com'),
+      key('SENDGRID', 'SG.0123456789abcdef', 'api.sendgrid.com'),
+    ];
+    type Kit = ReturnType<typeof build>;
+    const smtpSend = (k: Kit) => k.client.smtpSend(1, 'SMTP_PASS', 'ventas@tienda.co', 587, email, log);
+    const resend = (k: Kit) => k.client.emailApiSend(1, 'resend', 'RESEND', email, 'wf-1', log);
+    const sendgrid = (k: Kit) => k.client.emailApiSend(1, 'sendgrid', 'SENDGRID', email, 'wf-1', log);
+
+    it.each<[string, (k: Kit) => Promise<unknown>, OutboundHttpResponse, string, Record<string, unknown>]>([
+      ['SMTP', smtpSend, res(200), 'smtp_email', { success: true, messageId: '<m1@tienda.co>' }],
+      ['Resend', resend, res(200, { id: 'em_1' }), 'resend_email', { success: true, messageId: 'em_1', providerMessageId: 'em_1' }],
+      ['SendGrid', sendgrid, res(202, '', { 'x-message-id': 'sg-9' }), 'sendgrid_email', { success: true, messageId: 'sg-9', providerMessageId: 'sg-9' }],
+    ])('%s: a sent email is recorded once with its recipient, subject, content and provider', async (_n, run, reply, provider, result) => {
+      const k = build(keys(), [reply]);
+      await run(k);
+      expect(k.recorder.capture).toHaveBeenCalledTimes(1);
+      expect(k.recorder.capture).toHaveBeenCalledWith(
+        { context: log.outbound_log, provider, to: email.to, subject: email.subject, html: email.html, text: email.text, attachments: [] },
+        result,
+      );
+    });
+
+    const reasonOf = (k: Kit) => k.recorder.capture.mock.calls.at(-1)![1];
+
+    it.each<[string, (k: Kit) => Promise<unknown>]>([
+      ['Resend', resend],
+      ['SendGrid', sendgrid],
+    ])('%s: a failure is recorded with its reason and reaches the flow unchanged', async (_n, run) => {
+      const k = build(keys(), [res(401, {}), res(429, {}), res(422, {})]);
+      await expect(run(k)).rejects.toMatchObject({ kind: 'invalid', retryable: false });
+      expect(reasonOf(k)).toMatchObject({ success: false, failureReason: 'store_account_error' });
+      await expect(run(k)).rejects.toMatchObject({ retryable: true });
+      expect(reasonOf(k)).toMatchObject({ success: false, failureReason: 'store_account_unavailable' });
+      await expect(run(k)).rejects.toMatchObject({ retryable: false });
+      expect(reasonOf(k)).toMatchObject({ success: false, failureReason: 'provider_error' });
+      expect(k.recorder.capture).toHaveBeenCalledTimes(3);
+    });
+
+    it('SMTP: wrong password, server down and a cut during the send have their own reason, without the password', async () => {
+      const k = build(keys());
+      for (const [props, reason] of [
+        [{ code: 'EAUTH', responseCode: 535 }, 'store_account_error'],
+        [{ code: 'ESOCKET', originalCode: 'ECONNREFUSED', command: 'CONN' }, 'store_account_unavailable'],
+        [{ code: 'ECONNECTION', command: 'CONN' }, 'send_unconfirmed'],
+      ] as const) {
+        k.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error('clave-super-secreta'), props));
+        await expect(smtpSend(k)).rejects.toBeInstanceOf(HttpCallError);
+        expect(reasonOf(k)).toMatchObject({ success: false, failureReason: reason });
+        expect(JSON.stringify(reasonOf(k))).not.toContain('clave-super-secreta');
+      }
+    });
+
+    it('a missing credential and the plan limit are recorded too: the customer got nothing', async () => {
+      const k = build([]);
+      await expect(resend(k)).rejects.toMatchObject({ kind: 'secret' });
+      expect(reasonOf(k)).toMatchObject({ failureReason: 'store_account_error' });
+      const full = build(keys());
+      full.limits.consume.mockResolvedValue({ allowed: false });
+      full.limits.refusal.mockReturnValue(new VendixHttpException(ErrorCodes.WORKFLOW_PLAN_LIMIT_REACHED));
+      await expect(smtpSend(full)).rejects.toBeInstanceOf(VendixHttpException);
+      expect(reasonOf(full)).toMatchObject({ failureReason: 'plan_limit' });
+      expect(full.smtp.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('a recorder that rejects, throws or never ends does not change nor repeat the send', async () => {
+      const k = build(keys());
+      k.recorder.capture.mockRejectedValueOnce(new Error('db down'));
+      await expect(smtpSend(k)).resolves.toEqual({ message_id: '<m1@tienda.co>' });
+      k.recorder.capture.mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+      await expect(smtpSend(k)).resolves.toEqual({ message_id: '<m1@tienda.co>' });
+      k.recorder.capture.mockReturnValueOnce(new Promise(() => undefined));
+      await expect(smtpSend(k)).resolves.toEqual({ message_id: '<m1@tienda.co>' });
+      expect(k.smtp.sendMail).toHaveBeenCalledTimes(3);
+    });
+
+    it('without an inbox context, and in «Probar», nothing is recorded', async () => {
+      const k = build(keys(), [res(200, { data: [] })]);
+      await k.client.smtpSend(1, 'SMTP_PASS', 'ventas@tienda.co', 587, email);
+      await k.client.smtpCheck(1, 'SMTP_PASS', 'ventas@tienda.co', 587);
+      await k.client.emailApiCheck(1, 'resend', 'RESEND');
+      expect(k.recorder.capture).not.toHaveBeenCalled();
     });
   });
 

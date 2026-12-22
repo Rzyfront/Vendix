@@ -1453,6 +1453,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Customer does not belong to this store',
   },
+  ADDR_STORE_MANAGED_001: {
+    code: 'ADDR_STORE_MANAGED_001',
+    httpStatus: 403,
+    devMessage: 'Changing an address of the store itself requires store:settings:update',
+  },
 
   // Marketing
   MKT_AD_STORAGE_001: {
@@ -6048,6 +6053,22 @@ export const ErrorCodes = {
     devMessage:
       'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
   },
+  // QUI-1207: UVT oficial por año (súper admin).
+  OFFICIAL_UVT_EXISTS: {
+    code: 'OFFICIAL_UVT_EXISTS',
+    httpStatus: 409,
+    devMessage: 'La UVT de ese año ya está registrada.',
+  },
+  OFFICIAL_UVT_NOT_FOUND: {
+    code: 'OFFICIAL_UVT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'La UVT de ese año no está registrada.',
+  },
+  OFFICIAL_UVT_YEAR_INVALID: {
+    code: 'OFFICIAL_UVT_YEAR_INVALID',
+    httpStatus: 422,
+    devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
+  },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
     code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
@@ -10402,6 +10423,18 @@ export const ErrorCodes = {
     code: 'CRM_INBOX_009',
     httpStatus: 409,
     devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  },
+  // QUI-1337: se valida antes de llamar a WhatsApp.
+  CRM_INBOX_010: {
+    code: 'CRM_INBOX_010',
+    httpStatus: 422,
+    devMessage:
+      'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  },
+  CRM_INBOX_011: {
+    code: 'CRM_INBOX_011',
+    httpStatus: 422,
+    devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {

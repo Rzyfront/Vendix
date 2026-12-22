@@ -34,6 +34,7 @@ class AddressFormFieldsStubComponent {
   readonly compact = input<boolean>(false);
   readonly showPhone = input<boolean>(true);
   readonly showErrors = input<boolean>(false);
+  readonly optional = input<boolean>(false);
   readonly addressChange = output<AddressPayload>();
   readonly validChange = output<boolean>();
   readonly locatingChange = output<boolean>();
@@ -195,9 +196,9 @@ describe('CustomerModalComponent', () => {
    * QUI-1320 — Como cajero en el POS o en el detalle de una orden, quiero que
    * la creación completa (Tipo de persona…) pida solo el nombre, con el
    * documento opcional, para crear el cliente aunque no quiera dar más datos.
-   * El módulo Clientes (sin `nameOnlyRequired`) conserva sus reglas.
+   * QUI-1336: el módulo Clientes usa la misma regla, al crear y al editar.
    */
-  describe('QUI-1320 · solo el nombre es obligatorio (POS y Órdenes)', () => {
+  describe('QUI-1320 · solo el nombre es obligatorio (POS, Órdenes y Clientes)', () => {
     const warning = () =>
       (fixture.nativeElement as HTMLElement)
         .querySelector('[data-testid="customer-modal-invoice-warning"]')
@@ -278,23 +279,22 @@ describe('CustomerModalComponent', () => {
       expect(component.form.controls['first_name'].hasError('required')).toBeTrue();
     });
 
-    it('una dirección empezada y sin completar frena el guardado', async () => {
+    it('un nombre o una razón social de solo espacios no guarda', async () => {
       await open({ nameOnlyRequired: true });
       const saved = watchSave();
-      component.switchToAdvanced();
-      component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana' });
+      component.form.patchValue({ first_name: '   ' });
       await settle();
-      const addressForm = { dirty: true };
-      spyOn(component as unknown as { addressFormRef: () => unknown }, 'addressFormRef')
-        .and.returnValue({ form: addressForm });
-      component.addressValid.set(false);
-
+      expect(component.quickFormInvalid()).toBeTrue();
       component.onSubmit();
+      expect(component.getFieldError('first_name')).toBe('El nombre es obligatorio');
 
+      component.switchToAdvanced();
+      component.form.patchValue({ person_type: 'JURIDICA' });
+      await settle();
+      component.form.patchValue({ legal_name: '   ' });
+      component.onSubmit();
+      expect(component.getFieldError('legal_name')).toBe('La razón social es obligatoria');
       expect(saved).toEqual([]);
-      expect(toast.error).toHaveBeenCalledWith(
-        'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.',
-      );
     });
 
     it('avisa que sin documento y apellido la factura sale a Consumidor final (CF)', async () => {
@@ -313,7 +313,7 @@ describe('CustomerModalComponent', () => {
       expect(warning()).toBeNull();
     });
 
-    it('sin `nameOnlyRequired` (módulo Clientes) no hay aviso y el documento sigue obligatorio', async () => {
+    it('sin `nameOnlyRequired` (membresías, mesas, facturas) no hay aviso y el documento sigue obligatorio', async () => {
       await open();
       component.switchToAdvanced();
       component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
@@ -322,6 +322,233 @@ describe('CustomerModalComponent', () => {
       expect(warning()).toBeNull();
       expect(component.form.controls['document_number'].hasError('required')).toBeTrue();
       expect(component.form.controls['last_name'].hasError('required')).toBeTrue();
+    });
+  });
+
+  /**
+   * QUI-1336 — Como asesor en Clientes, quiero editar después al cliente que
+   * creé solo con el nombre, sin que me exija lo que sigue faltando.
+   */
+  describe('QUI-1336 · editar un cliente con datos incompletos', () => {
+    const edit = async (customer: Record<string, unknown>) => {
+      await open({
+        nameOnlyRequired: true,
+        customer: { id: 9, ...customer } as unknown as Customer,
+      });
+      const saved: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saved.push(data));
+      return saved;
+    };
+
+    it('creado solo con el nombre: abre sin errores en rojo y guarda lo que se agregue', async () => {
+      const saved = await edit({ first_name: 'Ana', last_name: '', email: null, phone: null });
+      for (const field of ['last_name', 'email', 'document_type', 'document_number']) {
+        expect(component.getFieldError(field)).withContext(field).toBe('');
+      }
+
+      component.form.patchValue({ phone: '3001234567' });
+      await settle();
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].phone).toBe('3001234567');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('empresa creada solo con la razón social: sin aviso de NIT y se guarda sin documento', async () => {
+      const saved = await edit({
+        person_type: 'JURIDICA',
+        legal_name: 'Acme S.A.S',
+        first_name: '',
+        last_name: '',
+        document_type: null,
+        document_number: null,
+      });
+      expect(component.legalPersonDocumentTypeWarning()).toBeFalse();
+
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].legal_name).toBe('Acme S.A.S');
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('un correo ya guardado se puede cambiar, pero no dejar vacío', async () => {
+      const saved = await edit({ first_name: 'Ana', last_name: 'Pérez', email: 'ana@ejemplo.com' });
+      component.form.patchValue({ email: '' });
+      await settle();
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(component.getFieldError('email')).toBe(
+        'El correo no se puede dejar vacío; escribe el nuevo.',
+      );
+
+      component.form.patchValue({ email: 'nueva@ejemplo.com' });
+      component.onSubmit();
+      expect(saved[0].email).toBe('nueva@ejemplo.com');
+    });
+
+    it('tras editar a alguien con correo, crear vuelve a pedir solo el nombre', async () => {
+      await edit({ first_name: 'Ana', email: 'ana@ejemplo.com' });
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('customer', null);
+      await settle();
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      component.form.patchValue({ first_name: 'Luis' });
+      await settle();
+
+      expect(component.quickFormInvalid()).toBeFalse();
+    });
+
+    it('un CIIU escrito y luego borrado viaja vacío, no como formato inválido', async () => {
+      const saved = await edit({ first_name: 'Ana', ciiu_code: '4711' });
+      component.form.patchValue({ ciiu_code: '' });
+      component.onSubmit();
+      expect(saved[0].ciiu_code).toBeNull();
+    });
+  });
+
+  /** QUI-1336 — con el formulario de dirección real, no el sustituto. */
+  describe('QUI-1336 · dirección opcional (formulario real)', () => {
+    const BOGOTA = {
+      code: '11001',
+      name: 'Bogotá, D.C.',
+      department_code: '11',
+      department_name: 'Bogotá, D.C.',
+      postal_code: null,
+    };
+    const REQUIRED_TEXTS = [
+      'Ingresa una dirección válida',
+      'El departamento es obligatorio',
+      'La ciudad del catálogo es obligatoria',
+      'Este campo es requerido',
+    ];
+    const INCOMPLETE = 'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.';
+
+    const address = () =>
+      fixture.debugElement.query(By.directive(AddressFormFieldsComponent))
+        .componentInstance as AddressFormFieldsComponent;
+    const visibleErrors = () => {
+      const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+      return REQUIRED_TEXTS.filter((message) => text.includes(message));
+    };
+    const typeStreet = async (value: string) => {
+      const input = fixture.debugElement
+        .query(By.directive(AddressFormFieldsComponent))
+        .nativeElement.querySelector('input') as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('blur'));
+      await settle();
+    };
+    const clearButton = () =>
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
+        '[data-testid="customer-modal-clear-address"]',
+      );
+    const openWith = async (
+      customer: Record<string, unknown>,
+      nameOnlyRequired = true,
+    ) => {
+      await open({
+        nameOnlyRequired,
+        customer: { id: 9, first_name: 'Ana', ...customer } as unknown as Customer,
+      });
+      await settle();
+      const saved: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saved.push(data));
+      return saved;
+    };
+
+    beforeEach(async () => {
+      TestBed.overrideComponent(CustomerModalComponent, {
+        remove: { imports: [AddressFormFieldsStubComponent] },
+        add: { imports: [AddressFormFieldsComponent] },
+      });
+      TestBed.overrideProvider(DianMunicipalityLookupService, {
+        useValue: {
+          setBaseUrl: () => undefined,
+          listDepartments: () => of([{ code: '11', name: 'Bogotá, D.C.' }]),
+          listByDepartment: () => of([BOGOTA]),
+          resolveByCode: () => of(BOGOTA),
+          resolveByName: () => of(BOGOTA),
+        },
+      });
+      TestBed.overrideProvider(GeocodingService, {
+        useValue: {
+          forward: () => of(null),
+          reverse: () => of(null),
+          municipalityCenter: () => of(null),
+        },
+      });
+      await TestBed.compileComponents();
+    });
+
+    it('editar un cliente sin dirección no la pinta en rojo, ni al pasar por el campo, y guarda', async () => {
+      const saved = await openWith({});
+      expect(visibleErrors()).toEqual([]);
+
+      await typeStreet('');
+      expect(visibleErrors()).toEqual([]);
+
+      component.onSubmit();
+      expect(saved.length).toBe(1);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('una dirección a medias frena el guardado y dice qué falta; borrarla permite guardar', async () => {
+      const saved = await openWith({});
+      await typeStreet('Calle 10 # 5-20');
+      expect(visibleErrors()).toEqual([]);
+
+      component.onSubmit();
+      await settle();
+      expect(saved).toEqual([]);
+      expect(toast.error).toHaveBeenCalledOnceWith(INCOMPLETE);
+      expect(visibleErrors()).toEqual([
+        'El departamento es obligatorio',
+        'La ciudad del catálogo es obligatoria',
+      ]);
+
+      await typeStreet('');
+      expect(visibleErrors()).toEqual([]);
+      component.onSubmit();
+      expect(saved.length).toBe(1);
+    });
+
+    it('«Vaciar dirección» quita también el departamento elegido', async () => {
+      const saved = await openWith({});
+      expect(clearButton()).toBeNull();
+      address().onDepartmentChange('11');
+      await settle();
+      component.onSubmit();
+      expect(saved).toEqual([]);
+
+      clearButton()!.click();
+      await settle();
+      expect(address().selectedDepartmentCode()).toBeNull();
+      expect(clearButton()).toBeNull();
+      expect(visibleErrors()).toEqual([]);
+      component.onSubmit();
+      expect(saved.length).toBe(1);
+    });
+
+    it('una dirección ya guardada no se da por quitada al borrar el texto', async () => {
+      const saved = await openWith({ addresses: [{ id: 5, type: 'shipping', is_primary: true, ...ADDRESS }] });
+      expect(clearButton()).toBeNull();
+      await typeStreet('');
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(toast.error).toHaveBeenCalledOnceWith(
+        'Completa la dirección fiscal y el municipio DIAN.',
+      );
+    });
+
+    it('sin `nameOnlyRequired` la dirección sigue obligatoria y en rojo al editar', async () => {
+      await openWith({}, false);
+      expect(visibleErrors()).toContain('El departamento es obligatorio');
     });
   });
 

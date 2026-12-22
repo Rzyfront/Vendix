@@ -323,6 +323,8 @@ jobs:
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
+          src/domains/store/addresses/addresses.store-permissions.spec.ts
+          src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
           src/domains/store/imports/architecture.spec.ts
           src/domains/auth/accountant-role.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
@@ -650,6 +652,9 @@ jobs:
           src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
           src/domains/store/workflows/engine/actions/external-connectors.actions.spec.ts
           src/domains/store/workflows/engine/actions/external-connectors.batch2.actions.spec.ts
+          src/email/outbound-log/delivery-reason.spec.ts
+          src/email/outbound-log/email-send-sites.audit.spec.ts
+          src/email/outbound-log/outbound-email-recorder.service.spec.ts
           src/domains/store/payment-links/payment-links.service.spec.ts
           src/domains/store/workflows/engine/actions/http.actions.spec.ts
           src/domains/store/workflows/engine/workflow-action-registry.spec.ts
@@ -822,6 +827,7 @@ jobs:
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
+          src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
           src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
           src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
@@ -978,6 +984,8 @@ jobs:
           --progress=false
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
+          --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
+          --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
@@ -1038,6 +1046,9 @@ jobs:
           --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
+          --include='**/shared/utils/account-mapping-defaults.util.spec.ts'
+          --include='**/pages/categories-page/components/category-form-modal.component.spec.ts'
+          --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
@@ -1105,6 +1116,13 @@ jobs:
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.fullscreen.spec.ts'
           --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.hybrid-print.spec.ts'
           --include='**/restaurant-ops/kds/services/kitchen-ticket-print.service.spec.ts'
+          --include='**/restaurant-ops/kds/services/kds-sse.service.spec.ts'
+          --include='**/restaurant-ops/kds/utils/kds-ticket-times.util.spec.ts'
+          --include='**/restaurant-ops/kds/utils/kds-closed-tickets.util.spec.ts'
+          --include='**/restaurant-ops/kds/components/kds-elapsed/kds-elapsed.component.spec.ts'
+          --include='**/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts'
+          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.closed.spec.ts'
+          --include='**/restaurant-ops/kds/pages/kds-board-page/kds-board-page.voice.spec.ts'
           --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
           --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
@@ -1211,6 +1229,7 @@ jobs:
           --include='**/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts'
           --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
           --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
+          --include='**/super-admin/official-uvt/official-uvt.component.spec.ts'
           --include='**/core/models/fiscal-status.model.spec.ts'
           --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
           --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
@@ -1235,6 +1254,7 @@ jobs:
           --include='**/shared/components/user-dropdown/user-dropdown.component.spec.ts'
           --include='**/store/invoicing/components/activation-wizard/steps/activation-software-step.component.spec.ts'
           --include='**/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts'
+          --include='**/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts'
           --include='**/shared/utils/settings-warnings.util.spec.ts'
           --include='**/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts'
@@ -1292,6 +1312,9 @@ jobs:
           --include='**/core/utils/signup-attribution.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/components/product-list/product-list.component.spec.ts'
+          --include='**/products/products.component.url-filters.spec.ts'
+          --include='**/products/utils/product-list-url.util.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.state-options.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
           --include='**/products/utils/variant-stock-requirements.util.spec.ts'
@@ -1305,12 +1328,15 @@ jobs:
           --include='**/shared/services/pricing/price-resolver.service.spec.ts'
           --include='**/price-tiers/utils/price-tier-rule.util.spec.ts'
           --include='**/price-tier-form-page/price-tier-form-page.component.spec.ts'
+          --include='**/customers/customers.component.spec.ts'
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
           --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
           --include='**/customers/crm/segments/segment-members.utils.spec.ts'
           --include='**/customers/crm/inbox/crm-inbox.utils.spec.ts'
           --include='**/shared/utils/whatsapp-username.util.spec.ts'
           --include='**/customers/crm/inbox/inbox.component.spec.ts'
+          --include='**/customers/crm/inbox/fill-screen.directive.spec.ts'
+          --include='**/customers/crm/inbox/components/inbox-header.component.spec.ts'
           --include='**/customers/crm/inbox/components/email-preview-frame.component.spec.ts'
           --include='**/customers/crm/inbox/components/email-message-card.component.spec.ts'
           --include='**/customers/crm/sent-emails/sent-emails.component.spec.ts'
@@ -1321,6 +1347,8 @@ jobs:
           --include='**/customers/crm/inbox/components/conversation-thread.component.spec.ts'
           --include='**/customers/crm/inbox/components/conversation-customer.component.spec.ts'
           --include='**/customers/crm/inbox/crm-inbox.service.spec.ts'
+          --include='**/customers/crm/inbox/components/message-composer.component.spec.ts'
+          --include='**/customers/crm/inbox/components/template-picker-modal.component.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/customers/details/profile/customer-profile.store.spec.ts'
           --include='**/customers/details/profile/header/profile-header.component.spec.ts'
@@ -1456,6 +1484,7 @@ jobs:
           --include='**/reservations/components/check-out-modal/check-out-modal.component.spec.ts'
           --include='**/data-collection/utils/template-json.contract.spec.ts'
           --include='**/data-collection/utils/template-editor.util.spec.ts'
+          --include='**/template-editor/template-editor.return-to.spec.ts'
           --include='**/data-collection/utils/template-json-import.util.spec.ts'
           --include='**/data-collection/utils/template-ai-draft.util.spec.ts'
           --include='**/data-collection/utils/document-responses.util.spec.ts'

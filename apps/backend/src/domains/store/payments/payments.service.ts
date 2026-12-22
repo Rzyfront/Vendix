@@ -8081,6 +8081,11 @@ export class PaymentsService {
                   id: existingOrder.shipping_address_id,
                   store_id: dtoStoreId,
                   user_id: null,
+                  // Solo una entrega de venta: las direcciones de la propia
+                  // tienda tampoco tienen dueño y no se reescriben desde aquí.
+                  organization_id: null,
+                  type: 'shipping',
+                  is_primary: false,
                 },
                 select: { id: true },
               });

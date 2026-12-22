@@ -104,15 +104,15 @@
   background:
     linear-gradient(
       to top,
-      rgba(15, 23, 42, 0.76) 0%,
-      rgba(15, 23, 42, 0.4) 54%,
-      rgba(15, 23, 42, 0.12) 100%
+      rgba(15, 23, 42, 0.38) 0%,
+      rgba(15, 23, 42, 0.2) 54%,
+      rgba(15, 23, 42, 0.06) 100%
     ),
     linear-gradient(
       to right,
-      rgba(15, 23, 42, 0.52) 0%,
-      rgba(15, 23, 42, 0.18) 58%,
-      rgba(15, 23, 42, 0.08) 100%
+      rgba(15, 23, 42, 0.26) 0%,
+      rgba(15, 23, 42, 0.09) 58%,
+      rgba(15, 23, 42, 0.04) 100%
     );
 }
 
@@ -122,6 +122,15 @@
   width: min(100%, 1400px);
   padding: 1rem 1rem 1.25rem;
   color: #ffffff;
+
+  /* QUI-1339: con el velo más suave, la lectura sobre fotos claras la da la
+     sombra de las letras y no un oscurecido de la imagen. */
+  .hero-title,
+  .hero-subtitle {
+    text-shadow:
+      0 1px 3px rgba(15, 23, 42, 0.7),
+      0 0 12px rgba(15, 23, 42, 0.6);
+  }
 
   .hero-title {
     max-width: 760px;

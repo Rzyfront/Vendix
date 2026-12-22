@@ -20,7 +20,7 @@ export function slashToken(draft: string): SlashToken | null {
   return { query: match[2], start: match.index + match[1].length };
 }
 
-function fold(text: string | null | undefined): string {
+export function fold(text: string | null | undefined): string {
   return (text ?? '')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')

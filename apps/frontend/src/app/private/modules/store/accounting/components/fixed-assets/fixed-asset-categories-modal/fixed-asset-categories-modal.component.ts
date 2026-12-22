@@ -12,6 +12,7 @@ import { AccountMappingDefaultsService } from '../../../../../../../shared/servi
 import {
   DEFAULT_MAPPING_KEYS,
   accountCodeNameLabel,
+  defaultAccountBlockedTextFor,
   defaultAccountLabel,
   defaultAccountLabelClass,
   type AccountHint,
@@ -77,9 +78,9 @@ import {
                     <span>Residual: {{ cat.default_salvage_percentage }}%</span>
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
-                    <span [class]="accountClass(cat.asset_account_code, assetProblem())">Activo: {{ accountLabel(cat.asset_account_code, defaultAssetAccount(), !!assetProblem()) }}</span>
-                    <span [class]="accountClass(cat.expense_account_code, expenseProblem())">Gasto: {{ accountLabel(cat.expense_account_code, defaultExpenseAccount(), !!expenseProblem()) }}</span>
-                    <span [class]="accountClass(cat.depreciation_account_code, depreciationProblem())">Dep. acumulada: {{ accountLabel(cat.depreciation_account_code, defaultDepreciationAccount(), !!depreciationProblem()) }}</span>
+                    <span [class]="accountClass(cat.asset_account_code, assetProblem())">Activo: {{ accountLabel(cat.asset_account_code, defaultAssetAccount(), assetBlockedText()) }}</span>
+                    <span [class]="accountClass(cat.expense_account_code, expenseProblem())">Gasto: {{ accountLabel(cat.expense_account_code, defaultExpenseAccount(), expenseBlockedText()) }}</span>
+                    <span [class]="accountClass(cat.depreciation_account_code, depreciationProblem())">Dep. acumulada: {{ accountLabel(cat.depreciation_account_code, defaultDepreciationAccount(), depreciationBlockedText()) }}</span>
                   </div>
                 </div>
                 <div class="flex items-center gap-1 ml-2">
@@ -246,6 +247,15 @@ export class FixedAssetCategoriesModalComponent {
   readonly depreciationProblem = computed(() =>
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.accumulatedDepreciation),
   );
+  readonly expenseBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.depreciationExpense),
+  );
+  readonly assetBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.assetCost),
+  );
+  readonly depreciationBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.accumulatedDepreciation),
+  );
   /** Nombre del plan de cada cuenta de la lista, para mostrar «código · nombre». */
   private readonly accountNames = toSignal(
     toObservable(
@@ -264,10 +274,10 @@ export class FixedAssetCategoriesModalComponent {
   accountLabel(
     code: string | null | undefined,
     inherited?: AccountHint | null,
-    blocked = false,
+    blockedText: string | null = null,
   ): string {
     const trimmed = code?.trim() ?? '';
-    if (!trimmed) return defaultAccountLabel(inherited, blocked);
+    if (!trimmed) return defaultAccountLabel(inherited, blockedText);
     return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
   }
 

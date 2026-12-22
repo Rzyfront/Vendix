@@ -37,7 +37,6 @@ describe('KdsTicketCardComponent — origen estación (QUI-1192)', () => {
     });
     const fixture = TestBed.createComponent(KdsTicketCardComponent);
     fixture.componentRef.setInput('ticket', t);
-    fixture.componentRef.setInput('now', Date.parse('2026-12-08T13:05:00Z'));
     fixture.detectChanges();
     return { el: fixture.nativeElement as HTMLElement, c: fixture.componentInstance };
   }

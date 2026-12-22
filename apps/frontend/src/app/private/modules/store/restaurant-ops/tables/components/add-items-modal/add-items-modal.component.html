@@ -351,10 +351,19 @@
         </span>
         <div class="order-summary__totals">
           <span class="order-summary__label">Subtotal estimado</span>
-          <strong class="order-summary__amount" data-testid="add-items-subtotal">
+          <strong
+            class="order-summary__amount"
+            data-testid="add-items-subtotal"
+            [attr.aria-hidden]="keyboardInset() > 0 ? 'true' : null"
+          >
             {{ totalPreview() | currency }}
           </strong>
           <span class="order-summary__items" data-testid="add-items-items">{{ itemsLabel() }}</span>
+          @if (keyboardInset() > 0) {
+            <!-- QUI-1322: en modo compacto solo se ve el monto; el lector de
+                 pantalla oye el resumen completo en una sola frase. -->
+            <span class="order-summary__spoken" data-testid="add-items-spoken">Subtotal estimado, {{ itemsLabel() }}, {{ totalPreview() | currency }}</span>
+          }
         </div>
         <button
           type="button"
