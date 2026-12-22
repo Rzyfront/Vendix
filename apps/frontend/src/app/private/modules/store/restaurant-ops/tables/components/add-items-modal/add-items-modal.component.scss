@@ -295,19 +295,8 @@
 
 /* QUI-1277 — combinación de adiciones elegida, a todo el ancho de la franja. */
 .option-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
   flex: 1 1 100%;
   min-width: 0;
-  font-size: 0.8125rem;
-  color: var(--color-text-secondary, #6b7280);
-}
-
-.option-line__text {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .loading {

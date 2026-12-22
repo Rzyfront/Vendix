@@ -6065,6 +6065,11 @@ export class KitchenFireService {
             item_type: original.item_type,
             cost_price: original.cost_price,
             is_price_overridden: original.is_price_overridden,
+            // QUI-1357: la parte separada conserva por qué, quién y desde qué precio.
+            price_override_reason: original.price_override_reason,
+            price_overridden_by_user_id: original.price_overridden_by_user_id,
+            catalog_unit_price: original.catalog_unit_price,
+            catalog_final_price: original.catalog_final_price,
             // La parte nueva NO hereda el consumo: es justamente la que todavia
             // no se cocino.
             inventory_consumed_at_fire: false,

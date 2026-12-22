@@ -184,6 +184,8 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
+  balance_due?: number;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`
@@ -642,6 +644,8 @@ export interface PayTableSessionDto {
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;
+  /** QUI-1343 — lo que la pantalla mostraba por cobrar, sin la propina nueva. */
+  expected_amount_due?: number;
   /** Cash received (only for cash methods, enables change calculation). */
   amount_received?: number;
   /** Reference for non-cash methods (transfer/card). */

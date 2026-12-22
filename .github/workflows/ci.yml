@@ -323,6 +323,7 @@ jobs:
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
+          src/domains/auth/cashier-kitchen-print-mark.spec.ts
           src/domains/store/addresses/addresses.store-permissions.spec.ts
           src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
           src/domains/store/imports/architecture.spec.ts
@@ -848,6 +849,8 @@ jobs:
           src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-dish.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
+          src/domains/ecommerce/account/account.service.spec.ts
+          src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
@@ -916,6 +919,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+      # QUI-1343: dos equipos sobre la misma mesa; solo con el bloqueo real se ve
+      # que entra un único pago.
+      - name: Jest — cobro simultáneo de una mesa contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres
@@ -1024,6 +1034,7 @@ jobs:
           --include='**/pos/utils/line-units.util.spec.ts'
           --include='**/pos/utils/pos-date-time.util.spec.ts'
           --include='**/pos/services/pos-payment.service.spec.ts'
+          --include='**/pos/services/pos-service-station-integration.service.spec.ts'
           --include='**/pos/services/pos-order.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
           --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
@@ -1139,6 +1150,9 @@ jobs:
           --include='**/restaurant-ops/tables/pages/tables-floor-page/tables-floor-page.embedded.spec.ts'
           --include='**/restaurant-ops/tables/components/occupied-tables-board/occupied-tables-board.component.spec.ts'
           --include='**/restaurant-ops/tables/components/add-items-modal/add-items-modal.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-item-line/table-item-line.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/table-item-groups/table-item-groups.component.spec.ts'
+          --include='**/restaurant-ops/tables/components/split-account-detail/split-account-detail.component.spec.ts'
           --include='**/restaurant-ops/tables/components/open-table-modal/open-table-modal.component.spec.ts'
           --include='**/restaurant-ops/tables/components/table-floor-map/table-floor-map.component.spec.ts'
           --include='**/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts'
@@ -1506,6 +1520,7 @@ jobs:
           --include='**/pos/utils/customer-quick-edit.util.spec.ts'
           --include='**/pos/services/pos-customer.service.spec.ts'
           --include='**/pos/components/pos-holder-warning.component.spec.ts'
+          --include='**/pos/pos.component.spec.ts'
           --include='**/pos/pos.component.customer-edit.spec.ts'
           --include='**/pos/pos.component.mark-saved.spec.ts'
           --include='**/pos/pos-checkout-shortcut.spec.ts'

@@ -10,6 +10,9 @@ import { TablesService } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { KitchenTicketsService, KdsSseService } from '../../../kds/services';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
+import { TableItemGroupsComponent } from '../../components/table-item-groups/table-item-groups.component';
+import { TableItemLineComponent } from '../../components/table-item-line/table-item-line.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -29,6 +32,8 @@ import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '..
  */
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
+  let settings: ReturnType<typeof signal<unknown>>;
+  let printsTickets = false;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
     id,
@@ -74,6 +79,8 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   });
 
   beforeEach(async () => {
+    settings = signal<unknown>(null);
+    printsTickets = false;
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
     api.getFloorMap.and.returnValue(of([]));
@@ -86,12 +93,13 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => printsTickets } },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
-        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { settings } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
@@ -101,7 +109,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     })
       .overrideComponent(TableSessionPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, ButtonComponent, IconComponent],
+          imports: [CommonModule, CurrencyPipe, ButtonComponent, IconComponent, TableItemGroupsComponent, TableItemLineComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -117,7 +125,15 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     fixture.componentInstance.session.set(session(items));
     fixture.detectChanges();
     await fixture.whenStable();
+    // «Entregados» y «Cancelados» empiezan plegados.
+    const closed = fixture.nativeElement.querySelectorAll('.group__toggle[aria-expanded="false"]');
+    closed.forEach((toggle: HTMLButtonElement) => toggle.click());
+    fixture.detectChanges();
+    await fixture.whenStable();
   };
+
+  const trashes = (): HTMLButtonElement[] =>
+    Array.from(fixture.nativeElement.querySelectorAll('button.line__icon--remove'));
 
   const buttons = (selector: string): HTMLButtonElement[] =>
     Array.from(fixture.nativeElement.querySelectorAll(`${selector} button`));
@@ -128,7 +144,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('la papelera deshabilitada de un ítem entregado nombra al plato y el motivo en el <button>', async () => {
     await render([item(1, true)]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash).toBeDefined();
     expect(trash.disabled).toBeTrue();
     expect(trash.getAttribute('aria-label')).toBe(
@@ -139,7 +155,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('QUI-1210: la papelera de un plato ya enviado a cocina queda deshabilitada y nombra el motivo', async () => {
     await render([item(2, false)]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash.disabled).toBeTrue();
     expect(trash.getAttribute('aria-label')).toBe(
       'Eliminar Plato 2: Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
@@ -149,7 +165,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('la papelera de un ítem pendiente sigue nombrando al plato', async () => {
     await render([{ ...item(2, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] }]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash).toBeDefined();
     expect(trash.getAttribute('aria-label')).toBe('Eliminar Plato 2 de la cuenta');
   });
@@ -171,6 +187,70 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(add).toBeDefined();
     expect(accessibleName(add)).toBe('Agregar producto');
     expect(fixture.nativeElement.textContent).not.toContain('Agregar items');
+  });
+
+  it('QUI-1346: con cocina híbrida los tres botones del encabezado caben a cualquier ancho', async () => {
+    printsTickets = true;
+    await render([item(1, false)]);
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    const header = host.querySelector('.items-card-header') as HTMLElement;
+    for (const width of [320, 390, 420, 560, 736, 1280]) {
+      header.style.width = `${width}px`;
+      const edge = header.getBoundingClientRect();
+      const inside = buttons('.items-card-header app-button').map((btn) => btn.getBoundingClientRect());
+      expect(inside.length).toBe(3);
+      for (const box of inside) {
+        expect(box.right).withContext(`${width}px`).toBeLessThanOrEqual(edge.right + 0.5);
+        expect(box.left).withContext(`${width}px`).toBeGreaterThanOrEqual(edge.left - 0.5);
+      }
+    }
+  });
+
+  it('QUI-1343: pagada, «Cobrar» de la barra móvil queda deshabilitado con el motivo visible; con saldo se habilita', async () => {
+    settings.set({ restaurant: { enable_table_checkout: true } });
+    const base = session([item(1, true)]);
+    const show = async (balance_due: number) => {
+      fixture.componentInstance.session.set({
+        ...base, paid_at: '2026-12-22T14:00:00Z',
+        order: { ...base.order!, has_settled_payment: true, balance_due },
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return {
+        pay: buttons('app-button.session-cta__primary')[0],
+        text: fixture.nativeElement.textContent as string,
+        note: fixture.nativeElement.querySelector('.session-cta__note')?.textContent,
+      };
+    };
+
+    const paid = await show(0);
+    expect(paid.pay.disabled).toBeTrue();
+    expect(paid.note).toBe('La cuenta ya está pagada');
+    expect(paid.text).toContain('Pagada');
+    expect(paid.text).not.toContain('Falta por cobrar');
+
+    const owing = await show(5000);
+    expect(owing.pay.disabled).toBeFalse();
+    expect(owing.note).toBeUndefined();
+    expect(owing.text).toContain('Falta por cobrar');
+    expect(owing.text).toContain('Pago pendiente');
+
+    // QUI-1347: el resumen con saldo, descuento y aviso no pasa de 150 px.
+    fixture.componentInstance.pendingPayments.set([{ id: 1, amount: '4000' } as PaymentPendingView]);
+    fixture.componentInstance.session.update((s) => ({
+      ...s!, order: { ...s!.order!, grand_total: 12345678, discount_amount: 1234567, balance_due: 11345678 },
+    }));
+    const host = fixture.nativeElement as HTMLElement;
+    for (const width of [360, 390, 1280]) {
+      host.style.display = 'block';
+      host.style.width = `${width}px`;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const summary = host.querySelector('.account-summary') as HTMLElement;
+      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(150);
+      expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
+    }
   });
 
   it('QUI-1344: un solo botón «Enviar todos a cocina (n)», sin casillas ni textos de selección', async () => {
@@ -225,7 +305,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {
     await render([item(1, true), item(2, true), item(3, false)]);
 
-    const all = buttons('app-button');
+    const all: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
     expect(all.length).toBeGreaterThan(0);
     const sinNombre = all.filter((btn) => accessibleName(btn) === '').map((btn) => btn.outerHTML.slice(0, 160));
     expect(sinNombre).toEqual([]);

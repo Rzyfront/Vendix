@@ -656,6 +656,24 @@ describe('LodgingFolioService (H3.4)', () => {
       expect(items[0]).toMatchObject({ total_price: 45000 });
     });
 
+    it('QUI-1357: a changed price keeps the catalog price with its tax, comparable to the charged one', async () => {
+      const { service, tx } = build({ allowOverride: true });
+      tx.product_tax_assignments.findMany.mockImplementation(async () => [
+        {
+          product_id: 77,
+          is_inclusive: false,
+          tax_categories: { tax_type: 'iva', tax_rates: [{ id: 7, name: 'IVA 19%', rate: 0.19 }] },
+        },
+      ]);
+
+      await service.addCharge(1, { product_id: 77, quantity: 1, unit_price: 20000 }, admin);
+
+      const line = tx.order_items.create.mock.calls[0][0].data;
+      expect(Number(line.final_unit_price)).toBe(23800);
+      expect(Number(line.catalog_unit_price)).toBe(30000);
+      expect(Number(line.catalog_final_price)).toBe(35700);
+    });
+
     it('rejects a different price when the product does not allow it', async () => {
       const { service, items } = build();
 

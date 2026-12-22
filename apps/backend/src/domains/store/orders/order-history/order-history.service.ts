@@ -111,7 +111,8 @@ export class OrderHistoryService {
    * El actor sale de `RequestContextService` cuando el llamador no lo fija
    * explícitamente; sin contexto de usuario, `actor_user_id` queda `null` y
    * `actor_source` cae a `'system'` salvo que el llamador indique otro origen
-   * explícito (webhook/job/listener).
+   * explícito (webhook/job/listener). Con `actorUnknown` no se usa el usuario
+   * de la sesión: el evento queda sin persona.
    */
   async record(
     tx: OrderHistoryTx,
@@ -126,7 +127,8 @@ export class OrderHistoryService {
     }
 
     const contextUserId = RequestContextService.getUserId();
-    const actorUserId = evt.actorUserId ?? contextUserId ?? null;
+    const actorUserId =
+      evt.actorUserId ?? (evt.actorUnknown ? null : contextUserId) ?? null;
     const source: OrderEventSource =
       evt.source ?? (contextUserId ? 'http' : 'system');
     const requestId = RequestContextService.getRequestId() ?? null;

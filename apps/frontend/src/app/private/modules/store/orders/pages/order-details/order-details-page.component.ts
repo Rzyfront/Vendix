@@ -68,6 +68,7 @@ import {
   orderEventChanges,
   orderEventReason,
   shippingOverrideEventLabel,
+  itemPriceOverrideEventLabel,
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
@@ -1263,6 +1264,8 @@ export function orderEventLabel(
   }
   const shippingOverride = shippingOverrideEventLabel(evt, formatAmount);
   if (shippingOverride) return shippingOverride;
+  const priceOverride = itemPriceOverrideEventLabel(evt, formatAmount);
+  if (priceOverride) return priceOverride;
   const auditLabel = auditEventLabel(
     evt,
     orderStateLabel,
@@ -1336,10 +1339,12 @@ export function orderEventLabel(
  * blank string. Pure for spec sin TestBed.
  */
 export function orderEventActorLabel(
-  evt: Pick<OrderEvent, 'actor' | 'actor_source'>,
+  evt: Pick<OrderEvent, 'actor' | 'actor_source'> & Partial<Pick<OrderEvent, 'event_type'>>,
 ): string {
   const name = evt.actor?.name?.trim();
   if (name) return evt.actor?.type === 'customer' ? `${name} (cliente)` : name;
+  // QUI-1357: no quedó guardado quién cambió el precio; no se le atribuye a nadie.
+  if (evt.event_type === 'item_price_overridden') return 'persona sin registrar';
   const sourceLabels: Record<OrderEventSource, string> = {
     system: 'Sistema',
     webhook: 'Pasarela de pago',
@@ -8101,6 +8106,7 @@ export class OrderDetailsPageComponent {
         attributes.length > 0 ||
         !!note ||
         bookingPills.length > 0 ||
+        !!item.price_override ||
         !!item.promotion_label ||
         !!item.applied_price_tier_name_snapshot ||
         !!packageStock,
