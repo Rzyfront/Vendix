@@ -844,6 +844,7 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
           src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-original-wompi.spec.ts
           src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
           src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts

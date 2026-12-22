@@ -10,7 +10,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { PaymentEncryptionService } from '../../services/payment-encryption.service';
 import { readCreditOnlineNextStep } from '../../utils/credit-payment-legs.util';
 import { WompiClientFactory } from './wompi.factory';
-import { WompiInvalidAcceptanceTokenError } from './wompi.client';
+import { WompiClient, WompiInvalidAcceptanceTokenError } from './wompi.client';
 import {
   ErrorCodes,
   VendixHttpException,
@@ -313,10 +313,33 @@ export class WompiProcessor extends BasePaymentProcessor {
 
   // ── Reembolso (void) ────────────────────────
 
+  /** Espera entre consultas mientras Wompi confirma una anulación. */
+  private readonly voidConfirmDelayMs: number = 1500;
+  private static readonly VOID_CONFIRM_ATTEMPTS = 4;
+
+  /**
+   * QUI-1359 — devuelve el pago anulando la transacción en Wompi.
+   *
+   *   - Wompi solo anula el pago COMPLETO de una tarjeta: un monto distinto se
+   *     rechaza aquí, porque la anulación devolvería toda la venta.
+   *   - Primero consulta la transacción: si ya está anulada no la pide otra vez.
+   *   - `failed` significa que el dinero NO salió. Si no se sabe (red caída,
+   *     error 5xx, respuesta vacía) el resultado es `pending`, nunca `failed`.
+   */
   async refundPayment(
     paymentId: string,
     amount?: number,
   ): Promise<RefundResult> {
+    const rejected = (message: string, gatewayResponse?: unknown): RefundResult => ({
+      success: false,
+      amount: amount || 0,
+      status: 'failed',
+      message,
+      ...(gatewayResponse !== undefined ? { gatewayResponse } : {}),
+    });
+
+    let client: WompiClient;
+    let current: WompiTransactionData;
     try {
       this.logTransaction('REFUND_WOMPI_PAYMENT', { paymentId, amount });
 
@@ -326,42 +349,82 @@ export class WompiProcessor extends BasePaymentProcessor {
       });
 
       if (!payment?.store_payment_method) {
-        return {
-          success: false,
-          amount: amount || 0,
-          status: 'failed',
-          message: 'Payment method not found for refund',
-        };
+        return rejected('No se encontró el método de pago de esta venta.');
       }
 
       const config = this.resolveDecryptedConfig(
         payment.store_payment_method.custom_config,
       );
-      const client = this.factory.getClient(
-        `store-${payment.store_id}`,
-        config,
-      );
-
-      const response = await client.voidTransaction(paymentId);
-      const txn = response.data;
-
-      return {
-        success: txn.status === WompiTransactionStatus.VOIDED,
-        refundId: `void_${txn.id}`,
-        amount: amount || this.parseAmount(txn.amount_in_cents),
-        status:
-          txn.status === WompiTransactionStatus.VOIDED ? 'succeeded' : 'failed',
-        message: txn.status_message || `Transaction ${txn.status}`,
-        gatewayResponse: txn,
-      };
+      client = this.factory.getClient(`store-${payment.store_id}`, config);
+      current = (await client.getTransaction(paymentId)).data;
     } catch (error) {
-      return {
-        success: false,
-        amount: amount || 0,
-        status: 'failed',
-        message: error.message,
-      };
+      // Todavía no se ha pedido nada: reintentar es seguro.
+      return rejected(
+        `No se pudo consultar el pago en Wompi (${error instanceof Error ? error.message : String(error)}).`,
+      );
     }
+
+    const voided = (txn: WompiTransactionData): RefundResult => ({
+      success: true,
+      refundId: `void_${paymentId}`,
+      amount: amount || this.parseAmount(txn.amount_in_cents),
+      status: 'succeeded',
+      message: txn.status_message || 'Transaction VOIDED',
+      gatewayResponse: txn,
+    });
+
+    if (amount != null && Math.round(amount * 100) !== Number(current.amount_in_cents)) {
+      return rejected('Wompi solo devuelve el pago completo.', current);
+    }
+    if (current.status === WompiTransactionStatus.VOIDED) return voided(current);
+    if (current.status !== WompiTransactionStatus.APPROVED) {
+      return rejected(`El pago no está aprobado en Wompi (estado ${current.status}).`, current);
+    }
+    if (current.payment_method_type && current.payment_method_type !== 'CARD') {
+      return rejected('Wompi solo devuelve pagos hechos con tarjeta.', current);
+    }
+
+    let rejection: string | null = null;
+    let voidResponse: unknown;
+    try {
+      const response = await client.voidTransaction(paymentId);
+      voidResponse = response;
+      const own = response?.data?.status;
+      if (own === WompiTransactionStatus.ERROR || own === WompiTransactionStatus.DECLINED) {
+        rejection = response?.data?.status_message || `estado ${own}`;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const status = (error as { statusCode?: number })?.statusCode;
+      voidResponse = { error: message, statusCode: status ?? null };
+      // Solo un 4xx es un «no» definitivo; 408 y 409 no dicen si se ejecutó.
+      if (status && status >= 400 && status < 500 && status !== 408 && status !== 409) {
+        rejection = message;
+      }
+    }
+
+    // La transacción manda sobre la respuesta: queda VOIDED unos segundos después.
+    const attempts = rejection ? 1 : WompiProcessor.VOID_CONFIRM_ATTEMPTS;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, this.voidConfirmDelayMs));
+      }
+      try {
+        const { data } = await client.getTransaction(paymentId);
+        if (data.status === WompiTransactionStatus.VOIDED) return voided(data);
+      } catch {
+        // Sin respuesta: se vuelve a consultar o queda por confirmar.
+      }
+    }
+
+    if (rejection) return rejected(`Wompi respondió: ${rejection}.`, voidResponse);
+    return {
+      success: false,
+      amount: amount || this.parseAmount(current.amount_in_cents),
+      status: 'pending',
+      message: 'Wompi todavía no confirma la devolución.',
+      gatewayResponse: voidResponse,
+    };
   }
 
   // ── Validación ──────────────────────────────

@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import {
   OrderRefundModalComponent,
   parseCustomTipInput,
@@ -330,6 +330,39 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       } finally {
         jasmine.clock().uninstall();
       }
+    });
+
+    describe('QUI-1359 — respuesta de la pasarela', () => {
+      const submit = (response: Observable<unknown>) => {
+        const component = open(1);
+        component.toggleSelectAll();
+        component.preview.set({
+          items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+          tip_total: 0, tip_already_refunded: 0, tip_pending: 0,
+          tip_refund: 0, tip_refundable: 0, total_refund: 56500,
+          is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+        });
+        component.reason.set('Producto equivocado');
+        (TestBed.inject(StoreOrdersService) as unknown as { createRefund: jasmine.Spy }).createRefund =
+          jasmine.createSpy('createRefund').and.returnValue(response);
+        const submitted: Array<string | undefined> = [];
+        component.refundSubmitted.subscribe((state) => submitted.push(state));
+        component.submitRefund();
+        return { component, submitted };
+      };
+
+      it('avisa a la orden que la devolución quedó en proceso', () => {
+        expect(submit(of({ state: 'processing' })).submitted).toEqual(['processing']);
+      });
+
+      it('un rechazo deja el modal abierto con el motivo para reintentar', () => {
+        const { component, submitted } = submit(
+          throwError(() => new Error('La pasarela no aceptó la devolución. El pago sigue vigente.')),
+        );
+        expect(submitted).toEqual([]);
+        expect(component.submitError()).toContain('El pago sigue vigente');
+        expect(component.canSubmit()).toBeTrue();
+      });
     });
 
     it('sin propina, la sección no aplica y el pedido no envía campos de propina', () => {

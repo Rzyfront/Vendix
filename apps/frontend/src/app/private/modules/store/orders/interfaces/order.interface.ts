@@ -1652,8 +1652,14 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
-  /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
-  gateway_response?: { manual_payout_required?: boolean } | null;
+  gateway_response?: {
+    /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
+    manual_payout_required?: boolean;
+    /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
+    awaiting_gateway?: boolean;
+    /** QUI-1359: la pasarela devolvió el dinero, falta cerrarlo en Vendix. */
+    gateway_reversed?: boolean;
+  } | null;
   processed_at?: string;
   created_at: string;
   refund_items: RefundItemRecord[];

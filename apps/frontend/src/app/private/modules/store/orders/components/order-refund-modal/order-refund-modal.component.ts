@@ -856,7 +856,8 @@ export class OrderRefundModalComponent {
   // ── Signal Outputs ──────────────────────────────────────────
   isOpenChange = output<boolean>();
   closed = output<void>();
-  refundSubmitted = output<void>();
+  /** Emite el estado con el que quedó: `processing` = la pasarela aún no confirma. */
+  refundSubmitted = output<string | undefined>();
 
   // ── Services ────────────────────────────────────────────────
   private ordersService = inject(StoreOrdersService);
@@ -1621,9 +1622,9 @@ export class OrderRefundModalComponent {
       .createRefund(orderId.toString(), this.buildDto())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (refund) => {
           this.isProcessing.set(false);
-          this.refundSubmitted.emit();
+          this.refundSubmitted.emit(refund?.state);
           this.onModalClosed();
         },
         error: (err) => {

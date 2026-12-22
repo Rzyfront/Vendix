@@ -177,6 +177,14 @@ export type CancellationLegRefundResult = Awaited<
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
 
+/** What the gateway answered to a refund (`dispatchRefundProcessor`). */
+interface GatewayReversalOutcome {
+  status: 'completed' | 'failed' | 'processing';
+  message?: string;
+  refundId?: string;
+  gatewayResponse?: unknown;
+}
+
 type RefundLeg = {
   id: number;
   state: string;
@@ -1168,7 +1176,7 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true, refund_method: true } },
       },
     });
 
@@ -1195,6 +1203,8 @@ export class RefundFlowService {
     ) {
       throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
     }
+
+    this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, order.refunds);
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
@@ -1362,6 +1372,7 @@ export class RefundFlowService {
     if (undeliveredCancels.length > 0 && awaitsReversal) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
     }
+    if (awaitsReversal) this.assertGatewayCanReturn(channelPayments, paymentType, cashRefund);
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
     // efectivo del cajón exige la caja abierta de quien lo ejecuta. Sin este
@@ -1397,9 +1408,21 @@ export class RefundFlowService {
     // no se puede asignar a los pagos, el refund se aborta antes del commit.
     let movementTramos: { payment_id: number | null; amount: number; method: string }[] = [];
 
+    // QUI-1359 — a gateway refund runs this same transaction twice, with the
+    // call to the gateway in between and no transaction open:
+    //   1. claim: registers the refund as `processing` (it reserves the ceiling,
+    //      so a second click is rejected) and returns. Nothing else moves.
+    //   2. close, only if the gateway did not reject it: stock, payments, order.
+    // Every other refund keeps doing everything in a single pass.
+    let gatewayClaim: { id: number } | null = null;
+    let reversal: GatewayReversalOutcome | null = null;
+    // Id of the refund line per order item: the claim creates them, the close reads them.
+    const refundItemIdByOrderItem = new Map<number, number>();
+
     // Execute everything in a transaction
-    return this.prisma
+    const runRefundTx = () => this.prisma
       .$transaction(async (tx) => {
+        const moneyReturned = !awaitsReversal || reversal?.status === 'completed';
         // Step 1 (CP-REFUND-FLOW-REDESIGN) — atomic lifecycle claim. The
         // pre-tx reads above raced: two concurrent partials could both pass
         // the ceiling and jointly over-refund. Serializing on the order row
@@ -1417,7 +1440,7 @@ export class RefundFlowService {
             grand_total: true,
             active_financial_split_id: true,
             payments: { select: { state: true, amount: true, withheld_amount: true } },
-            refunds: { select: { state: true, amount: true } },
+            refunds: { select: { state: true, amount: true, refund_method: true } },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -1440,12 +1463,23 @@ export class RefundFlowService {
           // check freezes the lines (ORD_INVOICED_LOCKED_001).
           await assertOrderNotInvoiceLocked(tx, orderId);
         }
+        if (!gatewayClaim) {
+          this.assertNoGatewayRefundInProgress(dto.refund_method, order.payments, fresh.refunds);
+        } else {
+          // Somebody may have closed it by hand while the gateway answered.
+          const open = await tx.refunds.findFirst({
+            where: { id: gatewayClaim.id, state: 'processing' },
+            select: { id: true },
+          });
+          if (!open) throw new VendixHttpException(ErrorCodes.REF_RESOLUTION_CONFLICT_001);
+        }
         // Re-validate the same request against the pending-aware ceiling under
         // the order row lock (`FOR UPDATE`). QUI-1300: si otro reembolso
         // concurrente cambió la propina pendiente o el saldo disponible entre
         // el pre-cálculo y el lock, se rechaza antes de persistir para evitar
         // devolver de más o entregar un monto distinto al confirmado.
-        const txCalculation = await this.calculationService.calculate(
+        // QUI-1359: al cerrar, el propio reembolso ya reservó ese techo.
+        const txCalculation = gatewayClaim ? null : await this.calculationService.calculate(
           {
             order_id: orderId,
             items: dto.items,
@@ -1483,12 +1517,16 @@ export class RefundFlowService {
         // order already `refunded`). The refund links to the first settled
         // leg by id — deterministic for single-payment orders; scalar
         // `payment_id` cannot split-link a multi-payment distribution.
-        const settledPayments = selectRefundableLegs(order.payments);
+        // QUI-1359: a gateway refund only touches the payment that was reversed,
+        // never an earlier online attempt that is still pending.
+        const settledPayments = awaitsReversal
+          ? channelPayments
+          : selectRefundableLegs(order.payments);
         const linkedPaymentId =
           settledPayments.length > 0 ? settledPayments[0].id : null;
 
         // 1. Create refund record
-        const refund = await tx.refunds.create({
+        const refund = gatewayClaim ?? await tx.refunds.create({
           data: {
             order_id: orderId,
             payment_id: linkedPaymentId,
@@ -1503,6 +1541,8 @@ export class RefundFlowService {
             notes: dto.notes,
             refund_method: dto.refund_method,
             state: 'processing',
+            // Visible on the order even if the process dies before the answer.
+            ...(awaitsReversal ? { gateway_response: { awaiting_gateway: true } } : {}),
             processed_by_user_id: userId,
             requested_at: new Date(),
           },
@@ -1511,7 +1551,7 @@ export class RefundFlowService {
         // Plan order-truth-and-invoice-tz — Paso 6. `refund_created` primero;
         // el `state_changed` a 'refunded' (si aplica) se registra más abajo,
         // junto a la escritura de `orders.state`.
-        await this.orderHistoryService?.record(tx, {
+        if (!gatewayClaim) await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
           organizationId: order.stores?.organization_id ?? null,
@@ -1549,8 +1589,7 @@ export class RefundFlowService {
 
         // 2. Create refund_items. Capture the created id per order_item so the
         // serial-return step (QUI-431) can link serials to the refund line.
-        const refundItemIdByOrderItem = new Map<number, number>();
-        for (const item of calculation.items) {
+        for (const item of gatewayClaim ? [] : calculation.items) {
           const stockUnits = stockUnitsByOrderItem.get(item.order_item_id);
           // REFUND OVERHAUL — bank_account_id is required-by-DTO for
           // `bank_transfer` refunds. For other methods, persist NULL so the
@@ -1594,6 +1633,9 @@ export class RefundFlowService {
         // (también item-less): re-escribir valores idénticos es barato y
         // mantiene el caché auto-reparable en cada creación.
         await this.coverageService?.recomputeLineCache(tx, orderId);
+
+        // QUI-1359 — end of the claim: nothing moves until the gateway answers.
+        if (awaitsReversal && !gatewayClaim) return refund;
 
         // 3. Process inventory per item
         //
@@ -1819,7 +1861,10 @@ export class RefundFlowService {
         // refunds covered the order); a partial marks the linked leg
         // `partially_refunded` and leaves sibling legs untouched. Re-marking
         // an already `partially_refunded` leg is idempotent.
-        if (calculation.is_full_refund) {
+        // QUI-1359: while the gateway has not confirmed, the payment stays as is.
+        if (!moneyReturned) {
+          // `manuallyResolveRefund` marks payment and order when it is confirmed.
+        } else if (calculation.is_full_refund) {
           for (const leg of settledPayments) {
             await tx.payments.update({
               where: { id: leg.id },
@@ -1834,7 +1879,7 @@ export class RefundFlowService {
         }
 
         // 5. Update order state only if full refund
-        if (calculation.is_full_refund) {
+        if (moneyReturned && calculation.is_full_refund) {
           await tx.orders.update({
             where: { id: orderId },
             data: {
@@ -1852,31 +1897,28 @@ export class RefundFlowService {
           });
         }
 
-        // 6. Mark refund as pending or completed
-        //
-        // Hotfix post-PR-576: el bug original_payment revertía dinero en DB
-        // (mark completed) sin reversar nada en Wompi/cash_on_delivery/etc.
-        // Para refunds que viajan por una pasarela reversible (gateway)
-        // dejamos el refund como `pending_approval` dentro de la tx y luego,
-        // en el `.then()` de abajo, `dispatchRefundProcessor` llama al
-        // processor real (Wompi.reverse, etc.) y exige éxito antes de
-        // promover a `completed`. Si el processor no está integrado (la
-        // mayoría de las tiendas hoy), el refund queda en estado
-        // `pending_approval` para intervención manual del operador —
-        // exactamente la semántica que el comentario en `:428-431` describía
-        // pero nunca implementó. Para canales directos (cash, bank_transfer,
-        // store_credit) la promesa se cumple sincrónicamente en la tx y
-        // queda `completed`. Antes del fix el código usaba `'pending'`,
-        // que NO es un valor válido de `refunds_state_enum` (el enum declara
-        // `requested | pending_approval | approved | processing | completed`)
-        // y provocaba SYS_INTERNAL_001 en `tx.refunds.update()`.
-        const finalState = awaitsReversal ? 'pending_approval' : 'completed';
+        // 6. Mark the refund: `completed` once the money left. A gateway that
+        // has not confirmed yet leaves it `processing`, without a gateway id:
+        // `manuallyResolveRefund` writes the real receipt there.
+        const finalState = moneyReturned ? 'completed' : 'processing';
         const completedRefund = await tx.refunds.update({
           where: { id: refund.id },
           data: {
             state: finalState,
             processed_at: finalState === 'completed' ? new Date() : null,
             updated_at: new Date(),
+            ...(reversal
+              ? {
+                  refund_transaction_id: moneyReturned ? (reversal.refundId ?? null) : null,
+                  gateway_response: (moneyReturned
+                    ? (reversal.gatewayResponse ?? Prisma.JsonNull)
+                    : {
+                        awaiting_gateway: true,
+                        message: reversal.message ?? null,
+                        gateway: reversal.gatewayResponse ?? null,
+                      }) as Prisma.InputJsonValue,
+                }
+              : {}),
           },
           include: {
             refund_items: {
@@ -1915,7 +1957,31 @@ export class RefundFlowService {
         );
 
         return completedRefund;
-      }, { timeout: 20_000, maxWait: 5_000 })
+      }, { timeout: 20_000, maxWait: 5_000 });
+
+    // A unique violation inside the claim window surfaces as a creation
+    // conflict instead of a generic 500.
+    const mapTxError = (error: unknown): never => {
+      if ((error as { code?: string })?.code === 'P2002') {
+        throw new VendixHttpException(
+          ErrorCodes.REF_CREATE_001,
+          `Concurrent refund creation conflict on order #${orderId}`,
+        );
+      }
+      throw error;
+    };
+
+    if (awaitsReversal) {
+      const claimed = await runRefundTx().catch(mapTxError);
+      gatewayClaim = { id: claimed.id };
+      reversal = await this.requestGatewayReversal(
+        { ...order, payments: channelPayments },
+        gatewayClaim,
+        { amount: calculation.total_refund, cash: cashRefund, userId },
+      );
+    }
+
+    return runRefundTx()
       .then(async (completedRefund) => {
         // QUI-1210 S4 — KDS/stock events of the lines the refund cancelled.
         if (afterCancelCommit) {
@@ -1927,64 +1993,14 @@ export class RefundFlowService {
             );
           }
         }
-        // 7. Dispatch the original_payment reversal to the processor BEFORE
-        // emitting refund.completed.
+        // 7. (QUI-1359) The gateway already answered, before this transaction.
         //
-        // refund-gateway-fix (W2-A): la rama vieja emitía un evento async
-        // y dejaba el refund en `pending_approval` para que un listener
-        // del processor lo promoviera a `completed` o rechazara con
-        // `failed`. Ese round-trip dejaba refunds invisibles durante horas
-        // (hasta que el listener reaccionaba) y muchos ni llegaban a
-        // cerrarse cuando el listener no estaba registrado.
-        //
-        // Ahora la rama llama en proceso al processor real
-        // (PaymentGatewayService.reversePaymentWithProcessor) y actualiza
-        // el refund row con el estado terminal (`completed`/`failed`) o
-        // `processing` (cuando la pasarela contestó `pending`). Esto le
-        // devuelve control al usuario sincrónicamente y elimina el estado
-        // limbo para refunds que viajaban por un canal reversible.
-        //
-        // El gate se hace por CANAL EFECTIVO, no por `refund_method` crudo.
-        // Así, `original_payment` sobre `cash` o `bank_transfer` NO entra al
-        // processor (su promesa se cumplió en la tx) y el refund ya está
-        // `completed`. Sobre `gateway` (`wompi`/`paypal`/`stripe`) sí.
-        //
-        // Capturamos `dispatchStatus` para que el bloque de emit de abajo
-        // pueda distinguir los refunds que AÚN no son terminales (no deben
-        // generar `refund.completed` para que la contabilidad no registre
-        // una reversión que todavía no terminó).
-        let dispatchStatus: 'completed' | 'failed' | 'processing' | null = null;
-        if (awaitsReversal) {
-          // FIX refund 500: el processor dispatch es no-bloqueante para el
-          // refund row (que ya está committed). Si falla, NO propagamos el
-          // throw al cliente — el refund sigue válido en `pending_approval`
-          // para intervención manual del operador, y el `SYS_INTERNAL_001`
-          // que el filtro global devolvería solo confundiría al usuario.
-          // Loggeamos el error para diagnóstico. `dispatchRefundProcessor`
-          // ya captura internamente los throws del processor y los traduce
-          // a `status: 'failed'`, así que este catch sólo atrapa bugs en el
-          // dispatch mismo (DB update fallido, etc.).
-          try {
-            const dispatchResult = await this.dispatchRefundProcessor(
-              { ...order, payments: selectRefundableLegs(order.payments) },
-              completedRefund,
-              cashRefund,
-            );
-            dispatchStatus = dispatchResult.status;
-          } catch (err) {
-            this.logger.error(
-              `Refund #${completedRefund.id}: processor dispatch threw — refund stays in 'pending_approval' for manual operator intervention. ${err instanceof Error ? err.message : String(err)}`,
-              err instanceof Error ? err.stack : undefined,
-            );
-          }
-        }
-
         // `refund.completed` reconoce una reversión exitosa, no cualquier
         // estado terminal. Un fallo o pendiente de pasarela no puede generar
         // el asiento bancario de una devolución; los canales no-gateway ya
         // completaron el refund en la transacción.
         const refundCompleted =
-          !awaitsReversal || dispatchStatus === 'completed';
+          !awaitsReversal || reversal?.status === 'completed';
 
         // 8. Emit events after transaction (and processor dispatch) completes
         try {
@@ -2065,7 +2081,7 @@ export class RefundFlowService {
             });
           }
 
-          if (calculation.is_full_refund) {
+          if (refundCompleted && calculation.is_full_refund) {
             this.eventEmitter.emit('order.status_changed', {
               store_id: order.store_id,
               organization_id: order.stores?.organization_id,
@@ -2254,17 +2270,140 @@ export class RefundFlowService {
       // handles the TRANSACTION rejection — `$transaction` itself takes a
       // single callback (its 2nd param is options, NOT a handler), so the
       // mapping MUST live here. Post-commit behavior (resilience guards
-      // above) is untouched. A unique violation inside the claim window
-      // surfaces as a creation conflict instead of a generic 500.
-      (error: unknown) => {
-        if ((error as { code?: string })?.code === 'P2002') {
-          throw new VendixHttpException(
-            ErrorCodes.REF_CREATE_001,
-            `Concurrent refund creation conflict on order #${orderId}`,
-          );
-        }
-        throw error;
-      },
+      // above) is untouched.
+      (error: unknown) =>
+        reversal && gatewayClaim
+          ? this.failGatewayRefundClose(orderId, gatewayClaim.id, reversal, error)
+          : mapTxError(error),
+    );
+  }
+
+  /** QUI-1359 — one gateway refund at a time: the second click never reaches it. */
+  private assertNoGatewayRefundInProgress(
+    refundMethod: string,
+    payments:
+      | ReadonlyArray<{ store_payment_method?: { system_payment_method?: { type: string } | null } | null }>
+      | null
+      | undefined,
+    refunds: ReadonlyArray<{ state: string; refund_method?: string | null }> | null | undefined,
+  ): void {
+    if (refundMethod !== 'original_payment') return;
+    const throughGateway = (payments ?? []).some((p) =>
+      awaitsExternalReversal(refundMethod, p.store_payment_method?.system_payment_method?.type),
+    );
+    const inProgress = (refunds ?? []).some(
+      (r) =>
+        r.refund_method === 'original_payment' &&
+        (r.state === 'processing' || r.state === 'pending_approval'),
+    );
+    if (throughGateway && inProgress) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — rejects, before writing anything, what the gateway cannot return.
+   * Wompi voids the whole payment and takes no amount: asking it for part of the
+   * sale would give the customer all of it.
+   */
+  private assertGatewayCanReturn(
+    payments: ReadonlyArray<{ transaction_id?: string | null; amount?: unknown }>,
+    paymentType: string | null,
+    cashRefund: number,
+  ): void {
+    if (!payments[0]?.transaction_id) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REJECTED_001);
+    }
+    if (
+      paymentType === 'wompi' &&
+      (payments.length > 1 ||
+        Math.round(Number(payments[0].amount ?? 0) * 100) !== Math.round(cashRefund * 100))
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+    }
+  }
+
+  /**
+   * QUI-1359 — asks the gateway for the money of an already claimed refund, with
+   * no transaction open. A rejection leaves the refund `failed` (it frees the
+   * ceiling, so it can be retried) and nothing else moved: payment, order and
+   * stock are still as they were.
+   */
+  private async requestGatewayReversal(
+    order: any,
+    refund: { id: number },
+    request: { amount: number; cash: number; userId?: number | null },
+  ): Promise<GatewayReversalOutcome> {
+    const outcome = await this.dispatchRefundProcessor(order, refund, request.cash, {
+      deferClose: true,
+    });
+    if (outcome.status !== 'failed') return outcome;
+    try {
+      await this.orderHistoryService?.record(this.prisma, {
+        orderId: order.id,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id ?? null,
+        type: 'refund_resolved',
+        paymentId: order.payments?.[0]?.id ?? null,
+        amount: request.amount.toString(),
+        actorUserId: request.userId ?? undefined,
+        payload: {
+          refund_id: refund.id,
+          target_state: 'failed',
+          resolution_notes: outcome.message ?? null,
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Refund #${refund.id}: rejection could not be written to the order history: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const base = ErrorCodes.REFUND_GATEWAY_REJECTED_001.devMessage;
+    throw new VendixHttpException(
+      ErrorCodes.REFUND_GATEWAY_REJECTED_001,
+      outcome.message ? `${base} Motivo: ${outcome.message}` : base,
+      { refund_id: refund.id },
+    );
+  }
+
+  /**
+   * QUI-1359 — the gateway did not reject the refund but the close rolled back.
+   * The refund stays `processing` (nobody can ask for the money twice) and says
+   * what the gateway answered, so a person can close it.
+   */
+  private async failGatewayRefundClose(
+    orderId: number,
+    refundId: number,
+    reversal: GatewayReversalOutcome,
+    cause: unknown,
+  ): Promise<never> {
+    this.logger.error(
+      `Refund #${refundId} (order #${orderId}): gateway answered '${reversal.status}' but the refund could not be closed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      cause instanceof Error ? cause.stack : undefined,
+    );
+    try {
+      await this.prisma.refunds.update({
+        where: { id: refundId },
+        data: {
+          gateway_response: {
+            awaiting_gateway: reversal.status !== 'completed',
+            gateway_reversed: reversal.status === 'completed',
+            message: reversal.message ?? null,
+            gateway_refund_id: reversal.refundId ?? null,
+            gateway: reversal.gatewayResponse ?? null,
+          } as Prisma.InputJsonValue,
+          updated_at: new Date(),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Refund #${refundId}: gateway answer could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    throw new VendixHttpException(
+      ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001,
+      undefined,
+      { refund_id: refundId },
     );
   }
 
@@ -2657,7 +2796,9 @@ export class RefundFlowService {
     order: any,
     completedRefund: any,
     amount: number,
-  ): Promise<{ status: 'completed' | 'failed' | 'processing'; message?: string }> {
+    /** QUI-1359 — only a rejection is saved here; the caller closes the rest. */
+    options: { deferClose?: boolean } = {},
+  ): Promise<GatewayReversalOutcome> {
     // Step 2 follow-up: `partially_refunded` stays in play so a second
     // `original_payment` gateway refund still auto-dispatches instead of
     // parking as manual `processing`.
@@ -2748,6 +2889,14 @@ export class RefundFlowService {
       pending: refunds_state_enum.processing,
     };
     const newState = REFUND_STATE[result.status] ?? refunds_state_enum.processing;
+    if (options.deferClose && newState !== refunds_state_enum.failed) {
+      return {
+        status: newState === refunds_state_enum.completed ? 'completed' : 'processing',
+        message: result.message,
+        refundId: result.refundId,
+        gatewayResponse: result.gatewayResponse,
+      };
+    }
 
     // Persistimos el resultado en el refund row ya committed.
     // `refund_transaction_id` lleva el id que la pasarela devolvió

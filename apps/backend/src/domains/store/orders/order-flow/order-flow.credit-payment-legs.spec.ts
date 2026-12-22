@@ -218,6 +218,7 @@ function build(overrides: Record<string, unknown> = {}) {
     refundSale: (amount: number, full = false, method = 'cash'): Promise<any> => {
       prisma.refunds = {
         create: jest.fn(async ({ data }: any) => ({ id: 800, ...data })),
+        findFirst: jest.fn(async () => ({ id: 800 })),
         update: jest.fn(async ({ data }: any) => ({ id: 800, ...data, refund_items: [] })),
       };
       prisma.ar_payments ??= { findFirst: jest.fn(async () => null) };

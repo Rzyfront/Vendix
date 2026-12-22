@@ -1301,9 +1301,9 @@ describe('RefundFlowService — refund overhaul invariants', () => {
    * user reported: "Procesar Reembolso no ejecuta acción, muestra icono
    * de bloqueo".
    *
-   * Both fixes below ensure the user gets a normal 200 + refund row in
-   * `pending` (per the original_payment contract), even if a downstream
-   * step throws after the transaction commits.
+   * The user gets a normal 200 even if a downstream step throws after the
+   * refund was closed. A gateway rejection does reach the user (QUI-1359,
+   * `refund-original-wompi.spec.ts`).
    */
 
   /**
@@ -1321,6 +1321,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         {
           id: 100,
           state: 'succeeded',
+          amount: 3800,
           transaction_id: 'tx-123',
           store_payment_method: {
             state: 'enabled',
@@ -1345,11 +1346,15 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       default_location_id: null,
       organization_id: 1,
     });
-    mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'pending' });
+    mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'processing' });
+    mockPrisma.refunds.findFirst.mockResolvedValue({ id: 999 });
     mockPrisma.refunds.update.mockResolvedValue({
       id: 999,
-      state: 'pending_approval',
+      state: 'completed',
       refund_items: [],
+    });
+    paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
+      success: true, status: 'succeeded', amount: 3800,
     });
     mockPrisma.order_items.findMany.mockResolvedValue([]);
     mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
@@ -1360,32 +1365,19 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   }
 
   describe('createRefund resilience (regression for refund 500 bug)', () => {
-    it('does NOT throw when dispatchRefundProcessor fails for original_payment', async () => {
-      // Repro: the post-transaction processor step throws. The transaction
-      // is already committed, so the refund row exists; the user must
-      // get a normal 200 response and the operator must see the row in
-      // `pending` to close it manually.
+    it('does NOT throw when every event emit fails after the gateway returned the money', async () => {
       setupFinishedOrderWithSucceededPayment();
-
-      // Force the processor emit to throw synchronously by making the
-      // EventEmitter2 emit raise on the listener. The wrapping
-      // try/catch in `dispatchRefundProcessor` already covers its own
-      // emit; the outer catch on the caller covers anything else
-      // (e.g. upstream accessors before the emit).
       eventEmitter.emit.mockImplementation(() => {
-        throw new Error('processor offline');
+        throw new Error('listener offline');
       });
 
-      const dto = {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      };
-
-      // The promise must resolve, not reject.
       await expect(
-        service.createRefund(3830, dto as any),
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        } as any),
       ).resolves.toBeDefined();
     });
 
@@ -1581,10 +1573,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         paymentGatewayService.reversePaymentWithProcessor,
       ).toHaveBeenCalledWith('tx-123', 3800);
 
-      // 2. Refund row actualizado al estado terminal correcto (segundo
-      // update, fuera de la tx). El primer update (dentro de la tx) lo
-      // dejó en `pending_approval`; el segundo lo promovió a
-      // `completed` con `refund_transaction_id` y `processed_at`.
+      // 2. Refund row cerrado como `completed` con el id de la pasarela.
       const updates = mockPrisma.refunds.update.mock.calls.filter(
         ([args]) => args?.where?.id === 999,
       );
@@ -1626,8 +1615,8 @@ describe('RefundFlowService — refund overhaul invariants', () => {
    *
    *   A. processor responde `succeeded` → refund row `completed`,
    *      refund.completed emitido con payload canónico.
-   *   B. processor responde `failed`   → refund row `failed`,
-   *      refund.completed NO emitido (no hubo reversión exitosa).
+   *   B. processor responde `failed`   → refund row `failed`, error al
+   *      usuario, pago y orden intactos, refund.completed NO emitido.
    *   C. processor responde `pending`  → refund row `processing`,
    *      refund.completed NO emitido (la pasarela sigue trabajando).
    *   D. canal no-gateway (cash)       → processor NO se llama,
@@ -1696,7 +1685,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(refundCompletedEvents[0][1]).toHaveProperty('user_id');
     });
 
-    it('CAMINO B: processor responde failed → state=failed y NO emite refund.completed', async () => {
+    it('CAMINO B: processor responde failed → state=failed, avisa el rechazo y NO mueve pago ni orden', async () => {
       setupFinishedOrderWithSucceededPayment();
       paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
         success: false,
@@ -1708,12 +1697,16 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
       eventEmitter.emit.mockClear();
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      } as any);
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
+      expect(mockPrisma.payments.update).not.toHaveBeenCalled();
+      expect(mockPrisma.orders.update).not.toHaveBeenCalled();
 
       // 1. state actualizado a 'failed'.
       const updates = mockPrisma.refunds.update.mock.calls.filter(
@@ -1740,12 +1733,14 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         new Error('gateway unavailable'),
       );
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      });
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_REJECTED_001' });
 
       expect(
         paymentGatewayService.reversePaymentWithProcessor,
@@ -1767,27 +1762,25 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       ).toHaveLength(0);
     });
 
-    it('dispatch no puede persistir resultado → NO emite refund.completed', async () => {
+    it('la pasarela devolvió pero no se puede cerrar → lo avisa y NO emite refund.completed', async () => {
       setupFinishedOrderWithSucceededPayment();
       paymentGatewayService.reversePaymentWithProcessor.mockResolvedValue({
         success: true,
         status: 'succeeded',
         amount: 3800,
       });
-      mockPrisma.refunds.update
-        .mockResolvedValueOnce({
-          id: 999,
-          state: 'pending_approval',
-          refund_items: [],
-        })
-        .mockRejectedValueOnce(new Error('refund update unavailable'));
+      mockPrisma.refunds.update.mockRejectedValueOnce(
+        new Error('refund update unavailable'),
+      );
 
-      await service.createRefund(3830, {
-        items: [],
-        include_shipping: false,
-        refund_method: 'original_payment',
-        reason: 'test',
-      });
+      await expect(
+        service.createRefund(3830, {
+          items: [],
+          include_shipping: false,
+          refund_method: 'original_payment',
+          reason: 'test',
+        }),
+      ).rejects.toMatchObject({ errorCode: 'REFUND_GATEWAY_NOT_CLOSED_001' });
 
       expect(
         paymentGatewayService.reversePaymentWithProcessor,

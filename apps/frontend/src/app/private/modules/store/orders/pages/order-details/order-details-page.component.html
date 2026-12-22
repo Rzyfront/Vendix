@@ -2885,6 +2885,24 @@
                         La pasarela no devolvió este dinero. Devuélvelo a mano al cliente y luego pulsa «Resolver manualmente».
                       </p>
                     }
+                    @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-awaiting-gateway"
+                      >
+                        La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente».
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.gateway_reversed) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-gateway-reversed"
+                      >
+                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» como completado y revisa el inventario de los productos devueltos.
+                      </p>
+                    }
                     @if (refund.reason) {
                       <p class="text-xs text-gray-500 mb-1">
                         {{ refund.reason }}
@@ -5019,7 +5037,7 @@
         [order]="orderData"
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
-        (refundSubmitted)="onRefundSubmitted()"
+        (refundSubmitted)="onRefundSubmitted($event)"
       />
     }
 

@@ -5,6 +5,7 @@ import {
   WompiEnvironment,
   WompiCreateTransactionRequest,
   WompiTransactionResponse,
+  WompiVoidResponse,
   WompiMerchantResponse,
   WompiFinancialInstitution,
   WompiWebhookEvent,
@@ -167,8 +168,8 @@ export class WompiClient {
   async voidTransaction(
     transactionId: string,
     idempotencyKey?: string,
-  ): Promise<WompiTransactionResponse> {
-    return this.request<WompiTransactionResponse>(
+  ): Promise<WompiVoidResponse> {
+    return this.request<WompiVoidResponse>(
       'POST',
       `/transactions/${transactionId}/void`,
       { idempotencyKey },

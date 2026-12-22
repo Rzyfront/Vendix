@@ -2869,6 +2869,31 @@ export const ErrorCodes = {
     devMessage:
       'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   },
+  // QUI-1359 — devolución por «Pago original» a través de la pasarela.
+  REFUND_GATEWAY_FULL_ONLY_001: {
+    code: 'REFUND_GATEWAY_FULL_ONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_REJECTED_001: {
+    code: 'REFUND_GATEWAY_REJECTED_001',
+    httpStatus: 409,
+    devMessage:
+      'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  },
+  REFUND_GATEWAY_IN_PROGRESS_001: {
+    code: 'REFUND_GATEWAY_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  },
+  REFUND_GATEWAY_NOT_CLOSED_001: {
+    code: 'REFUND_GATEWAY_NOT_CLOSED_001',
+    httpStatus: 409,
+    devMessage:
+      'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
     httpStatus: 409,

@@ -5994,9 +5994,15 @@ export class OrderDetailsPageComponent {
     void this.router.navigate(['/admin/help/support']);
   }
 
-  onRefundSubmitted(): void {
+  onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
-    this.toastService.success('Reembolso procesado exitosamente');
+    if (state === 'processing') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else {
+      this.toastService.success('Reembolso procesado exitosamente');
+    }
     this.loadData();
   }
 
