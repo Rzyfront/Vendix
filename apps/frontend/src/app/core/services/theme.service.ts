@@ -501,6 +501,8 @@ export class ThemeService {
 
     const textSecondary = readable(inline('--color-text-secondary'), 4.5);
     const textMuted = readable(inline('--color-text-muted'), 4.5);
+    // Fondo de los campos de solo lectura: el mismo 12 % de `--vx-field-off`.
+    const fieldOff = ColorUtils.mixColors(surfaces[0], text, 0.12);
     this.setCssVariables({
       '--readable-primary-text': readable(primary, 4.5, [...surfaces, ...tinted]),
       '--readable-primary-edge': readable(primary, 3),
@@ -509,6 +511,7 @@ export class ThemeService {
       '--readable-on-secondary': labelOn(secondary, inline('--color-text-on-secondary') ?? '#FFFFFF'),
       '--readable-text-secondary': textSecondary,
       '--readable-text-secondary-rgb': this.hexToRgbString(textSecondary),
+      '--readable-text-on-off': readable(inline('--color-text-secondary'), 4.5, [fieldOff]),
       '--readable-text-muted': textMuted,
       '--readable-text-muted-rgb': this.hexToRgbString(textMuted),
     });

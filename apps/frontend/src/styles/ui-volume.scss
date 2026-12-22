@@ -67,6 +67,8 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
     inset 0 5px 6px -4px rgb(15 23 42 / 0.204), inset 0 0 5px rgb(15 23 42 / 0.084);
   /* Deshabilitado y solo lectura: distinto de la tarjeta y del lienzo, sin línea. */
   --vx-field-off: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-surface));
+  /* El gris de ayuda sobre ese fondo, calculado por ThemeService (4.5:1). */
+  --vx-field-off-text: var(--readable-text-on-off, color-mix(in srgb, var(--color-text-secondary) 50%, var(--color-text-primary)));
 
   /* Niveles de sección. */
   --vx-section-shadow: 0 1px 2px rgb(15 23 42 / 0.048), 0 3px 10px -3px rgb(15 23 42 / 0.108);
@@ -247,7 +249,8 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
 #{$soft} .inputsearch-wrapper.inputsearch-wrapper-disabled {
   --color-background: var(--vx-field-off);
   --color-surface: var(--vx-field-off);
-  --color-text-muted: var(--color-text-secondary);
+  --color-text-muted: var(--vx-field-off-text);
+  --color-text-secondary: var(--vx-field-off-text);
   box-shadow: none;
 }
 
@@ -486,9 +489,12 @@ $box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surf
 }
 
 /* Divisiones: la línea se vuelve transparente (conserva su píxel) y la reemplaza
-   una penumbra. Solo cajas de estructura; las filas de tabla siguen igual. */
+   una penumbra. Solo cajas de estructura; las filas de tabla siguen igual. Un
+   separador vacío no tiene alto donde dibujarla: conserva su línea fina. La primera
+   o última fila que pide no llevar línea tampoco lleva penumbra. */
+$ends: ':not(:where(:first-child:is([class~="first:border-0"], [class~="first:border-t-0"]), :last-child:is([class~="last:border-0"], [class~="last:border-b-0"])))';
 $line: ':where(.border-border, .border-gray-100, .border-gray-200, .border-slate-100, .border-slate-200, [class~="border-[var(--color-border)]"], [class~="border-border/40"], [class~="border-border/50"], [class~="border-border/60"])';
-$block: ':where(div, header, footer, section, nav):not(.border, .border-2, [class*="rounded"], [class*="border-l"], [class*="border-r-"], [class*="border-dashed"])';
+$block: ':where(div, header, footer, section, nav):not(.border, .border-2, [class*="rounded"], [class*="border-l"], [class*="border-r-"], [class*="border-dashed"], :empty)#{$ends}';
 
 #{$soft} #{$block}#{$line}.border-b {
   border-bottom-color: transparent;

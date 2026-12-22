@@ -237,7 +237,7 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
         const page =
           '<input class="vx-field border border-border"><button class="border border-border"></button>' +
           '<div class="bg-surface border border-border rounded-xl"></div>' +
-          '<div class="border-b border-border"></div><button class="vx-switch"><span></span></button>';
+          '<div class="border-b border-border">x</div><button class="vx-switch"><span></span></button>';
         host.innerHTML = page;
         const shape = () =>
           Array.from(host.children).map((element) => ({
@@ -262,6 +262,73 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
           expect(shadow).not.toMatch(/0px 0px 0px [1-9]/);
         });
       });
+    }
+
+    for (const mode of ['light', 'dark'] as const) {
+      it(`${mode}: un separador vacío conserva la línea fina de producción`, () => {
+        service.applyMode(mode, false);
+        host.innerHTML =
+          '<div role="separator" class="my-1 border-t border-border"></div>' +
+          '<div class="border-b border-border"><!-- nada --></div>';
+        const lines = () =>
+          Array.from(host.children).map((e) => {
+            const style = getComputedStyle(e);
+            return [style.borderTopColor, style.borderTopWidth, style.borderBottomColor, style.borderBottomWidth];
+          });
+        const on = lines();
+        root.setAttribute('data-ui-volume', 'off');
+
+        expect(on).toEqual(lines());
+        expect(on[0][0]).not.toBe('rgba(0, 0, 0, 0)');
+        expect(on[0][1]).toBe('1px');
+      });
+
+      it(`${mode}: la primera o última fila sin línea tampoco lleva sombra de división`, () => {
+        service.applyMode(mode, false);
+        const list = (row: string) => `<section>${`<div class="${row} border-border">x</div>`.repeat(3)}</section>`;
+        host.innerHTML =
+          ['border-b last:border-b-0', 'border-b last:border-0', 'border-t first:border-t-0', 'border-t first:border-0', 'border-b']
+            .map(list)
+            .join('');
+        const plain = Array.from(host.children).map((section) =>
+          Array.from(section.children).map((row) => getComputedStyle(row).boxShadow === 'none'),
+        );
+
+        expect(plain).toEqual([
+          [false, false, true],
+          [false, false, true],
+          [true, false, false],
+          [true, false, false],
+          [false, false, false],
+        ]);
+      });
+
+      for (const secondary of ['#94A3B8', '#CBD5E1', '#475569']) {
+        it(`${mode}: la ayuda ${secondary} de un campo de solo lectura se lee`, async () => {
+          service.applyMode(mode, false);
+          const brand = branding('#2ECC71');
+          (brand.colors as unknown as { text: { secondary: string } }).text.secondary = secondary;
+          await service.applyBranding(brand);
+          host.innerHTML =
+            '<input class="vx-field border border-border bg-[var(--color-background)]" placeholder="Ayuda" readonly>';
+          // El lienzo resuelve `color-mix()`, que el estilo computado deja como `color(srgb …)`.
+          const hex = (color: string) => {
+            const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+            canvas.fillStyle = color;
+            canvas.fillRect(0, 0, 1, 1);
+            const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data);
+            return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+          };
+          const input = host.firstElementChild as Element;
+
+          expect(
+            ColorUtils.contrastRatio(
+              hex(getComputedStyle(input, '::placeholder').color),
+              hex(getComputedStyle(input).backgroundColor),
+            ),
+          ).toBeGreaterThanOrEqual(4.5);
+        });
+      }
     }
 
     it('el interruptor hecho con casilla lleva raya apagado y visto encendido', () => {
