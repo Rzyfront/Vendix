@@ -3537,6 +3537,23 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         const view = await service.findOne(83);
         expect((view.order as any).has_settled_payment).toBe(true);
       });
+
+      it('QUI-1343: expone el saldo por cobrar según los pagos liquidados', async () => {
+        const viewWith = async (payments: unknown[]) => {
+          (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+            ...findOneRow(),
+            paid_at: new Date(),
+            order: { ...findOneRow().order, grand_total: 50000, payments },
+          });
+          return (await service.findOne(83)).order as any;
+        };
+        const pay = (state: string, amount: number, withheld_amount = 0) => ({ state, amount, withheld_amount });
+        expect((await viewWith([pay('succeeded', 50000)])).balance_due).toBe(0);
+        expect((await viewWith([pay('succeeded', 48000, 2000)])).balance_due).toBe(0);
+        // Productos agregados después del pago: manda el saldo, no `paid_at`.
+        expect((await viewWith([pay('succeeded', 35000)])).balance_due).toBe(15000);
+        expect((await viewWith([pay('pending', 50000)])).balance_due).toBe(50000);
+      });
     });
 
     it('cancelOrderItem es idempotente: el segundo llamado ve cancelled_at y no reescribe', async () => {

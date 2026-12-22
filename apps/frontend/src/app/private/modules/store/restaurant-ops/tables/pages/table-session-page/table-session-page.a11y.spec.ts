@@ -29,6 +29,7 @@ import type { TableSession, TableSessionOrderItem } from '../../interfaces';
  */
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
+  let settings: ReturnType<typeof signal<unknown>>;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
     id,
@@ -74,6 +75,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   });
 
   beforeEach(async () => {
+    settings = signal<unknown>(null);
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
     api.getFloorMap.and.returnValue(of([]));
@@ -91,7 +93,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
-        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
@@ -171,6 +173,36 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(add).toBeDefined();
     expect(accessibleName(add)).toBe('Agregar producto');
     expect(fixture.nativeElement.textContent).not.toContain('Agregar items');
+  });
+
+  it('QUI-1343: pagada, «Cobrar» de la barra móvil queda deshabilitado con el motivo visible; con saldo se habilita', async () => {
+    settings.set({ restaurant: { enable_table_checkout: true } });
+    const base = session([item(1, true)]);
+    const show = async (balance_due: number) => {
+      fixture.componentInstance.session.set({
+        ...base, paid_at: '2026-12-22T14:00:00Z',
+        order: { ...base.order!, has_settled_payment: true, balance_due },
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return {
+        pay: buttons('app-button.session-cta__primary')[0],
+        text: fixture.nativeElement.textContent as string,
+        note: fixture.nativeElement.querySelector('.session-cta__note')?.textContent,
+      };
+    };
+
+    const paid = await show(0);
+    expect(paid.pay.disabled).toBeTrue();
+    expect(paid.note).toBe('La cuenta ya está pagada');
+    expect(paid.text).toContain('Pagada');
+    expect(paid.text).not.toContain('Falta por cobrar');
+
+    const owing = await show(5000);
+    expect(owing.pay.disabled).toBeFalse();
+    expect(owing.note).toBeUndefined();
+    expect(owing.text).toContain('Falta por cobrar');
+    expect(owing.text).toContain('Pago pendiente');
   });
 
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {

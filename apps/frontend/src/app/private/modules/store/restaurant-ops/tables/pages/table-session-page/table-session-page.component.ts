@@ -119,6 +119,8 @@ interface SecondaryAction {
   label: string;
   icon: string;
   disabled?: boolean;
+  /** Motivo visible cuando está deshabilitada. */
+  disabledReason?: string;
   danger?: boolean;
 }
 
@@ -205,6 +207,8 @@ export class TableSessionPageComponent implements OnInit {
   /** Null until the order detail proves the closed check has no financial blockers. */
   readonly reassignmentEvidence = signal<TableOrderReassignmentEvidence | null>(null);
   readonly reassignmentFloorLoaded = signal(false);
+  /** QUI-1343 — todas las cuentas de la división activa están pagadas. */
+  readonly financialSplitSettled = signal(false);
   readonly splitRefreshKey = signal(0);
   readonly isPayOpen = signal(false);
   readonly isAssignCustomerOpen = signal(false);
@@ -525,6 +529,31 @@ export class TableSessionPageComponent implements OnInit {
     return !!session?.paid_at || (session != null && this.paidFromSseSessionId() === session.id);
   });
 
+  readonly accountPaidReason = 'La cuenta ya está pagada';
+
+  /**
+   * QUI-1343 — no queda nada por cobrar. Manda el SALDO, no `paid_at`: esa marca
+   * queda puesta aunque después se agreguen productos. Dividida, cuando todas
+   * sus cuentas están pagadas.
+   */
+  readonly isAccountSettled = computed(() => {
+    if (this.hasFinancialSplit()) return this.financialSplitSettled();
+    const order = this.session()?.order;
+    if (order?.balance_due == null) return this.isPaid();
+    return order.has_settled_payment === true && order.balance_due <= 0.01;
+  });
+
+  /** Lo que falta cuando la cuenta ya tiene pagos; 0 si no aplica. */
+  readonly pendingBalance = computed(() => {
+    const order = this.session()?.order;
+    if (this.hasFinancialSplit() || !order?.has_settled_payment) return 0;
+    const due = order.balance_due ?? 0;
+    return due > 0.01 ? due : 0;
+  });
+
+  /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
+  readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
   /** Conservative UI gate; the backend re-reads all evidence under lock. */
   readonly canReassignClosedOrder = computed(() => {
     const session = this.session();
@@ -747,21 +776,27 @@ export class TableSessionPageComponent implements OnInit {
         : [];
     }
     const actions: SecondaryAction[] = [];
+    const settled = this.isAccountSettled();
+    const paidReason = settled ? this.accountPaidReason : undefined;
 
     if (this.checkoutEnabled()) {
       const split = this.hasFinancialSplit();
+      // «Ver cuentas» sigue disponible en una división ya pagada.
+      const splitBlocked = settled && !split;
       actions.push(
         {
           id: 'pay',
           label: split ? 'Cobrar cuentas' : 'Cobrar',
           icon: 'credit-card',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || settled,
+          disabledReason: paidReason,
         },
         {
           id: 'split',
           label: split ? 'Ver cuentas' : 'Dividir cuenta',
           icon: 'split',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || splitBlocked,
+          disabledReason: splitBlocked ? paidReason : undefined,
         },
       );
     }
@@ -772,7 +807,8 @@ export class TableSessionPageComponent implements OnInit {
         id: 'room-charge',
         label: 'Cargar a habitación',
         icon: 'bed-double',
-        disabled: this.items().length === 0 || this.hasFinancialSplit(),
+        disabled: this.items().length === 0 || this.hasFinancialSplit() || settled,
+        disabledReason: paidReason,
       });
     }
 
@@ -821,7 +857,27 @@ export class TableSessionPageComponent implements OnInit {
       if (event.data.table_session_id !== sessionId) return;
       untracked(() => {
         this.paidFromSseSessionId.set(sessionId);
+        // QUI-1343 — el aviso solo sale con la cuenta saldada: «Cobrar» se
+        // apaga ya, sin esperar la recarga que trae los valores exactos.
+        this.session.update((s) =>
+          s?.id === sessionId && s.order
+            ? { ...s, order: { ...s.order, has_settled_payment: true, balance_due: 0 } }
+            : s,
+        );
         this.loadSession(sessionId, { silent: true });
+      });
+    });
+
+    // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro.
+    effect(() => {
+      if (!this.isAccountSettled() || this.hasFinancialSplit()) return;
+      untracked(() => {
+        if (this.isPaying() || this.isChargingRoom()) return;
+        if (!this.isPayOpen() && !this.isSplitOpen() && !this.isRoomChargeOpen()) return;
+        this.isPayOpen.set(false);
+        this.isSplitOpen.set(false);
+        this.isRoomChargeOpen.set(false);
+        this.toastService.warning(this.accountPaidReason);
       });
     });
   }
@@ -1729,11 +1785,19 @@ export class TableSessionPageComponent implements OnInit {
       this.toastService.error('Agrega al menos un ítem antes de dividir');
       return;
     }
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isSplitOpen.set(true);
   }
 
   onFinancialSplitLoaded(result: SplitResult | null): void {
     const active = !!result?.split_group_id;
+    const payable = (result?.accounts ?? []).filter((account) => account.role !== 'paid_original');
+    this.financialSplitSettled.set(
+      active && payable.length > 0 && payable.every((account) => account.payment_state === 'paid'),
+    );
     this.hasFinancialSplit.set(active);
     this.financialSplitAccountCount.set(
       active ? (result?.accounts?.length ?? 0) + (result?.retained_account ? 1 : 0) : null,
@@ -1947,7 +2011,12 @@ export class TableSessionPageComponent implements OnInit {
         this.openSplit();
         return;
       case 'room-charge':
-        if (this.canChargeToRoom() && this.items().length > 0 && !this.hasFinancialSplit()) {
+        if (
+          this.canChargeToRoom() &&
+          this.items().length > 0 &&
+          !this.hasFinancialSplit() &&
+          !this.isAccountSettled()
+        ) {
           this.isRoomChargeOpen.set(true);
         }
         return;
@@ -2068,6 +2137,10 @@ export class TableSessionPageComponent implements OnInit {
   // ── Checkout (cobro) ───────────────────────────────────────────────────
 
   openPay(): void {
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     if (this.hasFinancialSplit()) {
       this.isSplitOpen.set(true);
       return;
@@ -2087,6 +2160,11 @@ export class TableSessionPageComponent implements OnInit {
     if (this.hasFinancialSplit()) { this.isSplitOpen.set(true); return; }
     const sessionId = this.session()?.id;
     if (!sessionId || this.isClosed()) return;
+    if (this.isAccountSettled()) {
+      this.isPayOpen.set(false);
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isPaying.set(true);
     this.tablesService
       .payTableSession({
@@ -2127,6 +2205,8 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             this.describeAddOrPayError(err, 'Error al procesar el cobro'),
           );
+          // Otro equipo pudo cobrar primero: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
         },
       });
   }
@@ -2256,7 +2336,7 @@ export class TableSessionPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Cerrar mesa',
-        message: this.isPaid()
+        message: this.isPaid() && this.pendingBalance() === 0
           ? '¿Cerrar la mesa? La cuenta ya está pagada; los cobros registrados se conservarán.'
           : '¿Cerrar la mesa? La cuenta seguirá activa para ser cobrada después.',
         confirmText: 'Cerrar mesa',

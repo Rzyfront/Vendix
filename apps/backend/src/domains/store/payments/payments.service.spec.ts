@@ -2925,8 +2925,9 @@ describe('PaymentsService', () => {
           }),
           update: jest.fn(),
         },
-        payments: { findFirst: jest.fn(), create: jest.fn() },
+        payments: { findMany: jest.fn(), create: jest.fn() },
         orders: { update: jest.fn() },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 5 }]),
       };
       let caught: any;
       try {
@@ -2937,7 +2938,7 @@ describe('PaymentsService', () => {
 
       expect(caught).toBeInstanceOf(VendixHttpException);
       expect(caught.errorCode).toBe('SPLIT_ACCOUNT_LOCKED');
-      expect(tx.payments.findFirst).not.toHaveBeenCalled();
+      expect(tx.payments.findMany).not.toHaveBeenCalled();
       expect(tx.orders.update).not.toHaveBeenCalled();
       expect(tx.table_sessions.update).not.toHaveBeenCalled();
     });
@@ -2974,8 +2975,9 @@ describe('PaymentsService', () => {
         // el arrange muere con "Cannot read properties of undefined" antes de
         // llegar al contrato que el test bloquea.
         payments: {
-          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([]),
         },
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 1001 }]),
         orders: {
           update: jest.fn().mockImplementation((args: any) =>
             Promise.resolve({
@@ -3097,10 +3099,10 @@ describe('PaymentsService', () => {
       const { tx, posUser } = arrangeCashSale();
 
       // Pre-existing shim gap (QUI-704): `buildTx` predates the
-      // second-charge guard (`tx.payments.findFirst`), so the shim has
+      // second-charge guard (`tx.payments.findMany`), so the shim has
       // no `payments` client. Scoped to THIS test only (contract:
       // solo el test nuevo) — no `succeeded` payment, close-out proceeds.
-      tx.payments = { findFirst: jest.fn().mockResolvedValue(null) };
+      tx.payments = { findMany: jest.fn().mockResolvedValue([]) };
       // The draft order holds one active line ($10.000) and one line the
       // waiter cancelled earlier. Prisma scoping means `findMany` only
       // resolves what the `where` allows — the cancelled row must never
@@ -7499,37 +7501,92 @@ describe('PaymentsService', () => {
       expect(tx.cash_register_movements.create).not.toHaveBeenCalled();
     });
 
-    it('mesa con cobro previo rechaza 409 POS_TABLE_SESSION_ALREADY_CHARGED sin crear filas (QUI-704)', async () => {
-      // Sin espía de orden: la guarda vive en el
-      // `applyPosPaymentToTableSession` real, que corre ANTES de crear los
-      // tramos dentro de la misma transacción.
-      const { tx } = arrangeMultiLegSale(null, false);
+    /** Mesa cuya orden de 100.000 ya tiene `paid` liquidado, por el camino real. */
+    const arrangeTableWithPrior = (paid: number, order: any = {}) => {
+      const arranged = arrangeMultiLegSale(null, false);
+      const { tx, createdPayments } = arranged;
+      const calls: string[] = [];
+      tx.$queryRaw = jest.fn(async () => { calls.push('lock'); return [{ id: 4242 }]; });
       tx.table_sessions.findUnique.mockResolvedValue({
-        id: 99,
-        store_id: 1,
-        order_id: 4242,
-        closed_at: null,
-        order: { id: 4242, store_id: 1 },
+        id: 99, store_id: 1, order_id: 4242, closed_at: null,
+        order: { id: 4242, store_id: 1, grand_total: new Prisma.Decimal(100000), ...order },
       });
-      tx.payments.findFirst.mockResolvedValue({
-        id: 5,
-        transaction_id: 'txn_previo',
-        amount: new Prisma.Decimal(100000),
+      tx.payments.findMany = jest.fn(async ({ where }: any) => {
+        if (where?.state?.in && !where.id) calls.push('payments');
+        return [
+          ...(paid > 0
+            ? [{ id: 5, state: 'succeeded', amount: new Prisma.Decimal(paid), withheld_amount: new Prisma.Decimal(0) }]
+            : []),
+          ...createdPayments,
+        ].filter((row: any) => row.id !== where?.id?.not);
       });
+      return { ...arranged, calls };
+    };
+
+    it('mesa sin saldo rechaza 409 POS_TABLE_SESSION_ALREADY_CHARGED sin crear filas (QUI-704, QUI-1343)', async () => {
+      const { tx, calls } = arrangeTableWithPrior(100000);
 
       const error = await service
-        .processPosPayment(
-          buildMultiDto({ table_session_id: 99 }),
-          posUser,
-        )
+        .processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser)
         .catch((caught) => caught);
 
-      expect(error).toMatchObject({
-        errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
-      });
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED' });
       expect(error.getStatus()).toBe(409);
       expect(tx.payments.create).not.toHaveBeenCalled();
       expect(tx.orders.update).not.toHaveBeenCalled();
+      // El bloqueo de la orden va antes de leer los pagos: el segundo equipo
+      // espera y ve el pago del primero.
+      expect(calls.slice(0, 2)).toEqual(['lock', 'payments']);
+    });
+
+    it('QUI-1343: una orden a crédito con abono no se cobra de contado desde la mesa', async () => {
+      const credit = arrangeTableWithPrior(40000, { payment_form: '2' });
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'ORD_PAY_CREDIT_ORDER_001' });
+      expect(credit.tx.payments.create).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1343: mesa con pago previo y saldo de 40.000', () => {
+      const arrangeBalance = () => {
+        const arranged = arrangeTableWithPrior(60000);
+        const emitFirst = jest.fn();
+        const sessions = (service as any).tableSessionsService;
+        sessions.emitSessionPaid = jest.fn();
+        sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, emitAfterCommit: emitFirst });
+        // La orden ya cuadrada por `applyPosPaymentToTableSession`: 100.000 con 60.000 pagados.
+        jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockResolvedValue({
+          order: arranged.order, hasSerialized: false, promotionsSnapshot: [], appliedPromotions: [],
+          couponInfo: { coupon_id: null, coupon_code: null, discount_amount: 0 },
+          kitchenFire: null, closedSessionId: null, tableSessionOrderId: 4242, tableBalanceDue: 40000,
+        });
+        return { ...arranged, sessions };
+      };
+
+      it('cobra solo lo que falta, da vuelto sobre ese monto y avisa a los demás equipos', async () => {
+        const { tx, sessions } = arrangeBalance();
+        const result: any = await service.processPosPayment(
+          buildMultiDto({
+            table_session_id: 99, payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID, amount_received: 50000,
+          }),
+          posUser,
+        );
+        expect(tx.payments.create).toHaveBeenCalledTimes(1);
+        expect(tx.payments.create.mock.calls[0][0].data).toMatchObject({ amount: 40000, state: 'succeeded' });
+        expect(result.payment.change).toBe(10000);
+        expect(receivedPayloads().map((p) => Number(p.amount))).toEqual([40000]);
+        expect(result.order.status).toBe('finished');
+        expect(sessions.emitSessionPaid).toHaveBeenCalledTimes(1);
+      });
+
+      it('rechaza tramos que suman el total de la cuenta en vez del saldo', async () => {
+        const { tx } = arrangeBalance();
+        await expect(
+          service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+        ).rejects.toMatchObject({ errorCode: 'PAY_MULTI_TENDER_SUM_MISMATCH' });
+        expect(tx.payments.create).not.toHaveBeenCalled();
+      });
     });
 
     it('mesa multimétodo proyecta TODOS los ids del acto y emite una sola vez', async () => {

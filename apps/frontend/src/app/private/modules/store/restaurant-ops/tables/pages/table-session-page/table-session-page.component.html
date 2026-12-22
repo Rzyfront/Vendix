@@ -35,10 +35,16 @@
               class="header-more-item"
               [class.is-danger]="action.danger"
               [disabled]="action.disabled"
+              [attr.title]="action.disabledReason || null"
               (click)="onSecondaryAction(action.id); headerMoreMenu.close()"
             >
               <app-icon [name]="action.icon" [size]="15"></app-icon>
-              {{ action.label }}
+              <span>
+                {{ action.label }}
+                @if (action.disabledReason) {
+                  <small class="action-disabled-reason">{{ action.disabledReason }}</small>
+                }
+              </span>
             </button>
           }
         </app-dropdown>
@@ -107,6 +113,12 @@
                 <span class="totals-label">Total</span>
                 <span class="totals-value">{{ orderTotal() | currency }}</span>
               </div>
+              @if (pendingBalance() > 0) {
+                <div class="totals-row">
+                  <span class="totals-label">Falta por cobrar</span>
+                  <span class="totals-value">{{ pendingBalance() | currency }}</span>
+                </div>
+              }
 
               <div class="per-guest">
                 {{ perGuestAverage() | currency }} por comensal
@@ -125,7 +137,7 @@
                     <app-icon name="split" [size]="12"></app-icon>
                     Cuenta dividida
                   </app-badge>
-                } @else if (isClosed() && isPaid()) {
+                } @else if (isClosed() && isPaid() && pendingBalance() === 0) {
                   <app-badge variant="success" size="sm">
                     <app-icon name="circle-check" [size]="12"></app-icon>
                     Pagada / Cerrada
@@ -135,7 +147,7 @@
                     <app-icon name="clock" [size]="12"></app-icon>
                     Cerrada · pago pendiente
                   </app-badge>
-                } @else if (isPaid()) {
+                } @else if (isPaid() && pendingBalance() === 0) {
                   <app-badge variant="info" size="sm">
                     <app-icon name="circle-check" [size]="12"></app-icon>
                     Pagada
@@ -805,6 +817,9 @@
   <!-- Mobile sticky-cta: open check actions or closed-check reassignment. -->
   @if (session() && !isClosed()) {
     <div class="session-cta">
+      @if (checkoutEnabled() && isAccountSettled()) {
+        <p class="session-cta__note">{{ accountPaidReason }}</p>
+      }
       <app-button
         class="session-cta__more"
         variant="ghost"
@@ -837,7 +852,8 @@
           size="md"
           customClasses="!h-11"
           [fullWidth]="true"
-          [disabled]="items().length === 0"
+          [disabled]="items().length === 0 || isAccountSettled()"
+          [attr.title]="isAccountSettled() ? accountPaidReason : null"
           (clicked)="openPay()"
         >
           <app-icon slot="icon" name="credit-card" [size]="15"></app-icon>
@@ -877,7 +893,12 @@
           (click)="onSecondaryAction(action.id)"
         >
           <app-icon [name]="action.icon" [size]="16"></app-icon>
-          {{ action.label }}
+          <span>
+            {{ action.label }}
+            @if (action.disabledReason) {
+              <small class="action-disabled-reason">{{ action.disabledReason }}</small>
+            }
+          </span>
         </button>
       }
     </div>
@@ -926,7 +947,7 @@
   @if (checkoutEnabled()) {
     <app-table-payment-modal
       [isOpen]="isPayOpen()"
-      [total]="orderTotal()"
+      [total]="amountToCharge()"
       [tipBase]="tipBase()"
       [tableName]="session()?.table?.name ?? ''"
       [orderId]="session()?.order_id ?? null"

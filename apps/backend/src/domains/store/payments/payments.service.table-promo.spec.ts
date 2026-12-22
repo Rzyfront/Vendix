@@ -116,6 +116,7 @@ describe('Cuenta de mesa con promoción de producto', () => {
       },
       { get: (t: any, m: string) => t[m] ?? model({}) },
     );
+    tx.$queryRaw = jest.fn().mockResolvedValue([{ id: ORDER_ID }]);
 
     // Motor: -30 % de producto sobre PINCHOS, calculado de lo que RECIBE
     // (precio bruto pre-descuento × cantidad), como el motor real.
@@ -257,6 +258,26 @@ describe('Cuenta de mesa con promoción de producto', () => {
     expect(result.promotionsSnapshot).toEqual([
       { promotion_id: 61, discount_amount: 18000 },
     ]);
+  });
+
+  it('QUI-1343: con un pago previo devuelve el saldo del total recalculado y conserva la propina', async () => {
+    tx.payments = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, state: 'succeeded', amount: 60000, withheld_amount: 0 },
+      ]),
+    };
+    tx.table_sessions.findUnique.mockResolvedValue({
+      id: 5, store_id: 105, closed_at: null, order_id: ORDER_ID,
+      order: {
+        id: ORDER_ID, store_id: 105, customer_id: null, grand_total: 116800,
+        tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8,
+      },
+    });
+    const result = await charge(payments());
+    const data = ordersUpdate.mock.calls[0][0].data;
+    expect(data.grand_total).toBe(116800);
+    expect(data).toMatchObject({ tip_amount: 5000, tip_type: 'fixed', tip_waiter_id: 8 });
+    expect(result.tableBalanceDue).toBe(56800);
   });
 
   // Hotfix G — la nota del carrito escrita al cobrar la mesa llega a

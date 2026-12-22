@@ -37,6 +37,7 @@ import {
   TypedTaxRate,
 } from '../taxes/utils/final-price.util';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   applyOptionNotes,
   OptionPricingService,
@@ -67,6 +68,18 @@ function hasSettledLinePayment(
 ): boolean {
   return (payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
 }
+
+/** QUI-1343 — order total minus its settled payments, never negative. */
+function orderBalanceDue(
+  grandTotal: Prisma.Decimal | number | null,
+  payments: Parameters<typeof getSettledOrderAmount>[0]['payments'],
+): number {
+  const due = new Prisma.Decimal(grandTotal ?? 0).minus(
+    getSettledOrderAmount({ payments }),
+  );
+  return due.gt(0) ? due.toDecimalPlaces(2).toNumber() : 0;
+}
+
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
 import type { CancellationType } from './dto';
 import { AssignOrderToTableDto, ReassignTableSessionDto } from './dto/table-session.dto';
@@ -144,6 +157,8 @@ export interface TableSessionView {
     is_mixed_order: boolean;
     /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
     has_settled_payment: boolean;
+    /** QUI-1343 — saldo por cobrar (total − pagos liquidados). Ausente para cocina. */
+    balance_due?: number;
     /** QUI-1333 r4 — solo las promociones con monto > 0 (bloquean la cancelación parcial). */
     order_promotions: Array<{ discount_amount: Prisma.Decimal | number }>;
     order_items: Array<{
@@ -3241,8 +3256,8 @@ export class TableSessionsService {
               where: { discount_amount: { gt: 0 } },
               select: { discount_amount: true },
             },
-            // QUI-1210: solo el estado de los pagos (sin montos: la vista la lee cocina) para saber si la cuenta está cobrada.
-            payments: { select: { state: true } },
+            // QUI-1210 / QUI-1343: para saber si la cuenta está cobrada y cuánto falta. Los pagos no salen en la vista.
+            payments: { select: { state: true, amount: true, withheld_amount: true } },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -3502,6 +3517,10 @@ export class TableSessionsService {
               order.order_items.some((it) => !it.is_takeaway),
             // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
             has_settled_payment: hasSettledLinePayment(order.payments),
+            // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
+            ...(this.isKitchenRole()
+              ? {}
+              : { balance_due: orderBalanceDue(order.grand_total, order.payments) }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,

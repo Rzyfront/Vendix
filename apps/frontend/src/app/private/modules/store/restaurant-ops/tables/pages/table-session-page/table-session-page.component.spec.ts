@@ -26,6 +26,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let router: jasmine.SpyObj<Router>;
   let floorTables: ReturnType<typeof signal<Table[]>>;
   let settings: ReturnType<typeof signal<unknown>>;
+  let sseEvent: ReturnType<typeof signal<unknown>>;
   let orders: jasmine.SpyObj<StoreOrdersService>;
 
   const item = (id: number, isTakeaway: boolean): TableSessionOrderItem => ({
@@ -73,6 +74,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     api = jasmine.createSpyObj('TablesService', ['markItemDelivered', 'updateItemNotes', 'updateInformalNotes', 'getOrderReassignmentEvidence', 'getSession', 'getFloorMap', 'addItems', 'payTableSession', 'getFinancialSplit', 'cancelOrderItem', 'closeSession']);
     api.getFinancialSplit.and.returnValue(of(null));
     settings = signal<unknown>(null);
+    sseEvent = signal<unknown>(null);
     floorTables = signal<Table[]>([]);
     Object.defineProperty(api, 'floorTables', { value: floorTables });
     api.getFloorMap.and.returnValue(of([]));
@@ -92,7 +94,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: kitchen },
         { provide: KdsSseService, useValue: kdsSse },
-        { provide: AdminTablesSseService, useValue: { lastEvent: signal(null) } },
+        { provide: AdminTablesSseService, useValue: { lastEvent: sseEvent, connect: () => {}, disconnect: () => {} } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [] } },
         { provide: ToastService, useValue: toast },
@@ -769,6 +771,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.session.set(session([]));
       const error$ = new Subject<TableSession>();
       api.payTableSession.and.returnValue(error$.asObservable());
+      api.getSession.and.returnValue(of(session([])));
 
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
       error$.error('No se puede entregar: no hay stock suficiente para uno o más productos.');
@@ -1053,6 +1056,87 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('no se canceló nada'));
       expect(printCorrection).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1343: una mesa ya pagada no se cobra otra vez', () => {
+    const REASON = 'La cuenta ya está pagada';
+    const account = (paid: boolean, balance: number): TableSession => {
+      const base = session([item(1, false)]);
+      return {
+        ...base,
+        paid_at: paid ? '2026-12-22T14:00:00Z' : null,
+        order: { ...base.order!, has_settled_payment: paid, balance_due: balance },
+      };
+    };
+    const action = (id: string) => component.secondaryActions().find((a) => a.id === id)!;
+    const split = (...states: string[]) => ({
+      split_group_id: 5, retained_account: null,
+      accounts: states.map((payment_state, i) => ({ id: i + 1, role: 'payable', payment_state })),
+    }) as any;
+
+    beforeEach(() => settings.set({ restaurant: { enable_table_checkout: true } }));
+
+    it('pagada y sin saldo: Cobrar y Dividir cuenta deshabilitados con el motivo, y no abren nada', () => {
+      component.session.set(account(true, 0));
+      expect(action('pay')).toEqual(jasmine.objectContaining({ disabled: true, disabledReason: REASON }));
+      expect(action('split')).toEqual(jasmine.objectContaining({ disabled: true, disabledReason: REASON }));
+      component.openPay();
+      component.openSplit();
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(component.isPayOpen()).toBeFalse();
+      expect(component.isSplitOpen()).toBeFalse();
+      expect(api.payTableSession).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledWith(REASON);
+      expect(action('close').disabled).toBeFalsy();
+      expect(component.headerActions().find((a) => a.id === 'view-order')?.visible).toBeTrue();
+      expect(component.headerActions().find((a) => a.id === 'close')?.disabled).toBeFalse();
+    });
+
+    it('con productos agregados después del pago se cobra solo lo que falta, aunque siga `paid_at`', () => {
+      component.session.set(account(true, 5000));
+      expect(action('pay').disabled).toBeFalse();
+      expect(component.amountToCharge()).toBe(5000);
+      component.openPay();
+      expect(component.isPayOpen()).toBeTrue();
+    });
+
+    it('sin pagos cobra el total', () => {
+      component.session.set(account(false, 20000));
+      expect(action('pay').disabled).toBeFalse();
+      expect(component.pendingBalance()).toBe(0);
+      expect(component.amountToCharge()).toBe(20000);
+    });
+
+    it('dividida: se cobra mientras quede una cuenta por pagar; pagadas todas, solo se ven', () => {
+      component.session.set(account(false, 20000));
+      component.onFinancialSplitLoaded(split('paid', 'unpaid'));
+      expect(action('pay').disabled).toBeFalse();
+      component.onFinancialSplitLoaded(split('paid', 'paid'));
+      expect(action('pay')).toEqual(jasmine.objectContaining({ disabled: true, disabledReason: REASON }));
+      expect(action('split').disabled).toBeFalse();
+    });
+
+    it('otro equipo cobra la mesa: el cobro abierto se cierra y «Cobrar» queda deshabilitado sin recargar', () => {
+      component.session.set(account(false, 20000));
+      component.openPay();
+      // Los efectos corren con la detección de cambios, que también dispara ngOnInit.
+      Object.assign(kdsSse, { connect: () => {} });
+      Object.assign(api, { listPendingPayments: () => of([]) });
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      sseEvent.set({ type: 'session_paid', data: { table_session_id: 7, order_id: 30 } });
+      TestBed.tick();
+      expect(action('pay').disabled).toBeTrue();
+      expect(component.isPayOpen()).toBeFalse();
+      expect(toast.warning).toHaveBeenCalledOnceWith(REASON);
+    });
+
+    it('si el servidor rechaza el cobro trae el saldo real', () => {
+      component.session.set(account(false, 20000));
+      api.payTableSession.and.returnValue(throwError(() => 'La cuenta ya está pagada: no queda saldo por cobrar.'));
+      api.getSession.and.returnValue(of(account(true, 0)));
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(action('pay').disabled).toBeTrue();
     });
   });
 
