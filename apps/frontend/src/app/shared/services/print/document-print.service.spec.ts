@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import {
   PrintFormatType,
@@ -207,6 +207,21 @@ describe('DocumentPrintService Print Formats gates', () => {
 
     expect(result).toBeNull();
     expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1358: cancels a render that does not answer within timeoutMs and prints nothing later', async () => {
+    let cancelled = false;
+    gateway.renderDocument.and.returnValue(new Observable<never>(() => () => (cancelled = true)));
+
+    const result = await service.printViaGateway({
+      formatType: 'kitchen_ticket',
+      documentId: 7,
+      trigger: 'explicit',
+      timeoutMs: 10,
+    });
+
+    expect(result).toBeNull();
+    expect(cancelled).toBeTrue();
   });
 
   it('uses the final fiscal-resolved format for the document auto-print gate', async () => {
