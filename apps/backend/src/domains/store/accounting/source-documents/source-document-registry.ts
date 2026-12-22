@@ -184,6 +184,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'payment.voided': doc('Pago anulado', 'payment'),
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
+  'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
   installment_withholding: doc('Retención en abono', 'payment'),
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones

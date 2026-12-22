@@ -190,14 +190,15 @@
               <!-- C.7 (§5.3, base gross): el IVA es una nota informativa fuera
                    de la aritmética, solo con desglose respaldado. -->
               <dl class="account-summary__facts">
-                <!-- QUI-1343 — con pagos parciales manda lo que falta; toma el
-                     lugar del promedio para no pasar de 195 px. -->
+                <!-- QUI-1343 — con pagos parciales manda lo que falta. -->
                 @if (pendingBalance() > 0) {
                   <div class="is-due">
                     <dt>Falta por cobrar</dt>
                     <dd>{{ pendingBalance() | currency }}</dd>
                   </div>
-                } @else {
+                }
+                <!-- Con saldo pendiente cabe si no hay descuento ni IVA. -->
+                @if (pendingBalance() <= 0 || (orderDiscount() <= 0 && !showTableVatNote())) {
                   <div>
                     <dt>Por comensal</dt>
                     <dd>{{ perGuestAverage() | currency }}</dd>

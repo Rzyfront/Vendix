@@ -225,7 +225,7 @@ export function onlineAbonoNextStep(payment: SettlementPaymentLike | null | unde
 
 /**
  * Parte de un pago en línea aprobado que no se aplicó al saldo (por conciliar).
- * Si el pago ya se devolvió (`cancelled` o `refunded`) no queda nada por conciliar.
+ * Cancelar la venta solo devuelve lo que se aplicó: el sobrante sigue visible.
  */
 export function onlineAbonoUnapplied(
   payment: SettlementPaymentLike | null | undefined,
@@ -235,7 +235,7 @@ export function onlineAbonoUnapplied(
     reconciliation_required?: unknown;
     applied_amount?: unknown;
   } | null | undefined;
-  if (payment?.state === 'cancelled' || payment?.state === 'refunded') return 0;
+  if (payment?.state === 'refunded') return 0;
   if (response?.credit_payment_leg !== true || response.reconciliation_required !== true) {
     return 0;
   }

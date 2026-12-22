@@ -105,7 +105,17 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     const first = key();
     self.onPaymentSubmitted(combined);
     expect(key()).toBe(first);
-    self.onPaymentSubmitted({ ...combined, amount: 80000 });
+    // Corregir el efectivo recibido no es otro abono.
+    self.onPaymentSubmitted({
+      ...combined,
+      legs: combined.legs.map((leg: any) => (leg.amountReceived ? { ...leg, amountReceived: 60000 } : leg)),
+    });
+    expect(self.ordersService.flowCreditPayment.calls.mostRecent().args[1].payments[0].amount_received).toBe(60000);
+    expect(key()).toBe(first);
+    self.onPaymentSubmitted({
+      ...combined,
+      legs: combined.legs.map((leg: any, i: number) => (i === 1 ? { ...leg, amount: 40000 } : leg)),
+    });
     expect(key()).not.toBe(first);
   });
 

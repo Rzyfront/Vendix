@@ -567,12 +567,12 @@ export class TableComponent {
   /**
    * Get background color for custom badges
    */
-  getBadgeBackgroundColor(column: TableColumn, value: any): string | null {
+  getBadgeBackgroundColor(column: TableColumn, value: any, item?: any): string | null {
     if (
       column.badgeConfig?.type === 'custom' &&
       (column.badgeConfig.colorMap || column.badgeConfig.colorFn)
     ) {
-      const color = this.getBadgeColorFromMap(column, value);
+      const color = this.getBadgeColorFromMap(column, value, item);
       if (color) {
         // Convert the color to a soft/transparent version for background
         return this.makeColorSoft(color);
@@ -584,12 +584,12 @@ export class TableComponent {
   /**
    * Get text color for custom badges
    */
-  getBadgeTextColor(column: TableColumn, value: any): string | null {
+  getBadgeTextColor(column: TableColumn, value: any, item?: any): string | null {
     if (
       column.badgeConfig?.type === 'custom' &&
       (column.badgeConfig.colorMap || column.badgeConfig.colorFn)
     ) {
-      return this.getBadgeColorFromMap(column, value);
+      return this.getBadgeColorFromMap(column, value, item);
     }
     return null;
   }
@@ -597,12 +597,12 @@ export class TableComponent {
   /**
    * Get border color for custom badges
    */
-  getBadgeBorderColor(column: TableColumn, value: any): string | null {
+  getBadgeBorderColor(column: TableColumn, value: any, item?: any): string | null {
     if (
       column.badgeConfig?.type === 'custom' &&
       (column.badgeConfig.colorMap || column.badgeConfig.colorFn)
     ) {
-      const color = this.getBadgeColorFromMap(column, value);
+      const color = this.getBadgeColorFromMap(column, value, item);
       if (color) {
         // Make border slightly more transparent than text
         return this.makeColorMoreTransparent(color);
@@ -615,16 +615,16 @@ export class TableComponent {
    * Get color from the color map based on value
    * This method applies the column transform function if it exists before looking up the color
    */
-  private getBadgeColorFromMap(column: TableColumn, value: any): string | null {
+  private getBadgeColorFromMap(column: TableColumn, value: any, item?: any): string | null {
     // colorFn wins over colorMap when both are provided
     if (column.badgeConfig?.colorFn) {
-      const fnColor = column.badgeConfig.colorFn(value, undefined);
+      const fnColor = column.badgeConfig.colorFn(value, item);
       if (fnColor) return fnColor;
     }
     if (column.badgeConfig?.colorMap) {
       // Apply transform function to get display value if exists
       const displayValue = column.transform
-        ? column.transform(value, undefined)
+        ? column.transform(value, item)
         : value;
 
       // First try exact match with original value

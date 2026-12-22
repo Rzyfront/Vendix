@@ -10,13 +10,14 @@ import { GroupedTableItem, REGROUP_DELAY_MS, TableItemGroupsComponent } from './
   imports: [TableItemGroupsComponent],
   template: `
     <div class="scroller" style="height: 200px; overflow-y: auto">
-      <app-table-item-groups [items]="items()">
+      <app-table-item-groups [items]="items()" [showActions]="showActions()">
         <ng-template #line let-name><div style="height: 80px"><button>{{ name }}</button></div></ng-template>
       </app-table-item-groups>
     </div>`,
 })
 class HostComponent {
   readonly items = signal<GroupedTableItem<string>[]>([]);
+  readonly showActions = signal(true);
 }
 
 @Component({
@@ -98,6 +99,17 @@ describe('TableItemGroupsComponent (QUI-1346)', () => {
     (headers[2] as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(groupOf(2)).toBe('delivered');
+  });
+
+  it('en una cuenta cerrada los entregados se ven de una vez, y se pueden plegar', () => {
+    fixture.componentInstance.showActions.set(false);
+    show(of('delivered', 'cancelled'));
+    expect(groupOf(1)).toBe('delivered');
+    expect(groupOf(2)).toBeUndefined();
+
+    host().querySelector<HTMLButtonElement>('[data-group="delivered"] .group__toggle')!.click();
+    fixture.detectChanges();
+    expect(groupOf(1)).toBeUndefined();
   });
 
   it('un plato listo cambia de grupo solo; con el dedo en la lista espera a que se suelte', () => {
