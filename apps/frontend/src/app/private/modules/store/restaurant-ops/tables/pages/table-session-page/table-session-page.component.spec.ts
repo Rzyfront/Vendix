@@ -1413,6 +1413,40 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(action('pay').disabled).toBeFalse();
     });
 
+    it('cobrada no deja quitar productos; con el cobro anulado sí, y ya no dice que está cobrada', () => {
+      const paid = account(true, 0);
+      const product = { ...item(1, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] };
+      const withProduct = (settled: boolean, balance: number): TableSession => ({
+        ...paid,
+        order: { ...paid.order!, order_items: [product], has_settled_payment: settled, balance_due: balance },
+      });
+      component.session.set(withProduct(true, 0));
+      expect(component.isAccountCharged()).toBeTrue();
+      expect(component.canRemoveItem(product)).toBeFalse();
+      component.session.set(withProduct(false, 20000));
+      expect(component.isAccountCharged()).toBeFalse();
+      expect(component.canRemoveItem(product)).toBeTrue();
+    });
+
+    it('otro equipo cobra y luego anula: la mesa abierta vuelve sola a «Cobrar»', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(of(account(true, 0)));
+      TestBed.tick();
+      sseEvent.set({ type: 'session_paid', data: { table_session_id: 7, order_id: 30 } });
+      TestBed.tick();
+      expect(action('pay').disabled).toBeTrue();
+      expect(component.isAccountCharged()).toBeTrue();
+
+      const voided = account(true, 20000);
+      api.getSession.and.returnValue(of({ ...voided, order: { ...voided.order!, has_settled_payment: false } }));
+      sseEvent.set({ type: 'order.list_updated', data: { order_id: 30, reason: 'payment' } });
+      TestBed.tick();
+      expect(action('pay').disabled).toBeFalse();
+      expect(component.showsAsPaid()).toBeFalse();
+      expect(component.isAccountCharged()).toBeFalse();
+    });
+
     it('pagada completa por QR (sin `paid_at`) se muestra «Pagada»', () => {
       component.session.set({ ...account(true, 0), paid_at: null });
       expect(component.showsAsPaid()).toBeTrue();

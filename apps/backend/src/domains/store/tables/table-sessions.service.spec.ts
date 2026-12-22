@@ -3804,10 +3804,17 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         await expectRejected(CHARGED);
       });
 
-      it('con la sesión pagada responde CHARGED', async () => {
+      it('con la sesión pagada y su pago vigente responde CHARGED', async () => {
         (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...findOneRow(), paid_at: new Date() });
-        mockFresh({});
+        mockFresh({}, [{ state: 'cancelled' }, { state: 'succeeded' }]);
         await expectRejected(CHARGED);
+      });
+
+      it('con el cobro anulado se puede quitar aunque siga la marca de pagada', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...findOneRow(), paid_at: new Date() });
+        mockFresh({}, [{ state: 'cancelled' }]);
+        await service.cancelOrderItem(83, 501, 'motivo');
+        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalled();
       });
 
       it('un pago no liquidado no cuenta como cobrado', async () => {
