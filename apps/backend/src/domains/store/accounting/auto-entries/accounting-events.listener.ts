@@ -256,6 +256,8 @@ export class AccountingEventsListener {
     order_id: number;
     order_number: string;
     amount: number;
+    /** Lo que entró, si solo una parte (`amount`) se asienta. */
+    received_amount?: number;
     subtotal_amount?: number;
     tax_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
@@ -291,6 +293,8 @@ export class AccountingEventsListener {
       if (event.source_type === 'dispatch_route' && event.credit_order_collection) {
         return;
       }
+      // QUI-1311 — entró dinero, pero todo quedó por conciliar: no hay venta.
+      if (Number(event.received_amount) > 0 && Number(event.amount) === 0) return;
       const is_route_collection = event.source_type === 'dispatch_route';
       if (
         !(await this.isFlowEnabled(

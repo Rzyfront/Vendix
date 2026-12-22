@@ -887,6 +887,7 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
+          src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
           src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts

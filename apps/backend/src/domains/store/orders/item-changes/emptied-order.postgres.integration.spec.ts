@@ -9,6 +9,7 @@ import { PriceResolverService } from '../../products/services/price-resolver.ser
 import { OrderFlowService } from '../order-flow/order-flow.service';
 import { RefundCalculationService } from '../order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../order-flow/services/refund-flow.service';
+import { WebhookHandlerService } from '../../payments/services/webhook-handler.service';
 import { OrderHistoryService } from '../order-history/order-history.service';
 import { OrdersService } from '../orders.service';
 import { OrderItemChangesService } from './order-item-changes.service';
@@ -33,6 +34,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   let userId: number;
   let methodId: number;
   let onlineMethodId: number;
+  let transferMethodId: number;
   let productId: number;
   let sequence = 0;
 
@@ -42,6 +44,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   const settings = { getSettings: async () => ({}) };
   const audit = { logCustom: async () => undefined };
   const stock = { releaseReservationsByReference: async () => undefined };
+  const sessions = { assertSessionForSales: async () => undefined };
   const none = undefined;
 
   const refundFlow = new RefundFlowService(
@@ -50,8 +53,13 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     {} as any, {} as any, {} as any, none, none, none, history,
   );
   const orderFlow = new OrderFlowService(
-    prisma, events as any, settings as any, {} as any, {} as any, stock as any,
+    prisma, events as any, settings as any, sessions as any, {} as any, stock as any,
     {} as any, {} as any, audit as any, none, none, none, refundFlow, none, none, history,
+  );
+  const webhook = new WebhookHandlerService(
+    prisma, events as any,
+    { runInStoreContext: (_id: number, fn: () => Promise<unknown>) => asStaff(fn) } as any,
+    orderFlow, {} as any, {} as any, {} as any,
   );
   const orders: any = Object.assign(Object.create(OrdersService.prototype), {
     prisma,
@@ -146,7 +154,11 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
   }
 
   /** Venta en línea con todos sus productos cancelados antes de entregar. */
-  async function onlineOrder(state: 'created' | 'pending_payment', payment: Record<string, unknown>) {
+  async function onlineOrder(
+    state: 'created' | 'pending_payment',
+    payment: Record<string, unknown>,
+    shipping = 0,
+  ) {
     sequence += 1;
     const order = await db.orders.create({
       data: {
@@ -154,7 +166,8 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
         order_number: `VAC-${run}-${sequence}`,
         state,
         subtotal_amount: 0,
-        grand_total: 0,
+        shipping_cost: shipping,
+        grand_total: shipping,
         currency: 'COP',
         order_items: {
           create: [
@@ -169,7 +182,7 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
           ],
         },
         payments: {
-          create: [{ amount: PRICE, store_payment_method_id: onlineMethodId, ...payment } as any],
+          create: [{ amount: PRICE + shipping, store_payment_method_id: onlineMethodId, ...payment } as any],
         },
       },
     });
@@ -250,6 +263,16 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
         data: { store_id: storeId, system_payment_method_id: gateway.id },
       })
     ).id;
+    const transfer = await db.system_payment_methods.create({
+      data: {
+        name: `transfer-vac-${run}`, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal',
+      },
+    });
+    transferMethodId = (
+      await db.store_payment_methods.create({
+        data: { store_id: storeId, system_payment_method_id: transfer.id },
+      })
+    ).id;
     const product = await db.products.create({
       data: {
         store_id: storeId,
@@ -263,7 +286,10 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     productId = product.id;
   });
 
-  beforeEach(() => events.emit.mockClear());
+  beforeEach(() => {
+    events.emit.mockClear();
+    events.emitAsync.mockClear();
+  });
 
   // Base desechable y nombres únicos por corrida: como el resto de specs
   // contra Postgres, no se borra nada al terminar.
@@ -351,6 +377,65 @@ describeDestructiveE2E('Orden sin ítems activos contra Postgres real (QUI-1311)
     expect(completed).toHaveLength(1);
     expect(completed[0][1]).toMatchObject({ amount: 0, subtotal: 0, accounting_delivery: 'not_booked' });
   });
+
+  const emitted = (event: string) =>
+    events.emit.mock.calls
+      .concat(events.emitAsync.mock.calls as any)
+      .filter(([name]) => name === event)
+      .map(([, payload]) => payload);
+
+  it.each([
+    ['en línea, sin envío', 'online', 0],
+    ['en línea, con envío', 'online', SHIPPING],
+    ['transferencia, sin envío', 'transfer', 0],
+    ['transferencia, con envío', 'transfer', SHIPPING],
+  ])(
+    'cobro pendiente que se paga con la orden ya vacía (%s): entra y sale por el mismo valor en los libros',
+    async (_name, kind, shipping) => {
+      const online = kind === 'online';
+      const reference = `late-${run}-${sequence}`;
+      const orderId = await onlineOrder(
+        'pending_payment',
+        {
+          state: 'pending',
+          gateway_reference: reference,
+          ...(online ? {} : { store_payment_method_id: transferMethodId }),
+        },
+        shipping,
+      );
+      const paymentId = (await snapshot(orderId)).payments[0].id;
+      const approve = () =>
+        online
+          ? (webhook as any).updatePaymentStatus(reference, 'succeeded', { status: 'APPROVED' })
+          : asStaff(() =>
+              orderFlow.confirmPayment(orderId, { source: 'http', paymentId, manualValidation: true }),
+            );
+
+      // La pasarela repite el aviso y el personal hace doble clic.
+      await Promise.allSettled([approve(), approve()]);
+
+      const received = emitted('payment.received');
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({
+        payment_id: paymentId, amount: shipping, received_amount: PRICE + shipping,
+        subtotal_amount: 0, tax_amount: 0, discount_amount: 0, tip_amount: 0, shipping_amount: shipping,
+      });
+      const paid = await snapshot(orderId);
+      expect(paid.payments[0].state).toBe('succeeded');
+      expect([Number(paid.total_paid), Number(paid.remaining_balance)]).toEqual([PRICE + shipping, 0]);
+
+      const results = await Promise.allSettled([cancel(orderId), cancel(orderId)]);
+
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const order = await snapshot(orderId);
+      expect(order.state).toBe('cancelled');
+      expect(order.refunds.map((r) => [Number(r.amount), r.state])).toEqual([[PRICE + shipping, 'completed']]);
+      const completed = emitted('refund.completed');
+      expect(completed).toHaveLength(1);
+      expect(completed[0]).toMatchObject({ amount: shipping, shipping, tax: 0 });
+      expect(completed[0].accounting_delivery).toBe(shipping > 0 ? undefined : 'not_booked');
+    },
+  );
 
   it('cobro en línea pendiente: los productos nuevos van a otra orden y ese cobro no la toca', async () => {
     const orderId = await onlineOrder('pending_payment', { state: 'pending' });

@@ -209,6 +209,7 @@ import {
   type PaymentLegMethodInfo,
 } from '../../payments/utils/payment-legs.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
+import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
   buildCreditPaymentLegs,
@@ -4269,8 +4270,10 @@ export class OrderFlowService {
           applied: false,
           previousState: order.state,
           confirmedPaymentId: null as number | null,
+          emptiedBooking: null as Awaited<ReturnType<typeof bookEmptiedOrderPayment>>,
         };
       }
+      let emptiedBooking: Awaited<ReturnType<typeof bookEmptiedOrderPayment>> = null;
       const pendingPayment = opts?.paymentId != null
         ? order.payments.find((p) => p.id === opts.paymentId && p.state === 'pending')
         : order.payments.find((p) => p.state === 'pending');
@@ -4367,6 +4370,15 @@ export class OrderFlowService {
         if (opts?.paymentId != null && flipped.count !== 1) {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
         }
+        // QUI-1311 — transferencia validada con la orden ya sin ítems.
+        if (opts?.source !== 'webhook' && flipped.count === 1 && isEmptiedOrder(order)) {
+          emptiedBooking = await bookEmptiedOrderPayment(tx, this.prisma as any, {
+            id: pendingPayment.id,
+            order_id: orderId,
+            amount: Number(pendingPayment.amount),
+            gateway_response: pendingPayment.gateway_response,
+          });
+        }
         await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
@@ -4431,6 +4443,7 @@ export class OrderFlowService {
         // `payment.received` después del commit. `null` cuando la orden ya
         // no traía un pago `pending` (no-op de re-confirmación).
         confirmedPaymentId: pendingPayment?.id ?? null,
+        emptiedBooking,
       };
     });
 
@@ -4509,19 +4522,24 @@ export class OrderFlowService {
           // del sistema, nunca el nombre renombrable de la tienda.
           const accounting_method =
             methodRow?.system_payment_method?.display_name || 'Unknown';
-          const sale_share = await resolvePaymentReceivedSaleFields(
-            this.prisma,
-            {
+          const received = Number(confirmedPayment.amount);
+          const booked = result.emptiedBooking?.booked ?? received;
+          const sale_share =
+            result.emptiedBooking?.sale ??
+            (await resolvePaymentReceivedSaleFields(this.prisma, {
               order_id: orderId,
               payment_id: confirmedPayment.id,
-              amount: Number(confirmedPayment.amount),
-            },
-          );
+              amount: received,
+            }));
           await this.emitLegPaymentReceivedEvents(orderId, result.order, [
             {
-              payment: { ...confirmedPayment, sale_share },
+              payment: {
+                ...confirmedPayment,
+                sale_share,
+                ...(booked !== received ? { received_amount: received } : {}),
+              },
               leg: {
-                amount: Number(confirmedPayment.amount),
+                amount: booked,
                 accounting_method,
               } as unknown as NormalizedLeg,
             },
@@ -15103,6 +15121,7 @@ export class OrderFlowService {
         payments: legPayments.map(({ payment, leg }) => ({
           id: payment.id,
           amount: leg.amount,
+          received_amount: payment.received_amount,
           currency: payment.currency,
           accounting_method: leg.accounting_method,
           sale_share: (payment as any).sale_share as

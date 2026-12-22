@@ -47,6 +47,7 @@ import {
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { getSettledOrderAmount } from './payment-validator.service';
 import { syncOrderBalanceFromPayments } from '../utils/order-balance-sync.util';
+import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 interface WebhookPaymentTransition {
@@ -449,6 +450,12 @@ export class WebhookHandlerService {
         } else if (tableSession && !lateApproval && order.payment_form !== '2' &&
             (TABLE_CHECK_UNPAID_STATES as readonly string[]).includes(locked.state)) {
           await this.settleOpenTableCheck(tx, { ...payment, amount: receivedAmount }, response);
+        } else if (approved && !tableSession && !lateApproval && !payment.financial_account_id) {
+          // QUI-1311 — the charge was still open when the last item was cancelled.
+          const emptied = await bookEmptiedOrderPayment(tx, this.prisma, {
+            id: payment.id, order_id: order.id, amount: receivedAmount, gateway_response: finalResponse,
+          });
+          if (emptied) await syncOrderBalanceFromPayments(tx, order.id);
         }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
           // An adopted table/order was promoted before this attempt. A declined

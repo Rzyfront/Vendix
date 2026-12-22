@@ -49,7 +49,10 @@ export interface PaymentReceivedEventOrder {
 
 export interface PaymentReceivedEventPaymentInput {
   id: number;
+  /** Lo que se asienta. */
   amount: unknown;
+  /** Lo que entró, solo si es distinto de `amount` (el resto queda por conciliar). */
+  received_amount?: number;
   currency?: string | null;
   /**
    * Etiqueta CONTABLE: `store_payment_method.system_payment_method
@@ -95,6 +98,7 @@ export interface PaymentReceivedEventPayload {
   order_id: number;
   order_number: string;
   amount: unknown;
+  received_amount?: number;
   subtotal_amount: number;
   tax_amount: number;
   shipping_amount?: number;
@@ -129,6 +133,7 @@ export function buildPaymentReceivedEvents(
       order_id: order.id,
       order_number: order.order_number,
       amount: payment.amount,
+      ...(payment.received_amount != null ? { received_amount: payment.received_amount } : {}),
       subtotal_amount:
         share?.subtotal_amount ?? Number(order.subtotal_amount || 0),
       tax_amount: share?.tax_amount ?? sale_tax.tax_amount,

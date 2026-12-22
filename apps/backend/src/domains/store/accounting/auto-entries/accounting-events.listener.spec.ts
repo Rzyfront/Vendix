@@ -766,6 +766,15 @@ describe('AccountingEventsListener payment.received — route collection on a cr
     expect(arg.route_collection).toBeUndefined();
   });
 
+  it('QUI-1311: un pago que quedó todo por conciliar no asienta; si una parte se asienta, solo esa', async () => {
+    const { listener, auto_entry_service } = build();
+    const event = { ...routeEvent, source_type: undefined, order_id: 9, payment_id: 3, received_amount: 8500 };
+    await listener.handlePaymentReceived({ ...event, amount: 0 } as any);
+    expect(auto_entry_service.onPaymentReceived).not.toHaveBeenCalled();
+    await listener.handlePaymentReceived({ ...event, amount: 500 } as any);
+    expect(auto_entry_service.onPaymentReceived).toHaveBeenCalledWith(expect.objectContaining({ amount: 500 }));
+  });
+
   it('COD route collection: still books as before', async () => {
     const { listener, auto_entry_service } = build();
     await listener.handlePaymentReceived({ ...routeEvent } as any);
