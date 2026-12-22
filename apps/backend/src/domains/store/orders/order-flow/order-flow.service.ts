@@ -143,6 +143,7 @@ import { OrderEtaService } from '../services/order-eta.service';
 import { restockStockLineAddons } from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
 import { kitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
   PARTIAL_DISPOSITION_ACTION,
@@ -6312,6 +6313,7 @@ export class OrderFlowService {
         where: { id: latest.kitchen_ticket_id },
         data: {
           status: anyDelivered ? 'delivered' : 'cancelled',
+          ...kitchenTicketStatusTimes(anyDelivered ? 'delivered' : 'cancelled'),
           updated_at: new Date(),
         },
       });
@@ -7921,7 +7923,12 @@ export class OrderFlowService {
     const latest = await tx.kitchen_ticket_items.findFirst({
       where: { order_item_id: orderItemId, kitchen_ticket: { order_id: orderId } },
       orderBy: { id: 'desc' },
-      select: { id: true, status: true, kitchen_ticket_id: true },
+      select: {
+        id: true,
+        status: true,
+        kitchen_ticket_id: true,
+        kitchen_ticket: { select: { status: true } },
+      },
     });
     if (!latest || latest.status === 'cancelled') return null;
     await tx.kitchen_ticket_items.update({
@@ -7936,7 +7943,7 @@ export class OrderFlowService {
     if (allCancelled) {
       await tx.kitchen_tickets.update({
         where: { id: latest.kitchen_ticket_id },
-        data: { status: 'cancelled', updated_at: new Date() },
+        data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
       });
       return { ticketId: latest.kitchen_ticket_id, result: 'cancelled' };
     }
@@ -7946,7 +7953,13 @@ export class OrderFlowService {
     if (allTerminal) {
       await tx.kitchen_tickets.update({
         where: { id: latest.kitchen_ticket_id },
-        data: { status: 'delivered', updated_at: new Date() },
+        data: {
+          status: 'delivered',
+          // Si ya estaba entregado, su hora de entrega no se mueve.
+          ...(latest.kitchen_ticket?.status !== 'delivered' &&
+            kitchenTicketStatusTimes('delivered')),
+          updated_at: new Date(),
+        },
       });
     }
     return { ticketId: latest.kitchen_ticket_id, result: 'updated' };
@@ -9841,7 +9854,7 @@ export class OrderFlowService {
         });
         await tx.kitchen_tickets.updateMany({
           where: { id: { in: sweepTicketIds }, status: { not: 'cancelled' } },
-          data: { status: 'cancelled', updated_at: new Date() },
+          data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
         });
         for (const id of sweepTicketIds) {
           if (!cancelledTicketIds.includes(id)) cancelledTicketIds.push(id);

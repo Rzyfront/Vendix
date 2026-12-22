@@ -48,6 +48,7 @@ describe('KdsBoardPageComponent · voz (QUI-1272)', () => {
           provide: KdsSseService,
           useValue: {
             tickets,
+            closed: signal(new Map()),
             snapshotVersion,
             connectionState: signal('open'),
             lastReconnect: signal(null),

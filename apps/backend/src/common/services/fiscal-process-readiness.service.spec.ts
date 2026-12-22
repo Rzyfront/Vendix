@@ -18,7 +18,16 @@ describe('FiscalProcessReadinessService (F1 T1.0, tabla DT-38)', () => {
       fiscal_periods: { count: count('fiscal_periods') },
       employees: { count: count('employees') },
       withholding_concepts: { count: count('withholding_concepts') },
-      uvt_values: { count: count('uvt_values') },
+      uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
+      official_uvt_values: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            counts.official_uvt_values === 0
+              ? null
+              : { year: 2025, value_cop: 49799 },
+          ),
+      },
       fiscal_obligations: { count: count('fiscal_obligations') },
     };
     const prisma = { withoutScope: () => client } as any;
@@ -141,8 +150,17 @@ describe('FiscalProcessReadinessService (F1 T1.0, tabla DT-38)', () => {
       ).toEqual(['WITHHOLDING_CONCEPT']);
     });
 
-    it('sin UVT del año → nombra el año', async () => {
-      const { service } = build({ uvt_values: 0 });
+    it('sin UVT del año pero con la anterior → listo (QUI-1207)', async () => {
+      const { service } = build();
+      const r = await service.isProcessReady('withholding_apply', {
+        ...ctx,
+        date: new Date('2026-06-01T00:00:00Z'),
+      });
+      expect(r.missing).toEqual([]);
+    });
+
+    it('sin ninguna UVT (ni anterior) → nombra el año', async () => {
+      const { service } = build({ official_uvt_values: 0 });
       const r = await service.isProcessReady('withholding_apply', {
         ...ctx,
         date: new Date('2026-06-01T00:00:00Z'),
@@ -189,7 +207,7 @@ describe('FiscalProcessReadinessService (F1 T1.0, tabla DT-38)', () => {
       fiscal_periods: 0,
       employees: 0,
       withholding_concepts: 0,
-      uvt_values: 0,
+      official_uvt_values: 0,
       fiscal_obligations: 0,
     });
     for (const p of [

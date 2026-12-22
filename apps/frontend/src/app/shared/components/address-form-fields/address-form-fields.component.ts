@@ -207,6 +207,12 @@ export class AddressFormFieldsComponent {
    */
   readonly showErrors = input<boolean>(false);
   /**
+   * Opt-in: the whole address may be left blank, so street, department and city
+   * show neither the required mark nor the "required" message. Presentation
+   * only: validators and `validChange` are untouched. Default false.
+   */
+  readonly optional = input<boolean>(false);
+  /**
    * Opt-out: when false, the map's native "locate me" (GPS) control is
    * hidden via CSS (`.no-gps`, see the stylesheet). Default true keeps the
    * historical behavior for every existing consumer.

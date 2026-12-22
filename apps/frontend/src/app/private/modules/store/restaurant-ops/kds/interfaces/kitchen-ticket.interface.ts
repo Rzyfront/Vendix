@@ -268,6 +268,9 @@ export interface KitchenTicket {
    */
   business_date?: string | Date | null;
   ready_at?: string | Date | null;
+  /** QUI-1329 — hora de entrega y de cancelación; null en tickets anteriores. */
+  delivered_at?: string | Date | null;
+  cancelled_at?: string | Date | null;
   /** QUI-1301 — cuándo se imprimió SOLA la comanda (cocina híbrida). */
   auto_printed_at?: string | Date | null;
   /**
@@ -282,6 +285,21 @@ export interface KitchenTicket {
 }
 
 /**
+ * QUI-1329 — un ticket entregado o cancelado del día, sin su contenido. El
+ * tablero guarda todos estos índices (pesan casi nada) y solo unos pocos
+ * tickets completos: de aquí salen los totales y qué falta traer.
+ */
+export interface KdsClosedTicketRef {
+  id: number;
+  kds_id?: number;
+  status: 'delivered' | 'cancelled';
+  business_date?: string | Date | null;
+  updated_at?: string | Date | null;
+  has_dishes: boolean;
+  has_deliveries: boolean;
+}
+
+/**
  * SSE envelope — a tagged union over the KDS event types. The server
  * emits one of these for every state change; the KDS page reconciles
  * the current `tickets` array using the embedded `ticket` payload.
@@ -293,6 +311,7 @@ export type KdsEvent =
       total: number;
       server_ts: number;
       window_minutes: number;
+      closed?: KdsClosedTicketRef[];
       error?: string;
     }
   | {
@@ -336,6 +355,8 @@ export interface KdsSnapshotResponse {
   total: number;
   server_ts: number;
   window_minutes: number;
+  /** Índice de los cerrados del día; solo si se pidió `closedLimit`. */
+  closed?: KdsClosedTicketRef[];
 }
 
 /**

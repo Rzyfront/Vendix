@@ -85,6 +85,10 @@ describe('AccountMappingsFormComponent — grupos, filtro y solo lectura (r15 H1
   const rowLabels = () =>
     Array.from(el().querySelectorAll('[data-row-label]')).map((l) => l.textContent?.trim());
 
+  /** Botón del `app-toggle` real (sin stub) del filtro. */
+  const filterToggle = () =>
+    el().querySelector<HTMLButtonElement>('[data-only-pending] app-toggle button')!;
+
   it('agrupa los conceptos con MAPPING_GROUP_DEFINITIONS y deja los sin flujo en «Otros»', () => {
     setup();
     expect(headers()).toEqual(['invoicing', 'payments', 'other']);
@@ -95,10 +99,13 @@ describe('AccountMappingsFormComponent — grupos, filtro y solo lectura (r15 H1
 
   it('«Solo las que requieren elección» deja solo los conceptos pendientes y oculta los grupos vacíos', () => {
     setup();
-    const toggle = el().querySelector<HTMLInputElement>('#only-pending-choice')!;
-    expect(toggle).toBeTruthy();
+    const toggle = filterToggle();
+    expect(el().querySelector('input[type="checkbox"]')).toBeNull();
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.getAttribute('aria-label')).toBe('Solo las que requieren elección (1)');
     toggle.click();
     fixture.detectChanges();
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(rowLabels()).toEqual(['Pago recibido · Cuentas por cobrar']);
     expect(headers()).toEqual(['payments']);
     toggle.click();
@@ -106,9 +113,22 @@ describe('AccountMappingsFormComponent — grupos, filtro y solo lectura (r15 H1
     expect(rowLabels().length).toBe(4);
   });
 
+  it('QUI-1240: pulsar el texto del filtro también lo enciende y lo apaga', () => {
+    setup();
+    const text = el().querySelector<HTMLElement>('[data-only-pending] > span')!;
+    text.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.onlyPending()).toBeTrue();
+    expect(filterToggle().getAttribute('aria-pressed')).toBe('true');
+    text.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.onlyPending()).toBeFalse();
+    expect(rowLabels().length).toBe(4);
+  });
+
   it('con el filtro activo y nada pendiente muestra un aviso en vez de una lista vacía', () => {
     setup({ rowNotes: {} });
-    el().querySelector<HTMLInputElement>('#only-pending-choice')!.click();
+    filterToggle().click();
     fixture.detectChanges();
     expect(rowLabels()).toEqual([]);
     expect(el().textContent).toContain('Ningún concepto requiere tu elección');
@@ -141,7 +161,7 @@ describe('AccountMappingsFormComponent — grupos, filtro y solo lectura (r15 H1
       'payment.received.accounts_receivable': { tone: 'info', text: 'Cambio sin guardar', pending: true },
     };
     const toggle = () => {
-      el().querySelector<HTMLInputElement>('#only-pending-choice')!.click();
+      filterToggle().click();
       fixture.detectChanges();
     };
     const pickAccount = () => {

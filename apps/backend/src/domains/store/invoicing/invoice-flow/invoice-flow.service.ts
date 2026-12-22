@@ -464,6 +464,8 @@ type DianProviderInvoiceData = ProviderInvoiceData &
 interface WithholdingBatch {
   role: WithholdingRoleValue;
   resolution: WithholdingResolution;
+  /** Año de la fecha del documento: fija la UVT y la fila persistida. */
+  year: number;
   /**
    * R9 · DT-76 — la retención practicada no se pudo calcular porque falta la
    * UVT del año. Al persistir, la compra del documento soporte queda con una
@@ -954,10 +956,23 @@ export class InvoiceFlowService {
     });
   }
 
+  /** Año civil de la fecha del documento, en la zona de la tienda. */
+  private async documentYear(invoice: any): Promise<number> {
+    if (!invoice.issue_date) return new Date().getFullYear();
+    const issued = new Date(invoice.issue_date);
+    try {
+      const timezone = await this.resolveTimezone(invoice);
+      return Number(this.formatIssueDate(issued, timezone).slice(0, 4));
+    } catch {
+      return issued.getUTCFullYear();
+    }
+  }
+
   private async resolveWithholdingBatches(
     invoice: any,
     is_support_document: boolean,
   ): Promise<WithholdingBatch[]> {
+    const year = await this.documentYear(invoice);
     try {
       const organization_id = Number(invoice.organization_id);
       const store_id =
@@ -974,8 +989,9 @@ export class InvoiceFlowService {
           supplier_id,
           base,
           ivaAmount,
+          year,
         });
-        return [{ role: 'practiced', resolution: practiced }];
+        return [{ role: 'practiced', resolution: practiced, year }];
       }
 
       // El cliente sale directo de `invoices.customer_id` (cargado en
@@ -997,6 +1013,7 @@ export class InvoiceFlowService {
           store_id,
           customer_id,
           items,
+          year,
         }),
         // L1: no `appliesTo` on purpose. `applies_to` classifies what a
         // PURCHASE is (purchase/service/rent/fees); the self-withholding is a
@@ -1007,12 +1024,13 @@ export class InvoiceFlowService {
           organization_id,
           store_id,
           base,
+          year,
         }),
       ]);
 
       return [
-        { role: 'suffered', resolution: suffered },
-        { role: 'self', resolution: self },
+        { role: 'suffered', resolution: suffered, year },
+        { role: 'self', resolution: self, year },
       ];
     } catch (error) {
       if (is_support_document && LateWithholdingService.isUvtMissing(error)) {
@@ -1024,6 +1042,7 @@ export class InvoiceFlowService {
             role: 'practiced',
             resolution: { lines: [], uvt_value_used: 0, counterparty_type: null },
             uvt_missing: true,
+            year,
           },
         ];
       }
@@ -1068,7 +1087,7 @@ export class InvoiceFlowService {
 
     for (const batch of batches) {
       if (batch.uvt_missing) {
-        await this.registerLateWithholding(invoice);
+        await this.registerLateWithholding(invoice, batch.year);
         continue;
       }
       if (batch.resolution.lines.length === 0) continue;
@@ -1122,6 +1141,7 @@ export class InvoiceFlowService {
           role: batch.role,
           counterparty_type: batch.resolution.counterparty_type,
           uvt_value_used: batch.resolution.uvt_value_used ?? 0,
+          year: batch.year,
           lines: batch.resolution.lines,
         });
         persisted.push(...batch.resolution.lines);
@@ -1741,7 +1761,10 @@ export class InvoiceFlowService {
    * se pagó, decide el contador. Sin compra (o sin proveedor) no hay a qué
    * pago engancharla: queda solo el aviso en el log. Nunca rompe la aceptación.
    */
-  private async registerLateWithholding(invoice: any): Promise<void> {
+  private async registerLateWithholding(
+    invoice: any,
+    year: number,
+  ): Promise<void> {
     if (!this.lateWithholding) return;
     if (invoice.purchase_order_id == null || invoice.supplier_id == null) {
       this.logger.warn(
@@ -1760,7 +1783,7 @@ export class InvoiceFlowService {
         purchase_order_id: Number(invoice.purchase_order_id),
         supplier_id: Number(invoice.supplier_id),
         invoice_id: Number(invoice.id),
-        year: new Date().getFullYear(),
+        year,
         base_amount: Number(invoice.subtotal_amount),
         iva_amount: Number(invoice.tax_amount),
       });

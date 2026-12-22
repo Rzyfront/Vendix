@@ -83,6 +83,7 @@ describe('KdsBoardPageComponent · plato por plato', () => {
           provide: KdsSseService,
           useValue: {
             tickets,
+            closed: signal(new Map()),
             snapshotVersion: signal(1),
             connectionState: signal('open'),
             lastReconnect: signal(null),

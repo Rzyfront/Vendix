@@ -7,10 +7,12 @@ import {
   inject,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
 import type { EChartsOption } from 'echarts';
 
 import { SuperAdminDashboardService, SuperAdminStats } from './services/super-admin-dashboard.service';
-import { StatsComponent } from '../../../../shared/components';
+import { IconComponent, StatsComponent } from '../../../../shared/components';
+import { OfficialUvtService } from '../official-uvt/official-uvt.service';
 import { ChartComponent } from '../../../../shared/components/chart';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 
@@ -37,9 +39,21 @@ interface ActivityItem {
 @Component({
   selector: 'app-super-admin-dashboard',
   standalone: true,
-  imports: [StatsComponent, ChartComponent],
+  imports: [StatsComponent, ChartComponent, IconComponent, RouterLink],
   template: `
     <div class="w-full space-y-4 pb-6">
+      @if (missingUvtYears().length > 0) {
+        <a
+          routerLink="/super-admin/fiscal/uvt"
+          class="flex h-9 items-center gap-2 rounded-lg border border-[var(--color-warning)] bg-[var(--color-warning-light)] px-3 text-sm text-text-primary"
+          role="status"
+        >
+          <app-icon name="alert-triangle" [size]="16" class="flex-shrink-0"></app-icon>
+          <span class="truncate">Falta registrar la UVT {{ missingUvtYears().join(' y ') }}</span>
+          <app-icon name="chevron-right" [size]="16" class="ml-auto flex-shrink-0"></app-icon>
+        </a>
+      }
+
       <!-- Stats Cards -->
       <div class="stats-container">
         @for (stat of statsData(); track stat.title) {
@@ -216,6 +230,10 @@ export class DashboardComponent implements OnInit {
   readonly currencyService = inject(CurrencyFormatService);
   private dashboardService = inject(SuperAdminDashboardService);
 
+  private officialUvt = inject(OfficialUvtService);
+
+  /** QUI-1207: años sin UVT oficial. Si la consulta falla no se avisa. */
+  readonly missingUvtYears = signal<number[]>([]);
   readonly isLoading = signal(false);
   readonly statsData = signal<StatCard[]>([]);
   readonly recentActivities = signal<ActivityItem[]>([]);
@@ -378,6 +396,13 @@ export class DashboardComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadDashboardData();
+    this.officialUvt
+      .getAll()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (list) => this.missingUvtYears.set(list.missing_years),
+        error: () => this.missingUvtYears.set([]),
+      });
   }
 
   private loadDashboardData(): void {

@@ -3451,7 +3451,9 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       await service.revertTicket(555);
 
       expect(tx.kitchen_tickets.update).toHaveBeenCalledWith({
-        where: { id: 555 }, data: { status: 'ready', updated_at: expect.any(Date) },
+        where: { id: 555 },
+        // QUI-1329 — se borran entrega y cancelación; `ready_at` no se toca.
+        data: { status: 'ready', delivered_at: null, cancelled_at: null, updated_at: expect.any(Date) },
       });
     });
   });

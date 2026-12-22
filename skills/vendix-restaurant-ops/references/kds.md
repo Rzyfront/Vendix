@@ -11,9 +11,17 @@
 ## Urgencia de tarjeta
 
 `preparation_time_minutes` (producto o variante, vía `KITCHEN_TICKET_INCLUDE`). Se usa el MENOR del ticket; faltante/0/negativo = 10 min.
-- Warning: `elapsed >= prep * 60 s`. Danger: `elapsed >= (prep + 5) * 60 s`. Ambos suprimidos en `delivered`/`cancelled`.
+- Warning: `elapsed >= prep * 60 s`. Danger: `elapsed >= (prep + 5) * 60 s`. Solo en `pending`/`in_preparation`: el conteo se detiene en `ready`.
 - Clase legacy `--urgent` = alias de `--warning`; no borrar sin auditar.
-- Un solo ticker `now` para todo el board.
+- Un solo reloj para todo el board: `KdsClockService` (hora del servidor). Lo lee `app-kds-elapsed`; la tarjeta solo minutos y solo mientras se cocina. No volver a pasar `now` como input: rehace todas las tarjetas cada segundo.
+
+## Tiempos y memoria del tablero (QUI-1329)
+
+- Preparación = `fired_at → ready_at`; entrega = `ready_at → delivered_at`; cancelado = `fired_at → cancelled_at`. Los escribe SOLO el servidor: todo cambio de `kitchen_tickets.status` pasa por `kitchenTicketStatusTimes` / `kitchenTicketRevertTimes` (`kitchen-ticket-times.util.ts`). Sin dato → «—»; nunca derivar de `updated_at`.
+- `closedLimit` (stream y snapshot, opcional): el servidor manda todos los activos, los N cerrados más recientes por estación y estado, y `closed` = índice liviano de todos los cerrados del día. Sin el parámetro (móvil, versiones viejas) sigue llegando el día completo.
+- `KdsSseService.tickets` nunca suelta `pending`/`in_preparation`/`ready` (`pruneClosed`). Contadores y «Ver más» salen de `closed`; el contenido, de `GET kitchen-fire/tickets/lookup?ids=` (máx. 50).
+- `app-kds-ticket-list` monta solo las tarjetas a la vista y conserva la posición. La voz y la impresión leen `tickets()`, no el DOM.
+- Pintura: sin `opacity` en columnas, sin `backdrop-blur` ni transiciones en tarjetas (capas enormes en tablets con poca memoria).
 
 ## Modal de detalle (`kds/components/kds-ticket-detail-modal/`)
 

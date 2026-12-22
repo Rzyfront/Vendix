@@ -6,7 +6,15 @@ import { HttpCallError } from './http.actions';
 import { WorkflowExternalConnectorActions } from './external-connectors.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
-const instance = { id: 42, store_id: 3, reference: 'SOL-0042', data: {} } as unknown as WorkflowInstanceRow;
+const instance = {
+  id: 42,
+  store_id: 3,
+  organization_id: 2,
+  definition_id: 8,
+  title: 'Pedido de Ana',
+  reference: 'SOL-0042',
+  data: {},
+} as unknown as WorkflowInstanceRow;
 
 function build() {
   const client = {
@@ -35,6 +43,16 @@ function build() {
     } as WorkflowActionContext);
   return { client, paymentLinks, run, asPublisher };
 }
+
+/** QUI-1279: the inbox context every email of a flow carries. */
+const FLOW_LOG = {
+  outbound_log: expect.objectContaining({
+    store_id: 3,
+    origin: 'flow',
+    origin_key: 'workflow_email',
+    business_ref: { type: 'workflow_instance', id: 42 },
+  }),
+};
 
 describe('External connector actions (QUI-1225 F6)', () => {
   describe('vendix.wompi.payment_status', () => {
@@ -120,10 +138,11 @@ describe('External connector actions (QUI-1225 F6)', () => {
       { provider: 'resend', from: 'ventas@tienda.co', to: 'ana@correo.co', subject: 'Hola', body: 'Tu pedido salió' },
       { outboxId: 77 },
     );
-    const [store, provider, credential, email, key] = k.client.emailApiSend.mock.calls[0];
+    const [store, provider, credential, email, key, options] = k.client.emailApiSend.mock.calls[0];
     expect([store, provider, credential, key]).toEqual([3, 'resend', undefined, 'wf-77']);
     expect(email).toMatchObject({ from: 'ventas@tienda.co', to: 'ana@correo.co', subject: 'Hola', text: 'Tu pedido salió' });
     expect(email.html).toContain('Mi Tienda');
+    expect(options).toEqual(FLOW_LOG);
     await expect(
       k.run('vendix.email_api.send', { provider: 'mailchimp', from: 'a@b.co', to: 'c@d.co', subject: 's', body: 'b' }),
     ).rejects.toBeInstanceOf(WorkflowActionInputError);
@@ -148,6 +167,7 @@ describe('External connector actions (QUI-1225 F6)', () => {
       'ventas@tienda.co',
       465,
       expect.objectContaining({ from: '', to: 'ana@correo.co' }),
+      FLOW_LOG,
     );
     await expect(
       k.run('vendix.smtp.send', { smtp_user: 'u', to: 'a@b.co', subject: 's', body: 'b' }),

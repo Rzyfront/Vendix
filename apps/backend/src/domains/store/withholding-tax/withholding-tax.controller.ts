@@ -165,6 +165,14 @@ export class WithholdingTaxController {
     );
   }
 
+  /** Quita el valor propio de la organización y vuelve a heredar el oficial. */
+  @Delete('uvt-values/:year')
+  @Permissions('withholding:write')
+  async removeUvt(@Param('year', ParseIntPipe) year: number) {
+    const result = await this.withholding_tax_service.removeUvt(year);
+    return this.response_service.success(result, 'UVT override removed');
+  }
+
   // ===== Calculate =====
 
   @Post('calculate')

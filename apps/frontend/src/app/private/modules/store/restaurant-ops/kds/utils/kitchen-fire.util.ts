@@ -1,5 +1,5 @@
 import { formatStockWarningSummary } from '../../../../../../core/utils/stock-shortage.util';
-import type { FireConfirmPayload, FireItemExclusion } from '../interfaces';
+import type { FireConfirmPayload, FireItemExclusion, FirePreview } from '../interfaces';
 import type { FireOrderItemsResult } from '../services/kitchen-tickets.service';
 
 /**
@@ -50,5 +50,31 @@ export function announceFireResult(
   }
   if (result?.stock_warnings?.length) {
     toast.warning(formatStockWarningSummary(result.stock_warnings));
+  }
+}
+
+/**
+ * QUI-1344 — envío sin ventana: dice qué platos salieron sin descontar ingredientes y por qué, los dos
+ * avisos que `app-kitchen-confirm-modal` muestra por plato. Va después del envío y solo nombra lo enviado.
+ */
+export function announceRecipeGaps(
+  preview: FirePreview | null | undefined,
+  result: FireOrderItemsResult | null | undefined,
+  toast: Pick<FireResultToast, 'warning'>,
+): void {
+  if (!result?.kitchen_ticket_id) return;
+  const firedIds = result.fired_item_ids;
+  const sent = (preview?.items ?? []).filter((it) => !firedIds || firedIds.includes(it.order_item_id));
+  const names = (items: typeof sent) => [...new Set(items.map((it) => it.product_name))].join(', ');
+
+  const withoutRecipe = names(sent.filter((it) => !it.has_active_recipe));
+  if (withoutRecipe) {
+    toast.warning(`Sin receta activa, no se descontaron ingredientes: ${withoutRecipe}.`);
+  }
+  const emptyRecipe = names(sent.filter((it) => it.has_active_recipe && it.components.length === 0));
+  if (emptyRecipe) {
+    toast.warning(
+      `La receta no arroja ingredientes y no se descontó nada; revisa su rendimiento y su merma: ${emptyRecipe}.`,
+    );
   }
 }

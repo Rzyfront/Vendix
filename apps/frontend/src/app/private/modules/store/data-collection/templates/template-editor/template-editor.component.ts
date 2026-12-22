@@ -38,6 +38,7 @@ import {
   defaultItemWidth,
   defaultValidationRules,
   duplicateSectionStructure,
+  isPanelReturnUrl,
   moveInList,
   patchDocumentsRules,
   reindexSortOrder,
@@ -1359,7 +1360,7 @@ export class TemplateEditorComponent implements OnInit {
 
   ngOnInit() {
     const returnTo = this.route.snapshot.queryParamMap.get('returnTo');
-    if (returnTo && /^\/admin\/[\w\-/?=&]*$/.test(returnTo)) this.returnTo.set(returnTo);
+    if (isPanelReturnUrl(returnTo)) this.returnTo.set(returnTo);
     const rawId = this.route.snapshot.paramMap.get('id');
     if (rawId === 'new') {
       this.isNew.set(true);

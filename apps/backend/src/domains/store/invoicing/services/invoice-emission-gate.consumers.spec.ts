@@ -138,7 +138,6 @@ describe('Emission held by pending items — consumers of the lock (F5-R8)', () 
     const UVT_2026 = 52_374;
     const threshold = (readiness: FiscalProcessReadinessService, fiscalGate: any) => {
       const globalPrisma: any = {
-        uvt_values: { findFirst: jest.fn().mockResolvedValue({ value: UVT_2026 }) },
         organizations: { findUnique: jest.fn().mockResolvedValue({ country_code: 'CO' }) },
       };
       const svc = new FiscalInvoiceThresholdService(globalPrisma, fiscalGate, readiness);
