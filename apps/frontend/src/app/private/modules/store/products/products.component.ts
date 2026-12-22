@@ -383,7 +383,7 @@ export class ProductsComponent {
           // Edge case: if current page is empty but not the first page, go back
           if (this.products().length === 0 && this.pagination().page > 1) {
             this.pagination.update(p => ({ ...p, page: p.page - 1 }));
-            this.loadProducts();
+            this.reloadAndSyncUrl();
             return;
           }
 

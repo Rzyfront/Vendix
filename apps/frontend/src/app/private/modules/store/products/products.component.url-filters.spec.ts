@@ -132,6 +132,22 @@ describe('ProductsComponent · filtros en la URL (QUI-1331)', () => {
     expect(lastQuery()).toEqual({ usage_nature: 'sale', page: 1, limit: 10 });
   });
 
+  it('si la última página quedó vacía, retrocede y la URL dice la página que se ve', async () => {
+    getProducts.and.callFake((query) =>
+      of({
+        data: query.page > 2 ? [] : [{ id: 1 }],
+        pagination: { page: query.page, limit: query.limit, total: 20, totalPages: 2 },
+      }),
+    );
+    const list = await open('/admin/products?search=pan');
+    list.changePage(3);
+    await harness.fixture.whenStable();
+
+    expect(lastQuery().page).toBe(2);
+    expect(router.url).toBe('/admin/products?search=pan&page=2');
+    expect(getProducts).toHaveBeenCalledTimes(3);
+  });
+
   it('respeta los parámetros ajenos al listado', async () => {
     const list = await open('/admin/products?mi-perfil=perfil');
     list.onSearch('pan');
