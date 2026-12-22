@@ -421,8 +421,10 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   }
 }
 
-/* ── Secciones, tarjetas y ventanas ── */
-$box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surface"], [class~="bg-white"], [class~="bg-[var(--color-surface)]"]):where([class~="border"], [class~="shadow-sm"]):where([class*="rounded-lg"], [class*="rounded-xl"], [class*="rounded-2xl"], [class*="rounded-[var(--radius"]):not(.absolute, .fixed, .vx-window)';
+/* ── Secciones, tarjetas y ventanas ──
+   `.ap-card` y `.ap-round` quedan fuera: en las páginas de Apps la sombra la elige
+   la tienda en su tema. */
+$box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surface"], [class~="bg-white"], [class~="bg-[var(--color-surface)]"]):where([class~="border"], [class~="shadow-sm"]):where([class*="rounded-lg"], [class*="rounded-xl"], [class*="rounded-2xl"], [class*="rounded-[var(--radius"]):not(.absolute, .fixed, .vx-window, .ap-card, .ap-round)';
 
 /* Suelta sobre el fondo: tarjeta. Dentro de otra: sección, un nivel menos. */
 #{$soft} :where(#{$box}) {
