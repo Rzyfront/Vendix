@@ -8,7 +8,6 @@ import {Component,
   inject} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { interval } from 'rxjs';
 import {
@@ -23,11 +22,10 @@ import {
   TableAction,
   IconComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ConfirmationModalComponent,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -55,16 +53,14 @@ const PENDING_PROVISIONING_STATUSES = new Set([
   selector: 'app-store-domains',
   standalone: true,
   imports: [
-    FormsModule,
     ButtonComponent,
     ResponsiveDataViewComponent,
     IconComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     CardComponent,
     DomainFormModalComponent,
     ConfirmationModalComponent,
-    OptionsDropdownComponent,
   ],
   template: `
     <div class="w-full">
@@ -109,38 +105,17 @@ const PENDING_PROVISIONING_STATUSES = new Set([
       <!-- List Component Container — mobile-first: surface styles only on desktop -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Search Section — sticky on mobile -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Dominios ({{ domains().length }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar dominios..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-              <app-options-dropdown
-                [filters]="filterConfigs"
-                [actions]="dropdownActions"
-                [filterValues]="filterValues"
-                (actionClick)="onActionClick($event)"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Dominios"
+          placeholder="Buscar dominios..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [actions]="dropdownActions"
+          [filterValues]="filterValues"
+          (actionClick)="onActionClick($event)"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+        />
 
         <!-- Content Area -->
         <div class="px-2 pb-2 pt-0 md:p-4">

@@ -15,8 +15,7 @@ import {
   TableAction,
   ItemListCardConfig,
 } from '../../../../../shared/components/responsive-data-view/responsive-data-view.component';
-import { InputsearchComponent } from '../../../../../shared/components/inputsearch/inputsearch.component';
-import { OptionsDropdownComponent } from '../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ListSearchBarComponent } from '../../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   FilterConfig,
   FilterValues,
@@ -41,8 +40,7 @@ import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
     StatsComponent,
     CardComponent,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     IconComponent,
     ModalComponent,
@@ -113,35 +111,17 @@ import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
     <!-- Card container -->
     <app-card [responsive]="true" [padding]="false">
       <!-- Search: sticky below stats on mobile -->
-      <div
-        class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                  md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-      >
-        <div
-          class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-        >
-          <h2
-            class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-          >
-            Reseñas ({{ totalItems() }})
-          </h2>
-          <div class="flex items-center gap-2 w-full md:w-auto">
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              placeholder="Buscar por producto o cliente..."
-              [debounceTime]="300"
-              (searchChange)="onSearch($event)"
-            ></app-inputsearch>
-            <app-options-dropdown
-              class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              [filters]="filterConfigs"
-              [filterValues]="filterValues"
-              (filterChange)="onFilterChange($event)"
-            ></app-options-dropdown>
-          </div>
-        </div>
-      </div>
+      <app-list-search-bar
+        offset="header-tabs"
+        label="Reseñas"
+        [total]="totalItems()"
+        itemsName="reseñas"
+        placeholder="Buscar por producto o cliente..."
+        (searchChange)="onSearch($event)"
+        [filters]="filterConfigs"
+        [filterValues]="filterValues"
+        (filterChange)="onFilterChange($event)"
+      />
 
       <!-- Loading -->
       @if (loading()) {

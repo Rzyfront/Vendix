@@ -10,7 +10,6 @@ import {
 import { toObservable } from '@angular/core/rxjs-interop';
 import { switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ReservationsService } from '../../services/reservations.service';
@@ -22,7 +21,7 @@ import {
   StickyHeaderComponent,
   StickyHeaderActionButton,
 } from '../../../../../../shared/components/sticky-header/sticky-header.component';
-import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import {
   OptionsDropdownComponent,
@@ -59,13 +58,12 @@ import { agendaQueryParams, agendaUrl } from '../../../scheduling/scheduling-tab
   standalone: true,
   imports: [
     CommonModule,
-    FormsModule,
     RouterModule,
     IconComponent,
     CardComponent,
     StatsComponent,
     StickyHeaderComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
     OptionsDropdownComponent,
     ResponsiveDataViewComponent,
