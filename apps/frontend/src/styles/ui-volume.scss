@@ -338,7 +338,7 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
 
 /* Texto en color de marca, también en la tienda en línea: mismo tono, con la fuerza
    justa para leerse (amarillo, menta). */
-#{$soft} :is(.text-primary, .text-primary-500, .text-primary-600, [class~="text-[var(--color-primary)]"]),
+#{$soft} :is(.text-primary, .text-primary-500, .text-primary-600, .text-primary-700, [class~="text-[var(--color-primary)]"]),
 #{$on} :is([class~="hover:text-primary"], [class~="hover:text-primary-500"], [class~="hover:text-primary-600"], [class~="hover:text-primary-400"], [class~="hover:text-primary-700"], [class~="hover:text-primary-800"], [class~="hover:text-primary/80"], [class~="hover:text-[var(--color-primary)]"]):hover,
 #{$on} .group:hover :is([class~="group-hover:text-primary"], [class~="group-hover:text-primary/60"], [class~="group-hover:text-primary-600"], [class~="group-hover:text-[var(--color-primary)]"]) {
   color: var(--vx-primary-text);
@@ -621,6 +621,48 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   background: #b45309;
 }
 
+/* Mesas en pantalla táctil: el estado va relleno, con rótulo blanco. */
+@mixin floor-status {
+  background: color-mix(in srgb, var(--cell-color) 60%, #0f172a);
+}
+
+#{$on} .floor-canvas-wrapper .table-cell:is(:hover, :focus-within) .status {
+  @include floor-status;
+}
+
+@media (hover: none) {
+  #{$on} .floor-canvas-wrapper .status {
+    @include floor-status;
+  }
+}
+
+/* Detalle de los indicadores en el celular. */
+@media (max-width: 639px) {
+  #{$on}#{$not-mono} app-stats .stat-small {
+    color: var(--vx-success-text);
+  }
+}
+
+/* Etiquetas de las listas en el celular. */
+#{$on} app-item-list :is(.detail-label, .footer-label) {
+  color: var(--color-text-muted);
+}
+
+/* Menú de cada ítem de la orden. */
+#{$on}#{$not-mono} .oi-menu-item:not(.oi-menu-item--disabled) {
+  &.oi-menu-item--success {
+    color: var(--vx-success-text);
+  }
+
+  &.oi-menu-item--warning {
+    color: var(--vx-warning-text);
+  }
+
+  &.oi-menu-item--danger {
+    color: rgb(var(--color-error-700-rgb));
+  }
+}
+
 /* POS en oscuro: `neutral-*` no sigue el modo y quedaba negro sobre negro. */
 #{$dark} :is(app-pos-cart, app-pos-cart-modal, app-pos-checkout-shell, app-pos-product-selection, app-pos-header-dropdown) {
   .text-neutral-500 {
@@ -688,12 +730,25 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   --vx-divide-above: none;
 }
 
-#{$on}#{$not-mono} .kds-board :is(.kds-card__elapsed--warning, .kds-card__notes-label) {
+#{$on}#{$not-mono} :is(.kds-elapsed[data-tier="warning"], .kds-board .kds-card__notes-label) {
   color: rgb(var(--color-warning-700-rgb));
 }
 
-#{$on}#{$not-mono} .kds-board :is(.kds-card__elapsed--danger, .kds-board__error, .kds-board__reconnect) {
+#{$on}#{$not-mono} :is(.kds-elapsed[data-tier="danger"], .kds-bar__btn--danger, .kds-board .kds-board__error, .kds-board .kds-board__reconnect) {
   color: rgb(var(--color-error-700-rgb));
+}
+
+#{$on}#{$not-mono} .kds-bar--open {
+  color: var(--vx-success-text);
+}
+
+/* Su borde sigue la letra: conserva el tono de producción, sin oscurecerse. */
+#{$on}#{$not-mono} .kds-bar--open .kds-bar__btn:not(.kds-bar__btn--danger) {
+  border-color: var(--color-success-700);
+}
+
+#{$on}#{$not-mono} .kds-bar .kds-bar__btn--danger {
+  border-color: var(--color-error);
 }
 
 #{$on}#{$not-mono} .kds-board .kds-card__progress.is-complete {
