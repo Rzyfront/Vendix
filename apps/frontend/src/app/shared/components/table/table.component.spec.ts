@@ -1,9 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { DeferBlockBehavior, DeferBlockState, TestBed } from '@angular/core/testing';
 import { TableColumn, TableComponent } from './table.component';
 
 describe('TableComponent · color de una etiqueta según su fila', () => {
-  it('entrega la fila a colorFn y pinta todas las filas de una vez', () => {
+  it('entrega la fila a colorFn y pinta todas las filas de una vez', async () => {
     const columns: TableColumn[] = [
       { key: 'name', label: 'Nombre' },
       {
@@ -17,6 +17,7 @@ describe('TableComponent · color de una etiqueta según su fila', () => {
     TestBed.configureTestingModule({
       imports: [TableComponent],
       providers: [provideZonelessChangeDetection()],
+      deferBlockBehavior: DeferBlockBehavior.Manual,
     });
     const fixture = TestBed.createComponent(TableComponent);
     fixture.componentRef.setInput('columns', columns);
@@ -27,6 +28,9 @@ describe('TableComponent · color de una etiqueta según su fila', () => {
     ]);
 
     fixture.detectChanges();
+    // El cuerpo espera a entrar en pantalla (`@defer (on viewport)`).
+    const [body] = await fixture.getDeferBlocks();
+    await body.render(DeferBlockState.Complete);
 
     const host: HTMLElement = fixture.nativeElement;
     const badges = Array.from(host.querySelectorAll<HTMLElement>('tbody .status-badge'));
