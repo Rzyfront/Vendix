@@ -77,11 +77,12 @@ describe('SplitAccountDetailComponent', () => {
   it('items mode lists the products with variant, quantity, tax and total', () => {
     create(base(), 'items');
     expect(text()).toContain('Qué incluye');
-    expect(text()).toContain('Pizza · Grande');
+    expect(text()).toMatch(/2×\s*Pizza\s*Variante: Grande/);
+    expect(text()).toContain('Precio $1000 · Impuesto $380');
     expect(text()).toContain('Soda');
     expect(text()).not.toContain('Participación por producto');
     expect(text()).not.toContain('Monto asignado');
-    expect(document.querySelector('[data-testid="items-table"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="items-list"]')).not.toBeNull();
   });
 
   it('equal/custom mode shows the assigned amount, breakdown and share per product', () => {
@@ -94,7 +95,7 @@ describe('SplitAccountDetailComponent', () => {
     expect(text()).toContain('Participación por producto');
     expect(text()).toContain('50 %');
     expect(text()).toContain('25 %');
-    expect(document.querySelector('[data-testid="items-table"]')).toBeNull();
+    expect(document.querySelector('[data-testid="items-list"]')).toBeNull();
   });
 
   it('shows why the invoice is not available yet when the account is unpaid', () => {
