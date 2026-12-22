@@ -6,6 +6,8 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../../core/store/tenant/tenant.facade';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { invalidateAccountMappingCache } from '../../../../../../../shared/utils/account-mapping-cache';
 import { OrgAccountingService } from '../../../services/org-accounting.service';
 
 import { OrgWithholdingConceptFormModalComponent } from './org-withholding-concept-form-modal.component';
@@ -35,6 +37,7 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
 
   function setup(value: OrgWithholdingConcept | null, storeId: string | null = null, status?: string) {
     getAccountMappings.calls.reset();
+    invalidateAccountMappingCache();
     getAccountMappings.and.returnValue(
       of({
         data: [
@@ -49,6 +52,7 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: OrgAccountingService, useValue: { getAccountMappings } },
+        { provide: AuthFacade, useValue: { userOrganization: () => ({ id: 1 }) } },
         {
           provide: TenantFacade,
           useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
@@ -100,6 +104,15 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
     expect(select.storeId()).toBe(7);
     expect(select.scope()).toBe('organization');
     expect(getAccountMappings).toHaveBeenCalledWith({ store_id: 7 });
+  });
+
+  it('QUI-1238: volver a abrir el formulario no repite la petición de Mapeos', () => {
+    setup(null, '7');
+    const again = TestBed.createComponent(OrgWithholdingConceptFormModalComponent);
+    again.componentRef.setInput('storeId', '7');
+    again.detectChanges();
+    expect(getAccountMappings).toHaveBeenCalledTimes(1);
+    expect(again.componentInstance.defaultAccount()?.code).toBe('236540');
   });
 
   it('L48: sin tienda activa el selector no recibe storeId', () => {

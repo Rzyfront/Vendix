@@ -31,6 +31,8 @@ import {
   OrgWithholdingConcept,
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
+import { cachedAccountMappingRead } from '../../../../../../../shared/utils/account-mapping-cache';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/account-prefixes';
 import { OrgAccountingService } from '../../../services/org-accounting.service';
 import {
@@ -203,6 +205,7 @@ interface ConceptFormControls {
 })
 export class OrgWithholdingConceptFormModalComponent {
   private readonly accounting = inject(OrgAccountingService);
+  private readonly auth = inject(AuthFacade);
 
   readonly isOpen = input(false);
   readonly concept = input<OrgWithholdingConcept | null>(null);
@@ -277,12 +280,11 @@ export class OrgWithholdingConceptFormModalComponent {
   private readonly mappingRows = toSignal(
     toObservable(this.storeIdNumber).pipe(
       switchMap((storeId) =>
-        this.accounting
-          .getAccountMappings(storeId ? { store_id: storeId } : undefined)
-          .pipe(
-            map((res) => (Array.isArray(res?.data) ? res.data : [])),
-            catchError(() => of([])),
-          ),
+        cachedAccountMappingRead(this.mappingRowsKey(storeId), () =>
+          this.accounting
+            .getAccountMappings(storeId ? { store_id: storeId } : undefined)
+            .pipe(map((res) => (Array.isArray(res?.data) ? res.data : []))),
+        ).pipe(catchError(() => of([]))),
       ),
     ),
     { initialValue: [] },
@@ -302,6 +304,14 @@ export class OrgWithholdingConceptFormModalComponent {
       withholdingMappingKeyFor(this.withholdingType()),
     ),
   );
+
+  /** Sin organización conocida no se cachea. */
+  private mappingRowsKey(storeId: number | null): string | null {
+    const organizationId = this.auth.userOrganization()?.id;
+    return organizationId == null
+      ? null
+      : `organization:${organizationId}:${storeId ?? 'all'}:rows`;
+  }
 
   constructor() {
     // Changing the type leaves no account of another branch behind.
