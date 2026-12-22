@@ -127,4 +127,34 @@ describe('DianMunicipalityLookupService catálogo', () => {
       .flush({ data: [{ code: '44001', name: 'Riohacha' }] });
     expect(municipalityCount).toBe(1);
   });
+
+  it('un fallo (403 o red) no queda en caché: el siguiente pedido sale a la red de nuevo', () => {
+    const failed$ = service.listDepartments();
+    failed$.subscribe({ error: () => {} });
+    httpMock.expectOne((req) => req.url.endsWith('/departments'))
+      .flush({ message: 'forbidden' }, { status: 403, statusText: 'Forbidden' });
+    // La entrada se sacó del caché: «Reintentar» recibe una petición nueva.
+    expect(service.listDepartments()).not.toBe(failed$);
+    httpMock.expectNone((req) => req.url.endsWith('/departments'));
+
+    const failedCities$ = service.listByDepartment('44');
+    failedCities$.subscribe({ error: () => {} });
+    httpMock.expectOne((req) => req.params.get('department_code') === '44')
+      .error(new ProgressEvent('error'));
+    expect(service.listByDepartment('44')).not.toBe(failedCities$);
+  });
+
+  it('una búsqueda fallida devuelve vacío pero no lo cachea', () => {
+    let first: unknown;
+    service.search('rioha').subscribe((value) => first = value);
+    httpMock.expectOne((req) => req.params.get('search') === 'rioha')
+      .error(new ProgressEvent('error'));
+    expect(first).toEqual({ items: [], total: 0, hasMore: false });
+
+    let second: { items: unknown[] } | undefined;
+    service.search('rioha').subscribe((value) => second = value);
+    httpMock.expectOne((req) => req.params.get('search') === 'rioha')
+      .flush({ data: [{ code: '44001', name: 'Riohacha', department_code: '44' }], meta: { total: 1 } });
+    expect(second?.items.length).toBe(1);
+  });
 });

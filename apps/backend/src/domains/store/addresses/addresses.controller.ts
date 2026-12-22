@@ -44,13 +44,27 @@ export class AddressesController {
    * Vive en este controlador, y no en `invoicing`, por permisos: el selector
    * aparece en TODA captura de dirección (clientes, pedidos, POS, membresías,
    * despacho), y quien captura una dirección no necesariamente tiene permisos
-   * de facturación. `store:addresses:read` es exactamente el conjunto correcto.
+   * de facturación.
+   *
+   * Los 3 endpoints de catálogo DANE aceptan CUALQUIERA de estos permisos
+   * (el guard los trata como alternativas): quien lee direcciones, quien las
+   * crea, quien vende en el POS o quien crea clientes. Hotfix: el rol `waiter`
+   * vende en el POS sin `store:addresses:read` y recibía 403 al cargar los
+   * departamentos en «Finalizar venta». Es un catálogo público de gobierno,
+   * de solo lectura y sin datos de la tienda; el resto de `/store/addresses`
+   * sigue con sus permisos. `store:orders:create` NO entra: lo tiene el rol
+   * `customer` de la tienda en línea.
    *
    * Declarado ANTES de `@Get(':id')` para no depender del orden de resolución
    * de rutas de Nest.
    */
   @Get('dian/municipalities')
-  @Permissions('store:addresses:read')
+  @Permissions(
+    'store:addresses:read',
+    'store:addresses:create',
+    'store:pos:access',
+    'store:customers:create',
+  )
   async searchDianMunicipalities(@Query() query: DianMunicipalityQueryDto) {
     const result = this.dianMunicipalitiesService.search(
       query.search,
@@ -79,7 +93,12 @@ export class AddressesController {
    * significa «que lo elija el operador», nunca «pon Bogotá».
    */
   @Get('dian/municipalities/resolve')
-  @Permissions('store:addresses:read')
+  @Permissions(
+    'store:addresses:read',
+    'store:addresses:create',
+    'store:pos:access',
+    'store:customers:create',
+  )
   async resolveDianMunicipality(
     @Query() query: DianMunicipalityResolveQueryDto,
   ) {
@@ -97,7 +116,12 @@ export class AddressesController {
 
   /** Los 33 departamentos DANE. Lectura de referencia. */
   @Get('dian/departments')
-  @Permissions('store:addresses:read')
+  @Permissions(
+    'store:addresses:read',
+    'store:addresses:create',
+    'store:pos:access',
+    'store:customers:create',
+  )
   async listDianDepartments() {
     return this.responseService.success(
       this.dianMunicipalitiesService.listDepartments(),
