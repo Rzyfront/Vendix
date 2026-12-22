@@ -546,7 +546,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       (service as any).storePaymentMethodsService = {
         findOne: jest.fn().mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type: 'cash' } }),
       };
-      prismaMock.payments = { create: jest.fn().mockResolvedValue({ id: 9 }) };
+      prismaMock.payments = { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({ id: 9 }) };
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: { grand_total: TOTAL } });
     };
