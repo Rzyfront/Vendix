@@ -172,7 +172,7 @@ import { EcommerceProduct } from '../../services/catalog.service';
         .product-price {
           font-size: var(--fs-sm);
           font-weight: var(--fw-bold);
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
         }
       }
 
@@ -237,7 +237,7 @@ import { EcommerceProduct } from '../../services/catalog.service';
         gap: 0.5rem;
         padding: 0.75rem;
         background: var(--color-success-light);
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         font-size: var(--fs-sm);
         font-weight: var(--fw-medium);
         animation: fadeIn 0.2s ease-out;

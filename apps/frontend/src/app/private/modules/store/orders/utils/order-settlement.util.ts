@@ -147,3 +147,109 @@ export function buildWithholdingDisplayLines(
   const linesTotal = round2(lines.reduce((sum, line) => sum + line.amount, 0));
   return Math.abs(linesTotal - total) <= 0.01 ? lines : generic;
 }
+
+/** QUI-1287 — pago en línea de un abono a crédito que todavía no se confirma. */
+export function isPendingOnlineAbono(
+  payment: SettlementPaymentLike | null | undefined,
+): boolean {
+  const response = payment?.gateway_response as
+    | { credit_payment_leg?: unknown }
+    | null
+    | undefined;
+  return (
+    (payment?.state === 'pending' || payment?.state === 'authorized') &&
+    response?.credit_payment_leg === true
+  );
+}
+
+/** QUI-1287 — la venta a crédito tiene un abono en línea aprobado y no devuelto. */
+export function hasApprovedOnlineAbono(
+  payments: readonly SettlementPaymentLike[] | null | undefined,
+): boolean {
+  return (payments ?? []).some(
+    (payment) =>
+      (payment.state === 'succeeded' || payment.state === 'partially_refunded') &&
+      (payment.gateway_response as { credit_payment_leg?: unknown } | null | undefined)
+        ?.credit_payment_leg === true,
+  );
+}
+
+/** Medios cuya página del banco llega después de crear el pago en Wompi. */
+const LATE_BANK_PAGE_TYPES: ReadonlySet<string> = new Set([
+  'PSE',
+  'BANCOLOMBIA_TRANSFER',
+  'BANCOLOMBIA_QR',
+  'BANCOLOMBIA_BNPL',
+  'SU_PLUS',
+  'DAVIPLATA',
+  'PCOL',
+]);
+
+/**
+ * Qué falta para terminar el pago en línea: página del banco o código QR. La
+ * dirección de retorno (`redirect_url`) nunca se muestra: vuelve a esta orden.
+ */
+export function onlineAbonoNextStep(payment: SettlementPaymentLike | null | undefined): {
+  url: string | null;
+  qrImage: string | null;
+  /** El banco todavía no entrega su página: «Verificar pago» la trae. */
+  preparing: boolean;
+} {
+  const response = payment?.gateway_response as {
+    provider_response?: {
+      payment_method_type?: string;
+      payment_method?: {
+        type?: string;
+        extra?: { async_payment_url?: string; url?: string; qr_image?: string };
+      };
+    } | null;
+  } | null | undefined;
+  const transaction = response?.provider_response;
+  const extra = transaction?.payment_method?.extra;
+  const qr = extra?.qr_image;
+  const url =
+    [extra?.async_payment_url, extra?.url].find(
+      (value) => typeof value === 'string' && /^https?:\/\//i.test(value),
+    ) ?? null;
+  const type = transaction?.payment_method_type ?? transaction?.payment_method?.type ?? '';
+  return {
+    url,
+    preparing: !url && !qr && LATE_BANK_PAGE_TYPES.has(type),
+    qrImage: !qr
+      ? null
+      : /^(data:|https?:)/.test(qr)
+        ? qr
+        : `data:image/svg+xml;base64,${qr}`,
+  };
+}
+
+/**
+ * Parte de un pago en línea aprobado que no se aplicó al saldo (por conciliar).
+ * Cancelar la venta solo devuelve lo que se aplicó: el sobrante sigue visible.
+ */
+export function onlineAbonoUnapplied(
+  payment: SettlementPaymentLike | null | undefined,
+): number {
+  const response = payment?.gateway_response as {
+    credit_payment_leg?: unknown;
+    reconciliation_required?: unknown;
+    applied_amount?: unknown;
+  } | null | undefined;
+  if (payment?.state === 'refunded') return 0;
+  if (response?.credit_payment_leg !== true || response.reconciliation_required !== true) {
+    return 0;
+  }
+  const applied = toFiniteNumber(response.applied_amount) ?? 0;
+  return Math.max(round2((toFiniteNumber(payment?.amount) ?? 0) - applied), 0);
+}
+
+/** Saldo apartado por abonos en línea sin confirmar (aún no baja la deuda). */
+export function sumPendingOnlineAbonos(
+  payments: readonly SettlementPaymentLike[] | null | undefined,
+): number {
+  return round2(
+    (payments ?? [])
+      .filter((payment) => isPendingOnlineAbono(payment))
+      .reduce((sum, payment) => sum + (toFiniteNumber(payment.amount) ?? 0), 0),
+  );
+}

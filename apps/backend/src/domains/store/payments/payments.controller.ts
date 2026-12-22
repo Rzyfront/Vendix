@@ -206,6 +206,43 @@ export class PaymentsController {
     return this.responseService.success(result, 'Wompi payment status synced');
   }
 
+  /**
+   * QUI-1287 — «Verificar pago» del tramo en línea de un abono a crédito. Mismo
+   * permiso que registra el abono (`POST /store/orders/:id/flow/credit-payment`).
+   */
+  @Post('credit/confirm-wompi-payment/:paymentId')
+  @Permissions('store:orders:order_flow:create')
+  @ApiOperation({
+    summary: 'Sync the online leg of a credit payment with Wompi',
+  })
+  async confirmCreditWompiPayment(
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+    @Request() req,
+  ) {
+    const result = await this.paymentsService.confirmCreditWompiPayment(
+      paymentId,
+      req.user,
+    );
+    return this.responseService.success(result, 'Wompi payment status synced');
+  }
+
+  /** QUI-1287 — descarta el pago en línea pendiente de un abono y libera su monto. */
+  @Post('credit/discard-wompi-payment/:paymentId')
+  @Permissions('store:orders:order_flow:create')
+  @ApiOperation({
+    summary: 'Discard the pending online leg of a credit payment',
+  })
+  async discardCreditWompiPayment(
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+    @Request() req,
+  ) {
+    const result = await this.paymentsService.discardCreditWompiPayment(
+      paymentId,
+      req.user,
+    );
+    return this.responseService.success(result, 'Online credit payment processed');
+  }
+
   @Post('pos/process-reserved/:paymentId')
   @Permissions('store:pos:access')
   @ApiOperation({ summary: 'Process an already reserved POS digital payment' })

@@ -202,6 +202,7 @@ import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/com
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
+import { readProductListReturnParams } from '../../utils/product-list-url.util';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
 import {
   buildStockReservedRequirement,
@@ -695,20 +696,15 @@ export class ProductCreatePageComponent {
   private router = inject(Router);
   private route = inject(ActivatedRoute);
   /**
-   * Release-853 paso 12 — el back del header conserva `?page=` de origen
-   * con la misma fuente que `navigateAfterSave` (`fromPage`, que el
-   * listado manda al abrir el alta/edición). Sin `fromPage` no se mandan
-   * queryParams y el back queda como antes. Estático: el snapshot no
-   * cambia mientras la página vive, así que no necesita signal.
+   * Release-853 paso 12 y QUI-1331 — volver (botón atrás, guardar o error de
+   * carga) conserva la página, la búsqueda y los filtros con los que se salió
+   * del listado (`fromPage`/`fromFilters`). Si no se vino desde el listado no
+   * se mandan queryParams. Estático: el snapshot no cambia mientras la página
+   * vive, así que no necesita signal.
    */
-  readonly listBackQueryParams: Params | undefined = (() => {
-    // `route` ya está inicializado (los fields corren en orden de
-    // declaración): se reutiliza en vez de inyectar dos veces.
-    const fromPage = this.route.snapshot.queryParams['fromPage'];
-    return fromPage === undefined || fromPage === null || fromPage === ''
-      ? undefined
-      : { page: fromPage };
-  })();
+  readonly listBackQueryParams: Params | undefined = readProductListReturnParams(
+    this.route.snapshot.queryParams,
+  );
   private dialogService = inject(DialogService);
   private currencyService = inject(CurrencyFormatService);
   private promotionsService = inject(PromotionsService);
@@ -3650,7 +3646,7 @@ export class ProductCreatePageComponent {
         }
         console.error('Error loading product:', error);
         this.toastService.error('Error al cargar el producto');
-        this.router.navigate(['/admin/products']);
+        this.goBackToList();
       },
     });
   }
@@ -3658,6 +3654,16 @@ export class ProductCreatePageComponent {
   /** QUI-1097: direct URL to a deleted (archived) product → message and back to the list. */
   private leaveDeletedProduct(): void {
     this.toastService.error(PRODUCT_DELETED_MESSAGE);
+    this.goBackToList();
+  }
+
+  private goBackToList(): void {
+    if (this.listBackQueryParams) {
+      this.router.navigate(['/admin/products'], {
+        queryParams: this.listBackQueryParams,
+      });
+      return;
+    }
     this.router.navigate(['/admin/products']);
   }
 
@@ -6387,14 +6393,13 @@ export class ProductCreatePageComponent {
           !!savedProduct?.id;
 
         const navigateAfterSave = () => {
-          const returnPage = this.route.snapshot.queryParams['fromPage'] || 1;
           Promise.all([
             this.syncIntakeTemplateLink(savedProduct?.id, isServiceType),
             this.syncProductStations(savedProduct?.id, isServiceType),
             this.syncTemplateAssignment(savedProduct?.id),
           ]).then(() => {
             this.router.navigate(['/admin/products'], {
-              queryParams: { page: returnPage },
+              queryParams: this.listBackQueryParams ?? { page: 1 },
             });
           });
         };

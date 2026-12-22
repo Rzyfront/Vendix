@@ -53,6 +53,7 @@ const INVOICE_SOURCE_TYPES = ['invoice.validated', 'lodging.folio_settlement'];
 const PAYMENT_SOURCE_TYPES = [
   'payment.received',
   'installment_payment',
+  'installment_payment.unapplied',
   'layaway.payment',
   'lodging.folio_payment',
 ];

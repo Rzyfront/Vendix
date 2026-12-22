@@ -609,6 +609,64 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
       expect(completed[0][1]).toMatchObject({ effective_channel: 'gateway' });
     });
 
+    describe('venta a crédito (QUI-1287)', () => {
+      const credit = { ...order, payment_form: '2' };
+      const placeholder = 'adr12:cancel:o1:p802';
+      const legOf = (refundId: number, paymentId: number) => {
+        const result = resultOf(refundId, paymentId, 'wompi');
+        result.refund.refund_transaction_id = placeholder;
+        return result;
+      };
+
+      it.each([
+        ['Wompi lanza un error', () => mockPaymentGateway.reversePaymentWithProcessor.mockRejectedValue(new Error('wompi down'))],
+        ['Wompi responde que no', () => mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({
+          status: 'failed', refundId: 'void_tx-1', message: 'Transaction APPROVED', gatewayResponse: {},
+        })],
+      ])('%s: queda pendiente de devolver a mano, sin asiento ni movimiento de caja', async (_name, fail) => {
+        mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(802, 'wompi', 'tx-1'));
+        fail();
+        mockPrisma.refunds.update.mockResolvedValue({});
+
+        await expect(
+          service.completeCancellationNonCashRefunds(credit, [legOf(383, 802)]),
+        ).resolves.toEqual({ manual_payout_total: 60000 });
+
+        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.refunds.updateMany).toHaveBeenCalledWith({
+          where: { id: 383, state: { in: ['processing', 'failed'] } },
+          data: expect.objectContaining({
+            state: 'processing',
+            processed_at: null,
+            refund_transaction_id: placeholder,
+            gateway_response: expect.objectContaining({ manual_payout_required: true }),
+          }),
+        });
+        expect(eventEmitter.emit).not.toHaveBeenCalledWith('refund.completed', expect.anything());
+        expect(mockMovements.recordRefundMovement).not.toHaveBeenCalled();
+        expect(orderHistoryService.record).not.toHaveBeenCalled();
+        expect(mockPrisma.audit_logs.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('si Wompi sí devuelve, se cierra como completada', async () => {
+        mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(802, 'wompi', 'tx-1'));
+        mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({ status: 'succeeded', refundId: 'r-1', gatewayResponse: {} });
+        mockPrisma.refunds.update.mockResolvedValue({});
+        await expect(
+          service.completeCancellationNonCashRefunds(credit, [legOf(383, 802)]),
+        ).resolves.toEqual({ manual_payout_total: 0 });
+        expect(eventEmitter.emit).toHaveBeenCalledWith('refund.completed', expect.anything());
+      });
+
+      it('la transferencia de un abono se sigue cerrando en el acto', async () => {
+        mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(801, 'bank_transfer'));
+        await expect(
+          service.completeCancellationNonCashRefunds(credit, [resultOf(382, 801, 'bank_transfer')]),
+        ).resolves.toEqual({ manual_payout_total: 0 });
+        expect(eventEmitter.emit).toHaveBeenCalledWith('refund.completed', expect.anything());
+      });
+    });
+
     it('wompi que reversa con éxito: dispatch ya dejó completed; igual registra historial, movimiento y un solo refund.completed', async () => {
       mockPrisma.payments.findFirst.mockResolvedValue(paymentOf(806, 'wompi', 'tx-2'));
       mockPaymentGateway.reversePaymentWithProcessor.mockResolvedValue({

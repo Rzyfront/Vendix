@@ -67,6 +67,7 @@ import { assertSaleNatureLines } from '../products/services/product-usage-nature
 import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budget-cap.util';
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
@@ -182,6 +183,12 @@ import {
   shippingCostWithinMarginOrNull,
   type PosManualShippingAudit,
 } from './order-history/shipping-override-audit.util';
+import {
+  loadPriceOverrideUserNames,
+  recordItemPriceOverrides,
+  takeMatchingPriceOverride,
+  toPriceOverrideView,
+} from './order-history/item-price-override.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -1329,6 +1336,13 @@ export class OrdersService {
               }),
             });
           }
+          await recordItemPriceOverrides(this.orderHistoryService, tx, {
+            orderId: createdOrder.id,
+            storeId: store_id,
+            organizationId: context?.organization_id ?? null,
+            origin: 'order_api',
+            items: createdOrder.order_items,
+          });
           await recordTriggerEvent(tx, 'order.created', {
             store_id: createdOrder.store_id,
             order_id: createdOrder.id,
@@ -2389,6 +2403,20 @@ export class OrdersService {
       lodgingReservation.deposit_movements = movements;
     }
 
+    // QUI-1357 — motivo del cambio de precio, precio anterior y quién lo hizo.
+    // Va ANTES de los finales: compara contra el `final_unit_price` persistido.
+    // Cocina no lo recibe (ADR-10).
+    if (order.order_items?.length && !this.isKitchenRole()) {
+      const names = await loadPriceOverrideUserNames(
+        this.prisma as unknown as Prisma.TransactionClient,
+        order.order_items,
+      );
+      for (const item of order.order_items) {
+        const priceOverride = toPriceOverrideView(item, names);
+        if (priceOverride) item.price_override = priceOverride;
+      }
+    }
+
     // Final con impuesto por línea (display-only, aditivo): `unit_price`
     // persistido resuelto con las tasas del producto (UN batch, no N+1) +
     // ese valor × `line_units` (2 dec). Mismo criterio que la vista de mesa,
@@ -2628,6 +2656,13 @@ export class OrdersService {
         return [];
       });
 
+    // QUI-1351 — la ventana de confirmar un pago dice quién subió su comprobante.
+    const receiptUploaders = await loadReceiptUploaders(
+      this.prisma,
+      (order as any).store_id,
+      order.payments ?? [],
+    );
+
     return {
       ...order,
       service_session,
@@ -2640,6 +2675,7 @@ export class OrdersService {
           p.financial_account_id != null
             ? (accountLabelById.get(p.financial_account_id) ?? null)
             : null,
+        receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
       account_invoices,
       order_items: orderItemsWithActions,
@@ -3237,6 +3273,7 @@ export class OrdersService {
     expires_at: string;
     content_type: string | null;
     uploaded_at: string | null;
+    uploaded_by: string | null;
   }> {
     const payment = await this.prisma.payments.findFirst({
       where: { id: paymentId, order_id: orderId },
@@ -3255,6 +3292,11 @@ export class OrdersService {
     if (!payment.receipt_s3_key) {
       throw new VendixHttpException(ErrorCodes.PAY_RECEIPT_NOT_FOUND_001);
     }
+
+    const storeId = RequestContextService.getStoreId();
+    const uploaders = storeId
+      ? await loadReceiptUploaders(this.prisma, storeId, [payment])
+      : new Map<number, string>();
 
     const TTL_SECONDS = 300;
     // QUI-1197: `download_url` firma con `Content-Disposition: attachment`
@@ -3281,6 +3323,7 @@ export class OrdersService {
       expires_at,
       content_type: head?.contentType ?? null,
       uploaded_at: payment.receipt_uploaded_at?.toISOString() ?? null,
+      uploaded_by: uploaders.get(payment.id) ?? null,
     };
   }
 
@@ -5072,6 +5115,18 @@ export class OrdersService {
         before: auditBefore ?? null,
         origin: 'order_items_update',
       });
+      await recordItemPriceOverrides(this.orderHistoryService, tx, {
+        orderId: id,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        origin: 'order_items_update',
+        items: updatedOrder?.order_items,
+        edit: {
+          previousItems: existingOrder?.order_items ?? [],
+          actorUserId: ctx?.user_id,
+        },
+      });
 
       // Return updated order with all includes
       return tx.orders.findFirst({
@@ -6446,8 +6501,38 @@ export class OrdersService {
         keptByIndex,
       );
 
+      // QUI-1357 — el editor recrea las líneas: el motivo del cambio de precio
+      // y quién lo hizo se conservan mientras ese cambio siga vigente.
+      const priceOverridePool = [...previousItems];
+      const editorOverrideLines: Array<{
+        is_price_overridden: boolean;
+        price_override_reason?: string;
+      }> = [];
       for (const [index, item] of dto.items.entries()) {
         const planned = plannedEditorLines[index];
+        const keptOverride =
+          item.is_price_overridden === false
+            ? null
+            : takeMatchingPriceOverride(priceOverridePool, {
+                ...item,
+                final_unit_price: planned.final_unit_price,
+              });
+        const overrideReason =
+          item.price_override_reason ??
+          keptOverride?.price_override_reason ??
+          undefined;
+        const isPriceOverridden =
+          item.is_price_overridden ??
+          (keptOverride !== null || Boolean(overrideReason));
+        const overriddenByUserId = keptOverride
+          ? (keptOverride.price_overridden_by_user_id ?? undefined)
+          : isPriceOverridden
+            ? userId || undefined
+            : undefined;
+        editorOverrideLines.push({
+          is_price_overridden: isPriceOverridden,
+          price_override_reason: overrideReason,
+        });
         const itemData = (() => {
           const tierSnap = tierSnapshots[index];
           const variant_image_url =
@@ -6535,10 +6620,9 @@ export class OrdersService {
                 : item.final_unit_price ?? item.unit_price,
             // P0-1: bruto del plan fiscal (base + impuesto del servidor).
             final_unit_price: planned.final_unit_price,
-            is_price_overridden:
-              item.is_price_overridden ??
-              Boolean(item.price_override_reason),
-            price_override_reason: item.price_override_reason,
+            is_price_overridden: isPriceOverridden,
+            price_override_reason: overrideReason,
+            price_overridden_by_user_id: overriddenByUserId,
             weight: item.weight,
             weight_unit: item.weight_unit,
             // UoM de venta snapshot (mismo comportamiento que `create`).
@@ -7190,6 +7274,14 @@ export class OrdersService {
         before: auditBefore ?? null,
         origin: 'order_editor',
         actorUserId: userId || null,
+      });
+      await recordItemPriceOverrides(this.orderHistoryService, tx, {
+        orderId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        origin: 'order_editor',
+        items: editorOverrideLines,
+        edit: { previousItems, actorUserId: userId },
       });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.

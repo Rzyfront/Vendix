@@ -176,6 +176,30 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
       expect(changed).toMatchObject({ order_id: 1, old_state: 'finished', new_state: 'refunded' });
     });
 
+    it('QUI-1287: cobertura total no toca el abono en línea que Wompi no ha aprobado', async () => {
+      const online = (id: number, over: any = {}) => ({
+        id, state: 'pending', amount: 3000, paid_at: null, gateway_response: { credit_payment_leg: true }, ...over,
+      });
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow({
+        payments: [
+          online(98),
+          { id: 100, state: 'succeeded', amount: 10000, gateway_response: null },
+          online(101, {
+            state: 'succeeded', paid_at: new Date(),
+            gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 1000 },
+          }),
+        ],
+      }));
+
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-001', RefundPayoutChannel.CASH);
+
+      expect(mockPrisma.payments.update.mock.calls.map(([arg]: any[]) => [arg.where.id, arg.data.state])).toEqual([
+        [100, 'refunded'],
+        // Le queda dinero por conciliar: no está devuelto del todo.
+        [101, 'partially_refunded'],
+      ]);
+    });
+
     it('parcial: marca la pierna vinculada partially_refunded sin tocar la orden', async () => {
       mockPrisma.refunds.findFirst.mockResolvedValue(
         refundRow({ amount: new Prisma.Decimal(3000), subtotal_refund: new Prisma.Decimal(3000) }),

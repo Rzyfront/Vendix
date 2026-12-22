@@ -619,6 +619,11 @@ export const INBOX_TABS: StickyHeaderTab[] = [
   { id: 'emails', label: 'Correos enviados', shortLabel: 'Correos', icon: 'mail' },
 ];
 
+/** «1 abierta», «12 abiertas»: the word that follows a figure of the header. */
+export function figureLabel(value: number | string, one: string, many: string): string {
+  return value === 1 ? one : many;
+}
+
 /** Badge colors of the delivery state (failures in red), as theme tokens. */
 export const EMAIL_STATUS_BADGE_COLOR: Record<CrmMessageStatus, string> = {
   queued: 'var(--color-text-secondary)',

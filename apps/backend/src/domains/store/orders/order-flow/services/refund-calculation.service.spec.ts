@@ -75,6 +75,22 @@ describe('RefundCalculationService — per-line quantity integrity', () => {
     });
   });
 
+  it('QUI-1287: el sobrante por conciliar de un abono en línea no sube el tope del reembolso', async () => {
+    prisma.orders.findFirst.mockResolvedValue({
+      ...sourceOrder(),
+      payments: [
+        { id: 1, amount: new Prisma.Decimal(500) },
+        {
+          id: 2,
+          amount: new Prisma.Decimal(300),
+          gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 100 },
+        },
+      ],
+    });
+    const result = await service.calculate({ order_id: 9001, items: [item(1)], include_shipping: false });
+    expect(result.max_refundable).toBe(600);
+  });
+
   it('recognizes full coverage of both lines regardless of request order', async () => {
     const result = await service.calculate({
       order_id: 9001,
@@ -589,7 +605,7 @@ describe('RefundCalculationService — retención sufrida en venta POS de contad
       expect.objectContaining({
         include: expect.objectContaining({
           payments: expect.objectContaining({
-            select: { id: true, amount: true, withheld_amount: true },
+            select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
           }),
         }),
       }),

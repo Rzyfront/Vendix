@@ -111,7 +111,7 @@ test('la guía del cuaderno no promete tiempos, facilidad absoluta ni modo sin i
 test('guide videos use a valid YouTube id, a title and a caption', () => {
   const guides = load();
   const withVideo = Object.entries(guides).filter(([, g]) => g.video);
-  assert.deepEqual(withVideo.map(([k]) => k).sort(), ['cierre-de-caja', 'comandas-restaurantes', 'elegir-software-pos', 'evitar-robos-en-tu-negocio']);
+  assert.deepEqual(withVideo.map(([k]) => k).sort(), ['cierre-de-caja', 'comandas-restaurantes', 'control-de-inventario', 'elegir-software-pos', 'evitar-robos-en-tu-negocio']);
   for (const [, g] of withVideo) {
     assert.match(g.video.youtubeId, /^[A-Za-z0-9_-]{11}$/);
     assert.ok(g.video.title && g.video.caption);

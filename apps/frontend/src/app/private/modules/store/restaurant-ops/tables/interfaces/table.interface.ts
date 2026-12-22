@@ -184,6 +184,8 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
+  /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
+  balance_due?: number;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`
@@ -228,6 +230,8 @@ export interface TableSessionOrderItem {
   product_variant_id: number | null;
   variant_label: string | null;
   product_name: string;
+  /** QUI-1356 — foto firmada (variante o producto). Opcional: servidor sin actualizar. */
+  image_url?: string | null;
   quantity: number;
   unit_price: number | string;
   total_price: number | string;
@@ -530,6 +534,10 @@ export interface SplitAccountPayment {
   created_at: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
+  /** QUI-1351 — comprobante de este pago. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | null;
+  receipt_uploaded_by?: string | null;
 }
 
 export type SplitResultMode = 'equal' | 'custom' | 'items';
@@ -579,6 +587,9 @@ export interface SplitSourceItem {
   total_price?: string | number | null;
   unit_price?: string | number | null;
   variant_name?: string | null;
+  image_url?: string | null;
+  variant_image_url?: string | null;
+  products?: { image_url?: string | null } | null;
 }
 
 export interface SplitPaymentNextAction { type?: string; url?: string; message?: string; }
@@ -642,6 +653,8 @@ export interface PayTableSessionDto {
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;
+  /** QUI-1343 — lo que la pantalla mostraba por cobrar, sin la propina nueva. */
+  expected_amount_due?: number;
   /** Cash received (only for cash methods, enables change calculation). */
   amount_received?: number;
   /** Reference for non-cash methods (transfer/card). */
@@ -735,8 +748,12 @@ export interface PaymentPendingView {
   /** Total amount the diner paid (manual methods only). */
   amount: number | string;
   currency: string;
-  /** Always 'pending' — terminal rows are filtered out by the service. */
-  state: 'pending';
+  /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
+  state: string;
+  /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | Date | null;
+  receipt_uploaded_by?: string | null;
   created_at: string | Date;
   /** Gateway reference (e.g. cash voucher id, transfer reference). */
   transaction_id: string | null;

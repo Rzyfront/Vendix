@@ -97,7 +97,7 @@ import { STAGE_TONE } from './canvas/canvas.utils';
     }
     .badge-start {
       background: color-mix(in srgb, var(--color-primary) 14%, transparent);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
     .badge-warn {
       background: color-mix(in srgb, var(--color-warning) 14%, transparent);

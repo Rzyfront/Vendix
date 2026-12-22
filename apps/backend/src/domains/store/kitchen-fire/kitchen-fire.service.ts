@@ -46,6 +46,10 @@ import {
   normalizeKdsDeliveryMode,
 } from './kds-delivery.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
+import {
+  kitchenTicketRevertTimes,
+  kitchenTicketStatusTimes,
+} from './kitchen-ticket-times.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
 import {
   LATEST_TABLE_SESSION_NOTE_SELECT,
@@ -245,6 +249,34 @@ const KITCHEN_TICKET_INCLUDE = {
     },
   },
 } satisfies Prisma.kitchen_ticketsInclude;
+
+/** QUI-1329 — ticket cerrado del día, solo con lo que el tablero necesita para contarlo. */
+export interface KdsClosedTicketRef {
+  id: number;
+  kds_id: number;
+  status: 'delivered' | 'cancelled';
+  business_date: Date | null;
+  updated_at: Date | null;
+  /** Tiene platos que se cocinan / líneas «Por entregar» (filtros del tablero). */
+  has_dishes: boolean;
+  has_deliveries: boolean;
+}
+
+/** Ids que pasan de los `limit` más recientes de su estación y estado. */
+export function olderClosedTicketIds(
+  refs: readonly KdsClosedTicketRef[],
+  limit: number,
+): number[] {
+  const seen = new Map<string, number>();
+  return refs
+    .filter((ref) => {
+      const key = `${ref.kds_id}:${ref.status}`;
+      const position = seen.get(key) ?? 0;
+      seen.set(key, position + 1);
+      return position >= limit;
+    })
+    .map((ref) => ref.id);
+}
 
 /**
  * Result of {@link KitchenFireService.fireOrderItems}. Returned to the
@@ -4046,7 +4078,7 @@ export class KitchenFireService {
         }
         await tx.kitchen_tickets.update({
           where: { id: ticketId },
-          data: { ...(reopened && { status: 'in_preparation' as const }), updated_at: now },
+          data: { ...(reopened && { status: 'in_preparation' as const, ...kitchenTicketRevertTimes('in_preparation') }), updated_at: now },
         });
       }
       const pendingDishes = fresh.items.some(
@@ -4581,7 +4613,7 @@ export class KitchenFireService {
         where: { id: ticketId },
         data: {
           status: 'ready',
-          ready_at: new Date(),
+          ...kitchenTicketStatusTimes('ready'),
           updated_at: new Date(),
         },
       });
@@ -4790,7 +4822,7 @@ export class KitchenFireService {
     ) {
       await this.prisma.kitchen_tickets.update({
         where: { id: ticketId },
-        data: { status: 'ready', ready_at: new Date(), updated_at: new Date() },
+        data: { status: 'ready', ...kitchenTicketStatusTimes('ready'), updated_at: new Date() },
       });
       await this.prisma.kitchen_ticket_items.updateMany({
         where: {
@@ -4803,7 +4835,7 @@ export class KitchenFireService {
 
     const updated = await this.prisma.kitchen_tickets.update({
       where: { id: ticketId },
-      data: { status: 'delivered', updated_at: new Date() },
+      data: { status: 'delivered', ...kitchenTicketStatusTimes('delivered'), updated_at: new Date() },
     });
     // H1 — `cancelTicketItemInTx` can leave a single line `cancelled` while
     // the ticket stays alive (e.g. mid-preparation). That cancelled line must
@@ -5143,7 +5175,7 @@ export class KitchenFireService {
       }
       const claim = await tx.kitchen_tickets.updateMany({
         where: { id: ticketId, store_id, status: ticket.status },
-        data: { status: 'cancelled', updated_at: new Date() },
+        data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
       });
       if (claim.count !== 1) {
         throw new VendixHttpException(
@@ -5362,7 +5394,7 @@ export class KitchenFireService {
   ): Promise<void> {
     await tx.kitchen_tickets.update({
       where: { id: ticketId },
-      data: { status: 'cancelled', updated_at: new Date() },
+      data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
     });
     await tx.kitchen_ticket_items.updateMany({
       where: { kitchen_ticket_id: ticketId, status: { not: 'delivered' } },
@@ -5396,7 +5428,7 @@ export class KitchenFireService {
     if (remaining > 0) return 'updated';
     await tx.kitchen_tickets.update({
       where: { id: ticketId },
-      data: { status: 'cancelled', updated_at: new Date() },
+      data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
     });
     return 'cancelled';
   }
@@ -5509,7 +5541,7 @@ export class KitchenFireService {
       if (remaining === 0) {
         await tx.kitchen_tickets.update({
           where: { id: ticketId },
-          data: { status: 'cancelled', updated_at: new Date() },
+          data: { status: 'cancelled', ...kitchenTicketStatusTimes('cancelled'), updated_at: new Date() },
         });
         cancelledTicketIds.push(ticketId);
       } else {
@@ -5699,7 +5731,11 @@ export class KitchenFireService {
     await this.prisma.$transaction(async (tx) => {
       await tx.kitchen_tickets.update({
         where: { id: ticketId },
-        data: { status: target as any, updated_at: new Date() },
+        data: {
+          status: target as any,
+          ...kitchenTicketRevertTimes(target as 'pending' | 'in_preparation' | 'ready'),
+          updated_at: new Date(),
+        },
       });
       // H1 — reverting a ticket that was cancelled AS A WHOLE (every item
       // went `cancelled` together) must bring every item back with it. But
@@ -5773,7 +5809,15 @@ export class KitchenFireService {
     // Retained for SSE contract compat (the controller still passes it
     // positionally), but the board now resets by business day, not by window.
     _windowMinutes: number = 120,
-  ): Promise<{ data: any[]; total: number; server_ts: number }> {
+    // QUI-1329 — sin este valor (app móvil, tableros abiertos con la versión
+    // anterior) la foto trae el día completo, como siempre.
+    closedLimit?: number,
+  ): Promise<{
+    data: any[];
+    total: number;
+    server_ts: number;
+    closed?: KdsClosedTicketRef[];
+  }> {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -5782,17 +5826,75 @@ export class KitchenFireService {
     const now = new Date();
     const businessDate = await this.getBusinessDate(store_id);
 
+    const day = {
+      store_id,
+      business_date: new Date(`${businessDate}T00:00:00.000Z`),
+    };
+    const closed =
+      closedLimit === undefined ? undefined : await this.findClosedTicketRefs(day);
+    // Se EXCLUYEN los cerrados viejos, en vez de pedir «activos + recientes»:
+    // un ticket que cambia de estado entre las dos lecturas llega igual, nunca
+    // se pierde uno pendiente, en preparación o listo.
+    const omitted = closed ? olderClosedTicketIds(closed, closedLimit ?? 0) : [];
+
     const data = await this.prisma.kitchen_tickets.findMany({
       where: {
-        store_id,
-        business_date: new Date(`${businessDate}T00:00:00.000Z`),
+        ...day,
+        ...(omitted.length > 0 && { id: { notIn: omitted } }),
       },
       orderBy: { fired_at: 'asc' },
       include: KITCHEN_TICKET_INCLUDE,
     });
     await this.signTicketPayload(data);
 
-    return { data, total: data.length, server_ts: now.getTime() };
+    return {
+      data,
+      total: data.length,
+      server_ts: now.getTime(),
+      ...(closed && { closed }),
+    };
+  }
+
+  /**
+   * QUI-1329 — índice liviano de los tickets cerrados del día (sin platos,
+   * cliente ni fotos): con él el tablero muestra el total real de Entregados y
+   * Cancelados y sabe qué pedir con «Ver más». Del más reciente al más viejo.
+   */
+  private async findClosedTicketRefs(
+    day: Pick<Prisma.kitchen_ticketsWhereInput, 'store_id' | 'business_date'>,
+  ): Promise<KdsClosedTicketRef[]> {
+    const rows = await this.prisma.kitchen_tickets.findMany({
+      where: { ...day, status: { in: ['delivered', 'cancelled'] } },
+      orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        kds_id: true,
+        status: true,
+        business_date: true,
+        updated_at: true,
+        items: { select: { is_delivery_only: true } },
+      },
+    });
+    return rows.map(({ items, ...row }) => ({
+      ...row,
+      status: row.status as KdsClosedTicketRef['status'],
+      has_dishes: items.some((it) => !it.is_delivery_only),
+      has_deliveries: items.some((it) => it.is_delivery_only),
+    }));
+  }
+
+  /** QUI-1329 — tickets completos por id: «Ver más» y el enlace a un ticket ya cerrado. */
+  async findTicketsByIds(ids: number[]) {
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    const tickets = await this.prisma.kitchen_tickets.findMany({
+      where: { store_id, id: { in: ids } },
+      include: KITCHEN_TICKET_INCLUDE,
+    });
+    await this.signTicketPayload(tickets);
+    return tickets;
   }
 
   // ---------------------------------------------------------------- list tickets
@@ -5963,6 +6065,11 @@ export class KitchenFireService {
             item_type: original.item_type,
             cost_price: original.cost_price,
             is_price_overridden: original.is_price_overridden,
+            // QUI-1357: la parte separada conserva por qué, quién y desde qué precio.
+            price_override_reason: original.price_override_reason,
+            price_overridden_by_user_id: original.price_overridden_by_user_id,
+            catalog_unit_price: original.catalog_unit_price,
+            catalog_final_price: original.catalog_final_price,
             // La parte nueva NO hereda el consumo: es justamente la que todavia
             // no se cocino.
             inventory_consumed_at_fire: false,

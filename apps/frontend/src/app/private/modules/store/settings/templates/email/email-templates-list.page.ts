@@ -159,7 +159,7 @@ const FILTERS: FilterConfig[] = [
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <app-list-search-bar
           offset="header-tabs"
-          [title]="'Plantillas de correo (' + visibleRows().length + ')'"
+          label="Plantillas de correo"
           placeholder="Buscar por nombre o asunto..."
           [filters]="filters"
           [filterValues]="filterValues()"

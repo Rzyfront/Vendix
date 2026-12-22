@@ -586,7 +586,12 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     products: { product_type: type, preparation_time_minutes: prep, product_images: [], requires_booking: false as boolean },
     product_variants: variantPrep == null ? null : { preparation_time_minutes: variantPrep }, kitchen_ticket_items: [],
   });
-  const detail = async (items: Array<ReturnType<typeof item> & { notes?: string | null }>) => {
+  const detail = async (items: Array<ReturnType<typeof item> & {
+    notes?: string | null;
+    is_price_overridden?: boolean;
+    price_override_reason?: string | null;
+    price_overridden_by_user_id?: number | null;
+  }>) => {
     const raw = { id: 95, state: 'pending_payment', order_items: items, order_promotions: [], coupon_uses: [], bookings: [],
       payments: [{ id: 63, state: 'pending', receipt_s3_key: null, store_payment_method: { system_payment_method: { display_name: 'Mi transferencia', type: 'bank_transfer' } } }],
       stores: { id: 5, name: 'Tienda', logo_url: null, store_settings: { settings: { operations: { default_preparation_time_minutes: 15 } } } },
@@ -628,6 +633,13 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
       null,
       'Sin cebolla',
     ]);
+  });
+  it('QUI-1357: the internal reason of a price change never reaches the customer', async () => {
+    const result = await detail([
+      { ...item('physical'), is_price_overridden: true, price_override_reason: 'Motivo interno', price_overridden_by_user_id: 9 },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('Motivo interno');
+    expect(Object.keys(result.items[0]).filter((key) => key.includes('override'))).toEqual([]);
   });
   it('publishes canonical method_type separately from localized display name', async () => {
     const result = await detail([item('physical')]);

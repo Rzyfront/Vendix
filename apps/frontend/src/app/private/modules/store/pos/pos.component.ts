@@ -2388,6 +2388,8 @@ export class PosComponent {
       fulfillment: result.fulfillment,
       tableId: result.tableId,
       firedToKitchen: result.firedToKitchen,
+      // QUI-1358 — el resumen espera la comanda solo si algo fue a cocina.
+      kitchenExpected: result.firedToKitchen,
       items: this.cartState()?.items.map((it) => ({
         product_id: (it.product as any).id,
         product_name: it.product.name,
@@ -3310,6 +3312,8 @@ export class PosComponent {
 
       this.completedOrder.set({
         ...(paymentData.order || {}),
+        // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
+        kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
         isAnonymousSale: !!paymentData.isAnonymousSale,
         items:
@@ -4386,6 +4390,8 @@ export class PosComponent {
 
       this.completedOrder.set({
         ...(shippingData.order || {}),
+        // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
+        kitchenExpected: this.hasUnfiredPreparedItems(),
         isShippingSale: true,
         items:
           shippingData.order?.items ||
@@ -4922,6 +4928,11 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
+        // calcula la línea igual que sin él).
+        ...(item?.isPriceOverridden === true && item?.priceOverrideReason
+          ? { price_override_reason: item.priceOverrideReason }
+          : {}),
         // Hotfix G — the KDS, comanda and production read `order_items.notes`.
         // Always sent as text: '' clears it; the server keeps the line's
         // internal schedule marker.

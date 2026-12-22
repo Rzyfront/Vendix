@@ -121,6 +121,7 @@
 
 .sticky-header-tab {
   display: inline-flex;
+  flex-shrink: 0; /* en táctil el mínimo de 44 px la encogía y el texto se salía */
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
@@ -153,7 +154,7 @@
     color: var(--color-text-primary);
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -200,7 +201,7 @@
   }
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 

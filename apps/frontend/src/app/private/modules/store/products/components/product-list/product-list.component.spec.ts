@@ -221,4 +221,34 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
     expect(root.querySelector('app-responsive-data-view')).not.toBeNull();
     expect(pills().map((b) => b.textContent!.trim())[0]).toBe('Todos (15)');
   });
+
+  // QUI-1331 · al volver de un producto la pantalla se ve igual que al salir.
+  it('pinta el buscador, el menú y la fila con lo que dice la URL, sin volver a pedir la lista', () => {
+    fixture.componentRef.setInput('urlState', {
+      search: 'pan',
+      filters: { state: 'active', category_id: 3, is_lodging: false },
+      page: 2,
+      limit: 10,
+    });
+    fixture.detectChanges();
+
+    expect(component.searchTerm).toBe('pan');
+    expect(component.filterValues()).toEqual({
+      state: 'active',
+      category_id: '3',
+      is_lodging: 'exclude',
+    });
+    expect(activeLabels()).toEqual(['Todos (15)', 'Bebidas']);
+    expect(emitted).toEqual([]);
+    expect(searches).toEqual([]);
+
+    // Un filtro nuevo se suma a los restaurados, no los pierde.
+    tap('Insumos');
+    expect(lastQuery()).toEqual({
+      state: 'active' as ProductQueryDto['state'],
+      category_id: 3,
+      usage_nature: 'supply',
+      is_lodging: false,
+    });
+  });
 });

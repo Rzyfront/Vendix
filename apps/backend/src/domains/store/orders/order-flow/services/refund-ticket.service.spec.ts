@@ -368,6 +368,51 @@ describe('RefundTicketService — tiquete de reembolso (QUI-1300)', () => {
     expect(result.data.refund_method_label).toBe('Pago dividido (medio original)');
   });
 
+  it('el sobrante «Por conciliar» de un abono en línea no cuenta como pagado de la venta (QUI-1287)', async () => {
+    prisma.orders.findFirst.mockResolvedValue(
+      makeOrder({
+        tip_amount: d(0),
+        grand_total: d(100000),
+        payments: [
+          { id: 501, amount: d(50000), withheld_amount: d(0), store_payment_method: { display_name: 'Efectivo' } },
+          {
+            id: 502,
+            amount: d(80000),
+            withheld_amount: d(0),
+            gateway_response: { reconciliation_required: true, applied_amount: 50000 },
+            store_payment_method: { display_name: 'Wompi' },
+          },
+        ],
+        refunds: [
+          makeRefund({
+            amount: d(100000),
+            subtotal_refund: d(100000),
+            refund_items: [
+              {
+                id: 11,
+                order_item_id: 1,
+                quantity: 2,
+                refund_amount: d(100000),
+                order_items: { product_name: 'Almuerzo Ejecutivo', variant_sku: 'ALM-1', cancelled_at: null },
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    prisma.accounts_receivable.findMany.mockResolvedValue([
+      { ar_payments: [{ payment_id: 501, amount: d(50000) }, { payment_id: 502, amount: d(50000) }] },
+    ]);
+
+    const result = await service.renderRefundTicket(9001, 701);
+
+    const [args] = prisma.orders.findFirst.mock.calls[0];
+    expect(args.include.payments.select.gateway_response).toBe(true);
+    expect(result.data.paid_amount).toBe(100000);
+    expect(result.data.remaining_paid).toBe(0);
+    expect(result.data.title).toBe('Reembolso total');
+  });
+
   it('dos reembolsos que aún dejan propina pendiente: el segundo sí avisa la propina devuelta', async () => {
     const first = makeRefund({ id: 701, amount: d(61500), subtotal_refund: d(56500) });
     const second = makeRefund({

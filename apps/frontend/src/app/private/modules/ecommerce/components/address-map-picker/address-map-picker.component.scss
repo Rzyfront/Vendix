@@ -118,7 +118,7 @@
   padding: 0.5rem 0.875rem;
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--color-primary, #16a34a);
+  color: var(--vx-primary-text, var(--color-primary, #16a34a));
   background: transparent;
   border: 1px solid var(--color-primary, #16a34a);
   border-radius: var(--radius-md, 8px);

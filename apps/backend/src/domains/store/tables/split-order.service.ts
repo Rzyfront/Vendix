@@ -9,6 +9,7 @@ import {
   ErrorCodes,
   FinancialSplitErrors,
 } from 'src/common/errors';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { resolveOrderLineTaxTotal } from '../taxes/utils/final-price.util';
 import { buildShippingTaxBreakdownRow } from '../shipping/utils/shipping-tax.util';
 import { allocateFinancialAccountShippingTax } from '../shipping/utils/financial-account-shipping-tax.util';
@@ -70,6 +71,10 @@ export interface SplitAccountSummary {
     created_at: string | null;
     can_confirm: boolean;
     next_action: unknown;
+    /** QUI-1351 — comprobante de ESTE pago (cada cuenta tiene los suyos). */
+    has_receipt: boolean;
+    receipt_uploaded_at: string | null;
+    receipt_uploaded_by: string | null;
   }>;
 }
 
@@ -755,6 +760,7 @@ export class SplitOrderService {
     payments: any[] = [],
     invoice: any | null = null,
     lines: any[] = [],
+    receiptUploaders: Map<number, string> = new Map(),
   ): SplitAccountSummary {
     const received = payments
       .filter((p) => RECEIVED.includes(p.state))
@@ -839,6 +845,12 @@ export class SplitOrderService {
             p.store_payment_method?.system_payment_method?.type,
           ),
         next_action: p.gateway_response?.nextAction ?? null,
+        has_receipt: !!p.receipt_s3_key,
+        receipt_uploaded_at:
+          p.receipt_s3_key && p.receipt_uploaded_at
+            ? new Date(p.receipt_uploaded_at).toISOString()
+            : null,
+        receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
     } as SplitAccountSummary;
   }
@@ -916,6 +928,11 @@ export class SplitOrderService {
         store_payment_method: { include: { system_payment_method: true } },
       },
     });
+    const receiptUploaders = await loadReceiptUploaders(
+      db,
+      this.context().store_id,
+      payments,
+    );
     const invoices = await db.invoices.findMany({
       where: {
         order_id: order.id,
@@ -956,6 +973,7 @@ export class SplitOrderService {
         lines.filter(
           (l: any) => l.account_id === account.id && l.kind === 'item',
         ),
+        receiptUploaders,
       ),
     );
     return {

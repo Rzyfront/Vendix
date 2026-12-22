@@ -26,6 +26,7 @@ import {
   ResendOrderItemsDto,
   KitchenTicketQueryDto,
   KdsSnapshotQueryDto,
+  KitchenTicketLookupQueryDto,
   CancelKitchenTicketDto,
   ClaimKitchenTicketPrintDto,
 } from './dto';
@@ -53,6 +54,7 @@ import { IndustryModule } from '../../../common/decorators/industry-module.decor
  *   - POST /           → store:kitchen_fire:create
  *   - POST /resend      → store:kitchen_fire:resend
  *   - POST /tickets/…  → store:kitchen_fire:update
+ *   - POST /tickets/print-mark → también store:pos:access (QUI-1358)
  *   - POST /tickets/:id/cancel → store:kitchen_fire:cancel
  *   - GET  /tickets    → store:kitchen_fire:read
  *   - GET  /snapshot   → store:kitchen_fire:read
@@ -185,6 +187,17 @@ export class KitchenFireController {
     }
   }
 
+  /**
+   * QUI-1329 — tickets completos por id. El tablero solo guarda los entregados
+   * y cancelados recientes; con «Ver más» (o un enlace directo) pide los demás.
+   */
+  @Get('tickets/lookup')
+  @Permissions('store:kitchen_fire:read')
+  async lookupTickets(@Query() query: KitchenTicketLookupQueryDto) {
+    const tickets = await this.kitchenFireService.findTicketsByIds(query.ids);
+    return this.responseService.success(tickets, 'Tickets de cocina obtenidos');
+  }
+
   // ------------------------------------------------------------ snapshot REST
   /**
    * Explicit REST snapshot of active tickets. Used by the KDS page on
@@ -198,12 +211,14 @@ export class KitchenFireController {
     try {
       const snap = await this.kitchenFireService.getActiveTicketsSnapshot(
         query.windowMinutes,
+        query.closedLimit,
       );
       return this.responseService.success(
         {
           tickets: snap.data,
           total: snap.total,
           server_ts: snap.server_ts,
+          ...(snap.closed && { closed: snap.closed }),
           window_minutes: query.windowMinutes ?? 120,
         },
         'Snapshot de tickets activos',
@@ -259,6 +274,11 @@ export class KitchenFireController {
     const windowMinutes = Number.isFinite(rawWindow)
       ? Math.min(Math.max(Math.trunc(rawWindow), 5), 720)
       : 120;
+    // QUI-1329 — crudo por el mismo motivo que `windowMinutes`.
+    const rawClosed = Number(req.query.closedLimit ?? NaN);
+    const closedLimit = Number.isFinite(rawClosed)
+      ? Math.min(Math.max(Math.trunc(rawClosed), 0), 200)
+      : undefined;
 
     req.on('close', () => {
       this.sseService.unsubscribe(store_id);
@@ -270,7 +290,7 @@ export class KitchenFireController {
     const snapshot$ = defer(() =>
       from(
         RequestContextService.run(requestContext, () =>
-          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes),
+          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes, closedLimit),
         )
           .then(
             (snap) =>
@@ -280,6 +300,7 @@ export class KitchenFireController {
                   tickets: snap.data,
                   total: snap.total,
                   server_ts: snap.server_ts,
+                  ...(snap.closed && { closed: snap.closed }),
                   window_minutes: windowMinutes,
                 }),
               }) as MessageEvent,
@@ -348,10 +369,14 @@ export class KitchenFireController {
    * QUI-1333 — el equipo imprimió la comanda a mano («Imprimir comanda»):
    * marca `manual_printed_at`. En híbrida, una cancelación parcial posterior
    * sabe así que cocina tiene el papel y genera la hoja de corrección. Mismos
-   * permisos que el reclamo de impresión.
+   * permisos que el reclamo de impresión, más `store:pos:access` (QUI-1358): el
+   * cajero imprime la comanda desde el resumen de la venta (ese permiso ya
+   * autoriza renderizarla) y sin la marca cocina no recibiría la corrección.
+   * Solo escribe una marca idempotente en comandas de su tienda.
    */
   @Post('tickets/print-mark')
   @Permissions(
+    'store:pos:access',
     'store:kitchen_fire:create',
     'store:kitchen_fire:resend',
     'store:kitchen_fire:update',

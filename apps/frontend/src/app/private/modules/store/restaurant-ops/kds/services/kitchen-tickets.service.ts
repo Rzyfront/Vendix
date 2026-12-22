@@ -21,6 +21,8 @@ export interface FireOrderItemsResult {
   kitchen_ticket_id: number;
   /** One ticket per KDS station; primary first. */
   kitchen_ticket_ids?: number[];
+  /** Líneas que de verdad fueron a cocina; el backend omite, p. ej., las producidas por lotes. */
+  fired_item_ids?: number[];
   cogs_total: number;
   order_id: number;
   ticket?: KitchenTicket;
@@ -94,9 +96,12 @@ export class KitchenTicketsService {
 
   getSnapshot(
     windowMinutes: number = 120,
+    /** QUI-1329 — cuántos cerrados completos por estación y estado. */
+    closedLimit?: number,
   ): Observable<KdsSnapshotResponse> {
     let params = new HttpParams();
     params = params.set('windowMinutes', String(windowMinutes));
+    if (closedLimit !== undefined) params = params.set('closedLimit', String(closedLimit));
 
     return this.http
       .get<ApiResponse<KdsSnapshotResponse>>(
@@ -105,6 +110,18 @@ export class KitchenTicketsService {
       )
       .pipe(
         map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
+  /** QUI-1329 — tickets completos por id: «Ver más» y enlaces a tickets ya cerrados. */
+  getTicketsByIds(ids: number[]): Observable<KitchenTicket[]> {
+    return this.http
+      .get<ApiResponse<KitchenTicket[]>>(`${this.apiUrl}${this.basePath}/tickets/lookup`, {
+        params: new HttpParams().set('ids', ids.join(',')),
+      })
+      .pipe(
+        map((res) => res.data ?? []),
         catchError(this.handleError),
       );
   }

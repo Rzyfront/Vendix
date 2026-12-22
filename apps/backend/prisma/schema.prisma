@@ -1056,6 +1056,19 @@ model payroll_system_defaults {
   updated_at   DateTime? @default(now()) @db.Timestamp(6)
 }
 
+// QUI-1207: UVT oficial por año (la fija el súper admin, la heredan todas las
+// organizaciones). `uvt_values` guarda solo la sobrescritura de una organización.
+model official_uvt_values {
+  id             Int       @id @default(autoincrement())
+  year           Int       @unique
+  value_cop      Decimal   @db.Decimal(12, 2)
+  effective_from DateTime  @db.Date
+  source_ref     String?   @db.VarChar(255)
+  updated_by     Int?
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  updated_at     DateTime? @default(now()) @db.Timestamp(6)
+}
+
 model organization_payment_policies {
   id              Int @id @default(autoincrement())
   organization_id Int @unique
@@ -15501,6 +15514,11 @@ model kitchen_tickets {
   /// Con `auto_printed_at`, dice si cocina tiene la comanda en papel (híbrida)
   /// y debe recibir la hoja de corrección de una cancelación parcial.
   manual_printed_at DateTime?             @db.Timestamp(6)
+  /// QUI-1329 — cuándo pasó a entregado / cancelado. Con `fired_at` y `ready_at`
+  /// dan los tiempos de preparación y entrega. Las fija `kitchenTicketStatusTimes`;
+  /// null en tickets anteriores (no se inventa la hora) o si se deshizo el estado.
+  delivered_at  DateTime?                 @db.Timestamp(6)
+  cancelled_at  DateTime?                 @db.Timestamp(6)
   created_at    DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at    DateTime?                 @default(now()) @db.Timestamp(6)
 
@@ -17751,7 +17769,7 @@ model crm_messages {
   template_variables  Json?
   /// [{type, url, mime, s3_key}]
   media               Json?
-  /// meta_cloud | sns_sms | ses_email | internal
+  /// meta_cloud | sns_sms | ses_email | smtp_email | resend_email | sendgrid_email | internal
   provider            String                     @db.VarChar(30)
   provider_message_id String?                    @db.VarChar(160)
   error_code          String?                    @db.VarChar(60)

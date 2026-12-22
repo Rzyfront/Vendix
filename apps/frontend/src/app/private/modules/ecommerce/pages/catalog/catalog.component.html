@@ -16,8 +16,20 @@
     </div>
   }
 
+  <!-- «Ver todo» del inicio (QUI-1335): todas las categorías sobre los productos -->
+  @if (all_categories_view() && (categories_loading() || categories().length > 0)) {
+    <app-categories-showcase
+      title="Categorías"
+      [items]="categories()"
+      [items_loading]="categories_loading()"
+      [(expanded)]="all_categories_expanded"
+      (category_select)="openCategory($event)"
+      (go_to_products)="scrollToProducts()"
+    />
+  }
+
   <!-- Header -->
-  <div class="catalog-header">
+  <div #catalogHeader class="catalog-header">
     <div class="catalog-header-row">
       <h2 class="catalog-title">
         @if (search_term()) {
@@ -210,6 +222,16 @@
                 (quick_view)="onQuickView($event)"
                 (share)="onShare($event)"
               />
+            }
+          </div>
+        } @else if (all_categories_view()) {
+          <!-- Sin filtros que limpiar: la tienda no publica productos sueltos -->
+          <div class="empty-state">
+            <app-icon name="package" [size]="48" />
+            <h3>Aún no hay productos disponibles</h3>
+            @if (menus_enabled()) {
+              <p>Mira los platos en nuestra carta</p>
+              <button type="button" (click)="goToMenus()">Ver la carta</button>
             }
           </div>
         } @else {

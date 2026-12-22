@@ -8,7 +8,6 @@ import {
   TemplateRef,
   ViewChild,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -20,9 +19,8 @@ import {
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -60,12 +58,10 @@ interface MembersStats {
   selector: 'app-membership-members-list-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

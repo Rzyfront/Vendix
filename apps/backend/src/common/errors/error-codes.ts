@@ -856,6 +856,24 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Wallet balance does not cover the wallet legs in this atomic POS payment',
   },
+  // QUI-1287 — abono a crédito (uno o varios métodos)
+  PAY_CREDIT_EXCEEDS_BALANCE: {
+    code: 'PAY_CREDIT_EXCEEDS_BALANCE',
+    httpStatus: 400,
+    devMessage:
+      'Credit payment exceeds the pending balance, counting online payments awaiting confirmation',
+  },
+  PAY_CREDIT_IDEMPOTENCY_CONFLICT: {
+    code: 'PAY_CREDIT_IDEMPOTENCY_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'The idempotency key was already used for a different credit payment',
+  },
+  PAY_CREDIT_DISCARD_UNVERIFIED: {
+    code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
+    httpStatus: 409,
+    devMessage:
+      'Wompi could not be asked about this online payment, so it was not discarded',
+  },
   // Fase 2 paso 5 (pos-draft-without-cash-session-plan) — carril "registrar
   // pago": el parcial (`dto.amount` < saldo) sólo se admite sobre una orden en
   // `pending_payment`. Sobre cualquier otro estado el operador debe cobrar el
@@ -1452,6 +1470,11 @@ export const ErrorCodes = {
     code: 'ADDR_CUSTOMER_NOT_IN_STORE_001',
     httpStatus: 400,
     devMessage: 'Customer does not belong to this store',
+  },
+  ADDR_STORE_MANAGED_001: {
+    code: 'ADDR_STORE_MANAGED_001',
+    httpStatus: 403,
+    devMessage: 'Changing an address of the store itself requires store:settings:update',
   },
 
   // Marketing
@@ -2838,6 +2861,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Refund amount cannot be fully allocated across the order payments (remaining capacity is lower than the refund)',
+  },
+  // QUI-1287 — venta con un abono a crédito en línea, o con un pago en línea y otros métodos.
+  REFUND_ORIGINAL_MIXED_ONLINE_001: {
+    code: 'REFUND_ORIGINAL_MIXED_ONLINE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',
@@ -6030,6 +6060,22 @@ export const ErrorCodes = {
     devMessage:
       'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
   },
+  // QUI-1207: UVT oficial por año (súper admin).
+  OFFICIAL_UVT_EXISTS: {
+    code: 'OFFICIAL_UVT_EXISTS',
+    httpStatus: 409,
+    devMessage: 'La UVT de ese año ya está registrada.',
+  },
+  OFFICIAL_UVT_NOT_FOUND: {
+    code: 'OFFICIAL_UVT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'La UVT de ese año no está registrada.',
+  },
+  OFFICIAL_UVT_YEAR_INVALID: {
+    code: 'OFFICIAL_UVT_YEAR_INVALID',
+    httpStatus: 422,
+    devMessage: 'Solo se puede registrar la UVT hasta el año siguiente.',
+  },
   // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
   EXOGENOUS_FORMAT_UNAVAILABLE: {
     code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
@@ -8067,6 +8113,10 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1351 — comprobante que sube el comensal desde su mesa.
+  PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
+  PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },
+  PAYVAL_RECEIPT_DINER_LIMIT: { code: 'PAYVAL_RECEIPT_DINER_LIMIT', httpStatus: 429, devMessage: 'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.' },
   PAYVAL_RECEIPT_REQUEST_SOURCE: { code: 'PAYVAL_RECEIPT_REQUEST_SOURCE', httpStatus: 400, devMessage: 'Este cobro recibe el comprobante desde su enlace de pago.' },
   PAYVAL_PAYMENT_NOT_PENDING: { code: 'PAYVAL_PAYMENT_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente de validación.' },
   PAYVAL_ORDER_NOT_PENDING_PAYMENT: { code: 'PAYVAL_ORDER_NOT_PENDING_PAYMENT', httpStatus: 409, devMessage: 'La orden de este pago no está pendiente de pago.' },
@@ -9736,6 +9786,25 @@ export const ErrorCodes = {
     devMessage:
       'La sesión de mesa ya fue cobrada; no se puede cobrar dos veces',
   },
+  // QUI-1343 — what the staff saw is no longer what the check owes.
+  POS_TABLE_BALANCE_CHANGED_001: {
+    code: 'POS_TABLE_BALANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
+  },
+  POS_TABLE_CHARGE_IN_PROGRESS_001: {
+    code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar',
+  },
+  // QUI-1351 — confirmar un pago pendiente de mesa es de quien maneja caja.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001: {
+    code: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001',
+    httpStatus: 403,
+    devMessage:
+      'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  },
   POS_TABLE_SESSION_PROJECTION_FAILED_001: {
     code: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
     httpStatus: 409,
@@ -10384,6 +10453,18 @@ export const ErrorCodes = {
     code: 'CRM_INBOX_009',
     httpStatus: 409,
     devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  },
+  // QUI-1337: se valida antes de llamar a WhatsApp.
+  CRM_INBOX_010: {
+    code: 'CRM_INBOX_010',
+    httpStatus: 422,
+    devMessage:
+      'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  },
+  CRM_INBOX_011: {
+    code: 'CRM_INBOX_011',
+    httpStatus: 422,
+    devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {

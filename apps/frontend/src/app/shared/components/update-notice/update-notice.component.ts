@@ -147,7 +147,7 @@ import { IconComponent } from '../icon/icon.component';
       height: 2rem;
       border-radius: 0.5rem;
       background: rgba(var(--color-primary-rgb), 0.12);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
     .notice__text {
       align-self: center;

@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsInt,
@@ -123,6 +124,18 @@ export class CrmMessagesQueryDto {
   limit?: number;
 }
 
+/** QUI-1337 · Value of a variable outside the body (header, button, carousel card). */
+export class CrmTemplateParameterDto {
+  @Matches(/^(header|button\.\d{1,2}|card\.\d{1,2}\.(body|button)\.\d{1,2})$/, {
+    message: 'key must name a variable of the template',
+  })
+  key!: string;
+
+  @IsString()
+  @MaxLength(1024)
+  value!: string;
+}
+
 export class CrmTemplateDto {
   @IsString()
   @IsNotEmpty()
@@ -140,6 +153,14 @@ export class CrmTemplateDto {
   @IsString({ each: true })
   @MaxLength(1024, { each: true })
   variables?: string[];
+
+  /** Variables outside the body, as `GET :id/templates` names them. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(130)
+  @ValidateNested({ each: true })
+  @Type(() => CrmTemplateParameterDto)
+  parameters?: CrmTemplateParameterDto[];
 }
 
 export class SendCrmMessageDto {

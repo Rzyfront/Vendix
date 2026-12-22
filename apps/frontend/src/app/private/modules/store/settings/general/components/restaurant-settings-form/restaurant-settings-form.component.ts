@@ -139,7 +139,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
       }
 
       .settings-kicker app-icon {
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
 
       .settings-hint {
@@ -301,7 +301,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
         height: 36px;
         border-radius: 8px;
         background: rgba(var(--color-primary-rgb, 37 99 235), 0.1);
-        color: var(--color-primary, #2563eb);
+        color: var(--vx-primary-text, var(--color-primary, #2563eb));
       }
 
       .qr-behavior-card .qr-behavior-check {
@@ -315,7 +315,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
         height: 22px;
         border-radius: 999px;
         background: var(--color-primary, #2563eb);
-        color: #ffffff;
+        color: var(--color-text-on-primary, #fff);
       }
 
       .qr-behavior-card .qr-behavior-title {

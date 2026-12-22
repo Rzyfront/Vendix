@@ -122,7 +122,7 @@
     border-bottom-right-radius: var(--radius-md, 8px);
 
     strong {
-      color: var(--color-primary, #3b82f6);
+      color: var(--vx-primary-text, var(--color-primary, #3b82f6));
     }
   }
 }

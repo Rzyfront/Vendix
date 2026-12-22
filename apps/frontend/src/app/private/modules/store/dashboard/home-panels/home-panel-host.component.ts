@@ -86,7 +86,7 @@ import { HOME_PANEL_ID, HomePanelMemoryService } from './home-panel-memory.servi
       }
       .tab-active {
         background-color: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
       .tab-inactive {
         background-color: var(--color-surface);

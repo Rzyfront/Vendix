@@ -35,6 +35,8 @@ import {
   scaleRecipeComponentQty,
 } from '../../utils/kds-addon.util';
 import { canToggleDish, dishProgress, isDishDone } from '../../utils/kds-item-progress.util';
+import { closedTimes, formatDuration } from '../../utils/kds-ticket-times.util';
+import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   ProductProfileModalComponent,
@@ -79,6 +81,7 @@ interface RecipeLoadState {
     BadgeComponent,
     ProductProfileModalComponent,
     TableNotePillComponent,
+    KdsElapsedComponent,
   ],
   templateUrl: './kds-ticket-detail-modal.component.html',
   styleUrl: './kds-ticket-detail-modal.component.scss',
@@ -382,15 +385,12 @@ export class KdsTicketDetailModalComponent {
     return itemInactiveRecipeId(item);
   }
 
-  readonly elapsedLabel = computed(() => {
+  /** QUI-1329 — tiempos guardados (preparación, entrega) cuando ya no cuenta. */
+  readonly closedTimes = computed(() => {
     const t = this.ticketDisplay();
-    if (!t?.fired_at) return '—';
-    const fired = t.fired_at instanceof Date ? t.fired_at : new Date(t.fired_at);
-    if (Number.isNaN(fired.getTime())) return '—';
-    const sec = Math.max(0, Math.floor((Date.now() - fired.getTime()) / 1000));
-    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
-    const ss = String(sec % 60).padStart(2, '0');
-    return `${mm}:${ss}`;
+    return t
+      ? closedTimes(t).map((time) => ({ ...time, value: formatDuration(time.seconds) }))
+      : [];
   });
 
   /**

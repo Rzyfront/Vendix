@@ -340,7 +340,7 @@ import { PriceResolverService } from '../../../../../shared/services/pricing';
       .filter-toggle-btn.active {
         background-color: var(--color-success-700);
         border-color: var(--color-success-700);
-        color: var(--color-text-on-primary);
+        color: var(--vx-on-success, var(--color-text-on-primary));
       }
 
       .filter-count {
@@ -433,7 +433,7 @@ import { PriceResolverService } from '../../../../../shared/services/pricing';
       /* Stitch paso 11 — fondo success-700 (AA con blanco); primary fallaba. */
       .btn-primary {
         background-color: var(--color-success-700);
-        color: var(--color-text-on-primary);
+        color: var(--vx-on-success, var(--color-text-on-primary));
       }
 
       .btn-primary:hover {

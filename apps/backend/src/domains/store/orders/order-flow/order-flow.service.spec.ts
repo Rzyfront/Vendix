@@ -194,6 +194,51 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
     expect(h.stock.releaseReservation).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1351: «Registrar pago» con un pago pendiente que pidió el comensal', () => {
+    const arrange = (gateway_response: unknown) => {
+      const h = harness(false, 'created');
+      const find = h.prismaMock.orders.findFirst;
+      const original = find.getMockImplementation();
+      find.mockImplementation(async (args: any) => ({
+        ...(await original(args)),
+        payments: [
+          {
+            state: 'pending',
+            gateway_response,
+            store_payment_method: {
+              system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT' },
+            },
+          },
+        ],
+      }));
+      return h;
+    };
+    const as = (h: ReturnType<typeof harness>, user: Record<string, unknown>) =>
+      RequestContextService.runIsolated(
+        { store_id: 4, organization_id: 1, user_id: 33, ...user } as any,
+        () => h.service.payOrder(1, DTO).catch((error: any) => error),
+      );
+    const waiter = { roles: ['waiter'], permissions: ['store:orders:order_flow:create'] };
+
+    it('el mesero no lo confirma por ese atajo y la orden no se toca', async () => {
+      const h = arrange({ table_session_id: 77 });
+      expect(await as(h, waiter)).toMatchObject({ errorCode: 'POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001' });
+      expect(h.prismaMock.orders.updateMany).not.toHaveBeenCalled();
+      expect(h.getState()).toBe('created');
+    });
+
+    it('quien maneja caja sí', async () => {
+      const h = arrange({ table_session_id: 77 });
+      const result = await as(h, { roles: ['cashier'], permissions: ['store:cash_registers:movements'] });
+      expect(result).not.toHaveProperty('errorCode');
+    });
+
+    it('un pago pendiente que no es de mesa sigue como hoy', async () => {
+      const h = arrange({});
+      expect(await as(h, waiter)).not.toHaveProperty('errorCode');
+    });
+  });
+
   it('COD creates a real cash payment, keeps the original COD origin and voids only its pending marker', async () => {
     const marker = {
       id: 51, state: 'pending', amount: 100,
@@ -1021,6 +1066,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
   let service: OrderFlowService;
   let prismaMock: any;
   let projectTablePayment: jest.Mock;
+  let emitSessionPaid: jest.Mock;
 
   const buildOrder = () => ({
     id: 1,
@@ -1040,6 +1086,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
 
   beforeEach(() => {
     projectTablePayment = jest.fn().mockResolvedValue(null);
+    emitSessionPaid = jest.fn();
     prismaMock = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1105,7 +1152,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
       { logCustom: jest.fn().mockResolvedValue(undefined) } as any,
       undefined,
       undefined,
-      { get: jest.fn(() => ({ projectOrderPaymentToTableSession: projectTablePayment })) } as any,
+      { get: jest.fn(() => ({ projectOrderPaymentToTableSession: projectTablePayment, emitSessionPaid })) } as any,
     );
 
     // Aísla la rama: métodos privados/colaboradores reducidos a stubs.
@@ -1157,6 +1204,21 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
     expect(prismaMock.payments.create).toHaveBeenCalledTimes(1);
     expect(prismaMock.payments.update).not.toHaveBeenCalled();
     expect(projectTablePayment).toHaveBeenCalledWith(1, 999);
+    expect(emitSessionPaid).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ya estaba marcada como pagada: avisa', true, 1],
+    ['se marca ahora: el aviso lo da la proyección', false, 0],
+  ])('QUI-1343: cobrar desde el detalle una mesa que %s', async (_case, alreadyPaid, emitted) => {
+    jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: 1, state: 'finished' });
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(4);
+    projectTablePayment.mockResolvedValue({ sessionId: 77, alreadyPaid, emitAfterCommit: jest.fn() });
+
+    await service.payOrder(1, DTO);
+
+    expect(emitSessionPaid).toHaveBeenCalledTimes(emitted);
+    if (emitted) expect(emitSessionPaid).toHaveBeenCalledWith(4, 77, 1, 999);
   });
 
   it('anonymous order: a store without the key reads the default (allowed), like the rest of the panel', async () => {
@@ -5189,6 +5251,7 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
       kitchen_ticket_items: ['findMany'],
       invoices: ['findMany', 'findFirst'],
       accounts_receivable: ['findMany', 'update'],
+      ar_payments: ['findMany'],
       order_installments: ['updateMany'],
       cash_register_movements: ['findFirst', 'findMany'],
     });
@@ -5284,6 +5347,22 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledWith({
       where: { order_id: ORDER_ID, store_id: 100, closed_at: null },
       select: { id: true },
+    });
+  });
+
+  it('QUI-1287: cancelar conserva los datos con que se sigue vigilando el pago en línea de un abono', async () => {
+    const online = {
+      id: 901, state: 'pending', amount: 30000, transaction_id: 'w-1',
+      gateway_response: { credit_payment_leg: true, credit_installment_id: 12 },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([]), payments: [online],
+    });
+
+    await service.cancelOrder(ORDER_ID, DTO);
+
+    expect(prismaMock.payments.update).toHaveBeenCalledWith({
+      where: { id: 901 }, data: { state: 'cancelled', updated_at: expect.any(Date) },
     });
   });
 
@@ -5852,6 +5931,67 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['120.00', false],
+    ['70.00', true],
+  ])('QUI-1287: pago en línea de %s con sobrante por conciliar en una orden de 100 → cancela: %s', async (paid, cancels) => {
+    const online = {
+      ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal(paid) }),
+      gateway_response: { reconciliation_required: true, applied_amount: 20 },
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+    });
+    const creditNotes = jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined);
+    prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+    prismaMock.ar_payments.findMany.mockResolvedValue([]);
+
+    const attempt = service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any);
+    if (cancels) {
+      await expect(attempt).resolves.toMatchObject({ state: 'cancelled' });
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(creditNotes).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ['60.00', false],
+    ['40.00', true],
+  ])('QUI-1287: pago en línea de 60 con sobrante y abono de %s en Cuentas por cobrar → cancela: %s', async (abono, cancels) => {
+    const online = {
+      ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal('60.00') }),
+      gateway_response: { reconciliation_required: true, applied_amount: 40 },
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+    });
+    const creditNotes = jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined);
+    prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+    prismaMock.ar_payments.findMany.mockResolvedValue([{ amount: new Prisma.Decimal(abono) }]);
+
+    const attempt = service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any);
+    if (cancels) {
+      await expect(attempt).resolves.toMatchObject({ state: 'cancelled' });
+      expect(creditNotes).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(creditNotes).not.toHaveBeenCalled();
+    }
+    // Los ya cubiertos por un pago de la orden no se suman dos veces.
+    expect(prismaMock.ar_payments.findMany.mock.calls[0][0].where).toMatchObject({
+      accounts_receivable: { source_id: ORDER_ID },
+      OR: [{ payment_id: null }, { payment_id: { notIn: [7801] } }],
+    });
+  });
+
   it('ADR-13: un fallo en el cierre post-commit no rompe la anulación', async () => {
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(
       cancelableOrder([
@@ -6146,7 +6286,12 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       // Venta de 59,50 con 20 abonados en Cuentas por Cobrar y 10 en efectivo.
       const order = deliveredOrder(
         [directCashPayment({ amount: new Prisma.Decimal('10') })],
-        { state, payment_form: '2', total_paid: new Prisma.Decimal('30') },
+        {
+          state,
+          payment_form: '2',
+          total_paid: new Prisma.Decimal('30'),
+          remaining_balance: new Prisma.Decimal('29.5'),
+        },
       );
       jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
       prismaMock.$queryRaw = jest
@@ -6157,6 +6302,11 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
         { amount: new Prisma.Decimal('15') },
         { amount: new Prisma.Decimal('5') },
       ]);
+      prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]) };
+      prismaMock.accounts_receivable = {
+        ...prismaMock.accounts_receivable,
+        findMany: jest.fn().mockResolvedValue([]),
+      };
 
       await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
 
@@ -6850,6 +7000,7 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {
@@ -7208,6 +7359,7 @@ describe('OrderFlowService — gate de caja para cobros (CASH_SESSION_REQUIRED_0
       },
       payments: {
         create: jest.fn(async () => ({ id: 501 })),
+        findMany: jest.fn(async () => []),
       },
       cash_register_movements: { update: jest.fn(async () => ({})) },
       order_installments: {

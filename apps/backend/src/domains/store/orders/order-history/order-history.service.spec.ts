@@ -57,6 +57,22 @@ describe('OrderHistoryService', () => {
       });
     });
 
+    it('QUI-1357: con actorUnknown no atribuye el cambio al usuario de la sesión', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(42);
+
+      await service.record(mockTx as any, {
+        orderId: 10,
+        storeId: 5,
+        type: 'item_price_overridden',
+        actorUserId: null,
+        actorUnknown: true,
+      });
+
+      expect(mockTx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_user_id: null, actor_label: null }),
+      });
+    });
+
     it('sin contexto de request escribe actor_user_id null con el source dado por el llamador', async () => {
       await service.record(mockTx as any, {
         orderId: 10,

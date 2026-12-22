@@ -1,3 +1,10 @@
+import {
+  belongsToSale,
+  creditUnappliedAmount,
+  fromCents,
+  saleMoneyCents,
+  hasApprovedOnlineCreditPayment,
+} from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
@@ -170,6 +177,41 @@ export type CancellationLegRefundResult = Awaited<
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
 
+type RefundLeg = {
+  id: number;
+  state: string;
+  amount?: unknown;
+  paid_at?: unknown;
+  gateway_response?: unknown;
+};
+
+/**
+ * Pagos de la venta que un reembolso puede enlazar, marcar o reversar, `id asc`.
+ * QUI-1287: un abono en línea sin aprobar no es dinero recibido, y uno que quedó
+ * entero por conciliar no es de la venta; el reembolso no los toca.
+ */
+export function selectRefundableLegs<T extends RefundLeg>(
+  payments: T[] | null | undefined,
+): T[] {
+  return (payments ?? [])
+    .filter(
+      (p) =>
+        ['succeeded', 'pending', 'partially_refunded'].includes(p.state) &&
+        belongsToSale(p),
+    )
+    .sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Estado de un pago tras reembolsar toda la venta. Con sobrante «Por conciliar»
+ * todavía queda dinero del cliente en ese pago: no está devuelto del todo.
+ */
+export function fullyRefundedLegState(
+  leg: RefundLeg,
+): 'refunded' | 'partially_refunded' {
+  return creditUnappliedAmount(leg) > 0 ? 'partially_refunded' : 'refunded';
+}
+
 /**
  * Pagos que pueden fijar el canal del reembolso, en orden determinista
  * (`id asc`). Solo cuentan los que de verdad retuvieron dinero
@@ -178,14 +220,59 @@ const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
  * nunca decide el canal. Si no hay ninguno (p.ej. cobro `pending` contra
  * entrega) se cae a los pagos `pending`, como el resto del flujo.
  */
-export function selectRefundChannelPayments<
-  T extends { id: number; state: string },
->(payments: T[] | null | undefined): T[] {
-  const sorted = [...(payments ?? [])].sort((a, b) => a.id - b.id);
+export function selectRefundChannelPayments<T extends RefundLeg>(
+  payments: T[] | null | undefined,
+): T[] {
+  const sorted = selectRefundableLegs(payments);
   const settled = sorted.filter((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
   return settled.length > 0
     ? settled
     : sorted.filter((p) => p.state === 'pending');
+}
+
+/**
+ * QUI-1287 — «Pago original» no puede devolver la venta por su pago en línea
+ * (Wompi) aprobado:
+ *   · Venta a crédito con al menos un abono en línea, aunque todo sea Wompi.
+ *   · Pago en línea junto con otro método, incluidos los abonos de Cuentas por
+ *     cobrar: usa un solo canal para todo el monto y daría por devuelto el
+ *     dinero de Wompi sin pedírselo, o le pediría de más.
+ * Una venta de contado pagada toda por Wompi no se bloquea aquí.
+ */
+export async function onlinePaymentBlocksOriginalRefund(
+  client: Pick<StorePrismaService, 'ar_payments'>,
+  order: { id: number; store_id: number },
+  payments: Array<
+    RefundLeg & {
+      transaction_id?: string | null;
+      store_payment_method?: {
+        system_payment_method?: { type: string } | null;
+      } | null;
+    }
+  >,
+): Promise<boolean> {
+  if (hasApprovedOnlineCreditPayment(payments)) return true;
+  const isOnline = selectRefundableLegs(payments)
+    .filter((p) => CHANNEL_PAYMENT_STATES.includes(p.state))
+    .map(
+      (p) =>
+        !isDepositAdvancePayment(p.transaction_id) &&
+        p.store_payment_method?.system_payment_method?.type === 'wompi',
+    );
+  if (!isOnline.includes(true)) return false;
+  if (isOnline.includes(false)) return true;
+  const receivableAbono = await client.ar_payments.findFirst({
+    where: {
+      payment_id: null,
+      accounts_receivable: {
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: order.id,
+      },
+    },
+    select: { id: true },
+  });
+  return receivableAbono !== null;
 }
 
 export interface RefundAllocationLeg {
@@ -714,19 +801,26 @@ export class RefundFlowService {
    * "en todo caso que se complete"). Per leg: API-reversible gateway →
    * attempt `dispatchRefundProcessor` first; whatever the outcome the refund
    * ends `completed` (a gateway failure is audited + warned so the merchant
-   * returns the money on its own). Then `refund_resolved` history, the
+   * returns the money on its own). QUI-1287 exception: on a CREDIT sale a
+   * reversal the gateway did not complete stays `processing` until somebody
+   * returns the money and closes it (`manuallyResolveRefund`, which owns the
+   * history, cash and accounting effects). Then `refund_resolved` history, the
    * non-cash cash-ledger counter-movement, wallet credit (store_credit) and a
    * single `refund.completed`. Never throws: the cancellation already
    * committed; every failure is logged + audited.
    */
   async completeCancellationNonCashRefunds(
-    order: { id: number; store_id: number; grand_total: Prisma.Decimal },
+    order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     results: CancellationLegRefundResult[],
     options: { keepGatewayFunds?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<{ manual_payout_total: number }> {
+    let manual = new Prisma.Decimal(0);
     for (const result of results) {
       try {
-        await this.completeCancellationNonCashLeg(order, result, options);
+        const closed = await this.completeCancellationNonCashLeg(order, result, options);
+        if (closed === 'manual_payout') {
+          manual = manual.plus(result.breakdown.cash ?? result.breakdown.amount);
+        }
       } catch (error) {
         this.logger.error(
           `Order #${order.id}: cancellation refund #${result.refund.id} completion failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -738,13 +832,14 @@ export class RefundFlowService {
         );
       }
     }
+    return { manual_payout_total: manual.toNumber() };
   }
 
   private async completeCancellationNonCashLeg(
-    order: { id: number; store_id: number; grand_total: Prisma.Decimal },
+    order: { id: number; store_id: number; grand_total: Prisma.Decimal; payment_form?: string | null },
     result: CancellationLegRefundResult,
     options: { keepGatewayFunds?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<'manual_payout' | void> {
     const { refund, breakdown, leg } = result;
     const userId = RequestContextService.getUserId();
     const paymentIds = leg.payment_id != null ? [leg.payment_id] : [];
@@ -781,6 +876,7 @@ export class RefundFlowService {
       (API_REVERSIBLE_REFUND_PROCESSORS as readonly string[]).includes(methodType)
     ) {
       let gatewayOk = false;
+      let gatewayWorking = false;
       let gatewayMessage: string | undefined;
       try {
         const outcome = await this.dispatchRefundProcessor(
@@ -789,6 +885,7 @@ export class RefundFlowService {
           Number(breakdown.cash ?? breakdown.amount),
         );
         gatewayOk = outcome.status === 'completed';
+        gatewayWorking = outcome.status === 'processing';
         // Reversa exitosa: `dispatchRefundProcessor` ya persistió `completed`.
         gatewayClosedRefund = gatewayOk;
         gatewayMessage = outcome.message;
@@ -796,13 +893,35 @@ export class RefundFlowService {
         gatewayMessage = error instanceof Error ? error.message : String(error);
       }
       if (!gatewayOk) {
+        const staysPending = order.payment_form === '2';
         this.logger.warn(
           `Order #${order.id}: gateway reversal of refund #${refund.id} (payment #${payment.id}, ${methodType}) did not complete` +
-            `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund closed anyway — the merchant must return the money manually`,
+            `${gatewayMessage ? ` (${gatewayMessage})` : ''}; refund ${staysPending ? 'left pending' : 'closed anyway'} — the merchant must return the money manually`,
         );
         await this.auditCancellationRefundIssue(
           order, refund.id, paymentIds, 'gateway_reversal_failed', gatewayMessage,
         );
+        if (staysPending) {
+          // `failed` es terminal y no se puede resolver a mano: vuelve a
+          // `processing`. La referencia vuelve a ser la provisional para que el
+          // comprobante real la reemplace, salvo que la pasarela siga en curso.
+          await this.prisma.refunds.updateMany({
+            where: { id: refund.id, state: { in: ['processing', 'failed'] } },
+            data: {
+              state: 'processing',
+              processed_at: null,
+              ...(gatewayWorking
+                ? {}
+                : { refund_transaction_id: refund.refund_transaction_id }),
+              gateway_response: {
+                manual_payout_required: true,
+                message: gatewayMessage ?? null,
+              },
+              updated_at: new Date(),
+            },
+          });
+          return 'manual_payout';
+        }
       }
     }
 
@@ -1070,6 +1189,13 @@ export class RefundFlowService {
     // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
     await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
 
+    if (
+      dto.refund_method === 'original_payment' &&
+      (await onlinePaymentBlocksOriginalRefund(this.prisma, order, order.payments ?? []))
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
+    }
+
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
     let calculation = await this.calculationService.calculate({
@@ -1249,7 +1375,10 @@ export class RefundFlowService {
         dto.refund_method,
         effectiveChannel,
         channelPayments.map(paymentTypeOf),
-        await this.remainingRefundCapacity(dto.refund_method, channelPayments),
+        await this.remainingRefundCapacity(
+          dto.refund_method,
+          channelPayments.map((p) => ({ id: p.id, amount: fromCents(saleMoneyCents(p)) })),
+        ),
       )
     ) {
       await this.sessionsService.assertSessionForSales(userId);
@@ -1354,13 +1483,7 @@ export class RefundFlowService {
         // order already `refunded`). The refund links to the first settled
         // leg by id — deterministic for single-payment orders; scalar
         // `payment_id` cannot split-link a multi-payment distribution.
-        const settledPayments = (order.payments ?? [])
-          .filter((p) =>
-            p.state === 'succeeded' ||
-            p.state === 'pending' ||
-            p.state === 'partially_refunded',
-          )
-          .sort((a, b) => a.id - b.id);
+        const settledPayments = selectRefundableLegs(order.payments);
         const linkedPaymentId =
           settledPayments.length > 0 ? settledPayments[0].id : null;
 
@@ -1700,7 +1823,7 @@ export class RefundFlowService {
           for (const leg of settledPayments) {
             await tx.payments.update({
               where: { id: leg.id },
-              data: { state: 'refunded', updated_at: new Date() },
+              data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
             });
           }
         } else if (linkedPaymentId != null) {
@@ -1776,7 +1899,7 @@ export class RefundFlowService {
             channelPayments: channelPayments.map((p) => ({
               id: p.id,
               type: paymentTypeOf(p),
-              amount: Number((p as { amount?: unknown }).amount ?? 0),
+              amount: fromCents(saleMoneyCents(p)),
             })),
             linkedPaymentId: completedRefund.payment_id ?? null,
             typeByPaymentId: new Map(
@@ -1843,7 +1966,7 @@ export class RefundFlowService {
           // dispatch mismo (DB update fallido, etc.).
           try {
             const dispatchResult = await this.dispatchRefundProcessor(
-              order,
+              { ...order, payments: selectRefundableLegs(order.payments) },
               completedRefund,
               cashRefund,
             );
@@ -3127,6 +3250,9 @@ export class RefundFlowService {
           select: {
             id: true,
             state: true,
+            amount: true,
+            paid_at: true,
+            gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true } } },
             },
@@ -3228,14 +3354,7 @@ export class RefundFlowService {
       REFUNDABLE_STATES.includes(order.state);
     // Piernas liquidadas con el mismo predicado del paso 2: una pierna
     // `partially_refunded` sigue en juego para promoverse a `refunded`.
-    const settledLegs = (order.payments ?? [])
-      .filter(
-        (leg) =>
-          leg.state === 'succeeded' ||
-          leg.state === 'pending' ||
-          leg.state === 'partially_refunded',
-      )
-      .sort((a, b) => a.id - b.id);
+    const settledLegs = selectRefundableLegs(order.payments);
 
     const newState = targetState === 'completed'
       ? refunds_state_enum.completed
@@ -3336,7 +3455,7 @@ export class RefundFlowService {
             for (const leg of settledLegs) {
               await tx.payments.update({
                 where: { id: leg.id },
-                data: { state: 'refunded', updated_at: new Date() },
+                data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
               });
             }
           } else {

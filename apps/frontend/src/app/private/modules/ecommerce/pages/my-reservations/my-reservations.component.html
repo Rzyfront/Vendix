@@ -98,7 +98,7 @@
                             @if (booking.data_collection_submissions?.length && booking.data_collection_submissions![0].status === 'pending') {
                                 <a [routerLink]="['/preconsulta', booking.data_collection_submissions![0].token]"
                                    class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
-                                   style="color: var(--color-primary); border: 1px solid var(--color-primary)">
+                                   style="color: var(--vx-primary-text, var(--color-primary)); border: 1px solid var(--color-primary)">
                                     <app-icon name="clipboard-list" [size]="14"></app-icon>
                                     Completar formulario
                                 </a>

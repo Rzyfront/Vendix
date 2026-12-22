@@ -12,7 +12,7 @@ import {
 } from '../../../../../../core/services/voice-readout.types';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
-import type { KitchenTicket } from '../interfaces';
+import type { KdsClosedTicketRef, KitchenTicket } from '../interfaces';
 import {
   expiredPhrase,
   ticketPhrase,
@@ -27,6 +27,8 @@ export interface KdsVoiceView {
   stationId: number | null;
   snapshotVersion: number;
   tickets: KitchenTicket[];
+  /** Cerrados del día que ya no están en memoria: se conocen, pero no se anuncian. */
+  closed?: ReadonlyMap<number, KdsClosedTicketRef>;
   businessDate: string;
   now: number;
   available: boolean;
@@ -162,6 +164,7 @@ export class KdsVoiceService {
   leave(): void {
     this.switchRead?.unsubscribe();
     this.silence();
+    this.player.release();
     this.tickets = [];
     this.tracker.reset();
     this.phrases.clear();
@@ -201,7 +204,12 @@ export class KdsVoiceService {
       return;
     }
     // Con la voz apagada se sigue el estado igual: al encenderla no hay atrasos.
-    const events = this.tracker.sync(view.tickets, view.businessDate, view.now);
+    const events = this.tracker.sync(
+      view.tickets,
+      view.businessDate,
+      view.now,
+      view.closed,
+    );
     if (events.length && this.enabled()) this.announce(events);
   }
 

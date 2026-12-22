@@ -1,17 +1,15 @@
 import { Component, computed, input, output, signal } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 // Shared Components
 import {
   ButtonComponent,
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -28,11 +26,9 @@ import { Brand } from '../../../../interfaces';
   selector: 'app-brand-list',
   standalone: true,
   imports: [
-    FormsModule,
     ButtonComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     IconComponent,
-    OptionsDropdownComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

@@ -95,7 +95,7 @@
 
 .notif-mark-all {
   font-size: var(--fs-xs, 0.75rem);
-  color: var(--color-primary, #3b82f6);
+  color: var(--vx-primary-text, var(--color-primary, #3b82f6));
   cursor: pointer;
   background: none;
   border: none;

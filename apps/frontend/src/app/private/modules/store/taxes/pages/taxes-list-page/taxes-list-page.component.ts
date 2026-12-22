@@ -6,7 +6,6 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -15,9 +14,8 @@ import {
   DialogService,
   DropdownAction,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -58,15 +56,13 @@ type TaxesStats = TaxCategoryStats;
   selector: 'app-taxes-list-page',
   standalone: true,
   imports: [
-    FormsModule,
     OrgFiscalScopeSelectorComponent,
     OrgFiscalSetupNoticeComponent,
     FiscalModuleNoticeComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

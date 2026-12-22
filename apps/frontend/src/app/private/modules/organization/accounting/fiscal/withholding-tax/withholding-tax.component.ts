@@ -9,7 +9,7 @@ import {
   CardComponent,
   DialogService,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -58,7 +58,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
     ButtonComponent,
     CardComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgWithholdingConceptFormModalComponent,
@@ -125,6 +125,11 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
           este periodo quedan pendientes y se calculan solas cuando se publique.
           <app-button variant="outline" size="sm" (clicked)="openUvtModal()">Registrar UVT</app-button>
         </app-alert-banner>
+      } @else if (stats()?.current_uvt_is_fallback) {
+        <app-alert-banner variant="warning" icon="alert-triangle" [heading]="'Falta la UVT ' + currentYear">
+          Mientras se publica en Vendix, tus retenciones y topes se calculan con la de
+          {{ stats()?.current_uvt_year }} ({{ formatCurrency(stats()?.current_uvt || 0) }}).
+        </app-alert-banner>
       }
 
       <div class="flex gap-2 my-3" role="tablist" aria-label="Retenciones">
@@ -143,34 +148,19 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         <app-org-withholding-certificates [storeId]="storeId()" />
       } @else {
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Conceptos de retención"
+          [total]="filteredConcepts().length"
+          itemsName="conceptos"
+          placeholder="Buscar código o nombre..."
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <div>
-              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                Conceptos de Retención ({{ filteredConcepts().length }})
-              </h2>
-              <p class="hidden text-sm text-text-secondary md:block">
-                Conceptos de retención en la fuente del alcance fiscal seleccionado.
-              </p>
-            </div>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar código o nombre..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-              <app-button variant="primary" size="sm" (clicked)="openCreateModal()">
-                <app-icon name="plus" [size]="16" slot="icon"></app-icon>
-                Nuevo Concepto
-              </app-button>
-            </div>
-          </div>
-        </div>
+          <app-button [iconOnlyMobile]="true" ariaLabel="Nuevo concepto" variant="primary" size="sm" (clicked)="openCreateModal()">
+            <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+            Nuevo Concepto
+          </app-button>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view
@@ -196,6 +186,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         [saving]="savingUvt()"
         [suggestedYear]="currentYear"
         (save)="onSaveUvt($event)"
+        (inherit)="onInheritUvt($event)"
       />
 
       <app-org-withholding-concept-form-modal
@@ -410,6 +401,7 @@ export class OrgWithholdingTaxComponent {
       active_concepts: Number(data.active_concepts) || 0,
       current_uvt: Number(data.current_uvt_value ?? data.current_uvt) || null,
       current_uvt_year: data.current_uvt_year ?? null,
+      current_uvt_is_fallback: data.current_uvt_is_fallback === true,
       month_withholdings:
         Number(data.monthly?.total_withheld ?? data.month_withholdings) || 0,
       year_withholdings:
@@ -426,6 +418,28 @@ export class OrgWithholdingTaxComponent {
         error: () => this.uvtValues.set([]),
       });
     this.isUvtModalOpen.set(true);
+  }
+
+  /** Quita el valor propio del año: la organización vuelve al oficial. */
+  onInheritUvt(year: number): void {
+    this.savingUvt.set(true);
+    this.service
+      .inheritUvtValue(year, this.currentQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.savingUvt.set(false);
+          this.isUvtModalOpen.set(false);
+          this.toast.success(`La UVT ${year} vuelve al valor oficial`);
+          this.loadStats();
+        },
+        error: (err) => {
+          this.savingUvt.set(false);
+          this.toast.error(
+            this.errors.humanize(err, 'No se pudo volver al valor oficial.'),
+          );
+        },
+      });
   }
 
   onSaveUvt(dto: CreateUvtValueDto): void {

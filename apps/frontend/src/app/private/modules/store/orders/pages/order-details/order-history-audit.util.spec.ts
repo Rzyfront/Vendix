@@ -258,6 +258,28 @@ describe('order-history-audit.util', () => {
       expect(matchesOrderHistoryFilter(legacy, 'edits')).toBeFalse();
     });
   });
+  describe('QUI-1357 — precio de un ítem cambiado a mano', () => {
+    const money = (a: number | string | null | undefined) => `$${a}`;
+    const changed = (previous_price: number | null) =>
+      evt({
+        event_type: 'item_price_overridden',
+        amount: 25000,
+        payload: { product_name: 'Corte', previous_price, reason: 'Cliente frecuente' },
+      });
+
+    it('título con producto y valores; el motivo sale aparte; filtro «Ítems»', () => {
+      expect(orderEventLabel(changed(30000), money)).toBe(
+        'Precio modificado — Corte: $25000 (antes $30000)',
+      );
+      expect(orderEventReason(changed(30000))).toBe('Cliente frecuente');
+      expect(matchesOrderHistoryFilter(changed(30000), 'items')).toBeTrue();
+    });
+
+    it('sin precio anterior guardado no lo inventa', () => {
+      expect(orderEventLabel(changed(null), money)).toBe('Precio modificado — Corte: $25000');
+    });
+  });
+
   describe('pos-envio-flujo — precio de envío puesto a mano', () => {
     const money = (a: number | string | null | undefined) => `$${a}`;
     const override = (payload: Record<string, unknown>) =>

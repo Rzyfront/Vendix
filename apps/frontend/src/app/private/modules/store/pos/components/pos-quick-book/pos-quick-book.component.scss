@@ -126,7 +126,7 @@
   // Stitch paso 11 — fondo success-700 (AA con blanco); primary fallaba.
   .step-dot.active & {
     background: var(--color-success-700);
-    color: var(--color-text-on-primary);
+    color: var(--vx-on-success, var(--color-text-on-primary));
   }
 
   .step-dot.current & {
@@ -312,7 +312,7 @@
   // Stitch paso 11 — fondo success-700 (AA con blanco); primary fallaba.
   &.selected {
     background: var(--color-success-700);
-    color: var(--color-text-on-primary);
+    color: var(--vx-on-success, var(--color-text-on-primary));
     border-color: var(--color-success-700);
   }
 
@@ -360,7 +360,7 @@
   // Stitch paso 11 — fondo success-700 (AA con blanco); primary fallaba.
   &.selected {
     background: var(--color-success-700);
-    color: var(--color-text-on-primary);
+    color: var(--vx-on-success, var(--color-text-on-primary));
     border-color: var(--color-success-700);
   }
 

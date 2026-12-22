@@ -64,6 +64,32 @@ describe('OrderPaymentModalComponent credit abonos', () => {
     fixture.destroy();
   });
 
+  it('QUI-1287: aparta del saldo el pago en línea por confirmar y no deja cobrarlo dos veces', () => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    fixture.componentRef.setInput('isCreditOrder', true);
+    fixture.componentRef.setInput('remainingBalance', 100000);
+    fixture.componentRef.setInput('order', {
+      id: 5,
+      customer_id: 77,
+      payments: [
+        { state: 'pending', amount: 30000, gateway_response: { credit_payment_leg: true } },
+      ],
+    });
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+    expect(component.pendingOnlineAbono()).toBe(30000);
+    expect(component.creditBalance()).toBe(70000);
+    expect(component.creditAmountExceedsBalance(70001)).toBeTrue();
+    expect(component.creditAmountExceedsBalance(70000)).toBeFalse();
+    expect(component.abonoCustomer()).toEqual({ id: 77 });
+
+    fixture.componentRef.setInput('isCreditOrder', false);
+    fixture.detectChanges();
+    expect(component.creditBalance()).toBe(100000);
+    expect(component.abonoCustomer()).toBeNull();
+    fixture.destroy();
+  });
+
   it('does not apply the credit cap to a contado payment', () => {
     const fixture = TestBed.createComponent(OrderPaymentModalComponent);
     fixture.componentRef.setInput('isCreditOrder', false);

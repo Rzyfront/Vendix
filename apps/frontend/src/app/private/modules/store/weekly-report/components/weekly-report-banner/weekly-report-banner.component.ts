@@ -85,7 +85,7 @@ export const LEGACY_WEEKLY_DISMISS_PREFIX = 'vendix:weekly-report:dismissed:';
         padding: 0 4px;
         border: 0;
         background: transparent;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font: inherit;
         font-size: 0.85rem;
         font-weight: 600;

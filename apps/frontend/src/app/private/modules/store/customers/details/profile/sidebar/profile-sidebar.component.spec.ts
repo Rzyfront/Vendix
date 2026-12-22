@@ -409,6 +409,7 @@ describe('CustomerProfileSidebarComponent — conexión con el modal (QUI-1267)'
     fixture.detectChanges();
     const modal = fixture.debugElement.query(By.css('app-customer-modal'));
     expect(modal.nativeElement.deferAddressSave).toBeTrue();
+    expect(modal.nativeElement.nameOnlyRequired).toBeTrue();
 
     const edit = { existingAddressId: 1, dto: { municipality_code: '11001' } };
     modal.triggerEventHandler('addressEdit', edit);

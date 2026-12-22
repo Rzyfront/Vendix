@@ -677,7 +677,7 @@ export const LOADING_SKELETON_CARDS = 8;
         transform: translateY(0);
       }
       .dish-quick-btn:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-surface);
         border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
         transform: translateY(-1px) scale(1.02);
@@ -726,7 +726,7 @@ export const LOADING_SKELETON_CARDS = 8;
         color: var(--color-text-primary);
       }
       .dish-price .price.sale-price {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
       .dish-price .original-price {
         font-size: var(--fs-xs);
@@ -766,7 +766,7 @@ export const LOADING_SKELETON_CARDS = 8;
       }
       :host ::ng-deep .action-btn:hover {
         background: var(--color-surface) !important;
-        color: var(--color-primary) !important;
+        color: var(--vx-primary-text, var(--color-primary)) !important;
       }
       :host ::ng-deep .action-btn.active {
         color: var(--color-error) !important;
@@ -782,7 +782,7 @@ export const LOADING_SKELETON_CARDS = 8;
         padding: 0.18rem 0.46rem;
         border-radius: 999px;
         background: rgba(var(--color-primary-rgb, 59, 130, 246), 0.08);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 10.5px;
         font-weight: var(--fw-semibold);
         line-height: 1.1;
@@ -830,7 +830,7 @@ export const LOADING_SKELETON_CARDS = 8;
       .dish-card:focus-within .dish-quick-btn {
         opacity: 1;
         transform: translateY(0);
-        color: var(--color-primary, #2f6f4e);
+        color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
         border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
       }
 

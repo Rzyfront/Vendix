@@ -15,7 +15,7 @@ import { LegalDocumentModalComponent } from './components/legal-document-modal/l
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
-import { InputsearchComponent } from '../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   TableColumn,
   TableAction,
@@ -23,7 +23,6 @@ import {
 import {
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -40,11 +39,10 @@ import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
     ReactiveFormsModule,
     LegalDocumentModalComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     ConfirmationModalComponent,
     CardComponent,
-    OptionsDropdownComponent,
   ],
   template: `
     <!-- Standard Module Layout -->
@@ -87,45 +85,19 @@ import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
       <!-- Main Content Card -->
       <app-card [padding]="false" overflow="visible">
         <!-- Header (Compact & Symmetric) -->
-        <div
-          class="p-4 md:px-6 md:py-4 border-b border-[var(--color-border)] flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between"
-        >
-          <!-- Left Side -->
-          <div class="flex-1 min-w-0">
-            <h3 class="text-lg font-semibold text-text-primary">
-              Documentos Legales
-            </h3>
-            <p class="hidden sm:block text-xs text-text-secondary mt-0.5">
-              Gestiona los términos, condiciones y políticas del sistema.
-            </p>
-          </div>
-
-          <!-- Right Side (Controls) -->
-          <div
-            class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-          >
-            <!-- Search -->
-            <div class="w-full sm:w-60">
-              <app-inputsearch
-                placeholder="Buscar..."
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-                size="sm"
-                fullWidth="true"
-              ></app-inputsearch>
-            </div>
-
-            <app-options-dropdown
-              [filters]="filterConfigs"
-              [filterValues]="filterValues"
-              [actions]="dropdownActions"
-              [isLoading]="loading()"
-              (filterChange)="onFilterChange($event)"
-              (clearAllFilters)="clearFilters()"
-              (actionClick)="onActionClick($event)"
-            ></app-options-dropdown>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Documentos legales"
+          placeholder="Buscar..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Table Container -->
         <div class="relative min-h-[400px] p-2 md:p-4">

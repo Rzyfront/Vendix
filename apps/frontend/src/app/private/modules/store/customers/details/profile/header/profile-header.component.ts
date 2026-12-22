@@ -391,6 +391,7 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
         [isOpen]="true"
         [customer]="customer"
         [loading]="store.customerSaving()"
+        [nameOnlyRequired]="true"
         [showPriceTier]="true"
         [deferAddressSave]="true"
         (closed)="closeEdit()"

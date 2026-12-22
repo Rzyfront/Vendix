@@ -1420,8 +1420,8 @@ describe('ProductsService', () => {
       });
       const calls = mockAutoEntryService.validateProductAccountCodes.mock.calls;
       expect(calls).toEqual([
-        [1, ['110505'], { already_stored: ['110505'] }],
-        [1, ['425050'], { already_stored: ['425050'] }],
+        [1, ['110505'], { already_stored: ['110505'], store_id: 1 }],
+        [1, ['425050'], { already_stored: ['425050'], store_id: 1 }],
       ]);
     });
 
@@ -1439,8 +1439,8 @@ describe('ProductsService', () => {
       expect(
         mockAutoEntryService.validateProductAccountCodes.mock.calls,
       ).toEqual([
-        [1, ['110505'], { already_stored: [] }],
-        [1, ['110505'], { already_stored: [null] }],
+        [1, ['110505'], { already_stored: [], store_id: 1 }],
+        [1, ['110505'], { already_stored: [null], store_id: 1 }],
       ]);
     });
 
@@ -1463,7 +1463,7 @@ describe('ProductsService', () => {
       expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
         1,
         ['413505'],
-        { already_stored: [] },
+        { already_stored: [], store_id: 1 },
       );
     });
   });

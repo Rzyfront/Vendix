@@ -12,7 +12,7 @@ import {
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { startWith, map } from 'rxjs/operators';
 import { DecimalPipe } from '@angular/common';
-import { Router } from '@angular/router';
+import { Params, Router } from '@angular/router';
 import {
   FormBuilder,
   FormGroup,
@@ -133,12 +133,12 @@ export class ProductCreateModalComponent {
   readonly isSubmitting = input<boolean>(false);
   readonly product = input<Product | null>(null);
   /**
-   * Release-853 regresión (paso 4): página actual del listado (`pagination().page`
-   * en `products.component.ts`), para que "Formulario avanzado" (creación) la
-   * propague igual que `navigateToEditPage` ya hace al editar. El modal no
-   * conoce la paginación por sí mismo — se la pasa el listado que lo abre.
+   * Release-853 regresión (paso 4) y QUI-1331: página, búsqueda y filtros del
+   * listado, para que "Formulario avanzado" (creación) los propague igual que
+   * `navigateToEditPage` ya hace al editar. Es una función para leer el estado
+   * del listado en el momento de navegar, no al abrir el modal.
    */
-  readonly currentPage = input<number>(1);
+  readonly listReturnParams = input<() => Params>(() => ({ fromPage: 1 }));
   readonly submit = output<any>();
   readonly cancel = output<void>();
 
@@ -334,7 +334,7 @@ export class ProductCreateModalComponent {
 
     this.router.navigate(['/admin/products/create'], {
       state: { draft: draftData },
-      queryParams: { fromPage: this.currentPage() },
+      queryParams: this.listReturnParams()(),
     });
     this.onCancel();
   }

@@ -216,21 +216,13 @@
           @if (quantityOf(row.id) > 0) {
             <div class="extras" (click)="$event.stopPropagation()">
               <!-- QUI-1277: cada combinación (variante + adiciones) es su propia línea. -->
-              @for (line of optionLinesOf(row.id); track line.key) {
-                <div class="option-line">
-                  <span class="option-line__text">
-                    {{ line.quantity }} × {{ optionLineLabel(row, line) }}
-                  </span>
-                  <button
-                    type="button"
-                    class="note-field__close"
-                    (click)="removeOptionLine(row, line.key)"
-                    [attr.aria-label]="'Quitar uno de ' + row.name + ' (' + optionLineLabel(row, line) + ')'"
-                    title="Quitar uno"
-                  >
-                    <app-icon name="x" [size]="12"></app-icon>
-                  </button>
-                </div>
+              @for (line of optionLineViews().get(row.id) ?? []; track line.key) {
+                <app-table-item-line
+                  class="option-line"
+                  [line]="line.view"
+                  [remove]="line.remove"
+                  (removeClicked)="removeOptionLine(row, line.key)"
+                />
               }
               <!-- QUI-1170: "Para llevar" es de la mesa; la estación no lo usa. -->
               @if (!isStation()) {
@@ -351,10 +343,19 @@
         </span>
         <div class="order-summary__totals">
           <span class="order-summary__label">Subtotal estimado</span>
-          <strong class="order-summary__amount" data-testid="add-items-subtotal">
+          <strong
+            class="order-summary__amount"
+            data-testid="add-items-subtotal"
+            [attr.aria-hidden]="keyboardInset() > 0 ? 'true' : null"
+          >
             {{ totalPreview() | currency }}
           </strong>
           <span class="order-summary__items" data-testid="add-items-items">{{ itemsLabel() }}</span>
+          @if (keyboardInset() > 0) {
+            <!-- QUI-1322: en modo compacto solo se ve el monto; el lector de
+                 pantalla oye el resumen completo en una sola frase. -->
+            <span class="order-summary__spoken" data-testid="add-items-spoken">Subtotal estimado, {{ itemsLabel() }}, {{ totalPreview() | currency }}</span>
+          }
         </div>
         <button
           type="button"

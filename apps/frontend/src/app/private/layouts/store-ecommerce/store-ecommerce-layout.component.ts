@@ -43,6 +43,7 @@ import {
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
 import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
 import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
+import { TableReceiptUploadComponent } from '../../modules/ecommerce/components/table-receipt-upload/table-receipt-upload.component';
 import { TableWelcomeWizardComponent } from '../../modules/ecommerce/components/table-welcome-wizard/table-welcome-wizard.component';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { AuthModalComponent } from './components/auth-modal/auth-modal.component';
@@ -133,6 +134,8 @@ interface FooterSettings {
     NotificationsDropdownComponent,
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
+    // QUI-1351 — comprobante del pago de mesa.
+    TableReceiptUploadComponent,
   ],
   // «Atrás» (y «Agregar a la orden» del detalle) vuelve a la misma altura de
   // la pantalla anterior.
@@ -1171,9 +1174,29 @@ export class StoreEcommerceLayoutComponent {
           this.toast_service.error(parseApiError(err).userMessage);
         },
       });
+    // Al abrir se muestra lo que falta de verdad, aunque se haya perdido un aviso.
+    this.choosing_other_method.set(false);
+    this.table_context_service
+      .getMyBill()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({ error: () => {} });
     this.show_payment_modal.set(true);
     this.closeActionsSheet();
   }
+
+  /**
+   * QUI-1351 — el comensal se equivocó de método: vuelve a ver la lista. Solo
+   * mientras lo confirma una persona y no haya enviado un comprobante.
+   */
+  readonly choosing_other_method = signal(false);
+  readonly can_choose_other_method = computed(() => {
+    const pending = this.table_context_service.paymentPending();
+    return (
+      !!pending &&
+      this.table_context_service.manualPaymentPending() &&
+      !this.table_context_service.receiptSentFor().has(pending.payment_id)
+    );
+  });
 
   closePaymentModal(): void {
     this.show_payment_modal.set(false);
@@ -1216,7 +1239,8 @@ export class StoreEcommerceLayoutComponent {
   payWithManualMethod(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1225,13 +1249,14 @@ export class StoreEcommerceLayoutComponent {
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (result) => {
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'cash',
             pending: this.table_context_service.paymentPending(),
           });
           if (result.state === 'pending') {
             this.toast_service.success(
-              'Pago enviado, esperando confirmación del mesero',
+              'Pago enviado. Caja lo confirmará en un momento.',
             );
           }
         },
@@ -1244,7 +1269,8 @@ export class StoreEcommerceLayoutComponent {
   payWithWompi(method: PaymentMethodView): void {
     const token = this.table_context_service.tableToken();
     if (!token) return;
-    const amount = this.table_context_service.bill()?.grand_total;
+    // QUI-1343 — lo que falta: con pagos previos el total se rechaza.
+    const amount = this.table_bill_amount() ?? undefined;
     this.table_context_service
       .payTable(token, {
         store_payment_method_id: method.id,
@@ -1259,6 +1285,7 @@ export class StoreEcommerceLayoutComponent {
             );
             return;
           }
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'wompi',
             pending: this.table_context_service.paymentPending(),

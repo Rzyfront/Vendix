@@ -646,6 +646,15 @@ export interface OrderItem {
   stock_units_consumed?: number | null;
   /** Precio editado a mano en el POS: la tarifa del cliente no lo pisa. */
   is_price_overridden?: boolean | null;
+  /**
+   * QUI-1357 — precio cambiado a mano (aditivo; cocina no lo recibe). Interno:
+   * no se imprime ni se muestra al cliente. `null` en un dato = no se guardó.
+   */
+  price_override?: {
+    reason: string | null;
+    previous_price: number | null;
+    changed_by: string | null;
+  } | null;
   /** Producto por peso (Decimal llega como string). */
   weight?: number | string | null;
   weight_unit?: string | null;
@@ -844,10 +853,14 @@ export interface Payment {
   state: PaymentStatus;
   receipt_s3_key?: string | null;
   receipt_uploaded_at?: string | null;
+  /** QUI-1351 — quién subió el comprobante vigente («Cliente» si fue el comensal). */
+  receipt_uploaded_by?: string | null;
   transaction_id?: string;
   gateway_response?: {
     change?: number;
     payment_reference?: string;
+    /** QUI-1287 — tramo en línea de un abono a crédito. */
+    credit_payment_leg?: boolean;
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1226,6 +1239,11 @@ export interface PayOrderDto {
    * `forbidNonWhitelisted` convierte cualquier otro en un 400.
    */
   payments?: OrderPaymentLeg[];
+  /** QUI-1287 — clave del intento: un doble clic no registra dos veces el abono. */
+  idempotency_key?: string;
+  /** QUI-1287 — datos del medio en línea (Nequi, PSE…) del tramo Wompi del abono. */
+  wompi_payment_method?: Record<string, unknown>;
+  return_url?: string;
   /** QUI-1284 — código de vendedor digitado en el POS; lo valida el servidor. */
   seller_code?: string;
   // Propina (T3). Mismos nombres que `CreatePosPaymentDto` y que el
@@ -1309,7 +1327,37 @@ export interface PayOrderResponse {
   payment: {
     transaction_id: string;
     change?: number;
+    amount?: number;
   };
+  /** QUI-1287 — tramo en línea del abono: no baja el saldo hasta confirmarse. */
+  online_payment?: OnlineAbonoPayment;
+  /** `false` cuando el abono es solo en línea y aún no entra dinero. */
+  payment_recorded?: boolean;
+}
+
+export interface OnlineAbonoPayment {
+  payment_id: number;
+  amount: number;
+  state: string;
+  next_action: OnlineAbonoNextAction | null;
+  message?: string;
+}
+
+export interface OnlineAbonoNextAction {
+  type: string;
+  url: string | null;
+  qr_image: string | null;
+  /** El banco todavía no entrega su página de pago. */
+  preparing?: boolean;
+}
+
+/** Respuesta de «Verificar pago» y «Descartar» de un abono en línea. */
+export interface OnlineAbonoStatus {
+  state: string;
+  message?: string;
+  next_action?: OnlineAbonoNextAction | null;
+  /** Dinero que Wompi recibió y no cupo en el saldo. */
+  unapplied_amount?: number;
 }
 
 /**
@@ -1412,6 +1460,9 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  // QUI-1357 — precio de un ítem cambiado a mano: `amount` = precio cobrado;
+  // payload {product_name, previous_price, charged_price, reason, origin}.
+  | 'item_price_overridden'
   | 'order_scheduled'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
@@ -1601,6 +1652,8 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
+  /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
+  gateway_response?: { manual_payout_required?: boolean } | null;
   processed_at?: string;
   created_at: string;
   refund_items: RefundItemRecord[];

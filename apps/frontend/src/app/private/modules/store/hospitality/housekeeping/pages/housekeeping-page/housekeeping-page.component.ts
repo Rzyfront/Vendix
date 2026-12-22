@@ -9,7 +9,6 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -20,9 +19,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ModalComponent,
-  OptionsDropdownComponent,
   StickyHeaderComponent,
   StickyHeaderTab,
   StatsComponent,
@@ -99,15 +97,13 @@ const stringFilter = (values: FilterValues, key: string): string => {
   imports: [
     HospitalityLoadErrorComponent,
     SpinnerComponent,
-    FormsModule,
     StatsComponent,
     CardComponent,
     BadgeComponent,
     ButtonComponent,
     IconComponent,
     EmptyStateComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     StickyHeaderComponent,
     ModalComponent,
     HousekeepingTasksPanelComponent,
@@ -169,85 +165,51 @@ const stringFilter = (values: FilterValues, key: string): string => {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          [label]="listLabel()"
+          [placeholder]="searchPlaceholder()"
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="board() === null"
+          (filterChange)="filterValues.set($event)"
+          (clearAllFilters)="filterValues.set({})"
+          (actionClick)="onActionClick($event)"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
+          <!-- R-CTA-01..03: "+ Nueva tarea" belongs to the tasks tab only. -->
+          @if (tab() === 'tasks' && canCreateTask()) {
+            <app-button
+              variant="primary"
+              size="md"
+              [iconOnlyMobile]="true"
+              customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+              class="shrink-0"
+              [disabled]="board() === null"
+              [attr.title]="newTaskBlockedReason()"
+              ariaLabel="Nueva tarea"
+              (clicked)="openTaskForm({})"
+              data-testid="hk-new-task"
             >
-              @if (tab() === 'rooms') {
-                Habitaciones
-                <span class="text-text-secondary font-normal">({{ visibleUnits() }})</span>
-              } @else if (!tasksMode()) {
-                Tareas de hoy
-              } @else {
-                {{ tasksMode() === 'assign' ? 'Tareas de hoy' : 'Mis tareas de hoy' }}
-                <span class="text-text-secondary font-normal">
-                  ({{ tasksPanel()?.pendingCount() ?? 0 }} pendientes de
-                  {{ tasksPanel()?.total() ?? 0 }})
-                </span>
-              }
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                [placeholder]="
-                  tab() === 'rooms' ? 'Buscar habitación...' : 'Buscar tarea...'
-                "
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <!-- R-CTA-01..03: "+ Nueva tarea" belongs to the tasks tab only. -->
-              @if (tab() === 'tasks' && canCreateTask()) {
-                <app-button
-                  variant="primary"
-                  size="md"
-                  [iconOnlyMobile]="true"
-                  customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                  class="shrink-0"
-                  [disabled]="board() === null"
-                  [attr.title]="newTaskBlockedReason()"
-                  ariaLabel="Nueva tarea"
-                  (clicked)="openTaskForm({})"
-                  data-testid="hk-new-task"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18" />
-                  Nueva tarea
-                </app-button>
-              }
-              @if (tab() === 'tasks' && canCreateTask() && loadError() !== null) {
-                <!-- R-CTA-06: say why "+ Nueva tarea" is off and how to fix it. -->
-                <app-button
-                  variant="ghost"
-                  size="sm"
-                  class="shrink-0"
-                  (clicked)="load()"
-                  data-testid="hk-new-task-retry"
-                >
-                  No se pudieron cargar las habitaciones · Reintentar
-                </app-button>
-              }
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="board() === null"
-                (filterChange)="filterValues.set($event)"
-                (clearAllFilters)="filterValues.set({})"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+              <app-icon slot="icon" name="plus" [size]="18" />
+              Nueva tarea
+            </app-button>
+          }
+          @if (tab() === 'tasks' && canCreateTask() && loadError() !== null) {
+            <!-- R-CTA-06: say why "+ Nueva tarea" is off and how to fix it. -->
+            <app-button
+              variant="ghost"
+              size="sm"
+              class="shrink-0"
+              (clicked)="load()"
+              data-testid="hk-new-task-retry"
+            >
+              No se pudieron cargar las habitaciones · Reintentar
+            </app-button>
+          }
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (tab() === 'tasks' && tasksMode(); as mode) {
@@ -436,6 +398,23 @@ export class HospitalityHousekeepingPageComponent implements OnInit {
   );
 
   /** U12 — only who assigns tasks may create them (same API permission). */
+  readonly listLabel = computed(() => {
+    if (this.tab() === 'rooms') return 'Habitaciones';
+    return this.tasksMode() === 'mine' ? 'Mis tareas de hoy' : 'Tareas de hoy';
+  });
+
+  /** The amount lives in the box text: the cards above count rooms by state. */
+  readonly searchPlaceholder = computed(() => {
+    if (this.tab() === 'rooms') {
+      const units = this.visibleUnits();
+      return units > 1 ? `Buscar en ${units} habitaciones…` : 'Buscar habitación...';
+    }
+    const total = this.tasksPanel()?.total() ?? 0;
+    return total > 1
+      ? `Buscar en ${total} tareas (${this.tasksPanel()?.pendingCount() ?? 0} pendientes)…`
+      : 'Buscar tarea...';
+  });
+
   readonly canCreateTask = computed(() => this.tasksMode() === 'assign');
   /** Open "+ Nueva tarea" form with what the opener knows; null = closed. */
   readonly taskPreset = signal<TaskFormPreset | null>(null);

@@ -75,6 +75,28 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     expect(component.refundItems()[0].locationId).toBe(7);
   });
 
+  it('QUI-1287: si «Pago original» no está disponible, no queda elegido ni se envía', () => {
+    const component = open(1);
+    methods.next({ methods: [
+      { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: false, reason_unavailable: 'Combina métodos' },
+      { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
+    ], bank_accounts: [] } as never);
+    expect(component.refundMethod()).toBe('cash');
+    expect(component['buildDto']().refund_method).toBe('cash');
+  });
+
+  for (const [name, gateway_response, available, method] of [
+    ['un abono en línea aprobado', { credit_payment_leg: true }, false, 'cash'],
+    ['un pago de contado', {}, true, 'original_payment'],
+  ] as const) {
+    it(`QUI-1287: si falla la consulta de métodos con ${name}, «Pago original» ${available ? 'sigue' : 'no se ofrece'}`, () => {
+      const component = open(1, { payments: [{ state: 'succeeded', amount: 50000, gateway_response }] } as never);
+      methods.error(new Error('sin red'));
+      expect(component.availableMethods().find((m) => m.value === 'original_payment')?.available).toBe(available);
+      expect(component.refundMethod()).toBe(method);
+    });
+  }
+
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
     component.toggleSelectAll();

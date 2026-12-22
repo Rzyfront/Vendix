@@ -67,6 +67,15 @@ describe('CategoryListComponent · cuenta de ingreso (L46)', () => {
     expect(component.cardConfig.detailKeys!.some((d) => d.key === 'account_display')).toBeTrue();
   });
 
+  it('QUI-1234: marca «varía por canal» solo en la categoría sin cuenta propia', () => {
+    const component = setup([
+      revenueRow,
+      { mapping_key: 'payment.received.revenue', account_code: '413510' },
+    ]).componentInstance;
+    expect(component.accountLabel(null)).toBe('Por defecto: 413595 · Venta de otros (varía por canal)');
+    expect(component.accountLabel('413505')).toBe('413505 · Venta de bebidas');
+  });
+
   it('la plantilla real: la fila sin cuenta propia dice «Por defecto: código · nombre» en la tabla', () => {
     const fixture = setup([revenueRow], true);
     fixture.detectChanges();

@@ -117,7 +117,7 @@ export interface AiuSectionPaths {
   components: Readonly<Record<AiuComponentLiteral, string>>;
   /** Cuenta de ingreso por porción, incluido el costo reembolsable. */
   revenue_account: Readonly<Record<AiuBucket, string>>;
-  /** IVA generado. Quinta cuenta de la sección. */
+  /** Cuenta del IVA generado. Viaja en el formulario, pero la sección no la pinta: sale de Mapeos. */
   vat_payable_account: string;
   /**
    * Modelo de contabilización del AIU — `'sumada'` / `'no_sumada'`. C.6.

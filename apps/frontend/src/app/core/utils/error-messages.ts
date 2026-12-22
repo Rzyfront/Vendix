@@ -235,6 +235,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Selecciona un cliente antes de marcar su dirección como predeterminada.',
   ADDR_CUSTOMER_NOT_IN_STORE_001:
     'Este cliente no pertenece a la tienda. Verifica su ficha en Clientes o créala primero aquí.',
+  ADDR_STORE_MANAGED_001:
+    'Solo el dueño, un administrador o un gerente pueden cambiar las direcciones de la tienda.',
 
   // Marketing
   MKT_AD_STORAGE_001:
@@ -399,6 +401,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
   REFUND_PRE_DELIVERY_GATEWAY_001:
     'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  REFUND_ORIGINAL_MIXED_ONLINE_001:
+    'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_WRITE_OFF_STOCK_001:
     'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:
@@ -621,6 +625,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Withholding Tax (Retención en la Fuente)
   WHT_CONCEPT_NOT_FOUND: 'No se encontró el concepto de retención.',
   WHT_UVT_NOT_FOUND: 'No se encontró el valor UVT para el año especificado.',
+  OFFICIAL_UVT_EXISTS:
+    'La UVT de ese año ya está registrada. Edítala para cambiar su valor.',
+  OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
+  OFFICIAL_UVT_YEAR_INVALID:
+    'Solo se puede registrar la UVT hasta el año siguiente.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
@@ -693,6 +702,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
   CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -1468,6 +1479,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1313 — el backend manda el texto con el monto; este es el respaldo.
   TABLE_SESSION_UNPAID_BALANCE:
     'La cuenta de esta mesa tiene saldo por cobrar. Cóbrala antes de cerrar o liberar la mesa.',
+  POS_TABLE_SESSION_ALREADY_CHARGED:
+    'La cuenta ya está pagada: no queda saldo por cobrar.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  POS_TABLE_BALANCE_CHANGED_001:
+    'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  POS_TABLE_CHARGE_IN_PROGRESS_001:
+    'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
+  // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
+  POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
+    'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  PAYVAL_RECEIPT_DINER_TOO_LARGE:
+    'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
+  PAYVAL_RECEIPT_DINER_NOT_PENDING:
+    'Este pago ya no está pendiente: no necesitas subir el comprobante.',
+  PAYVAL_RECEIPT_DINER_LIMIT:
+    'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:

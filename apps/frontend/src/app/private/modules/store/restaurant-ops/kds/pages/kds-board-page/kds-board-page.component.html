@@ -14,7 +14,7 @@
     title="KDS — Pantalla de Cocina"
     subtitle="Tickets activos en tiempo real"
     icon="flame"
-    variant="glass"
+    variant="solid"
     [tabs]="headerTabs"
     [activeTab]="'board'"
     tabsAriaLabel="Secciones del KDS"
@@ -216,26 +216,55 @@
           </header>
 
           <div class="kds-column__body">
-            @if (ticketsForColumn(column).length === 0) {
+            @if (ticketsForColumn(column).length === 0 && remainingIn(column) === 0) {
               <p class="kds-column__empty">Sin tickets</p>
             } @else {
-              @for (ticket of ticketsForColumn(column); track trackByTicketId($index, ticket)) {
-                <app-kds-ticket-card
-                  [ticket]="ticket"
-                  [now]="now()"
-                  [isMutating]="isMutating(ticket.id)"
-                  [mutatingItemIds]="mutatingItemIds()"
-                  [showDelivered]="column === 'delivered' || column === 'cancelled'"
-                  (cardClicked)="openDetail($event)"
-                  (startClicked)="startTicket($event)"
-                  (readyClicked)="markTicketReady($event)"
-                  (deliverClicked)="markTicketDelivered($event)"
-                  (deliverItemClicked)="deliverTicketItem($event)"
-                  (toggleItemClicked)="toggleTicketItem($event)"
-                  (cancelClicked)="cancelTicket($event)"
-                  (createRecipeClicked)="onCreateRecipe($event)"
-                  (viewRecipeClicked)="onViewRecipe($event)"
-                />
+              <!-- QUI-1329 — solo se montan las tarjetas a la vista. -->
+              <app-kds-ticket-list
+                [tickets]="ticketsForColumn(column)"
+                [zoom]="display.ticketZoom()"
+                [layoutKey]="isFullscreen()"
+              >
+                <ng-template let-ticket>
+                  <app-kds-ticket-card
+                    [ticket]="ticket"
+                    [isMutating]="isMutating(ticket.id)"
+                    [mutatingItemIds]="mutatingItemIds()"
+                    [showDelivered]="column === 'delivered' || column === 'cancelled'"
+                    (cardClicked)="openDetail($event)"
+                    (startClicked)="startTicket($event)"
+                    (readyClicked)="markTicketReady($event)"
+                    (deliverClicked)="markTicketDelivered($event)"
+                    (deliverItemClicked)="deliverTicketItem($event)"
+                    (toggleItemClicked)="toggleTicketItem($event)"
+                    (cancelClicked)="cancelTicket($event)"
+                    (createRecipeClicked)="onCreateRecipe($event)"
+                    (viewRecipeClicked)="onViewRecipe($event)"
+                  />
+                </ng-template>
+              </app-kds-ticket-list>
+              @if (remainingIn(column); as remaining) {
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [fullWidth]="true"
+                  [loading]="loadingMore() === column"
+                  (clicked)="showMore(column)"
+                  data-testid="kds-show-more"
+                >
+                  Ver más ({{ remaining }})
+                </app-button>
+              }
+              @if (canShowLess(column)) {
+                <app-button
+                  variant="ghost"
+                  size="sm"
+                  [fullWidth]="true"
+                  (clicked)="showLess(column)"
+                  data-testid="kds-show-less"
+                >
+                  Ver menos
+                </app-button>
               }
             }
           </div>

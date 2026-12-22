@@ -97,6 +97,22 @@ describe('CustomerNoticesListener · pedidos y pagos', () => {
     expect(call.notice.lines.join(' ')).toContain('ORD-31');
   });
 
+  it.each([
+    [true, 'Tu pago en línea venció', 'venció sin confirmarse'],
+    [undefined, 'No pudimos procesar tu pago', 'no se pudo completar'],
+  ])('abono a crédito (vencido: %s): aclara que solo es la parte en línea, con su monto', async (expired, title, text) => {
+    const { listener, notices } = build();
+    await listener.onPaymentFailed({
+      store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 30000, customer_id: 5,
+      credit_online_leg: true, expired,
+    });
+    const { notice } = lastCall(notices);
+    expect(notice.title).toBe(title);
+    expect(notice.lines[0]).toMatch(/El pago en línea de .*30[.,]000.* de tu pedido ORD-31/);
+    expect(notice.lines[0]).toContain(text);
+    expect(notice.lines[0]).toContain('Si hiciste otros abonos, siguen registrados.');
+  });
+
   it('payment.failed sin cliente no envía nada', async () => {
     const { listener, notices } = build();
     await listener.onPaymentFailed({ store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 1, reason: 'x', customer_id: null });
@@ -458,6 +474,15 @@ describe('CustomerNoticesListener · crédito y separados', () => {
     });
     expect(lastCall(notices)).toMatchObject({ flow_key: 'credit_payment_received_customer', recipient: { customer_id: 5 } });
     expect(redis.set).toHaveBeenCalledWith(expect.stringContaining('66'), '1', 'EX', expect.any(Number), 'NX');
+  });
+
+  it('QUI-1287: un abono con varios métodos envía un solo aviso con el total', async () => {
+    const { listener, notices } = build();
+    const base = { store_id: STORE, credit_id: 31, credit_number: 'ORD-31', customer_id: 5, order_id: 31 };
+    await listener.onInstallmentPaid({ ...base, payment_id: 66, amount: 20000, customer_notice_amount: 50000 });
+    await listener.onInstallmentPaid({ ...base, payment_id: 67, amount: 30000, customer_notice_amount: null });
+    expect(notices.notify).toHaveBeenCalledTimes(1);
+    expect(lastCall(notices).notice.lines[0]).toContain('50.000');
   });
 
   it('un pago de crédito sin cliente no envía nada', async () => {

@@ -214,7 +214,7 @@ export type TooltipColor =
 
       .tooltip-container[data-color='secondary'] .tooltip-content {
         background: var(--color-secondary);
-        color: var(--color-text-on-primary);
+        color: var(--vx-on-secondary, var(--color-text-on-primary));
         border-color: var(--color-secondary);
       }
 
@@ -409,6 +409,12 @@ export class TooltipComponent implements AfterViewInit {
   readonly color = input<TooltipColor>('ai');
   readonly delay = input(200);
   readonly visible = input<boolean | undefined>(undefined);
+  /**
+   * Opt-in: a tap/click on the host opens the tooltip and a tap outside closes
+   * it. Needed on touch screens, where iOS never focuses a tapped button nor
+   * sends `mouseleave` when the next tap lands on a non-interactive area.
+   */
+  readonly openOnTap = input(false);
 
   private _visible = signal(false);
   readonly isVisible = computed(() => {
@@ -455,6 +461,16 @@ export class TooltipComponent implements AfterViewInit {
       this.visualViewport?.removeEventListener('resize', this.visualViewportChange);
       this.visualViewport?.removeEventListener('scroll', this.visualViewportChange);
       this.tooltipContainer()?.nativeElement.remove();
+    });
+
+    effect((onCleanup) => {
+      if (!this.openOnTap() || !this._visible()) return;
+      const closeOutside = (event: Event) => {
+        if (!this.hostRef.nativeElement.contains(event.target as Node | null)) this.closeTap();
+      };
+      // Capture: containers that stop propagation (modals) must not block it.
+      this.document.addEventListener('pointerdown', closeOutside, true);
+      onCleanup(() => this.document.removeEventListener('pointerdown', closeOutside, true));
     });
 
     effect(() => {
@@ -540,6 +556,26 @@ export class TooltipComponent implements AfterViewInit {
       this._visible.set(false);
       this.removeDescribedBy();
     }
+  }
+
+  @HostListener('click', ['$event'])
+  onHostClick(event: MouseEvent): void {
+    if (!this.openOnTap()) return;
+    this.escapeDismissed.set(false);
+    this.setActiveTrigger(event.target);
+    if (this.showTimeout) {
+      clearTimeout(this.showTimeout);
+      this.showTimeout = undefined;
+    }
+    this._visible.set(true);
+    this.schedulePositionUpdate();
+  }
+
+  private closeTap(): void {
+    this.isHovered = false;
+    this.hasFocus = false;
+    this._visible.set(false);
+    this.removeDescribedBy();
   }
 
   @HostListener('keydown', ['$event'])

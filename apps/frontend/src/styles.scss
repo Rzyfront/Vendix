@@ -2269,3 +2269,7 @@ html:has(body > .waybox-modal:not([hidden])) body {
 /* ── Tamaño de la interfaz por usuario (QUI-1229) ──
    Al final: sus mínimos táctiles deben ganar a las utilidades de una clase. */
 @include meta.load-css('styles/ui-scale');
+
+/* ── Volumen y contraste (QUI-1340) ──
+   Quitar esta línea revierte el rediseño completo. */
+@include meta.load-css('styles/ui-volume');

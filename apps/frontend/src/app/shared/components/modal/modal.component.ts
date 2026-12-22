@@ -271,7 +271,7 @@ export class ModalComponent {
    */
   readonly contentClasses = computed(() => {
     const base =
-      'bg-[var(--color-surface)] shadow-xl overflow-hidden flex flex-col';
+      'vx-window bg-[var(--color-surface)] shadow-xl overflow-hidden flex flex-col';
 
     if (this.isFull()) {
       return `${base} h-full w-full max-h-full`;

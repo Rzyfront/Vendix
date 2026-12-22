@@ -47,8 +47,8 @@ Boton configurable con variantes de estilo, tamanos y estados de carga.
 | ------------------- | ----------------------------------------- | --------------------------------------------------------- |
 | `primary`           | Relleno primario + glow                   | `brightness-110`                                          |
 | `secondary`         | Relleno secundario + glow                 | `brightness-110`                                          |
-| `danger`            | Relleno destructivo + glow                | `brightness-110`                                          |
-| `success`           | Relleno exito + glow                      | `brightness-110`                                          |
+| `danger`            | Relleno destructivo + glow                | Se oscurece (`--vx-semantic-hover`): el rótulo blanco se lee |
+| `success`           | Relleno exito + glow                      | Se oscurece (`--vx-semantic-hover`): el rótulo blanco se lee |
 | `ghost`             | Sin fondo, texto primario                 | Fondo `--color-background`                                |
 | `outline`           | Borde primario 50 % + texto primario      | **Relleno** primario, texto `--color-text-on-primary`     |
 | `outline-secondary` | Borde secundario 50 % + texto secundario  | **Relleno** secundario, texto `--color-text-on-primary`   |
