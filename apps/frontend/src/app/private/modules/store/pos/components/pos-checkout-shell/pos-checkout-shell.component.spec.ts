@@ -4317,6 +4317,26 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     return { state, update, error, ship };
   };
 
+  it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
+    const { state, update } = prepareShippingEdit();
+    const base = { itemType: 'product', quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 };
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { ...base, product: { id: '7', name: 'Corte' }, isPriceOverridden: true, priceOverrideReason: 'Convenio' },
+        { ...base, product: { id: '8', name: 'Barba' }, isPriceOverridden: false, priceOverrideReason: 'viejo' },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items[0].price_override_reason).toBe('Convenio');
+    expect('is_price_overridden' in items[0]).toBeFalse();
+    expect('price_override_reason' in items[1]).toBeFalse();
+  });
+
   // Hotfix G — «Cobrar» en modo edición guarda por el editor: la nota de cada
   // línea viaja en `notes` (vacía la borra) y no se copia a `description`.
   it('hotfix G: el editor recibe la nota editada de cada línea en `notes`, sin duplicarla en `description`', () => {
