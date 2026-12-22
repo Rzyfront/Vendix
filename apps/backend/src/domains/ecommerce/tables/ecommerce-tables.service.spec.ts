@@ -167,7 +167,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           { id: 8, amount: '106000', receipt_s3_key: 'k', store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
         ]),
       };
-      const chain: any = { incr: jest.fn(() => chain), expire: jest.fn(() => chain), exec: jest.fn(async () => [[null, attempts], [null, 1]]) };
+      const chain: any = { set: jest.fn(() => chain), incr: jest.fn(() => chain), expire: jest.fn(() => chain), exec: jest.fn(async () => [[null, null], [null, attempts]]) };
       (service as any).redis = { multi: () => chain };
       return chain;
     };
@@ -192,9 +192,12 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
 
     it('pasado el máximo de intentos de la mesa, lo dice y no sube', async () => {
-      arrange({ id: 8, state: 'pending' }, 11);
+      const chain = arrange({ id: 8, state: 'pending' }, 11);
       await expect(service.uploadPaymentReceipt(TOKEN, 8, FILE)).rejects.toMatchObject({ errorCode: 'PAYVAL_RECEIPT_DINER_LIMIT' });
       expect(receiptUploads.uploadForDiner).not.toHaveBeenCalled();
+      // El vencimiento se fija solo con el primer intento: insistir no lo alarga.
+      expect(chain.set).toHaveBeenCalledWith(expect.any(String), 0, 'EX', 3600, 'NX');
+      expect(chain.expire).not.toHaveBeenCalled();
     });
 
     it('la cuenta del comensal dice qué pagos esperan a caja y si ya envió comprobante, sin la llave del archivo', async () => {
@@ -206,6 +209,19 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(bill.pending_payments).toEqual([
         { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true },
       ]);
+    });
+
+    it('un pago pendiente que ya no cabe en lo que falta no deja al comensal esperando', async () => {
+      arrange(null);
+      tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: {} });
+      prismaMock.orders.findFirst.mockResolvedValue({
+        grand_total: 106000, total_paid: 106000,
+        payments: [{ state: 'succeeded', amount: 106000, withheld_amount: 0 }],
+      });
+      prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
+      const bill = await service.getBill(TOKEN);
+      expect(bill.balance_due).toBe(0);
+      expect(bill.pending_payments).toEqual([]);
     });
   });
 
@@ -804,6 +820,22 @@ describe('EcommerceTablesController — session_moved en el stream del comensal'
 
   beforeEach(() => {
     controller = new EcommerceTablesController({} as any, {} as any);
+  });
+
+  describe('QUI-1351: la cuenta quedó pagada', () => {
+    const paid = {
+      type: 'session_paid',
+      data: { table_session_id: SOURCE_SESSION_ID, order_id: 888901, payment_id: 5 },
+    };
+    const binding = { table_id: SOURCE_TABLE_ID, session_id: SOURCE_SESSION_ID, order_id: 888901 };
+
+    it('le llega al comensal de esa mesa, sin el id de la orden, y a ninguna otra', () => {
+      expect(match(paid, binding)).toBe(true);
+      expect(match(paid, { ...binding, session_id: TARGET_SESSION_ID })).toBe(false);
+      const projected = (controller as any).projectForDiner(paid);
+      expect(projected).toMatchObject({ type: 'session_paid', table_session_id: SOURCE_SESSION_ID });
+      expect(projected).not.toHaveProperty('order_id');
+    });
   });
 
   describe('matchesDiner (default-deny)', () => {

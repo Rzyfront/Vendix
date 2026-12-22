@@ -1131,6 +1131,7 @@ jobs:
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
           --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
           --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
+          --include='**/ecommerce/services/table-context.service.payment.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.payment-receipt.spec.ts'
           --include='**/restaurant-ops/menus/pages/menu-builder-page/menu-builder-page.component.spec.ts'
           --include='**/restaurant-ops/recipes/pages/recipe-form-page/recipe-form-page.component.spec.ts'

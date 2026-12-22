@@ -1202,7 +1202,7 @@ export class EcommerceTablesService {
       grand_total: Number(order?.grand_total ?? 0),
       total_paid: totalPaid,
       balance_due: balanceDue,
-      pending_payments: await this.listDinerPendingPayments(session.order_id),
+      pending_payments: await this.listDinerPendingPayments(session.order_id, balanceDue),
       suggested_tip: suggestedTip,
       currency: orderRow?.currency ?? 'COP',
       prints_vat_breakdown: printsVatBreakdown,
@@ -1776,7 +1776,11 @@ export class EcommerceTablesService {
     return { payment_id: payment.id, has_receipt: true };
   }
 
-  private async listDinerPendingPayments(orderId: number): Promise<DinerPendingPayment[]> {
+  /** Los que ya no caben en lo que falta por pagar no se podrían confirmar: no se esperan. */
+  private async listDinerPendingPayments(
+    orderId: number,
+    balanceDue: number,
+  ): Promise<DinerPendingPayment[]> {
     const rows = await this.prisma.payments.findMany({
       where: {
         order_id: orderId,
@@ -1796,7 +1800,7 @@ export class EcommerceTablesService {
         },
       },
     });
-    return rows.map((row) => ({
+    return rows.filter((row) => Number(row.amount) <= balanceDue + 0.01).map((row) => ({
       payment_id: row.id,
       amount: Number(row.amount),
       method_type: row.store_payment_method?.system_payment_method?.type ?? '',
@@ -1804,17 +1808,20 @@ export class EcommerceTablesService {
     }));
   }
 
-  /** Tope por cuenta de mesa. Si Redis falla, no se bloquea al comensal. */
+  /**
+   * Tope por cuenta de mesa. La hora corre desde el primer intento: insistir no
+   * la alarga. Si Redis falla, no se bloquea al comensal.
+   */
   private async assertDinerReceiptAttempts(storeId: number, sessionId: number): Promise<void> {
     const key = `table-receipt:${storeId}:${sessionId}`;
     let attempts = 0;
     try {
       const replies = await this.redis
         .multi()
+        .set(key, 0, 'EX', DINER_RECEIPT_WINDOW_SECONDS, 'NX')
         .incr(key)
-        .expire(key, DINER_RECEIPT_WINDOW_SECONDS)
         .exec();
-      attempts = Number(replies?.[0]?.[1] ?? 0);
+      attempts = Number(replies?.[1]?.[1] ?? 0);
     } catch (error) {
       this.logger.warn(`diner receipt limit unavailable: ${(error as Error)?.message}`);
     }

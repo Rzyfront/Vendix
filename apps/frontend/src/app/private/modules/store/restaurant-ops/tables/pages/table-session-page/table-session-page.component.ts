@@ -900,11 +900,19 @@ export class TableSessionPageComponent implements OnInit {
     effect(() => {
       const target = this.pendingConfirmPayment();
       if (!target || !this.isConfirmOpen() || this.isConfirmingPayment()) return;
-      if (!this.receivedPayments().some((payment) => payment.id === target.id)) return;
+      const confirmed = this.receivedPayments().some((payment) => payment.id === target.id);
+      // Se cobró la cuenta con «Cobrar»: el pago que esperaba se anuló.
+      const cancelled =
+        !confirmed &&
+        this.isAccountSettled() &&
+        !this.pendingPayments().some((payment) => payment.id === target.id);
+      if (!confirmed && !cancelled) return;
       untracked(() => {
         this.isConfirmOpen.set(false);
         this.pendingConfirmPayment.set(null);
-        this.toastService.info('Este pago ya se confirmó en otro equipo.');
+        this.toastService.info(
+          confirmed ? 'Este pago ya se confirmó en otro equipo.' : this.accountPaidReason,
+        );
       });
     });
 
@@ -951,6 +959,8 @@ export class TableSessionPageComponent implements OnInit {
       untracked(() => {
         this.loadSession(sessionId, { silent: true });
         this.loadPendingPayments(sessionId, { silent: true });
+        // En cuentas divididas, cada cuenta muestra sus propios pagos.
+        this.splitRefreshKey.update((value) => value + 1);
       });
     });
 

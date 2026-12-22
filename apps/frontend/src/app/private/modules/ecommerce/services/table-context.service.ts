@@ -776,6 +776,8 @@ export class TableContextService {
     if (moved) return moved;
     const token = this.requireToken();
     this.loading_bill.set(true);
+    // Lo que se esperaba al pedir la cuenta: un pago nacido después no se descarta.
+    const awaited = this.paymentPending()?.payment_id ?? null;
     return this.http
       .get<TableBillResponse>(`${this.api_url}/${token}/bill`, {
         headers: this.getHeaders(),
@@ -783,19 +785,29 @@ export class TableContextService {
       .pipe(
         map((response) => response.data),
         tap((bill) => {
-          this.bill.set(bill);
-          this.restorePendingPayment(bill);
+          this.applyBill(bill, awaited);
         }),
         finalize(() => this.loading_bill.set(false)),
       );
   }
 
   /**
-   * QUI-1351 — tras recargar la página se retoma la espera del pago y si ya se
-   * envió el comprobante. No pisa un estado que este celular ya conoce.
+   * QUI-1351 — la cuenta del servidor manda sobre la espera del pago: la retoma
+   * tras recargar la página y la termina si ese pago ya no está pendiente (caja
+   * cobró de otra forma mientras el celular no estaba escuchando).
    */
-  private restorePendingPayment(bill: TableBill): void {
+  applyBill(bill: TableBill, awaited = this.paymentPending()?.payment_id ?? null): void {
+    this.bill.set(bill);
     const pending = bill.pending_payments ?? [];
+    const waiting = this.paymentPending();
+    if (
+      bill.pending_payments &&
+      waiting?.payment_id === awaited &&
+      this.manualPaymentPending() &&
+      !pending.some((payment) => payment.payment_id === awaited)
+    ) {
+      this.paymentPending.set(null);
+    }
     const sent = pending.filter((payment) => payment.has_receipt).map((payment) => payment.payment_id);
     if (sent.length) this.receiptSentFor.update((ids) => new Set([...ids, ...sent]));
     const last = pending[pending.length - 1];
@@ -807,6 +819,22 @@ export class TableContextService {
       state: 'pending',
     });
   }
+
+  /**
+   * QUI-1351 — la cuenta quedó pagada, también si el personal la cobró de otra
+   * forma: se deja de esperar el pago pedido desde este celular. El pago en
+   * línea lo cierra la respuesta de la pasarela.
+   */
+  applySessionPaid(): void {
+    if (this.manualPaymentPending()) this.paymentPending.set(null);
+    this.bill.update((bill) => (bill ? { ...bill, balance_due: 0, pending_payments: [] } : bill));
+  }
+
+  /** QUI-1351 — la cuenta ya no debe nada (vuelve a deber si se pide algo más). */
+  readonly billSettled = computed(() => {
+    const bill = this.bill();
+    return !!bill && bill.grand_total > 0 && bill.balance_due != null && bill.balance_due <= 0;
+  });
 
   /** QUI-1351 — foto o PDF del comprobante de un pago pendiente de esta mesa. */
   uploadPaymentReceipt(paymentId: number, file: File): Observable<void> {

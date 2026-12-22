@@ -400,7 +400,8 @@ export class SplitAccountsPanelComponent {
       const sourceId = this.sourceOrderId();
       this.refreshKey();
       untracked(() => {
-        if (sourceId !== this.currentSourceId) {
+        const sameSource = sourceId === this.currentSourceId;
+        if (!sameSource) {
           this.currentSourceId = sourceId;
           this.resetDraft();
           this.group.set(null);
@@ -410,7 +411,8 @@ export class SplitAccountsPanelComponent {
           this.detailOpen.set(false);
           this.payingAccount.set(null);
         }
-        if (sourceId > 0) void this.reload();
+        // Un aviso de otro equipo relee sin parpadeo y sin volver a conciliar.
+        if (sourceId > 0) void this.reload(sameSource);
       });
     });
     // Vista previa automática: recalcula con debounce cuando el reparto es válido.

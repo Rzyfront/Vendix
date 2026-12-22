@@ -844,6 +844,8 @@ export interface Payment {
   state: PaymentStatus;
   receipt_s3_key?: string | null;
   receipt_uploaded_at?: string | null;
+  /** QUI-1351 — quién subió el comprobante vigente («Cliente» si fue el comensal). */
+  receipt_uploaded_by?: string | null;
   transaction_id?: string;
   gateway_response?: {
     change?: number;

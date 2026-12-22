@@ -606,6 +606,9 @@ export class EcommerceTablesController {
       'guest_count_changed',
       'payment.pending',
       'payment.confirmed',
+      // QUI-1351 — la cuenta quedó saldada, también si el personal la cobró de
+      // otra forma: el comensal deja de esperar el pago que había pedido.
+      'session_paid',
       // Mesa cerrada por el staff (POS efectivo/tarjeta), el cierre canónico
       // o la reconciliación de un pago digital (Wompi/wallet). El comensal
       // recibe el evento y muestra la despedida / resumen de compra.
@@ -625,7 +628,7 @@ export class EcommerceTablesController {
    *     bound session.
    *   - Diner-side lifecycle events (`comensal_joined|left`, `item_added`,
    *     `guest_count_changed`, `payment.pending`, `payment.confirmed`,
-   *     `session_closed`) whose `data.table_session_id` (or `data.session_id`)
+   *     `session_paid`, `session_closed`) whose `data.table_session_id` (or `data.session_id`)
    *     equals the bound session.
    *   - `session_opened` events whose `data.table_id` equals the bound
    *     table — accepted even when `binding.session_id` is `null`

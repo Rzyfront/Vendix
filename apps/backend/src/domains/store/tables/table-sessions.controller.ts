@@ -119,7 +119,9 @@ export const STAFF_EVENT_WHITELIST = (type: string): boolean => {
  * Permission policy:
  *   - GET detail  → store:table_sessions:read
  *   - POST open   → store:table_sessions:create
- *   - POST add-items / PATCH customer / close / confirm payment / transfer → store:table_sessions:update
+ *   - POST add-items / PATCH customer / close / transfer → store:table_sessions:update
+ *   - POST confirm payment → además exige manejar caja o validar pagos
+ *     (`PaymentConfirmGuard`, QUI-1351)
  *   - GET pending payments → store:table_sessions:read
  *
  * Error handling: handlers do NOT catch-and-return. Business errors are

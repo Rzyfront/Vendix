@@ -1174,9 +1174,29 @@ export class StoreEcommerceLayoutComponent {
           this.toast_service.error(parseApiError(err).userMessage);
         },
       });
+    // Al abrir se muestra lo que falta de verdad, aunque se haya perdido un aviso.
+    this.choosing_other_method.set(false);
+    this.table_context_service
+      .getMyBill()
+      .pipe(takeUntilDestroyed(this.destroy_ref))
+      .subscribe({ error: () => {} });
     this.show_payment_modal.set(true);
     this.closeActionsSheet();
   }
+
+  /**
+   * QUI-1351 — el comensal se equivocó de método: vuelve a ver la lista. Solo
+   * mientras lo confirma una persona y no haya enviado un comprobante.
+   */
+  readonly choosing_other_method = signal(false);
+  readonly can_choose_other_method = computed(() => {
+    const pending = this.table_context_service.paymentPending();
+    return (
+      !!pending &&
+      this.table_context_service.manualPaymentPending() &&
+      !this.table_context_service.receiptSentFor().has(pending.payment_id)
+    );
+  });
 
   closePaymentModal(): void {
     this.show_payment_modal.set(false);
@@ -1229,6 +1249,7 @@ export class StoreEcommerceLayoutComponent {
       .pipe(takeUntilDestroyed(this.destroy_ref))
       .subscribe({
         next: (result) => {
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'cash',
             pending: this.table_context_service.paymentPending(),
@@ -1264,6 +1285,7 @@ export class StoreEcommerceLayoutComponent {
             );
             return;
           }
+          this.choosing_other_method.set(false);
           this.payment_attempt.set({
             kind: 'wompi',
             pending: this.table_context_service.paymentPending(),

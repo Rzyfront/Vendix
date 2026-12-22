@@ -1379,6 +1379,27 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isConfirmOpen()).toBeFalse();
     });
 
+    it('QUI-1351: otro equipo usa «Cobrar» y el pago por confirmar se anula: la ventana se cierra', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      TestBed.tick();
+      accountPayments.set([{ id: 9, state: 'pending' }]);
+      sseEvent.set({ type: 'payment.pending', data: { table_session_id: 7 } });
+      TestBed.tick();
+      component.openConfirmPayment(component.pendingPayments()[0]);
+      const before = component.splitRefreshKey();
+
+      accountPayments.set([{ id: 10, state: 'succeeded' }]);
+      sseEvent.set({ type: 'session_paid', data: { table_session_id: 7, order_id: 30 } });
+      TestBed.tick();
+      sseEvent.set({ type: 'order.list_updated', data: { order_id: 30, reason: 'payment' } });
+      TestBed.tick();
+      expect(component.pendingPayments().length).toBe(0);
+      expect(component.isConfirmOpen()).toBeFalse();
+      expect(component.splitRefreshKey()).toBeGreaterThan(before);
+    });
+
     it('QUI-1351: el pago de otra orden no recarga esta mesa', () => {
       live();
       component.session.set(account(false, 20000));

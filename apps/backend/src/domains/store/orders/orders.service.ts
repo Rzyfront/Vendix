@@ -2629,6 +2629,13 @@ export class OrdersService {
         return [];
       });
 
+    // QUI-1351 — la ventana de confirmar un pago dice quién subió su comprobante.
+    const receiptUploaders = await loadReceiptUploaders(
+      this.prisma,
+      (order as any).store_id,
+      order.payments ?? [],
+    );
+
     return {
       ...order,
       service_session,
@@ -2641,6 +2648,7 @@ export class OrdersService {
           p.financial_account_id != null
             ? (accountLabelById.get(p.financial_account_id) ?? null)
             : null,
+        receipt_uploaded_by: receiptUploaders.get(p.id) ?? null,
       })),
       account_invoices,
       order_items: orderItemsWithActions,

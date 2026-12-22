@@ -3901,6 +3901,7 @@ export class OrderDetailsPageComponent {
         if (evt.kind === 'order.production_status_changed') {
           untracked(() => this.applyProductionOrderEvent(evt.raw));
         }
+        untracked(() => this.splitRefreshKey.update((value) => value + 1));
         this.loadData();
       }
     });
@@ -3913,6 +3914,8 @@ export class OrderDetailsPageComponent {
     });
   }
 
+  /** QUI-1351 — un pago o comprobante guardado en otro equipo relee las cuentas divididas. */
+  readonly splitRefreshKey = signal(0);
   /** Resumen de la división para la franja informativa de la orden principal. */
   readonly splitSummary = signal<{
     accounts: number;
@@ -5951,6 +5954,7 @@ export class OrderDetailsPageComponent {
       transaction_id: payment.transaction_id ?? null,
       has_receipt: !!payment.receipt_s3_key,
       receipt_uploaded_at: payment.receipt_uploaded_at ?? null,
+      receipt_uploaded_by: payment.receipt_uploaded_by ?? null,
       method: {
         store_payment_method_id: method?.id ?? 0,
         type: method?.system_payment_method?.type ?? null,

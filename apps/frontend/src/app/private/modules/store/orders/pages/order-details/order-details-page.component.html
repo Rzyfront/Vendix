@@ -257,7 +257,7 @@
         tabindex="-1"
         class="max-w-[1600px] mx-auto mb-4 outline-none scroll-mt-24"
       >
-        <app-split-accounts-panel [sourceOrderId]="orderData.id" [items]="orderData.order_items || []" [allowCreate]="canCreateFinancialSplit()" (loaded)="onFinancialAccountsLoaded($event)" (changed)="onFinancialAccountsChanged($event)" [showCancel]="true" (cancelled)="showSplitConfig.set(false)" />
+        <app-split-accounts-panel [sourceOrderId]="orderData.id" [refreshKey]="splitRefreshKey()" [items]="orderData.order_items || []" [allowCreate]="canCreateFinancialSplit()" (loaded)="onFinancialAccountsLoaded($event)" (changed)="onFinancialAccountsChanged($event)" [showCancel]="true" (cancelled)="showSplitConfig.set(false)" />
       </div>
     }
 
