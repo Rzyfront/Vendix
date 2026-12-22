@@ -315,7 +315,7 @@ const QR_SCAN_BEHAVIORS: ReadonlyArray<QrScanBehaviorOption> = [
         height: 22px;
         border-radius: 999px;
         background: var(--color-primary, #2563eb);
-        color: #ffffff;
+        color: var(--color-text-on-primary, #fff);
       }
 
       .qr-behavior-card .qr-behavior-title {

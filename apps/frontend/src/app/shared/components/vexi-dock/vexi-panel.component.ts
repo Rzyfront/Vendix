@@ -1022,7 +1022,7 @@ const SUGGESTIONS: readonly string[] = [
         border: 0;
         border-radius: 10px;
         background: var(--color-primary, #2ecc71);
-        color: #fff;
+        color: var(--color-text-on-primary, #fff);
         cursor: pointer;
       }
 
@@ -1169,7 +1169,7 @@ const SUGGESTIONS: readonly string[] = [
         border: 0;
         border-radius: 50%;
         background: var(--color-primary, #2ecc71);
-        color: #fff;
+        color: var(--color-text-on-primary, #fff);
         cursor: pointer;
         /* Sin esto, mantener presionado en móvil arrastra el panel y abre el
            menú de selección en vez de grabar. */
@@ -1187,6 +1187,7 @@ const SUGGESTIONS: readonly string[] = [
 
       .vexi-voice__mic.is-recording {
         background: var(--color-danger, #e74c3c);
+        color: #fff;
         transform: scale(1.06);
         animation: vexi-mic-pulse 1.3s ease-in-out infinite;
       }

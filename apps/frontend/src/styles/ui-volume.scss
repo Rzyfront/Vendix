@@ -30,6 +30,9 @@ $not-mono: ':not([data-theme-preset="monocromo"]:not([data-theme="dark"]))';
 
 $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="hidden"], .sr-only), select, textarea';
 
+$focusable: 'a, button, summary, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], [role="option"], [tabindex="0"], input[type="checkbox"], input[type="radio"], input[type="range"]';
+$focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segmented] > button, .qc-step';
+
 /* Tonos derivados. Se declaran donde cambian los tokens base (raíz y cromo de
    monocromo), porque una variable se resuelve en el elemento que la declara. */
 @mixin derived-tones {
@@ -131,6 +134,7 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
 #{$light}[data-theme-preset="monocromo"] {
   /* Superficie teñida: el contorno necesita más peso para llegar a 3:1. */
   --vx-contour: 76%;
+  --vx-focus-halo: var(--color-text-on-background);
   --vx-success-text: var(--color-success);
   --vx-warning-text: var(--color-warning);
 }
@@ -145,6 +149,16 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
   --color-neutral-500-rgb: var(--mono-100-rgb);
   --color-neutral-400: var(--mono-200);
   --color-neutral-400-rgb: var(--mono-200-rgb);
+  /* `--readable-primary-edge` se calcula para la tarjeta clara; aquí el fondo es
+     el lienzo oscuro. */
+  --vx-focus: var(--color-text-on-background);
+  --vx-focus-halo: var(--mono-canvas);
+}
+
+/* Paneles claros que cuelgan del cromo: vuelven a los tonos de la tarjeta. */
+#{$light}[data-theme-preset="monocromo"] :is(app-header, app-sidebar, .mobile-sidebar) :is(.dropdown-menu, .notif-panel) {
+  @include derived-tones;
+  --vx-focus-halo: var(--color-text-on-background);
 }
 
 /* ── Campos ──
@@ -275,6 +289,11 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
 
 #{$on} app-store-delivery-layout {
   --color-text-on-primary: #0f172a;
+
+  /* Reparto lleva el verde de Vendix, no el tono calculado para la tienda. */
+  .delivery-shell {
+    --vx-primary-text: color-mix(in srgb, var(--color-primary) 40%, var(--color-text-primary));
+  }
 }
 
 /* Un solo tono: el degradado hacia oscuro le quitaba contraste al rótulo. */
@@ -460,13 +479,21 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
 
 /* ── Foco del teclado: siempre visible ──
    `!important` porque decenas de clases apagan el contorno (`outline-none`). */
-#{$on} :is(a, button, summary, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], [role="option"], [tabindex="0"], input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible {
+#{$on} :is(#{$focusable}):focus-visible {
   outline: 2px solid var(--vx-focus) !important;
   outline-offset: 2px !important;
 }
 
-/* Dentro de contenedores que recortan, el contorno va hacia adentro. */
-#{$on} :is(.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segmented] > button, .qc-step):focus-visible {
+/* Monocromo claro mezcla tarjetas claras y lienzo oscuro: el contorno va con un
+   anillo del tono opuesto para verse sobre los dos. */
+#{$light}[data-theme-preset="monocromo"] :is(#{$focusable}):not(#{$focus-inset}):focus-visible {
+  box-shadow: 0 0 0 2px var(--vx-focus-halo) !important;
+}
+
+/* Dentro de contenedores que recortan, el contorno va hacia adentro: usa el color
+   del rótulo, que ya se lee sobre el relleno (la pestaña activa es del primario). */
+#{$on} :is(#{$focus-inset}):focus-visible {
+  outline-color: currentColor !important;
   outline-offset: -2px !important;
 }
 

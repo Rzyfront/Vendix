@@ -93,7 +93,7 @@
   padding: 4px 10px;
   border-radius: 999px;
   background: var(--color-primary, #6366f1);
-  color: #fff;
+  color: var(--color-text-on-primary, #fff);
   font-size: 9px;
   font-weight: 700;
 }
@@ -296,8 +296,8 @@
 
 .btn-primary {
   background: var(--color-primary, #6366f1);
-  color: #fff;
-  &:hover:not(:disabled) { background: #4f46e5; }
+  color: var(--color-text-on-primary, #fff);
+  &:hover:not(:disabled) { background: #4f46e5; color: #fff; }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 
@@ -657,8 +657,8 @@ code {
 
 .action-btn--approve {
   background: var(--color-primary, #6366f1);
-  color: #fff;
-  &:hover:not(:disabled) { background: #4f46e5; }
+  color: var(--color-text-on-primary, #fff);
+  &:hover:not(:disabled) { background: #4f46e5; color: #fff; }
 }
 
 .action-btn--reject {

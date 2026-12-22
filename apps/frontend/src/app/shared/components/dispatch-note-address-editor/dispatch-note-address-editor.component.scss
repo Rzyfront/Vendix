@@ -98,7 +98,7 @@
 .btn-primary {
   background: var(--color-primary, #16a34a);
   border: 1px solid var(--color-primary, #16a34a);
-  color: #fff;
+  color: var(--color-text-on-primary, #fff);
 }
 
 .btn-primary:hover:not(:disabled) {

@@ -354,7 +354,7 @@ interface DiffRow {
       .vexi-card__btn--approve {
         border: 1px solid var(--color-primary, #2ecc71);
         background: var(--color-primary, #2ecc71);
-        color: #fff;
+        color: var(--color-text-on-primary, #fff);
       }
 
       .vexi-card__btn--approve:hover:not(:disabled) {

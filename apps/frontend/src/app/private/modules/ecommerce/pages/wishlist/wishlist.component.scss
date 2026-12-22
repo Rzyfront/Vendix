@@ -221,6 +221,7 @@
 
   &:hover:not(:disabled) {
     background: var(--color-secondary);
+    color: var(--color-text-on-secondary);
     transform: scale(1.05);
   }
 

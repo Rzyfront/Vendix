@@ -318,6 +318,7 @@
 
     &:hover:not(:disabled) {
         background: var(--color-secondary);
+        color: var(--color-text-on-secondary);
         transform: translateY(-1px);
     }
 
@@ -388,6 +389,7 @@
 
     &:hover {
         background: var(--color-secondary);
+        color: var(--color-text-on-secondary);
         transform: translateY(-1px);
     }
 }

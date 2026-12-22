@@ -47,7 +47,7 @@
   padding: 0 6px;
   border-radius: 999px;
   background: var(--color-primary, #6366f1);
-  color: #fff;
+  color: var(--color-text-on-primary, #fff);
   font-size: 11px;
   font-weight: 700;
 }
@@ -200,8 +200,8 @@
 
 .btn-primary {
   background: var(--color-primary, #6366f1);
-  color: #fff;
-  &:hover:not(:disabled) { background: #4f46e5; }
+  color: var(--color-text-on-primary, #fff);
+  &:hover:not(:disabled) { background: #4f46e5; color: #fff; }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 

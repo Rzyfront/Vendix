@@ -201,7 +201,7 @@
 }
 .aforo-btn.primary {
   background: var(--color-primary, #2f6f4e);
-  color: #ffffff;
+  color: var(--color-text-on-primary, #fff);
 }
 .aforo-btn.primary:hover:not(:disabled) {
   filter: brightness(0.95);

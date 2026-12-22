@@ -103,6 +103,8 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
 
   describe('hoja de volumen', () => {
     let host: HTMLElement;
+    const tokenOf = (element: Element, name: string) =>
+      getComputedStyle(element).getPropertyValue(name).trim();
 
     beforeEach(() => {
       host = document.createElement('div');
@@ -119,6 +121,55 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
 
       expect(getComputedStyle(paper).backgroundColor).toBe('rgb(255, 255, 255)');
       expect(getComputedStyle(card).backgroundColor).not.toBe('rgb(255, 255, 255)');
+    });
+
+    for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
+      it(`monocromo claro: el foco en ${brand} se ve en el menú, el encabezado y el contenido`, async () => {
+        service.applyMode('light', false);
+        await service.applyBranding(branding(brand));
+        await service.applyStylePreset('monocromo');
+        host.innerHTML =
+          '<app-sidebar><div class="sidebar"><button></button></div></app-sidebar>' +
+          '<app-header><header><button></button>' +
+          '<div class="dropdown-menu"><button></button></div></header></app-header>' +
+          '<main><button></button></main>';
+        const [menu, header, panel, content] = Array.from(host.querySelectorAll('button'));
+        const canvas = computed('--mono-canvas');
+        const surface = computed('--color-surface');
+
+        for (const button of [menu, header]) {
+          expect(
+            ColorUtils.contrastRatio(tokenOf(button, '--vx-focus'), canvas),
+          ).toBeGreaterThanOrEqual(3);
+        }
+        // En contenido puede haber tarjeta o lienzo detrás: contorno y anillo se reparten.
+        for (const button of [panel, content]) {
+          expect(
+            ColorUtils.contrastRatio(tokenOf(button, '--vx-focus'), surface),
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            ColorUtils.contrastRatio(tokenOf(button, '--vx-focus-halo'), canvas),
+          ).toBeGreaterThanOrEqual(3);
+        }
+      });
+    }
+
+    it('monocromo claro: el foco dibuja contorno y anillo, y la pestaña activa usa su rótulo', async () => {
+      service.applyMode('light', false);
+      await service.applyBranding(branding('#2ECC71'));
+      await service.applyStylePreset('monocromo');
+      host.innerHTML =
+        '<main><button></button><button class="scrollable-tab" style="color: rgb(1, 2, 3)"></button></main>';
+      const [button, tab] = Array.from(host.querySelectorAll('button'));
+
+      button.focus({ focusVisible: true } as FocusOptions);
+      expect(button.matches(':focus-visible')).toBeTrue();
+      expect(getComputedStyle(button).outlineStyle).toBe('solid');
+      expect(getComputedStyle(button).boxShadow).toContain('0px 0px 0px 2px');
+
+      tab.focus({ focusVisible: true } as FocusOptions);
+      expect(getComputedStyle(tab).outlineColor).toBe('rgb(1, 2, 3)');
+      expect(getComputedStyle(tab).boxShadow).not.toContain('0px 0px 0px 2px');
     });
 
     it('el gris de apoyo cede ante una regla del peso de `hover:text-*`', () => {
