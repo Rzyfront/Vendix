@@ -1496,6 +1496,7 @@ jobs:
           --include='**/pos/utils/customer-quick-edit.util.spec.ts'
           --include='**/pos/services/pos-customer.service.spec.ts'
           --include='**/pos/components/pos-holder-warning.component.spec.ts'
+          --include='**/pos/pos.component.spec.ts'
           --include='**/pos/pos.component.customer-edit.spec.ts'
           --include='**/pos/pos.component.mark-saved.spec.ts'
           --include='**/pos/pos-checkout-shortcut.spec.ts'
