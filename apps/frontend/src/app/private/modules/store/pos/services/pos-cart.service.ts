@@ -4121,6 +4121,23 @@ export class PosCartService {
 
   /** Cashier-facing warning; never substitutes the backend's authoritative stock check. */
   getOversellWarningForItem(item: CartItem): string | null {
+    const shortage = this.getOversellShortage(item);
+    if (!shortage) return null;
+    return `Sobreventa de ${item.product.name}: ${shortage.requested} unidades solicitadas, ${shortage.available} disponibles. Actualiza el inventario.`;
+  }
+
+  /** QUI-1355 — same rule, short text for the tooltip of the «Sobreventa» tag. */
+  getOversellDetailForItem(item: CartItem): string | null {
+    const shortage = this.getOversellShortage(item);
+    if (!shortage) return null;
+    // Stock already oversold is negative; for the cashier there are simply 0 left.
+    const available = Math.max(0, shortage.available);
+    return `Pides ${shortage.requested} y hay ${available} ${available === 1 ? 'disponible' : 'disponibles'}. Actualiza el inventario.`;
+  }
+
+  private getOversellShortage(
+    item: CartItem,
+  ): { requested: number; available: number } | null {
     if (!this.allowNegativeStock() || item.itemType === 'custom') return null;
     const variant = item.variant_id
       ? item.product.product_variants?.find((candidate) =>
@@ -4141,7 +4158,7 @@ export class PosCartService {
           candidate.units_per_package ?? null,
         ), 0);
     if (requested <= available) return null;
-    return `Sobreventa de ${item.product.name}: ${requested} unidades solicitadas, ${available} disponibles. Actualiza el inventario.`;
+    return { requested, available };
   }
 
   /**
