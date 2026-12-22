@@ -29,6 +29,8 @@ import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 
+type MovementType = 'cash_in' | 'cash_out';
+
 /** Requerido que no acepta solo espacios (el backend recorta antes de validar). */
 function notBlank(control: AbstractControl): ValidationErrors | null {
   const value = control.value;
@@ -70,12 +72,19 @@ function notBlank(control: AbstractControl): ValidationErrors | null {
       <!-- Body -->
       <form [formGroup]="form" class="cm-form">
         <!-- Type Selection -->
-        <div class="cm-types" role="radiogroup" aria-label="Tipo de movimiento">
+        <div
+          class="cm-types"
+          role="radiogroup"
+          aria-label="Tipo de movimiento"
+          aria-required="true"
+        >
           <button
             type="button"
             role="radio"
             [attr.aria-checked]="form.value.type === 'cash_in'"
+            [attr.tabindex]="form.value.type === 'cash_out' ? -1 : 0"
             (click)="form.patchValue({ type: 'cash_in' })"
+            (keydown)="onTypeKeydown($event, 'cash_out')"
             class="cm-type cm-type-in"
             [class.cm-type-selected]="form.value.type === 'cash_in'"
           >
@@ -91,7 +100,9 @@ function notBlank(control: AbstractControl): ValidationErrors | null {
             type="button"
             role="radio"
             [attr.aria-checked]="form.value.type === 'cash_out'"
+            [attr.tabindex]="form.value.type === 'cash_in' ? -1 : 0"
             (click)="form.patchValue({ type: 'cash_out' })"
+            (keydown)="onTypeKeydown($event, 'cash_in')"
             class="cm-type cm-type-out"
             [class.cm-type-selected]="form.value.type === 'cash_out'"
           >
@@ -129,14 +140,10 @@ function notBlank(control: AbstractControl): ValidationErrors | null {
         <app-input
           formControlName="notes"
           label="Notas"
-          [placeholder]="
-            form.value.type === 'cash_out'
-              ? 'Motivo de la salida (obligatorio)'
-              : 'Notas adicionales...'
-          "
+          [placeholder]="'Motivo ' + typeLabel() + ' (obligatorio)'"
           type="text"
           [size]="'md'"
-          [required]="form.value.type === 'cash_out'"
+          [required]="true"
           [error]="getFieldError('notes')"
           (inputBlur)="onFieldBlur('notes')"
         ></app-input>
@@ -153,17 +160,23 @@ function notBlank(control: AbstractControl): ValidationErrors | null {
           (clicked)="onSubmit()"
           [disabled]="!form.valid || submitting()"
         >
-          <app-icon
-            [name]="
-              form.value.type === 'cash_in' ? 'trending-up' : 'trending-down'
-            "
-            [size]="16"
-            slot="icon"
-          ></app-icon>
+          @if (form.value.type) {
+            <app-icon
+              [name]="
+                form.value.type === 'cash_in' ? 'trending-up' : 'trending-down'
+              "
+              [size]="16"
+              slot="icon"
+            ></app-icon>
+          }
           @if (submitting()) {
             Registrando...
+          } @else if (form.value.type === 'cash_in') {
+            Registrar Entrada
+          } @else if (form.value.type === 'cash_out') {
+            Registrar Salida
           } @else {
-            Registrar {{ form.value.type === 'cash_in' ? 'Entrada' : 'Salida' }}
+            Registrar
           }
         </app-button>
       </div>
@@ -303,22 +316,17 @@ export class PosCashMovementModalComponent {
 
   constructor() {
     this.form = this.fb.group({
-      type: ['cash_in', Validators.required],
+      type: [null, Validators.required],
       amount: [null, [Validators.required, Validators.min(0.01)]],
       reference: [''],
-      notes: [''],
+      // Obligatoria en los dos tipos. El backend solo la exige en cash_out: las
+      // cajas con una versión anterior abierta aún registran entradas sin nota.
+      notes: ['', notBlank],
     });
-
-    // El backend exige notes en cash_out (un egreso sin motivo no es auditable):
-    // el formulario lo valida antes de enviar en vez de recibir un 400 genérico.
-    this.form
-      .get('type')!
-      .valueChanges.pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((type) => this.syncNotesValidator(type));
 
     effect(() => {
       if (this.isOpen()) {
-        untracked(() => this.form.reset({ type: 'cash_in' }));
+        untracked(() => this.form.reset());
       }
     });
   }
@@ -328,17 +336,31 @@ export class PosCashMovementModalComponent {
     if (field && field.errors && field.touched) {
       if (field.errors['required'])
         return fieldName === 'notes'
-          ? 'Escribe el motivo de la salida'
+          ? `Escribe el motivo ${this.typeLabel()}`
           : 'Este campo es requerido';
       if (field.errors['min']) return 'El monto debe ser mayor a 0';
     }
     return undefined;
   }
 
-  private syncNotesValidator(type: string | null): void {
-    const notes = this.form.get('notes')!;
-    notes.setValidators(type === 'cash_out' ? notBlank : null);
-    notes.updateValueAndValidity({ emitEvent: false });
+  /** «de la entrada», «de la salida» o, sin tipo elegido, «del movimiento». */
+  typeLabel(): string {
+    const type: MovementType | null = this.form.value.type;
+    if (type === 'cash_in') return 'de la entrada';
+    if (type === 'cash_out') return 'de la salida';
+    return 'del movimiento';
+  }
+
+  /** Radiogroup de dos opciones: cualquier flecha elige y enfoca la otra. */
+  onTypeKeydown(event: KeyboardEvent, other: MovementType): void {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key))
+      return;
+    event.preventDefault();
+    this.form.patchValue({ type: other });
+    const button = event.currentTarget as HTMLElement;
+    const sibling = (button.nextElementSibling ??
+      button.previousElementSibling) as HTMLElement | null;
+    sibling?.focus();
   }
 
   onFieldBlur(fieldName: string): void {
@@ -346,8 +368,9 @@ export class PosCashMovementModalComponent {
   }
 
   onSubmit() {
-    if (!this.form.valid || !this.sessionId()) return;
+    if (this.submitting() || !this.form.valid || !this.sessionId()) return;
     this.submitting.set(true);
+    const type: MovementType = this.form.value.type;
 
     this.cashRegisterService
       .addMovement(this.sessionId()!, this.form.value)
@@ -358,10 +381,12 @@ export class PosCashMovementModalComponent {
       .subscribe({
         next: (movement) => {
           this.toastService.success(
-            this.form.value.type === 'cash_in'
+            type === 'cash_in'
               ? 'Entrada registrada'
               : 'Salida registrada',
           );
+          // Un toque tardío mientras la ventana se cierra no debe reenviarlo.
+          this.form.reset();
           this.movementCreated.emit(movement);
           this.isOpenChange.emit(false);
         },

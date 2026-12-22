@@ -32,7 +32,7 @@
   line-height: 1.55;
 }
 
-// Botón «Ver todas»: variante sólida de app-button (color de la tienda).
+// Botón «Ver todo»: variante sólida de app-button (color de la tienda).
 .see-all-btn {
   flex-shrink: 0;
 }
@@ -209,6 +209,97 @@
 @media (min-width: 1200px) {
   .categories-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+// Vista completa sobre los productos (QUI-1335): mismas tarjetas, más bajas,
+// alineadas con la rejilla de productos.
+.categories-showcase--all {
+  .showcase-inner {
+    width: 100%;
+    padding: 0;
+  }
+
+  .categories-header {
+    align-items: center;
+    margin-bottom: 0.75rem;
+  }
+
+  .categories-title {
+    font-size: var(--fs-lg);
+  }
+
+  .category-card,
+  .category-skeleton {
+    min-height: 104px;
+  }
+
+  .category-content {
+    padding: 0.75rem;
+  }
+
+  .category-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .category-cta {
+    display: none;
+  }
+
+  @media (min-width: 768px) {
+    .category-card,
+    .category-skeleton {
+      min-height: 132px;
+    }
+  }
+
+  // Celular con muchas categorías: una sola fila que se desliza.
+  @media (max-width: 767.98px) {
+    &.categories-showcase--row .categories-grid {
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: 8.5rem;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+    }
+
+    &.categories-showcase--row .category-card {
+      scroll-snap-align: start;
+    }
+  }
+}
+
+.header-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--color-primary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+// En celular el acceso a los productos es la propia fila deslizable.
+.header-link--products {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .header-link--expand {
+    display: none;
+  }
+
+  .header-link--products {
+    display: inline-flex;
   }
 }
 
