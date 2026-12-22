@@ -26,8 +26,8 @@ describe('table custom badge color fallback source guards', () => {
   });
 
   it('preserves configured text colors for hex, RGB, CSS tokens and named colors', () => {
-    const textColorMethod = source.split('getBadgeTextColor(column: TableColumn, value: any)')[1]?.split('getBadgeBorderColor')[0] ?? '';
-    expect(textColorMethod).toContain('return this.getBadgeColorFromMap(column, value);');
+    const textColorMethod = source.split('getBadgeTextColor(column: TableColumn, value: any, item?: any)')[1]?.split('getBadgeBorderColor')[0] ?? '';
+    expect(textColorMethod).toContain('return this.getBadgeColorFromMap(column, value, item);');
     expect(textColorMethod).not.toContain('var(--color-text-primary)');
   });
 });
