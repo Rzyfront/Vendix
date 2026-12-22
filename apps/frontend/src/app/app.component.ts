@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterOutlet } from '@angular/router';
+import { trackMarketingSurface } from './core/utils/marketing-surface.util';
 import { ConfigFacade } from './core/store/config';
 import { RouteManagerService } from './core/services/route-manager.service';
 import { ToastContainerComponent } from './shared/components/toast/toast-container.component';
@@ -107,6 +108,8 @@ export class AppComponent {
   protected readonly hydrated = signal(false);
 
   constructor() {
+    trackMarketingSurface();
+
     // Flip to the resolved view only AFTER hydration is complete, so the root
     // @if matches the prerendered <app-loading> branch during hydration.
     afterNextRender(() => this.hydrated.set(true));
