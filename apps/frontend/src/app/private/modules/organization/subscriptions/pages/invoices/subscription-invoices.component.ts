@@ -6,7 +6,7 @@ import {
   ButtonComponent,
   CardComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   EmptyStateComponent,
   TableColumn,
@@ -23,7 +23,7 @@ import { InvoiceEntry } from '../../interfaces/org-subscription.interface';
   imports: [
     IconComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
   ],
@@ -66,14 +66,17 @@ import { InvoiceEntry } from '../../interfaces/org-subscription.interface';
         ></app-stats>
       </div>
 
-      <div class="flex items-center gap-2 w-full md:w-auto">
-        <app-inputsearch
-          class="flex-1 md:w-64"
-          placeholder="Buscar factura..."
-          [debounceTime]="300"
-          (searchChange)="onSearch($event)"
-        ></app-inputsearch>
-      </div>
+      <app-list-search-bar
+        class="!p-0"
+        offset="none"
+        [desktopRow]="false"
+        label="Facturas de suscripción"
+        [total]="invoices().length"
+        itemsName="facturas"
+        placeholder="Buscar factura..."
+        (searchChange)="onSearch($event)"
+        [showOptions]="false"
+      />
 
       @if (loading()) {
         <div class="p-8 text-center">

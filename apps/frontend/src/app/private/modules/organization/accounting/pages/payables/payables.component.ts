@@ -34,9 +34,8 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   CardComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
-  OptionsDropdownComponent,
   PaginationComponent,
   ModalComponent,
   ButtonComponent,
@@ -65,9 +64,8 @@ import type {
     ReactiveFormsModule,
     CardComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     ModalComponent,
     ButtonComponent,
@@ -118,37 +116,21 @@ import type {
       </div>
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Cuentas por Pagar ({{ meta().total }})
-            </h2>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar por documento o proveedor..."
-                [debounceTime]="300"
-                [ngModel]="search_term()"
-                (ngModelChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filter_configs"
-                [filterValues]="filter_values()"
-                [actions]="dropdown_actions"
-                [isLoading]="is_loading()"
-                (actionClick)="onDropdownAction($event)"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onClearFilters()"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Cuentas por pagar"
+          [total]="meta().total"
+          itemsName="cuentas por pagar"
+          placeholder="Buscar por documento o proveedor..."
+          [searchValue]="search_term()"
+          (termChange)="onSearchChange($event)"
+          [filters]="filter_configs"
+          [filterValues]="filter_values()"
+          [actions]="dropdown_actions"
+          [isLoading]="is_loading()"
+          (actionClick)="onDropdownAction($event)"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onClearFilters()"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view

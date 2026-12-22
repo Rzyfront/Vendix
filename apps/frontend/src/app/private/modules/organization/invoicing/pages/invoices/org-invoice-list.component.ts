@@ -8,9 +8,8 @@ import {
   CardComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -48,8 +47,7 @@ interface PageMeta {
   imports: [
     AlertBannerComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -116,39 +114,20 @@ interface PageMeta {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              {{ listHeading() }} ({{ meta().total }})
-            </h2>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                #searchBox
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar número, cliente o NIT..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          [label]="listHeading()"
+          placeholder="Buscar número, cliente o NIT..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions()"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           <app-responsive-data-view
@@ -382,7 +361,7 @@ export class OrgInvoiceListComponent {
   readonly pdfLoading = signal(false);
   readonly pdfError = signal<string | null>(null);
   private detailRequestId = 0;
-  private readonly searchBox = viewChild<InputsearchComponent>('searchBox');
+  private readonly searchBar = viewChild(ListSearchBarComponent);
 
   /**
    * `notes` on the Notas tab (credit/debit notes), `support` on Documentos
@@ -624,9 +603,9 @@ export class OrgInvoiceListComponent {
     this.currency.loadCurrency();
     // F-13: the search box mirrors the URL term (also when it is cleared).
     effect(() => {
-      const box = this.searchBox();
+      const bar = this.searchBar();
       const term = this.searchTerm();
-      if (box && box.value() !== term) box.setValue(term);
+      bar?.setSearch(term);
     });
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -669,7 +648,7 @@ export class OrgInvoiceListComponent {
 
   clearFilters(): void {
     this.searchTerm.set('');
-    this.searchBox()?.setValue('');
+    this.searchBar()?.clearSearch();
     this.filterValues.set({});
     this.updateQuery({ search: null, status: null, invoice_type: null, page: 1 });
   }

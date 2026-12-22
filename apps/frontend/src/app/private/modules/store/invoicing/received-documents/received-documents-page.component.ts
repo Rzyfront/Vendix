@@ -56,11 +56,10 @@ import {
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <div class="sticky z-10 bg-background px-2 py-2 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border" [style.top.px]="statsOffset()">
           <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-sm font-semibold text-text-primary md:text-lg">Buzón de facturas</h2>
               <input #xmlInput class="sr-only" type="file" aria-label="Importar XML" accept=".xml,text/xml,application/xml" [disabled]="uploading() || !canImportInCurrentScope()" (click)="onXmlInputClick($event)" (change)="onFileSelected($event)" />
             @if (areaView() === 'invoices') {
-            <div class="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto">
-              <app-inputsearch class="min-w-0 flex-1 basis-40 md:w-64" placeholder="Buscar proveedor, NIT o número" ariaLabel="Buscar facturas recibidas" [debounceTime]="300" [ngModel]="searchValue()" (ngModelChange)="searchValue.set($event)" (searchChange)="onSearch($event)" (clear)="onSearch('')" />
+            <div class="flex w-full min-w-0 flex-wrap items-center gap-2">
+              <app-inputsearch class="min-w-0 flex-1 basis-40" placeholder="Buscar proveedor, NIT o número" ariaLabel="Buscar facturas recibidas" [debounceTime]="300" [ngModel]="searchValue()" (ngModelChange)="searchValue.set($event)" (searchChange)="onSearch($event)" (clear)="onSearch('')" />
               <app-options-dropdown [filters]="filterConfigs" [filterValues]="filterValues()" [actions]="dropdownActions()" [isLoading]="inbox.refreshing()" (filterChange)="onFilterChange($event)" (clearAllFilters)="clearFilters()" (actionClick)="onDropdownAction($event, xmlInput)" />
             </div>
             }

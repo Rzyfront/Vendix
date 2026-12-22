@@ -83,7 +83,7 @@ const SEGMENT_BULK_MAX = 500;
     <app-card [responsive]="true" [padding]="false" overflow="visible">
       <!-- Search Section: shared mobile search bar (sticky below stats on mobile) -->
       <app-list-search-bar
-        [title]="'Todos los Clientes (' + totalItems() + ')'"
+        label="Clientes"
         placeholder="Buscar clientes..."
         [filters]="filterConfigs()"
         [filterValues]="filterValues()"
