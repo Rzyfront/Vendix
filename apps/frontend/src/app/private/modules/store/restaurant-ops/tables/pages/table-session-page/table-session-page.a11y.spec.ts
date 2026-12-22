@@ -33,6 +33,7 @@ import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '..
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
   let settings: ReturnType<typeof signal<unknown>>;
+  const permissions = signal<string[]>([]);
   let printsTickets = false;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
@@ -80,6 +81,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
 
   beforeEach(async () => {
     settings = signal<unknown>(null);
+    permissions.set(['store:payments:validate']);
     printsTickets = false;
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
@@ -100,7 +102,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
         { provide: StoreSettingsFacade, useValue: { settings } },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` } },
-        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
+        { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => permissions(), userRoles: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
@@ -307,6 +309,36 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     page.pendingPayments.set([]);
     await settle();
     expect(page.isPendingPaymentsOpen()).toBeFalse();
+  });
+
+  it('QUI-1351: el mesero ve el pago y su comprobante con «Lo confirma caja»; quien maneja caja ve «Confirmar»', async () => {
+    const page = fixture.componentInstance;
+    const row = () => fixture.nativeElement.querySelector('.pending-payment-row') as HTMLElement;
+    const settle = async () => { fixture.detectChanges(); await fixture.whenStable(); };
+    await render([item(1, true)]);
+    page.pendingPayments.set([{ id: 1, order_id: 30, amount: '20000', state: 'pending' } as PaymentPendingView]);
+    await settle();
+    expect(row().textContent).toContain('Confirmar');
+
+    permissions.set(['store:table_sessions:update', 'store:orders:update']);
+    await settle();
+    expect(row().textContent).toContain('Lo confirma caja');
+    expect(row().querySelector('app-button')).toBeNull();
+    expect(row().querySelector('app-payment-receipt-control')).not.toBeNull();
+  });
+
+  it('QUI-1351: con el pago ya confirmado queda dónde subir su comprobante, también con la mesa cerrada', async () => {
+    const page = fixture.componentInstance;
+    await render([item(1, true)]);
+    page.session.update((s) => ({ ...s!, closed_at: '2026-12-22T10:00:00Z' }));
+    page.receivedPayments.set([{ id: 1, order_id: 30, amount: '20000', state: 'succeeded' } as PaymentPendingView]);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const notice = fixture.nativeElement.querySelector('.pending-payments-notice') as HTMLButtonElement;
+    expect(notice.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 pago recibido');
+    const received = fixture.nativeElement.querySelector('[data-testid="received-payments"]') as HTMLElement;
+    expect(received.querySelector('app-payment-receipt-control')).not.toBeNull();
+    expect(received.textContent).not.toContain('Confirmar');
   });
 
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {

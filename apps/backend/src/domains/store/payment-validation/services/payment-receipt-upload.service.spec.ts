@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { mockRequestContext } from 'src/testing/prisma-mock';
-import { PaymentReceiptUploadService, STORE_RECEIPT_MAX_BYTES } from './payment-receipt-upload.service';
+import { DINER_RECEIPT_MAX_BYTES, PaymentReceiptUploadService, STORE_RECEIPT_MAX_BYTES } from './payment-receipt-upload.service';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest-of-png')]);
 const PDF = Buffer.from('%PDF-1.7 fake pdf body');
@@ -41,8 +41,9 @@ function build(opts: { settings?: Record<string, unknown>; pending?: boolean; ro
     recordImage: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockResolvedValue({ reused: false, reasons: [], matches: [] }),
   };
-  const service = new PaymentReceiptUploadService(prisma, s3, history, matching, reuse);
-  return { service, prisma, tx, s3, history, matching, reuse };
+  const events: any = { emit: jest.fn() };
+  const service = new PaymentReceiptUploadService(prisma, s3, history, matching, reuse, events);
+  return { service, events, prisma, tx, s3, history, matching, reuse };
 }
 
 beforeEach(() => mockRequestContext({ store_id: 100, organization_id: 1, user_id: 7 }));
@@ -116,6 +117,47 @@ describe('PaymentReceiptUploadService (QUI-1197, comprobante que sube la tienda)
       expect(contentType).toBe(mime);
       expect(key).toMatch(new RegExp(`^organizations/.+/receipts/\\d{4}/\\d{2}/[0-9a-f-]{36}-mi_foto__1_\\.${ext}$`));
       expect(out.receipt_content_type).toBe(mime);
+    });
+  });
+
+  describe('QUI-1351: comprobante que sube el comensal desde su mesa', () => {
+    it('queda en el pago pendiente, a nombre de «Comensal», y avisa a las pantallas de la orden', async () => {
+      mockRequestContext({ store_id: 100, organization_id: 1, user_id: undefined });
+      const { service, tx, history, events } = build();
+      await service.uploadForDiner(9, 55, file(PNG));
+      expect(tx.payments.updateMany.mock.calls[0][0].where.state).toBe('pending');
+      expect(tx.payments.updateMany.mock.calls[0][0].data).not.toHaveProperty('state');
+      expect(history.record.mock.calls[0][1]).toMatchObject({
+        type: 'payment_receipt_uploaded',
+        actorLabel: 'Comensal',
+        actorType: 'customer',
+      });
+      expect(events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: 100, order_id: 9 });
+    });
+
+    it('un pago ya confirmado no lo recibe y no se sube nada', async () => {
+      const { service, s3 } = build({ row: payment({ state: 'succeeded' }) });
+      await expect(service.uploadForDiner(9, 55, file(PNG))).rejects.toMatchObject({
+        errorCode: 'PAYVAL_RECEIPT_DINER_NOT_PENDING',
+      });
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('más de 5 MB: el tope de la tienda en línea, con su mensaje', async () => {
+      const { service, s3 } = build();
+      const big = Buffer.concat([PNG, Buffer.alloc(DINER_RECEIPT_MAX_BYTES)]);
+      await expect(service.uploadForDiner(9, 55, file(big))).rejects.toMatchObject({
+        errorCode: 'PAYVAL_RECEIPT_DINER_TOO_LARGE',
+      });
+      expect(s3.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('caja confirmó mientras subía: el archivo nuevo se descarta', async () => {
+      const { service, s3 } = build({ count: 0 });
+      await expect(service.uploadForDiner(9, 55, file(PNG))).rejects.toMatchObject({
+        errorCode: 'PAYVAL_RECEIPT_CONFLICT',
+      });
+      expect(s3.deleteFile).toHaveBeenCalledTimes(1);
     });
   });
 

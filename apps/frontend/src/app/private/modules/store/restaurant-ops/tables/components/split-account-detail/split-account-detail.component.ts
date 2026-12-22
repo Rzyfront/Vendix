@@ -4,6 +4,8 @@ import {
   ButtonComponent,
   ModalComponent,
 } from '../../../../../../../shared/components';
+import { PAYMENT_CONFIRM_BY_CASHIER } from '../../../../../../../core/utils/payment-confirm-permission.util';
+import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import type {
@@ -32,7 +34,7 @@ import {
 @Component({
   selector: 'app-split-account-detail',
   standalone: true,
-  imports: [ModalComponent, BadgeComponent, ButtonComponent, CurrencyPipe, TableItemLineComponent],
+  imports: [ModalComponent, BadgeComponent, ButtonComponent, CurrencyPipe, PaymentReceiptControlComponent, TableItemLineComponent],
   templateUrl: './split-account-detail.component.html',
 })
 export class SplitAccountDetailComponent {
@@ -43,13 +45,18 @@ export class SplitAccountDetailComponent {
   readonly mode = input<SplitResultMode | null>(null);
   readonly currency = input('');
   readonly canPay = input(false);
+  readonly canConfirm = input(false);
   readonly canInvoice = input(false);
   readonly electronicInvoicingLive = input(false);
   readonly timezone = input('America/Bogota');
   readonly busy = input(false);
   /** Foto por producto de la cuenta original (`order_item_id`). */
   readonly images = input<ReadonlyMap<number, string>>(new Map<number, string>());
+  readonly orderId = input<number | null>(null);
   readonly actionRequested = output<SplitPrimaryAction>();
+  /** QUI-1351 — llegó un comprobante: el panel recarga la división. */
+  readonly receiptChanged = output<void>();
+  protected readonly confirmedByCashier = PAYMENT_CONFIRM_BY_CASHIER;
 
   readonly money = money;
   readonly status = computed(() => accountStatus(this.account()));
@@ -71,6 +78,7 @@ export class SplitAccountDetailComponent {
   readonly action = computed(() =>
     primaryAction(this.account(), {
       canPay: this.canPay(),
+      canConfirm: this.canConfirm(),
       canInvoice: this.canInvoice(),
       electronicInvoicingLive: this.electronicInvoicingLive(),
     }),
@@ -133,7 +141,12 @@ export class SplitAccountDetailComponent {
       amount: money(p.amount),
       state: paymentStateLabel(p.state),
       continueUrl: paymentNextUrl(p),
-      canConfirm: !!p.can_confirm && this.canPay(),
+      canConfirm: !!p.can_confirm && this.canConfirm(),
+      byCashier: !!p.can_confirm && !this.canConfirm(),
+      takesReceipt: !['failed', 'cancelled', 'canceled'].includes(p.state),
+      hasReceipt: !!p.has_receipt,
+      receiptAt: p.receipt_uploaded_at ?? null,
+      receiptBy: p.receipt_uploaded_by ?? null,
       paymentId: p.id,
     })),
   );

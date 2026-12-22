@@ -317,6 +317,11 @@
 }
 
 /* E2 — aviso corto que abre la ventana con la lista. */
+.pending-payments-notice--received.pending-payments-notice {
+  background: var(--color-background, #f3f4f6);
+  color: var(--color-text-secondary, #6b7280);
+}
+
 .pending-payments-notice {
   position: relative;
   display: inline-flex;
@@ -520,6 +525,32 @@
   .action-disabled-reason {
     grid-column: 1 / -1;
   }
+
+  .pending-payment-receipt {
+    grid-column: 1 / -1;
+  }
+
+  .pending-payment-cashier {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-text-secondary, #6b7280);
+  }
+
+  &--received {
+    border-color: transparent;
+    background: var(--color-background, #f9fafb);
+  }
+}
+
+.received-payments-title {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-secondary, #6b7280);
 }
 
 @media (max-width: 640px) {
