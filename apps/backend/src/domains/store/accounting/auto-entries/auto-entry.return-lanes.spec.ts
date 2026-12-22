@@ -135,9 +135,26 @@ const build = () => {
   };
   db.chart_of_accounts = { findFirst: jest.fn(async () => ({ id: 1 })) };
 
+  /** `pg_advisory_xact_lock`: held until the transaction that took it ends. */
+  const locks = new Map<string, Promise<void>>();
+  const $transaction = jest.fn(async (run: (tx: any) => Promise<unknown>) => {
+    const releases: (() => void)[] = [];
+    const $executeRaw = async (_sql: TemplateStringsArray, ...key: number[]) => {
+      const name = key.join(':');
+      const previous = locks.get(name);
+      locks.set(name, new Promise<void>((resolve) => releases.push(resolve)));
+      await previous;
+    };
+    try {
+      return await run({ ...db, $executeRaw });
+    } finally {
+      releases.forEach((release) => release());
+    }
+  });
+
   const recordSkip = jest.fn().mockResolvedValue(undefined);
   const service = new AutoEntryService(
-    { ...db, withoutScope: () => db } as any,
+    { ...db, $transaction, withoutScope: () => db } as any,
     {
       resolveForPosting: jest.fn(async (_org: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default', origin: 'system' } : null,
@@ -590,7 +607,7 @@ const build = () => {
         0,
       ) / 100;
 
-  return { service, t, db, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
+  return { service, t, db, $transaction, recordSkip, failing, retryTray, invoice, collect, tipCollected, posSale, creditSale, note, refund, balance, invoiceOf, noteOf, refundRow, refundOf };
 };
 
 type Ctx = ReturnType<typeof build>;
@@ -920,6 +937,25 @@ describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', ()
     expect(ctx.balance('130505')).toBe(0);
   });
 
+  // An unlinked note over a product already refunded cannot be told apart from
+  // that refund (QUI-1231) until the refund's own linked note arrives.
+  it('nota sin ligar de otras unidades del mismo producto: cierra bien al llegar la nota ligada', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 200);
+    await ctx.note(20, 300);
+    expectBooks(ctx, { paid: 1190, returned: 300, refunded: 200 });
+    await ctx.note(21, 200, { refund_id: 31 });
+    expectBooks(ctx, { paid: 1190, returned: 500, refunded: 200 });
+  });
+
+  it('con la nota ligada ya contabilizada, la nota sin ligar resta completa', async () => {
+    const ctx = await sold(1190);
+    await ctx.refund(31, 200);
+    await ctx.note(21, 200, { refund_id: 31 });
+    await ctx.note(20, 300);
+    expectBooks(ctx, { paid: 1190, returned: 500, refunded: 200 });
+  });
+
   it('varias devoluciones con los dos documentos, llegando intercaladas', async () => {
     const ctx = await sold(1190);
     await ctx.refund(31, 400);
@@ -927,6 +963,91 @@ describe('Devoluciones de una venta a crédito del POS facturada (QUI-1280)', ()
     await ctx.note(20, 400, { refund_id: 31 });
     await ctx.refund(32, 300, { product: B });
     expectBooks(ctx, { paid: 1190, returned: 700, refunded: 700 });
+  });
+});
+
+describe('Nota crédito y reembolso que se contabilizan a la vez (QUI-1280)', () => {
+  const lanes: Record<string, (ctx: Ctx) => Promise<unknown>> = {
+    'venta a crédito': async (ctx) => {
+      ctx.creditSale();
+      await ctx.invoice(10);
+      ctx.collect(1190);
+    },
+    'factura con asiento propio': async (ctx) => {
+      await ctx.invoice(10);
+      ctx.collect(1190);
+    },
+    'venta POS pagada': async (ctx) => {
+      ctx.posSale();
+      await ctx.invoice(10);
+    },
+  };
+  const expectReturnedOnce = (ctx: Ctx) => {
+    for (const code of ['240802', '110505', '130505', '280505']) {
+      expect([code, ctx.balance(code)]).toEqual([code, 0]);
+    }
+    expect(ctx.balance('413505') + ctx.balance('417505')).toBe(0);
+  };
+
+  for (const [name, sell] of Object.entries(lanes)) {
+    for (const note_first of [true, false]) {
+      it(`${name}, ${note_first ? 'nota' : 'reembolso'} por delante: una sola reversa`, async () => {
+        const ctx = build();
+        await sell(ctx);
+        const events = [
+          () => ctx.note(20, 1000, { refund_id: 31 }),
+          () => ctx.refund(31, 1000),
+        ];
+        // Both documents exist before either one is posted.
+        const post = jest.spyOn(ctx.service, 'onCreditNoteAccepted').mockResolvedValue(null as any);
+        await events[0]();
+        post.mockRestore();
+        await Promise.all((note_first ? events : events.reverse()).map((run) => run()));
+        expectReturnedOnce(ctx);
+      });
+    }
+  }
+
+  it('sin candado disponible, el asiento se contabiliza igual', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    ctx.$transaction.mockRejectedValue(new Error('Unable to start a transaction'));
+    await ctx.refund(31, 1000);
+    await ctx.note(20, 1000, { refund_id: 31 });
+    expectReturnedOnce(ctx);
+  });
+
+  it('si el candado se pierde al cerrar, el asiento no se repite ni se reporta fallido', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    await ctx.refund(31, 1000);
+    const run_note = jest.spyOn(ctx.service as any, 'postCreditNoteAccepted');
+    ctx.$transaction.mockImplementation(async (run) => {
+      await run({ ...ctx.db, $executeRaw: async () => 0 });
+      throw new Error('Transaction already closed');
+    });
+    await ctx.note(20, 1000, { refund_id: 31 });
+    expect(run_note).toHaveBeenCalledTimes(1);
+    expectReturnedOnce(ctx);
+  });
+
+  it('un reembolso sin nota crédito en la orden no espera candado', async () => {
+    const ctx = build();
+    await lanes['venta POS pagada'](ctx);
+    await ctx.refund(31, 1000);
+    expect(ctx.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('el reembolso con transacción propia toma el candado en ella', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    await ctx.note(20, 1000, { refund_id: 31 });
+    ctx.$transaction.mockClear();
+    const $executeRaw = jest.fn(async (_sql: TemplateStringsArray, ..._key: number[]) => 0);
+    await ctx.refund(31, 1000, { tx: { ...ctx.db, $executeRaw } });
+    expect($executeRaw.mock.calls.map(([, ...key]) => key)).toEqual([[471211, ORDER]]);
+    expect(ctx.$transaction).not.toHaveBeenCalled();
+    expectReturnedOnce(ctx);
   });
 });
 

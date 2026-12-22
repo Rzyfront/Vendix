@@ -101,6 +101,12 @@ const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 const ZERO_TOTAL_SALE_LOCK_KEY = 471210;
 
 /**
+ * QUI-1280: advisory-lock namespace that serializes the credit notes and the
+ * refunds of one order: each one reads what the other already reversed.
+ */
+const ORDER_RETURN_LOCK_KEY = 471211;
+
+/**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
  * with the SAME mapping key that credited it in the accrual
  * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
@@ -5615,6 +5621,61 @@ export class AutoEntryService {
   }
 
   /**
+   * QUI-1280: runs one return document of the order at a time, so a credit note
+   * and a refund posted at once do not both reverse the same sale. Without the
+   * caller's `transaction`, a separate one only holds the lock: `run` keeps its
+   * own writes, which are committed before the lock is released. If the lock
+   * cannot be taken the entry is still posted: a missing entry is worse than
+   * the unlikely overlap.
+   */
+  private async withOrderReturnLock<T>(
+    order_id: number,
+    transaction: Prisma.TransactionClient | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const lock = (tx: Prisma.TransactionClient) =>
+      tx.$executeRaw`SELECT pg_advisory_xact_lock(${ORDER_RETURN_LOCK_KEY}::integer, ${order_id}::integer)`;
+    if (transaction) {
+      await lock(transaction);
+      return run();
+    }
+    let running: Promise<T> | undefined;
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await lock(tx);
+          running = run();
+          return running;
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
+    } catch (error) {
+      // Already running: its own outcome counts, never a second run.
+      if (running) return running;
+      this.logger.warn(
+        `No se pudo tomar el candado de devoluciones de la orden #${order_id}: ` +
+          `${error instanceof Error ? error.message : String(error)}; se contabiliza sin él.`,
+      );
+      return run();
+    }
+  }
+
+  /** {@link postCreditNoteAccepted}, one return of the order at a time. */
+  async onCreditNoteAccepted(
+    data: Parameters<AutoEntryService['postCreditNoteAccepted']>[0],
+  ) {
+    const run = () => this.postCreditNoteAccepted(data);
+    // Platform notes: `invoice_id` is not an `invoices.id`, and have no refunds.
+    if (data.platform_transmission) return run();
+    const note = await this.prisma.withoutScope().invoices.findFirst({
+      where: { id: data.invoice_id, organization_id: data.organization_id },
+      select: { related_invoice: { select: { order_id: true } } },
+    });
+    const order_id = note?.related_invoice?.order_id;
+    return order_id ? this.withOrderReturnLock(order_id, undefined, run) : run();
+  }
+
+  /**
    * Credit note acceptance (nota crédito DIAN): mirror reversal of the sale
    * entry posted by `onInvoiceValidated`.
    *
@@ -5627,7 +5688,7 @@ export class AutoEntryService {
    * Rows without a typed mapping (or breakdown-less events) fall back to the
    * IVA key, matching the `tax_type null → iva` contract of buildTaxBreakdown.
    */
-  async onCreditNoteAccepted(data: {
+  private async postCreditNoteAccepted(data: {
     invoice_id: number;
     organization_id: number;
     store_id?: number;
@@ -8445,6 +8506,25 @@ export class AutoEntryService {
     return this.createAutoEntry(entryData);
   }
 
+  /** {@link postRefundCompleted}, one return of the order at a time. */
+  async onRefundCompleted(
+    data: Parameters<AutoEntryService['postRefundCompleted']>[0],
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const run = () => this.postRefundCompleted(data, transaction);
+    if (!data.order_id || data.return_type === 'replacement') return run();
+    // Only a credit note shares the reversal with the refund.
+    const has_notes = await (transaction ?? this.prisma.withoutScope()).invoices.findFirst({
+      where: {
+        organization_id: data.organization_id,
+        invoice_type: 'credit_note',
+        related_invoice: { order_id: data.order_id },
+      },
+      select: { id: true },
+    });
+    return has_notes ? this.withOrderReturnLock(data.order_id, transaction, run) : run();
+  }
+
   /**
    * refund.completed: Debit Revenue + VAT (reversal), Credit Cash/Bank
    * For 'refund' type: reverse revenue + IVA, credit cash
@@ -8469,7 +8549,7 @@ export class AutoEntryService {
    * el primero no está presente. Esto garantiza que el asiento refleje de
    * dónde sale realmente el dinero, no la intención del operador.
    */
-  async onRefundCompleted(data: {
+  private async postRefundCompleted(data: {
     refund_id: number;
     organization_id: number;
     store_id?: number;
