@@ -34,16 +34,25 @@ export const REOPENED_EMPTIED_ORDER_KEY = 'reopened_emptied_order';
 /** Clave del mismo `payload` con la propina de la venta que se devolvió. */
 export const PREVIOUS_TIP_KEY = 'previous_tip_amount';
 
+type OrderEventsReader = {
+  order_events: { findMany: (args: Prisma.order_eventsFindManyArgs) => Promise<unknown[]> };
+};
+
+/** Evento que abrió la venta actual de una orden que se volvió a usar. */
+export interface SaleReopening {
+  /** `order_events.id`: identifica el asiento de costo de la venta nueva. */
+  id: number;
+  created_at: Date;
+}
+
 /**
- * Inicio de la venta actual de cada orden que se vació y se volvió a usar. Las
- * que solo tuvieron una venta no salen en el mapa.
+ * Reapertura que inició la venta actual de cada orden que se vació y se volvió
+ * a usar. Las que solo tuvieron una venta no salen en el mapa.
  */
-export async function currentSaleStarts(
-  db: {
-    order_events: { findMany: (args: Prisma.order_eventsFindManyArgs) => Promise<unknown[]> };
-  },
+export async function currentSaleReopenings(
+  db: OrderEventsReader,
   order_ids: number[],
-): Promise<Map<number, Date>> {
+): Promise<Map<number, SaleReopening>> {
   if (order_ids.length === 0) return new Map();
   const events = (await db.order_events.findMany({
     where: {
@@ -52,9 +61,47 @@ export async function currentSaleStarts(
       payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
     },
     orderBy: { id: 'asc' },
-    select: { order_id: true, created_at: true },
-  })) as Array<{ order_id: number; created_at: Date }>;
-  return new Map(events.map((event) => [event.order_id, event.created_at]));
+    select: { id: true, order_id: true, created_at: true },
+  })) as Array<SaleReopening & { order_id: number }>;
+  return new Map(
+    events.map(({ order_id, id, created_at }) => [order_id, { id, created_at }]),
+  );
+}
+
+/** Solo la fecha de `currentSaleReopenings`. */
+export async function currentSaleStarts(
+  db: OrderEventsReader,
+  order_ids: number[],
+): Promise<Map<number, Date>> {
+  const reopenings = await currentSaleReopenings(db, order_ids);
+  return new Map([...reopenings].map(([order_id, { created_at }]) => [order_id, created_at]));
+}
+
+/**
+ * ¿El pago es de una venta anterior de la orden? Al volver a usarla, los pagos
+ * recibidos quedan `cancelled`. La fecha de creación no basta: un pago que
+ * estaba pendiente antes de «Modificar» se confirma después en su misma fila y
+ * paga la venta nueva. Uno `cancelled` cuenta por la fecha en que se recibió,
+ * porque también se anula el de una venta nueva que luego se cancela.
+ */
+export function isPreviousSalePayment(
+  payment: { state: string; paid_at?: Date | null; created_at?: Date | null },
+  sale_start: Date,
+): boolean {
+  if (payment.state !== 'cancelled') return false;
+  const received_at = payment.paid_at ?? payment.created_at;
+  return !received_at || received_at < sale_start;
+}
+
+/** Lo contrario de `isPreviousSalePayment`, en SQL. */
+export function currentSalePaymentWhere(sale_start: Date) {
+  return {
+    OR: [
+      { state: { not: 'cancelled' } },
+      { paid_at: { gte: sale_start } },
+      { paid_at: null, created_at: { gte: sale_start } },
+    ],
+  } satisfies Prisma.paymentsWhereInput;
 }
 
 type Money = Prisma.Decimal | number | string | null | undefined;

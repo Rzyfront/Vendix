@@ -12,7 +12,10 @@ import {
   splitWithholdingByRole,
 } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
-import { REOPENED_EMPTIED_ORDER_KEY } from '../../orders/shared/emptied-order.util';
+import {
+  REOPENED_EMPTIED_ORDER_KEY,
+  currentSalePaymentWhere,
+} from '../../orders/shared/emptied-order.util';
 import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
@@ -2241,7 +2244,8 @@ export class AutoEntryService {
    * QUI-1311 — start of the current sale of an order that was emptied and used
    * again; `null` = it only had one sale. An issued invoice blocks reopening,
    * so invoices and credit notes always belong to the current sale: the
-   * collections and returns made before this date never share it with them.
+   * returns made before this date never share it with them. For payments use
+   * `currentSalePaymentWhere`: one created before may be confirmed after.
    */
   private async currentSaleStart(
     order_id: number,
@@ -5277,10 +5281,11 @@ export class AutoEntryService {
     const order_id = invoice.order_id;
 
     // QUI-1311 — lo cobrado en una venta anterior de la orden ya se devolvió:
-    // no reconoce la venta que documenta esta factura.
+    // no reconoce la venta que documenta esta factura. Un pago pendiente desde
+    // antes que se confirmó en la venta actual sí la reconoce.
     const sale_start = await this.currentSaleStart(order_id, db);
     const payments = await db.payments.findMany({
-      where: { order_id, ...(sale_start ? { created_at: { gte: sale_start } } : {}) },
+      where: { order_id, ...(sale_start ? currentSalePaymentWhere(sale_start) : {}) },
       select: { id: true },
     });
     const payment_ids = payments.map((row: any) => row.id);

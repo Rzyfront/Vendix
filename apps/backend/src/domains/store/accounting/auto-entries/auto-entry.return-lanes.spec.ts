@@ -1977,10 +1977,17 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
 describe('Orden que se volvió a usar después de devolverla completa (QUI-1311)', () => {
   const part = (base: number, product = A): Part[] => [{ product, base, tax: 0, type: 'iva' }];
 
+  /** Pago por confirmar (transferencia): su fila nace antes de recibir el dinero. */
+  const pendingPayment = (ctx: Ctx, id: number) =>
+    ctx.t.payments.push({
+      id, order_id: ORDER, state: 'pending', paid_at: null, created_at: ctx.tick(),
+    });
   const posCollect = (ctx: Ctx, id: number, amount: number, invoiced = false) => {
-    if (!ctx.t.payments.some((p) => p.id === id)) {
-      ctx.t.payments.push({ id, order_id: ORDER, created_at: ctx.tick() });
-    }
+    if (!ctx.t.payments.some((p) => p.id === id)) pendingPayment(ctx, id);
+    Object.assign(ctx.t.payments.find((p) => p.id === id)!, {
+      state: 'succeeded',
+      paid_at: ctx.tick(),
+    });
     ctx.post({
       source_type: 'payment.received',
       source_id: id,
@@ -1993,11 +2000,10 @@ describe('Orden que se volvió a usar después de devolverla completa (QUI-1311)
       ],
     });
   };
-  const reopened = async (first = 50000, refund_posted = true) => {
-    const ctx = build();
-    posCollect(ctx, 801, first);
-    if (refund_posted) await ctx.refundOf(31, part(first, B));
-    else ctx.refundRow(31, part(first, B));
+  const reopen = (ctx: Ctx) => {
+    for (const payment of ctx.t.payments) {
+      if (payment.state === 'succeeded') payment.state = 'cancelled';
+    }
     ctx.t.order_events.push({
       id: 9001,
       order_id: ORDER,
@@ -2005,6 +2011,13 @@ describe('Orden que se volvió a usar después de devolverla completa (QUI-1311)
       payload: { reopened_emptied_order: true },
       created_at: ctx.tick(),
     });
+  };
+  const reopened = async (first = 50000, refund_posted = true) => {
+    const ctx = build();
+    posCollect(ctx, 801, first);
+    if (refund_posted) await ctx.refundOf(31, part(first, B));
+    else ctx.refundRow(31, part(first, B));
+    reopen(ctx);
     return ctx;
   };
   const expectClosed = (ctx: Ctx, first: number, second = 80000) => {
@@ -2072,5 +2085,52 @@ describe('Orden que se volvió a usar después de devolverla completa (QUI-1311)
       for (const run of events) await run();
       expectClosed(ctx, 50000);
     }
+  });
+
+  // Pedido en línea por transferencia sin confirmar: se cancela su producto, se
+  // agrega otro de $80.000, se registra la transferencia y luego se factura.
+  for (const pending_before of [false, true]) {
+    it(`pago creado ${pending_before ? 'antes de reabrir y confirmado después' : 'después de reabrir'}: un solo ingreso y sin cartera`, async () => {
+      const ctx = build();
+      if (pending_before) pendingPayment(ctx, 802);
+      reopen(ctx);
+      posCollect(ctx, 802, 80000);
+      await ctx.invoiceOf(10, part(80000));
+      expect(ctx.t.invoices[0].accounting_status).toBe('not_applicable');
+      expect(ctx.balance('413505')).toBe(-80000);
+      expect(ctx.balance('130505') || 0).toBe(0);
+    });
+  }
+
+  it('pago pendiente que sobrevive a una venta anterior cobrada: nota y reembolso cuadran', async () => {
+    for (const note_first of [true, false]) {
+      const ctx = build();
+      pendingPayment(ctx, 802);
+      posCollect(ctx, 801, 50000);
+      await ctx.refundOf(31, part(50000, B));
+      reopen(ctx);
+      posCollect(ctx, 802, 80000);
+      await ctx.invoiceOf(10, part(80000));
+      expect(ctx.balance('413505')).toBe(-130000);
+      expect(ctx.balance('130505') || 0).toBe(0);
+      const events = [
+        () => ctx.noteOf(20, part(80000)),
+        () => ctx.refundOf(32, part(80000)),
+      ];
+      if (!note_first) events.reverse();
+      for (const run of events) await run();
+      expectClosed(ctx, 50000);
+    }
+  });
+
+  it('la venta nueva se cancela antes de que la DIAN acepte la factura: su cobro ya la reconoció', async () => {
+    const ctx = build();
+    pendingPayment(ctx, 802);
+    reopen(ctx);
+    posCollect(ctx, 802, 80000);
+    ctx.t.payments[0].state = 'cancelled';
+    await ctx.invoiceOf(10, part(80000));
+    expect(ctx.balance('413505')).toBe(-80000);
+    expect(ctx.balance('130505') || 0).toBe(0);
   });
 });
