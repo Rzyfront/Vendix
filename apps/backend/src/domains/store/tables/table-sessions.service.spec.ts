@@ -474,6 +474,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
 
         expect(error.errorCode).toBe(code);
         expect(error.getStatus()).toBe(409);
+        expect(error.message).toContain(paid === 100 ? 'ya está pagada' : 'Este pago es de');
         expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
         expect(prismaMock.orders.update).not.toHaveBeenCalled();
         expect(cash).not.toHaveBeenCalled();

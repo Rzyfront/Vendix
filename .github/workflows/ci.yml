@@ -323,6 +323,8 @@ jobs:
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/auth/waiter-address-permissions.spec.ts
+          src/domains/store/addresses/addresses.store-permissions.spec.ts
+          src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
           src/domains/store/imports/architecture.spec.ts
           src/domains/auth/accountant-role.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts

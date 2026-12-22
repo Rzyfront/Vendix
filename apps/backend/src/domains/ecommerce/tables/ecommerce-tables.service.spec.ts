@@ -416,6 +416,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       });
       const method = { id: 1, state: 'enabled', custom_config: { a: 1 }, system_payment_method: { type: 'wompi' } };
       prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue(method) };
+      (service as any).storePaymentMethodsService = { findOne: jest.fn().mockResolvedValue(method) };
       prismaMock.payments = {
         findMany: jest.fn().mockResolvedValue(pending),
         create: jest.fn().mockResolvedValue({ id: 9 }),

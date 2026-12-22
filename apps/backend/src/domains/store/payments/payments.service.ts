@@ -205,6 +205,7 @@ import {
   rejectTableAlreadyCharged,
   rejectTableBalanceChanged,
   staleTableOrderId,
+  tableBalanceChangedText,
 } from '../tables/utils/table-charge-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
@@ -6436,7 +6437,7 @@ export class PaymentsService {
         ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
         : hasPriorPayments && isScalarCharge
     ) {
-      rejectTableBalanceChanged(owedNow);
+      rejectTableBalanceChanged(tableBalanceChangedText(owedNow), owedNow);
     }
 
     // Same multi-tarifa validation as the regular path. `dto.items`
@@ -6650,8 +6651,10 @@ export class PaymentsService {
             Number(session.order.shipping_cost ?? 0)),
       );
       if (Math.abs(repricedDelta) > 0.01) {
+        const owedRepriced = Math.max(0, this.roundMoney(owedNow + repricedDelta));
         rejectTableBalanceChanged(
-          Math.max(0, this.roundMoney(owedNow + repricedDelta)),
+          tableBalanceChangedText(owedRepriced),
+          owedRepriced,
           session.order_id,
         );
       }
@@ -8236,6 +8239,11 @@ export class PaymentsService {
                   id: existingOrder.shipping_address_id,
                   store_id: dtoStoreId,
                   user_id: null,
+                  // Solo una entrega de venta: las direcciones de la propia
+                  // tienda tampoco tienen dueño y no se reescriben desde aquí.
+                  organization_id: null,
+                  type: 'shipping',
+                  is_primary: false,
                 },
                 select: { id: true },
               });

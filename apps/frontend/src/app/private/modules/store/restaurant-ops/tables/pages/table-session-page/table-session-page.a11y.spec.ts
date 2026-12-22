@@ -14,7 +14,7 @@ import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ButtonComponent, DialogService, IconComponent, ToastService } from '../../../../../../../shared/components';
-import type { TableSession, TableSessionOrderItem } from '../../interfaces';
+import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '../../interfaces';
 
 /**
  * QUI-1053 — los botones de solo icono de la sesión de mesa deben tener nombre
@@ -203,6 +203,71 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(owing.note).toBeUndefined();
     expect(owing.text).toContain('Falta por cobrar');
     expect(owing.text).toContain('Pago pendiente');
+
+    // QUI-1347: el resumen con saldo, descuento y aviso no pasa de 150 px.
+    fixture.componentInstance.pendingPayments.set([{ id: 1, amount: '4000' } as PaymentPendingView]);
+    fixture.componentInstance.session.update((s) => ({
+      ...s!, order: { ...s!.order!, grand_total: 12345678, discount_amount: 1234567, balance_due: 11345678 },
+    }));
+    const host = fixture.nativeElement as HTMLElement;
+    for (const width of [360, 390, 1280]) {
+      host.style.display = 'block';
+      host.style.width = `${width}px`;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const summary = host.querySelector('.account-summary') as HTMLElement;
+      expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(150);
+      expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
+    }
+  });
+
+  it('QUI-1344: un solo botón «Enviar todos a cocina (n)», sin casillas ni textos de selección', async () => {
+    const pending = (id: number) => ({ ...item(id, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] });
+    await render([pending(1), pending(2), item(3, true)]);
+
+    const [all] = buttons('app-button.fire-all');
+    expect(accessibleName(all)).toBe('Enviar todos a cocina (2)');
+    expect(fixture.nativeElement.querySelector('app-toggle')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toMatch(/seleccionad|Enviar varios/i);
+
+    await render([item(3, true)]);
+    expect(buttons('app-button.fire-all').length).toBe(0);
+  });
+
+  it('QUI-1345: el ícono de nota tiene nombre, se marca si hay nota y en mesa cerrada solo sale con nota', async () => {
+    const show = async (informal_notes: string | null, closed_at: string | null) => {
+      fixture.componentInstance.session.set({ ...session([]), informal_notes, closed_at });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      return fixture.nativeElement.querySelector('.note-button') as HTMLButtonElement | null;
+    };
+
+    const empty = await show(null, null);
+    expect(empty?.getAttribute('aria-label')).toBe('Agregar nota a la mesa');
+    expect(empty?.classList).not.toContain('has-note');
+    const marked = await show('Torta', null);
+    expect(marked?.getAttribute('aria-label')).toBe('Ver o editar la nota de la mesa');
+    expect(marked?.classList).toContain('has-note');
+    expect((await show('Torta', '2026-12-22T10:00:00Z'))?.getAttribute('aria-label')).toBe('Ver la nota de la mesa');
+    expect(await show(null, '2026-12-22T10:00:00Z')).toBeNull();
+  });
+
+  it('QUI-1347: el aviso de pagos por confirmar abre su ventana y esta se cierra al no quedar ninguno', async () => {
+    const page = fixture.componentInstance;
+    const notice = () => fixture.nativeElement.querySelector('.pending-payments-notice') as HTMLButtonElement | null;
+    const settle = async () => { fixture.detectChanges(); await fixture.whenStable(); };
+    await render([item(1, true)]);
+    expect(notice()).toBeNull();
+
+    page.pendingPayments.set([{ id: 1, amount: '45000' } as PaymentPendingView]);
+    await settle();
+    expect(notice()?.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 pago por confirmar');
+    notice()?.click();
+    expect(page.isPendingPaymentsOpen()).toBeTrue();
+
+    page.pendingPayments.set([]);
+    await settle();
+    expect(page.isPendingPaymentsOpen()).toBeFalse();
   });
 
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {

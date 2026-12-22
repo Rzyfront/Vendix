@@ -40,11 +40,11 @@ class StaleTableTotalException extends VendixHttpException {
 }
 
 export function rejectTableBalanceChanged(
+  message: string,
   balanceDue: number,
   /** Order whose stored total is outdated (an expired promotion, for example). */
   staleOrderId?: number,
 ): never {
-  const message = `El saldo de la cuenta cambió: falta ${formatTableMoney(balanceDue)} por cobrar. Revisa el monto e intenta de nuevo.`;
   if (staleOrderId != null) {
     throw new StaleTableTotalException(message, balanceDue, staleOrderId);
   }
@@ -52,6 +52,10 @@ export function rejectTableBalanceChanged(
     balance_due: balanceDue,
   });
 }
+
+/** Table charge: what the screen showed is not what the check owes. */
+export const tableBalanceChangedText = (balanceDue: number): string =>
+  `El saldo de la cuenta cambió: falta ${formatTableMoney(balanceDue)} por cobrar. Revisa el monto e intenta de nuevo.`;
 
 /** The order to reprice once the rejected charge rolled back; null otherwise. */
 export const staleTableOrderId = (error: unknown): number | null =>
