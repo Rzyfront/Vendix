@@ -346,7 +346,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     it('pasa solo a «Listos» cuando cocina lo marca listo', () => {
       // Los efectos corren con la detección de cambios, que también dispara ngOnInit.
       Object.assign(kdsSse, { connect: () => {} });
-      Object.assign(api, { listPendingPayments: () => of([]) });
+      Object.assign(api, { listPayments: () => of([]) });
       api.getSession.and.returnValue(new Subject<TableSession>());
       component.session.set(session([kitchenItem(1, 'in_preparation')]));
       kdsSse.tickets.set([{ id: 50, order_id: 30, items: [{ order_item_id: 1, status: 'ready' }] }]);
