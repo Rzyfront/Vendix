@@ -791,7 +791,7 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     describe('«Pago original» con un pago en línea aprobado', () => {
       const payOnline = async (h: Harness) => {
         await h.pay({ store_payment_method_id: WOMPI, amount: 50000, wompi_payment_method: NEQUI });
-        await h.settle('succeeded', h.db().payments.at(-1).id);
+        await h.settle('succeeded', h.db().payments.at(-1).id, { transaction: { id: 'w-1', status: 'APPROVED' } });
       };
       const payCash = (h: Harness) => h.pay({ store_payment_method_id: CASH, amount: 50000 });
 
