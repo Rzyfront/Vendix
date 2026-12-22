@@ -177,7 +177,7 @@
       justify-content: center;
       font-weight: 600;
       font-size: var(--fs-xs);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: rgba(var(--color-primary-rgb), 0.08);
       border: 1.5px solid rgba(var(--color-primary-rgb), 0.2);
       flex-shrink: 0;

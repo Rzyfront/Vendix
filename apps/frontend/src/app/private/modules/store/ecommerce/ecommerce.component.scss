@@ -211,7 +211,7 @@
 
         &::before {
           content: '✓';
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           font-weight: 700;
           flex-shrink: 0;
         }
@@ -560,7 +560,7 @@
 
     &:hover {
       border-color: var(--color-primary);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: var(--color-primary-light);
     }
 

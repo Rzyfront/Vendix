@@ -1344,7 +1344,7 @@ const SUGGESTIONS: readonly string[] = [
       }
 
       :host ::ng-deep .vexi-md a {
-        color: var(--color-primary, #2ecc71);
+        color: var(--vx-primary-text, var(--color-primary, #2ecc71));
         text-decoration: underline;
       }
 

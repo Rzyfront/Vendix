@@ -400,7 +400,7 @@ const FREQUENCY_DESCRIPTORS: Record<
         transition: color 0.2s ease;
       }
       .help-icon:hover {
-        color: var(--color-primary, #7ed7a5);
+        color: var(--vx-primary-text, var(--color-primary, #7ed7a5));
       }
     `,
   ],

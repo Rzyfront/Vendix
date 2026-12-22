@@ -1004,7 +1004,7 @@ export interface GuestOrderSummary {
         width: 44px;
         height: 44px;
         border-radius: var(--radius-md);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-primary-light);
         transition:
           color 0.4s ease,
@@ -1012,7 +1012,7 @@ export interface GuestOrderSummary {
       }
 
       .is-complete .hero-badge {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         background: var(--color-success-light);
       }
 
@@ -1035,7 +1035,7 @@ export interface GuestOrderSummary {
       }
 
       .is-complete .hero-eyebrow {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
 
       .hero-title {
@@ -1070,7 +1070,7 @@ export interface GuestOrderSummary {
       }
 
       .success-banner app-icon {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
         flex-shrink: 0;
       }
 
@@ -1115,7 +1115,7 @@ export interface GuestOrderSummary {
         align-items: center;
         gap: 0.5rem;
         margin-bottom: 0.75rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .section-header h2 {
@@ -1406,7 +1406,7 @@ export interface GuestOrderSummary {
       .receipt-uploading {
         font-size: var(--fs-xs);
         font-weight: var(--fw-semibold);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .guest-receipt-preview-shell {
@@ -1462,7 +1462,7 @@ export interface GuestOrderSummary {
       }
 
       .eta-banner app-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         flex-shrink: 0;
         margin-top: 0.1rem;
       }
@@ -1523,7 +1523,7 @@ export interface GuestOrderSummary {
       }
 
       .total-row.discount {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
       }
 
       .discount-label {
@@ -1989,7 +1989,7 @@ export interface GuestOrderSummary {
       .review-tag {
         font-size: 0.8125rem;
         font-weight: 600;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .review-items {
         list-style: none;

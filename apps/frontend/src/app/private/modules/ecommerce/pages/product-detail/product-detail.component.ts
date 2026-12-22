@@ -974,7 +974,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           color: inherit;
           text-decoration: none;
           &:hover {
-            color: var(--color-primary);
+            color: var(--vx-primary-text, var(--color-primary));
           }
         }
       }
@@ -1088,7 +1088,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
       }
       .brand-name {
         font-size: 0.8rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 700;
         text-transform: uppercase;
       }
@@ -1161,7 +1161,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           padding: 0.2rem 0.5rem;
           border-radius: 999px;
           background: var(--color-success-light);
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-size: var(--fs-xs);
           font-weight: var(--fw-bold);
           line-height: 1;
@@ -1510,7 +1510,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         }
         .rv-verified {
           font-size: 0.65rem;
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
           font-weight: 600;
         }
         .rv-stars {
@@ -1568,7 +1568,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
         .rv-response-label {
           font-size: 0.75rem;
           font-weight: 700;
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           display: block;
           margin-bottom: 0.25rem;
         }
@@ -1653,7 +1653,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           p {
             margin: 0;
             font-size: 0.875rem;
-            color: var(--color-success);
+            color: var(--vx-success-text, var(--color-success));
           }
         }
         .rv-info {

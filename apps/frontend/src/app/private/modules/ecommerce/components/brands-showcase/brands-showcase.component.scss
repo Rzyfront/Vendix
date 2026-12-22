@@ -77,7 +77,7 @@
     transform: translateY(-2px);
 
     .brand-name {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 }

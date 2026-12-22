@@ -227,7 +227,7 @@
 
     &.has-availability {
         background: color-mix(in srgb, var(--color-primary) 12%, transparent);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 600;
 
         &:hover {

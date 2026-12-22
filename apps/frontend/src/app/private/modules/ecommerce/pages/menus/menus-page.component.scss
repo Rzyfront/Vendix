@@ -49,7 +49,7 @@
   .back-link {
     display: inline-block;
     margin-top: 1rem;
-    color: var(--color-primary, #2f6f4e);
+    color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
     font-weight: 600;
     text-decoration: none;
   }
@@ -329,7 +329,7 @@
 
 ::ng-deep .action-btn:hover {
   background: var(--color-surface) !important;
-  color: var(--color-primary, #2f6f4e) !important;
+  color: var(--vx-primary-text, var(--color-primary, #2f6f4e)) !important;
 }
 
 ::ng-deep .action-btn.active {
@@ -365,7 +365,7 @@
     transform 0.15s ease;
 
   &:hover {
-    color: var(--color-primary, #2f6f4e);
+    color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
     background: var(--color-surface);
     border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
     transform: translateY(-1px) scale(1.02);
@@ -420,7 +420,7 @@
   padding: 0.18rem 0.46rem;
   border-radius: 999px;
   background: rgba(var(--color-primary-rgb, 59, 130, 246), 0.08);
-  color: var(--color-primary, #2f6f4e);
+  color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
   font-size: 10.5px;
   font-weight: var(--fw-semibold, 600);
   line-height: 1.1;
@@ -446,7 +446,7 @@
     color: var(--color-text-primary, #111827);
 
     &.sale-price {
-      color: var(--color-success, #16a34a);
+      color: var(--vx-success-text, var(--color-success, #16a34a));
     }
   }
 
@@ -508,7 +508,7 @@
 .dish-card:focus-within .dish-quick-btn {
   opacity: 1;
   transform: translateY(0);
-  color: var(--color-primary, #2f6f4e);
+  color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
   border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
 }
 

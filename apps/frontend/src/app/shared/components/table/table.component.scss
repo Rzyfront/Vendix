@@ -610,7 +610,7 @@
 
     // Variante primaria — glassmorphism pastel
     &.action-primary {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       background: linear-gradient(
         135deg,
         color-mix(in srgb, var(--color-primary) 8%, var(--color-surface)),
@@ -908,7 +908,7 @@
   }
 
   &.table-action-menu-item-primary {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 
   &.table-action-menu-item-danger {

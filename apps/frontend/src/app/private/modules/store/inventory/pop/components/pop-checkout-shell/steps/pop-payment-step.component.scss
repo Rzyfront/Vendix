@@ -26,7 +26,7 @@
 }
 
 .section-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-title {
@@ -181,7 +181,7 @@
 
   &:hover {
     border-color: var(--color-primary);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 

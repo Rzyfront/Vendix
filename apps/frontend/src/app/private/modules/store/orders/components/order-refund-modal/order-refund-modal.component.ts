@@ -508,7 +508,7 @@ interface RefundItemState {
                   [attr.aria-checked]="includeShipping()"
                   aria-label="Incluir envío proporcional"
                   (click)="toggleShipping()"
-                  class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  class="vx-switch relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                   [ngClass]="includeShipping() ? 'bg-primary' : 'bg-border'"
                 >
                   <span

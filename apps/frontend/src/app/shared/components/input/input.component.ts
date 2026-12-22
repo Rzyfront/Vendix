@@ -246,7 +246,7 @@ export type InputSize = 'sm' | 'md' | 'lg';
       }
 
       .help-icon:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
     `,
   ],

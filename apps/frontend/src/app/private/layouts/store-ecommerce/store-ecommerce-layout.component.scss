@@ -19,7 +19,7 @@
   display: flex;
   align-items: center;
   font-size: var(--fs-sm);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   // Sticky bajo el header (60px, z-20): el banner acompaña al hacer scroll.
   position: sticky;
   top: 60px;
@@ -29,7 +29,7 @@
   &--open-tab {
     background: rgba(var(--color-success-500-rgb), 0.08);
     border-bottom-color: rgba(var(--color-success-500-rgb), 0.18);
-    color: var(--color-success);
+    color: var(--vx-success-text, var(--color-success));
   }
 
   &--require-staff {
@@ -84,7 +84,7 @@
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
     background: rgba(var(--color-info-500-rgb), 0.12);
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     flex-shrink: 0;
     overflow: hidden;
 
@@ -95,7 +95,7 @@
 
     &[data-status='listo'] {
       background: rgba(var(--color-success-500-rgb), 0.16);
-      color: var(--color-success);
+      color: var(--vx-success-text, var(--color-success));
     }
 
     &[data-status='en-preparación'] {
@@ -287,7 +287,7 @@
     color: var(--color-text-primary);
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -622,7 +622,7 @@
     transition: background-color 0.18s ease;
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       flex-shrink: 0;
     }
 
@@ -831,7 +831,7 @@
   &--ok {
     background: rgba(var(--color-success-500-rgb), 0.1);
     border: 1px solid rgba(var(--color-success-500-rgb), 0.32);
-    color: var(--color-success);
+    color: var(--vx-success-text, var(--color-success));
   }
 
   &--pending {
@@ -866,7 +866,7 @@
   transition: background-color 0.18s ease;
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     flex-shrink: 0;
   }
 
@@ -1007,10 +1007,10 @@
       display: flex;
       align-items: center;
       gap: 0.5rem;
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
 
       .logo-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .logo-text {
@@ -1063,7 +1063,7 @@
 
     &:hover {
       background: rgba(0, 0, 0, 0.05);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -1177,7 +1177,7 @@
 
     &.shake-animation {
       animation: shake 0.5s cubic-bezier(.36, .07, .19, .97) both;
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -1219,7 +1219,7 @@
       }
 
       app-icon {
-        color: var(--color-success); // Success color
+        color: var(--vx-success-text, var(--color-success)); // Success color
       }
     }
   }
@@ -1405,7 +1405,7 @@
     &:hover {
       background: var(--color-background);
       border-color: var(--color-primary);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     .user-name {
@@ -1457,11 +1457,11 @@
 
       &:hover {
         background-color: var(--color-neutral-100); // Gris claro
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         padding-left: 1.5rem;
 
         app-icon {
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
           transform: scale(1.1);
         }
       }
@@ -1599,7 +1599,7 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .user-details {
@@ -1687,7 +1687,7 @@
     &:hover,
     &.active {
       background: var(--color-background);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     &.logout-link {
@@ -1772,7 +1772,7 @@
       transition: color var(--transition-fast);
 
       &:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
     }
 
@@ -1793,7 +1793,7 @@
 
       &:hover,
       &:focus-visible {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
     }
   }
@@ -1810,7 +1810,7 @@
       color: inherit;
 
       &:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
     }
 
@@ -1878,7 +1878,7 @@
         text-decoration: none;
 
         &:hover {
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
         }
       }
     }

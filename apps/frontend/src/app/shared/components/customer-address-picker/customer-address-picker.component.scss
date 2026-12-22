@@ -135,7 +135,7 @@
     padding: 0;
     margin: 4px 0 0 32px;
     font-size: 13px;
-    color: var(--color-primary, #2f6f4e);
+    color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
     cursor: pointer;
     text-decoration: none;
     font-weight: 500;

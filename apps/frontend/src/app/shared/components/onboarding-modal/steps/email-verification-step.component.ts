@@ -69,7 +69,7 @@ import { interval } from 'rxjs';
       }
 
       .email-main-icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .email-title {
@@ -242,7 +242,7 @@ import { interval } from 'rxjs';
       .action-btn-outline {
         background: transparent;
         border: 2px solid rgba(var(--color-primary-rgb, 99, 211, 166), 0.4);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .action-btn-outline:hover:not(:disabled) {

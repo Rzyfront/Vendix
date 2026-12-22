@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterOutlet } from '@angular/router';
+import { trackKeyboardModality } from './core/utils/keyboard-modality.util';
 import { trackMarketingSurface } from './core/utils/marketing-surface.util';
 import { ConfigFacade } from './core/store/config';
 import { RouteManagerService } from './core/services/route-manager.service';
@@ -115,6 +116,7 @@ export class AppComponent {
 
   constructor() {
     trackMarketingSurface();
+    if (this.isBrowser) trackKeyboardModality();
     // QUI-1332: antes de la primera navegación, para atender también una pantalla que no cargue.
     if (this.isBrowser) inject(AppUpdateService).start();
 

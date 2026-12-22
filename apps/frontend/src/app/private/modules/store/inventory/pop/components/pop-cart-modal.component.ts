@@ -784,7 +784,7 @@ import {
 
       .lot-btn:hover {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .item-lot.lot-configured {

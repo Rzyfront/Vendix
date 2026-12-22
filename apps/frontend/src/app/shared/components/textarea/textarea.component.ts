@@ -126,7 +126,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
     }
 
     .help-icon:hover {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     @media (prefers-reduced-motion: reduce) {

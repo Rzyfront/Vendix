@@ -186,7 +186,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
       .view-order-btn:hover:not(:disabled) {
         background: var(--color-primary-light);
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .view-order-btn:active:not(:disabled) {

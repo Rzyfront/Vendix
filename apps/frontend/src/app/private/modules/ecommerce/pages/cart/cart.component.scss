@@ -196,7 +196,7 @@
     color: var(--color-text-secondary);
 
     .free {
-        color: var(--color-success);
+        color: var(--vx-success-text, var(--color-success));
     }
 
     &.total {

@@ -56,7 +56,7 @@
 
 .edit-btn:hover {
   border-color: var(--color-primary, #16a34a);
-  color: var(--color-primary, #16a34a);
+  color: var(--vx-primary-text, var(--color-primary, #16a34a));
 }
 
 .edit-mode {

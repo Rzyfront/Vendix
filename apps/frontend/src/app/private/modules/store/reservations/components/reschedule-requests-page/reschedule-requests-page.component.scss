@@ -29,7 +29,7 @@
   transition: color 120ms ease-out;
 
   &:hover {
-    color: var(--color-primary, #6366f1);
+    color: var(--vx-primary-text, var(--color-primary, #6366f1));
   }
 }
 
@@ -65,7 +65,7 @@
   color: var(--color-text-primary, #111827);
 
   app-icon {
-    color: var(--color-primary, #6366f1);
+    color: var(--vx-primary-text, var(--color-primary, #6366f1));
   }
 
   h1 {
@@ -203,7 +203,7 @@
     color: var(--color-text-secondary, #6b7280);
   }
   .provider {
-    color: var(--color-primary, #6366f1);
+    color: var(--vx-primary-text, var(--color-primary, #6366f1));
     font-weight: 600;
   }
 }
@@ -246,7 +246,7 @@
 }
 
 .slot-requested {
-  color: var(--color-primary, #6366f1);
+  color: var(--vx-primary-text, var(--color-primary, #6366f1));
   font-weight: 700;
 }
 
@@ -439,10 +439,10 @@ textarea {
     color: var(--color-text-primary, #111827);
   }
   &.active {
-    color: var(--color-primary, #6366f1);
+    color: var(--vx-primary-text, var(--color-primary, #6366f1));
     border-bottom-color: var(--color-primary, #6366f1);
     app-icon {
-      color: var(--color-primary, #6366f1);
+      color: var(--vx-primary-text, var(--color-primary, #6366f1));
     }
   }
 }
@@ -593,7 +593,7 @@ textarea {
 }
 
 .slot-requested {
-  color: var(--color-primary, #6366f1);
+  color: var(--vx-primary-text, var(--color-primary, #6366f1));
   font-weight: 700;
 }
 

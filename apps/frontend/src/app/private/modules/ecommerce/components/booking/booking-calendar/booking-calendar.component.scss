@@ -122,7 +122,7 @@
 // Verde + check (regla skill vendix-ui-ux §6 — color + ícono)
 .cal-cell--available {
   background: var(--color-success-soft, rgba(16, 185, 129, 0.08));
-  color: var(--color-success, #059669);
+  color: var(--vx-success-text, var(--color-success, #059669));
   border-color: var(--color-success, #10b981);
 
   &:hover {

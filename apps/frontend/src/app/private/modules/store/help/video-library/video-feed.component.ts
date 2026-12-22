@@ -257,7 +257,7 @@ import { VideoShareModalComponent } from './components/video-share-modal/video-s
 
       .category-chip:hover {
         border-color: var(--color-primary, #3b82f6);
-        color: var(--color-primary, #3b82f6);
+        color: var(--vx-primary-text, var(--color-primary, #3b82f6));
       }
 
       .category-chip.active {

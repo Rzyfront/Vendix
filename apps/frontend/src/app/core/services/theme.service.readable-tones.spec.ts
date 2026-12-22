@@ -172,6 +172,51 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
       expect(getComputedStyle(tab).boxShadow).not.toContain('0px 0px 0px 2px');
     });
 
+    for (const mode of ['light', 'dark'] as const) {
+      it(`${mode}: ni campos, ni botones, ni tarjetas dibujan un borde sólido`, () => {
+        service.applyMode(mode, false);
+        const page =
+          '<input class="vx-field border border-border"><button class="border border-border"></button>' +
+          '<div class="bg-surface border border-border rounded-xl"></div>' +
+          '<div class="border-b border-border"></div><button class="vx-switch"><span></span></button>';
+        host.innerHTML = page;
+        const shape = () =>
+          Array.from(host.children).map((element) => ({
+            border: getComputedStyle(element).borderBottomColor,
+            size: (element as HTMLElement).offsetHeight,
+          }));
+        const on = shape();
+        const shadows = Array.from(host.children).map((e) => getComputedStyle(e).boxShadow);
+        root.setAttribute('data-ui-volume', 'off');
+        const off = shape();
+        root.removeAttribute('data-ui-volume');
+
+        const clear = 'rgba(0, 0, 0, 0)';
+        on.forEach(({ border, size }, index) => {
+          expect([off[index].border, clear]).toContain(border);
+          expect(size).toBe(off[index].size);
+        });
+        expect(on[0].border).toBe(clear);
+        expect(on[3].border).toBe(clear);
+        shadows.forEach((shadow) => {
+          expect(shadow).not.toBe('none');
+          expect(shadow).not.toMatch(/0px 0px 0px [1-9]/);
+        });
+      });
+    }
+
+    it('el interruptor hecho con casilla lleva raya apagado y visto encendido', () => {
+      host.innerHTML =
+        '<label><input type="checkbox"><span class="vx-track" style="position:relative;display:block"></span></label>';
+      const box = host.querySelector('input') as HTMLInputElement;
+      const mark = () =>
+        getComputedStyle(host.querySelector('.vx-track') as Element, '::after').borderRightWidth;
+
+      expect(mark()).toBe('0px');
+      box.checked = true;
+      expect(mark()).toBe('2px');
+    });
+
     it('el gris de apoyo cede ante una regla del peso de `hover:text-*`', () => {
       // `.clase:hover` pesa lo mismo que dos clases; el hover real no se puede simular.
       host.innerHTML =

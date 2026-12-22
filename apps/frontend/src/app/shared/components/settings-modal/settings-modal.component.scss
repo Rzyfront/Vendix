@@ -18,7 +18,7 @@
   margin-bottom: 1.25rem;
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
   }
 }
 
@@ -61,7 +61,7 @@
     background: var(--color-primary-light);
 
     app-icon {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
   }
 
@@ -133,7 +133,7 @@
 
     app-icon,
     span {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-weight: var(--fw-bold);
     }
   }
@@ -310,7 +310,7 @@
     }
 
     span {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-weight: var(--fw-bold);
     }
   }

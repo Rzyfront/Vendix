@@ -108,7 +108,7 @@ export const FISCAL_CRITICAL_DETAIL =
         align-items: center;
         gap: 0.35rem;
         min-height: 2.5rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: 600;
         font-size: 0.85rem;
         text-decoration: none;

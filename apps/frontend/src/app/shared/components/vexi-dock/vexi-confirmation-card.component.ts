@@ -215,7 +215,7 @@ interface DiffRow {
         flex-shrink: 0;
         border-radius: 8px;
         background: rgba(var(--color-primary-rgb, 46, 204, 113), 0.14);
-        color: var(--color-primary, #2ecc71);
+        color: var(--vx-primary-text, var(--color-primary, #2ecc71));
       }
 
       .vexi-card--warning .vexi-card__badge {
@@ -305,7 +305,7 @@ interface DiffRow {
 
       .vexi-row__to {
         font-weight: 600;
-        color: var(--color-primary, #2ecc71);
+        color: var(--vx-primary-text, var(--color-primary, #2ecc71));
         overflow-wrap: anywhere;
       }
 

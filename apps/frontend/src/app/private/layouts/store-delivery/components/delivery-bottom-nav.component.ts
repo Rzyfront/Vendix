@@ -130,7 +130,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
       }
 
       .nav-tab.active {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.1);
         border-radius: var(--radius-md);
       }

@@ -179,18 +179,21 @@ export type ButtonIconPosition = 'left' | 'right';
          icono proyectado hereda currentColor y cambia con el texto. Quien pase
          utilidades con !important en customClasses conserva su look. */
       .btn-outline-border {
+        --btn-outline-rgb: var(--color-primary-rgb);
         --btn-outline-fill: var(--color-primary);
         --btn-outline-text: var(--vx-primary-text, var(--color-primary));
         --btn-outline-on: var(--color-text-on-primary);
       }
 
       .btn-outline-secondary-border {
+        --btn-outline-rgb: var(--color-secondary-rgb);
         --btn-outline-fill: var(--color-secondary);
         --btn-outline-text: var(--vx-secondary-text, var(--color-secondary));
         --btn-outline-on: var(--vx-on-secondary, var(--color-text-on-primary));
       }
 
       .btn-outline-danger-border {
+        --btn-outline-rgb: var(--vx-danger-line-rgb, var(--color-destructive-rgb));
         --btn-outline-fill: var(--vx-danger-fill, var(--color-destructive));
         --btn-outline-text: var(--vx-danger-text, var(--color-destructive));
         --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
@@ -198,12 +201,14 @@ export type ButtonIconPosition = 'left' | 'right';
 
       /* Naranja claro: el blanco no llega a contraste legible, va texto oscuro. */
       .btn-outline-warning-border {
+        --btn-outline-rgb: var(--color-warning-rgb);
         --btn-outline-fill: var(--color-warning);
         --btn-outline-text: var(--vx-warning-text, var(--color-warning));
         --btn-outline-on: var(--color-text-on-warning, #1c1917);
       }
 
       .btn-outline-success-border {
+        --btn-outline-rgb: var(--color-success-rgb);
         --btn-outline-fill: var(--vx-success-fill, var(--color-success));
         --btn-outline-text: var(--vx-success-text, var(--color-success));
         --btn-outline-on: var(--vx-on-semantic, var(--color-text-on-primary));
@@ -213,7 +218,7 @@ export type ButtonIconPosition = 'left' | 'right';
          transparente y fijarlo aquí pisaría un bg-* legítimo de customClasses
          (p. ej. los botones de icono de toolbar con bg-surface). */
       .btn-outline-fill {
-        border: 1px solid color-mix(in srgb, var(--btn-outline-text) var(--vx-tone-mix, 50%), transparent);
+        border: 1px solid rgba(var(--btn-outline-rgb), 0.5);
       }
 
       .btn-outline-fill:hover:not(:disabled) {

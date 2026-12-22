@@ -54,7 +54,7 @@
 
     &.active {
         background: var(--color-surface, #fff);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
         font-weight: 600;
     }
@@ -135,7 +135,7 @@
   height: 36px;
   border-radius: 8px;
   background: var(--color-primary-soft, rgba(99, 102, 241, 0.08));
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   flex-shrink: 0;
 }
 
@@ -168,7 +168,7 @@
   position: absolute;
   top: 8px;
   right: 8px;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   opacity: 0;
   transform: scale(0.6);
   transition: opacity 120ms ease-out, transform 120ms ease-out;
@@ -248,7 +248,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   background: var(--color-primary-soft, rgba(99, 102, 241, 0.08));
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -270,7 +270,7 @@
   top: 50%;
   right: 10px;
   transform: translateY(-50%);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 // Empty state
@@ -293,7 +293,7 @@
   border-radius: 8px;
   border: 1px dashed var(--color-border);
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -402,7 +402,7 @@
   background: var(--color-background);
 
   app-icon {
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     margin-top: 2px;
   }
 }

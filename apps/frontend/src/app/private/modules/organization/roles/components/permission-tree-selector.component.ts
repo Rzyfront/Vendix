@@ -216,7 +216,7 @@ import {
 
     .domain-chip:hover {
       border-color: var(--color-primary);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     .domain-chip.active {

@@ -230,7 +230,7 @@
     min-height: 44px;
 
     &.reschedule {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         border-color: color-mix(in srgb, var(--color-primary) 30%, transparent);
 
         &:hover {
