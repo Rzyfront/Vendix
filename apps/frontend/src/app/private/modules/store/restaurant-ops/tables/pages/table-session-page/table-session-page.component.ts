@@ -1272,9 +1272,9 @@ export class TableSessionPageComponent implements OnInit {
   }
 
   /**
-   * ¿El plato se demora? La misma regla de Cocina, plato por plato. El tiempo de
-   * preparación llega en los tickets de cocina en vivo; sin él no se avisa: un
-   * plato lento marcado con el tiempo por defecto sería un falso aviso.
+   * ¿El plato se demora? La misma regla de Cocina, plato por plato: sin tiempo de
+   * preparación configurado cuenta 10 minutos, igual que allá. El dato llega en
+   * los tickets de cocina en vivo; mientras no llegue el ticket, no se avisa.
    */
   private isLate(item: TableSessionOrderItem, status: KitchenTicketItemRefStatus): boolean {
     if (!isCounting(status)) return false;

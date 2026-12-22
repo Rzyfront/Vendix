@@ -346,8 +346,8 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.groupedItems()[0].phase).toBe('to_deliver');
     });
 
-    it('destaca el tiempo con la regla de Cocina, por plato, y no avisa sin conocer la preparación', () => {
-      const ticket = (minutes: number, status = 'in_preparation') => [{
+    it('destaca el tiempo con la regla de Cocina, por plato, y no avisa sin el ticket en vivo', () => {
+      const ticket = (minutes: number | null, status = 'in_preparation') => [{
         id: 50, order_id: 30, status, fired_at: new Date(NOW - 20 * 60_000 - 1000).toISOString(),
         items: [
           { order_item_id: 1, status, product: { preparation_time_minutes: minutes } },
@@ -365,6 +365,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(late?.ticketNumber).toBe(12);
       expect(late?.elapsed).toBe('20 min');
       expect(lineOf(kitchenItem(1, 'ready', 20)).view.status?.late).toBeFalse();
+      // Sin tiempo configurado cuenta 10 minutos, como en Cocina.
+      kdsSse.tickets.set(ticket(null));
+      expect(lineOf(row).view.status?.late).toBeTrue();
     });
 
     it('conserva adiciones, nota, para llevar y promoción', () => {

@@ -6,6 +6,8 @@
 :host {
   --line-soft: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
   --line-touch: var(--ui-touch-min, 0px);
+  /* Los íconos miden 2.25rem: la separación completa la zona táctil sin que se encimen. */
+  --line-actions-gap: max(0.5rem, calc(var(--line-touch) - 2.25rem));
 
   display: block;
   /* El ancho útil depende del menú lateral y de la ventana, no de la pantalla. */
@@ -234,7 +236,7 @@ p {
   grid-area: actions;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem;
+  gap: var(--line-actions-gap);
 }
 
 .line__action,
@@ -385,6 +387,6 @@ p {
 
   /* Reserva acción + nota + eliminar: el precio cae en la misma columna. */
   .line:not(.is-inline) .line__actions {
-    min-width: 15rem;
+    min-width: calc(14rem + 2 * var(--line-actions-gap));
   }
 }
