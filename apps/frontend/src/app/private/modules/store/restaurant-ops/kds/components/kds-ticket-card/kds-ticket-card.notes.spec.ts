@@ -44,7 +44,6 @@ describe('KdsTicketCardComponent — notas siempre visibles', () => {
     });
     const fixture = TestBed.createComponent(KdsTicketCardComponent);
     fixture.componentRef.setInput('ticket', t);
-    fixture.componentRef.setInput('now', Date.parse('2026-12-03T13:05:00Z'));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }

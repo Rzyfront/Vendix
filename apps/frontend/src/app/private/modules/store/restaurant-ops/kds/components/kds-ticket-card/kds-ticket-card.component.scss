@@ -11,9 +11,8 @@
   background: var(--color-card, #ffffff);
   border: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
   border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: box-shadow 200ms ease, transform 200ms ease,
-    border-color 200ms ease;
+  // QUI-1329 — sin sombra difusa ni transiciones: en tablets con poca memoria
+  // cada una obliga a repintar o a crear capas mientras se desplaza.
 
   // Restaurant Suite — Fase K Gap 5: --warning is the amber tier
   // reached when `elapsed >= smallest preparation_time_minutes`.
@@ -21,25 +20,28 @@
   &--urgent,
   &--warning {
     border-color: rgba(234, 88, 12, 0.55);
-    box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.25),
-      0 4px 12px rgba(234, 88, 12, 0.15);
+    box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.25);
   }
 
   // Restaurant Suite — Fase K Gap 5: --danger is the red tier
   // reached 5 minutes after the warning threshold.
   &--danger {
     border-color: rgba(220, 38, 38, 0.7);
-    box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.3),
-      0 4px 14px rgba(220, 38, 38, 0.18);
+    box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.3);
+  }
+
+  // Atenuadas con color y no con `opacity`: la transparencia de la tarjeta
+  // entera se compone aparte y gasta memoria de video.
+  &--delivered,
+  &--cancelled {
+    --color-text-primary: var(--color-text-secondary, #4b5563);
   }
 
   &--delivered {
-    opacity: 0.7;
     background: rgba(34, 197, 94, 0.04);
   }
 
   &--cancelled {
-    opacity: 0.55;
     background: rgba(239, 68, 68, 0.04);
     text-decoration: line-through;
   }
@@ -110,9 +112,10 @@
 
 .kds-card__row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
 }
 
 /* Emphasize the status badge while the dish is actively being cooked. */
@@ -132,27 +135,6 @@
   font-weight: 600;
   color: var(--color-primary, #2ecc71);
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
-}
-
-.kds-card__elapsed {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-variant-numeric: tabular-nums;
-  font-size: 0.75rem;
-  color: var(--color-text-secondary, #4b5563);
-  font-weight: 600;
-
-  // Restaurant Suite — Fase K Gap 5: --warning (amber) and
-  // --danger (red) modifiers for the elapsed-time label. --urgent
-  // remains as a backward-compat alias for --warning.
-  &--urgent,
-  &--warning {
-    color: var(--color-warning, #ea580c);
-  }
-  &--danger {
-    color: var(--color-error, #dc2626);
-  }
 }
 
 .kds-card__items {

@@ -18,7 +18,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
   let voice: KdsVoiceService;
   let preferences: KdsVoicePreferencesService;
   let settings: ReturnType<typeof signal<any>>;
-  let player: { isSupported: jasmine.Spy; unlock: jasmine.Spy; play: jasmine.Spy; stop: jasmine.Spy };
+  let player: { isSupported: jasmine.Spy; unlock: jasmine.Spy; play: jasmine.Spy; stop: jasmine.Spy; release: jasmine.Spy };
   let browserSpeech: {
     supported: ReturnType<typeof signal<boolean>>;
     voicesLoaded: ReturnType<typeof signal<boolean>>;
@@ -101,6 +101,7 @@ describe('KdsVoiceService (QUI-1272)', () => {
       unlock: jasmine.createSpy().and.resolveTo(true),
       play: jasmine.createSpy().and.callFake(() => new Promise<void>((r) => (finishPlaying = r))),
       stop: jasmine.createSpy(),
+      release: jasmine.createSpy('release'),
     };
     browserSpeech = {
       supported: signal(true),

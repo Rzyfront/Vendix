@@ -26,6 +26,7 @@ import {
   ResendOrderItemsDto,
   KitchenTicketQueryDto,
   KdsSnapshotQueryDto,
+  KitchenTicketLookupQueryDto,
   CancelKitchenTicketDto,
   ClaimKitchenTicketPrintDto,
 } from './dto';
@@ -185,6 +186,17 @@ export class KitchenFireController {
     }
   }
 
+  /**
+   * QUI-1329 — tickets completos por id. El tablero solo guarda los entregados
+   * y cancelados recientes; con «Ver más» (o un enlace directo) pide los demás.
+   */
+  @Get('tickets/lookup')
+  @Permissions('store:kitchen_fire:read')
+  async lookupTickets(@Query() query: KitchenTicketLookupQueryDto) {
+    const tickets = await this.kitchenFireService.findTicketsByIds(query.ids);
+    return this.responseService.success(tickets, 'Tickets de cocina obtenidos');
+  }
+
   // ------------------------------------------------------------ snapshot REST
   /**
    * Explicit REST snapshot of active tickets. Used by the KDS page on
@@ -198,12 +210,14 @@ export class KitchenFireController {
     try {
       const snap = await this.kitchenFireService.getActiveTicketsSnapshot(
         query.windowMinutes,
+        query.closedLimit,
       );
       return this.responseService.success(
         {
           tickets: snap.data,
           total: snap.total,
           server_ts: snap.server_ts,
+          ...(snap.closed && { closed: snap.closed }),
           window_minutes: query.windowMinutes ?? 120,
         },
         'Snapshot de tickets activos',
@@ -259,6 +273,11 @@ export class KitchenFireController {
     const windowMinutes = Number.isFinite(rawWindow)
       ? Math.min(Math.max(Math.trunc(rawWindow), 5), 720)
       : 120;
+    // QUI-1329 — crudo por el mismo motivo que `windowMinutes`.
+    const rawClosed = Number(req.query.closedLimit ?? NaN);
+    const closedLimit = Number.isFinite(rawClosed)
+      ? Math.min(Math.max(Math.trunc(rawClosed), 0), 200)
+      : undefined;
 
     req.on('close', () => {
       this.sseService.unsubscribe(store_id);
@@ -270,7 +289,7 @@ export class KitchenFireController {
     const snapshot$ = defer(() =>
       from(
         RequestContextService.run(requestContext, () =>
-          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes),
+          this.kitchenFireService.getActiveTicketsSnapshot(windowMinutes, closedLimit),
         )
           .then(
             (snap) =>
@@ -280,6 +299,7 @@ export class KitchenFireController {
                   tickets: snap.data,
                   total: snap.total,
                   server_ts: snap.server_ts,
+                  ...(snap.closed && { closed: snap.closed }),
                   window_minutes: windowMinutes,
                 }),
               }) as MessageEvent,

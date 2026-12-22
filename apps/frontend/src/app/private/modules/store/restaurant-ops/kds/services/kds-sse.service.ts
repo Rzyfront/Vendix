@@ -9,10 +9,20 @@ import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../../core/services/stream-ticket.service';
 import {
+  KdsClosedTicketRef,
   KdsEvent,
   KitchenTicket,
-  KitchenTicketStatus,
 } from '../interfaces';
+import {
+  closedKey,
+  isClosed,
+  KDS_CLOSED_RECENT,
+  newestFirst,
+  pruneClosed,
+  toClosedRef,
+  toTime,
+} from '../utils/kds-closed-tickets.util';
+import { KdsClockService } from './kds-clock.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /**
@@ -51,6 +61,8 @@ export const KDS_POLLING_INTERVAL_MS = 10_000;
  * refrescar la página o pulsar "Reconectar".
  */
 export const KDS_RECONNECT_WINDOW_MS = 5 * 60_000;
+/** Lo traído con «Ver más» se suelta solo tras este tiempo sin volver a pedir. */
+export const KDS_CLOSED_EXPANDED_MS = 10 * 60_000;
 
 /**
  * KDS SSE service — wraps the browser's EventSource with explicit
@@ -71,7 +83,8 @@ export const KDS_RECONNECT_WINDOW_MS = 5 * 60_000;
  *    without any visibility. Instead we re-create the source ourselves
  *    with explicit backoff so the UI can show a counter.
  *  - The "snapshot" event from the server REPLACES the local tickets
- *    array; "ticket.*" events UPSERT or REMOVE by id.
+ *    array; "ticket.*" events UPSERT by id. Old closed tickets leave memory
+ *    (`pruneClosed`), active ones never do.
  */
 @Injectable({ providedIn: 'root' })
 export class KdsSseService {
@@ -93,8 +106,19 @@ export class KdsSseService {
   private reconnectStartedAt: number | null = null;
   private destroyed = false;
 
-  /** All tickets the KDS currently knows about, keyed by id. */
+  private readonly clock = inject(KdsClockService);
+  /** Límite ampliado con «Ver más», por estación y estado. */
+  private readonly closedLimits = new Map<string, number>();
+  private collapseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Tickets completos en memoria, en orden de llegada: TODOS los pendientes, en
+   * preparación y listos, y solo los entregados y cancelados recientes
+   * (QUI-1329). El resto del día está en `closed`, sin su contenido.
+   */
   readonly tickets = signal<KitchenTicket[]>([]);
+  /** Índice de todos los entregados y cancelados del día, por id. */
+  readonly closed = signal<ReadonlyMap<number, KdsClosedTicketRef>>(new Map());
   readonly connectionState = signal<KdsConnectionState>('idle');
   readonly lastEvent = signal<KdsEvent | null>(null);
   readonly lastError = signal<string | null>(null);
@@ -153,6 +177,7 @@ export class KdsSseService {
     this.generation += 1;
     this.clearReconnectTimer();
     this.stopPollingInternal();
+    this.collapseClosed();
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
@@ -170,6 +195,7 @@ export class KdsSseService {
     this.reconnectStartedAt = null;
     this.consecutiveFailures.set(0);
     this.tickets.set([]);
+    this.closed.set(new Map());
     this.lastError.set(null);
     this.lastReconnect.set(null);
     this.hasSnapshot.set(false);
@@ -182,8 +208,43 @@ export class KdsSseService {
    * `snapshot` del SSE). Útil para que el botón "Refrescar" del board
    * fuerce la sincronización sin tocar la conexión SSE.
    */
-  applySnapshot(tickets: KitchenTicket[]): void {
-    this.tickets.set(tickets ?? []);
+  applySnapshot(
+    tickets: KitchenTicket[],
+    meta: { closed?: KdsClosedTicketRef[]; server_ts?: number } = {},
+  ): void {
+    const next = new Map((tickets ?? []).map((t) => [t.id, t]));
+    const closed = new Map(
+      // Un servidor sin el índice (versión anterior) manda el día completo.
+      (meta.closed ?? [...next.values()].filter(isClosed).map(toClosedRef)).map((ref) => [
+        ref.id,
+        ref,
+      ]),
+    );
+    // El índice y los tickets son dos lecturas: manda el ticket completo.
+    for (const ticket of next.values()) {
+      if (isClosed(ticket)) closed.set(ticket.id, toClosedRef(ticket));
+      else closed.delete(ticket.id);
+    }
+    for (const current of this.tickets()) {
+      const seen = next.get(current.id) ?? closed.get(current.id);
+      const time = toTime(current.updated_at);
+      // La foto pudo salir del servidor antes que un evento ya aplicado: lo más
+      // nuevo gana, y un ticket creado mientras viajaba no se pierde.
+      const isNewer = seen
+        ? time > toTime(seen.updated_at)
+        : meta.server_ts != null && time >= meta.server_ts;
+      if (isNewer) {
+        next.set(current.id, current);
+        if (isClosed(current)) closed.set(current.id, toClosedRef(current));
+        else closed.delete(current.id);
+      } else if (seen && !next.has(current.id) && current.status === seen.status) {
+        // Página ya traída con «Ver más»: sigue vigente.
+        next.set(current.id, current);
+      }
+    }
+    this.clock.syncWithServer(meta.server_ts);
+    this.closed.set(closed);
+    this.tickets.set(pruneClosed([...next.values()], this.closedLimits));
     this.hasSnapshot.set(true);
     this.snapshotVersion.update((v) => v + 1);
   }
@@ -191,20 +252,58 @@ export class KdsSseService {
   /** A successful mutation response is a full server-confirmed ticket too. */
   reconcileConfirmedTicket(ticket: KitchenTicket): void {
     if (!ticket || !Number.isInteger(ticket.id)) return;
-    this.tickets.update((list) => {
-      const index = list.findIndex((current) => current.id === ticket.id);
-      if (index === -1) return [...list, ticket];
-      const current = list[index];
-      const currentTime = current.updated_at == null
-        ? NaN : new Date(current.updated_at).getTime();
-      const incomingTime = ticket.updated_at == null
-        ? NaN : new Date(ticket.updated_at).getTime();
-      if (Number.isFinite(currentTime) && Number.isFinite(incomingTime) &&
-          incomingTime < currentTime) return list;
-      const next = [...list];
-      next[index] = ticket;
+    const list = this.tickets();
+    // Uno que ya salió de memoria se compara contra su índice.
+    const current =
+      list.find((t) => t.id === ticket.id) ?? this.closed().get(ticket.id);
+    if (current && toTime(ticket.updated_at) < toTime(current.updated_at)) return;
+
+    this.closed.update((refs) => {
+      if (!isClosed(ticket) && !refs.has(ticket.id)) return refs;
+      const next = new Map(refs);
+      if (isClosed(ticket)) next.set(ticket.id, toClosedRef(ticket));
+      else next.delete(ticket.id);
       return next;
     });
+    this.tickets.set(
+      pruneClosed([...list.filter((t) => t.id !== ticket.id), ticket], this.closedLimits),
+    );
+  }
+
+  /** «Ver más»: trae del servidor estos cerrados y los deja en memoria. */
+  async loadClosed(ids: number[]): Promise<void> {
+    if (ids.length === 0) return;
+    const loaded = await firstValueFrom(this.ticketsService.getTicketsByIds(ids));
+    if (this.destroyed) return;
+    this.raiseClosedLimits(new Set(ids));
+    for (const ticket of loaded) this.reconcileConfirmedTicket(ticket);
+    if (this.collapseTimer) clearTimeout(this.collapseTimer);
+    this.collapseTimer = setTimeout(() => this.collapseClosed(), KDS_CLOSED_EXPANDED_MS);
+  }
+
+  /** «Ver menos»: vuelve a dejar solo los cerrados recientes (de un estado o de todos). */
+  collapseClosed(status?: KdsClosedTicketRef['status']): void {
+    for (const key of [...this.closedLimits.keys()]) {
+      if (!status || key.endsWith(`:${status}`)) this.closedLimits.delete(key);
+    }
+    if (this.closedLimits.size === 0 && this.collapseTimer) {
+      clearTimeout(this.collapseTimer);
+      this.collapseTimer = null;
+    }
+    this.tickets.update((list) => pruneClosed(list, this.closedLimits));
+  }
+
+  /** Sube el límite de cada columna hasta que quepa el más viejo de los pedidos. */
+  private raiseClosedLimits(ids: ReadonlySet<number>): void {
+    const seen = new Map<string, number>();
+    for (const ref of [...this.closed().values()].sort(newestFirst)) {
+      const key = closedKey(ref);
+      const position = (seen.get(key) ?? 0) + 1;
+      seen.set(key, position);
+      if (ids.has(ref.id) && position > (this.closedLimits.get(key) ?? KDS_CLOSED_RECENT)) {
+        this.closedLimits.set(key, position);
+      }
+    }
   }
 
   /**
@@ -216,9 +315,9 @@ export class KdsSseService {
    */
   async refreshSnapshot(windowMinutes: number = 120): Promise<KitchenTicket[]> {
     const resp = await firstValueFrom(
-      this.ticketsService.getSnapshot(windowMinutes),
+      this.ticketsService.getSnapshot(windowMinutes, KDS_CLOSED_RECENT),
     );
-    this.applySnapshot(resp.tickets);
+    this.applySnapshot(resp.tickets, resp);
     return resp.tickets;
   }
 
@@ -242,7 +341,7 @@ export class KdsSseService {
     try {
       url = await this.streamTicket.streamUrl(
         `${this.apiUrl}${this.basePath}/stream`,
-        { windowMinutes },
+        { windowMinutes, closedLimit: KDS_CLOSED_RECENT },
       );
     } catch (err) {
       if (generation !== this.generation || this.destroyed) return;
@@ -319,20 +418,21 @@ export class KdsSseService {
       this.lastError.set('Malformed SSE payload');
       return;
     }
-    this.lastEvent.set(parsed);
+    // Quienes escuchan `lastEvent` solo miran los `ticket.*`: no se retiene la
+    // foto del día dos veces.
+    this.lastEvent.set(parsed.type === 'snapshot' ? { ...parsed, tickets: [], closed: [] } : parsed);
     this.applyEvent(parsed);
   }
 
   /**
    * Reconcile a single KDS event against the current tickets cache.
    *  - snapshot       → replace whole array
-   *  - ticket.*       → upsert by id; if status is `delivered` or
-   *                     `cancelled` we still keep it (the "Delivered"
-   *                     column needs recent history).
+   *  - ticket.*       → upsert by id (los cerrados viejos salen de memoria).
    */
   private applyEvent(event: KdsEvent): void {
     if (event.type === 'snapshot') {
-      this.applySnapshot(event.tickets);
+      // Un error del servidor llega como foto vacía: no borra lo que ya se ve.
+      if (!event.error) this.applySnapshot(event.tickets, event);
       return;
     }
     // Todos los `ticket.*` (created/started/ready/updated/delivered/

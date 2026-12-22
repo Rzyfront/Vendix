@@ -15514,6 +15514,11 @@ model kitchen_tickets {
   /// Con `auto_printed_at`, dice si cocina tiene la comanda en papel (híbrida)
   /// y debe recibir la hoja de corrección de una cancelación parcial.
   manual_printed_at DateTime?             @db.Timestamp(6)
+  /// QUI-1329 — cuándo pasó a entregado / cancelado. Con `fired_at` y `ready_at`
+  /// dan los tiempos de preparación y entrega. Las fija `kitchenTicketStatusTimes`;
+  /// null en tickets anteriores (no se inventa la hora) o si se deshizo el estado.
+  delivered_at  DateTime?                 @db.Timestamp(6)
+  cancelled_at  DateTime?                 @db.Timestamp(6)
   created_at    DateTime?                 @default(now()) @db.Timestamp(6)
   updated_at    DateTime?                 @default(now()) @db.Timestamp(6)
 

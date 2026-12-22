@@ -70,6 +70,15 @@ export class KdsVoicePlayerService {
     if (this.source === source) this.source = null;
   }
 
+  /**
+   * Al salir del tablero deja de ocupar el audio del equipo. Se suspende en vez
+   * de cerrarse: uno nuevo volvería a pedir un toque en iPad al regresar.
+   */
+  release(): void {
+    this.stop();
+    void this.context?.suspend().catch(() => undefined);
+  }
+
   stop(): void {
     this.turn++;
     try {

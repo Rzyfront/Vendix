@@ -525,6 +525,9 @@ const REQUIRED_COLUMNS = [
   'kitchen_tickets.auto_printed_at',
   // QUI-1333 (20270421100000): impresión manual de la comanda (híbrida).
   'kitchen_tickets.manual_printed_at',
+  // QUI-1329 — tiempos de entrega y cancelación del ticket de cocina
+  'kitchen_tickets.delivered_at',
+  'kitchen_tickets.cancelled_at',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',
