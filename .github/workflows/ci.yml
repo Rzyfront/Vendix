@@ -834,6 +834,7 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
+          src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-dish.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
@@ -864,6 +865,7 @@ jobs:
           src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
+          src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/payroll/employees/employees.service.spec.ts
           src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
@@ -1032,6 +1034,8 @@ jobs:
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
