@@ -22,6 +22,8 @@ const MARGIN_Y = 600;
 const MARGIN_X = 320;
 /** La zona visible se redondea: no hay trabajo por cada píxel de scroll. */
 const STEP = 200;
+/** Separación entre tarjetas (el `padding-bottom` del ítem). */
+const GAP = 8;
 
 interface Viewport {
   near: boolean;
@@ -76,7 +78,7 @@ interface RenderedSlice {
     }
     /* El espacio entre tarjetas va dentro del ítem: su alto medido lo incluye. */
     .kds-list__item {
-      padding-bottom: 0.5rem;
+      padding-bottom: 8px;
     }
   `,
 })
@@ -242,7 +244,8 @@ export class KdsTicketListComponent {
     const edge = Math.max(0, scroller.getBoundingClientRect().top);
     // Con el inicio a la vista no hay nada que conservar: lo nuevo aparece arriba.
     if (!this.leads(scroller, edge / toScreen)) return;
-    const seen = moved.find(({ bottom }) => bottom * toScreen > edge);
+    // La separación no cuenta: una tarjeta de la que solo asoma eso no se ve.
+    const seen = moved.find(({ bottom }) => (bottom - GAP * scale) * toScreen > edge);
     if (seen) scroller.scrollTop += seen.shift * this.zoom();
   }
 

@@ -89,7 +89,12 @@ describe('KdsTicketListComponent', () => {
       const { host, scroller, cards, visible } = await render(zoom);
       scroller.scrollTop = 20_000;
       await frames();
+      // Caso límite: de la tarjeta de encima solo asoma su separación.
+      const next = visible()[1];
+      scroller.scrollTop += next.rect.top - scroller.getBoundingClientRect().top - 4 * zoom;
+      await frames();
       const watched = visible()[0];
+      expect(watched.id).toBe(next.id);
       const mountedAbove = Number(cards()[0].textContent);
       expect(mountedAbove).toBeLessThan(watched.id);
       const moved = () =>
