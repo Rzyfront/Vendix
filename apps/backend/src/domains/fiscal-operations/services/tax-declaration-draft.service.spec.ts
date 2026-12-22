@@ -881,6 +881,67 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     }));
   });
 
+  describe('QUI-1361: venta sin documento electrónico y su devolución', () => {
+    const range = { gte: new Date('2026-01-01T00:00:00.000Z'), lt: new Date('2026-03-01T00:00:00.000Z') };
+    type Sale = { state: string; completed_at: Date | null; placed_at: Date | null; created_at: Date };
+    const sale = (state: string, date: string): Sale => ({ state, completed_at: new Date(date), placed_at: null, created_at: new Date(date) });
+    const inRange = (date: Date, from: any) => date >= from.gte && (!from.lt || date < from.lt);
+
+    /** Una venta de 100.000 + 19.000 de IVA y sus devoluciones; responde según los filtros de la consulta. */
+    const draft = async (order: Sale, refunds: Array<{ date: string; tax: number }>) => {
+      const { service, prisma } = createService();
+      prisma.invoices.findMany.mockResolvedValue([]);
+      const counts = ['processing', 'shipped', 'delivered', 'finished', 'pending_delivery'].includes(order.state);
+      const saleDate = order.completed_at ?? order.placed_at ?? order.created_at;
+      prisma.orders.findMany.mockResolvedValue(counts && inRange(saleDate, range) ? [{
+        id: 71, order_number: 'POS-71', ...order, customer_alias: null,
+        order_items: [{ id: 1, order_item_taxes: [{ id: 5, tax_type: 'iva', tax_rate: 0.19, tax_amount: 19000 }] }],
+      }] : []);
+      prisma.refunds.findMany.mockImplementation(async ({ where }: any) => {
+        if (where.orders.state && (counts || !inRange(saleDate, where.orders.OR[0].completed_at))) return [];
+        return refunds.map((row, i) => ({ row, i })).filter(({ row }) => inRange(new Date(row.date), where.processed_at))
+          .map(({ row, i }) => ({
+            id: 900 + i, order_id: 71, tax_refund: row.tax, subtotal_refund: row.tax / 0.19, orders: { order_number: 'POS-71', ...order },
+          }));
+      });
+      return service.preview(context, {
+        declaration_type: 'vat', period_year: 2026, period_month: 2, periodicity: 'bimonthly',
+      });
+    };
+    const taxes = (preview: any) => preview.lines.map((line: any) => [line.source_type, line.tax_amount]);
+
+    it.each(['refunded', 'cancelled'])('venta %s y devuelta en el mismo período: el IVA queda en cero', async (state) => {
+      const preview = await draft(sale(state, '2026-02-10'), [{ date: '2026-02-12', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(0);
+      expect(preview.totals.taxable_base_amount ?? 0).toBe(0);
+      expect(taxes(preview)).toEqual([]);
+    });
+
+    it('si la venta es de otro período, la devolución sí resta en el suyo', async () => {
+      const preview = await draft(sale('refunded', '2025-12-20'), [{ date: '2026-02-12', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(-19000);
+      expect(taxes(preview)).toEqual([['refund', -19000]]);
+    });
+
+    it('una devolución parcial del mismo período resta solo su parte', async () => {
+      const preview = await draft(sale('finished', '2026-02-10'), [{ date: '2026-02-12', tax: 5000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(14000);
+    });
+
+    it('venta de este período devuelta en el siguiente: aquí sigue causando su IVA', async () => {
+      const preview = await draft(sale('refunded', '2026-02-10'), [{ date: '2026-03-05', tax: 19000 }]);
+      expect(preview.totals.generated_tax_amount).toBe(19000);
+      expect(taxes(preview)).toEqual([['order', 19000]]);
+    });
+
+    it('devuelta por partes en dos períodos: aquí queda solo lo que se resta después', async () => {
+      const preview = await draft(sale('refunded', '2026-02-10'), [
+        { date: '2026-02-12', tax: 7000 }, { date: '2026-03-05', tax: 12000 },
+      ]);
+      expect(preview.totals.generated_tax_amount).toBe(12000);
+    });
+  });
+
   it('credits suffered ReteIVA and reports exempt and excluded sales in VAT', async () => {
     const { service, prisma } = createService();
     prisma.invoices.findMany.mockResolvedValue([

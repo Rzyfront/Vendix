@@ -1379,22 +1379,18 @@ export class TaxDeclarationDraftService {
     // pending) cause VAT on the date of the SALE, so they enter the draft of the
     // period of their own document date, not of the accounting entry date.
     const orderWhere = this.buildUndocumentedSaleWhere(context);
+    const periodRange = buildDateRangeFilter(period.period_start, period.period_end);
+    // Same fallback as `resolveSaleDocumentDate`.
+    const saleDateInPeriod: Prisma.ordersWhereInput[] = [
+      { completed_at: periodRange },
+      { completed_at: null, placed_at: periodRange },
+      { completed_at: null, placed_at: null, created_at: periodRange },
+    ];
     const undocumentedOrders = await this.prisma.orders.findMany({
       where: {
         ...orderWhere,
         state: { in: [...RECOGNIZED_ORDER_STATES] },
-        OR: [
-          { completed_at: buildDateRangeFilter(period.period_start, period.period_end) },
-          {
-            completed_at: null,
-            placed_at: buildDateRangeFilter(period.period_start, period.period_end),
-          },
-          {
-            completed_at: null,
-            placed_at: null,
-            created_at: buildDateRangeFilter(period.period_start, period.period_end),
-          },
-        ],
+        OR: saleDateInPeriod,
       },
       select: {
         id: true,
@@ -1468,18 +1464,35 @@ export class TaxDeclarationDraftService {
     const undocumentedRefunds = await this.prisma.refunds.findMany({
       where: {
         state: 'completed',
-        processed_at: buildDateRangeFilter(period.period_start, period.period_end),
+        processed_at: periodRange,
         orders: orderWhere,
       },
       select: {
         id: true,
         subtotal_refund: true,
         tax_refund: true,
-        orders: { select: { order_number: true } },
+        orders: {
+          select: {
+            order_number: true,
+            state: true,
+            completed_at: true,
+            placed_at: true,
+            created_at: true,
+          },
+        },
       },
       orderBy: { id: 'asc' },
     });
+    // QUI-1361 — a sale returned or cancelled in full leaves the recognized
+    // states, so this period does not add its VAT: subtracting its return too
+    // would leave a negative VAT instead of zero.
+    const saleLeftOutOfPeriod = (order: (typeof undocumentedRefunds)[number]['orders']) => {
+      if ((RECOGNIZED_ORDER_STATES as readonly string[]).includes(order.state)) return false;
+      const saleDate = resolveSaleDocumentDate(order);
+      return saleDate != null && saleDate >= periodRange.gte && saleDate < periodRange.lt;
+    };
     for (const refund of undocumentedRefunds) {
+      if (saleLeftOutOfPeriod(refund.orders)) continue;
       const refundTax = this.parseFiniteMoney(refund.tax_refund);
       if (!refundTax || refundTax.isZero()) continue;
       const refundBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);
@@ -1494,6 +1507,44 @@ export class TaxDeclarationDraftService {
         base_amount: this.moneyNumber(refundBase.neg()),
         tax_amount: this.moneyNumber(refundTax.neg()),
         metadata: { without_electronic_document: true },
+      });
+    }
+    // The other side of the same rule: a sale of this period returned in a later
+    // one still causes its VAT here, because its return is subtracted there.
+    const laterRefunds = await this.prisma.refunds.findMany({
+      where: {
+        state: 'completed',
+        processed_at: { gte: periodRange.lt },
+        orders: {
+          ...orderWhere,
+          state: { notIn: [...RECOGNIZED_ORDER_STATES] },
+          OR: saleDateInPeriod,
+        },
+      },
+      select: {
+        id: true,
+        order_id: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        orders: { select: { order_number: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const refund of laterRefunds) {
+      const saleTax = this.parseFiniteMoney(refund.tax_refund);
+      if (!saleTax || saleTax.isZero()) continue;
+      const saleBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);
+      generated = generated.plus(saleTax);
+      taxableBase = taxableBase.plus(saleBase);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: 'order',
+        source_id: refund.order_id,
+        description: `Venta sin documento electrónico ${refund.orders.order_number}, devuelta en un período posterior`,
+        base_amount: this.moneyNumber(saleBase),
+        tax_amount: this.moneyNumber(saleTax),
+        metadata: { without_electronic_document: true, later_refund_id: refund.id },
       });
     }
 
