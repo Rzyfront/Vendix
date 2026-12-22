@@ -247,6 +247,14 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   }
 }
 
+/* Móvil: la barra de buscar de las listas va directo sobre el lienzo, sin tarjeta
+   detrás; el campo usa el fondo de tarjeta para despegarse del gris. */
+@media (max-width: 767.98px) {
+  #{$soft} .sticky.bg-background {
+    --vx-field-surface: var(--color-surface);
+  }
+}
+
 /* Deshabilitado y solo lectura: planos, sin hundido; ahí no se escribe. El fondo
    se reapunta por token para que la caja se vea también directo sobre el lienzo. */
 #{$soft} :is(#{$text-inputs}, .vx-field):is(:disabled, [readonly]),
