@@ -53,6 +53,7 @@ const ALREADY_EXISTS = 'CRM_INBOX_007';
       <app-customer-modal
         [isOpen]="createOpen()"
         [customer]="null"
+        [nameOnlyRequired]="true"
         [initialValues]="prefill()"
         [loading]="saving()"
         (isOpenChange)="createOpen.set($event)"

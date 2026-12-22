@@ -195,9 +195,9 @@ describe('CustomerModalComponent', () => {
    * QUI-1320 — Como cajero en el POS o en el detalle de una orden, quiero que
    * la creación completa (Tipo de persona…) pida solo el nombre, con el
    * documento opcional, para crear el cliente aunque no quiera dar más datos.
-   * El módulo Clientes (sin `nameOnlyRequired`) conserva sus reglas.
+   * QUI-1336: el módulo Clientes usa la misma regla, al crear y al editar.
    */
-  describe('QUI-1320 · solo el nombre es obligatorio (POS y Órdenes)', () => {
+  describe('QUI-1320 · solo el nombre es obligatorio (POS, Órdenes y Clientes)', () => {
     const warning = () =>
       (fixture.nativeElement as HTMLElement)
         .querySelector('[data-testid="customer-modal-invoice-warning"]')
@@ -313,7 +313,7 @@ describe('CustomerModalComponent', () => {
       expect(warning()).toBeNull();
     });
 
-    it('sin `nameOnlyRequired` (módulo Clientes) no hay aviso y el documento sigue obligatorio', async () => {
+    it('sin `nameOnlyRequired` (membresías, mesas, facturas) no hay aviso y el documento sigue obligatorio', async () => {
       await open();
       component.switchToAdvanced();
       component.form.patchValue({ person_type: 'NATURAL', first_name: 'Ana', document_type: 'CC' });
@@ -322,6 +322,91 @@ describe('CustomerModalComponent', () => {
       expect(warning()).toBeNull();
       expect(component.form.controls['document_number'].hasError('required')).toBeTrue();
       expect(component.form.controls['last_name'].hasError('required')).toBeTrue();
+    });
+  });
+
+  /**
+   * QUI-1336 — Como asesor en Clientes, quiero editar después al cliente que
+   * creé solo con el nombre, sin que me exija lo que sigue faltando.
+   */
+  describe('QUI-1336 · editar un cliente con datos incompletos', () => {
+    const edit = async (customer: Record<string, unknown>) => {
+      await open({
+        nameOnlyRequired: true,
+        customer: { id: 9, ...customer } as unknown as Customer,
+      });
+      const saved: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saved.push(data));
+      return saved;
+    };
+
+    it('creado solo con el nombre: abre sin errores en rojo y guarda lo que se agregue', async () => {
+      const saved = await edit({ first_name: 'Ana', last_name: '', email: null, phone: null });
+      for (const field of ['last_name', 'email', 'document_type', 'document_number']) {
+        expect(component.getFieldError(field)).withContext(field).toBe('');
+      }
+
+      component.form.patchValue({ phone: '3001234567' });
+      await settle();
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].phone).toBe('3001234567');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('empresa creada solo con la razón social: sin aviso de NIT y se guarda sin documento', async () => {
+      const saved = await edit({
+        person_type: 'JURIDICA',
+        legal_name: 'Acme S.A.S',
+        first_name: '',
+        last_name: '',
+        document_type: null,
+        document_number: null,
+      });
+      expect(component.legalPersonDocumentTypeWarning()).toBeFalse();
+
+      component.onSubmit();
+
+      expect(saved.length).toBe(1);
+      expect(saved[0].legal_name).toBe('Acme S.A.S');
+      expect(saved[0].document_type).toBeNull();
+    });
+
+    it('un correo ya guardado se puede cambiar, pero no dejar vacío', async () => {
+      const saved = await edit({ first_name: 'Ana', last_name: 'Pérez', email: 'ana@ejemplo.com' });
+      component.form.patchValue({ email: '' });
+      await settle();
+      component.onSubmit();
+
+      expect(saved).toEqual([]);
+      expect(component.getFieldError('email')).toBe(
+        'El correo no se puede dejar vacío; escribe el nuevo.',
+      );
+
+      component.form.patchValue({ email: 'nueva@ejemplo.com' });
+      component.onSubmit();
+      expect(saved[0].email).toBe('nueva@ejemplo.com');
+    });
+
+    it('tras editar a alguien con correo, crear vuelve a pedir solo el nombre', async () => {
+      await edit({ first_name: 'Ana', email: 'ana@ejemplo.com' });
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('customer', null);
+      await settle();
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      component.form.patchValue({ first_name: 'Luis' });
+      await settle();
+
+      expect(component.quickFormInvalid()).toBeFalse();
+    });
+
+    it('un CIIU escrito y luego borrado viaja vacío, no como formato inválido', async () => {
+      const saved = await edit({ first_name: 'Ana', ciiu_code: '4711' });
+      component.form.patchValue({ ciiu_code: '' });
+      component.onSubmit();
+      expect(saved[0].ciiu_code).toBeNull();
     });
   });
 

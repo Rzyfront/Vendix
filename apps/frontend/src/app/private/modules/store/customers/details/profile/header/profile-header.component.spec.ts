@@ -315,6 +315,7 @@ describe('CustomerProfileHeaderComponent', () => {
       fixture.detectChanges();
       const modal = fixture.debugElement.query(By.css('app-customer-modal'));
       expect(modal.nativeElement.deferAddressSave).toBeTrue();
+      expect(modal.nativeElement.nameOnlyRequired).toBeTrue();
 
       const edit = { existingAddressId: 91, dto: { municipality_code: '05001' } };
       modal.triggerEventHandler('addressEdit', edit);

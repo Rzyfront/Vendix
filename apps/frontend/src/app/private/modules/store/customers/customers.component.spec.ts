@@ -113,6 +113,11 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
     fixture.detectChanges();
   });
 
+  it('QUI-1336: el formulario de Clientes solo exige el nombre', () => {
+    const modal = fixture.debugElement.query(By.css('app-customer-modal'));
+    expect(modal.nativeElement.nameOnlyRequired).toBeTrue();
+  });
+
   it('cambiar solo el documento sin tocar dirección: un único aviso de éxito y no guarda dirección', () => {
     component.openEditModal(existingCustomer);
     component.onAddressEdit(null);

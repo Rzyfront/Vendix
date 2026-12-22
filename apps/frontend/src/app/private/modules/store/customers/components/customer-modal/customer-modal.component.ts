@@ -309,6 +309,7 @@ function areAddressPayloadsEqual(
               label="Correo electrónico"
               placeholder="cliente@ejemplo.com"
               type="email"
+              [required]="keepsSavedEmail()"
               [error]="getFieldError('email')"
               (blur)="onFieldBlur('email')"
               customWrapperClass="mt-0"
@@ -331,7 +332,7 @@ function areAddressPayloadsEqual(
               label="Usuario de WhatsApp"
               type="text"
               placeholder="@usuario"
-              helperText="Opcional. Si lo tienes, puedes guardar al cliente sin teléfono."
+              [helperText]="nameOnlyRequired() ? 'Opcional.' : 'Opcional. Si lo tienes, puedes guardar al cliente sin teléfono.'"
               [error]="getFieldError('whatsapp_username')"
               (blur)="onFieldBlur('whatsapp_username')"
               customWrapperClass="mt-0"
@@ -417,7 +418,7 @@ function areAddressPayloadsEqual(
                 label="Correo electrónico"
                 placeholder="cliente@ejemplo.com"
                 type="email"
-                [required]="!nameOnlyRequired()"
+                [required]="!nameOnlyRequired() || keepsSavedEmail()"
                 [error]="getFieldError('email')"
                 (blur)="onFieldBlur('email')"
                 customWrapperClass="mt-0"
@@ -733,13 +734,23 @@ export class CustomerModalComponent {
   );
   readonly customer = input<Customer | null>(null);
   /**
-   * QUI-1320 — POS y detalle de la orden: solo el nombre (o la razón social)
+   * QUI-1320 — POS, detalle de la orden y, desde QUI-1336, todo el módulo
+   * Clientes (alta, edición y Bandeja): solo el nombre (o la razón social)
    * es obligatorio, también en «Configuración completa»; correo, apellido,
    * teléfono, documento y dirección son recomendados (se validan si se
    * escriben) y un aviso explica que sin ellos la factura sale a Consumidor
-   * final. Por defecto `false`: el módulo Clientes conserva sus reglas.
+   * final. Por defecto `false`: membresías, mesas y facturas conservan sus
+   * reglas.
    */
   readonly nameOnlyRequired = input(false);
+  /**
+   * QUI-1336 — un correo ya guardado se cambia, no se vacía: el backend toma
+   * '' como «sin cambio» y se diría «actualizado» sin haberlo quitado (misma
+   * regla que la edición rápida del POS).
+   */
+  protected readonly keepsSavedEmail = computed(
+    () => this.nameOnlyRequired() && !!this.customer()?.email?.trim(),
+  );
   /**
    * Prellenado para el modo alta (ej. identidad RUES, documento digitado).
    * Sólo se aplica al abrir con `customer === null`; nunca en edición.
@@ -1129,7 +1140,9 @@ export class CustomerModalComponent {
         isJuridica &&
         docTypeCtrl.value !== 'NIT' &&
         loadedCustomer?.person_type === 'JURIDICA' &&
-        loadedCustomer?.document_type === docTypeCtrl.value;
+        // Sin documento guardado no hay incoherencia que avisar (QUI-1336).
+        !!loadedCustomer.document_type &&
+        loadedCustomer.document_type === docTypeCtrl.value;
 
       this.legalPersonDocumentTypeWarning.set(isLoadedInconsistentJuridica);
 
@@ -1384,11 +1397,15 @@ export class CustomerModalComponent {
    * cambio de titular, membresías, mesas, Nueva factura) porque es a donde
    * viaja la factura electrónica; el teléfono pasa a opcional y vive en «Más
    * datos». En modo rápido el correo es opcional y el teléfono requerido, salvo
-   * que el cliente tenga usuario de WhatsApp (QUI-1257).
+   * que el cliente tenga usuario de WhatsApp (QUI-1257). Con
+   * `nameOnlyRequired` ninguno de los dos es obligatorio.
    */
   private applyModeValidators(mode: 'quick' | 'advanced'): void {
     const email = this.form.controls['email'];
-    if (mode === 'advanced' && !this.nameOnlyRequired()) {
+    if (
+      this.keepsSavedEmail() ||
+      (mode === 'advanced' && !this.nameOnlyRequired())
+    ) {
       email.setValidators([Validators.required, Validators.email]);
     } else {
       email.setValidators([Validators.email]);
@@ -1674,6 +1691,8 @@ export class CustomerModalComponent {
     ) {
       data.document_type = null;
     }
+    // Escrito y luego borrado queda '', que el backend rechaza por formato.
+    if (!data.ciiu_code) data.ciiu_code = null;
     const customer = this.customer();
 
     // QUI-1257: solo viaja si cambió. Quien abre el modal con una ficha que no
@@ -1763,7 +1782,9 @@ export class CustomerModalComponent {
     if (errors['required']) {
       switch (field) {
         case 'email':
-          return 'El correo es obligatorio para facturar electrónicamente';
+          return this.keepsSavedEmail()
+            ? 'El correo no se puede dejar vacío; escribe el nuevo.'
+            : 'El correo es obligatorio para facturar electrónicamente';
         case 'first_name':
           return 'El nombre es obligatorio';
         case 'last_name':

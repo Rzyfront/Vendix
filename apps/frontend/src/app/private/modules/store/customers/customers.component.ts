@@ -108,6 +108,7 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
         [isOpen]="isModalOpen()"
         [customer]="selectedCustomer()"
         [loading]="actionLoading()"
+        [nameOnlyRequired]="true"
         [showPriceTier]="true"
         [deferAddressSave]="true"
         (closed)="closeModal()"
