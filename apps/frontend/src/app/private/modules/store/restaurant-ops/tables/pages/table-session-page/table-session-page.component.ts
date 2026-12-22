@@ -21,7 +21,6 @@ import {
   BadgeVariant,
   ButtonComponent,
   IconComponent,
-  ToggleComponent,
   ToastService,
   SpinnerComponent,
   DialogService,
@@ -131,8 +130,7 @@ interface SecondaryAction {
  *  - Resumen card → secondary actions (dividir, cambiar estado, asignar
  *    cliente, cerrar mesa) + the assigned customer + payment status.
  *  - Items card → per-dish actions: fire a single item, kitchen-state
- *    badge, "marcar entregado". Multi-select + "enviar seleccionados"
- *    stays as an optional shortcut.
+ *    badge, "marcar entregado"; plus one "Enviar todos a cocina" button.
  *
  * Real-time kitchen state: subscribes to the store-wide KDS SSE stream and
  * filters by this session's `order_id`, merging ticket events into a
@@ -152,7 +150,6 @@ interface SecondaryAction {
     BadgeComponent,
     ButtonComponent,
     IconComponent,
-    ToggleComponent,
     SpinnerComponent,
     DropdownComponent,
     ModalComponent,
@@ -196,7 +193,6 @@ export class TableSessionPageComponent implements OnInit {
   });
   private readonly paidFromSseSessionId = signal<number | null>(null);
   readonly isLoading = signal(false);
-  readonly selectedItemIds = signal<Set<number>>(new Set());
   readonly isAddItemsOpen = signal(false);
   readonly isSplitOpen = signal(false);
   readonly hasFinancialSplit = signal(false);
@@ -219,8 +215,7 @@ export class TableSessionPageComponent implements OnInit {
   /**
    * QUI-655 — estado del modal de confirmacion de cocina. `pendingFireIds`
    * sobrevive al modal porque el confirm necesita los MISMOS ids que se
-   * previsualizaron: recalcularlos desde la seleccion podria dar otro conjunto si
-   * el operador toco algo mientras el modal estaba abierto.
+   * previsualizaron.
    */
   readonly kitchenConfirmOpen = signal(false);
   readonly kitchenPreview = signal<FirePreview | null>(null);
@@ -248,6 +243,16 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly informalNotesBaseVersion = signal<number | null>(null);
   readonly isSavingInformalNotes = signal(false);
+  /** QUI-1345 — ventana «Nota de la mesa», abierta desde el ícono del resumen. */
+  readonly isInformalNotesOpen = signal(false);
+  /** La mesa ya tiene nota guardada: el ícono se ve marcado. */
+  readonly hasInformalNotes = computed(() => !!this.session()?.informal_notes?.trim());
+  readonly informalNotesButtonLabel = computed(() => {
+    if (this.isClosed()) return 'Ver la nota de la mesa';
+    return this.hasInformalNotes()
+      ? 'Ver o editar la nota de la mesa'
+      : 'Agregar nota a la mesa';
+  });
   readonly informalNotesMaxLength = 2000;
   readonly informalNotesText = computed(
     () => this.informalNotesDraft() ?? this.session()?.informal_notes ?? '',
@@ -334,12 +339,12 @@ export class TableSessionPageComponent implements OnInit {
   /** Transfer modal (cambiar de mesa / swap de cuentas). */
   readonly isTransferOpen = signal(false);
   readonly tableMoveMode = signal<'transfer' | 'reassign'>('transfer');
-  /** Mobile-only: collapses the account detail below the totals row. */
-  readonly summaryExpanded = signal(false);
 
   // ── Pending payments (E2 — staff confirmation) ────────────────────
   /** Pending manual payments for the order backing this session. */
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
+  /** QUI-1347 — ventana con la lista, abierta desde el aviso del resumen. */
+  readonly isPendingPaymentsOpen = signal(false);
   readonly isLoadingPendingPayments = signal(false);
   readonly isConfirmOpen = signal(false);
   readonly pendingConfirmPayment = signal<PaymentPendingView | null>(null);
@@ -406,20 +411,6 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   /**
-   * Elapsed since the session opened, degrading by magnitude so a stale
-   * table never reads as "482 h 26 min": `< 1h` → "X min", `< 48h` →
-   * "X h Y min", `>= 48h` → "X d Y h". Re-evaluates every 60s off the
-   * shared `now` ticker.
-   */
-  /**
-   * ¿El desglose aporta algo? Sin impuesto ni descuento, `subtotal` es igual
-   * a `total` y las filas de desglose sólo repiten la misma cifra tres veces.
-   */
-  readonly hasTotalsBreakdown = computed(
-    () => this.orderTax() > 0 || this.orderDiscount() > 0,
-  );
-
-  /**
    * C.7 (§5.3, base gross) — nota informativa fuera de la aritmética, sólo
    * con desglose respaldado (fail-closed: sin respaldo no hay fila fiscal).
    */
@@ -427,6 +418,12 @@ export class TableSessionPageComponent implements OnInit {
     () => this.authFacade.printsVatBreakdown() && this.orderTax() > 0,
   );
 
+  /**
+   * Elapsed since the session opened, degrading by magnitude so a stale
+   * table never reads as "482 h 26 min": `< 1h` → "X min", `< 48h` →
+   * "X h Y min", `>= 48h` → "X d Y h". Re-evaluates every 60s off the
+   * shared `now` ticker.
+   */
   readonly elapsedSinceOpen = computed(() => {
     const openedAt = this.session()?.opened_at;
     if (!openedAt) return '—';
@@ -478,11 +475,6 @@ export class TableSessionPageComponent implements OnInit {
     return 'Consumidor Final';
   });
 
-  readonly selectedItems = computed(() => {
-    const ids = this.selectedItemIds();
-    return this.items().filter((it) => ids.has(it.id));
-  });
-
   /**
    * Is the given order item a `prepared` dish (eligible for the kitchen
    * flow)? Backed by the `item_type` snapshot exposed by the backend
@@ -499,9 +491,11 @@ export class TableSessionPageComponent implements OnInit {
     return item.kitchen_ticket_items?.[0]?.is_delivery_only === true;
   }
 
-  /** Pending items that are also `prepared` (visible kitchen targets). */
-  private readonly pendingPreparedItems = computed<TableSessionOrderItem[]>(
-    () => this.items().filter((it) => this.isPrepared(it) && !this.isItemFired(it)),
+  /** Pending items that are also `prepared` and still alive (visible kitchen targets). */
+  private readonly pendingPreparedItems = computed<TableSessionOrderItem[]>(() =>
+    this.items().filter(
+      (it) => this.isPrepared(it) && !it.cancelled_at && !this.isItemFired(it),
+    ),
   );
 
   /** True when at least one prepared dish is still pending fire. */
@@ -588,7 +582,7 @@ export class TableSessionPageComponent implements OnInit {
     const filter = this.activeFilter();
     const all = this.items();
     if (filter === 'unfired') {
-      return all.filter((it) => this.isPrepared(it) && !this.isItemFired(it));
+      return this.pendingPreparedItems();
     }
     if (filter === 'in_kitchen') {
       return all.filter((it) => {
@@ -605,9 +599,6 @@ export class TableSessionPageComponent implements OnInit {
   setFilter(filter: 'all' | 'unfired' | 'in_kitchen' | 'delivered'): void {
     this.activeFilter.set(filter);
   }
-
-  /** Count of currently selected (pending) items for the batch toolbar. */
-  readonly selectedCount = computed(() => this.selectedItemIds().size);
 
   /**
    * Number of `prepared` items still pending fire-to-kitchen. Non-dish
@@ -810,6 +801,13 @@ export class TableSessionPageComponent implements OnInit {
       const tickets = this.kdsSse.tickets();
       if (!orderId) return;
       untracked(() => this.mergeTicketsForOrder(orderId, tickets));
+    });
+
+    // QUI-1347: sin pagos por confirmar no hay lista que mostrar.
+    effect(() => {
+      if (this.isClosed() || this.pendingPayments().length === 0) {
+        this.isPendingPaymentsOpen.set(false);
+      }
     });
 
     // The staff event carries the session identity, not its persisted paid_at.
@@ -1178,66 +1176,6 @@ export class TableSessionPageComponent implements OnInit {
     return deliverHintFor(this.kitchenStatusFor(item));
   }
 
-  // ── Selection helpers (batch fire mode) ────────────────────────────────
-
-  /**
-   * Batch-selection mode. Per-dish fire (point 1) covers the common case;
-   * the batch mode is a discreet secondary affordance, only enabled while
-   * there are pending items. Toggling off clears the selection.
-   */
-  readonly selectionMode = signal(false);
-
-  /** True when all `prepared` pending items are currently selected. */
-  readonly allPendingSelected = computed(() => {
-    const pending = this.pendingCount();
-    return pending > 0 && this.selectedItemIds().size === pending;
-  });
-
-  toggleSelectionMode(): void {
-    this.selectionMode.update((on) => {
-      if (on) this.selectedItemIds.set(new Set());
-      return !on;
-    });
-  }
-
-  exitSelectionMode(): void {
-    this.selectionMode.set(false);
-    this.selectedItemIds.set(new Set());
-  }
-
-  toggleItemSelection(itemId: number): void {
-    const item = this.items().find((it) => it.id === itemId);
-    if (item && (this.isItemFired(item) || !this.isPrepared(item))) return;
-    this.selectedItemIds.update((s) => {
-      const next = new Set(s);
-      if (next.has(itemId)) next.delete(itemId);
-      else next.add(itemId);
-      return next;
-    });
-  }
-
-  isSelected(itemId: number): boolean {
-    return this.selectedItemIds().has(itemId);
-  }
-
-  /**
-   * Toggle "select all pending": selects all `prepared` pending items
-   * if not all are selected, else clears. Non-dish items are skipped
-   * — they do not belong to the kitchen flow.
-   */
-  toggleSelectAllPending(): void {
-    if (this.allPendingSelected()) {
-      this.selectedItemIds.set(new Set());
-      return;
-    }
-    const pending = this.pendingPreparedItems().map((it) => it.id);
-    this.selectedItemIds.set(new Set(pending));
-  }
-
-  clearSelection(): void {
-    this.selectedItemIds.set(new Set());
-  }
-
   // ── Add items ──────────────────────────────────────────────────────────
 
   openAddItems(): void {
@@ -1533,6 +1471,31 @@ export class TableSessionPageComponent implements OnInit {
     this.persistInformalNotes(trimmed);
   }
 
+  /**
+   * QUI-1345 — guarda de cierre de la ventana de la nota (X, Escape y
+   * «Cancelar»). Con texto sin guardar pregunta antes de descartarlo; mientras
+   * guarda no se cierra. Al cerrar, el borrador se suelta.
+   */
+  readonly canCloseInformalNotes = (): boolean | Promise<boolean> => {
+    if (this.isSavingInformalNotes()) return false;
+    if (this.isClosed() || !this.informalNotesDirty()) {
+      this.useServerInformalNotes();
+      return true;
+    }
+    return this.dialogService
+      .confirm({
+        title: 'Descartar cambios',
+        message: 'La nota tiene texto sin guardar. ¿Cerrar y perder los cambios?',
+        confirmText: 'Descartar',
+        cancelText: 'Seguir editando',
+        confirmVariant: 'danger',
+      })
+      .then((discard) => {
+        if (discard) this.useServerInformalNotes();
+        return discard;
+      });
+  };
+
   /** Envía las notas ya confirmadas (QUI-898/QUI-1033). */
   private persistInformalNotes(trimmed: string): void {
     const sessionId = this.session()?.id;
@@ -1557,6 +1520,7 @@ export class TableSessionPageComponent implements OnInit {
           this.informalNotesDraft.set(null);
           this.informalNotesBaseVersion.set(null);
           this.informalNotesConflict.set(false);
+          this.isInformalNotesOpen.set(false);
           this.toastService.success(
             trimmed ? 'Notas de la mesa guardadas' : 'Notas de la mesa eliminadas',
           );
@@ -1772,25 +1736,23 @@ export class TableSessionPageComponent implements OnInit {
     this.fire([item.id], item.id);
   }
 
-  /** Fire the current multi-selection (optional shortcut). */
-  fireSelected(): void {
-    const ids = this.selectedItemIds().size
-      ? Array.from(this.selectedItemIds())
-      : this.pendingPreparedItems().map((it) => it.id);
-    if (ids.length === 0) {
-      this.toastService.error('Selecciona al menos un item para enviar');
-      return;
-    }
-    this.fire(ids, null);
+  /**
+   * QUI-1344 — «Enviar todos a cocina»: un toque envía todo lo pendiente, sin
+   * ventana. Sin exclusiones ni notas en el cuerpo equivale a confirmar la
+   * ventana sin tocar nada: el backend toma la receta completa, las adiciones
+   * de cada línea y la nota guardada en `order_items.notes`.
+   */
+  fireAllPending(): void {
+    if (this.isClosed() || this.isFiring()) return;
+    const ids = this.pendingPreparedItems().map((it) => it.id);
+    if (ids.length === 0) return;
+    this.executeFire(ids, null, []);
   }
 
   /**
-   * QUI-655 — enviar a cocina pasa SIEMPRE por el modal de confirmacion.
-   *
-   * Este es el embudo unico de los dos disparadores (fireItem por fila y
-   * fireSelected por seleccion multiple), asi que interceptar aca cubre ambos. No
-   * se escribe NADA antes de confirmar: primero se previsualiza el arbol de receta,
-   * y el consumo de inventario ocurre solo tras el confirm.
+   * QUI-655 — el envío de UN plato pasa por el modal de confirmación: ahí se
+   * quitan ingredientes. No se escribe NADA antes de confirmar: primero se
+   * previsualiza el árbol de receta y el inventario se consume tras el confirm.
    */
   private fire(orderItemIds: number[], singleItemId: number | null): void {
     const order = this.session()?.order;
@@ -1849,7 +1811,13 @@ export class TableSessionPageComponent implements OnInit {
         next: (res) => {
           this.isFiring.set(false);
           this.firingItemId.set(null);
-          this.exitSelectionMode();
+          // «Enviar todos»: los platos dejan de estar pendientes ya, sin esperar
+          // la recarga; un segundo toque en ese hueco no vuelve a enviarlos.
+          if (singleItemId === null && res?.kitchen_ticket_id) {
+            this.liveKitchenState.update(
+              (prev) => new Map([...prev, ...orderItemIds.map((id) => [id, 'pending'] as const)]),
+            );
+          }
           // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
           announceFireResult(res, this.toastService, this.kitchenTicketPrint);
           // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).

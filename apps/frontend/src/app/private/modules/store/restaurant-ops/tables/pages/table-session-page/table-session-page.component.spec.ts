@@ -76,7 +76,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     floorTables = signal<Table[]>([]);
     Object.defineProperty(api, 'floorTables', { value: floorTables });
     api.getFloorMap.and.returnValue(of([]));
-    kitchen = jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']);
+    kitchen = jasmine.createSpyObj('KitchenTicketsService', ['markDelivered', 'previewFire', 'fireOrderItems']);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
@@ -879,6 +879,125 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.session.set({ ...session([unfired]), paid_at: '2026-09-23T13:00:00Z' });
       expect(component.canRemoveItem(unfired)).toBeFalse();
       expect(component.isAccountCharged()).toBeTrue();
+    });
+  });
+
+  describe('QUI-1344: «Enviar todos a cocina» envía directo', () => {
+    const pending = (id: number, extra: Partial<TableSessionOrderItem> = {}): TableSessionOrderItem => ({
+      ...item(id, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...extra,
+    });
+    const fireResult = { kitchen_ticket_id: 51, order_id: 30, cogs_total: 0 };
+
+    it('un toque envía solo lo pendiente, sin ventana ni previsualización, con el mismo cuerpo que confirmar sin cambios', () => {
+      component.session.set(session([
+        pending(1, { notes: 'Sin cebolla' }), pending(2), pending(3),
+        item(4, false),
+        pending(5, { cancelled_at: '2026-12-22T10:00:00Z' }),
+        pending(6, { item_type: 'physical' }),
+      ]));
+      kitchen.fireOrderItems.and.returnValue(of(fireResult));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+
+      expect(component.pendingCount()).toBe(3);
+      component.fireAllPending();
+
+      expect(kitchen.fireOrderItems).toHaveBeenCalledOnceWith({ order_id: 30, order_item_ids: [1, 2, 3] });
+      expect(kitchen.previewFire).not.toHaveBeenCalled();
+      expect(component.kitchenConfirmOpen()).toBeFalse();
+      expect(toast.success).toHaveBeenCalled();
+    });
+
+    it('un doble toque no envía dos veces, ni mientras envía ni antes de que recargue la cuenta', () => {
+      component.session.set(session([pending(1), pending(2)]));
+      const response = new Subject<typeof fireResult>();
+      kitchen.fireOrderItems.and.returnValue(response);
+      api.getSession.and.returnValue(new Subject<TableSession>());
+
+      component.fireAllPending();
+      component.fireAllPending();
+      expect(component.isFiring()).toBeTrue();
+      response.next(fireResult);
+      expect(component.isFiring()).toBeFalse();
+      component.fireAllPending();
+
+      expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1);
+      expect(component.pendingCount()).toBe(0);
+    });
+
+    it('si cocina rechaza el envío avisa el motivo y los platos siguen pendientes', () => {
+      component.session.set(session([pending(1), pending(2)]));
+      kitchen.fireOrderItems.and.returnValue(throwError(() => 'No hay insumos para Plato 2'));
+
+      component.fireAllPending();
+
+      expect(toast.error).toHaveBeenCalledWith('No hay insumos para Plato 2');
+      expect(component.isFiring()).toBeFalse();
+      expect(component.pendingCount()).toBe(2);
+    });
+
+    it('no envía nada en una mesa cerrada ni sin pendientes', () => {
+      component.session.set({ ...session([pending(1)]), closed_at: '2026-12-22T10:00:00Z' });
+      component.fireAllPending();
+      component.session.set(session([item(1, false)]));
+      component.fireAllPending();
+      expect(kitchen.fireOrderItems).not.toHaveBeenCalled();
+    });
+
+    it('el botón de cada plato sigue abriendo la ventana para quitar ingredientes', () => {
+      const target = pending(1);
+      component.session.set(session([target, pending(2)]));
+      kitchen.previewFire.and.returnValue(new Subject());
+      component.fireItem(target);
+      expect(kitchen.previewFire).toHaveBeenCalledOnceWith({ order_id: 30, order_item_ids: [1] });
+      expect(component.kitchenConfirmOpen()).toBeTrue();
+      expect(kitchen.fireOrderItems).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1345: ventana de la nota de la mesa', () => {
+    const write = (value: string) =>
+      component.onInformalNotesInput({ target: { value } } as unknown as Event);
+
+    beforeEach(() => {
+      component.session.set({ ...session([]), informal_notes: 'Torta', informal_notes_version: 1 });
+      component.isInformalNotesOpen.set(true);
+    });
+
+    it('sin cambios cierra sin preguntar', () => {
+      expect(component.canCloseInformalNotes()).toBeTrue();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+    });
+
+    it('con texto sin guardar pregunta: «Seguir editando» conserva el texto y «Descartar» lo suelta', async () => {
+      write('Torta y velas');
+      dialog.confirm.and.resolveTo(false);
+      expect(await component.canCloseInformalNotes()).toBeFalse();
+      expect(component.informalNotesText()).toBe('Torta y velas');
+
+      dialog.confirm.and.resolveTo(true);
+      expect(await component.canCloseInformalNotes()).toBeTrue();
+      expect(component.informalNotesText()).toBe('Torta');
+      expect(component.informalNotesBaseVersion()).toBeNull();
+    });
+
+    it('al guardar se cierra; si otro mesero la cambió queda abierta con el conflicto', () => {
+      write('Torta y velas');
+      api.updateInformalNotes.and.returnValue(throwError(() => new InformalNotesConflictError('Cambió', 'Otra', 2)));
+      component.saveInformalNotes();
+      expect(component.isInformalNotesOpen()).toBeTrue();
+      expect(component.informalNotesConflict()).toBeTrue();
+
+      component.mergeInformalNotes();
+      api.updateInformalNotes.and.returnValue(of({ ...session([]), informal_notes: 'Otra', informal_notes_version: 3 }));
+      component.saveInformalNotes();
+      expect(component.isInformalNotesOpen()).toBeFalse();
+    });
+
+    it('mientras guarda no se cierra', () => {
+      write('x');
+      api.updateInformalNotes.and.returnValue(new Subject<TableSession>());
+      component.saveInformalNotes();
+      expect(component.canCloseInformalNotes()).toBeFalse();
     });
   });
 
