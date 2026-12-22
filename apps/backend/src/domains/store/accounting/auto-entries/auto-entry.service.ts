@@ -2661,11 +2661,19 @@ export class AutoEntryService {
    * reenvía siempre `account_code`, y un producto con una cuenta anterior a
    * esta regla (p. ej. fuera de 41/42) debe poder editarse en precio o stock.
    * Solo se exige la regla a quien escribe un código nuevo.
+   *
+   * QUI-1235 — `store_id`: tienda del producto. El código se juzga solo en el
+   * plan de la entidad contable donde se registrarán sus ventas (más las filas
+   * heredadas sin entidad), igual que `postAutoEntry`; nunca en el plan de una
+   * entidad hermana de la misma organización.
    */
   async validateProductAccountCodes(
     organization_id: number,
     codes: ReadonlyArray<string | null | undefined>,
-    opts: { already_stored?: ReadonlyArray<string | null | undefined> } = {},
+    opts: {
+      already_stored?: ReadonlyArray<string | null | undefined>;
+      store_id?: number | null;
+    } = {},
   ): Promise<void> {
     const wanted: string[] = [];
     const seen = new Set<string>(
@@ -2681,8 +2689,21 @@ export class AutoEntryService {
     }
     if (wanted.length === 0) return;
 
+    // Read-only lookup: saving a product never creates the accounting entity.
+    const accounting_entity_id =
+      await this.fiscal_scope_service.findFiscalAccountingEntityId({
+        organization_id,
+        store_id: opts.store_id,
+      });
     const rows = await this.prisma.chart_of_accounts.findMany({
-      where: { organization_id, code: { in: wanted } },
+      where: {
+        organization_id,
+        code: { in: wanted },
+        OR: [
+          ...(accounting_entity_id != null ? [{ accounting_entity_id }] : []),
+          { accounting_entity_id: null },
+        ],
+      },
       select: {
         code: true,
         name: true,

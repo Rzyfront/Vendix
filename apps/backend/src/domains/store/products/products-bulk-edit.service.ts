@@ -1599,9 +1599,11 @@ export class ProductsBulkEditService {
     if (accountCode === undefined || accountCode === null) return;
     const organizationId = RequestContextService.getOrganizationId();
     if (!organizationId) return;
-    await this.autoEntryService.validateProductAccountCodes(organizationId, [
-      accountCode,
-    ]);
+    await this.autoEntryService.validateProductAccountCodes(
+      organizationId,
+      [accountCode],
+      { store_id: RequestContextService.getStoreId() },
+    );
   }
 
   /**
