@@ -1228,6 +1228,7 @@ jobs:
           --include='**/shared/components/user-dropdown/user-dropdown.component.spec.ts'
           --include='**/store/invoicing/components/activation-wizard/steps/activation-software-step.component.spec.ts'
           --include='**/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts'
+          --include='**/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts'
           --include='**/shared/utils/settings-warnings.util.spec.ts'
           --include='**/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts'
