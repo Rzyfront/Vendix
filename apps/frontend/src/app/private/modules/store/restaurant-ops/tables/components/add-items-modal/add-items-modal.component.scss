@@ -510,13 +510,13 @@
 }
 
 /* Resumen hablado del modo compacto: transparente y encima del monto, sin
-   ocupar alto, para que también se anuncie al explorar tocando el monto. */
+   ocupar alto, para que también se anuncie al explorar tocando el monto. Por
+   eso debe recibir el toque: no lleva `pointer-events: none`. */
 .order-summary__spoken {
   position: absolute;
   inset: 0;
   overflow: hidden;
   opacity: 0;
-  pointer-events: none;
 }
 
 /* Teclado abierto (`keyboardInset() > 0`): el pie se queda con lo esencial

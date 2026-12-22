@@ -1335,6 +1335,11 @@ describe('AddItemsModalComponent — resumen del pie (QUI-1318)', () => {
     expect(spoken.closest('[aria-hidden="true"]')).toBeNull();
     // Una sola frase: el monto visible no se repite.
     expect(amount.getAttribute('aria-hidden')).toBe('true');
+    // Al explorar tocando el monto, bajo el dedo está la frase.
+    amount.scrollIntoView({ block: 'center' });
+    const box = amount.getBoundingClientRect();
+    const touched = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    expect(touched).toBe(spoken);
     // Sigue en el árbol de accesibilidad, pero no se ve ni ocupa espacio.
     const style = getComputedStyle(spoken);
     expect([style.display, style.visibility, style.opacity]).toEqual(['block', 'visible', '0']);
