@@ -170,6 +170,49 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
     expect(t.refundTip()).toContain('este plato no se cancela, se reembolsa');
   });
 
+  describe('QUI-1357 — precio modificado', () => {
+    const BLOCK = '[data-testid="order-item-price-override"]';
+    const override = (over: Record<string, unknown> = {}) => ({
+      reason: 'Cliente frecuente', previous_price: null, changed_by: null, ...over,
+    });
+
+    for (const state of ['created', 'finished', 'cancelled', 'refunded']) {
+      it(`orden ${state}: etiqueta y motivo a la vista, cada ítem el suyo`, async () => {
+        const t = await render(
+          [
+            line({ price_override: override() }),
+            line({ id: 2, price_override: override({ reason: 'Cortesía', changed_by: 'Ana Pérez' }) }),
+            line({ id: 3 }),
+          ],
+          { state },
+        );
+        const rows = Array.from(t.el.querySelectorAll('[data-testid="order-item-row"]'));
+        expect(rows[0].querySelector(BLOCK)!.textContent).toContain('Precio modificado');
+        expect(rows[0].querySelector(BLOCK)!.textContent).toContain('Cliente frecuente');
+        // Sin precio anterior ni persona guardados no se inventa nada.
+        expect(rows[0].querySelector('[data-testid="order-item-price-override-meta"]')).toBeNull();
+        expect(rows[1].querySelector(BLOCK)!.textContent).toContain('Cortesía');
+        expect(rows[1].querySelector(BLOCK)!.textContent).toContain('Lo cambió: Ana Pérez');
+        expect(rows[1].querySelector(BLOCK)!.textContent).not.toContain('Precio anterior');
+        expect(rows[2].querySelector(BLOCK)).toBeNull();
+      });
+    }
+
+    it('500 caracteres sin espacios en 390 px: completo y sin desbordar', async () => {
+      const reason = 'x'.repeat(500);
+      const t = await render([line({ price_override: override({ reason, previous_price: 30000 }) })]);
+      t.el.style.cssText = 'display:block;width:390px';
+      document.body.appendChild(t.el);
+      const text = t.el.querySelector<HTMLElement>('[data-testid="order-item-price-override-reason"]')!;
+      expect(text.textContent).toContain(reason);
+      expect(text.clientWidth).toBeGreaterThan(0);
+      expect(text.clientWidth).toBeLessThanOrEqual(390);
+      expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+      expect(text.scrollHeight).toBeLessThanOrEqual(text.clientHeight + 1);
+      expect(t.el.querySelector('[data-testid="order-item-price-override-meta"]')!.textContent).toContain('Precio anterior');
+    });
+  });
+
   it('cuenta dividida bloqueada: no aparece', async () => {
     const t = await render([line()], { active_financial_split_id: 7 });
     expect(t.pill()).toBeNull();

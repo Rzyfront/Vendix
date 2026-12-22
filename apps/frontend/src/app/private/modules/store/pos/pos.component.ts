@@ -4922,6 +4922,11 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
+        // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
+        // calcula la línea igual que sin él).
+        ...(item?.isPriceOverridden === true && item?.priceOverrideReason
+          ? { price_override_reason: item.priceOverrideReason }
+          : {}),
         // Hotfix G — the KDS, comanda and production read `order_items.notes`.
         // Always sent as text: '' clears it; the server keeps the line's
         // internal schedule marker.

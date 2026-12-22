@@ -843,6 +843,7 @@ jobs:
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-dish.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
+          src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
           src/domains/store/orders/orders.service.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts

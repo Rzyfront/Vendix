@@ -68,6 +68,7 @@ import {
   orderEventChanges,
   orderEventReason,
   shippingOverrideEventLabel,
+  itemPriceOverrideEventLabel,
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
@@ -1258,6 +1259,8 @@ export function orderEventLabel(
   }
   const shippingOverride = shippingOverrideEventLabel(evt, formatAmount);
   if (shippingOverride) return shippingOverride;
+  const priceOverride = itemPriceOverrideEventLabel(evt, formatAmount);
+  if (priceOverride) return priceOverride;
   const auditLabel = auditEventLabel(
     evt,
     orderStateLabel,
@@ -7939,6 +7942,7 @@ export class OrderDetailsPageComponent {
         attributes.length > 0 ||
         !!note ||
         bookingPills.length > 0 ||
+        !!item.price_override ||
         !!item.promotion_label ||
         !!item.applied_price_tier_name_snapshot ||
         !!packageStock,

@@ -72,6 +72,11 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  /** QUI-1357: precio de un ítem cambiado a mano en la venta. `amount` =
+   * precio unitario cobrado. Payload: `origin`, `product_id`,
+   * `product_variant_id`, `product_name`, `quantity`, `previous_price` (null si
+   * no se guardó), `charged_price`, `reason`. Interno: nunca va al cliente. */
+  | 'item_price_overridden'
   /** Pedido programado: la orden tomó un cupo de la agenda de cumplimiento
    * (`ScheduledOrdersService.createForOrder`), en la misma transacción.
    * Actor = quien lo programó (cliente en la tienda en línea o usuario del

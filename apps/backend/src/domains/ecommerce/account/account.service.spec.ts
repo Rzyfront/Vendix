@@ -629,6 +629,13 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
       'Sin cebolla',
     ]);
   });
+  it('QUI-1357: the internal reason of a price change never reaches the customer', async () => {
+    const result = await detail([
+      { ...item('physical'), is_price_overridden: true, price_override_reason: 'Motivo interno', price_overridden_by_user_id: 9 },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('Motivo interno');
+    expect(Object.keys(result.items[0]).filter((key) => key.includes('override'))).toEqual([]);
+  });
   it('publishes canonical method_type separately from localized display name', async () => {
     const result = await detail([item('physical')]);
     expect(result.payments[0].method).toBe('Mi transferencia');

@@ -2971,6 +2971,10 @@ export class PosCheckoutShellComponent {
         tax_rate: typeof it.taxRate === 'number' ? it.taxRate : undefined,
         tax_category_id: it.taxCategoryId ?? undefined,
         applied_price_tier_id: it.appliedPriceTierId ?? undefined,
+        // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
+        ...(it.isPriceOverridden === true && it.priceOverrideReason
+          ? { price_override_reason: it.priceOverrideReason }
+          : {}),
         ...(booking ? { booking } : {}),
       };
     });
