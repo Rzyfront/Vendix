@@ -1,4 +1,5 @@
 import { OrderFlowService } from './order-flow.service';
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentError, PaymentErrorCodes } from '../../payments/utils/payment-errors';
 
@@ -11,6 +12,7 @@ const TRANSFER = 2;
 const WOMPI = 3;
 const WALLET = 4;
 const CARD_OFF = 5;
+const COD = 6;
 
 const METHODS: Record<number, any> = {
   [CASH]: { id: CASH, state: 'enabled', system_payment_method: { type: 'cash', processing_mode: 'DIRECT', is_active: true } },
@@ -18,6 +20,7 @@ const METHODS: Record<number, any> = {
   [WOMPI]: { id: WOMPI, state: 'enabled', system_payment_method: { type: 'wompi', processing_mode: 'ONLINE', is_active: true } },
   [WALLET]: { id: WALLET, state: 'enabled', system_payment_method: { type: 'wallet', processing_mode: 'DIRECT', is_active: true } },
   [CARD_OFF]: { id: CARD_OFF, state: 'disabled', system_payment_method: { type: 'card', processing_mode: 'DIRECT', is_active: true } },
+  [COD]: { id: COD, state: 'enabled', system_payment_method: { type: 'cash_on_delivery', processing_mode: 'ON_DELIVERY', is_active: true } },
 };
 
 const NEQUI = { type: 'NEQUI', phone_number: '3001234567' };
@@ -69,7 +72,11 @@ function build(overrides: Record<string, unknown> = {}) {
     $queryRaw: jest.fn(async () => [{ id: 1, state: db.order.state }]),
     orders: {
       findFirst: jest.fn(async () => orderView()),
-      update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
+      update: jest.fn(async ({ data }: any) =>
+        // Los Decimal se guardan como número: `structuredClone` no los copia.
+        Object.assign(db.order, Object.fromEntries(
+          Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
+        ))),
     },
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => METHODS[where.id] ?? null),
@@ -161,6 +168,20 @@ function build(overrides: Record<string, unknown> = {}) {
   return {
     service, prisma, emitter, movements, gateway, wallet, project, finish,
     db: () => db,
+    /** «Anular pago» real; solo se omiten sus guardas de caja, factura y anticipo. */
+    voidPayments: (): Promise<any> => {
+      const flow = service as any;
+      jest.spyOn(flow, 'getOrder').mockImplementation(async () => {
+        const order = orderView();
+        order.payments.forEach((row: any) => { row.store_payment_method = METHODS[row.store_payment_method_id]; });
+        return order;
+      });
+      jest.spyOn(flow, 'assertNoIssuedSalesInvoiceForPaymentCancel').mockResolvedValue(undefined);
+      jest.spyOn(flow, 'assertCashSessionForCashOut').mockResolvedValue(undefined);
+      jest.spyOn(flow, 'recordPaymentCompensationInTx').mockResolvedValue(undefined);
+      jest.spyOn(flow, 'sumReceivableAbonosInTx').mockResolvedValue(new Prisma.Decimal(0));
+      return run(() => service.cancelPayment(1, { reason: 'Efectivo mal digitado' } as any, 'owner'));
+    },
     pay: (dto: any): Promise<any> => run(() => service.registerCreditPayment(1, dto)),
     settle: (status: string, paymentId: number, response: any = {}): Promise<any> =>
       run(() => service.settleOnlineCreditPayment({
@@ -214,6 +235,34 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(h.db().movements).toEqual([]);
     expect(h.db().order.remaining_balance).toBe(100000);
     expect(h.emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('un abono combinado marca un solo aviso al cliente, por el total', async () => {
+    const h = build();
+    await h.pay(combined([leg(CASH, 20000), leg(TRANSFER, 15000)]));
+    expect(h.events('installment_payment.received').map((e: any) => e.customer_notice_amount)).toEqual([35000, null]);
+    await h.pay({ store_payment_method_id: CASH, amount: 5000 });
+    expect(h.events('installment_payment.received')[2]).not.toHaveProperty('customer_notice_amount');
+  });
+
+  it('un abono de un solo método respeta la cuenta bancaria elegida', async () => {
+    const h = build();
+    await h.pay({ store_payment_method_id: TRANSFER, amount: 15000, bank_account_id: 8 });
+    expect(h.gateway.resolveAndValidateBankAccount).toHaveBeenCalledWith(8, 4, expect.anything());
+    expect(h.db().payments[0].bank_account_id).toBe(8);
+    expect(h.events('installment_payment.received')[0]).toMatchObject({ amount: 15000, bank_account_id: 8 });
+  });
+
+  it.each([
+    ['solo', { store_payment_method_id: COD, amount: 1000 }],
+    ['combinado', combined([leg(CASH, 1000), leg(COD, 1000)])],
+  ])('rechaza Contra entrega en un abono (%s) con un mensaje claro', async (_name, dto) => {
+    const h = build();
+    const error = await h.pay(dto).catch((e) => e);
+    expect(codeOf(error)).toBe('PAY_MULTI_TENDER_METHOD_NOT_ALLOWED');
+    expect(error.message).toContain('«Contra entrega» no sirve para abonar');
+    expect(h.db().payments).toEqual([]);
+    expect(h.db().order.remaining_balance).toBe(100000);
   });
 
   it('la Wallet se debita en la misma transacción y no deja movimiento de caja', async () => {
@@ -430,6 +479,43 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
       expect(h.db().payments[1].gateway_response).toMatchObject({ reconciliation_required: true, applied_amount: 10000 });
       expect(h.events('installment_payment.received')[1].amount).toBe(10000);
+    });
+
+    it('anulado y pagado después: baja la deuda una sola vez aunque Wompi repita el aviso', async () => {
+      const h = build();
+      await h.pay(dto);
+      await h.voidPayments();
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['cancelled', 'cancelled']);
+      expect(h.db().payments[1].gateway_response.discarded_by_staff).toBe(true);
+      expect(h.db().payments[0].gateway_response).not.toHaveProperty('discarded_by_staff');
+      expect(h.db().order.remaining_balance).toBe(100000);
+
+      const late = await h.settle('succeeded', 502, { transaction: { id: 'w-1' } });
+      const repeated = await h.settle('succeeded', 502, { transaction: { id: 'w-1' } });
+      expect(late).toMatchObject({ transitioned: true, reconciliationRequired: false });
+      expect(repeated.transitioned).toBe(false);
+      expect(h.db().order).toMatchObject({ total_paid: 30000, remaining_balance: 70000 });
+      expect(h.db().payments[1]).toMatchObject({ state: 'succeeded', gateway_response: { applied_amount: 30000 } });
+      expect(h.events('installment_payment.received').filter((e: any) => e.payment_id === 502)).toHaveLength(1);
+      expect(h.events('credit.online_payment_unapplied')).toEqual([]);
+    });
+
+    it.each([
+      ['sin saldo queda completo por conciliar', 100000, 0],
+      ['con menos saldo aplica solo lo que alcanza', 90000, 10000],
+    ])('anulado y pagado después, %s, y avisa una sola vez', async (_name, cash, applied) => {
+      const h = build();
+      await h.pay(dto);
+      await h.voidPayments();
+      await h.pay({ store_payment_method_id: CASH, amount: cash });
+      const late = await h.settle('succeeded', 502);
+      await h.settle('succeeded', 502);
+      expect(late.reconciliationRequired).toBe(true);
+      expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+      expect(h.db().payments[1].gateway_response).toMatchObject({ reconciliation_required: true, applied_amount: applied });
+      expect(h.events('credit.online_payment_unapplied')).toEqual([
+        expect.objectContaining({ payment_id: 502, unapplied_amount: 30000 - applied }),
+      ]);
     });
 
     it('venta cancelada mientras tanto: registra el dinero sin reabrir el crédito', async () => {

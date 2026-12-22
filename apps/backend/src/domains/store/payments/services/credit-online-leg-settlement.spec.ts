@@ -113,7 +113,7 @@ describe('Vencimiento del tramo en línea de un abono', () => {
     expect(paid.webhook.applyWompiTransaction).toHaveBeenCalledTimes(1);
     const [query] = paid.findMany.mock.calls[0] as any[];
     expect(query.where.OR).toContainEqual(expect.objectContaining({
-      state: 'failed', gateway_response: { path: ['discarded_by_staff'], equals: true },
+      state: { in: ['failed', 'cancelled'] }, gateway_response: { path: ['discarded_by_staff'], equals: true },
     }));
 
     const unpaid = await run(aged(2 * HOUR, discarded), none);

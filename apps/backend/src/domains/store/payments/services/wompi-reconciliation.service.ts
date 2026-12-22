@@ -154,10 +154,10 @@ export class WompiReconciliationService {
             state: 'pending',
             gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
           },
-          // Discarded by the staff: the customer may still pay it, so a missed
+          // Discarded or voided by the staff: the customer may still pay it, so a missed
           // webhook must not lose that money.
           {
-            state: 'failed',
+            state: { in: ['failed', 'cancelled'] },
             created_at: { gt: maxAgeCutoff },
             gateway_response: { path: [CREDIT_DISCARDED_KEY], equals: true },
           },

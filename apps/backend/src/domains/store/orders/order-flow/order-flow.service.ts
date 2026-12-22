@@ -4842,6 +4842,11 @@ export class OrderFlowService {
               cancelled_by: cancelledBy,
               cancelled_at: new Date().toISOString(),
               cancellation_reason: dto.reason || 'Payment cancelled by admin',
+              // QUI-1287: el cliente aún puede pagarlo; la conciliación lo
+              // sigue consultando por si se pierde el aviso de Wompi.
+              ...(activePayment.state === 'pending' && readCreditOnlineLeg(activePayment)
+                ? { [CREDIT_DISCARDED_KEY]: true }
+                : {}),
             },
           },
         });
@@ -11323,6 +11328,7 @@ export class OrderFlowService {
               amount: dto.amount || fromCents(availableCents),
               amount_received: dto.amount_received || undefined,
               payment_reference: dto.payment_reference,
+              bank_account_id: dto.bank_account_id,
             },
           ],
       methodsById,
@@ -11341,9 +11347,10 @@ export class OrderFlowService {
     const onlineLeg = legs.find((leg) => leg.kind === 'online');
     const immediateLegs = legs.filter((leg) => leg.kind !== 'online');
     this.assertCreditLegsCanBeProcessed(order, legs, dto);
-    const bankAccountIds = isCombined
-      ? await this.resolveCreditLegBankAccounts(legs, order.store_id)
-      : new Map<CreditPaymentLeg, number>();
+    const bankAccountIds = await this.resolveCreditLegBankAccounts(
+      legs,
+      order.store_id,
+    );
 
     // Resolver la sesión fuera del tx es solo una lectura; recordSaleMovement
     // vuelve a validarla y toma el lock canónico dentro del tx antes de pagos.
@@ -11914,12 +11921,17 @@ export class OrderFlowService {
         order_id: order.id,
       });
     }
-    for (const payment of payments) {
+    const abonoTotal = fromCents(sumLegCents(payments));
+    for (const [index, payment] of payments.entries()) {
       this.eventEmitter.emit('installment_payment.received', {
         credit_id: order.id,
         installment_id: 0,
         payment_id: payment.payment_id,
         amount: payment.amount,
+        // Un abono combinado es un solo aviso al cliente, por el total.
+        ...(payments.length > 1
+          ? { customer_notice_amount: index === 0 ? abonoTotal : null }
+          : {}),
         store_id: order.store_id,
         organization_id: order.organization_id,
         store_payment_method_id: payment.store_payment_method_id ?? undefined,
@@ -12086,6 +12098,8 @@ export class OrderFlowService {
    *    los demás tramos (a diferencia del cobro de contado).
    *  - Descartado por el personal: igual que vencido, sin avisar un rechazo de la
    *    pasarela que no ocurrió.
+   *  - Anulado con «Anular pago» y pagado después: se aplica mientras la venta
+   *    siga activa y hasta donde alcance el saldo.
    *  - Repetido: el pago ya aprobado no se vuelve a aplicar.
    *  - Si la venta ya no admite todo el monto (cancelada, o saldada por otra
    *    vía) el dinero igual se registra y lo que sobra queda por conciliar.
@@ -12138,9 +12152,7 @@ export class OrderFlowService {
 
       const amountCents = toCents(payment.amount);
       const canApply =
-        approved &&
-        !['cancelled', 'refunded'].includes(lifecycle.state) &&
-        payment.state !== 'cancelled';
+        approved && !['cancelled', 'refunded'].includes(lifecycle.state);
       const appliedCents = canApply
         ? Math.min(amountCents, Math.max(toCents(order.remaining_balance), 0))
         : 0;

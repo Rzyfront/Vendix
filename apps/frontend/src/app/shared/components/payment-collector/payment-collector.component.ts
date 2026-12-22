@@ -206,8 +206,9 @@ export class PaymentCollectorComponent implements OnInit {
   /**
    * QUI-1287 — abono a una venta a crédito. En «Varios métodos» la suma de los
    * tramos ES el abono: puede ser menor al saldo (`remainingBalance`) pero nunca
-   * mayor, y admite también Wallet, Wompi (uno) y contra entrega si el catálogo
-   * los ofrece. Apagado (por defecto) nada cambia para contado y POS.
+   * mayor, y admite también Wallet y Wompi (uno) si el catálogo los ofrece.
+   * «Contra entrega» no se ofrece, con uno ni con varios métodos. Apagado (por
+   * defecto) nada cambia para contado y POS.
    */
   readonly creditAbono = input<boolean>(false);
 
@@ -597,6 +598,9 @@ export class PaymentCollectorComponent implements OnInit {
           return cfg.allowWallet;
         case PaymentMethodType.WOMPI:
           return cfg.allowWompi;
+        case PaymentMethodType.CASH_ON_DELIVERY:
+          // QUI-1287: una promesa de pago no abona una venta a crédito.
+          return !this.creditAbono();
         case PaymentMethodType.CASH:
           return cfg.allowCash;
         case PaymentMethodType.BANK_TRANSFER:
@@ -932,8 +936,6 @@ export class PaymentCollectorComponent implements OnInit {
         return (this.context() === 'pos' || this.creditAbono()) && this.config().allowWallet;
       case PaymentMethodType.WOMPI:
         return this.creditAbono() && this.config().allowWompi && freeOrOwn();
-      case PaymentMethodType.CASH_ON_DELIVERY:
-        return this.creditAbono();
       default:
         return false;
     }
@@ -1631,13 +1633,8 @@ export class PaymentCollectorComponent implements OnInit {
    */
   legNeedsReference(leg: PaymentLeg): boolean {
     if (!this.config().allowReference) return false;
-    // Igual que en un solo método: ni Wompi ni contra entrega piden referencia.
-    if (
-      leg.methodType === PaymentMethodType.WOMPI ||
-      leg.methodType === PaymentMethodType.CASH_ON_DELIVERY
-    ) {
-      return false;
-    }
+    // Igual que en un solo método: Wompi no pide referencia.
+    if (leg.methodType === PaymentMethodType.WOMPI) return false;
     if (acceptsOptionalReferenceFor(leg.methodType)) return true;
     const method = this.legMethodById(leg.storePaymentMethodId);
     if (method) return method.requiresReference ?? requiresReferenceFor(leg.methodType);

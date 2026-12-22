@@ -1892,6 +1892,20 @@ describe('PaymentCollectorComponent — abono a crédito con varios métodos (QU
     expect(component.wompiSlice()).toBeNull();
   });
 
+  it('no ofrece Contra entrega en el abono, con uno ni con varios métodos; de contado sí sigue', () => {
+    const cod = { id: '9', name: 'Contra entrega', type: 'cash_on_delivery', icon: 'truck', enabled: true };
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod, cod]);
+    fixture.detectChanges();
+    const cards = () => component.allCards().map((m) => m.type);
+    expect(cards()).not.toContain(PaymentMethodType.CASH_ON_DELIVERY);
+    expect(component.directMethodsForLeg(1).map((m) => m.type)).not.toContain(
+      PaymentMethodType.CASH_ON_DELIVERY,
+    );
+    fixture.componentRef.setInput('creditAbono', false);
+    fixture.detectChanges();
+    expect(cards()).toContain(PaymentMethodType.CASH_ON_DELIVERY);
+  });
+
   it('sin abono a crédito Wompi no puede ser un tramo', () => {
     fixture.componentRef.setInput('creditAbono', false);
     fixture.detectChanges();

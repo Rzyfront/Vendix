@@ -2,7 +2,7 @@
  * QUI-1287 — tramos de un abono a una venta a crédito.
  *
  * A diferencia del cobro de contado (`normalizePaymentLegs`), el abono admite
- * TODOS los métodos y su suma puede ser menor al saldo:
+ * todos los métodos menos «Contra entrega» y su suma puede ser menor al saldo:
  *   · Tramos inmediatos: bajan el saldo al guardar, todos o ninguno.
  *   · Tramo en línea (Wompi): nace `pending` con el marcador de abajo, reserva
  *     cupo del saldo y solo lo baja cuando la pasarela lo aprueba
@@ -83,7 +83,7 @@ export function readCreditOnlineLeg(
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
 /** `gateway_event.source` del pago en línea que venció sin confirmarse. */
 export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
-/** Marca en `gateway_response`: la conciliación lo sigue consultando 24 h. */
+/** Descartado o anulado por el personal: la conciliación lo consulta 24 h más. */
 export const CREDIT_DISCARDED_KEY = 'discarded_by_staff';
 
 /**
@@ -194,6 +194,14 @@ export function buildCreditPaymentLegs(
       throw new VendixHttpException(
         ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
         'Uno de los métodos de pago del abono no está disponible en la tienda.',
+        detail,
+      );
+    }
+    // Contra entrega es una promesa de pago, no dinero recibido.
+    if (method.system_payment_method.type === 'cash_on_delivery') {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
+        '«Contra entrega» no sirve para abonar una venta a crédito. Elige el método con el que pagó el cliente.',
         detail,
       );
     }
