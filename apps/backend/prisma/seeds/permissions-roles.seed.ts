@@ -6427,6 +6427,15 @@ export async function seedPermissionsAndRoles(
     'store:products:read:slug',
     // Lectura de clientes (mismo subset read que cashier)
     'store:customers:read',
+    // Hotfix meseros-direcciones (22-dic-2026): el mesero prevende con
+    // domicilio y «Guardar» (pos-shipping-step) crea o edita la dirección en
+    // la libreta del cliente: `POST /store/addresses` (create) y
+    // `PATCH /store/addresses/:id` (update, también el backfill de
+    // coordenadas). `read` lista las direcciones guardadas del cliente. Mismo
+    // trío que cashier; `store:addresses:delete` queda fuera a propósito.
+    'store:addresses:read',
+    'store:addresses:create',
+    'store:addresses:update',
     // Hotelería (H3.6, D10) — "Cargo a habitación" al cerrar la mesa.
     'store:lodging:folio:charge',
     // permisos-roles F2 (12-dic-2026): lecturas que el POS en modo
