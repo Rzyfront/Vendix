@@ -237,7 +237,7 @@
                 <h3 class="items-card-title">Comanda</h3>
                 <span class="items-count-badge">{{ items().length }}</span>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="items-card-actions">
                 <!-- Cocina física o híbrida (QUI-1301). -->
                 @if (kitchenTicketPrint.canPrintTickets()) {
                   <app-button
@@ -294,360 +294,43 @@
                 }
               </div>
             } @else {
-              <div class="comanda-toolbar">
-                <!-- Quick Filter Tabs -->
-                <div class="filter-tabs">
-                  <button
-                    type="button"
-                    class="filter-tab"
-                    [class.active]="activeFilter() === 'all'"
-                    (click)="setFilter('all')"
-                  >
-                    Todos <span class="tab-count">{{ items().length }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="filter-tab"
-                    [class.active]="activeFilter() === 'unfired'"
-                    [class.has-pending]="pendingCount() > 0"
-                    (click)="setFilter('unfired')"
-                  >
-                    <app-icon name="clock" [size]="12"></app-icon>
-                    Sin enviar <span class="tab-count">{{ pendingCount() }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="filter-tab"
-                    [class.active]="activeFilter() === 'in_kitchen'"
-                    (click)="setFilter('in_kitchen')"
-                  >
-                    <app-icon name="chef-hat" [size]="12"></app-icon>
-                    En cocina <span class="tab-count">{{ inKitchenCount() }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="filter-tab"
-                    [class.active]="activeFilter() === 'delivered'"
-                    (click)="setFilter('delivered')"
-                  >
-                    <app-icon name="check" [size]="12"></app-icon>
-                    Entregados <span class="tab-count">{{ deliveredCount() }}</span>
-                  </button>
-                </div>
-
-                <!-- QUI-1344 — envía todo lo pendiente de una vez, sin ventana. -->
-                @if (
-                  !isClosed() &&
-                  pendingCount() > 0 &&
-                  (activeFilter() === 'all' || activeFilter() === 'unfired')
-                ) {
-                  <app-button
-                    class="fire-all"
-                    variant="outline-warning"
-                    size="sm"
-                    customClasses="!h-11"
-                    [loading]="isFiring() && firingItemId() === null"
-                    [showTextWhileLoading]="true"
-                    [disabled]="isFiring()"
-                    (clicked)="fireAllPending()"
-                  >
-                    <app-icon slot="icon" name="flame" [size]="14"></app-icon>
-                    Enviar todos a cocina ({{ pendingCount() }})
-                  </app-button>
-                }
-              </div>
-
               @if (isAccountCharged() && !isClosed()) {
                 <p class="charged-line-notice" role="status">{{ chargedLineText }}</p>
               }
 
-              <!-- Item List -->
-              <ul class="item-list" role="list">
-                @for (item of filteredItems(); track trackById($index, item)) {
-                  <li
-                    class="item-row"
-                    [class.is-fired]="isItemFired(item)"
-                    [class.is-cancelled]="!!item.cancelled_at"
-                  >
-                    <div class="item-fields">
-                      <!-- Quantity chip -->
-                      <div class="item-qty" aria-hidden="true">
-                        {{ item.quantity }}×
-                      </div>
-
-                      <!-- Name + meta -->
-                      <div class="item-main">
-                        <div class="item-title-row">
-                          <span class="name">{{ item.product_name }}</span>
-                          @if (item.is_takeaway) {
-                            <span class="item-takeaway" title="Este plato va empacado para llevar">
-                              <app-icon name="shopping-bag" [size]="11"></app-icon>
-                              Para llevar
-                            </span>
-                          }
-                          <!--
-                            Promo de la línea (aditivo): nombre de la
-                            promoción que produjo el descuento. El backend
-                            solo lo manda en líneas con descuento, así que
-                            su presencia ya es la señal.
-                          -->
-                          @if (item.promotion_label) {
-                            <span
-                              class="item-promo"
-                              [attr.title]="'Promoción aplicada: ' + item.promotion_label"
-                            >
-                              <app-icon name="tag" [size]="11"></app-icon>
-                              {{ item.promotion_label }}
-                            </span>
-                          }
-                          <!--
-                            carril D / lina — D2: badge de cancelado en la
-                            línea. El ítem queda visible con su motivo
-                            persistido y la marca contable
-                            (before_fire = stock revertido; after_fire_waste
-                            = merma). El backend ya excluye este ítem del
-                            subtotal/tax/grand_total.
-                          -->
-                          @if (item.cancelled_at) {
-                            <span
-                              class="item-cancelled-badge"
-                              [title]="
-                                'Cancelado: ' +
-                                (item.cancellation_reason ?? 'sin motivo')
-                              "
-                            >
-                              <app-icon name="ban" [size]="11"></app-icon>
-                              Cancelado
-                              @if (item.cancellation_type === 'after_fire_waste' || item.cancellation_type === 'delivered_waste') {
-                                · merma
-                              } @else if (item.cancellation_type === 'after_fire_reused' || item.cancellation_type === 'delivered_restock') {
-                                · reuso
-                              }
-                            </span>
-                          }
-                        </div>
-                        @if (item.cancelled_at && item.cancellation_reason) {
-                          <p class="item-cancelled-reason">
-                            Motivo: {{ item.cancellation_reason }}
-                          </p>
-                        }
-                        <!--
-                          QUI-736 — variante como SUB-LÍNEA propia, NO
-                          concatenada al nombre. `product_name` es un
-                          snapshot inmutable de la línea: escribir sobre él
-                          rompería la comparación con lo que se imprimió.
-                          Usamos `variant_label` (snapshot del nombre de
-                          variante al crear la línea), no `product_variants`
-                          en vivo — si mañana renombran la variante, la
-                          comanda histórica debe seguir diciendo lo que
-                          se vendió. Mismo patrón que KDS
-                          (`kds-ticket-card.component.html:103`, clase
-                          `kds-card__variant` + `sr-only`) para que cocina
-                          y salón se lean igual; la línea sin variante
-                          queda byte por byte como hoy.
-                        -->
-                        @if (item.variant_label) {
-                          <p class="kds-card__variant">
-                            <span class="sr-only">Variante: </span>{{ item.variant_label }}
-                          </p>
-                        }
-                        <!-- QUI-1277: adiciones debajo de su producto. -->
-                        @for (option of item.order_item_options ?? []; track $index) {
-                          <p class="item-addon">
-                            + {{ option.option_name }}@if (option.note) {<span> · {{ option.note }}</span>}
-                          </p>
-                        }
-                        @if (item.notes) {
-                          <div
-                            class="item-comanda-note"
-                            [class.is-updating]="updatingNoteItemId() === item.id"
-                          >
-                            <app-icon name="message-square" [size]="11"></app-icon>
-                            <span class="item-comanda-note__text">{{ item.notes }}</span>
-                            @if (!isClosed() && !item.cancelled_at) {
-                              <button
-                                type="button"
-                                class="item-note-edit-btn"
-                                [disabled]="updatingNoteItemId() === item.id"
-                                (click)="openEditItemNote(item); $event.stopPropagation()"
-                                title="Editar nota del plato"
-                                aria-label="Editar nota del plato"
-                              >
-                                <app-icon name="pencil" [size]="10"></app-icon>
-                              </button>
-                            }
-                          </div>
-                        } @else if (!isClosed() && !item.cancelled_at) {
-                          <button
-                            type="button"
-                            class="item-note-add-btn"
-                            [disabled]="updatingNoteItemId() === item.id"
-                            (click)="openEditItemNote(item); $event.stopPropagation()"
-                            title="Agregar nota al plato"
-                            aria-label="Agregar nota al plato"
-                          >
-                            <app-icon name="plus" [size]="10"></app-icon>
-                            <span>Nota</span>
-                          </button>
-                        }
-                        <!-- El unitario sólo aporta cuando hay más de una
-                             unidad: con cantidad 1 repite literalmente el
-                             importe de la derecha y añade una línea entera
-                             de alto a cada fila. -->
-                        @if (item.quantity > 1) {
-                          <span class="item-meta">
-                            {{ item.quantity }} × {{ +(item.final_unit_price ?? item.unit_price) | currency }}
-                          </span>
-                        }
-                      </div>
-
-                      <!-- Single status indicator (no badge + text duplication).
-                           "Entregado" always renders as the same `.status-chip`
-                           whether the dish went through the kitchen or not —
-                           the kitchen provenance is a hint INSIDE that one
-                           chip, never a second visual treatment. -->
-                      <div class="item-status">
-                        @if (item.cancelled_at && isDelivered(item)) {
-                          <app-badge variant="error" size="sm" title="La entrega de este plato fue reversada">
-                            <app-icon name="rotate-ccw" [size]="11"></app-icon>
-                            Entrega reversada
-                          </app-badge>
-                        } @else if (isPrepared(item) || isKdsDelivery(item)) {
-                          @if (kitchenStatusFor(item); as status) {
-                            @if (status === 'delivered') {
-                              <span
-                                class="status-chip status-chip--done"
-                                [attr.title]="deliverHint(item)"
-                                [attr.aria-label]="deliverHint(item)"
-                              >
-                                <app-icon name="circle-check" [size]="12"></app-icon>
-                                Entregado
-                                <span class="status-chip__hint">cocina</span>
-                              </span>
-                            } @else {
-                              <app-badge
-                                [variant]="kitchenBadgeVariant(status)"
-                                size="sm"
-                                [attr.title]="deliverHint(item)"
-                                [attr.aria-label]="deliverHint(item)"
-                              >
-                                <app-icon name="chef-hat" [size]="11"></app-icon>
-                                {{ kitchenStatusLabel(status, item) }}
-                                @if (status !== 'cancelled' && status !== 'expired' && ticketNumberFor(item) != null) {
-                                  <span class="status-extra">
-                                    · #{{ ticketNumberFor(item) }} · {{ firedMinutesFor(item) }} min
-                                  </span>
-                                }
-                              </app-badge>
-                            }
-                          } @else {
-                            <span
-                              class="pending-tag"
-                              [attr.title]="deliverHint(item)"
-                              [attr.aria-label]="deliverHint(item)"
-                            >
-                              <app-icon name="clock" [size]="11"></app-icon>
-                              Sin enviar
-                            </span>
-                          }
-                        } @else if (isDelivered(item)) {
-                          <span class="status-chip status-chip--done" [attr.title]="deliverHint(item)">
-                            <app-icon name="circle-check" [size]="12"></app-icon>
-                            Entregado
-                          </span>
-                        }
-                      </div>
-
-                      <!-- Money column -->
-                      <div class="item-money">
-                        @if (item.discounted_total_price != null) {
-                          <!-- Promo de producto: el total ya descontado manda;
-                               el precio de lista (con impuesto) queda tachado.
-                               Lista y ahorro salen de `total_before_discount`,
-                               igual que el detalle de la orden. -->
-                          @let listTotal = itemListTotal(item);
-                          @let savings = itemSavings(item);
-                          @if (listTotal !== null) {
-                            <span class="item-money__list">{{ listTotal | currency }}</span>
-                          }
-                          <span class="item-money__promo">{{
-                            +item.discounted_total_price | currency
-                          }}</span>
-                          @if (savings !== null) {
-                            <span class="item-money__discount">{{ -savings | currency }}</span>
-                          }
-                        } @else {
-                          {{ +(item.final_total_price ?? item.total_price) | currency }}
-                        }
-                      </div>
-
-                      <!-- Actions -->
-                      <div class="item-action" (click)="$event.stopPropagation()">
-                        @if (!isClosed()) {
-                          @if (isPrepared(item) && !isItemFired(item)) {
-                            <app-button
-                              variant="outline-warning"
-                              size="sm"
-                              customClasses="!h-11"
-                              [loading]="isFiring() && firingItemId() === item.id"
-                              (clicked)="fireItem(item)"
-                            >
-                              <app-icon slot="icon" name="flame" [size]="13"></app-icon>
-                              Enviar a cocina
-                            </app-button>
-                          } @else if (canDeliver(item)) {
-                            <app-button
-                              variant="success"
-                              size="sm"
-                              customClasses="!h-11"
-                              [loading]="deliveringItemId() === item.id"
-                              [attr.title]="deliverHint(item)"
-                              (clicked)="markDelivered(item)"
-                            >
-                              <app-icon slot="icon" name="check" [size]="13"></app-icon>
-                              Marcar entregado
-                            </app-button>
-                          }
-
-                          @if (canRemoveItem(item)) {
-                            <app-button
-                              class="item-remove-btn"
-                              variant="outline-danger"
-                              size="sm"
-                              customClasses="!h-11 !w-11 !px-0"
-                              [loading]="removingItemId() === item.id"
-                              [ariaLabel]="'Eliminar ' + item.product_name + ' de la cuenta'"
-                              (clicked)="onRemoveItem(item)"
-                            >
-                              <app-icon slot="icon" name="trash-2" [size]="13"></app-icon>
-                            </app-button>
-                          } @else if (removeDisabledReason(item); as reason) {
-                            <!--
-                              Paso 6 plan 1060 — espejo del bloqueo en mesa:
-                              el ítem entregado (`delivered_at`) no ofrece
-                              cancelar: botón VISIBLE pero deshabilitado con
-                              tooltip motivo, patrón `deliverDisabledReason`
-                              del KDS. Solo presentación; el enforcement real
-                              lo pone el backend (paso 1).
-                            -->
-                            <app-button
-                              class="item-remove-btn"
-                              variant="outline-danger"
-                              size="sm"
-                              customClasses="!h-11 !w-11 !px-0"
-                              [disabled]="true"
-                              [attr.title]="reason"
-                              [ariaLabel]="'Eliminar ' + item.product_name + ': ' + reason"
-                            >
-                              <app-icon slot="icon" name="trash-2" [size]="13"></app-icon>
-                            </app-button>
-                          }
-                        }
-                      </div>
-                    </div>
-                  </li>
-                }
-              </ul>
+              <!-- QUI-1346 — agrupados por lo que falta hacer con cada producto. -->
+              <app-table-item-groups [items]="groupedItems()">
+                <ng-template #groupAction let-group>
+                  <!-- QUI-1344 — envía todo lo pendiente de una vez, sin ventana. -->
+                  @if (group === 'to_fire' && !isClosed() && pendingCount() > 0) {
+                    <app-button
+                      class="fire-all"
+                      variant="outline-warning"
+                      size="sm"
+                      customClasses="!h-11 !border-transparent !bg-amber-100 !text-amber-800"
+                      [loading]="isFiring() && firingItemId() === null"
+                      [showTextWhileLoading]="true"
+                      [disabled]="isFiring()"
+                      (clicked)="fireAllPending()"
+                    >
+                      <app-icon slot="icon" name="flame" [size]="14"></app-icon>
+                      Enviar todos a cocina ({{ pendingCount() }})
+                    </app-button>
+                  }
+                </ng-template>
+                <ng-template #line let-row>
+                  <app-table-item-line
+                    [line]="row.view"
+                    [action]="row.action"
+                    [remove]="row.remove"
+                    [noteEditable]="!isClosed() && !row.item.cancelled_at"
+                    [noteBusy]="updatingNoteItemId() === row.item.id"
+                    (actionClicked)="onLineAction(row.item)"
+                    (noteClicked)="openEditItemNote(row.item)"
+                    (removeClicked)="onRemoveItem(row.item)"
+                  />
+                </ng-template>
+              </app-table-item-groups>
             }
           </app-card>
         </div>

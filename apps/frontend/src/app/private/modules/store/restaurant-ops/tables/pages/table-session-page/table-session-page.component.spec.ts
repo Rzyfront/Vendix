@@ -211,8 +211,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     // The order delivery fact outranks a stale KDS `ready` projection in the
     // returned session; otherwise this row still renders as "Listo".
     expect(component.kitchenStatusFor(delivered.order!.order_items[0])).toBe('delivered');
-    expect(component.inKitchenCount()).toBe(1);
-    expect(component.deliveredCount()).toBe(1);
+    expect(component.groupedItems().filter((l) => l.phase === 'delivered').map((l) => l.id)).toEqual([101]);
     expect(toast.success).toHaveBeenCalledOnceWith('Item marcado como entregado');
   });
 
@@ -273,9 +272,123 @@ describe('TableSessionPageComponent waiter delivery', () => {
     component.session.set(session([reversed]));
 
     expect(component.isDelivered(reversed)).toBeTrue();
-    expect(component.deliveredCount()).toBe(0);
-    component.activeFilter.set('delivered');
-    expect(component.filteredItems()).toEqual([]);
+    const [line] = component.groupedItems();
+    expect(line.phase).toBe('cancelled');
+    expect(line.item.view.status?.label).toBe('Entrega reversada');
+    expect(line.item.view.cancelled?.suffix).toBe('reuso');
+    expect(line.item.action).toBeNull();
+    expect(line.item.remove).toBeNull();
+  });
+
+  describe('QUI-1346: grupo, estado y acción de cada producto', () => {
+    // Por prueba: en la suite completa pasan minutos entre cargar el archivo y correrla.
+    let NOW = 0;
+    beforeEach(() => (NOW = Date.now()));
+    const kitchenItem = (
+      id: number,
+      status: 'pending' | 'in_preparation' | 'ready' | 'delivered' | 'cancelled' | 'expired',
+      minutesAgo = 5,
+    ): TableSessionOrderItem => ({
+      ...item(id, false),
+      kitchen_ticket_items: [{
+        id: id + 100, status, kitchen_ticket_id: 50,
+        kitchen_ticket: { id: 50, status, daily_number: 12, fired_at: new Date(NOW - minutesAgo * 60_000 - 1000).toISOString() },
+      }],
+    });
+    const unsent = (id: number): TableSessionOrderItem => ({ ...item(id, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] });
+    const lineOf = (row: TableSessionOrderItem) => {
+      component.session.set(session([row]));
+      const [line] = component.groupedItems();
+      return { phase: line.phase, ...line.item };
+    };
+
+    it('ubica cada producto según lo que falta hacer', () => {
+      const direct = { ...unsent(1), item_type: 'physical' };
+      expect(lineOf(direct).phase).toBe('to_deliver');
+      expect(lineOf(kitchenItem(2, 'ready')).phase).toBe('to_deliver');
+      expect(lineOf(kitchenItem(3, 'expired')).phase).toBe('to_deliver');
+      expect(lineOf(unsent(4)).phase).toBe('to_fire');
+      expect(lineOf(kitchenItem(5, 'pending')).phase).toBe('in_kitchen');
+      expect(lineOf(kitchenItem(6, 'in_preparation')).phase).toBe('in_kitchen');
+      expect(lineOf({ ...kitchenItem(7, 'delivered'), delivered_at: '2026-09-23T12:05:00Z' }).phase).toBe('delivered');
+      expect(lineOf({ ...unsent(8), cancelled_at: '2026-09-23T12:05:00Z' }).phase).toBe('cancelled');
+    });
+
+    it('lo que cocina canceló pero sigue en la cuenta queda a la vista, sin acción', () => {
+      const line = lineOf(kitchenItem(9, 'cancelled'));
+      expect(line.phase).toBe('in_kitchen');
+      expect(line.view.status?.label).toBe('Cancelado en cocina');
+      expect(line.action).toBeNull();
+      // Tampoco se anuncia como listo si es un producto que no se prepara; entregarlo sigue la regla de siempre.
+      const drink = lineOf({ ...kitchenItem(10, 'cancelled'), item_type: 'physical' });
+      expect(drink.phase).toBe('in_kitchen');
+      expect(drink.action?.tone).not.toBe('strong');
+    });
+
+    it('una sola acción: enviar si falta, entregar en fuerte si está listo, ninguna si KDS aún lo prepara', () => {
+      expect(lineOf(unsent(1)).action).toEqual(jasmine.objectContaining({ label: 'Enviar', labelRest: 'a cocina' }));
+      expect(lineOf(kitchenItem(2, 'ready')).action).toEqual(jasmine.objectContaining({ label: 'Entregar', tone: 'strong' }));
+      expect(lineOf(kitchenItem(3, 'in_preparation')).action).toBeNull();
+    });
+
+    it('en preparación «Entregar» queda discreto cuando la regla de siempre lo permite (cocina física)', () => {
+      component.session.set(session([kitchenItem(1, 'in_preparation')]));
+      spyOn(component, 'canDeliver').and.returnValue(true);
+      const row = component.items()[0];
+      expect(component.lineAction(row)).toEqual(jasmine.objectContaining({ label: 'Entregar', tone: 'quiet' }));
+    });
+
+    it('el número de «Enviar todos» es el del grupo «Sin enviar»', () => {
+      component.session.set(session([unsent(1), unsent(2), kitchenItem(3, 'ready')]));
+      expect(component.groupedItems().filter((l) => l.phase === 'to_fire').length).toBe(component.pendingCount());
+    });
+
+    it('pasa solo a «Listos» cuando cocina lo marca listo', () => {
+      // Los efectos corren con la detección de cambios, que también dispara ngOnInit.
+      Object.assign(kdsSse, { connect: () => {} });
+      Object.assign(api, { listPendingPayments: () => of([]) });
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      component.session.set(session([kitchenItem(1, 'in_preparation')]));
+      kdsSse.tickets.set([{ id: 50, order_id: 30, items: [{ order_item_id: 1, status: 'ready' }] }]);
+      TestBed.tick();
+      expect(component.groupedItems()[0].phase).toBe('to_deliver');
+    });
+
+    it('destaca el tiempo con la regla de Cocina, por plato, y no avisa sin el ticket en vivo', () => {
+      const ticket = (minutes: number | null, status = 'in_preparation') => [{
+        id: 50, order_id: 30, status, fired_at: new Date(NOW - 20 * 60_000 - 1000).toISOString(),
+        items: [
+          { order_item_id: 1, status, product: { preparation_time_minutes: minutes } },
+          { order_item_id: 2, status, product: { preparation_time_minutes: 1 } },
+        ],
+      }];
+      const row = kitchenItem(1, 'in_preparation', 20);
+
+      expect(lineOf(row).view.status?.late).toBeFalse();
+      kdsSse.tickets.set(ticket(30));
+      expect(lineOf(row).view.status?.late).toBeFalse();
+      kdsSse.tickets.set(ticket(20));
+      const late = lineOf(row).view.status;
+      expect(late?.late).toBeTrue();
+      expect(late?.ticketNumber).toBe(12);
+      expect(late?.elapsed).toBe('20 min');
+      expect(lineOf(kitchenItem(1, 'ready', 20)).view.status?.late).toBeFalse();
+      // Sin tiempo configurado cuenta 10 minutos, como en Cocina.
+      kdsSse.tickets.set(ticket(null));
+      expect(lineOf(row).view.status?.late).toBeTrue();
+    });
+
+    it('conserva adiciones, nota, para llevar y promoción', () => {
+      const { view } = lineOf({
+        ...unsent(1), quantity: 2, is_takeaway: true, notes: 'Sin cebolla', variant_label: 'Grande', promotion_label: '2x1',
+        final_unit_price: 11900, discounted_total_price: 21000, total_before_discount: 30000,
+        order_item_options: [{ option_id: 1, group_name: 'Extras', option_name: 'Queso', note: 'doble' }],
+      });
+      expect(view).toEqual(jasmine.objectContaining({
+        lead: '2×', variant: 'Grande', addons: ['Queso · doble'], note: 'Sin cebolla', takeaway: true,
+        promotion: '2x1', total: 21000, listTotal: 30000, savings: 9000, unitPrice: 11900,
+      }));
+    });
   });
 
   it('resolves the visible waiter name from the session table projection', () => {

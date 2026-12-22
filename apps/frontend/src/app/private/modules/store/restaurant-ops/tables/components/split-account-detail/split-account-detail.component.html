@@ -25,41 +25,9 @@
     <section aria-labelledby="split-detail-includes">
       <h4 id="split-detail-includes" class="mb-2 text-sm font-semibold">Qué incluye</h4>
       @if (isItemsMode()) {
-        <div class="hidden sm:block overflow-x-auto" data-testid="items-table">
-          <table class="w-full text-sm">
-            <thead class="text-left text-xs text-[var(--color-text-secondary)]">
-              <tr>
-                <th class="py-1 pr-2 font-medium">Producto</th>
-                <th class="py-1 px-2 text-right font-medium">Cant.</th>
-                <th class="py-1 px-2 text-right font-medium">Precio</th>
-                <th class="py-1 px-2 text-right font-medium">Impuesto</th>
-                <th class="py-1 pl-2 text-right font-medium">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (line of itemLines(); track line.id) {
-                <tr class="border-t border-[var(--color-border)]">
-                  <td class="py-1.5 pr-2">{{ line.name }}</td>
-                  <td class="py-1.5 px-2 text-right">{{ line.quantity }}</td>
-                  <td class="py-1.5 px-2 text-right">{{ line.unitPrice | currency }}</td>
-                  <td class="py-1.5 px-2 text-right">{{ line.tax | currency }}</td>
-                  <td class="py-1.5 pl-2 text-right font-medium">{{ line.total | currency }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </div>
-        <ul class="space-y-2 sm:hidden" data-testid="items-list">
+        <ul class="space-y-1.5" data-testid="items-list">
           @for (line of itemLines(); track line.id) {
-            <li class="rounded-lg border border-[var(--color-border)] p-2 text-sm">
-              <div class="flex justify-between gap-2">
-                <span class="font-medium">{{ line.name }}</span>
-                <span class="font-medium">{{ line.total | currency }}</span>
-              </div>
-              <p class="text-xs text-[var(--color-text-secondary)]">
-                {{ line.quantity }} × {{ line.unitPrice | currency }} · Impuesto {{ line.tax | currency }}
-              </p>
-            </li>
+            <li><app-table-item-line [line]="line.view" /></li>
           }
         </ul>
       } @else {
@@ -81,13 +49,9 @@
           <h5 class="mt-3 mb-1 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
             Participación por producto
           </h5>
-          <ul class="divide-y divide-[var(--color-border)] text-sm" data-testid="share-list">
+          <ul class="space-y-1.5" data-testid="share-list">
             @for (share of shares(); track share.id) {
-              <li class="flex items-center justify-between gap-2 py-1.5">
-                <span class="min-w-0 flex-1 truncate">{{ share.name }}</span>
-                <span class="w-16 shrink-0 text-right tabular-nums text-[var(--color-text-secondary)]">{{ share.percent }} %</span>
-                <span class="w-28 shrink-0 text-right font-medium tabular-nums">{{ share.total | currency }}</span>
-              </li>
+              <li><app-table-item-line [line]="share.view" /></li>
             }
           </ul>
         }

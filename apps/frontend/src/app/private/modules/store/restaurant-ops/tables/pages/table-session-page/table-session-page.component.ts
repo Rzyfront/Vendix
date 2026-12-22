@@ -80,6 +80,8 @@ import {
   deliverHintFor,
   kitchenLineLabel,
   latestKitchenStatus,
+  lineServicePhase,
+  LineServicePhase,
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
@@ -94,6 +96,20 @@ import {
   AddItemsAccountLine,
   AddItemsModalComponent,
 } from '../../components/add-items-modal/add-items-modal.component';
+import {
+  GroupedTableItem,
+  TableItemGroupsComponent,
+} from '../../components/table-item-groups/table-item-groups.component';
+import {
+  TableItemLineAction,
+  TableItemLineComponent,
+  TableItemLineRemove,
+  TableItemLineStatus,
+  TableItemLineView,
+} from '../../components/table-item-line/table-item-line.component';
+import { isPastPrepTime } from '../../../kds/utils/kds-urgency.util';
+import { isCounting } from '../../../kds/utils/kds-ticket-times.util';
+import { elapsedLabel } from '../../utils/my-deliveries.util';
 import { SplitAccountsPanelComponent } from '../../components/split-accounts-panel/split-accounts-panel.component';
 import { SplitOrderModalComponent } from '../../components/split-order-modal/split-order-modal.component';
 import {
@@ -107,6 +123,14 @@ import { TransferTableModalComponent } from '../../components/transfer-table-mod
 import { RoomChargeModalComponent } from '../../../../hospitality/reservations/components/room-charge-modal/room-charge-modal.component';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../../hospitality/reservations/interfaces/folio.interface';
+
+/** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
+interface SessionLine {
+  item: TableSessionOrderItem;
+  view: TableItemLineView;
+  action: TableItemLineAction | null;
+  remove: TableItemLineRemove | null;
+}
 
 /** One entry of the `Opciones` overflow menu (desktop dropdown + mobile action sheet). */
 interface SecondaryAction {
@@ -164,6 +188,8 @@ interface SecondaryAction {
     ItemCancellationModalComponent,
     CurrencyPipe,
     AddItemsModalComponent,
+    TableItemGroupsComponent,
+    TableItemLineComponent,
     SplitOrderModalComponent,
     SplitAccountsPanelComponent,
     TablePaymentModalComponent,
@@ -336,7 +362,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * Clock tick (ms), refreshed every 60s. Drives `elapsedSinceOpen` and
-   * `firedMinutesFor` without a per-row `setInterval` — a single ticker for
+   * `elapsedLabel` without a per-row `setInterval` — a single ticker for
    * the whole page, cleaned up via `takeUntilDestroyed` in the constructor.
    */
   private readonly now = signal(Date.now());
@@ -640,42 +666,6 @@ export class TableSessionPageComponent implements OnInit {
     }
     return `Mesa ${trimmed}`;
   });
-
-  /** Quick filter tabs for multi-item table orders */
-  readonly activeFilter = signal<'all' | 'unfired' | 'in_kitchen' | 'delivered'>('all');
-
-  readonly inKitchenCount = computed(() =>
-    this.items().filter((it) => {
-      const st = this.kitchenStatusFor(it);
-      return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-    }).length,
-  );
-
-  readonly deliveredCount = computed(() =>
-    this.items().filter((it) => !it.cancelled_at && this.isDelivered(it)).length,
-  );
-
-  readonly filteredItems = computed<TableSessionOrderItem[]>(() => {
-    const filter = this.activeFilter();
-    const all = this.items();
-    if (filter === 'unfired') {
-      return this.pendingPreparedItems();
-    }
-    if (filter === 'in_kitchen') {
-      return all.filter((it) => {
-        const st = this.kitchenStatusFor(it);
-        return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-      });
-    }
-    if (filter === 'delivered') {
-      return all.filter((it) => !it.cancelled_at && this.isDelivered(it));
-    }
-    return all;
-  });
-
-  setFilter(filter: 'all' | 'unfired' | 'in_kitchen' | 'delivered'): void {
-    this.activeFilter.set(filter);
-  }
 
   /**
    * Number of `prepared` items still pending fire-to-kitchen. Non-dish
@@ -1215,12 +1205,177 @@ export class TableSessionPageComponent implements OnInit {
     );
   }
 
-  /** Whole minutes elapsed since the item's most recent ticket was fired. */
-  firedMinutesFor(item: TableSessionOrderItem): number | null {
+  // ── QUI-1346: grupos y línea de producto ───────────────────────────────
+
+  /** Productos con el grupo que les toca; se recalcula con cada aviso de cocina. */
+  readonly groupedItems = computed<GroupedTableItem<SessionLine>[]>(() =>
+    this.items().map((item) => ({
+      id: item.id,
+      phase: this.linePhase(item),
+      item: {
+        item,
+        view: this.lineView(item),
+        action: this.lineAction(item),
+        remove: this.lineRemove(item),
+      },
+    })),
+  );
+
+  /** Regla compartida con estaciones, con dos casos que la mesa debe dejar a la vista. */
+  linePhase(item: TableSessionOrderItem): LineServicePhase {
+    const phase = lineServicePhase({
+      delivered: this.isDelivered(item),
+      cancelled: item.cancelled_at != null,
+      needsKitchen: this.needsKitchen(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+    });
+    // Cocina lo canceló pero sigue en la cuenta (se prepare o no): no se esconde
+    // en «Cancelados» ni se anuncia como listo.
+    const open = !item.cancelled_at && !this.isDelivered(item);
+    if (open && this.kitchenStatusFor(item) === 'cancelled') return 'in_kitchen';
+    // Consumido al enviar y sin ticket a la vista: ya no se puede enviar.
+    if (phase === 'to_fire' && this.isItemFired(item)) return 'in_kitchen';
+    return phase;
+  }
+
+  private lineView(item: TableSessionOrderItem): TableItemLineView {
+    const total = item.discounted_total_price ?? item.final_total_price ?? item.total_price;
+    return {
+      lead: `${item.quantity}×`,
+      name: item.product_name,
+      variant: item.variant_label,
+      addons: (item.order_item_options ?? []).map((option) =>
+        option.note ? `${option.option_name} · ${option.note}` : option.option_name,
+      ),
+      note: item.notes,
+      takeaway: item.is_takeaway,
+      promotion: item.promotion_label,
+      status: this.lineStatus(item),
+      cancelled: item.cancelled_at
+        ? { reason: item.cancellation_reason, suffix: this.cancellationSuffix(item) }
+        : null,
+      total: Number(total),
+      listTotal: this.itemListTotal(item),
+      savings: this.itemSavings(item),
+      unitPrice:
+        item.quantity > 1 ? Number(item.final_unit_price ?? item.unit_price) : null,
+    };
+  }
+
+  private cancellationSuffix(item: TableSessionOrderItem): string | null {
+    switch (item.cancellation_type) {
+      case 'after_fire_waste':
+      case 'delivered_waste':
+        return 'merma';
+      case 'after_fire_reused':
+      case 'delivered_restock':
+        return 'reuso';
+      default:
+        return null;
+    }
+  }
+
+  private lineStatus(item: TableSessionOrderItem): TableItemLineStatus {
+    if (item.cancelled_at) {
+      return this.isDelivered(item)
+        ? {
+            label: 'Entrega reversada',
+            variant: 'error',
+            icon: 'rotate-ccw',
+            hint: 'La entrega de este plato fue reversada',
+          }
+        : { label: 'Cancelado', variant: 'error', icon: 'ban' };
+    }
+    const status = this.kitchenStatusFor(item);
+    if (this.isDelivered(item)) {
+      return {
+        label: 'Entregado',
+        variant: this.kitchenBadgeVariant('delivered'),
+        icon: 'circle-check',
+        ticketNumber: this.ticketNumberFor(item),
+      };
+    }
+    if (status == null) {
+      if (!this.needsKitchen(item)) {
+        return { label: 'Por entregar', variant: this.kitchenBadgeVariant('ready'), icon: 'check' };
+      }
+      return this.isItemFired(item)
+        ? { label: 'Enviado', variant: this.kitchenBadgeVariant('pending'), icon: 'chef-hat' }
+        : { label: 'Sin enviar', variant: 'warning', icon: 'clock', hint: this.deliverHint(item) };
+    }
+    const closed = status === 'cancelled' || status === 'expired';
     const firedAt = item.kitchen_ticket_items?.[0]?.kitchen_ticket?.fired_at;
-    if (!firedAt) return null;
-    const diffMs = this.now() - new Date(firedAt).getTime();
-    return Math.max(0, Math.floor(diffMs / 60000));
+    return {
+      label:
+        status === 'cancelled'
+          ? 'Cancelado en cocina'
+          : this.kitchenStatusLabel(status, item),
+      variant: this.kitchenBadgeVariant(status),
+      icon: status === 'ready' ? 'check' : 'chef-hat',
+      hint: this.deliverHint(item),
+      ticketNumber: closed ? null : this.ticketNumberFor(item),
+      elapsed:
+        closed || !firedAt ? null : elapsedLabel(new Date(firedAt).getTime(), this.now()),
+      late: this.isLate(item, status),
+    };
+  }
+
+  /**
+   * ¿El plato se demora? La misma regla de Cocina, plato por plato: sin tiempo de
+   * preparación configurado cuenta 10 minutos, igual que allá. El dato llega en
+   * los tickets de cocina en vivo; mientras no llegue el ticket, no se avisa.
+   */
+  private isLate(item: TableSessionOrderItem, status: KitchenTicketItemRefStatus): boolean {
+    if (!isCounting(status)) return false;
+    const ticketId = item.kitchen_ticket_items?.[0]?.kitchen_ticket_id;
+    const ticket = this.kdsSse.tickets().find((t) => t.id === ticketId);
+    const dish = ticket?.items?.find((line) => line.order_item_id === item.id);
+    if (!ticket || !dish || dish.is_delivery_only) return false;
+    return isPastPrepTime({ ...ticket, items: [dish] }, this.now());
+  }
+
+  /** Una sola acción por línea, según lo que falta. Mismas reglas de siempre. */
+  lineAction(item: TableSessionOrderItem): TableItemLineAction | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.isPrepared(item) && !this.isItemFired(item)) {
+      return {
+        label: 'Enviar',
+        labelRest: 'a cocina',
+        icon: 'flame',
+        tone: 'warning',
+        ariaLabel: `Enviar a cocina: ${item.product_name}`,
+        loading: this.isFiring() && this.firingItemId() === item.id,
+      };
+    }
+    if (!this.canDeliver(item)) return null;
+    return {
+      label: 'Entregar',
+      icon: 'check',
+      tone: this.linePhase(item) === 'to_deliver' ? 'strong' : 'quiet',
+      ariaLabel: `Entregar: ${item.product_name}`,
+      hint: this.deliverHint(item),
+      loading: this.deliveringItemId() === item.id,
+    };
+  }
+
+  onLineAction(item: TableSessionOrderItem): void {
+    if (this.isPrepared(item) && !this.isItemFired(item)) this.fireItem(item);
+    else this.markDelivered(item);
+  }
+
+  /** Eliminar: disponible, visible con su motivo, o ausente. */
+  lineRemove(item: TableSessionOrderItem): TableItemLineRemove | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.canRemoveItem(item)) {
+      return {
+        ariaLabel: `Eliminar ${item.product_name} de la cuenta`,
+        loading: this.removingItemId() === item.id,
+      };
+    }
+    const reason = this.removeDisabledReason(item);
+    return reason
+      ? { ariaLabel: `Eliminar ${item.product_name}: ${reason}`, disabledReason: reason }
+      : null;
   }
 
   /**
