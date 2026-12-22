@@ -65,6 +65,8 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   --vx-field-surface: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-surface));
   --vx-field-shadow:
     inset 0 5px 6px -4px rgb(15 23 42 / 0.17), inset 0 0 5px rgb(15 23 42 / 0.07);
+  /* Deshabilitado y solo lectura: distinto de la tarjeta y del lienzo, sin línea. */
+  --vx-field-off: color-mix(in srgb, var(--color-text-primary) 12%, var(--color-surface));
 
   /* Niveles de sección. */
   --vx-section-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 3px 10px -3px rgb(15 23 42 / 0.09);
@@ -86,8 +88,9 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   --vx-on-secondary: var(--color-text-on-secondary);
   --vx-primary-text: var(--readable-primary-text, color-mix(in srgb, var(--color-primary) 40%, var(--color-text-primary)));
   --vx-secondary-text: var(--readable-secondary-text, var(--color-secondary));
-  --vx-success-text: var(--color-success-700);
-  --vx-warning-text: var(--color-warning-700);
+  /* Un punto hacia el texto: el 700 puro quedaba en 4.4:1 sobre su propio tinte. */
+  --vx-success-text: color-mix(in srgb, var(--color-success-700) 90%, var(--color-text-primary));
+  --vx-warning-text: color-mix(in srgb, var(--color-warning-700) 90%, var(--color-text-primary));
 
   /* `--color-card` se usaba sin existir: en oscuro caía a blanco fijo. */
   --color-card: var(--color-surface);
@@ -238,9 +241,13 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   }
 }
 
-/* Deshabilitado y solo lectura: planos, sin hundido; ahí no se escribe. */
+/* Deshabilitado y solo lectura: planos, sin hundido; ahí no se escribe. El fondo
+   se reapunta por token para que la caja se vea también directo sobre el lienzo. */
 #{$soft} :is(#{$text-inputs}, .vx-field):is(:disabled, [readonly]),
 #{$soft} .inputsearch-wrapper.inputsearch-wrapper-disabled {
+  --color-background: var(--vx-field-off);
+  --color-surface: var(--vx-field-off);
+  --color-text-muted: var(--color-text-secondary);
   box-shadow: none;
 }
 
@@ -388,6 +395,13 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   box-shadow: none;
 }
 
+/* Perillas de blanco fijo: la marca va oscura también en modo oscuro. Monocromo
+   sí tiñe la perilla suelta, así que ahí conserva el color del texto. */
+#{$soft} .vx-track-before[class~="after:bg-white"],
+:where(#{$on}:not([data-theme-preset="monocromo"])) .vx-track--knob[class~="bg-white"] {
+  --vx-knob-ink: #0f172a;
+}
+
 #{$soft} .vx-track::after,
 #{$soft} .vx-track-before::before {
   content: "";
@@ -397,7 +411,7 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   left: var(--vx-knob-center);
   width: 0.4375rem;
   height: 0;
-  border: solid var(--color-text-primary);
+  border: solid var(--vx-knob-ink, var(--color-text-primary));
   border-width: 0 0 0.125rem;
   pointer-events: none;
   transform: translate(-50%, -50%);
@@ -550,11 +564,11 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 /* Los `-700` se invierten solos en oscuro. */
 :where(#{$on}#{$not-mono}) {
   :is(.text-success, .text-green-500, .text-green-600, .text-emerald-500, .text-emerald-600, .text-green-400[class*="bg-green-500/"]) {
-    color: rgb(var(--color-success-700-rgb));
+    color: var(--vx-success-text);
   }
 
   :is(.text-warning, .text-amber-500, .text-amber-600, .text-yellow-600, .text-yellow-700) {
-    color: rgb(var(--color-warning-700-rgb));
+    color: var(--vx-warning-text);
   }
 
   :is(.text-error, .text-red-500) {
@@ -622,10 +636,17 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 }
 
 /* Blanco fijo en oscuro: tarjetas de POS con texto claro sobre blanco. Mismo
-   arreglo que monocromo; las perillas y brillos redondos se quedan blancos, y el
-   papel de la firma también: su tinta es oscura fija. */
-#{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, .cursor-ns-resize, .desktop-mockup, app-signature-pad > *) {
+   arreglo que monocromo; las perillas y brillos redondos se quedan blancos.
+   También sigue blanco lo que es papel o lleva contenido de color fijo: la firma,
+   los marcos `iframe` (correos, impresión), las imágenes (logo, QR), los tiradores
+   de recorte y lo marcado con `.vx-keep-white`. */
+#{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, [class*="-resize"], .desktop-mockup, iframe, img, .vx-keep-white, app-signature-pad > *) {
   background-color: var(--color-surface);
+}
+
+/* Monocromo tiñe todo `bg-white` desde styles.scss: el papel vuelve a ser blanco. */
+#{$on}[data-theme-preset="monocromo"] :is(iframe, img, .vx-keep-white, app-signature-pad > *)[class~="bg-white"] {
+  background-color: #fff;
 }
 
 /* ── Foco del teclado: siempre visible ──

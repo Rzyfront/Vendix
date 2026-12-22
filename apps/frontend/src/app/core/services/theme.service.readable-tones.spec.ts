@@ -123,6 +123,65 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
       expect(getComputedStyle(card).backgroundColor).not.toBe('rgb(255, 255, 255)');
     });
 
+    for (const preset of ['default', 'monocromo'] as const) {
+      it(`${preset} oscuro: correos, logo, QR y botón de ingreso conservan su fondo blanco`, async () => {
+        service.applyMode('dark', false);
+        await service.applyStylePreset(preset);
+        host.innerHTML =
+          '<iframe class="bg-white"></iframe><img class="bg-white" alt="">' +
+          '<a class="vx-keep-white bg-white"></a><div class="bg-white"></div>';
+        const fills = Array.from(host.children).map((e) => getComputedStyle(e).backgroundColor);
+
+        expect(fills.slice(0, 3)).toEqual(Array(3).fill('rgb(255, 255, 255)'));
+        expect(fills[3]).not.toBe('rgb(255, 255, 255)');
+      });
+    }
+
+    it('en oscuro los tiradores de recorte siguen blancos', () => {
+      service.applyMode('dark', false);
+      host.innerHTML = ['nwse', 'nesw', 'ns', 'ew']
+        .map((axis) => `<div class="bg-white cursor-${axis}-resize"></div>`)
+        .join('');
+
+      Array.from(host.children).forEach((handle) => {
+        expect(getComputedStyle(handle).backgroundColor).toBe('rgb(255, 255, 255)');
+      });
+    });
+
+    it('en oscuro la marca de los interruptores de perilla blanca va en tinta oscura', () => {
+      service.applyMode('dark', false);
+      host.innerHTML =
+        '<span class="vx-track-before after:bg-white"></span>' +
+        '<span class="vx-track vx-track--knob bg-white rounded-full"></span>' +
+        '<span class="vx-track"></span>';
+      const [before, knob, themed] = Array.from(host.children);
+      const ink = (element: Element, pseudo: string) =>
+        getComputedStyle(element, pseudo).borderBottomColor;
+
+      expect(ink(before, '::before')).toBe('rgb(15, 23, 42)');
+      expect(ink(knob, '::after')).toBe('rgb(15, 23, 42)');
+      expect(ink(themed, '::after')).not.toBe('rgb(15, 23, 42)');
+    });
+
+    for (const mode of ['light', 'dark'] as const) {
+      it(`${mode}: un campo deshabilitado o de solo lectura se distingue del fondo, sin borde`, () => {
+        service.applyMode(mode, false);
+        const field = 'class="vx-field border border-border bg-[var(--color-background)]"';
+        host.innerHTML =
+          `<div class="bg-[var(--color-background)]"></div><div class="bg-[var(--color-surface)]"></div>` +
+          `<input ${field}><input ${field} disabled><input ${field} readonly>`;
+        const styles = Array.from(host.children).map((e) => getComputedStyle(e));
+        const [page, card, editable, ...locked] = styles;
+
+        locked.forEach((style) => {
+          for (const other of [page, card, editable]) {
+            expect(style.backgroundColor).not.toBe(other.backgroundColor);
+          }
+          expect(style.borderBottomColor).toBe('rgba(0, 0, 0, 0)');
+        });
+      });
+    }
+
     for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
       it(`monocromo claro: el foco en ${brand} se ve en el menú, el encabezado y el contenido`, async () => {
         service.applyMode('light', false);
