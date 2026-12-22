@@ -1677,6 +1677,26 @@ describe('orders.tools · contrato T4', () => {
       });
     });
 
+    it('QUI-1287: con un abono a crédito por Wompi, original_payment no está disponible', async () => {
+      const { deps, tools } = buildTools();
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.ordersService.findOne.mockResolvedValue({
+        ...FINISHED,
+        payments: [{
+          state: 'succeeded', amount: 59500, paid_at: new Date(),
+          gateway_response: { credit_payment_leg: true },
+          store_payment_method: { system_payment_method: { type: 'wompi' } },
+        }],
+      });
+
+      const answer = await run(tools, 'preview_refund', {
+        order_id: 301,
+        items: [{ order_item_id: 1, quantity: 1 }],
+      });
+      expect(answer.metodos[0]).toMatchObject({ value: 'original_payment', available: false });
+      expect(answer.metodos[0].reason_unavailable).toContain('Elige efectivo, transferencia o billetera');
+    });
+
     it('(b) invitado sin pagos: original_payment y store_credit no disponibles', async () => {
       const { deps, tools } = buildTools();
       deps.refundFlowService.previewRefund.mockResolvedValue(CALC);

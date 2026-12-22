@@ -162,6 +162,18 @@ export function isPendingOnlineAbono(
   );
 }
 
+/** QUI-1287 — la venta a crédito tiene un abono en línea aprobado y no devuelto. */
+export function hasApprovedOnlineAbono(
+  payments: readonly SettlementPaymentLike[] | null | undefined,
+): boolean {
+  return (payments ?? []).some(
+    (payment) =>
+      (payment.state === 'succeeded' || payment.state === 'partially_refunded') &&
+      (payment.gateway_response as { credit_payment_leg?: unknown } | null | undefined)
+        ?.credit_payment_leg === true,
+  );
+}
+
 /** Medios cuya página del banco llega después de crear el pago en Wompi. */
 const LATE_BANK_PAGE_TYPES: ReadonlySet<string> = new Set([
   'PSE',

@@ -91,17 +91,25 @@ describe('RefundMethodsService — refund overhaul availability', () => {
   });
 
   describe('QUI-1287: «Pago original» con un pago en línea y otros métodos', () => {
-    const pay = (id: number, type: string, state = 'succeeded') => ({
-      id, state, amount: 50000, paid_at: new Date(), transaction_id: null, gateway_response: null,
+    const pay = (id: number, type: string, state = 'succeeded', gateway_response: unknown = null) => ({
+      id, state, amount: 50000, paid_at: new Date(), transaction_id: null, gateway_response,
       store_payment_method: { system_payment_method: { type } },
     });
 
+    const abono = { credit_payment_leg: true, metadata: { is_credit_payment: true } };
+
     it.each([
+      ['un abono Wompi a crédito', [pay(1, 'wompi', 'succeeded', abono)], false],
+      ['dos abonos Wompi a crédito', [pay(1, 'wompi', 'succeeded', abono), pay(2, 'wompi', 'succeeded', abono)], false],
+      ['un abono Wompi a crédito ya devuelto en parte', [pay(1, 'wompi', 'partially_refunded', abono)], false],
+      ['un abono Wompi anterior a este cambio', [pay(1, 'wompi', 'succeeded', { metadata: { is_credit_payment: true } })], false],
+      ['cuota inicial por Wompi', [pay(1, 'wompi', 'succeeded', { metadata: { is_initial_credit_payment: true } })], false],
+      ['abono a crédito en efectivo', [pay(1, 'cash', 'succeeded', { metadata: { is_credit_payment: true } })], true],
       ['efectivo → Wompi', [pay(1, 'cash'), pay(2, 'wompi')], false],
       ['Wompi → efectivo', [pay(1, 'wompi'), pay(2, 'cash')], false],
       ['Wompi ya devuelto en parte y efectivo', [pay(1, 'wompi', 'partially_refunded'), pay(2, 'cash')], false],
-      ['solo Wompi', [pay(1, 'wompi')], true],
-      ['Wompi dos veces', [pay(1, 'wompi'), pay(2, 'wompi')], true],
+      ['contado: solo Wompi', [pay(1, 'wompi')], true],
+      ['contado: Wompi dos veces', [pay(1, 'wompi'), pay(2, 'wompi')], true],
       ['solo efectivo', [pay(1, 'cash')], true],
       ['efectivo y transferencia', [pay(1, 'cash'), pay(2, 'bank_transfer')], true],
       ['efectivo y Wompi sin aprobar', [pay(1, 'cash'), pay(2, 'wompi', 'pending')], true],

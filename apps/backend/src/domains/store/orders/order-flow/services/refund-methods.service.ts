@@ -2,7 +2,7 @@ import { belongsToSale } from '../../../payments/utils/credit-payment-legs.util'
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
-import { mixesOnlineAndOtherMethods } from './refund-flow.service';
+import { onlinePaymentBlocksOriginalRefund } from './refund-flow.service';
 
 export interface RefundMethodOption {
   value: 'original_payment' | 'cash' | 'bank_transfer' | 'store_credit';
@@ -35,8 +35,9 @@ export interface AvailableRefundMethods {
  *     del gateway — no exigimos `is_active` ni `state='enabled'` aquí
  *     porque ese chequeo ya lo hace `RefundFlowService` al ejecutar el
  *     refund, y negarlo a nivel UI ocultaba el 100% de los pagos reales.
- *     QUI-1287: no se ofrece si un pago en línea aprobado convive con otros
- *     métodos (`mixesOnlineAndOtherMethods`; `createRefund` lo rechaza igual).
+ *     QUI-1287: no se ofrece si la venta a crédito tiene un abono en línea
+ *     aprobado, ni si un pago en línea convive con otros métodos
+ *     (`onlinePaymentBlocksOriginalRefund`; `createRefund` lo rechaza igual).
  *
  *   - `cash`: siempre disponible. La caja se valida al ejecutar el refund;
  *     exigir `pos.cash_register.enabled` aquí dejaba a la tienda muda en
@@ -106,12 +107,12 @@ export class RefundMethodsService {
     });
 
     const hasPayments = order.payments.some(belongsToSale);
-    const mixesOnline = await mixesOnlineAndOtherMethods(
+    const onlineBlocked = await onlinePaymentBlocksOriginalRefund(
       this.prisma,
       { id: orderId, store_id: order.store_id },
       order.payments,
     );
-    const originalPaymentAvailable = hasPayments && !mixesOnline;
+    const originalPaymentAvailable = hasPayments && !onlineBlocked;
 
     const methods: RefundMethodOption[] = [
       {
@@ -121,8 +122,8 @@ export class RefundMethodsService {
         available: originalPaymentAvailable,
         reason_unavailable: originalPaymentAvailable
           ? undefined
-          : mixesOnline
-            ? 'La venta combina un pago en línea con otros métodos. Elige efectivo, transferencia o billetera.'
+          : onlineBlocked
+            ? 'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera.'
             : 'La orden no tiene pagos registrados',
       },
       {

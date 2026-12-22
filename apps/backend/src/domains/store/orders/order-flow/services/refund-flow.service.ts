@@ -3,6 +3,7 @@ import {
   creditUnappliedAmount,
   fromCents,
   saleMoneyCents,
+  hasApprovedOnlineCreditPayment,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
@@ -230,12 +231,15 @@ export function selectRefundChannelPayments<T extends RefundLeg>(
 }
 
 /**
- * QUI-1287 — la venta tiene un pago en línea (Wompi) aprobado junto con dinero
- * recibido por otro método, incluidos los abonos de Cuentas por cobrar.
- * «Pago original» usa un solo canal para todo el monto: ahí daría por devuelto
- * el dinero de Wompi sin pedírselo, o le pediría de más.
+ * QUI-1287 — «Pago original» no puede devolver la venta por su pago en línea
+ * (Wompi) aprobado:
+ *   · Venta a crédito con al menos un abono en línea, aunque todo sea Wompi.
+ *   · Pago en línea junto con otro método, incluidos los abonos de Cuentas por
+ *     cobrar: usa un solo canal para todo el monto y daría por devuelto el
+ *     dinero de Wompi sin pedírselo, o le pediría de más.
+ * Una venta de contado pagada toda por Wompi no se bloquea aquí.
  */
-export async function mixesOnlineAndOtherMethods(
+export async function onlinePaymentBlocksOriginalRefund(
   client: Pick<StorePrismaService, 'ar_payments'>,
   order: { id: number; store_id: number },
   payments: Array<
@@ -247,6 +251,7 @@ export async function mixesOnlineAndOtherMethods(
     }
   >,
 ): Promise<boolean> {
+  if (hasApprovedOnlineCreditPayment(payments)) return true;
   const isOnline = selectRefundableLegs(payments)
     .filter((p) => CHANNEL_PAYMENT_STATES.includes(p.state))
     .map(
@@ -1154,7 +1159,7 @@ export class RefundFlowService {
 
     if (
       dto.refund_method === 'original_payment' &&
-      (await mixesOnlineAndOtherMethods(this.prisma, order, order.payments ?? []))
+      (await onlinePaymentBlocksOriginalRefund(this.prisma, order, order.payments ?? []))
     ) {
       throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
     }

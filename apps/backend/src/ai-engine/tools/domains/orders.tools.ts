@@ -43,6 +43,7 @@ import {
   summarizeItems,
   toStockLines,
 } from '../_adapters/order.adapter';
+import { hasApprovedOnlineCreditPayment } from '../../../domains/store/payments/utils/credit-payment-legs.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
@@ -303,15 +304,22 @@ function resolveRefundMethodAvailability(order: any): Array<{
     ['succeeded', 'pending', 'partially_refunded'].includes(payment.state),
   );
   const hasPayments = activePayments.length > 0;
+  // QUI-1287: misma regla que `RefundMethodsService` para abonos en línea.
+  const onlineBlocked = hasApprovedOnlineCreditPayment(activePayments);
   const hasCustomer = !!order.customer_id;
   return [
     {
       value: 'original_payment',
       label: 'Pago original',
-      available: hasPayments,
-      ...(hasPayments
-        ? {}
-        : { reason_unavailable: 'La orden no tiene pagos registrados' }),
+      available: hasPayments && !onlineBlocked,
+      ...(onlineBlocked
+        ? {
+            reason_unavailable:
+              'La venta tiene un pago en línea que no se puede devolver por aquí. Elige efectivo, transferencia o billetera',
+          }
+        : hasPayments
+          ? {}
+          : { reason_unavailable: 'La orden no tiene pagos registrados' }),
     },
     { value: 'cash', label: 'Efectivo', available: true },
     { value: 'bank_transfer', label: 'Transferencia', available: true },

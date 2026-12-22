@@ -2862,12 +2862,12 @@ export const ErrorCodes = {
     devMessage:
       'Refund amount cannot be fully allocated across the order payments (remaining capacity is lower than the refund)',
   },
-  // QUI-1287 — «Pago original» no reparte entre el pago en línea y los demás.
+  // QUI-1287 — venta con un abono a crédito en línea, o con un pago en línea y otros métodos.
   REFUND_ORIGINAL_MIXED_ONLINE_001: {
     code: 'REFUND_ORIGINAL_MIXED_ONLINE_001',
     httpStatus: 409,
     devMessage:
-      'Esta venta tiene un pago en línea junto con otros métodos, y «Pago original» no puede devolverla. Elige efectivo, transferencia o billetera del cliente.',
+      'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
   },
   REF_TAX_BREAKDOWN_MISSING_001: {
     code: 'REF_TAX_BREAKDOWN_MISSING_001',

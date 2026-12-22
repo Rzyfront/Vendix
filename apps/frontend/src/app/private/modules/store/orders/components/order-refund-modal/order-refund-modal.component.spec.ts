@@ -85,6 +85,22 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     expect(component['buildDto']().refund_method).toBe('cash');
   });
 
+  it('QUI-1287: si falla la consulta de métodos, un abono en línea aprobado tampoco ofrece «Pago original»', () => {
+    const original = (component: OrderRefundModalComponent) =>
+      component.availableMethods().find((m) => m.value === 'original_payment');
+    const payment = { state: 'succeeded', amount: 50000 };
+
+    TestBed.inject(StoreOrdersService).getAvailableRefundMethods = () => throwError(() => new Error('sin red'));
+    const credit = open(1, { payments: [{ ...payment, gateway_response: { credit_payment_leg: true } }] } as never);
+    expect(original(credit)?.available).toBeFalse();
+    expect(credit.refundMethod()).toBe('cash');
+
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    const cash = open(1, { payments: [payment] } as never);
+    expect(original(cash)?.available).toBeTrue();
+  });
+
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
     component.toggleSelectAll();

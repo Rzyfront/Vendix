@@ -181,6 +181,37 @@ export function belongsToSale(payment: Parameters<typeof saleMoneyCents>[0]): bo
   return !readCreditOnlineLeg(payment) || saleMoneyCents(payment) > 0;
 }
 
+/**
+ * La venta a crédito recibió dinero en línea (Wompi): un abono aprobado, de los
+ * de ahora o de los registrados antes, o la cuota inicial. «Pago original» no
+ * puede devolverlo, aunque toda la venta se haya pagado en línea.
+ */
+export function hasApprovedOnlineCreditPayment(
+  payments:
+    | Array<
+        Parameters<typeof saleMoneyCents>[0] & {
+          state?: string | null;
+          store_payment_method?: {
+            system_payment_method?: { type?: string | null } | null;
+          } | null;
+        }
+      >
+    | null
+    | undefined,
+): boolean {
+  return (payments ?? []).some((payment) => {
+    const metadata = asRecord(asRecord(payment.gateway_response).metadata);
+    return (
+      (payment.state === 'succeeded' || payment.state === 'partially_refunded') &&
+      payment.store_payment_method?.system_payment_method?.type === 'wompi' &&
+      (readCreditOnlineLeg(payment) !== null ||
+        metadata.is_credit_payment === true ||
+        metadata.is_initial_credit_payment === true) &&
+      belongsToSale(payment)
+    );
+  });
+}
+
 /** Saldo (en centavos) reservado por abonos en línea que aún no se confirman. */
 export function pendingCreditOnlineCents(
   payments:

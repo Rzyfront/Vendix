@@ -824,10 +824,39 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
         expect(h.prisma.refunds.create).not.toHaveBeenCalled();
       });
 
-      it('toda la venta por Wompi se sigue pidiendo a Wompi', async () => {
+      it.each([
+        ['un abono, reembolso total', 1, 50000, true],
+        ['un abono, reembolso parcial', 1, 20000, false],
+        ['dos abonos, reembolso total', 2, 100000, true],
+        ['dos abonos, reembolso parcial', 2, 50000, false],
+      ])('venta a crédito toda por Wompi (%s): se rechaza y en efectivo sí se devuelve', async (_name, abonos, amount, full) => {
+        const h = build({ state: 'delivered' });
+        for (let i = 0; i < abonos; i++) await payOnline(h);
+        h.gateway.reversePaymentWithProcessor = jest.fn();
+
+        const before = structuredClone(h.db());
+        const error = await h.refundSale(amount, full, 'original_payment').catch((e) => e);
+        expect(codeOf(error)).toBe('REFUND_ORIGINAL_MIXED_ONLINE_001');
+        expect(error.message).toContain('Elige efectivo, transferencia o billetera');
+        expect(h.prisma.refunds.create).not.toHaveBeenCalled();
+        expect(h.db()).toEqual(before);
+
+        await h.refundSale(amount, full, 'cash');
+        expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
+        expect(h.gateway.reversePaymentWithProcessor).not.toHaveBeenCalled();
+
+        // Lo ya devuelto en parte sigue siendo un abono en línea.
+        if (!full) {
+          const again = await h.refundSale(10000, false, 'original_payment').catch((e) => e);
+          expect(codeOf(again)).toBe('REFUND_ORIGINAL_MIXED_ONLINE_001');
+        }
+      });
+
+      it('venta de contado toda por Wompi: se sigue pidiendo a Wompi', async () => {
         const h = build({ state: 'delivered' });
         await payOnline(h);
-        await payOnline(h);
+        // Un pago de contado no lleva las marcas de abono a crédito.
+        h.db().payments[0].gateway_response = { id: 'w-1', status: 'APPROVED' };
         h.gateway.reversePaymentWithProcessor = jest.fn(async () => ({ success: true, status: 'succeeded', refundId: 'r-1' }));
         await h.refundSale(50000, false, 'original_payment');
         expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
