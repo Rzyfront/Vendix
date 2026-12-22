@@ -17751,7 +17751,7 @@ model crm_messages {
   template_variables  Json?
   /// [{type, url, mime, s3_key}]
   media               Json?
-  /// meta_cloud | sns_sms | ses_email | internal
+  /// meta_cloud | sns_sms | ses_email | smtp_email | resend_email | sendgrid_email | internal
   provider            String                     @db.VarChar(30)
   provider_message_id String?                    @db.VarChar(160)
   error_code          String?                    @db.VarChar(60)

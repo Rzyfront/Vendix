@@ -3,6 +3,7 @@ import {
   WelcomeEmailOptions,
   PasswordResetEmailOptions,
 } from './branding.interface';
+import type { DeliveryReasonCode } from '../outbound-log/delivery-reason';
 
 // Interfaz base para todos los proveedores de email
 export interface EmailProvider {
@@ -72,6 +73,11 @@ export interface EmailResult {
    */
   providerMessageId?: string;
   error?: string;
+  /**
+   * QUI-1279: reason the inbox shows when the sender already knows why it
+   * failed. Absent: the recorder derives it from `error`.
+   */
+  failureReason?: DeliveryReasonCode;
 }
 
 /** QUI-1198: who originated an outbound email recorded in the store inbox. */

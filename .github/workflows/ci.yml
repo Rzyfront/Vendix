@@ -650,6 +650,9 @@ jobs:
           src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
           src/domains/store/workflows/engine/actions/external-connectors.actions.spec.ts
           src/domains/store/workflows/engine/actions/external-connectors.batch2.actions.spec.ts
+          src/email/outbound-log/delivery-reason.spec.ts
+          src/email/outbound-log/email-send-sites.audit.spec.ts
+          src/email/outbound-log/outbound-email-recorder.service.spec.ts
           src/domains/store/payment-links/payment-links.service.spec.ts
           src/domains/store/workflows/engine/actions/http.actions.spec.ts
           src/domains/store/workflows/engine/workflow-action-registry.spec.ts
