@@ -1,7 +1,7 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type { Observable } from 'rxjs';
-import { FormBuilder, FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { FormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 
 import {
@@ -10,9 +10,8 @@ import {
   EmptyStateComponent,
   IconComponent,
   InputComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ModalComponent,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -72,15 +71,13 @@ type SubscriptionFiscalTransmission = BaseFiscalTransmission & {
   standalone: true,
   imports: [
     ReactiveFormsModule,
-    FormsModule,
     CardComponent,
     StatsComponent,
     ButtonComponent,
     EmptyStateComponent,
     IconComponent,
     InputComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     ModalComponent,

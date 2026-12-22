@@ -1,18 +1,16 @@
 import { Component, input, output, computed } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { isInboundMovement as resolveMovementDirection } from '../../utils/movement-direction.util';
 
 // Shared Components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -27,9 +25,7 @@ import { InventoryMovement, MovementType } from '../../../interfaces';
   selector: 'app-movement-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     CardComponent

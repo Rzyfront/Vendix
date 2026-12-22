@@ -2,7 +2,7 @@ import {Component, OnInit, OnDestroy, signal, DestroyRef, inject} from '@angular
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { Router, RouterModule } from '@angular/router';
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { FormControl } from '@angular/forms';
@@ -29,7 +29,7 @@ import {
 // Import shared components
 import {
   ModalComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   DialogService,
   ToastService,
   PaginationComponent,
@@ -38,7 +38,6 @@ import {
   TableColumn,
   TableAction,
   EmptyStateComponent,
-  OptionsDropdownComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -52,14 +51,12 @@ import './organizations.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
     ReactiveFormsModule,
     OrganizationStatsComponent,
     EmptyStateComponent,
     OrganizationCreateModalComponent,
     OrganizationEditModalComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -71,47 +68,31 @@ import './organizations.component.css';
 
       <!-- Organizations List -->
       <div class="bg-surface rounded-card shadow-card border border-border overflow-visible">
-        <div class="px-6 py-4 border-b border-border">
-          <div
-            class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
-          >
-            <div class="flex-1 min-w-0">
-              <h2 class="text-lg font-semibold text-text-primary">
-                All Organizations ({{ pagination().total }})
-              </h2>
-            </div>
-
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-            >
-              <!-- Input de búsqueda compacto -->
-              <app-inputsearch
-                class="w-full sm:w-64"
-                size="sm"
-                placeholder="Buscar organizaciones..."
-                [debounceTime]="1000"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                [filters]="filterConfigs"
-                [filterValues]="filterValues"
-                [actions]="dropdownActions"
-                [isLoading]="isLoading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-
+        <app-list-search-bar
+          offset="none"
+          label="Organizaciones"
+          [total]="pagination().total"
+          itemsName="organizaciones"
+          placeholder="Buscar organizaciones..."
+          [debounceTime]="1000"
+          (searchChange)="onSearchChange($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        >
+          <ng-container ngProjectAs="[barEnd]">
             <!-- Paginación info -->
-            <div class="flex items-center gap-2 mt-2 sm:mt-0">
+            <div class="hidden whitespace-nowrap md:block">
               <span class="text-sm text-text-secondary">
                 Page {{ pagination().page }} of {{ pagination().totalPages }}
               </span>
             </div>
-          </div>
-        </div>
+          </ng-container>
+        </app-list-search-bar>
 
         <!-- Loading State -->
         @if (isLoading()) {

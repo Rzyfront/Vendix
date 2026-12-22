@@ -1,5 +1,4 @@
 import { Component, DestroyRef, inject, signal, computed } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, catchError, of, switchMap } from 'rxjs';
@@ -10,8 +9,7 @@ import { AlertBannerComponent } from '../../../../shared/components/alert-banner
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { EmptyStateComponent } from '../../../../shared/components/empty-state/empty-state.component';
-import { InputsearchComponent } from '../../../../shared/components/inputsearch/inputsearch.component';
-import { OptionsDropdownComponent } from '../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ListSearchBarComponent } from '../../../../shared/components/list-search-bar/list-search-bar.component';
 import { PaginationComponent } from '../../../../shared/components/pagination/pagination.component';
 import { ResponsiveDataViewComponent } from '../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import { SpinnerComponent } from '../../../../shared/components/spinner/spinner.component';
@@ -25,17 +23,15 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency/currenc
   selector: 'app-contracts',
   standalone: true,
   imports: [
-    FormsModule,
     CardComponent,
     ButtonComponent,
-    OptionsDropdownComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     AlertBannerComponent,
     SpinnerComponent,
     StatsComponent,
     PaginationComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
   ],
   template: `
     <div class="w-full [&_button]:min-h-11 [&_button]:min-w-11 [&_input]:!text-base [&_select]:!text-base [&_select]:!min-h-11 [&_.inputsearch-wrapper]:!min-h-11">
@@ -79,36 +75,21 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency/currenc
       </div>
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <h2 class="text-[13px] font-bold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Contratos ({{ totalItems() }})
-            </h2>
-            <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[var(--shadow-sm)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar contratos..."
-                ariaLabel="Buscar contratos por número o notas"
-                [ngModel]="search()"
-                (searchChange)="onSearch($event)"
-              />
-              <app-options-dropdown
-                class="shadow-[var(--shadow-sm)] md:shadow-none rounded-[10px]"
-                [actions]="dropdownActions()"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                triggerIcon="more-horizontal"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Contratos"
+          placeholder="Buscar contratos..."
+          searchLabel="Buscar contratos por número o notas"
+          [searchValue]="search()"
+          (searchChange)="onSearch($event)"
+          [actions]="dropdownActions()"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [isLoading]="loading()"
+          triggerIcon="more-horizontal"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (loading()) {

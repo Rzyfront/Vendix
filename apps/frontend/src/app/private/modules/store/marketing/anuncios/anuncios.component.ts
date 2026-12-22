@@ -1,6 +1,5 @@
 import { CommonModule } from '@angular/common';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
-import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
@@ -11,7 +10,7 @@ import {
   CardComponent,
   DialogService,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ModalComponent,
   ResponsiveDataViewComponent,
@@ -34,12 +33,11 @@ import { AdCreativeAssetService } from './services/ad-creative-asset.service';
   standalone: true,
   imports: [
     CommonModule,
-    ReactiveFormsModule,
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ModalComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -93,59 +91,39 @@ import { AdCreativeAssetService } from './services/ad-creative-asset.service';
           [padding]="false"
           customClasses="md:min-h-[600px]"
         >
-          <div
-            class="sticky top-[99px] z-10 -mt-[5px] bg-background px-2 py-1.5 md:static md:mt-0 md:border-b md:border-border md:bg-transparent md:px-6 md:py-4"
+          <app-list-search-bar
+            label="Anuncios"
+            placeholder="Buscar anuncios..."
+            [debounceTime]="700"
+            [searchValue]="searchText()"
+            (termChange)="searchText.set($event)"
+            (searchChange)="onSearchInput($event)"
+            [showOptions]="false"
           >
-            <div
-              class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4"
+            <select
+              class="h-10 min-w-28 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm text-[var(--color-text-primary)] shadow-[0_2px_8px_rgba(0,0,0,0.07)] outline-none transition focus:border-[var(--color-primary)] focus:ring-2 focus:ring-[var(--color-primary)]/20 md:min-w-36 md:shadow-none"
+              [value]="statusFilter()"
+              (change)="onStatusChange(statusSelect.value)"
+              #statusSelect
+              aria-label="Filtrar por estado"
             >
-              <h2
-                class="text-[13px] font-semibold tracking-wide text-text-secondary md:text-lg md:font-semibold md:tracking-normal md:text-text-primary"
-              >
-                Anuncios
-                <span
-                  class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary"
-                >
-                  ({{ summary()?.total ?? anuncios().length }})
-                </span>
-              </h2>
+              <option value="">Todos</option>
+              <option value="draft">Borrador</option>
+              <option value="processing">Procesando</option>
+              <option value="completed">Listos</option>
+              <option value="failed">Fallidos</option>
+            </select>
 
-              <div class="flex w-full items-center gap-2 md:w-auto">
-                <app-inputsearch
-                  class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-64 md:shadow-none"
-                  size="sm"
-                  placeholder="Buscar anuncios..."
-                  [debounceTime]="700"
-                  [formControl]="searchControl"
-                  (searchChange)="onSearchInput($event)"
-                ></app-inputsearch>
-
-                <select
-                  class="h-10 min-w-28 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-sm text-[var(--color-text-primary)] shadow-[0_2px_8px_rgba(0,0,0,0.07)] outline-none transition focus:border-[var(--color-primary)] focus:ring-2 focus:ring-[var(--color-primary)]/20 md:min-w-36 md:shadow-none"
-                  [value]="statusFilter()"
-                  (change)="onStatusChange(statusSelect.value)"
-                  #statusSelect
-                  aria-label="Filtrar por estado"
-                >
-                  <option value="">Todos</option>
-                  <option value="draft">Borrador</option>
-                  <option value="processing">Procesando</option>
-                  <option value="completed">Listos</option>
-                  <option value="failed">Fallidos</option>
-                </select>
-
-                <app-button
-                  variant="outline"
-                  size="md"
-                  customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
-                  title="Nuevo anuncio"
-                  (clicked)="goToCreatePage()"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18"></app-icon>
-                </app-button>
-              </div>
-            </div>
-          </div>
+            <app-button
+              variant="outline"
+              size="md"
+              customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
+              title="Nuevo anuncio"
+              (clicked)="goToCreatePage()"
+            >
+              <app-icon slot="icon" name="plus" [size]="18"></app-icon>
+            </app-button>
+          </app-list-search-bar>
 
           <div class="px-2 pb-2 pt-3 md:p-4">
             @if (error() && anuncios().length) {
@@ -428,9 +406,8 @@ export class AnunciosComponent {
   protected readonly ecommerceUrlLoading = signal(false);
   protected readonly ecommerceUrlError = signal<string | null>(null);
 
-  protected readonly searchControl = new FormControl('', {
-    nonNullable: true,
-  });
+  /** Text in the box; `search` is the term already applied to the list. */
+  protected readonly searchText = signal('');
 
   protected readonly tableColumns: TableColumn[] = [
     {
@@ -789,7 +766,7 @@ export class AnunciosComponent {
   protected clearFilters(): void {
     this.search.set('');
     this.statusFilter.set('');
-    this.searchControl.setValue('', { emitEvent: false });
+    this.searchText.set('');
     this.refreshAnuncios();
   }
 

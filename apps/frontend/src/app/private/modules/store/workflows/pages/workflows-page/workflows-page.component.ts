@@ -7,7 +7,7 @@ import {
   CardComponent,
   DialogService,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -80,7 +80,7 @@ const BADGE_LABEL: Record<string, string> = {
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -149,45 +149,39 @@ const BADGE_LABEL: Record<string, string> = {
       </div>
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[116px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          [label]="activeTab() === 'flows' ? 'Flujos' : 'Solicitudes'"
+          [total]="totalItems()"
+          [itemsName]="activeTab() === 'flows' ? 'flujos' : 'solicitudes'"
+          [placeholder]="activeTab() === 'flows' ? 'Buscar flujo...' : 'Buscar solicitud...'"
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:justify-end md:items-center md:gap-4">
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                [placeholder]="activeTab() === 'flows' ? 'Buscar flujo...' : 'Buscar solicitud...'"
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-              />
-            </div>
-          </div>
-          @if (activeTab() === 'requests') {
-            <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3 sm:items-end">
-              <app-selector
-                label="Flujo"
-                [options]="definitionOptions()"
-                [value]="instDefinition()"
-                (valueChange)="onInstanceFilter('definition', $event)"
-              />
-              <app-selector
-                label="Estado"
-                [options]="statusOptions"
-                [value]="instStatus()"
-                (valueChange)="onInstanceFilter('status', $event)"
-              />
-              <app-toggle
-                label="Solo vencidas"
-                [checked]="instOverdue()"
-                (toggled)="onInstanceFilter('overdue', $event)"
-              />
-            </div>
-          }
-          <h2 class="mt-2 text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-            {{ activeTab() === 'flows' ? 'Flujos' : 'Solicitudes' }} ({{ totalItems() }})
-          </h2>
-        </div>
+          <ng-container ngProjectAs="[barBelow]">
+            @if (activeTab() === 'requests') {
+              <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3 sm:items-end">
+                <app-selector
+                  label="Flujo"
+                  [options]="definitionOptions()"
+                  [value]="instDefinition()"
+                  (valueChange)="onInstanceFilter('definition', $event)"
+                />
+                <app-selector
+                  label="Estado"
+                  [options]="statusOptions"
+                  [value]="instStatus()"
+                  (valueChange)="onInstanceFilter('status', $event)"
+                />
+                <app-toggle
+                  label="Solo vencidas"
+                  [checked]="instOverdue()"
+                  (toggled)="onInstanceFilter('overdue', $event)"
+                />
+              </div>
+            }
+          </ng-container>
+        </app-list-search-bar>
 
         @if (loading()) {
           <div class="p-4 md:p-6 text-center">
