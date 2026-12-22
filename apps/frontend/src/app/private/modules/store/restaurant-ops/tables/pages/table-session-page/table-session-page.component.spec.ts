@@ -1590,6 +1590,13 @@ describe('TableSessionPageComponent waiter delivery', () => {
       );
     });
 
+    it('QUI-1362: si se quitó la propina del cobro anulado, el 0 llega al servidor', () => {
+      component.session.set(account(false, 20000));
+      api.payTableSession.and.returnValue(new Subject<any>());
+      component.onPay({ store_payment_method_id: 3, tip_amount: 0 } as TablePaymentSubmit);
+      expect(api.payTableSession).toHaveBeenCalledOnceWith(jasmine.objectContaining({ tip_amount: 0 }));
+    });
+
     it('si el aviso llega con un cobro en curso, la ventana se cierra al terminar rechazado', () => {
       live();
       component.session.set(account(false, 20000));

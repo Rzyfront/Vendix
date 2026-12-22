@@ -2664,8 +2664,7 @@ export class PosComponent {
         line.notes = trimmedNote;
       }
       // QUI-1277 — adiciones de la línea; el servidor valida reglas y precio.
-      // Solo viaja con adiciones (ver `tableLineOptionIds`).
-      Object.assign(line, tableLineOptionIds(it.option_ids));
+      Object.assign(line, tableLineOptionIds(it));
       if (it.option_notes?.length) line.option_notes = it.option_notes;
       items.push(line);
     }

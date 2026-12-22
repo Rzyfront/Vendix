@@ -2464,7 +2464,8 @@ export class TableSessionPageComponent implements OnInit {
         expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
-        ...(payload.tip_amount != null && payload.tip_amount > 0
+        // `0` explícito: el cajero quitó la propina del cobro anulado.
+        ...(payload.tip_amount != null
           ? {
               tip_amount: payload.tip_amount,
               tip_type: payload.tip_type,

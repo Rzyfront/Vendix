@@ -3388,6 +3388,8 @@ export class TableSessionsService {
             id: true,
             state: true,
             grand_total: true,
+            payment_form: true,
+            payments: { select: { state: true } },
             users: {
               select: {
                 id: true,
@@ -3408,7 +3410,14 @@ export class TableSessionsService {
         table_id: r.table_id,
         order_id: r.order_id,
         opened_at: r.opened_at,
-        paid_at: r.paid_at,
+        // QUI-1362 — a charge voided before the mark was cleared on void left
+        // `paid_at` behind: with money owed and no live payment it is not paid.
+        paid_at:
+          Number(r.order.grand_total ?? 0) > 0 &&
+          r.order.payment_form !== '2' &&
+          !hasSettledLinePayment(r.order.payments)
+            ? null
+            : r.paid_at,
         guest_count: r.guest_count,
         table: r.table
           ? {

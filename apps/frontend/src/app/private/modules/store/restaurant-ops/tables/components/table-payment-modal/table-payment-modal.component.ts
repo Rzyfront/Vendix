@@ -254,7 +254,9 @@ export class TablePaymentModalComponent {
             tip_value: submit.tipValue ?? submit.tip,
             tip_waiter_id: submit.tipWaiterId ?? null,
           }
-        : {}),
+        : submit.removesPriorTip
+          ? { tip_amount: 0 } // QUI-1362 — quita la propina del cobro anulado.
+          : {}),
       // QUI-728 (E.1) — el selector de cuentas del collector emite bankAccountId.
       ...(submit.bankAccountId != null
         ? { bank_account_id: submit.bankAccountId }

@@ -1628,8 +1628,8 @@ export class AddItemsModalComponent {
           }
           for (const waiter of settle()) waiter.done(groups);
         },
-        // QUI-1277: sin los grupos no se agrega el producto (la mesa ya no
-        // manda `option_ids` vacío). No se cachea: el siguiente toque reintenta.
+        // QUI-1277: sin los grupos no se agrega el producto. No se cachea: el
+        // siguiente toque reintenta.
         error: () => {
           this.toastService.error(OPTION_GROUPS_LOAD_FAILED_MESSAGE);
           for (const waiter of settle()) waiter.failed?.();

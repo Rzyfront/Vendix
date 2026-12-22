@@ -97,4 +97,14 @@ describe('AdminTablesSseService paid-session projection', () => {
     applyEvent(snapshot(null));
     expect(service.paidSessionIds().size).toBe(0);
   });
+
+  it('QUI-1362: sin stream, la lectura periódica olvida las marcas viejas y manda el plano', async () => {
+    applyEvent(snapshot('2026-12-22T11:00:00.000Z'));
+    const pollOnce = () => (service as unknown as { pollOnce: () => Promise<void> }).pollOnce();
+    await pollOnce();
+    expect(service.paidSessionIds().has(7)).toBeTrue(); // con stream no se toca
+    service.mode.set('manual');
+    await pollOnce();
+    expect(service.paidSessionIds().size).toBe(0);
+  });
 });

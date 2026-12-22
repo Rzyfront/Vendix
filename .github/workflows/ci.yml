@@ -1060,6 +1060,7 @@ jobs:
           --include='**/pos/components/pos-oversell-badge/pos-oversell-badge.component.spec.ts'
           --include='**/pos/components/pos-category-pills/pos-category-pills.component.spec.ts'
           --include='**/pos/components/pos-product-selection.category-pills.spec.ts'
+          --include='**/pos/models/pos-line-option-ids.spec.ts'
           --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
           --include='**/shared/services/print/document-print.service.spec.ts'
           --include='**/shared/services/print/print-gateway-client.service.spec.ts'

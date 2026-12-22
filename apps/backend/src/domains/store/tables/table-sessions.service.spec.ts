@@ -367,6 +367,23 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.table_sessions.updateMany).not.toHaveBeenCalled();
     });
 
+    it('el plano en vivo no recibe como pagada una mesa anulada antes de esta versión', async () => {
+      const paid_at = new Date('2026-12-22T14:00:00Z');
+      const row = (id: number, order: Record<string, unknown>) => ({
+        id, store_id: STORE_ID, table_id: id, order_id: id, opened_at: paid_at, paid_at, guest_count: 1, table: null,
+        order: { id, state: 'created', grand_total: 100, payment_form: '1', users: null, ...order },
+      });
+      prismaMock.table_sessions.findMany = jest.fn().mockResolvedValue([
+        row(1, { payments: [{ state: 'cancelled' }] }),
+        row(2, { payments: [{ state: 'cancelled' }, { state: 'succeeded' }] }),
+        row(3, { payments: [], payment_form: '2' }),
+        row(4, { payments: [], grand_total: 0 }),
+      ]);
+      const sessions = await service.listActiveSessions();
+      expect(sessions.map((s) => s.paid_at)).toEqual([null, paid_at, paid_at, paid_at]);
+      expect(sessions[0].order).not.toHaveProperty('payments');
+    });
+
     it('avisa al plano, y si el aviso falla no rompe la anulación', () => {
       const push = (service as any).notificationsSseService.push as jest.Mock;
       service.emitSessionPaymentVoided(STORE_ID, 77, 9001);

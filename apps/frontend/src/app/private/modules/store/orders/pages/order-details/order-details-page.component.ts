@@ -4630,6 +4630,8 @@ export class OrderDetailsPageComponent {
       if (submit.tipType != null) dto.tip_type = submit.tipType;
       if (submit.tipValue != null) dto.tip_value = submit.tipValue;
       if (submit.tipWaiterId != null) dto.tip_waiter_id = submit.tipWaiterId;
+    } else if (!isCredit && submit.removesPriorTip) {
+      dto.tip_amount = 0; // QUI-1362 — quita la propina del cobro anulado.
     }
 
     this.isProcessingAction.set(true);

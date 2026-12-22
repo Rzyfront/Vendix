@@ -760,6 +760,9 @@ export class AdminTablesSseService {
         // service. El último evento timestamp se actualiza para que la
         // UI muestre "Actualizado hace Xs".
         this.lastEventAt.set(new Date());
+        // QUI-1362 — sin stream manda la marca de pagada que trae cada mesa del
+        // plano recién leído; lo que avisó el stream antes del corte ya es viejo.
+        this.paidSessionIds.set(new Set());
       }
     } catch {
       // Silencioso: el siguiente tick reintentará.
