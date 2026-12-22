@@ -13,6 +13,7 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
     'payment.received.cash': '110505',
     'payment.received.revenue': '413595',
     'payment.received.vat_payable': '240802',
+    'payment.received.iva_payable': '240802',
     'payment.received.sales_discount': '417505',
     'payment.received.tip_payable': '238005',
   };

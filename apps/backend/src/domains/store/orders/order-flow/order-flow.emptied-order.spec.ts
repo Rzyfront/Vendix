@@ -467,7 +467,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         .mockResolvedValueOnce(restaurant ? [{ id: ORDER_ID }] : [])
         .mockResolvedValueOnce([{ id: ORDER_ID, remaining_balance: 0, ...candidate }]);
       jest.spyOn(service as any, 'hasPendingKitchenItems').mockResolvedValue(false);
-      const update = jest.spyOn(service, 'updateOrderState').mockResolvedValue({} as any);
+      const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
       const finished = await service.autoFinishDeliveredOrders();
       return { finished, update, select: db.orders.findMany.mock.calls[2][0].select };
     };
@@ -506,7 +506,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
         });
         db.dispatch_notes.findMany.mockResolvedValue([{ id: 1, status: 'delivered' }]);
         jest.spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
-        const update = jest.spyOn(service, 'updateOrderState').mockResolvedValue({} as any);
+        const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
         await service.reconcileOrderFromDispatch(ORDER_ID, 4);
         return update.mock.calls.map((c) => c[1]);
       };
