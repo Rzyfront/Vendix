@@ -22,6 +22,9 @@ export interface PriceOverrideLine {
   order_item_options?: Array<{ price_delta?: unknown }> | null;
 }
 
+/** Motivo automático de un cargo del folio de hotel con precio distinto al de lista. */
+export const FOLIO_MANUAL_CHARGE_REASON = 'Cargo manual del folio';
+
 /** Lo que recibe el detalle de la orden por ítem con precio cambiado. */
 export interface OrderItemPriceOverrideView {
   reason: string | null;
@@ -52,6 +55,8 @@ export function hasPriceOverride(line: PriceOverrideLine): boolean {
  *    impuesto (con impuesto no se sabe si ese valor lo incluía);
  *  - con adiciones cobradas no se afirma nada: el precio cobrado las incluye y
  *    el de catálogo no siempre;
+ *  - los cargos de folio antiguos guardaron el precio de lista SIN el impuesto
+ *    aparte (y sin `catalog_unit_price`): con impuesto no se afirma nada;
  *  - igual al cobrado = no quedó guardado el anterior.
  * Leer con el `final_unit_price` PERSISTIDO (antes del que deriva `findOne`).
  */
@@ -60,6 +65,9 @@ export function previousPriceOf(line: PriceOverrideLine): number | null {
     return null;
   }
   const untaxed = !money(line.tax_rate) && !money(line.tax_amount_item);
+  const legacyFolioCharge =
+    overrideReason(line) === FOLIO_MANUAL_CHARGE_REASON && money(line.catalog_unit_price) === null;
+  if (legacyFolioCharge && !untaxed) return null;
   const previous =
     money(line.catalog_final_price) ?? (untaxed ? money(line.catalog_unit_price) : null);
   const charged = money(line.final_unit_price);
@@ -149,7 +157,7 @@ export async function recordItemPriceOverrides(
     orderId: number;
     storeId: number;
     organizationId?: number | null;
-    origin: 'pos' | 'order_api' | 'order_items_update' | 'order_editor';
+    origin: 'pos' | 'order_api' | 'order_items_update' | 'order_editor' | 'service_station';
     items: PriceOverrideLine[] | null | undefined;
   },
 ): Promise<void> {
@@ -203,7 +211,8 @@ export async function recordItemPriceOverrides(
       storeId: input.storeId,
       organizationId: input.organizationId ?? null,
       type: 'item_price_overridden',
-      actorUserId: line.price_overridden_by_user_id ?? undefined,
+      actorUserId: line.price_overridden_by_user_id,
+      actorUnknown: line.price_overridden_by_user_id == null,
       orderItemId: line.id,
       amount: charged,
       payload: {

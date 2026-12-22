@@ -140,6 +140,9 @@ export interface RecordOrderEventInput {
   toState?: order_state_enum | null;
   source?: OrderEventSource;
   actorUserId?: number | null;
+  /** QUI-1357: no quedó guardado quién hizo el cambio. Con `true` y sin
+   * `actorUserId` el evento va sin persona, en vez de la de la sesión. */
+  actorUnknown?: boolean;
   /** Nombre del actor cuando no es un usuario (p. ej. cliente invitado con
    * alias). Con `actorUserId`, el nombre se resuelve del usuario. */
   actorLabel?: string | null;

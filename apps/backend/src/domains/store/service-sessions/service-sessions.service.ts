@@ -51,6 +51,8 @@ import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../payments/utils/order-sale-tax-payload.util';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
@@ -271,6 +273,7 @@ export class ServiceSessionsService {
     private readonly moduleRef: ModuleRef,
     // QUI-1196: the store may send the access link with its own template.
     private readonly customerFlows: CustomerFlowSenderService,
+    private readonly orderHistory: OrderHistoryService,
   ) {}
 
   /**
@@ -2866,6 +2869,14 @@ export class ServiceSessionsService {
         items.push(await this.addItemTx(tx, storeId, userId ?? null, session, dto, now));
       }
       const orderId = session.order_id!;
+      // QUI-1357: motivo, valor y persona de cada precio cambiado, en la misma transacción.
+      await recordItemPriceOverrides(this.orderHistory, tx, {
+        orderId,
+        storeId,
+        organizationId: RequestContextService.getContext()?.organization_id ?? null,
+        origin: 'service_station',
+        items,
+      });
       const totals = await this.recalcOrderTotals(tx, orderId, now);
       // S8: in recharge mode the consumption cannot pass what the customer has deposited.
       if (live.deposit_exhausted_policy === 'recharge' && live.deposit_policy && DEPOSIT_POLICIES.includes(live.deposit_policy)) {
@@ -2981,7 +2992,7 @@ export class ServiceSessionsService {
     if (priceOverridden) this.requirePosPriceOverridePermission();
     const lineName = variant ? `${product.name} - ${variant.name || variant.sku}` : product.name;
     const tracksInventory = variant?.track_inventory_override ?? product.track_inventory;
-    const taxRows = await resolveFullTaxRowsByProductId(tx, [product.id]);
+    const lineTaxRows = (await resolveFullTaxRowsByProductId(tx, [product.id])).get(product.id) ?? [];
 
     if (!session.order_id) {
       const currency = await this.settings.getStoreCurrency();
@@ -3063,8 +3074,17 @@ export class ServiceSessionsService {
         quantity: qty,
         item_type: product.product_type === 'physical' ? 'physical' : 'service',
         is_price_overridden: priceOverridden,
+        // QUI-1357: por qué, quién y desde qué precio (el final lleva el impuesto, igual que el cobrado).
+        ...(priceOverridden
+          ? {
+              price_override_reason: dto.price_override_reason?.trim() || null,
+              price_overridden_by_user_id: userId,
+              catalog_unit_price: new Prisma.Decimal(catalogPrice),
+              catalog_final_price: buildSessionTaxedLine(catalogPrice, 1, lineTaxRows).final_unit_price,
+            }
+          : {}),
         updated_at: now,
-        ...buildSessionTaxedLine(unitPrice, qty, taxRows.get(product.id) ?? []),
+        ...buildSessionTaxedLine(unitPrice, qty, lineTaxRows),
       },
     });
 

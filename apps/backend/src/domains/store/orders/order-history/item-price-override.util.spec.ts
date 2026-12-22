@@ -71,6 +71,9 @@ describe('item-price-override.util', () => {
       ['solo base y sin impuesto', { catalog_final_price: null }, 30000],
       ['solo base con impuesto', { catalog_final_price: null, tax_rate: '0.19' }, null],
       ['con adiciones cobradas', { order_item_options: [{ price_delta: '500' }] }, null],
+      ['cargo de folio antiguo con impuesto', { price_override_reason: 'Cargo manual del folio', catalog_unit_price: null, tax_rate: '0.19' }, null],
+      ['cargo de folio antiguo sin impuesto', { price_override_reason: 'Cargo manual del folio', catalog_unit_price: null }, 30000],
+      ['cargo de folio nuevo con impuesto', { price_override_reason: 'Cargo manual del folio', tax_rate: '0.19' }, 30000],
       ['con adiciones sin costo', { order_item_options: [{ price_delta: '0' }] }, 30000],
     ])('%s', (_name, over, expected) => {
       expect(previousPriceOf(line(over))).toBe(expected);
@@ -167,6 +170,7 @@ describe('item-price-override.util', () => {
         organizationId: 7,
         type: 'item_price_overridden',
         actorUserId: 9,
+        actorUnknown: false,
         orderItemId: 11,
         amount: 25000,
         payload: {
@@ -181,6 +185,12 @@ describe('item-price-override.util', () => {
         },
       });
       expect(record.mock.calls[1][1].payload.reason).toBe('Cortesía');
+    });
+
+    it('sin persona guardada lo dice: no se usa la de quien está cobrando', async () => {
+      const { record, run } = setup([line({ price_overridden_by_user_id: null })]);
+      await run();
+      expect(record.mock.calls[0][1]).toMatchObject({ actorUserId: null, actorUnknown: true });
     });
 
     it('cobrar un borrador ya registrado no lo repite; la segunda línea igual sí se registra', async () => {

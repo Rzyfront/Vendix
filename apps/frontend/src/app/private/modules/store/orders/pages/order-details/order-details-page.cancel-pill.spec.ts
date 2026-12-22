@@ -20,7 +20,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
-import { OrderDetailsPageComponent } from './order-details-page.component';
+import { OrderDetailsPageComponent, orderEventActorLabel } from './order-details-page.component';
 
 /**
  * Píldora roja «Cancelar» en los avisos del ítem. Pinta la plantilla REAL del
@@ -197,6 +197,12 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
         expect(rows[2].querySelector(BLOCK)).toBeNull();
       });
     }
+
+    it('historial sin persona guardada: lo dice, no lo atribuye al sistema ni a quien cobra', () => {
+      const evt = { event_type: 'item_price_overridden', actor: null, actor_source: 'http' } as const;
+      expect(orderEventActorLabel(evt)).toBe('persona sin registrar');
+      expect(orderEventActorLabel({ ...evt, event_type: 'order_updated' })).toBe('Sistema');
+    });
 
     it('500 caracteres sin espacios en 390 px: completo y sin desbordar', async () => {
       const reason = 'x'.repeat(500);

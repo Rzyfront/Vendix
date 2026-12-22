@@ -14,6 +14,7 @@ import {
 } from '../../../orders/utils/catalog-line-pricing.util';
 import { OrderFlowService } from '../../../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../../../orders/order-history/order-history.service';
+import { FOLIO_MANUAL_CHARGE_REASON } from '../../../orders/order-history/item-price-override.util';
 import { assertNoActiveFinancialSplit } from '../../../orders/shared/financial-split-policy';
 import { resolveOrderLineTaxTotal } from '../../../taxes/utils/final-price.util';
 import { getSettledOrderAmount } from '../../../payments/services/payment-validator.service';
@@ -1517,6 +1518,15 @@ export class LodgingFolioService {
       priceUnitQuantityRaw: input.priceUnitQuantityRaw,
       rows: input.rows as FullTaxRow[],
     });
+    // QUI-1357 — previous price with its tax, comparable to `final_unit_price`.
+    const catalogFinalPrice = input.override
+      ? resolveCatalogLine({
+          catalogUnitPrice: input.override.catalogUnitPrice,
+          quantity: input.quantity,
+          priceUnitQuantityRaw: input.priceUnitQuantityRaw,
+          rows: input.rows as FullTaxRow[],
+        }).finalUnitPrice
+      : null;
     return tx.order_items.create({
       data: {
         order_id,
@@ -1530,11 +1540,13 @@ export class LodgingFolioService {
         tax_rate: new Prisma.Decimal(line.taxRate),
         tax_amount_item: new Prisma.Decimal(line.taxAmountItem),
         final_unit_price: new Prisma.Decimal(line.finalUnitPrice),
-        catalog_final_price: input.override
+        catalog_unit_price: input.override
           ? new Prisma.Decimal(input.override.catalogUnitPrice)
           : null,
+        catalog_final_price:
+          catalogFinalPrice !== null ? new Prisma.Decimal(catalogFinalPrice) : null,
         is_price_overridden: input.override !== null,
-        price_override_reason: input.override ? 'Cargo manual del folio' : null,
+        price_override_reason: input.override ? FOLIO_MANUAL_CHARGE_REASON : null,
         price_overridden_by_user_id: input.override?.user_id ?? null,
         price_unit_quantity: line.priceUnitQuantity > 1 ? line.priceUnitQuantity : null,
         item_type: 'service',
