@@ -69,6 +69,19 @@ export const DEFAULT_MAPPING_KEYS = {
   assetCost: 'disposal.fixed_asset.asset_cost',
 } as const;
 
+/**
+ * QUI-1234 — llaves de ingreso que la cuenta de la categoría de producto
+ * reemplaza, por canal de venta. `wallet.debit.revenue` queda fuera a
+ * propósito: el motor solo la usa en ajustes manuales de saldo, sin productos
+ * ni categorías (`onWalletDebited`).
+ */
+const REVENUE_CHANNELS: readonly { key: string; label: string }[] = [
+  { key: DEFAULT_MAPPING_KEYS.revenue, label: 'facturas' },
+  { key: 'payment.received.revenue', label: 'ventas sin factura' },
+  { key: 'credit_sale.created.revenue', label: 'ventas a crédito' },
+  { key: 'layaway.completed.revenue', label: 'plan separé' },
+];
+
 /** Llave del mapeo de una retención por pagar según el tipo del concepto. */
 export function withholdingMappingKeyFor(type: string | null | undefined): string {
   switch (type) {
@@ -142,6 +155,26 @@ export function accountCodeNameLabel(
   if (!c) return '';
   const n = name?.trim();
   return n ? `${c} · ${n}` : c;
+}
+
+/**
+ * Aviso si la cuenta de ingreso por defecto no es la misma en todos los
+ * canales de venta; `null` si todos usan la misma o no se conoce el mapeo.
+ */
+export function revenueChannelNoticeFor(
+  rows: readonly MappingRowLike[] | null | undefined,
+): string | null {
+  const channels = REVENUE_CHANNELS.flatMap(({ key, label }) => {
+    const blocked = defaultAccountBlockedTextFor(rows, key);
+    if (blocked) return [{ label, account: blocked, id: blocked }];
+    const hint = inheritedHintFor(rows, key);
+    return hint
+      ? [{ label, account: accountCodeNameLabel(hint.code, hint.name), id: hint.code }]
+      : [];
+  });
+  if (new Set(channels.map((c) => c.id)).size < 2) return null;
+  const detail = channels.map((c) => `${c.label} (${c.account})`).join('; ');
+  return `Si la dejas vacía, la cuenta cambia según el canal: ${detail}. Puedes igualarlas en Mapeos.`;
 }
 
 /**

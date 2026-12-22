@@ -4,6 +4,7 @@ import {
   defaultAccountLabel,
   defaultAccountProblemFor,
   inheritedHintFor,
+  revenueChannelNoticeFor,
   withholdingMappingKeyFor,
 } from './account-mapping-defaults.util';
 
@@ -82,6 +83,47 @@ describe('account-mapping-defaults.util', () => {
       ];
       expect(defaultAccountProblemFor(pending, 'k')).toContain('quedarán pendientes en Contabilidad');
       expect(defaultAccountBlockedTextFor(pending, 'k')).toBe('no sirve, queda pendiente');
+    });
+  });
+
+  describe('QUI-1234 — ingreso por defecto por canal de venta', () => {
+    const channel = (mapping_key: string, account_code: string, extra = {}) => ({
+      mapping_key, account_code, plan_account_name: `Cuenta ${account_code}`, ...extra,
+    });
+    const same = [
+      channel('invoice.validated.revenue', '413505'),
+      channel('payment.received.revenue', '413505'),
+      channel('credit_sale.created.revenue', '413505'),
+      channel('layaway.completed.revenue', '413505'),
+    ];
+
+    it('sin diferencias, o sin filas, no hay aviso', () => {
+      expect(revenueChannelNoticeFor(same)).toBeNull();
+      expect(revenueChannelNoticeFor([])).toBeNull();
+      expect(revenueChannelNoticeFor(null)).toBeNull();
+    });
+
+    it('si un canal usa otra cuenta, dice la de cada canal', () => {
+      const rows = same.map((r) => r.mapping_key === 'payment.received.revenue' ? channel(r.mapping_key, '413510') : r);
+      expect(revenueChannelNoticeFor(rows)).toBe(
+        'Si la dejas vacía, la cuenta cambia según el canal: facturas (413505 · Cuenta 413505); ventas sin factura (413510 · Cuenta 413510); ventas a crédito (413505 · Cuenta 413505); plan separé (413505 · Cuenta 413505). Puedes igualarlas en Mapeos.',
+      );
+    });
+
+    it('compara la cuenta efectiva, no la guardada', () => {
+      const rows = same.map((r) => r.mapping_key === 'payment.received.revenue'
+        ? channel(r.mapping_key, '4135', { account_status: 'equivalent', effective_account_code: '413505' }) : r);
+      expect(revenueChannelNoticeFor(rows)).toBeNull();
+    });
+
+    it('avisa del canal cuya cuenta no sirve', () => {
+      const rows = same.map((r) => r.mapping_key === 'layaway.completed.revenue'
+        ? channel(r.mapping_key, '413505', { account_status: 'inactive', suspense_account_name: 'Partidas por Clasificar' }) : r);
+      expect(revenueChannelNoticeFor(rows)).toContain('plan separé (no sirve, va a Partidas por Clasificar)');
+    });
+
+    it('la billetera no cuenta: solo se usa en ajustes manuales de saldo', () => {
+      expect(revenueChannelNoticeFor([...same, channel('wallet.debit.revenue', '429595')])).toBeNull();
     });
   });
 
