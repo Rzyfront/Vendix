@@ -25,6 +25,8 @@ export interface PaymentFailedEvent {
   amount: number | null;
   reason: string | null;
   customer_id: number | null;
+  /** QUI-1287: nadie lo rechazó; venció sin que el cliente lo completara. */
+  expired?: boolean;
 }
 
 /**
@@ -102,8 +104,10 @@ export class OperationalNoticesListener {
       await this.notify(
         event.store_id,
         'payment_failed',
-        'Pago rechazado',
-        `La pasarela rechazó el pago de ${money(event.amount)} de ${order}.${reason}`,
+        event.expired ? 'Pago en línea vencido' : 'Pago rechazado',
+        event.expired
+          ? `El pago en línea de ${money(event.amount)} de ${order} venció sin confirmarse.`
+          : `La pasarela rechazó el pago de ${money(event.amount)} de ${order}.${reason}`,
         {
           order_id: event.order_id,
           order_number: event.order_number,

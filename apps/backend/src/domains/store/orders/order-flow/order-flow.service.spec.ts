@@ -5852,6 +5852,33 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['120.00', false],
+    ['70.00', true],
+  ])('QUI-1287: pago en línea de %s con sobrante por conciliar en una orden de 100 → cancela: %s', async (paid, cancels) => {
+    const online = {
+      ...buildPayment({ id: 7801, state: 'succeeded', amount: new Prisma.Decimal(paid) }),
+      gateway_response: { reconciliation_required: true, applied_amount: 20 },
+      store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      ...cancelableOrder([online]), grand_total: new Prisma.Decimal('100.00'),
+    });
+    const creditNotes = jest.spyOn(service as any, 'issueCancellationCreditNotes').mockResolvedValue(undefined);
+    prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => (where.OR ? [online] : []));
+
+    const attempt = service.cancelOrder(ORDER_ID, { ...DTO, issueCreditNote: true } as any);
+    if (cancels) {
+      await expect(attempt).resolves.toMatchObject({ state: 'cancelled' });
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(creditNotes).not.toHaveBeenCalled();
+      expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    }
+  });
+
   it('ADR-13: un fallo en el cierre post-commit no rompe la anulación', async () => {
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(
       cancelableOrder([

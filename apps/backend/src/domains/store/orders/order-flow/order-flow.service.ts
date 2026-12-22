@@ -190,7 +190,9 @@ import {
   buildCreditPaymentLegs,
   CREDIT_DISCARD_SOURCE,
   CREDIT_DISCARDED_KEY,
+  CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_PENDING_STATES,
+  creditUnappliedAmount,
   fromCents,
   pendingCreditOnlineCents,
   readCreditOnlineLeg,
@@ -10069,7 +10071,10 @@ export class OrderFlowService {
    * and again in-tx under the lifecycle lock, where its result is used.
    */
   private async resolveCancelPaymentLegs(
-    order: { payments: { id: number; state: string }[] },
+    order: {
+      grand_total?: Prisma.Decimal | number | null;
+      payments: { id: number; state: string; amount?: unknown; gateway_response?: unknown }[];
+    },
     client: Prisma.TransactionClient | StorePrismaService,
   ) {
     // ADR-12: el único liquidado que cancelOrder NO deriva solo es
@@ -10130,6 +10135,26 @@ export class OrderFlowService {
         'No se pudo clasificar un cobro recibido para su devolución; concilia el cobro antes de cancelar.',
         { payment_ids: orphanIds },
       );
+    }
+    // QUI-1287: con un sobrante «Por conciliar» lo recibido puede pasar el total
+    // de la orden. El tope del reembolso igual lo rechazaría dentro del tx: se
+    // avisa aquí, antes de emitir la nota crédito, y con el motivo claro.
+    const unappliedCents = order.payments
+      .filter((payment) => coveredIds.has(payment.id))
+      .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
+    if (unappliedCents > 0) {
+      const receivedCents = [
+        cashReversal?.amount,
+        cashReversal?.withheld,
+        ...nonCashLegs.flatMap((leg) => [leg.amount, leg.withheld_amount]),
+      ].reduce((sum: number, value) => sum + toCents(value), 0);
+      if (receivedCents > toCents(order.grand_total) + 1) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
+          'La orden tiene un pago en línea con dinero por conciliar: lo recibido supera el total de la venta y no se puede cancelar.',
+          { unapplied_amount: fromCents(unappliedCents) },
+        );
+      }
     }
     return { cashReversal, nonCashLegs, nonCashIds };
   }
@@ -11983,7 +12008,10 @@ export class OrderFlowService {
           (statusCode >= 400 &&
             statusCode < 500 &&
             ![408, 409, 429].includes(statusCode)));
-      message = result.message;
+      // Un 4xx sin texto de Wompi llega como «Wompi API error: 422».
+      message = /^Wompi API error/i.test(result.message ?? '')
+        ? 'Wompi no aceptó el pago. Revisa los datos o usa otro medio.'
+        : result.message;
     } catch (error) {
       // Falló antes de llegar a Wompi (método, credenciales): nada se cobró.
       rejected = error instanceof PaymentError || error instanceof VendixHttpException;
@@ -12225,6 +12253,7 @@ export class OrderFlowService {
         amount: Number(payment.amount),
         reason: reason ?? null,
         customer_id: order.customer_id ?? null,
+        ...(raw?.source === CREDIT_EXPIRED_SOURCE ? { expired: true } : {}),
       });
     }
     return {

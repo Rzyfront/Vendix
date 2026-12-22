@@ -378,6 +378,26 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       ]);
     });
 
+    it.each([
+      ['vencido', { source: 'credit_online_expired' }, true],
+      ['rechazado', { transaction: { status_message: 'Fondos insuficientes' } }, undefined],
+    ])('%s: el aviso distingue un vencimiento de un rechazo', async (_name, response, expired) => {
+      const h = build();
+      await h.pay(dto);
+      await h.settle('failed', 502, response);
+      expect(h.events('payment.failed')).toHaveLength(1);
+      expect(h.events('payment.failed')[0].expired).toBe(expired);
+    });
+
+    it('un 4xx de Wompi sin texto no muestra el error técnico al cajero', async () => {
+      const h = build();
+      h.gateway.processReservedCreditPayment.mockResolvedValue({
+        status: 'failed', message: 'Wompi API error: 422', gatewayResponse: { statusCode: 422 },
+      });
+      const result = await h.pay(dto);
+      expect(result.online_payment.message).toContain('Wompi no aceptó el pago');
+    });
+
     it('vencido y luego aprobado: el dinero igual se aplica', async () => {
       const h = build();
       await h.pay(dto);

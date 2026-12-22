@@ -1488,9 +1488,10 @@ export class PaymentCollectorComponent implements OnInit {
     if (this.legsForm.length <= 1) return;
     if (index < 0 || index >= this.legsForm.length) return;
     this.resyncLegOneAfterAdd = false;
-    // Los campos de Wompi se vuelven a montar al correrse los tramos: sin esto
-    // quedaría un medio elegido que ya no se ve en pantalla.
-    this.wompiSlice.set(null);
+    // Los campos de Wompi solo se vuelven a montar si se quita su tramo o uno
+    // anterior: ahí se borran sus datos. Si no, siguen en pantalla y valen.
+    const wompiIndex = this.legs().findIndex((leg) => leg.methodType === PaymentMethodType.WOMPI);
+    if (wompiIndex >= index) this.wompiSlice.set(null);
     this.legsForm.removeAt(index);
   }
 

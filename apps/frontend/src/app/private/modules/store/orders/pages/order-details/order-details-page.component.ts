@@ -4622,14 +4622,15 @@ export class OrderDetailsPageComponent {
           ? ` — Cambio: ${this.currencyService.format(res.payment.change)}`
           : '';
         // Un abono solo en línea aún no registra dinero: no se anuncia como pagado.
-        if (!isCredit || res.payment_recorded !== false) {
+        const paymentRecorded = !isCredit || res.payment_recorded !== false;
+        if (paymentRecorded) {
           this.toastService.success(`Pago registrado exitosamente${changeMsg}`);
         }
         if (isCredit) this.onAbonoRegistered(res);
         this.loadData();
         // QUI-1303: si la orden es de mesa y la sesión sigue abierta,
         // ofrecer cerrarla (después del pago, sin tocar el cobro).
-        this.maybeOfferCloseTableAfterPayment();
+        if (paymentRecorded) this.maybeOfferCloseTableAfterPayment();
       },
       error: (err: unknown) => {
         this.isProcessingAction.set(false);

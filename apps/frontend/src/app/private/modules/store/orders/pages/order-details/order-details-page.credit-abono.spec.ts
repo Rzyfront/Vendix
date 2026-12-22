@@ -88,6 +88,17 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(self.toastService.info).toHaveBeenCalled();
   });
 
+  it('solo ofrece cerrar la mesa si el abono registró dinero', () => {
+    const abonar = (payment_recorded: boolean) => {
+      const self = page(of({ payment: {}, payment_recorded }));
+      self.maybeOfferCloseTableAfterPayment = jasmine.createSpy('cerrarMesa');
+      self.onPaymentSubmitted(combined);
+      return self.maybeOfferCloseTableAfterPayment;
+    };
+    expect(abonar(false)).not.toHaveBeenCalled();
+    expect(abonar(true)).toHaveBeenCalledTimes(1);
+  });
+
   it('reintentar el mismo abono tras un error conserva la clave; otro monto la cambia', () => {
     const self = page(throwError(() => new Error('red')));
     const key = () =>

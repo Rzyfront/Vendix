@@ -1,7 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
-import { CREDIT_DISCARD_SOURCE, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
+import { CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -1377,7 +1377,7 @@ export class WebhookHandlerService {
     const result = await this.updatePaymentStatus(
       `credit-online-expired-${payment.id}`,
       'failed',
-      { source: 'wompi-reconciliation-cron', message: 'El pago en línea venció sin confirmarse.' },
+      { source: CREDIT_EXPIRED_SOURCE, message: 'El pago en línea venció sin confirmarse.' },
       { matchedPayment: payment },
     );
     return result.transitioned;

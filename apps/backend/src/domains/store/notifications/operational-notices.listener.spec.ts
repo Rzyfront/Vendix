@@ -51,6 +51,18 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
   });
 
+  it('payment.failed de un pago en línea vencido no dice que la pasarela lo rechazó', async () => {
+    const n = make();
+    await n.listener.handlePaymentFailed({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, amount: 11900,
+      reason: 'El pago en línea venció sin confirmarse.', customer_id: 5, expired: true,
+    });
+    const [, type, title, body] = call(n);
+    expect([type, title]).toEqual(['payment_failed', 'Pago en línea vencido']);
+    expect(body).toContain('venció sin confirmarse');
+    expect(body).not.toContain('rechazó');
+  });
+
   it('credit.online_payment_unapplied -> late payment notice with the money left to reconcile', async () => {
     const n = make();
     await n.listener.handleCreditOnlinePaymentUnapplied({

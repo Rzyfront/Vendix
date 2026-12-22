@@ -81,6 +81,8 @@ export function readCreditOnlineLeg(
 
 /** `gateway_event.source` del pago en línea que el personal descartó a mano. */
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
+/** `gateway_event.source` del pago en línea que venció sin confirmarse. */
+export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
 /** Marca en `gateway_response`: la conciliación lo sigue consultando 24 h. */
 export const CREDIT_DISCARDED_KEY = 'discarded_by_staff';
 

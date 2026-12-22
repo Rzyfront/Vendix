@@ -1872,6 +1872,26 @@ describe('PaymentCollectorComponent — abono a crédito con varios métodos (QU
     expect(component.isMultiValid()).toBeTrue();
   });
 
+  it('quitar otro método conserva los datos de Wompi; quitar uno anterior o Wompi los borra', () => {
+    const slice = { subMethod: 'NEQUI', payload: { type: 'NEQUI' } } as never;
+    component.setLegMethod(1, multiCardMethod);
+    component.setLegMethod(0, wompi);
+    fixture.detectChanges();
+    component.wompiSlice.set(slice);
+    component.removeLeg(1);
+    expect(component.wompiSlice()).toEqual(slice);
+
+    component.addLeg(multiCashMethod);
+    component.removeLeg(0);
+    expect(component.wompiSlice()).toBeNull();
+
+    component.addLeg(wompi);
+    fixture.detectChanges();
+    component.wompiSlice.set(slice);
+    component.removeLeg(0);
+    expect(component.wompiSlice()).toBeNull();
+  });
+
   it('sin abono a crédito Wompi no puede ser un tramo', () => {
     fixture.componentRef.setInput('creditAbono', false);
     fixture.detectChanges();
