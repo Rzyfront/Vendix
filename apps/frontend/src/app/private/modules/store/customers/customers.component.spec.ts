@@ -245,4 +245,31 @@ describe('CustomersComponent — edición coordinada (QUI-1267)', () => {
     expect(customersService.addToStoreByEmail).toHaveBeenCalledOnceWith('ana@test.co');
     expect(toastService.success).toHaveBeenCalledOnceWith('Ubicación agregada a Ana Gil');
   });
+
+  it('QUI-1336: la dirección de un alta que chocó por documento no pasa al siguiente cliente', () => {
+    const conflict = {
+      status: 409,
+      error: {
+        error_code: 'SYS_CONFLICT_001',
+        details: { kind: 'document', existing_customer: { id: 12 } },
+      },
+    };
+    spyOn(console, 'error');
+    customersService.createCustomer.and.returnValues(
+      throwError(() => conflict),
+      of({ ...existingCustomer, id: 13 }),
+    );
+    component.openCreateModal();
+    component.onAddressData({ address_line1: 'Calle 1', city: 'Cali' } as never);
+    component.onSave(payload);
+    expect(component.duplicateExisting()?.id).toBe(12);
+    component.onDuplicateCancel();
+    component.closeModal();
+
+    component.openCreateModal();
+    component.onSave({ first_name: 'Ana' } as CreateCustomerRequest);
+
+    expect(customersService.createCustomer).toHaveBeenCalledTimes(2);
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+  });
 });

@@ -20,6 +20,8 @@ import {
   FormBuilder,
   FormGroup,
   Validators,
+  type AbstractControl,
+  type ValidationErrors,
   ReactiveFormsModule,
   TouchedChangeEvent,
 } from '@angular/forms';
@@ -87,6 +89,11 @@ const CUSTOMER_NIT_DV_VALIDATOR = nitDvGroupValidator(
   'document_number',
   'verification_digit',
 );
+
+/** Como `Validators.required`, pero solo espacios cuenta como vacío (QUI-1336). */
+function requiredText(control: AbstractControl): ValidationErrors | null {
+  return String(control.value ?? '').trim() ? null : { required: true };
+}
 
 /**
  * Controles que viven en «Más datos» (modo completo). Si alguno queda
@@ -541,19 +548,34 @@ function areAddressPayloadsEqual(
 
             <!--
               Dirección fiscal + municipio DIAN: obligatoria en modo completo
-              (sin municipio la emisión cae en CITY_CODE_REQUIRED). Siempre
+              (sin municipio la emisión cae en CITY_CODE_REQUIRED), salvo con
+              nameOnlyRequired, donde es opcional. Siempre
               renderizada aquí; en compacto oculta línea 2, país, postal y el
               mapa hasta que el geocode resuelva.
             -->
             <div class="space-y-2">
-              <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
-                Dirección fiscal{{ nameOnlyRequired() ? ' (recomendada)' : ' *' }}
-              </h4>
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
+                  Dirección fiscal{{ nameOnlyRequired() ? ' (recomendada)' : ' *' }}
+                </h4>
+                <!-- El departamento elegido no se puede quitar desde su lista. -->
+                @if (canClearAddress()) {
+                  <button
+                    type="button"
+                    class="text-xs font-semibold text-[var(--color-text-secondary)] hover:text-text-primary"
+                    data-testid="customer-modal-clear-address"
+                    (click)="clearAddress()"
+                  >
+                    Vaciar dirección
+                  </button>
+                }
+              </div>
               <app-address-form-fields
                 [initialAddress]="existingAddress()"
                 [compact]="true"
                 [showPhone]="false"
                 [showErrors]="addressShowErrors()"
+                [optional]="nameOnlyRequired() && !addressStarted()"
                 (addressChange)="onAddressChange($event)"
                 (validChange)="onAddressValid($event)"
                 (locatingChange)="addressLocating.set($event)"
@@ -934,9 +956,37 @@ export class CustomerModalComponent {
     );
   });
 
-  /** `showErrors` del formulario de dirección (modo completo). */
-  readonly addressShowErrors = computed(
-    () => this.submitAttempted() || this.hasPrefill(),
+  /**
+   * La persona empezó a escribir la dirección. En una nueva, borrar lo escrito
+   * la deja otra vez vacía; una ya guardada no se quita desde aquí, así que
+   * cualquier cambio cuenta.
+   */
+  readonly addressStarted = computed(() => {
+    this.addressPayload(); // dependencia: el hijo la emite en cada cambio
+    const form = this.addressFormRef()?.form;
+    if (!form?.dirty) return false;
+    if (this.existingAddressId() !== null) return true;
+    return ['address_line1', 'state_province', 'city'].some(
+      (field) => !!String(form.get(field)?.value ?? '').trim(),
+    );
+  });
+
+  /** «Vaciar dirección»: solo para una dirección opcional, nueva y empezada. */
+  protected readonly canClearAddress = computed(
+    () =>
+      this.nameOnlyRequired() &&
+      this.existingAddressId() === null &&
+      this.addressStarted(),
+  );
+
+  /**
+   * `showErrors` del formulario de dirección (modo completo). Si es opcional,
+   * solo cuando quedó a medias y se intentó guardar.
+   */
+  readonly addressShowErrors = computed(() =>
+    this.nameOnlyRequired()
+      ? this.submitAttempted() && this.addressStarted()
+      : this.submitAttempted() || this.hasPrefill(),
   );
 
   /**
@@ -999,7 +1049,7 @@ export class CustomerModalComponent {
   constructor() {
     this.form = this.fb.group({
       email: ['', [Validators.email]],
-      first_name: ['', [Validators.required, Validators.minLength(2)]],
+      first_name: ['', [requiredText, Validators.minLength(2)]],
       last_name: ['', [Validators.required, Validators.minLength(2)]],
       legal_name: ['', [Validators.maxLength(255)]],
       phone: ['', [Validators.required, Validators.minLength(7)]],
@@ -1344,11 +1394,11 @@ export class CustomerModalComponent {
       last.clearValidators();
       first.setValue(null, { emitEvent: false });
       last.setValue(null, { emitEvent: false });
-      legal.setValidators([Validators.required, Validators.maxLength(255)]);
+      legal.setValidators([requiredText, Validators.maxLength(255)]);
     } else {
       legal.clearValidators();
       legal.setValue(null, { emitEvent: false });
-      first.setValidators([Validators.required, Validators.minLength(2)]);
+      first.setValidators([requiredText, Validators.minLength(2)]);
       // QUI-1320 — con `nameOnlyRequired` el apellido es recomendado.
       last.setValidators(
         untracked(() => this.nameOnlyRequired())
@@ -1481,6 +1531,15 @@ export class CustomerModalComponent {
     } else {
       this.switchToQuick();
     }
+  }
+
+  /** Deja la dirección nueva como si no se hubiera empezado. */
+  clearAddress(): void {
+    const address = this.addressFormRef();
+    if (!address) return;
+    address.onDepartmentChange(null); // también quita ciudad, código y punto
+    address.form.controls['address_line1'].setValue(null);
+    address.form.markAsPristine();
   }
 
   /** Handler del hijo: actualiza la última dirección emitida. */
@@ -1651,16 +1710,15 @@ export class CustomerModalComponent {
     // modo rápido no la muestra, así que no la exige.
     // QUI-1320 — con `nameOnlyRequired` la dirección es opcional: sólo frena
     // una dirección empezada y sin completar (vacía, se crea sin dirección).
-    const addressStarted = this.addressFormRef()?.form.dirty ?? false;
     if (
       isAdvanced &&
       !this.addressValid() &&
-      (!this.nameOnlyRequired() || addressStarted)
+      (!this.nameOnlyRequired() || this.addressStarted())
     ) {
       this.submitAttempted.set(true);
       this.form.markAllAsTouched();
       this.toast.error(
-        this.nameOnlyRequired()
+        this.nameOnlyRequired() && this.existingAddressId() === null
           ? 'Completa la dirección fiscal y el municipio DIAN, o déjala vacía.'
           : 'Completa la dirección fiscal y el municipio DIAN.',
       );

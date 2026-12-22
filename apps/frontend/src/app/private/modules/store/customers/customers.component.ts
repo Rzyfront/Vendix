@@ -751,6 +751,9 @@ export class CustomersComponent {
   /** «Cancelar»: cierra el diálogo y deja el formulario como estaba. */
   onDuplicateCancel(): void {
     this.duplicateExisting.set(null);
+    // El formulario la vuelve a emitir al reintentar; guardada aquí, la
+    // recibiría el siguiente cliente que se cree sin dirección.
+    this.pendingAddress.set(null);
   }
 
   /**
