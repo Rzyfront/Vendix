@@ -369,6 +369,21 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(notify).toHaveBeenCalledWith(3, 'table_payment_confirmed', 'Pago en línea de más en una mesa',
         expect.stringContaining('P-12'), expect.objectContaining({ route: '/admin/orders/sales/12' }));
     });
+
+    it.each([
+      ['el cobro se anuló y cabe en la cuenta', { late: 'charge_voided' as const },
+        /P-12, después de anularse o rechazarse ese cobro\. En contabilidad faltan .*60\.000/],
+      ['el cobro se anuló y sobra', { late: 'charge_voided' as const, overpaid: true, overpaid_amount: 50000 },
+        /ese cobro y sobran .*50\.000.*devuelve lo que sobra\. En contabilidad faltan .*60\.000/],
+      ['la orden ya estaba cancelada', { late: 'order_closed' as const },
+        /P-12, que ya estaba cancelada o reembolsada\. Revisa si hay que devolverlo\. En contabilidad/],
+    ])('pago tardío (%s): avisa al personal', async (_case, extra, text) => {
+      const notify = jest.fn();
+      (service as any).notificationsService = { createAndBroadcast: notify };
+      await service.handleGatewayTablePayment({ ...event, unbooked_amount: 60000, ...extra });
+      expect(notify).toHaveBeenCalledWith(3, 'table_payment_confirmed', 'Pago en línea tardío en una mesa',
+        expect.stringMatching(text), expect.objectContaining({ reason: 'table_late_approval' }));
+    });
   });
 
   describe('confirmPayment — paid table projection (B.2)', () => {

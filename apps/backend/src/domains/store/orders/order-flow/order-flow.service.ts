@@ -3758,7 +3758,13 @@ export class OrderFlowService {
     try {
       const { TableSessionsService: TableSessionsToken } = require('../../tables/table-sessions.service') as typeof import('../../tables/table-sessions.service');
       const tableSessionsService = this.moduleRef.get(TableSessionsToken, { strict: false });
-      await tableSessionsService.projectOrderPaymentToTableSession(orderId, paymentId);
+      const projection = await tableSessionsService.projectOrderPaymentToTableSession(orderId, paymentId);
+      // QUI-1343 — charged again after voiding a payment: `paid_at` was already
+      // set, so the projection stays silent, but the other devices must see it.
+      const storeId = RequestContextService.getStoreId();
+      if (projection?.alreadyPaid && storeId) {
+        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId);
+      }
     } catch (error) {
       this.logger.error(
         `[flow/pay table projection failed] order=${orderId} payment=${paymentId}: ${(error as Error)?.message ?? String(error)}`,
