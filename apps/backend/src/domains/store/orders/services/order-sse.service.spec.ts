@@ -72,7 +72,7 @@ describe('OrderSseService', () => {
         OrderSseService.prototype.onOrderBalanceChanged,
       ) as Array<{ event: string }>;
       expect(events.map((e) => e.event)).toEqual(
-        expect.arrayContaining(['payment.received', 'refund.completed', 'order.balance_changed']),
+        expect.arrayContaining(['payment.received', 'payment.voided', 'refund.completed', 'order.balance_changed']),
       );
     });
 

@@ -319,7 +319,12 @@
 /* E2 — aviso corto que abre la ventana con la lista. */
 .pending-payments-notice--received.pending-payments-notice {
   background: var(--color-background, #f3f4f6);
-  color: var(--color-text-secondary, #6b7280);
+  color: var(--summary-soft);
+
+  /* Sin esto tomaría el ámbar del aviso por confirmar. */
+  &:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 8%, var(--color-background));
+  }
 }
 
 .pending-payments-notice {
@@ -498,7 +503,7 @@
     flex-direction: column;
     gap: 0.125rem;
     font-size: 0.72rem;
-    color: var(--color-text-secondary, #6b7280);
+    color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
     text-align: right;
 
     .time,
@@ -537,7 +542,7 @@
     gap: 0.25rem;
     font-size: 0.75rem;
     font-weight: 600;
-    color: var(--color-text-secondary, #6b7280);
+    color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
   }
 
   &--received {
@@ -550,7 +555,7 @@
   margin: 1rem 0 0.5rem;
   font-size: 0.82rem;
   font-weight: 600;
-  color: var(--color-text-secondary, #6b7280);
+  color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
 }
 
 @media (max-width: 640px) {

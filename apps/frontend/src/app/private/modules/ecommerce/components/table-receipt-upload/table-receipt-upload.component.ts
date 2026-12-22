@@ -43,7 +43,7 @@ const READ_ERROR = 'No pudimos leer la imagen. Intenta con otra o con una captur
       margin: 0 0 0.75rem;
       font-size: var(--fs-sm);
       font-weight: 600;
-      color: var(--color-success);
+      color: var(--vx-success-text, var(--color-success));
     }
     .hint {
       margin: 0 0 0.75rem;
@@ -58,7 +58,7 @@ const READ_ERROR = 'No pudimos leer la imagen. Intenta con otra o con una captur
     .error {
       margin: 0.5rem 0 0;
       font-size: var(--fs-sm);
-      color: var(--color-error, #dc2626);
+      color: rgb(var(--color-error-700-rgb));
     }
     input {
       display: none;

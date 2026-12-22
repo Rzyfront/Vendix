@@ -1601,7 +1601,8 @@ export class TableSessionsService {
         select: { state: true },
       }),
     ]);
-    const charged = !!session.paid_at || hasSettledLinePayment(settledPayments);
+    // Mandan los pagos vigentes: `paid_at` queda puesta aunque el cobro se anule.
+    const charged = hasSettledLinePayment(settledPayments);
     const removeBlock = tableLineRemoveBlock(freshLine ?? item, charged);
     if (removeBlock) {
       throw new VendixHttpException(
