@@ -1,0 +1,385 @@
+import { AutoEntryService } from './auto-entry.service';
+import { AccountingEventsListener } from './accounting-events.listener';
+
+/**
+ * QUI-1361 — como contador, quiero que cancelar una venta a crédito saque de la
+ * contabilidad lo que quedaba de esa venta, una sola vez, para que la cartera
+ * del cliente y los ingresos queden en cero como en la pantalla.
+ *
+ * El libro es un doble en memoria: cada evento pasa por el servicio real.
+ */
+type Row = Record<string, any>;
+
+const matches = (row: any, where: any): boolean =>
+  Object.entries(where ?? {}).every(([key, cond]: [string, any]) => {
+    if (cond === undefined) return true;
+    if (key === 'OR') return cond.some((c: any) => matches(row, c));
+    if (key === 'NOT') return ![cond].flat().some((c: any) => matches(row, c));
+    const value = row?.[key] ?? null;
+    if (cond === null || typeof cond !== 'object') return value === cond;
+    const ops: Record<string, (c: any) => boolean> = {
+      in: (c) => c.includes(value),
+      notIn: (c) => !c.includes(value),
+      not: (c) => (c !== null && typeof c === 'object' ? !matches({ v: value }, { v: c }) : value !== c),
+      gte: (c) => value !== null && value >= c,
+      startsWith: (c) => String(value ?? '').startsWith(c),
+    };
+    const keys = Object.keys(cond);
+    if (keys.length && keys.every((k) => k in ops)) return keys.every((k) => ops[k](cond[k]));
+    return value !== null && matches(value, cond);
+  });
+
+const CODES: Record<string, string> = {
+  'credit_sale.created.accounts_receivable': '130505',
+  'credit_sale.created.sales_discount': '417505',
+  'credit_sale.created.shipping_income': '414505',
+  'credit_sale.created.iva_payable': '240802',
+  'credit_sale.created.vat_payable': '240802',
+  'payment.received.tip_payable': '238005',
+  'withholding.suffered.retefuente_receivable': '135515',
+  'credit_note.accepted.sales_returns': '417505',
+  'credit_note.accepted.iva_payable': '240802',
+  'credit_note.accepted.accounts_receivable': '130505',
+  'refund.completed.revenue': '417505',
+  'refund.completed.iva_payable': '240802',
+  'refund.completed.vat_payable': '240802',
+  'refund.completed.shipping_income_reversal': '414505',
+  'refund.completed.cash': '110505',
+  'ar.write_off.bad_debt': '519910',
+  'ar.write_off.accounts_receivable': '130505',
+};
+const ORG = 1;
+const STORE = 2;
+const ORDER = 70;
+const INCOME = ['413505', '414505', '417505'];
+
+function build() {
+  const t: Record<string, Row[]> = Object.fromEntries(
+    ['invoices', 'refunds', 'return_orders', 'payments', 'invoice_data_requests', 'accounting_entries',
+      'accounting_entry_failures', 'invoice_items', 'withholding_concepts', 'fiscal_transmissions',
+      'accounts_receivable'].map((name) => [name, [] as Row[]]),
+  );
+  const db: any = Object.fromEntries(Object.keys(t).map((name) => [name, {
+    findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((row) => matches(row, where))),
+    findFirst: jest.fn(async ({ where }: any = {}) => t[name].find((row) => matches(row, where)) ?? null),
+    updateMany: jest.fn(async ({ where, data }: any) => {
+      const rows = t[name].filter((row) => matches(row, where));
+      rows.forEach((row) => Object.assign(row, data));
+      return { count: rows.length };
+    }),
+  }]));
+  db.accounting_entry_lines = {
+    findMany: jest.fn(async ({ where }: any) =>
+      t.accounting_entries
+        .flatMap((entry) => entry.accounting_entry_lines.map((line: any) => ({ ...line, entry })))
+        .filter((line) => matches(line, where))),
+  };
+  db.chart_of_accounts = { findFirst: jest.fn(async () => ({ id: 1 })) };
+  const service = new AutoEntryService(
+    {
+      ...db, withoutScope: () => db,
+      $transaction: jest.fn(async (run: any) => run({ ...db, $executeRaw: jest.fn() })),
+    } as any,
+    {
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
+        CODES[key] ? { account_code: CODES[key], source: 'default', origin: 'system' } : null),
+      resolve: jest.fn(async ({ mapping_key }: any) =>
+        CODES[mapping_key] ? { account_code: CODES[mapping_key] } : null),
+    } as any,
+    { resolveAccountingEntityForFiscal: jest.fn() } as any,
+    { isAreaEnabled: jest.fn(async () => true), isSubflowEnabled: jest.fn(async () => true) } as any,
+    { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+  );
+  jest.spyOn(service as any, 'resolveSaleRevenueLines').mockImplementation(async (p: any) => [
+    { account_code: '413505', description: p.label, debit_amount: 0, credit_amount: p.revenue_total },
+  ]);
+
+  let clock = 0;
+  const now = () => new Date(2026, 11, 1, 0, ++clock);
+  const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
+  const totalOf = (lines: Row[], side: string) => lines.reduce((sum, line) => sum + cents(line[side]), 0);
+  const create = jest.spyOn(service, 'createAutoEntry').mockImplementation(async (event: any) => {
+    const lines = event.lines.filter(Boolean);
+    expect(totalOf(lines, 'debit_amount')).toBe(totalOf(lines, 'credit_amount'));
+    expect(lines.every((line: any) => line.debit_amount >= 0 && line.credit_amount >= 0)).toBe(true);
+    const found = t.accounting_entries.find(
+      (row) => row.source_type === event.source_type && row.source_id === event.source_id,
+    );
+    if (found) return found as any;
+    const entry = {
+      id: 1000 + t.accounting_entries.length, organization_id: event.organization_id, store_id: event.store_id ?? null,
+      accounting_entity_id: event.accounting_entity_id ?? 5, status: 'posted', created_at: now(),
+      source_type: event.source_type, source_id: event.source_id, source_document: event.source_document,
+      description: event.description, total_credit: totalOf(lines, 'credit_amount') / 100,
+      accounting_entry_lines: lines.map((line: any) => ({
+        description: line.description, debit_amount: line.debit_amount, credit_amount: line.credit_amount,
+        third_party_id: line.third_party?.id ?? null, third_party_type: line.third_party?.type ?? null,
+        third_party_name: line.third_party?.name ?? null, third_party_tax_id: line.third_party?.tax_id ?? null,
+        account: { code: line.account_code, accepts_entries: true },
+      })),
+    };
+    t.accounting_entries.push(entry);
+    return entry as any;
+  });
+
+  const scope = { organization_id: ORG, store_id: STORE };
+  const order = { order_id: ORDER, order_number: 'CR-70', ...scope };
+  const post = (source_type: string, source_id: number, lines: Array<[string, number, number]>) =>
+    service.createAutoEntry({
+      source_type, source_id, ...scope, description: source_type,
+      lines: lines.map(([account_code, debit_amount, credit_amount]) => ({ account_code, description: source_type, debit_amount, credit_amount })),
+    } as any);
+  const sale = (extra: Row = {}) => service.onCreditSaleCreated({
+    ...order, subtotal_amount: 100000, tax_amount: 19000, tax_breakdown: [{ tax_type: 'iva', tax_amount: 19000 }],
+    total_amount: 119000, customer: { id: 44, name: 'Ana', tax_id: '123' }, ...extra,
+  } as any);
+  /** Abono en efectivo: DR caja / CR cartera. */
+  const abono = (id: number, amount: number) =>
+    post('installment_payment', id, [['110505', amount, 0], ['130505', 0, amount]]);
+  const refundRow = (id: number, amount: number, tax: number, extra: Row = {}) => t.refunds.push({
+    id, order_id: ORDER, state: 'completed', amount, subtotal_refund: amount - tax, tax_refund: tax, shipping_refund: 0,
+    withholding_reversed: 0, refund_method: 'cash', created_at: now(), refund_items: [],
+    orders: { shipping_cost: 0, shipping_tax_amount: 0, order_items: [] }, ...extra,
+  });
+  const bookRefund = (id: number, extra: Row = {}) => {
+    const row = t.refunds.find((refund) => refund.id === id)!;
+    return service.onRefundCompleted({
+      refund_id: id, ...scope, order_id: ORDER, amount: row.amount, tax_amount: row.tax_refund,
+      tax_breakdown: [{ tax_type: 'iva', tax_amount: row.tax_refund }], effective_channel: 'cash', ...extra,
+    } as any);
+  };
+  const note = (id: number, base: number, tax: number, refund_id: number | null = null) => {
+    if (!t.invoices.length) {
+      t.invoices.push({
+        id: 10, organization_id: ORG, order_id: ORDER, invoice_type: 'sales_invoice', status: 'accepted',
+        accounting_status: 'not_applicable', total_amount: 119000, tax_amount: 19000, created_at: now(),
+        invoice_taxes: [{ tax_type: 'iva', tax_amount: 19000 }], invoice_items: [],
+      });
+    }
+    t.invoices.push({
+      id, organization_id: ORG, order_id: ORDER, invoice_type: 'credit_note', status: 'accepted', accounting_status: 'blocked',
+      total_amount: base + tax, tax_amount: tax, related_invoice_id: 10, related_invoice: t.invoices[0], refund_id,
+      created_at: now(), invoice_taxes: [{ tax_type: 'iva', tax_amount: tax, tax_rate: 19 }], invoice_items: [],
+    });
+    return service.onCreditNoteAccepted({
+      invoice_id: id, ...scope, subtotal: base, tax_amount: tax,
+      tax_breakdown: [{ tax_type: 'iva', tax_amount: tax }], total: base + tax,
+    }) as any;
+  };
+  /** Saldo por cuenta (débitos − créditos), sin las que quedan en cero. */
+  const balances = () => {
+    const net = new Map<string, number>();
+    for (const entry of t.accounting_entries) {
+      for (const line of entry.accounting_entry_lines) {
+        net.set(line.account.code, (net.get(line.account.code) ?? 0) + cents(line.debit_amount) - cents(line.credit_amount));
+      }
+    }
+    return net;
+  };
+  const balance = (...codes: string[]) => codes.reduce((sum, code) => sum + (balances().get(code) ?? 0), 0) / 100;
+  /** La venta ya no está: sin cartera, ingresos, impuestos, propina, retención ni dinero. */
+  const expectNoSale = () => {
+    expect(balance(...INCOME)).toBe(0);
+    for (const code of ['130505', '240802', '238005', '135515', '110505']) expect([code, balance(code)]).toEqual([code, 0]);
+  };
+  return {
+    t, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
+    cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
+    reactivate: () => service.onCreditSaleReactivated(order) as Promise<any>,
+    entries: (type: string) => t.accounting_entries.filter((entry) => entry.source_type === type),
+  };
+}
+
+describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
+  it('sin abonos: es el espejo exacto de la venta, en las mismas cuentas y a nombre del cliente', async () => {
+    const h = build();
+    await h.sale();
+    const entry = await h.cancel();
+    expect(entry.accounting_entry_lines.map((l: any) => [l.account.code, l.debit_amount, l.credit_amount, l.third_party_id])).toEqual([
+      ['130505', 0, 119000, 44], ['413505', 100000, 0, null], ['240802', 19000, 0, null],
+    ]);
+    expect(entry).toMatchObject({ source_document: { type: 'order', id: ORDER }, accounting_entity_id: 5 });
+    h.expectNoSale();
+  });
+
+  it('el aviso repetido no reversa dos veces', async () => {
+    const h = build();
+    await h.sale();
+    const first = await h.cancel();
+    expect((await h.cancel()).id).toBe(first.id);
+    expect(h.entries('credit_sale.voided')).toHaveLength(1);
+    h.expectNoSale();
+  });
+
+  it('sin asiento de venta no crea nada', async () => {
+    const h = build();
+    expect(await h.cancel()).toBeNull();
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it('con un abono devuelto: solo reversa lo que el reembolso no reversó', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801);
+    const entry = await h.cancel();
+    expect(entry.total_credit).toBe(79000);
+    h.expectNoSale();
+  });
+
+  it('con un reembolso que la pasarela aún no confirma: queda en cero cuando se confirme', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+    expect((await h.cancel()).total_credit).toBe(79000);
+    h.t.refunds[0].state = 'completed';
+    await h.bookRefund(801);
+    h.expectNoSale();
+  });
+
+  it('propina, descuento, flete y retención, con un abono devuelto', async () => {
+    const h = build();
+    // 100.000 − 10.000 + 17.100 de IVA + 8.000 de flete + 5.000 de propina.
+    await h.sale({
+      tax_amount: 17100, tax_breakdown: [{ tax_type: 'iva', tax_amount: 17100 }], discount_amount: 10000,
+      shipping_amount: 8000, tip_amount: 5000, total_amount: 120100,
+      withholding_breakdown: [{
+        withholding_type: 'retefuente', concept_code: 'RTE', rate: 0.025, base: 90000, amount: 2250,
+        role: 'suffered', account_role: 'withholding.suffered.retefuente_receivable', account_code: null,
+      }],
+    });
+    expect(h.balance('135515')).toBe(2250);
+    await h.abono(1, 30000);
+    h.refundRow(801, 30000, 4270);
+    await h.bookRefund(801);
+    expect((await h.cancel()).total_credit).toBe(90100);
+    h.expectNoSale();
+  });
+
+  it('una nota crédito por toda la venta, antes: no queda nada por reversar', async () => {
+    const h = build();
+    await h.sale();
+    await h.note(20, 100000, 19000);
+    expect(await h.cancel()).toBeNull();
+    h.expectNoSale();
+  });
+
+  it('una nota crédito aceptada después de cancelar no reversa otra vez', async () => {
+    const h = build();
+    await h.sale();
+    await h.cancel();
+    expect(await h.note(20, 100000, 19000)).toMatchObject({
+      skipped: true, reason: 'sale_reversal_already_posted_by_cancellation',
+    });
+    h.expectNoSale();
+  });
+
+  it('nota crédito tardía y reembolso pendiente: cada peso se reversa una vez', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55, { state: 'processing' });
+    await h.cancel();
+    await h.note(20, 100000, 19000);
+    h.t.refunds[0].state = 'completed';
+    await h.bookRefund(801);
+    h.expectNoSale();
+  });
+
+  it('una devolución parcial anterior, con su nota y su reembolso, se descuenta una vez', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 50000);
+    h.refundRow(801, 23800, 3800);
+    await h.note(20, 20000, 3800, 801);
+    await h.bookRefund(801);
+    h.refundRow(802, 26200, 4183.19);
+    await h.bookRefund(802);
+    expect((await h.cancel()).total_credit).toBe(69000);
+    h.expectNoSale();
+  });
+
+  it('lo castigado en cartera no se reversa otra vez', async () => {
+    const h = build();
+    await h.sale();
+    h.t.accounts_receivable.push({ id: 90, source_id: ORDER, source_type: 'credit_sale' });
+    await h.service.onArWrittenOff({ ar_id: 90, organization_id: ORG, store_id: STORE, amount: 19000 } as any);
+    expect((await h.cancel()).total_credit).toBe(100000);
+    expect(h.balance('130505')).toBe(0);
+    expect(h.balance('240802')).toBe(0);
+  });
+
+  it('un reembolso que falló al contabilizarse y espera en la bandeja cuenta como hecho', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55);
+    h.t.accounting_entry_failures.push({
+      organization_id: ORG, source_type: 'refund.completed', source_id: 801, resolved_at: null, error_message: 'boom',
+      event_payload: { lines: [
+        { account_code: '417505', description: 'Devoluciones en ventas (reversa)', debit_amount: 33613.45, credit_amount: 0 },
+        { account_code: '240802', description: 'IVA (reversa devolución) (IVA)', debit_amount: 6386.55, credit_amount: 0 },
+        { account_code: '110505', description: 'Reembolso', debit_amount: 0, credit_amount: 40000 },
+      ] },
+    });
+    expect((await h.cancel()).total_credit).toBe(79000);
+  });
+
+  it('reactivar devuelve la venta a los libros y volver a cancelar la reversa de nuevo', async () => {
+    const h = build();
+    await h.sale();
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801);
+    await h.cancel();
+    await h.reactivate();
+    await h.reactivate();
+    expect(h.entries('credit_sale.reinstated')).toHaveLength(1);
+    expect(h.balance('130505')).toBe(79000);
+
+    await h.abono(2, 10000);
+    h.refundRow(802, 10000, 1596.64);
+    await h.bookRefund(802);
+    expect((await h.cancel()).total_credit).toBe(69000);
+    expect(h.entries('credit_sale.voided')).toHaveLength(2);
+    h.expectNoSale();
+  });
+
+  it('reactivar una venta que no se había reversado no crea nada', async () => {
+    const h = build();
+    await h.sale();
+    expect(await h.reactivate()).toBeNull();
+    expect(h.entries('credit_sale.reinstated')).toHaveLength(0);
+  });
+});
+
+describe('AccountingEventsListener — venta a crédito cancelada (QUI-1361)', () => {
+  const event = { order_id: ORDER, organization_id: ORG, store_id: STORE };
+  const listener = (enabled: boolean) => {
+    const auto = { onCreditSaleVoided: jest.fn(), onCreditSaleReactivated: jest.fn() };
+    const instance = Object.create(AccountingEventsListener.prototype) as AccountingEventsListener;
+    Object.assign(instance, {
+      auto_entry_service: auto, logger: { log: jest.fn(), error: jest.fn() }, isFlowEnabled: jest.fn(async () => enabled),
+    });
+    return { auto, instance };
+  };
+
+  it('solo contabiliza con el flujo de ventas a crédito activo', async () => {
+    const off = listener(false);
+    await off.instance.handleCreditSaleVoided(event);
+    expect(off.auto.onCreditSaleVoided).not.toHaveBeenCalled();
+    const on = listener(true);
+    await on.instance.handleCreditSaleVoided(event);
+    await on.instance.handleCreditSaleReactivated(event);
+    expect(on.auto.onCreditSaleVoided).toHaveBeenCalledWith(event);
+    expect(on.auto.onCreditSaleReactivated).toHaveBeenCalledWith(event);
+  });
+
+  it('un error contable no llega a quien canceló la venta', async () => {
+    const { auto, instance } = listener(true);
+    auto.onCreditSaleVoided.mockRejectedValue(new Error('boom'));
+    await expect(instance.handleCreditSaleVoided(event)).resolves.toBeUndefined();
+  });
+});
