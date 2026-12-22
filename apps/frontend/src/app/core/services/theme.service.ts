@@ -913,6 +913,7 @@ export class ThemeService {
       '--readable-on-secondary',
       '--readable-text-secondary',
       '--readable-text-secondary-rgb',
+      '--readable-text-on-off',
       '--readable-text-muted',
       '--readable-text-muted-rgb',
     ];

@@ -85,10 +85,14 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
   --vx-danger-fill: #b83f3f;
   --vx-success-fill: #15803d;
   --vx-on-semantic: #ffffff;
+  /* Al pasar el mouse se oscurecen: aclararlos dejaba el rótulo blanco en 4.3:1. */
+  --vx-semantic-hover: 0.92;
   --vx-on-success: #ffffff;
   --vx-on-warning: #1c1917;
   --vx-on-secondary: var(--color-text-on-secondary);
   --vx-primary-text: var(--readable-primary-text, color-mix(in srgb, var(--color-primary) 40%, var(--color-text-primary)));
+  /* Un punto más, para texto de marca sobre un fondo teñido del lienzo. */
+  --vx-primary-text-strong: color-mix(in srgb, var(--vx-primary-text) 90%, var(--color-text-primary));
   --vx-secondary-text: var(--readable-secondary-text, var(--color-secondary));
   /* Un punto hacia el texto: el 700 puro quedaba en 4.4:1 sobre su propio tinte. */
   --vx-success-text: color-mix(in srgb, var(--color-success-700) 90%, var(--color-text-primary));
@@ -342,6 +346,10 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
 #{$on} :is([class~="hover:text-primary"], [class~="hover:text-primary-500"], [class~="hover:text-primary-600"], [class~="hover:text-primary-400"], [class~="hover:text-primary-700"], [class~="hover:text-primary-800"], [class~="hover:text-primary/80"], [class~="hover:text-[var(--color-primary)]"]):hover,
 #{$on} .group:hover :is([class~="group-hover:text-primary"], [class~="group-hover:text-primary/60"], [class~="group-hover:text-primary-600"], [class~="group-hover:text-[var(--color-primary)]"]) {
   color: var(--vx-primary-text);
+}
+
+#{$soft} .vx-primary-strong {
+  color: var(--vx-primary-text-strong);
 }
 
 /* Menú lateral: el acento de la tienda, a pleno color, tapaba el texto al pasar el

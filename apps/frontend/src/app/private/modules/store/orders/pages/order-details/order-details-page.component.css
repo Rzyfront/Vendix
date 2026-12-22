@@ -137,7 +137,7 @@
   justify-content: center;
   flex: 0 0 auto;
   border-radius: 0.75rem;
-  color: var(--vx-primary-text, var(--color-primary));
+  color: var(--vx-primary-text-strong, var(--color-primary));
   background: var(--color-surface);
   border: 1px solid rgba(var(--color-primary-rgb, 126, 215, 165), 0.26);
   font-size: 1.125rem;

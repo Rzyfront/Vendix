@@ -106,6 +106,15 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
     const tokenOf = (element: Element, name: string) =>
       getComputedStyle(element).getPropertyValue(name).trim();
 
+    // El lienzo resuelve `color-mix()`, que el estilo computado deja como `color(srgb …)`.
+    const hex = (color: string) => {
+      const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data);
+      return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+    };
+
     beforeEach(() => {
       host = document.createElement('div');
       document.body.appendChild(host);
@@ -311,14 +320,6 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
           await service.applyBranding(brand);
           host.innerHTML =
             '<input class="vx-field border border-border bg-[var(--color-background)]" placeholder="Ayuda" readonly>';
-          // El lienzo resuelve `color-mix()`, que el estilo computado deja como `color(srgb …)`.
-          const hex = (color: string) => {
-            const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
-            canvas.fillStyle = color;
-            canvas.fillRect(0, 0, 1, 1);
-            const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data);
-            return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
-          };
           const input = host.firstElementChild as Element;
 
           expect(
@@ -326,6 +327,66 @@ describe('ThemeService · tonos legibles (QUI-1340)', () => {
               hex(getComputedStyle(input, '::placeholder').color),
               hex(getComputedStyle(input).backgroundColor),
             ),
+          ).toBeGreaterThanOrEqual(4.5);
+        });
+      }
+    }
+
+    for (const secondary of ['#94A3B8', '#CBD5E1', '#475569']) {
+      it(`al pasar de claro a oscuro sin recargar, la ayuda ${secondary} de un campo bloqueado se lee`, async () => {
+        service.applyMode('light', false);
+        const brand = branding('#2ECC71');
+        (brand.colors as unknown as { text: { secondary: string } }).text.secondary = secondary;
+        await service.applyBranding(brand);
+        const field = 'class="vx-field border border-border bg-[var(--color-background)]" placeholder="Ayuda"';
+        host.innerHTML = `<input ${field} readonly><input ${field} disabled>`;
+
+        for (const mode of ['dark', 'light'] as const) {
+          await service.applyThemePreferences(mode, 'default');
+          for (const input of Array.from(host.children)) {
+            expect(
+              ColorUtils.contrastRatio(
+                hex(getComputedStyle(input, '::placeholder').color),
+                hex(getComputedStyle(input).backgroundColor),
+              ),
+            )
+              .withContext(mode)
+              .toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      });
+    }
+
+    for (const mode of ['light', 'dark'] as const) {
+      it(`${mode}: el rótulo de los botones de éxito y peligro se lee al pasar el mouse`, () => {
+        service.applyMode(mode, false);
+        const brightness = Number(computed('--vx-semantic-hover'));
+        expect(brightness).toBeGreaterThan(0);
+
+        for (const fill of ['--vx-success-fill', '--vx-danger-fill']) {
+          const { r, g, b } = ColorUtils.hexToRgb(hex(computed(fill)))!;
+          const [hr, hg, hb] = [r, g, b].map((v) => Math.min(255, Math.round(v * brightness)));
+          expect(
+            ColorUtils.contrastRatio(hex(`rgb(${hr}, ${hg}, ${hb})`), hex(computed('--vx-on-semantic'))),
+          )
+            .withContext(fill)
+            .toBeGreaterThanOrEqual(4.5);
+        }
+      });
+
+      for (const brand of ['#2ECC71', '#7ED7A5', '#FACC15', '#3B82F6', '#1E1B4B']) {
+        it(`${mode}: la inicial del cliente en ${brand} se lee sobre el lienzo teñido`, async () => {
+          service.applyMode(mode, false);
+          await service.applyBranding(branding(brand));
+          host.innerHTML = '<span class="text-primary vx-primary-strong">A</span>';
+          const tint = ColorUtils.mixColors(
+            hex(computed('--color-background')),
+            hex(computed('--color-primary')),
+            0.12,
+          );
+
+          expect(
+            ColorUtils.contrastRatio(hex(getComputedStyle(host.children[0]).color), tint),
           ).toBeGreaterThanOrEqual(4.5);
         });
       }

@@ -1088,7 +1088,7 @@ import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-
                     <button
                       type="button"
                       (click)="openCouponModal()"
-                      class="text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
+                      class="vx-primary-strong text-[11px] font-medium text-primary hover:underline inline-flex items-center gap-1 cursor-pointer transition-colors leading-tight mt-0.5 text-left"
                       title="Ingresar cupón o código de promoción"
                     >
                       <span>¿Tienes código promo? Ingrésalo aquí</span>

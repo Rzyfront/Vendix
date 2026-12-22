@@ -87,8 +87,22 @@ describe('ButtonComponent variants', () => {
         'secondary',
         ['bg-[var(--color-secondary)]', 'btn-shadow-secondary'],
       ],
-      ['danger', ['bg-[var(--vx-danger-fill,var(--color-destructive))]', 'btn-shadow-danger']],
-      ['success', ['bg-[var(--vx-success-fill,var(--color-success))]', 'btn-shadow-success']],
+      [
+        'danger',
+        [
+          'bg-[var(--vx-danger-fill,var(--color-destructive))]',
+          'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+          'btn-shadow-danger',
+        ],
+      ],
+      [
+        'success',
+        [
+          'bg-[var(--vx-success-fill,var(--color-success))]',
+          'hover:brightness-[var(--vx-semantic-hover,1.1)]',
+          'btn-shadow-success',
+        ],
+      ],
       [
         'ghost',
         [

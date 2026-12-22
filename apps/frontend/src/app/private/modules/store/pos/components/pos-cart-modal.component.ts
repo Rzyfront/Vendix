@@ -1902,7 +1902,7 @@ import { PosOversellBadgeComponent } from './pos-oversell-badge/pos-oversell-bad
         gap: 4px;
         font-size: 11px;
         font-weight: 600;
-        color: var(--vx-primary-text, var(--color-primary));
+        color: var(--vx-primary-text-strong, var(--color-primary));
         background: transparent;
         border: none;
         padding: 0;

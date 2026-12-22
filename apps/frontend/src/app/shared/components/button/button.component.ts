@@ -365,7 +365,7 @@ export class ButtonComponent {
       danger: [
         'vx-btn--solid',
         'bg-[var(--vx-danger-fill,var(--color-destructive))]',
-        'hover:brightness-110',
+        'hover:brightness-[var(--vx-semantic-hover,1.1)]',
         'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-destructive)]/50',
         'btn-shadow-danger',
@@ -373,7 +373,7 @@ export class ButtonComponent {
       success: [
         'vx-btn--solid',
         'bg-[var(--vx-success-fill,var(--color-success))]',
-        'hover:brightness-110',
+        'hover:brightness-[var(--vx-semantic-hover,1.1)]',
         'text-[color:var(--vx-on-semantic,var(--color-text-on-primary))]',
         'focus:ring-[var(--color-success)]/50',
         'btn-shadow-success',
