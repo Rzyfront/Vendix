@@ -126,7 +126,7 @@ import { TooltipComponent } from '../tooltip/tooltip.component';
     }
 
     .help-icon:hover {
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -214,6 +214,7 @@ export class TextareaComponent implements ControlValueAccessor {
 
   get textareaClasses(): string {
     const baseClasses = [
+      'vx-field',
       'block',
       'w-full',
       'border',

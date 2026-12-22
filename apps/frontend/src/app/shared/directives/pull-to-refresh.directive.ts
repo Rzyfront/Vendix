@@ -207,7 +207,7 @@ export class PullToRefreshDirective implements OnInit, OnDestroy {
     const arrow = document.createElement('span');
     arrow.textContent = '↓';
     arrow.style.cssText =
-      'font-size:20px;line-height:1;color:var(--color-primary,#2f6f4e);display:block;';
+      'font-size:20px;line-height:1;color:var(--vx-primary-text, var(--color-primary,#2f6f4e));display:block;';
     badge.appendChild(arrow);
     host.appendChild(badge);
     this.badge = badge;

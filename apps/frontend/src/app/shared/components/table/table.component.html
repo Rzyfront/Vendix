@@ -115,6 +115,8 @@
                         )
                       " [style.color]="
                         getBadgeTextColor(column, getNestedValue(item, column.key))
+                      " [style.--vx-badge-ink]="
+                        getBadgeTextColor(column, getNestedValue(item, column.key))
                       " [style.border-color]="
                         getBadgeBorderColor(column, getNestedValue(item, column.key))
                       ">

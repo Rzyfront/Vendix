@@ -108,7 +108,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 
       &:hover {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
         border-color: var(--color-primary);
       }
     }
@@ -202,7 +202,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
         
         &:hover {
           background: var(--color-primary);
-          color: white;
+          color: var(--color-text-on-primary);
           border-color: var(--color-primary);
         }
       }

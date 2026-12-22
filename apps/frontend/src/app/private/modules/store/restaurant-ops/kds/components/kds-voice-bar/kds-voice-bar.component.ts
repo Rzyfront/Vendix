@@ -65,7 +65,7 @@ import { KdsVoiceService } from '../../services/kds-voice.service';
 
       .kds-voice__btn.is-on {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .kds-voice__source {

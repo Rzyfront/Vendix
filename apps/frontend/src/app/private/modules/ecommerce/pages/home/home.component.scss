@@ -209,7 +209,7 @@
 
     &:hover {
       background-color: var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
       border-color: var(--color-primary);
       transform: translateY(-2px);
       box-shadow: 0 4px 12px rgba(var(--color-primary-rgb), 0.3);

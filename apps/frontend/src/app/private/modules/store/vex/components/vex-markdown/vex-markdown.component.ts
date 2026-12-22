@@ -137,7 +137,7 @@ const COPIED_MS = 2000;
       }
 
       .vex-md a {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         text-decoration: underline;
         text-underline-offset: 0.15em;
       }

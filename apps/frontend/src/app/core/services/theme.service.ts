@@ -457,6 +457,64 @@ export class ThemeService {
     }
 
     root.setAttribute('data-theme-preset', normalized);
+    this.publishReadableTones();
+  }
+
+  /**
+   * QUI-1340: publica tonos legibles derivados de los colores efectivos. NO cambia
+   * ningún color de la tienda: son variables `--readable-*` que solo lee
+   * `src/styles/ui-volume.scss`; sin esa hoja no tienen efecto.
+   *
+   * Los tokens de texto se leen del estilo INLINE y no del computado: la hoja los
+   * reapunta con `!important`, así que el computado devolvería el tono ya corregido
+   * de la marca anterior.
+   */
+  private publishReadableTones(): void {
+    const root = this.document.documentElement;
+    const computed = getComputedStyle(root);
+    const read = (name: string) => this.asHex(computed.getPropertyValue(name));
+    const inline = (name: string) => this.asHex(root.style.getPropertyValue(name));
+
+    const primary = read('--color-primary');
+    const secondary = read('--color-secondary');
+    const text = read('--color-text-primary');
+    const surfaces = [read('--color-surface'), read('--color-background')].filter(
+      (color): color is string => !!color,
+    );
+    if (!primary || !text || surfaces.length === 0) return;
+
+    // La marca también se escribe sobre su propio tinte (método elegido) y sobre
+    // el de éxito (cambio a entregar): el tono debe leerse ahí, no solo en liso.
+    const tinted = [primary, read('--color-success')]
+      .filter((color): color is string => !!color)
+      .map((color) => ColorUtils.mixColors(surfaces[0], color, 0.15));
+
+    const readable = (color: string | null, min: number, backgrounds = surfaces) =>
+      color ? ColorUtils.ensureContrast(color, backgrounds, min, text) : undefined;
+    const labelOn = (fill: string | null, label: string) => {
+      if (!fill || ColorUtils.contrastRatio(fill, label) >= 4.5) return label;
+      let best = ColorUtils.pickForeground(fill);
+      // Tonos medios: ni el blanco ni el gris oscuro llegan; el negro puro sí.
+      if (ColorUtils.contrastRatio(fill, best) < 4.5) best = '#000000';
+      return ColorUtils.contrastRatio(fill, best) > ColorUtils.contrastRatio(fill, label) ? best : label;
+    };
+
+    const textSecondary = readable(inline('--color-text-secondary'), 4.5);
+    const textMuted = readable(inline('--color-text-muted'), 4.5);
+    // Fondo de los campos de solo lectura: el mismo 12 % de `--vx-field-off`.
+    const fieldOff = ColorUtils.mixColors(surfaces[0], text, 0.12);
+    this.setCssVariables({
+      '--readable-primary-text': readable(primary, 4.5, [...surfaces, ...tinted]),
+      '--readable-primary-edge': readable(primary, 3),
+      '--readable-secondary-text': readable(secondary, 4.5),
+      '--readable-on-primary': labelOn(primary, inline('--color-text-on-primary') ?? '#FFFFFF'),
+      '--readable-on-secondary': labelOn(secondary, inline('--color-text-on-secondary') ?? '#FFFFFF'),
+      '--readable-text-secondary': textSecondary,
+      '--readable-text-secondary-rgb': this.hexToRgbString(textSecondary),
+      '--readable-text-on-off': readable(inline('--color-text-secondary'), 4.5, [fieldOff]),
+      '--readable-text-muted': textMuted,
+      '--readable-text-muted-rgb': this.hexToRgbString(textMuted),
+    });
   }
 
   /**
@@ -848,6 +906,16 @@ export class ThemeService {
       '--mono-brand', // monocromo: primario crudo antes de oscurecerlo en claro
       '--mono-brand-rgb',
       '--background', // glass override
+      '--readable-primary-text', // tonos legibles (publishReadableTones)
+      '--readable-primary-edge',
+      '--readable-secondary-text',
+      '--readable-on-primary',
+      '--readable-on-secondary',
+      '--readable-text-secondary',
+      '--readable-text-secondary-rgb',
+      '--readable-text-on-off',
+      '--readable-text-muted',
+      '--readable-text-muted-rgb',
     ];
     // Escala neutral que monocromo pudo haber sobreescrito, más su copia cruda.
     for (const shade of ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900']) {

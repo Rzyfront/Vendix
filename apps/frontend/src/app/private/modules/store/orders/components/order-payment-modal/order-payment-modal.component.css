@@ -21,13 +21,13 @@
 
 .payment-method-btn:hover {
   border-color: var(--color-primary);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .payment-method-btn.selected {
   border: 2px solid var(--color-primary);
   background: rgba(var(--color-primary-rgb), 0.05);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .method-name {
@@ -166,11 +166,11 @@
 }
 
 .quick-btn .quick-value {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .quick-btn.primary app-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 /* Keypad */
@@ -223,7 +223,7 @@
 }
 
 .reference-header app-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   margin-bottom: 8px;
 }
 
@@ -320,7 +320,7 @@
 }
 
 .section-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-title {

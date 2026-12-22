@@ -426,7 +426,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       }
 
       &:hover {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: var(--color-surface);
         border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
         transform: translateY(-1px) scale(1.02);
@@ -459,7 +459,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
     .product-card:focus-within .quick-cart-btn {
       opacity: 1;
       transform: translateY(0);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       border-color: rgba(var(--color-primary-rgb, 59, 130, 246), 0.32);
     }
 
@@ -621,7 +621,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
 
       &:hover {
         background: var(--color-surface) !important;
-        color: var(--color-primary) !important;
+        color: var(--vx-primary-text, var(--color-primary)) !important;
       }
 
       &.active {
@@ -688,7 +688,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         color: var(--color-text-primary);
 
         &.sale-price {
-          color: var(--color-success);
+          color: var(--vx-success-text, var(--color-success));
         }
       }
 
@@ -706,7 +706,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
         z-index: 2;
         font-size: var(--fs-xs);
         font-weight: var(--fw-semibold);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         text-decoration: none;
         line-height: 1;
 
@@ -744,7 +744,7 @@ import { ViewFocusDirective } from '../../directives/view-focus.directive';
       padding: 0.18rem 0.46rem;
       border-radius: 999px;
       background: rgba(var(--color-primary-rgb, 59, 130, 246), 0.08);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       font-size: 10.5px;
       font-weight: var(--fw-semibold);
       line-height: 1.1;

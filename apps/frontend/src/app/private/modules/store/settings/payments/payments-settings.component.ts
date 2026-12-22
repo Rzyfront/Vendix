@@ -693,7 +693,7 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
         margin-top: 3px;
       }
       .cfg-wh-hint a {
-        color: var(--color-primary, var(--accent));
+        color: var(--vx-primary-text, var(--color-primary, var(--accent)));
         text-decoration: none;
       }
       .cfg-wh-hint a:hover { text-decoration: underline; }
@@ -766,7 +766,7 @@ import { dataUrlToFile } from '../../../../../../app/shared/utils/data-url.util'
       }
       .cfg-bank-available-chip:hover {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
       .cfg-bank-available-name {
         color: var(--color-text-secondary, #6b7280);

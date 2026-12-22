@@ -22,7 +22,7 @@ import { IconComponent } from '../../../../../../shared/components/index';
       border: 1px solid color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
       border-radius: var(--radius-xl);
       background: var(--color-surface);
-      color: var(--color-primary);
+      color: var(--vx-primary-text, var(--color-primary));
       box-shadow: 0 1px 2px color-mix(in srgb, var(--color-text-primary) 6%, transparent);
       transition: border-color 150ms, box-shadow 150ms;
       overflow: hidden;

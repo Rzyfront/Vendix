@@ -133,7 +133,7 @@
   border-radius: 9999px;
   font-size: 0.68rem;
   font-weight: 600;
-  color: var(--color-primary, #2ecc71);
+  color: var(--vx-primary-text, var(--color-primary, #2ecc71));
   background: rgba(var(--color-primary-rgb, 126, 215, 165), 0.12);
 }
 

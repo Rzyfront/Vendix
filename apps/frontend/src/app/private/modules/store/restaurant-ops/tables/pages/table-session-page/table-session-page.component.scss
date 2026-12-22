@@ -488,7 +488,7 @@
     .amount {
       font-size: 0.92rem;
       font-weight: 700;
-      color: var(--color-primary, #2f6f4e);
+      color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
       font-variant-numeric: tabular-nums;
     }
   }
@@ -611,7 +611,7 @@
     height: 3.25rem;
     border-radius: 50%;
     background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
-    color: var(--color-primary);
+    color: var(--vx-primary-text, var(--color-primary));
     margin-bottom: 0.25rem;
   }
 

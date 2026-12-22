@@ -176,7 +176,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
         display: flex;
         align-items: center;
         justify-content: center;
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .cart-badge {
@@ -214,7 +214,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
       .total-amount {
         font-size: 18px;
         font-weight: 800;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         line-height: 1.2;
         white-space: nowrap;
         overflow: hidden;
@@ -237,7 +237,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
         background: rgba(var(--color-primary-rgb), 0.08);
         border: 1px solid rgba(var(--color-primary-rgb), 0.25);
         border-radius: 20px;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: 13px;
         font-weight: 700;
         cursor: pointer;
@@ -249,7 +249,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
       .view-detail-btn:hover:not(:disabled) {
         background: rgba(var(--color-primary-rgb), 0.16);
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .view-detail-btn:active:not(:disabled) {
@@ -318,7 +318,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
       .client-btn {
         background: rgba(var(--color-primary-rgb), 0.08);
         border: 1px solid rgba(var(--color-primary-rgb), 0.24);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .client-btn:hover:not(:disabled) {
@@ -328,12 +328,12 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
       .save-btn:hover:not(:disabled) {
         background: rgba(var(--color-primary-rgb), 0.06);
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .checkout-btn {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .checkout-btn:hover:not(:disabled) {

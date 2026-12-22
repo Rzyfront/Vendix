@@ -68,7 +68,7 @@
 
 .status-badge.status-custom {
   background-color: rgba(126, 215, 165, 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 /* Stats Card Styles */
@@ -95,7 +95,7 @@
 
 .stats-icon.icon-primary {
   background-color: rgba(126, 215, 165, 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .stats-icon.icon-success {
@@ -165,7 +165,7 @@
 
 .pagination-button.active {
   background: var(--color-primary);
-  color: white;
+  color: var(--color-text-on-primary);
   border-color: var(--color-primary);
 }
 

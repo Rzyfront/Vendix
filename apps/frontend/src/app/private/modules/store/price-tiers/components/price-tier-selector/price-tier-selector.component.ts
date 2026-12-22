@@ -148,13 +148,13 @@ import { describePriceTierRule } from '../../utils/price-tier-rule.util';
 
       .tier-chip:hover {
         background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         border-color: color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
       }
 
       .tier-chip--active {
         background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
       }
 

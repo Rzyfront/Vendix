@@ -214,7 +214,7 @@ export type TooltipColor =
 
       .tooltip-container[data-color='secondary'] .tooltip-content {
         background: var(--color-secondary);
-        color: var(--color-text-on-primary);
+        color: var(--vx-on-secondary, var(--color-text-on-primary));
         border-color: var(--color-secondary);
       }
 

@@ -67,7 +67,7 @@ import {
         height: 40px;
       }
       .tier-btn--pending {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: color-mix(in srgb, var(--color-primary) 8%, transparent);
         border-color: color-mix(in srgb, var(--color-primary) 25%, transparent);
         cursor: pointer;

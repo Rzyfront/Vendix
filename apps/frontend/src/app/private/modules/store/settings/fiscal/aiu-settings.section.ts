@@ -310,7 +310,7 @@ interface RegimeOption {
       }
 
       .regime-card__mark--on {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .regime-card__body {
@@ -332,7 +332,7 @@ interface RegimeOption {
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: rgba(var(--color-primary-rgb), 0.1);
         border-radius: 9999px;
         padding: 1px 6px;

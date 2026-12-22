@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DOCUMENT, inject } from '@angular/core';
 import { VendixLandingComponent } from './vendix-landing/vendix-landing.component';
 
 /**
@@ -16,4 +16,9 @@ import { VendixLandingComponent } from './vendix-landing/vendix-landing.componen
   template: '<app-vendix-landing />',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class MarketingRootComponent {}
+export class MarketingRootComponent {
+  constructor() {
+    // La portada queda fuera del rediseño del panel (src/styles/ui-volume.scss).
+    inject(DOCUMENT).documentElement.setAttribute('data-ui-marketing', '');
+  }
+}

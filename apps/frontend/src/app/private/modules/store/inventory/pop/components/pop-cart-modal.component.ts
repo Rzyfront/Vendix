@@ -688,7 +688,7 @@ import {
       .item-total {
         font-size: 15px;
         font-weight: 700;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* IVA per-line row (POP-specific) */
@@ -784,7 +784,7 @@ import {
 
       .lot-btn:hover {
         border-color: var(--color-primary);
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       .item-lot.lot-configured {
@@ -823,7 +823,7 @@ import {
 
       .total-amount {
         font-size: 22px;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* Action Buttons */
@@ -875,7 +875,7 @@ import {
 
       .modal-actions .create-btn {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .modal-actions .create-btn:hover:not(:disabled) {
