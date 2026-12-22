@@ -48,12 +48,16 @@ export class AddressesController {
    *
    * Los 3 endpoints de catálogo DANE aceptan CUALQUIERA de estos permisos
    * (el guard los trata como alternativas): quien lee direcciones, quien las
-   * crea, quien vende en el POS o quien crea clientes. Hotfix: el rol `waiter`
-   * vende en el POS sin `store:addresses:read` y recibía 403 al cargar los
-   * departamentos en «Finalizar venta». Es un catálogo público de gobierno,
-   * de solo lectura y sin datos de la tienda; el resto de `/store/addresses`
-   * sigue con sus permisos. `store:orders:create` NO entra: lo tiene el rol
-   * `customer` de la tienda en línea.
+   * crea, quien vende en el POS, quien crea clientes o quien GUARDA órdenes
+   * aunque no cobre (`store:orders:update` / `store:orders:order_flow:create`).
+   * Hotfix: el rol `waiter` preventa (guarda la orden y otro la cobra) sin
+   * `store:addresses:read` y recibía 403 al cargar los departamentos. Los
+   * permisos de guardar órdenes lo cubren aunque algún día pierda
+   * `store:pos:access`. Es un catálogo público de gobierno, de solo lectura y
+   * sin datos de la tienda; el resto de `/store/addresses` sigue con sus
+   * permisos. `store:orders:create` sola NO entra: también la tiene el rol
+   * `customer` de la tienda en línea, que no tiene ninguna de las dos de
+   * gestión de órdenes.
    *
    * Declarado ANTES de `@Get(':id')` para no depender del orden de resolución
    * de rutas de Nest.
@@ -64,6 +68,8 @@ export class AddressesController {
     'store:addresses:create',
     'store:pos:access',
     'store:customers:create',
+    'store:orders:update',
+    'store:orders:order_flow:create',
   )
   async searchDianMunicipalities(@Query() query: DianMunicipalityQueryDto) {
     const result = this.dianMunicipalitiesService.search(
@@ -98,6 +104,8 @@ export class AddressesController {
     'store:addresses:create',
     'store:pos:access',
     'store:customers:create',
+    'store:orders:update',
+    'store:orders:order_flow:create',
   )
   async resolveDianMunicipality(
     @Query() query: DianMunicipalityResolveQueryDto,
@@ -121,6 +129,8 @@ export class AddressesController {
     'store:addresses:create',
     'store:pos:access',
     'store:customers:create',
+    'store:orders:update',
+    'store:orders:order_flow:create',
   )
   async listDianDepartments() {
     return this.responseService.success(

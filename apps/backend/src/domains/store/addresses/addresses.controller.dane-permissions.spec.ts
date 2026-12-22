@@ -55,8 +55,20 @@ describe('AddressesController — permisos de los catálogos DANE', () => {
     named('store:pos:access'),
     named('store:orders:create'),
     named('store:orders:read'),
+    named('store:orders:update'),
+    named('store:orders:order_flow:create'),
     named('store:customers:create'),
     named('store:customers:read'),
+    named('store:products:read'),
+  ];
+
+  // Mesero que solo PREVENDE: guarda órdenes pero no cobra en el POS (sin
+  // `store:pos:access`), no crea clientes y no tiene permisos de direcciones.
+  const WAITER_PRESALE_ONLY = [
+    named('store:orders:create'),
+    named('store:orders:read'),
+    named('store:orders:update'),
+    named('store:orders:order_flow:create'),
     named('store:products:read'),
   ];
 
@@ -106,6 +118,8 @@ describe('AddressesController — permisos de los catálogos DANE', () => {
           'store:addresses:create',
           'store:addresses:read',
           'store:customers:create',
+          'store:orders:order_flow:create',
+          'store:orders:update',
           'store:pos:access',
         ].sort(),
       );
@@ -118,6 +132,15 @@ describe('AddressesController — permisos de los catálogos DANE', () => {
       expect(attempt(name, { roles: ['waiter'], permissions: WAITER })).toBe(
         true,
       );
+    },
+  );
+
+  it.each(DANE_HANDLERS)(
+    '%s: un mesero que guarda órdenes sin cobrar ni gestionar direcciones pasa',
+    (name) => {
+      expect(
+        attempt(name, { roles: ['waiter'], permissions: WAITER_PRESALE_ONLY }),
+      ).toBe(true);
     },
   );
 
@@ -162,6 +185,9 @@ describe('AddressesController — permisos de los catálogos DANE', () => {
       ]);
       expect(() =>
         attempt(name, { roles: ['waiter'], permissions: WAITER }),
+      ).toThrow(VendixHttpException);
+      expect(() =>
+        attempt(name, { roles: ['waiter'], permissions: WAITER_PRESALE_ONLY }),
       ).toThrow(VendixHttpException);
     }
   });
