@@ -25,11 +25,12 @@
   }
 }
 
-/* 340 px: el ancho de la columna de acciones del detalle de la orden. */
+/* 390 px en pantallas amplias; baja hasta 340 px para no apretar los nombres
+   de los productos cuando el menú lateral quita ancho. */
 @media (min-width: 1024px) {
   .session-stack {
     display: grid;
-    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-columns: clamp(340px, 31vw, 390px) minmax(0, 1fr);
     align-items: start;
     gap: 1rem;
   }
@@ -352,7 +353,7 @@
   }
 }
 
-/* Columna de 340 px y celular. */
+/* Columna de resumen (340 a 390 px) y celular. */
 @container (max-width: 30rem) {
   .account-summary__money {
     gap: 0.5rem;
