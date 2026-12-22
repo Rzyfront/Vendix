@@ -40,6 +40,7 @@ import {
   resolvePaymentReceivedSaleFields,
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
+import { syncOrderBalanceFromPayments } from '../payments/utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
@@ -2874,7 +2875,7 @@ export class TableSessionsService {
     orderId: number,
     paymentId: number,
     tx?: Prisma.TransactionClient,
-  ): Promise<{ sessionId: number; emitAfterCommit: () => void } | null> {
+  ): Promise<{ sessionId: number; alreadyPaid: boolean; emitAfterCommit: () => void } | null> {
     const { storeId } = this.requireStoreContext();
     const run = async (client: Prisma.TransactionClient) => {
       const openSession = await client.table_sessions.findFirst({
@@ -2908,6 +2909,7 @@ export class TableSessionsService {
       let emitted = false;
       return {
         sessionId: openSession.id,
+        alreadyPaid: !marked.newlyPaid,
         emitAfterCommit: () => {
           if (marked.newlyPaid && !emitted) {
             emitted = true;
@@ -4161,11 +4163,7 @@ export class TableSessionsService {
       }, tx);
 
       const order = payment.orders;
-      const orderTotalPaid = await this.bumpOrderBalanceInTx(
-        tx,
-        order.id,
-        Number(payment.amount),
-      );
+      const orderTotalPaid = await syncOrderBalanceFromPayments(tx, order.id);
 
       // Plan order-truth-and-invoice-tz (Step 6).
       await this.orderHistory.record(tx, {
@@ -4405,37 +4403,6 @@ export class TableSessionsService {
     this.logger.log(
       `[confirmPayment] cash-register sale movement recorded for session ${session.id}, order ${orderId}, payment ${paymentId}`,
     );
-  }
-
-  /**
-   * GAP-2-equivalent balance bump — re-reads `grand_total` and `total_paid`
-   * INSIDE the transaction (so we see the latest values) and writes
-   * `total_paid += payment.amount` / `remaining_balance = max(0, ...)` on
-   * the order. Returns the NEW total_paid so callers (e.g. SSE push) can
-   * surface the running sum without a follow-up read.
-   */
-  private async bumpOrderBalanceInTx(
-    tx: Prisma.TransactionClient,
-    orderId: number,
-    paidAmount: number,
-  ): Promise<number> {
-    const order = await tx.orders.findUnique({
-      where: { id: orderId },
-      select: { grand_total: true, total_paid: true },
-    });
-    if (!order) return 0;
-    const grandTotal = Number(order.grand_total || 0);
-    const newTotalPaid = Number(order.total_paid || 0) + Number(paidAmount || 0);
-    const remainingBalance = Math.max(grandTotal - newTotalPaid, 0);
-    await tx.orders.update({
-      where: { id: orderId },
-      data: {
-        total_paid: Math.round(newTotalPaid * 100) / 100,
-        remaining_balance: Math.round(remainingBalance * 100) / 100,
-        updated_at: new Date(),
-      },
-    });
-    return Math.round(newTotalPaid * 100) / 100;
   }
 
   /**

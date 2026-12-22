@@ -7585,7 +7585,7 @@ describe('PaymentsService', () => {
         const emitFirst = jest.fn();
         const sessions = (service as any).tableSessionsService;
         sessions.emitSessionPaid = jest.fn();
-        sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, emitAfterCommit: emitFirst });
+        sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, alreadyPaid: true, emitAfterCommit: emitFirst });
         // La orden ya cuadrada por `applyPosPaymentToTableSession`: 100.000 con 60.000 pagados.
         jest.spyOn(service as any, 'createOrUpdateOrderFromPos').mockResolvedValue({
           order: arranged.order, hasSerialized: false, promotionsSnapshot: [], appliedPromotions: [],
@@ -7610,6 +7610,12 @@ describe('PaymentsService', () => {
         expect(receivedPayloads().map((p) => Number(p.amount))).toEqual([40000]);
         expect(result.order.status).toBe('finished');
         expect(sessions.emitSessionPaid).toHaveBeenCalledTimes(1);
+        // Los 60.000 previos no estaban en `total_paid` (pago por pasarela): el
+        // saldo sale de los pagos y la orden no queda con una deuda falsa.
+        const balances = tx.orders.update.mock.calls
+          .map(([args]: any[]) => args.data)
+          .filter((data: any) => data.total_paid != null);
+        expect(balances.at(-1)).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
       });
 
       it('rechaza tramos que suman el total de la cuenta en vez del saldo', async () => {
@@ -7619,6 +7625,17 @@ describe('PaymentsService', () => {
         ).rejects.toMatchObject({ errorCode: 'PAY_MULTI_TENDER_SUM_MISMATCH' });
         expect(tx.payments.create).not.toHaveBeenCalled();
       });
+    });
+
+    it('QUI-1343: anular el pago y volver a cobrar avisa a los demás equipos aunque siga `paid_at`', async () => {
+      arrangeMultiLegSale(4242);
+      const sessions = (service as any).tableSessionsService;
+      sessions.emitSessionPaid = jest.fn();
+      const emitAfterCommit = jest.fn();
+      sessions.projectOrderPaymentToTableSession.mockResolvedValue({ sessionId: 99, alreadyPaid: true, emitAfterCommit });
+      await service.processPosPayment(buildMultiDto(), posUser);
+      expect(sessions.emitSessionPaid).toHaveBeenCalledTimes(1);
+      expect(emitAfterCommit).not.toHaveBeenCalled();
     });
 
     it('mesa multimétodo proyecta TODOS los ids del acto y emite una sola vez', async () => {

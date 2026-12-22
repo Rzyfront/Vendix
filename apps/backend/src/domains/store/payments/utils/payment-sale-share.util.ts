@@ -235,7 +235,7 @@ export function withRecognizedSale(
 }
 
 /** La porción guardada, solo si suma exactamente lo que el pago saldó. */
-function readRecognizedSale(
+export function readRecognizedSale(
   gateway_response: unknown,
   settled: number,
 ): PaymentSaleShare | null {

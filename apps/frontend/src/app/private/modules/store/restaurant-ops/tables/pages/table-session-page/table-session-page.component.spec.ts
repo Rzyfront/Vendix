@@ -1101,6 +1101,15 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.isPayOpen()).toBeTrue();
     });
 
+    it('con el pago anulado no se muestra «Pagada» aunque siga `paid_at`', () => {
+      component.session.set(account(true, 0));
+      expect(component.showsAsPaid()).toBeTrue();
+      const voided = account(true, 20000);
+      component.session.set({ ...voided, order: { ...voided.order!, has_settled_payment: false } });
+      expect(component.showsAsPaid()).toBeFalse();
+      expect(action('pay').disabled).toBeFalse();
+    });
+
     it('sin pagos cobra el total', () => {
       component.session.set(account(false, 20000));
       expect(action('pay').disabled).toBeFalse();

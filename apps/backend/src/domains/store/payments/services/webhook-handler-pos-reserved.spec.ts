@@ -182,4 +182,26 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
     expect(events.emit).not.toHaveBeenCalled();
     expect(client.$executeRaw).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1343: books a partial table payment with the share stored under the lock, not the order totals', async () => {
+    const order: any = { id: 12, store_id: 3, subtotal_amount: 60000, tax_amount: 9500, shipping_cost: 0,
+      discount_amount: 0, tip_amount: 0, grand_total: 69500, currency: 'COP',
+      stores: { organization_id: 2 } };
+    const payment: any = { id: 77, order_id: 12, amount: new Prisma.Decimal(30000), orders: order,
+      gateway_response: { recognized_sale: { subtotal_amount: 25000, discount_amount: 0, tax_amount: 5000,
+        shipping_amount: 0, tip_amount: 0, tax_breakdown: [{ tax_type: 'iva', tax_amount: 5000 }] } },
+      store_payment_method: { system_payment_method: { type: 'wompi' } } };
+    const client: any = {
+      payments: { findUnique: jest.fn().mockResolvedValue(payment) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const events: any = { emit: jest.fn() };
+    const handler = new WebhookHandlerService({ withoutScope: () => client } as any,
+      events, {} as any, {} as any, {} as any, {} as any, {} as any);
+    await (handler as any).emitPaymentReceivedAccounting(77);
+    expect(events.emit).toHaveBeenCalledWith('payment.received', expect.objectContaining({
+      amount: 30000, subtotal_amount: 25000, tax_amount: 5000,
+      tax_breakdown: [{ tax_type: 'iva', tax_amount: 5000 }],
+    }));
+  });
 });

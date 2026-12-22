@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 
 /**
  * QUI-1343 — guards of the money that enters a table check. Both callers (table
@@ -38,4 +39,4 @@ export function rejectTableBalanceChanged(message: string, balanceDue: number): 
 }
 
 export const formatTableMoney = (value: number): string =>
-  `$${value.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
+  formatMoneyEs(Math.round(value * 100));

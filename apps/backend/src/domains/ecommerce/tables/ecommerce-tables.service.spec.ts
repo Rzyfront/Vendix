@@ -124,6 +124,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       wompiClientFactory as any,
       s3Service as any,
       redis as any,
+      {} as any, // webhookHandler
     );
   });
 
@@ -146,6 +147,49 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       status: 'available',
     });
   };
+
+  describe('QUI-1343: regreso del comensal desde Wompi', () => {
+    const wompiPayment = (state: string) => ({
+      id: 8, order_id: ORDER_ID, amount: 59500, state, gateway_reference: 'vendix_100_901_1', transaction_id: null,
+      store_payment_method: { system_payment_method: { type: 'wompi' } },
+    });
+    const arrange = (state: string) => {
+      jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
+        store_id: STORE_ID, table: { id: TABLE_ID, name: 'Mesa 1' }, session: { id: SESSION_ID, order_id: ORDER_ID },
+      });
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ enable_table_checkout: true });
+      prismaMock.payments = {
+        findFirst: jest.fn().mockResolvedValue(wompiPayment(state)),
+        findUnique: jest.fn().mockResolvedValue({ state: 'succeeded' }),
+        update: jest.fn(),
+      };
+      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue({ custom_config: { a: 1 } }) };
+      (service as any).paymentEncryptionService = { decryptConfig: () => ({}) };
+      (service as any).wompiClientFactory = {
+        getClient: () => ({ getTransactionsByReference: async () => ({ data: [txn] }) }),
+      };
+      (service as any).webhookHandler = { applyWompiTransaction: jest.fn().mockResolvedValue('succeeded') };
+      return (service as any).webhookHandler.applyWompiTransaction as jest.Mock;
+    };
+    const txn = { id: 'w-1', status: 'APPROVED', reference: 'vendix_100_901_1', created_at: '2026-12-22T10:00:00Z' };
+
+    it('aplica el pago por el mismo camino del webhook, que asienta y actualiza el saldo', async () => {
+      const apply = arrange('pending');
+      await expect(service.confirmWompiTablePayment(TOKEN, 8)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(apply).toHaveBeenCalledWith(txn);
+      expect(prismaMock.payments.update).not.toHaveBeenCalled();
+      expect(sseService.push).toHaveBeenCalledTimes(1);
+      expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el webhook llegó primero, solo refresca las pantallas', async () => {
+      const apply = arrange('succeeded');
+      await service.confirmWompiTablePayment(TOKEN, 8);
+      expect(apply).not.toHaveBeenCalled();
+      expect(sseService.push).toHaveBeenCalledWith(STORE_ID, expect.objectContaining({ type: 'payment.confirmed' }));
+      expect(notificationsService.createAndBroadcast).not.toHaveBeenCalled();
+    });
+  });
 
   describe('menu_only', () => {
     it('returns context without session_id and does not mutate table', async () => {

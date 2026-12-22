@@ -21,6 +21,7 @@ import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availabil
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
+import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -309,6 +310,7 @@ export class EcommerceTablesService {
     private readonly wompiClientFactory: WompiClientFactory,
     private readonly s3Service: S3Service,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly webhookHandler: WebhookHandlerService,
   ) {}
 
   // ------------------------------------------------------------- settings
@@ -979,10 +981,10 @@ export class EcommerceTablesService {
         total_paid: true,
         tip_amount: true,
         // `remaining_balance` exists on the order but is refreshed ONLY when
-        // a payment is applied (bumpOrderBalanceInTx); for an unpaid draft
+        // a payment is applied (syncOrderBalanceFromPayments); for an unpaid draft
         // tab it stays 0 while items accumulate. We therefore derive the
         // live balance from `grand_total − total_paid` (the same formula
-        // bumpOrderBalanceInTx uses) instead of reading it directly.
+        // syncOrderBalanceFromPayments uses) instead of reading it directly.
         remaining_balance: true,
         // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — insumos de
         // `resolvePrintsVatBreakdownForPrint`, misma forma que los providers
@@ -1461,7 +1463,7 @@ export class EcommerceTablesService {
 
     // Outstanding balance = grand_total − succeeded payments (total_paid).
     // Derived instead of reading `remaining_balance` directly because that
-    // column is only refreshed when a payment is applied (bumpOrderBalanceInTx)
+    // column is only refreshed when a payment is applied (syncOrderBalanceFromPayments)
     // and stays 0 for an unpaid draft tab while items accumulate. `total_paid`
     // counts succeeded payments only, so this is the true amount owed.
     const currencyCode = order.currency ?? 'COP';
@@ -1681,7 +1683,8 @@ export class EcommerceTablesService {
    * the widget sees a deterministic state immediately.
    *
    * Idempotent: if the payment is already terminal (succeeded / failed
-   * / cancelled / refunded) it is returned as-is and no push is fired.
+   * / cancelled / refunded) it is returned as-is; a paid one only refreshes
+   * the open screens (SSE), without a new staff notification.
    * If Wompi doesn't know the reference yet (user closed the widget
    * before submitting) the payment row stays `pending` and we report
    * that — the canonical webhook (C4) is still responsible for the
@@ -1731,6 +1734,22 @@ export class EcommerceTablesService {
       );
     }
 
+    const pushConfirmed = (state: string) =>
+      this.sseService.push(store_id, {
+        id: Date.now(),
+        type: 'payment.confirmed',
+        title: 'Pago confirmado',
+        body: `Mesa ${table.name}`,
+        data: {
+          table_session_id: session.id,
+          payment_id: payment.id,
+          amount: Number(payment.amount),
+          method: 'wompi',
+          state,
+        },
+        created_at: new Date().toISOString(),
+      });
+
     // Idempotency — terminal states short-circuit.
     const terminal = [
       'succeeded',
@@ -1740,6 +1759,10 @@ export class EcommerceTablesService {
       'refunded',
     ];
     if (terminal.includes(payment.state)) {
+      // The webhook landed first and does not notify the screens (QUI-1343).
+      if (['succeeded', 'captured'].includes(payment.state)) {
+        pushConfirmed(payment.state);
+      }
       const order = await this.prisma.orders.findFirst({
         where: { id: payment.order_id },
         select: { state: true },
@@ -1831,7 +1854,9 @@ export class EcommerceTablesService {
       return { state: payment.state, order_state: 'pending_payment' };
     }
 
-    await this.applyWompiState(txn, payment);
+    // Same path as the webhook (QUI-1343): one place moves the payment, books the
+    // sale and updates the order balance, whoever arrives first.
+    await this.webhookHandler.applyWompiTransaction(txn);
     const finalPayment = await this.prisma.payments.findUnique({
       where: { id: payment.id },
       select: { state: true, transaction_id: true },
@@ -1844,20 +1869,7 @@ export class EcommerceTablesService {
     // Terminal success → post-commit diner push + staff notification.
     const finalState = finalPayment?.state ?? payment.state;
     if (finalState === 'succeeded' || finalState === 'captured') {
-      this.sseService.push(store_id, {
-        id: Date.now(),
-        type: 'payment.confirmed',
-        title: 'Pago confirmado',
-        body: `Mesa ${table.name}`,
-        data: {
-          table_session_id: session.id,
-          payment_id: payment.id,
-          amount: Number(payment.amount),
-          method: 'wompi',
-          state: finalState,
-        },
-        created_at: new Date().toISOString(),
-      });
+      pushConfirmed(finalState);
       await this.notificationsService.createAndBroadcast(
         store_id,
         'table_payment_confirmed',
@@ -1877,52 +1889,6 @@ export class EcommerceTablesService {
       state: finalState,
       order_state: finalOrder?.state ?? 'unknown',
     };
-  }
-
-  /**
-   * CAS-protected Wompi state-transition for the table-pay flow. Mirrors
-   * `webhookHandler.applyWompiTransaction` but is invoked from the
-   * user-facing `/pay/confirm` poll instead of the webhook. Refuses to
-   * overwrite terminal states. Returns the new payment state on
-   * transition, or `null` when Wompi still reports the txn as PENDING.
-   */
-  private async applyWompiState(
-    txn: any,
-    payment: { id: number; state: string; transaction_id: string | null },
-  ): Promise<string | null> {
-    const statusMap: Record<string, string> = {
-      APPROVED: 'succeeded',
-      DECLINED: 'failed',
-      VOIDED: 'cancelled',
-      ERROR: 'failed',
-    };
-    const mapped = statusMap[txn.status];
-    if (!mapped) {
-      // PENDING — leave as-is.
-      return null;
-    }
-    const terminal = [
-      'succeeded',
-      'captured',
-      'failed',
-      'cancelled',
-      'refunded',
-    ];
-    if (terminal.includes(payment.state)) {
-      return payment.state;
-    }
-    await this.prisma.payments.update({
-      where: { id: payment.id },
-      data: {
-        state: mapped,
-        transaction_id: payment.transaction_id ?? txn.id,
-        gateway_response: { transaction: txn },
-        paid_at:
-          mapped === 'succeeded' || mapped === 'captured' ? new Date() : null,
-        updated_at: new Date(),
-      },
-    });
-    return mapped;
   }
 
   /**

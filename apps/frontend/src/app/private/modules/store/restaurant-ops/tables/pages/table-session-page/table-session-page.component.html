@@ -137,7 +137,7 @@
                     <app-icon name="split" [size]="12"></app-icon>
                     Cuenta dividida
                   </app-badge>
-                } @else if (isClosed() && isPaid() && pendingBalance() === 0) {
+                } @else if (isClosed() && showsAsPaid()) {
                   <app-badge variant="success" size="sm">
                     <app-icon name="circle-check" [size]="12"></app-icon>
                     Pagada / Cerrada
@@ -147,7 +147,7 @@
                     <app-icon name="clock" [size]="12"></app-icon>
                     Cerrada · pago pendiente
                   </app-badge>
-                } @else if (isPaid() && pendingBalance() === 0) {
+                } @else if (showsAsPaid()) {
                   <app-badge variant="info" size="sm">
                     <app-icon name="circle-check" [size]="12"></app-icon>
                     Pagada

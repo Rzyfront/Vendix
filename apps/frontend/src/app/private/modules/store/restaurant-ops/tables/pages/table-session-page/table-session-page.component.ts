@@ -552,6 +552,18 @@ export class TableSessionPageComponent implements OnInit {
     return due > 0.01 ? due : 0;
   });
 
+  /**
+   * «Pagada» en pantalla. `paid_at` sobrevive a un pago anulado: si ya no hay
+   * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
+   */
+  readonly showsAsPaid = computed(() => {
+    if (!this.isPaid() || this.pendingBalance() > 0) return false;
+    const order = this.session()?.order;
+    return this.hasFinancialSplit()
+      || order?.has_settled_payment !== false
+      || (order.balance_due ?? 0) <= 0.01;
+  });
+
   /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
   readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
 
@@ -2390,7 +2402,7 @@ export class TableSessionPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Cerrar mesa',
-        message: this.isPaid() && this.pendingBalance() === 0
+        message: this.showsAsPaid()
           ? '¿Cerrar la mesa? La cuenta ya está pagada; los cobros registrados se conservarán.'
           : '¿Cerrar la mesa? La cuenta seguirá activa para ser cobrada después.',
         confirmText: 'Cerrar mesa',

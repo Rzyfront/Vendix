@@ -5,6 +5,9 @@ import {
   describeDestructiveE2E,
 } from '../../../testing/destructive-e2e.guard';
 import { PaymentsService } from '../payments/payments.service';
+import { WebhookHandlerService } from '../payments/services/webhook-handler.service';
+import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import { syncOrderBalanceFromPayments } from '../payments/utils/order-balance-sync.util';
 import { TableSessionsService } from './table-sessions.service';
 
 /**
@@ -53,6 +56,17 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     {} as any,
     { settlePaidTableOrder: async () => undefined } as any,
     { record: async () => null } as any,
+    {} as any,
+    {} as any,
+  );
+
+  const webhookEvents = { emit: jest.fn() };
+  const webhook = new WebhookHandlerService(
+    prisma,
+    webhookEvents as any,
+    { runInStoreContext: (_storeId: number, fn: () => Promise<unknown>) => asStaff(fn) } as any,
+    {} as any,
+    {} as any,
     {} as any,
     {} as any,
   );
@@ -233,5 +247,62 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     await expect(charge(check)).rejects.toMatchObject(busy);
     await expect(confirm(check, pending.id)).rejects.toMatchObject(busy);
     expect(await received(check.orderId)).toBe(0);
+  });
+
+  /**
+   * El comensal paga por QR $59.500 (50.000 + IVA 9.500), se agrega un producto
+   * de $10.000 sin impuesto y el mesero cobra el saldo con $5.000 de propina.
+   */
+  it('pago Wompi + productos + propina: el saldo reconoce solo lo que falta y la orden queda en $0', async () => {
+    const check = await openCheck();
+    const line = await db.order_items.findFirstOrThrow({ where: { order_id: check.orderId } });
+    await db.order_items.update({
+      where: { id: line.id },
+      data: {
+        unit_price: 50_000, total_price: 50_000, tax_amount_item: 9_500,
+        order_item_taxes: {
+          create: [{ tax_name: 'IVA', tax_rate: 0.19, tax_amount: 9_500, tax_type: 'iva' }],
+        },
+      },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 50_000, tax_amount: 9_500, grand_total: 59_500 },
+    });
+    const reference = `vendix_${storeId}_${check.orderId}_${run}`;
+    const wompi = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: 59_500, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+
+    await webhook.applyWompiTransaction({ id: `w-${run}`, status: 'APPROVED', reference });
+
+    const entries = webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received');
+    expect(entries).toHaveLength(1);
+    expect(entries[0][1]).toMatchObject({
+      payment_id: wompi.id, amount: 59_500, subtotal_amount: 50_000, tax_amount: 9_500, tip_amount: 0,
+    });
+    const paid = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([paid.state, Number(paid.total_paid), Number(paid.remaining_balance)]).toEqual(['draft', 59_500, 0]);
+
+    await db.order_items.create({
+      data: { order_id: check.orderId, product_name: 'Postre', quantity: 1, unit_price: 10_000, total_price: 10_000 },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { subtotal_amount: 60_000, tip_amount: 5_000, grand_total: 74_500 },
+    });
+    const balance = await addPayment(check.orderId, 15_000, 'succeeded');
+    const sale = await db.$transaction(async (tx) => {
+      await syncOrderBalanceFromPayments(tx, check.orderId);
+      return resolvePaymentReceivedSaleFields(tx, {
+        order_id: check.orderId, payment_id: balance.id, amount: 15_000,
+      });
+    });
+    expect(sale).toMatchObject({ subtotal_amount: 10_000, tax_amount: 0, tip_amount: 5_000 });
+    const closed = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([Number(closed.total_paid), Number(closed.remaining_balance)]).toEqual([74_500, 0]);
   });
 });

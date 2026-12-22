@@ -30,7 +30,12 @@ import {
 } from '../../invoicing/pos/presential-pos-sale';
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
-import { resolvePaymentReceivedSaleFields } from '../utils/payment-sale-share.util';
+import {
+  readRecognizedSale,
+  resolvePaymentReceivedSaleFields,
+  withRecognizedSale,
+} from '../utils/payment-sale-share.util';
+import { syncOrderBalanceFromPayments } from '../utils/order-balance-sync.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 interface WebhookPaymentTransition {
@@ -366,6 +371,9 @@ export class WebhookHandlerService {
             ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}) },
         });
         if (cas.count === 0) return base;
+        if (approved && !lateApproval && locked.state === 'draft') {
+          await this.settleOpenTableCheck(tx, order.store_id, payment, response);
+        }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
           // An adopted table/order was promoted before this attempt. A declined
           // digital charge must not cancel it or release its stock/KDS work.
@@ -413,6 +421,36 @@ export class WebhookHandlerService {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, false);
     }
     return result;
+  }
+
+  /**
+   * QUI-1343 — a gateway payment leaves the table check open (`draft`), so the
+   * check may still grow. Under the same order lock: keep what THIS payment
+   * recognizes, so a later balance only recognizes what is missing, and write
+   * the balance, so the order never shows a debt that was already paid.
+   */
+  private async settleOpenTableCheck(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    payment: { id: number; order_id: number; amount: unknown; financial_account_id?: number | null },
+    response: unknown,
+  ): Promise<void> {
+    if (payment.financial_account_id) return;
+    const session = await tx.table_sessions.findFirst({
+      where: { store_id: storeId, order_id: payment.order_id },
+      select: { id: true },
+    });
+    if (!session) return;
+    const sale = await resolvePaymentReceivedSaleFields(tx, {
+      order_id: payment.order_id,
+      payment_id: payment.id,
+      amount: Number(payment.amount),
+    });
+    await tx.payments.update({
+      where: { id: payment.id },
+      data: { gateway_response: withRecognizedSale(response, sale) },
+    });
+    await syncOrderBalanceFromPayments(tx, payment.order_id);
   }
 
   /** Announces a payment declined by the gateway (`payment.failed`). Never throws. */
@@ -789,14 +827,25 @@ export class WebhookHandlerService {
       });
       reservedPos =
         (payment.gateway_response as Record<string, unknown> | null)?.pos_reserved_payment === true;
-      const saleShare = reservedPos
+      // QUI-1343 — a table check already stored, under the order lock, what this
+      // payment recognizes: the entry must say exactly the same.
+      const recognized = readRecognizedSale(payment.gateway_response, Number(payment.amount));
+      const saleShare = recognized
+        ? {
+            ...recognized,
+            tax_breakdown:
+              Math.round(recognized.tax_amount * 100) === Math.round(sale_tax.tax_amount * 100)
+                ? sale_tax.tax_breakdown
+                : (recognized.tax_breakdown ?? []),
+          }
+        : reservedPos
         ? await resolvePaymentReceivedSaleFields(client, {
             order_id: order.id,
             payment_id: payment.id,
             amount: Number(payment.amount),
           })
         : null;
-      if (saleShare) {
+      if (saleShare && !recognized) {
         const shareCents = Math.round((
           saleShare.subtotal_amount - saleShare.discount_amount +
           saleShare.tax_amount + (saleShare.shipping_amount ?? 0) + saleShare.tip_amount

@@ -199,6 +199,7 @@ import { WalletBalanceService } from '../wallet/services/wallet-balance.service'
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
 import { getSettledOrderAmount } from './services/payment-validator.service';
+import { syncOrderBalanceFromPayments } from './utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
@@ -2337,6 +2338,10 @@ export class PaymentsService {
             wh.lines,
             partialPlan?.paid ?? tableBalanceDue ?? undefined,
           );
+          // The prior payments may not be in `total_paid` (gateway payments).
+          if (tableBalanceDue != null) {
+            await syncOrderBalanceFromPayments(tx, order.id);
+          }
           if (
             orderCreation.tableSessionOrderId != null &&
             payment?.state === 'succeeded'
@@ -2364,11 +2369,12 @@ export class PaymentsService {
                 paidSessionId = projection?.sessionId ?? null;
               }
               if (emitSessionPaidAfterCommit == null) {
-                // QUI-1343 — una cuenta ya marcada como pagada no vuelve a
-                // marcarse, pero los demás equipos deben ver el saldo en $0.
+                // QUI-1343 — una cuenta ya marcada como pagada (saldo restante,
+                // o cobro anulado y repetido) no vuelve a marcarse, pero los
+                // demás equipos deben ver el saldo en $0.
                 const paidSession = projection?.sessionId;
                 emitSessionPaidAfterCommit =
-                  tableBalanceDue != null && paidSession != null
+                  projection?.alreadyPaid && paidSession != null
                     ? () =>
                         this.tableSessionsService.emitSessionPaid(
                           order.store_id,
@@ -6551,8 +6557,14 @@ export class PaymentsService {
       : 0;
     const tip = this.roundMoney(priorTip + resolvedTip.amount);
     const keepsPriorTip = priorTip > 0 && !(resolvedTip.amount > 0);
-    const resolvedTipType = keepsPriorTip ? session.order.tip_type : resolvedTip.type;
-    const resolvedTipValue = keepsPriorTip ? session.order.tip_value : resolvedTip.value;
+    // Two tips added up are a fixed amount: neither entry describes the sum.
+    const addsToPriorTip = priorTip > 0 && resolvedTip.amount > 0;
+    const resolvedTipType = keepsPriorTip
+      ? session.order.tip_type
+      : addsToPriorTip ? 'fixed' : resolvedTip.type;
+    const resolvedTipValue = keepsPriorTip
+      ? session.order.tip_value
+      : addsToPriorTip ? tip : resolvedTip.value;
     const resolvedTipWaiterId = keepsPriorTip
       ? session.order.tip_waiter_id
       : (dto.tip_waiter_id ?? null);

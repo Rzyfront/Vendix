@@ -379,6 +379,41 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         order_id: orderId,
         closed_at: null,
       } as any);
+      // The settled payments ARE the balance: the previous ones (the fixture's
+      // `total_paid`) plus this one once its conditional update won.
+      let own: any = null;
+      const find = prismaMock.payments.findFirst;
+      prismaMock.payments.findMany.mockImplementation(async ({ where }: any) => {
+        own = (await find.mock.results.at(-1)?.value) ?? own;
+        const claimed = prismaMock.payments.updateMany.mock.calls.length > 0;
+        const row = (id: number, amount: number) => ({ id, state: 'succeeded', amount, withheld_amount: 0 });
+        return [
+          ...(own?.orders.total_paid > 0 ? [row(1, own.orders.total_paid)] : []),
+          ...(claimed ? [row(paymentId, own.amount)] : []),
+        ].filter((item) => item.id !== where?.id?.not);
+      });
+    });
+
+    it('QUI-1343: con un Wompi previo que no quedó en total_paid, el pago que completa salda la orden', async () => {
+      prismaMock.payments.findFirst.mockResolvedValue(payment('pending', 0, 40));
+      prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100, total_paid: 0 });
+      prismaMock.payments.findMany.mockImplementation(async ({ where }: any) =>
+        [
+          { id: 1, state: 'succeeded', amount: 60, withheld_amount: 0 },
+          ...(prismaMock.payments.updateMany.mock.calls.length
+            ? [{ id: paymentId, state: 'succeeded', amount: 40, withheld_amount: 0 }]
+            : []),
+        ].filter((row) => row.id !== where?.id?.not),
+      );
+      prismaMock.table_sessions.findFirst.mockResolvedValue({ id: sessionId, paid_at: null });
+      prismaMock.table_sessions.findUnique.mockResolvedValue({ id: sessionId, paid_at: new Date(), order_id: orderId });
+
+      await service.confirmPayment(sessionId, paymentId);
+
+      expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
+      }));
+      expect(orderFlowService.settlePaidTableOrder).toHaveBeenCalledWith(orderId, USER_ID);
     });
 
     it('does not bump the balance when the cash movement fails (same transaction)', async () => {
@@ -637,7 +672,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
 
     it('B11: a concurrent loser of the CAS neither settles nor flags (the winner owns the settlement)', async () => {
-      prismaMock.payments.findFirst.mockResolvedValue(payment('pending', 100));
+      prismaMock.payments.findFirst.mockResolvedValue(payment('pending', 40));
       prismaMock.payments.updateMany.mockResolvedValueOnce({ count: 0 });
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
