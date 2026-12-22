@@ -1,6 +1,22 @@
 @let l = line();
 <div class="line" [class.is-cancelled]="!!l.cancelled" [class.has-controls]="hasControls()" [class.is-inline]="hasControls() && onlyRemove()">
-  <span class="line__lead">{{ l.lead }}</span>
+  @if (l.image !== undefined) {
+    <!-- QUI-1356 — foto con la cantidad encima, como en el detalle de la orden. -->
+    <div class="line__photo">
+      <span class="line__thumb">
+        @if (l.image && l.image !== brokenImage()) {
+          <img [src]="l.image" alt="" loading="lazy" decoding="async" (error)="brokenImage.set(l.image)" />
+        } @else {
+          <app-icon name="image" [size]="20"></app-icon>
+        }
+      </span>
+      @if (l.lead) {
+        <span class="line__lead line__lead--badge">{{ l.lead }}</span>
+      }
+    </div>
+  } @else {
+    <span class="line__lead">{{ l.lead }}</span>
+  }
 
   <div class="line__main">
     <div class="line__title">
@@ -9,12 +25,6 @@
         <span class="line__tag line__tag--takeaway" title="Este plato va empacado para llevar">
           <app-icon name="shopping-bag" [size]="12"></app-icon>
           Para llevar
-        </span>
-      }
-      @if (l.promotion) {
-        <span class="line__tag line__tag--promo" [attr.title]="'Promoción aplicada: ' + l.promotion">
-          <app-icon name="tag" [size]="12"></app-icon>
-          <span class="line__tag-text">{{ l.promotion }}</span>
         </span>
       }
     </div>
@@ -31,6 +41,12 @@
     }
     @if (l.detail) {
       <p class="line__detail">{{ l.detail }}</p>
+    }
+    @if (l.promotion) {
+      <span class="line__tag line__tag--promo" [attr.title]="'Promoción aplicada: ' + l.promotion">
+        <app-icon name="tag" [size]="12"></app-icon>
+        <span class="line__tag-text">{{ l.promotion }}</span>
+      </span>
     }
     @if (l.note) {
       <p class="line__note" [class.is-busy]="noteBusy()">

@@ -1,4 +1,4 @@
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, input, output, signal } from '@angular/core';
 import {
   BadgeComponent,
   BadgeVariant,
@@ -22,8 +22,10 @@ export interface TableItemLineStatus {
 
 /** Lo que se lee de una línea, siempre en el mismo orden, en todo Mesas. */
 export interface TableItemLineView {
-  /** Primera columna: «2×» o, en una cuenta dividida por partes, «50 %». */
+  /** Cantidad: «2×»; vacía en una cuenta dividida por partes (el «50 %» va en `detail`). */
   lead: string;
+  /** Foto del producto; `null` muestra el ícono y sin definir no reserva lugar. */
+  image?: string | null;
   name: string;
   variant?: string | null;
   addons?: readonly string[];
@@ -86,6 +88,9 @@ export class TableItemLineComponent {
   readonly remove = input<TableItemLineRemove | null>(null);
   readonly noteEditable = input(false);
   readonly noteBusy = input(false);
+
+  /** Foto que no cargó: su lugar lo toma el ícono. */
+  protected readonly brokenImage = signal<string | null>(null);
 
   readonly actionClicked = output<void>();
   readonly noteClicked = output<void>();

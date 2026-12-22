@@ -37,6 +37,25 @@ describe('TableItemLineComponent (QUI-1346)', () => {
     }
   });
 
+  it('QUI-1356: foto con la cantidad encima; sin foto o si no carga, el ícono; sin dato, no reserva lugar', () => {
+    const photo = () => host().querySelector('.line__photo');
+    const image = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+    render({ line: { lead: '2×', name: 'Sopa', image } });
+    expect(photo()?.querySelector('img')?.getAttribute('src')).toBe(image);
+    expect(photo()?.textContent).toContain('2×');
+
+    photo()?.querySelector('img')?.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(photo()?.querySelector('img')).toBeNull();
+    expect(photo()?.querySelector('app-icon')).not.toBeNull();
+
+    render({ line: { lead: '2×', name: 'Sopa', image: null } });
+    expect(photo()?.querySelector('app-icon')).not.toBeNull();
+    render({ line: { lead: '50 %', name: 'Sopa' } });
+    expect(photo()).toBeNull();
+    expect(text()).toContain('50 %');
+  });
+
   it('el tiempo de un plato demorado se destaca y se anuncia', () => {
     const status = { label: 'En preparación', variant: 'warning', icon: 'chef-hat', ticketNumber: 12, elapsed: '28 min' };
     render({ line: { lead: '1×', name: 'Sopa', status } });

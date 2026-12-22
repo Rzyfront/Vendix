@@ -1,3 +1,5 @@
+@use './columns';
+
 /*
  * Contraste: `--color-text-secondary` del tema claro no llega a 4.5:1, así que
  * el texto de apoyo sale del texto principal. Los tonos 100/800 van por su
@@ -5,9 +7,6 @@
  */
 :host {
   --line-soft: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
-  --line-touch: var(--ui-touch-min, 0px);
-  /* Los íconos miden 2.25rem: la separación completa la zona táctil sin que se encimen. */
-  --line-actions-gap: max(0.5rem, calc(var(--line-touch) - 2.25rem));
 
   display: block;
   /* El ancho útil depende del menú lateral y de la ventana, no de la pantalla. */
@@ -18,42 +17,96 @@ p {
   margin: 0;
 }
 
+/* Celular: foto, nombre y total arriba; estado y acciones debajo, a lo ancho. */
 .line {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: 'lead main money';
-  gap: 0.25rem 0.625rem;
-  padding: 0.5rem 0.625rem;
-  border-radius: var(--radius-lg, 0.75rem);
-  background: color-mix(in srgb, var(--color-text-primary) 2%, var(--color-surface));
-  box-shadow: var(--vx-section-shadow, var(--shadow-sm));
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    'photo main money'
+    'controls controls controls';
+  align-items: start;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
   color: var(--color-text-primary);
 
-  &.has-controls {
-    grid-template-areas:
-      'lead main money'
-      'controls controls controls';
+  /* Solo lectura (cuentas divididas): sin renglón de acciones. */
+  &:not(.has-controls) {
+    grid-template-rows: auto;
+    grid-template-areas: 'photo main money';
+    align-items: center;
+
+    .line__photo {
+      align-self: start;
+    }
   }
 
-  &.has-controls.is-inline {
-    grid-template-areas: 'lead main money controls';
+  &.is-inline {
+    grid-template-areas: 'photo main money controls';
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 
-  &.is-cancelled .line__name,
-  &.is-cancelled .line__total {
-    color: var(--line-soft);
-    text-decoration: line-through;
+  &.is-cancelled {
+    .line__thumb {
+      opacity: 0.6;
+    }
+
+    .line__name,
+    .line__total {
+      color: var(--line-soft);
+      text-decoration: line-through;
+    }
+  }
+}
+
+/* ── Foto con la cantidad encima, como en el detalle de la orden ── */
+.line__photo {
+  position: relative;
+  grid-area: photo;
+  padding: 0.375rem 0 0 0.375rem;
+}
+
+.line__thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 0.75rem);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
 }
 
 .line__lead {
-  grid-area: lead;
+  grid-area: photo;
   min-width: 1.75rem;
-  font-size: 1.125rem;
-  font-weight: 800;
+  font-size: 0.875rem;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.375rem;
+  white-space: nowrap;
+}
+
+.line__lead--badge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 0;
+  padding: 0 0.375rem;
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--color-text-primary);
+  box-shadow: 0 0 0 2px var(--color-surface);
+  color: var(--color-surface);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
 }
 
 .line__main {
@@ -75,9 +128,9 @@ p {
 .line__name {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 700;
-  line-height: 1.375rem;
+  line-height: 1.25rem;
 }
 
 .line__variant,
@@ -85,8 +138,8 @@ p {
 .line__detail,
 .line__note {
   overflow-wrap: anywhere;
-  font-size: 0.8125rem;
-  line-height: 1.125rem;
+  font-size: 0.75rem;
+  line-height: 1.0625rem;
 }
 
 .line__variant {
@@ -130,6 +183,7 @@ p {
 .line__tag {
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   gap: 0.25rem;
   max-width: 100%;
   padding: 0 0.4375rem;
@@ -150,7 +204,7 @@ p {
 }
 
 .line__tag-text {
-  max-width: 11rem;
+  max-width: 15rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -166,9 +220,9 @@ p {
 }
 
 .line__total {
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 700;
-  line-height: 1.375rem;
+  line-height: 1.25rem;
 }
 
 .line__money-sub {
@@ -182,33 +236,33 @@ p {
   font-weight: 700;
 }
 
-/* Fila propia en angosto: los botones no le quitan ancho al nombre. */
 .line__controls {
   display: flex;
-  flex-wrap: wrap;
   grid-area: controls;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 0.5rem;
 }
 
+/* Píldora y, debajo, ticket y minutos: el mismo lugar en todas las líneas. */
 .line__status {
   display: flex;
-  /* Cede hasta apilar etiqueta y ticket; solo si ni así cabe, baja de fila. */
-  flex: 1 1 0;
-  flex-wrap: wrap;
+  flex-direction: column;
   grid-area: status;
-  align-items: center;
-  align-content: center;
-  gap: 0.125rem 0.5rem;
-  min-width: min-content;
+  align-items: flex-start;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.line__status app-badge {
+  max-width: 100%;
 }
 
 .line__status-label {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  white-space: nowrap;
+  line-height: 1rem;
 }
 
 .line__ticket {
@@ -234,18 +288,18 @@ p {
 .line__actions {
   display: flex;
   grid-area: actions;
+  flex: none;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--line-actions-gap);
+  gap: columns.$buttons-gap;
 }
 
 .line__action,
 .line__icon {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 2.25rem;
+  height: columns.$button;
   padding: 0;
   border: none;
   border-radius: var(--radius-lg, 0.75rem);
@@ -253,13 +307,6 @@ p {
   color: inherit;
   cursor: pointer;
   transition: background-color 0.15s ease;
-
-  /* Se ve de 36 px, se toca en 44. */
-  &::after {
-    position: absolute;
-    inset: min(0px, calc((100% - var(--line-touch)) / 2));
-    content: '';
-  }
 
   &:focus-visible {
     outline: 2px solid var(--color-text-primary);
@@ -273,16 +320,11 @@ p {
 
 .line__action {
   gap: 0.375rem;
-  padding: 0 0.75rem;
-  font-size: 0.875rem;
+  min-width: 5.25rem;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   white-space: nowrap;
-
-  /* El margen lateral ya da el ancho: solo crece la zona en alto. */
-  &::after {
-    right: 0;
-    left: 0;
-  }
 }
 
 .line__action--strong {
@@ -315,7 +357,10 @@ p {
 }
 
 .line__icon {
-  width: 2.25rem;
+  width: columns.$button;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: var(--vx-control-shadow, none);
   color: var(--line-soft);
 
   &:hover:not(:disabled) {
@@ -345,48 +390,62 @@ p {
   }
 }
 
-/* Celular: el estado y la acción completa caben en la misma fila. */
-@container (max-width: 26rem) {
-  .line__status-icon {
-    display: none;
-  }
-
-  .line__action {
-    gap: 0.3125rem;
-    padding: 0 0.5rem;
-  }
-}
-
-@container (max-width: 20rem) {
+/* Sin ancho para todo: el ícono de la acción sobra y «a cocina» ya lo dice el grupo. */
+@container (max-width: #{columns.$wide - 0.01rem}) {
   .line__action-icon:not(.is-spinning),
   .line__action-rest {
     display: none;
   }
 }
 
-/* Con ancho, todo en una fila; las columnas fijas alinean unas líneas con otras. */
-@container (min-width: 44rem) {
-  .line,
-  .line.has-controls {
+/* Tabla: las mismas columnas que el encabezado. */
+@container (min-width: #{columns.$table}) {
+  .line.has-controls:not(.is-inline) {
+    @include columns.table(auto minmax(0, 1fr));
+
+    grid-template-rows: auto;
+    grid-template-areas: 'photo main status money actions';
     align-items: center;
-    column-gap: 1rem;
+    padding-block: 0.875rem;
+
+    .line__controls {
+      display: contents;
+    }
+
+    .line__photo {
+      align-self: start;
+    }
+
+    .line__status {
+      align-items: center;
+      text-align: center;
+    }
+  }
+
+  .line__thumb {
+    width: 3rem;
+    height: 3rem;
+  }
+
+  .line__status-icon {
+    display: none;
+  }
+}
+
+@container (min-width: #{columns.$wide}) {
+  .line__status-icon {
+    display: inline-flex;
+  }
+
+  .line__total {
+    font-size: 1rem;
   }
 
   .line.has-controls:not(.is-inline) {
-    grid-template-columns: auto minmax(0, 1fr) 11.5rem 6.5rem max-content;
-    grid-template-areas: 'lead main status money actions';
-  }
-
-  .line:not(.is-inline) .line__controls {
-    display: contents;
+    @include columns.wide(auto minmax(0, 1fr));
   }
 
   .line__action {
     min-width: 9.5rem;
-  }
-
-  /* Reserva acción + nota + eliminar: el precio cae en la misma columna. */
-  .line:not(.is-inline) .line__actions {
-    min-width: calc(14rem + 2 * var(--line-actions-gap));
   }
 }
