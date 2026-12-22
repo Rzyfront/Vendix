@@ -22,9 +22,10 @@ import {
   PaymentRemainder,
   RETAINED_TOLERANCE,
   hasPendingRefund,
-  isClosedCycleRefund,
   isEmptiedOrder,
   remaindersByPayment,
+  retainedMoney,
+  returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
 import { tableLineSentOrDelivered } from '../../tables/utils/table-line-remove-block.util';
@@ -9605,8 +9606,13 @@ export class OrderFlowService {
       const coveredPaymentIds = new Set<number>([
         ...nonCashLegs.map((leg) => leg.payment_id),
         ...(cashReversal?.paymentIds ?? []),
+        // QUI-1311 — vaciada: lo que resta de cada pago ya está en su pierna.
+        ...(settlement ? freshOrder.payments.map((payment) => payment.id) : []),
       ]);
-      const arLegs = await this.voidOrderCreditBalances(tx, freshOrder, dto.reason, coveredPaymentIds);
+      const voidedLegs = await this.voidOrderCreditBalances(tx, freshOrder, dto.reason, coveredPaymentIds);
+      // Si la orden vaciada ya tenía devoluciones, sus abonos ya se devolvieron
+      // completos (`resolveEmptiedCancellation` bloquea el resto).
+      const arLegs = settlement?.hasReturnedMoney ? [] : voidedLegs;
       const pendingLegs: CancellationPendingLeg[] = [
         ...nonCashLegs.map((leg) => ({
           payment_id: leg.payment_id,
@@ -9689,21 +9695,23 @@ export class OrderFlowService {
         ...(cashReversal?.paymentIds ?? []),
         ...nonCashIds,
       ]);
-      // QUI-1311 — un pago que ya tenía devoluciones queda `refunded`: su
-      // reembolso previo es historia y el resto se acaba de devolver.
-      const hadRefunds = (state: string) =>
-        settlement !== null && (state === 'partially_refunded' || state === 'refunded');
+      // QUI-1311 — si la orden vaciada ya tenía devoluciones, todos sus pagos
+      // quedan `refunded`: un reembolso puede cubrir varios pagos y enlazar solo
+      // el primero, así que anular otro dejaría su ingreso fuera de los reportes
+      // con el reembolso todavía restando.
+      const closesAsRefunded = (state: string) =>
+        settlement?.hasReturnedMoney === true && SETTLED_PAYMENT_STATES.has(state);
       const activePayments = freshOrder.payments.filter(
         (p) =>
           p.state === 'pending' ||
-          ((p.state === 'succeeded' || p.state === 'captured' || hadRefunds(p.state)) &&
-            returnedIds.has(p.id)),
+          (closesAsRefunded(p.state) && (p.state !== 'refunded' || returnedIds.has(p.id))) ||
+          ((p.state === 'succeeded' || p.state === 'captured') && returnedIds.has(p.id)),
       );
       for (const payment of activePayments) {
         await tx.payments.update({
           where: { id: payment.id },
           data: {
-            state: hadRefunds(payment.state) ? 'refunded' : 'cancelled',
+            state: closesAsRefunded(payment.state) ? 'refunded' : 'cancelled',
             updated_at: new Date(),
           },
         });
@@ -10107,8 +10115,35 @@ export class OrderFlowService {
     if (hasPendingRefund(refunds)) {
       throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001);
     }
+    const returned = returnedRefunds({ payments: order.payments, refunds });
+    const hasReturnedMoney = returned.length > 0;
     const blocker = getEmptiedCancelBlocker({ ...order, refunds });
     if (blocker) throw new VendixHttpException(ErrorCodes[blocker]);
+
+    // Abonos recibidos en Cuentas por Cobrar: dinero sin fila en `payments`.
+    const paymentIds = new Set(order.payments.map((payment) => payment.id));
+    const receivables = await client.accounts_receivable.findMany({
+      where: {
+        source_id: order.id,
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+      },
+      select: { ar_payments: { select: { payment_id: true, amount: true } } },
+    });
+    const carteraAbonos = receivables
+      .flatMap((receivable) => receivable.ar_payments)
+      .filter((abono) => abono.payment_id == null || !paymentIds.has(abono.payment_id))
+      .reduce((sum, abono) => sum.plus(abono.amount), new Prisma.Decimal(0));
+    // Con una parte ya devuelta no se sabe cuánto resta de cada abono.
+    if (
+      hasReturnedMoney &&
+      carteraAbonos.gt(0) &&
+      retainedMoney({ payments: order.payments, refunds, cartera_abonos: carteraAbonos }).gt(
+        RETAINED_TOLERANCE,
+      )
+    ) {
+      throw new VendixHttpException(ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001);
+    }
 
     const remainders = remaindersByPayment(order.payments, refunds);
     let retained = new Prisma.Decimal(0);
@@ -10121,14 +10156,22 @@ export class OrderFlowService {
       return [{ ...payment, state: 'succeeded' as const }];
     });
 
+    if (!hasReturnedMoney) retained = retained.plus(carteraAbonos);
+
+    const settlement = { payments, remainders, hasReturnedMoney };
+    // Crédito sin devoluciones: lo abonado pagó una parte de toda la venta.
+    if (!hasReturnedMoney && (order.payment_form === '2' || carteraAbonos.gt(0))) {
+      return {
+        ...settlement,
+        refundTotals: await this.creditAbonoRefundTotals(order, retained, client),
+      };
+    }
+
     // Lo que resta es envío y luego propina; los productos ya se devolvieron.
-    const shippingReturned = refunds
-      .filter(
-        (r) =>
-          (r.state === 'completed' || r.state === 'approved') &&
-          !isClosedCycleRefund(r, order.payments),
-      )
-      .reduce((sum, r) => sum.plus(r.shipping_refund ?? 0), new Prisma.Decimal(0));
+    const shippingReturned = returned.reduce(
+      (sum, r) => sum.plus(r.shipping_refund ?? 0),
+      new Prisma.Decimal(0),
+    );
     const shippingCost = new Prisma.Decimal(order.shipping_cost ?? 0);
     const shipping = Prisma.Decimal.min(
       Prisma.Decimal.max(shippingCost.minus(shippingReturned), 0),
@@ -10139,8 +10182,7 @@ export class OrderFlowService {
       retained.minus(shipping),
     );
     return {
-      payments,
-      remainders,
+      ...settlement,
       refundTotals: {
         retained_remainder: retained,
         grand_total: retained,
@@ -10154,6 +10196,48 @@ export class OrderFlowService {
           : new Prisma.Decimal(0),
         tip_amount: tip,
       },
+    };
+  }
+
+  /**
+   * QUI-1311 — reparto de lo abonado a un crédito cuyas líneas se cancelaron
+   * todas: impuesto, envío y propina en la misma proporción que tenían en la
+   * venta. Los totales de la orden ya no sirven porque quedaron sin productos.
+   */
+  private async creditAbonoRefundTotals(
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    retained: Prisma.Decimal,
+    client: Prisma.TransactionClient | StorePrismaService,
+  ) {
+    const lines = await client.order_items.findMany({
+      where: { order_id: order.id },
+      select: {
+        total_price: true,
+        tax_amount_item: true,
+        quantity: true,
+        weight: true,
+        price_unit_quantity: true,
+        order_item_taxes: { select: { tax_amount: true } },
+      },
+    });
+    const zero = new Prisma.Decimal(0);
+    const net = lines.reduce((sum, line) => sum.plus(line.total_price), zero);
+    const tax = lines.reduce((sum, line) => sum.plus(resolveOrderLineTaxTotal(line)), zero);
+    const shipping = new Prisma.Decimal(order.shipping_cost ?? 0);
+    const tip = new Prisma.Decimal(order.tip_amount ?? 0);
+    const sold = Prisma.Decimal.max(net.minus(order.discount_amount ?? 0), 0)
+      .plus(tax)
+      .plus(shipping)
+      .plus(tip);
+    const share = sold.gt(0) ? Prisma.Decimal.min(retained.div(sold), 1) : zero;
+    const part = (value: Prisma.Decimal) => value.mul(share).toDecimalPlaces(2);
+    return {
+      retained_remainder: retained,
+      grand_total: retained,
+      tax_amount: part(tax),
+      shipping_cost: part(shipping),
+      shipping_tax_amount: part(new Prisma.Decimal(order.shipping_tax_amount ?? 0)),
+      tip_amount: part(tip),
     };
   }
 

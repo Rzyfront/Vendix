@@ -97,6 +97,31 @@ describe('orden sin ítems activos — reglas puras', () => {
     });
   });
 
+  it('venta a crédito sin abonos: solo se puede cancelar, que es lo que anula la deuda', () => {
+    const order = snapshot({
+      state: 'pending_payment', payment_form: '2', total_paid: 0, payments: [], refunds: [],
+    });
+    expect(canCancel(order)).toEqual({ enabled: true });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_CREDIT_001' });
+  });
+
+  it('crédito con abonos devueltos: se cancela si ya se devolvió todo, no si falta una parte', () => {
+    const credit = (total_paid: number, over: Record<string, unknown> = {}) =>
+      snapshot({ payment_form: '2', total_paid, ...over });
+    expect(canCancel(credit(100))).toEqual({ enabled: true });
+    // $50 más recibidos en Cartera: no tienen fila en `payments`.
+    expect(canCancel(credit(150))).toEqual({
+      enabled: false,
+      reason: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+    });
+    // Un reembolso de una venta anterior de la misma orden no cuenta.
+    expect(
+      canCancel(
+        credit(50, { payments: [pay(10, 'cancelled', 100), pay(11, 'succeeded', 50)] }),
+      ),
+    ).toEqual({ enabled: true });
+  });
+
   it('una devolución en curso bloquea las dos salidas con su motivo', () => {
     const order = snapshot({ refunds: [refund(10, 100, { state: 'pending_approval' })] });
     const blocked = { enabled: false, reason: 'ORD_EMPTIED_REFUND_PENDING_001' };
@@ -283,6 +308,95 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(legs[0].amount.toNumber()).toBe(5);
     expect(totals.tip_amount.toNumber()).toBe(5);
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+  });
+
+  it('pago mixto con propina retenida: ningún pago queda anulado con su reembolso restando', async () => {
+    const { service, db, refundFlow } = build({
+      payments: [pay(10, 'partially_refunded', 60), pay(11, 'succeeded', 45, 'card'), pay(12, 'succeeded', 0)],
+      shipping_cost: D(0),
+      tip_amount: D(5),
+    });
+    await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+    const [, , legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+    expect(legs.map((l: any) => [l.payment_id, l.amount.toNumber()])).toEqual([[11, 5]]);
+    expect(db.payments.update.mock.calls.map(([c]: any) => [c.where.id, c.data.state])).toEqual([
+      [10, 'refunded'], [11, 'refunded'], [12, 'refunded'],
+    ]);
+  });
+
+  describe('venta a crédito', () => {
+    const credit = (over: Record<string, any>, abonos: any[], refunds: any[] = []) => {
+      const ctx = build(
+        {
+          state: 'pending_payment', payment_form: '2', internal_notes: null,
+          order_items: [CANCELLED], payments: [], shipping_cost: D(0), grand_total: D(0), ...over,
+        },
+        refunds,
+      );
+      ctx.db.accounts_receivable.findMany.mockResolvedValue([
+        { id: 7, status: 'partial', balance: D(79), cancelled_amount: D(0), ar_payments: abonos },
+      ]);
+      const kitchen = ctx.db.order_items.findMany.getMockImplementation();
+      ctx.db.order_items.findMany.mockImplementation(async (args: any) =>
+        args.select?.tax_amount_item && args.where.cancelled_at === undefined
+          ? [{ total_price: D(100), tax_amount_item: null, quantity: 1, order_item_taxes: [{ tax_amount: D(19) }] }]
+          : kitchen(args),
+      );
+      return ctx;
+    };
+
+    it('devuelve el abono recibido en Cartera con su parte de impuesto y anula la deuda', async () => {
+      const { service, db, refundFlow } = credit({ total_paid: D(59.5) }, [
+        { id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' },
+      ]);
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs).toHaveLength(1);
+      expect(legs[0]).toMatchObject({ ar_payment_id: 31, method_type: 'cash' });
+      expect(totals.retained_remainder.toNumber()).toBe(59.5);
+      expect(totals.tax_amount.toNumber()).toBe(9.5);
+      expect(db.accounts_receivable.update.mock.calls[0][0].data).toMatchObject({
+        balance: 0, status: 'cancelled',
+      });
+    });
+
+    it('un abono cobrado en la orden se devuelve una sola vez, por su pago', async () => {
+      const { service, refundFlow } = credit(
+        { total_paid: D(59.5), payments: [pay(10, 'succeeded', 59.5, 'card')] },
+        [{ id: 31, payment_id: 10, amount: D(59.5), payment_method: 'card' }],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      const [, totals, legs] = refundFlow.recordCancellationPendingRefunds.mock.calls[0];
+      expect(legs.map((l: any) => [l.payment_id, l.ar_payment_id])).toEqual([[10, undefined]]);
+      expect(totals.retained_remainder.toNumber()).toBe(59.5);
+    });
+
+    it('con todo ya devuelto se cancela sin devolver otra vez', async () => {
+      const { service, db, refundFlow } = credit(
+        { total_paid: D(59.5) },
+        [{ id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' }],
+        [refund(null, 59.5)],
+      );
+      await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+
+      expect(refundFlow.recordCancellationPendingRefunds).not.toHaveBeenCalled();
+      expect(db.accounts_receivable.update.mock.calls[0][0].data).toMatchObject({ status: 'cancelled' });
+    });
+
+    it('con una parte devuelta no cancela, aunque la orden no tenga al día lo abonado', async () => {
+      const { service, db } = credit(
+        { total_paid: D(0) },
+        [{ id: 31, payment_id: null, amount: D(59.5), payment_method: 'cash' }],
+        [refund(null, 20)],
+      );
+      await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({
+        errorCode: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+      });
+      expect(db.orders.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   it('avisa lo que queda facturado sin nota crédito al devolver el resto', async () => {

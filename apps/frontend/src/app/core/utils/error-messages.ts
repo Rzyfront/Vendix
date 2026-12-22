@@ -361,6 +361,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
   ORD_EMPTIED_MONEY_RETAINED_001:
     'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle productos, o cancela la orden para devolverlo.',
+  ORD_EMPTIED_CREDIT_001:
+    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:

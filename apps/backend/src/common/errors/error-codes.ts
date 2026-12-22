@@ -1877,6 +1877,12 @@ export const ErrorCodes = {
     devMessage:
       'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle ítems, o cancela la orden para devolverlo.',
   },
+  ORD_EMPTIED_CREDIT_001: {
+    code: 'ORD_EMPTIED_CREDIT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los ítems nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
+  },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
     httpStatus: 409,

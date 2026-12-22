@@ -42,6 +42,12 @@ describe('emptied-order.util (QUI-1311)', () => {
     expect(retainedOrderMoney(null)).toBe(0);
   });
 
+  it('en una venta a crédito cuenta los abonos recibidos en Cartera', () => {
+    const credit = { payment_form: '2', total_paid: 40, payments: [], refunds: [] };
+    expect(retainedOrderMoney(order(credit))).toBe(40);
+    expect(retainedOrderMoney(order({ ...credit, payment_form: '1' }))).toBe(0);
+  });
+
   it('separa los reembolsos de la venta anterior, salvo en una orden cancelada', () => {
     const payments = [{ id: 1, state: 'cancelled' }, { id: 2, state: 'succeeded' }];
     const refunds = [{ payment_id: 1 }, { payment_id: 2 }, { payment_id: null }];

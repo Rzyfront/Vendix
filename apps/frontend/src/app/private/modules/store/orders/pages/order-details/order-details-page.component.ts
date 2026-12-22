@@ -7163,6 +7163,7 @@ export class OrderDetailsPageComponent {
     const order = this.order();
     return (
       !!order &&
+      !this.isEmptied() &&
       (order.available_actions ?? []).some(
         (action) => action.code === 'edit_order' && action.enabled !== false,
       ) &&

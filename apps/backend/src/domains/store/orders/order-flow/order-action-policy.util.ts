@@ -20,6 +20,7 @@ import {
   isClosedCycleRefund,
   isEmptiedOrder,
   retainedMoney,
+  returnedRefunds,
 } from '../shared/emptied-order.util';
 import {
   getSettledOrderAmount,
@@ -337,8 +338,8 @@ export function canCancel(order: OrderActionSnapshot): OrderActionResult {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
   // QUI-1311 — fuera de los estados cancelables de siempre, la orden vaciada de
-  // un hotel la cierra Hotelería y un crédito con abonos ya devueltos en parte
-  // no permite saber cuánto resta de cada abono.
+  // un hotel la cierra Hotelería y un crédito con abonos devueltos solo en
+  // parte no permite saber cuánto resta de cada abono.
   if (isEmptiedOrder(order)) {
     const blocker = getEmptiedCancelBlocker(order);
     if (blocker) return { enabled: false, reason: blocker };
@@ -355,10 +356,10 @@ export function getEmptiedCancelBlocker(
   order: OrderActionSnapshot,
 ): 'ORD_RESERVATION_LOCKED_001' | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001' | null {
   if (order.lodging_folio) return 'ORD_RESERVATION_LOCKED_001';
-  const hasReturnedMoney = (order.refunds ?? []).some(
-    (r) => r.state === 'completed' || r.state === 'approved',
-  );
-  return hasReturnedMoney && isCreditSaleWithAbono(order)
+  // Si ya se devolvió todo no hay nada que repartir: se puede cancelar.
+  return returnedRefunds(order).length > 0 &&
+    isCreditSaleWithAbono(order) &&
+    retainedMoney(order).gt(RETAINED_TOLERANCE)
     ? 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     : null;
 }
@@ -645,6 +646,11 @@ export function pushEmptiedOrderExits(
 export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionResult {
   if (order.lodging_folio) {
     return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
+  }
+  // La deuda, las cuotas y el asiento de una venta a crédito no siguen al total
+  // nuevo: el cliente quedaría debiendo otro valor. Cancelar sí los anula.
+  if (order.payment_form === '2') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CREDIT_001.code };
   }
   if (order.invoiceLocked) {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };

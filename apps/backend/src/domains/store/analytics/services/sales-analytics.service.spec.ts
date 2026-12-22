@@ -1,3 +1,4 @@
+import { CURRENT_SALE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { staffCreatorWhere } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
@@ -824,6 +825,14 @@ describe('SalesAnalyticsService', () => {
       // El archivo trae los mismos vendedores y los mismos valores.
       const exported = await service.getSalesByUserForExport({} as any);
       expect(exported.summary).toEqual(data);
+
+      // QUI-1311: lo devuelto en una venta anterior de la misma orden no resta.
+      for (const [args] of prisma.orders.findMany.mock.calls as any[]) {
+        expect(args.select.refunds.where).toEqual({
+          state: { in: ['completed', 'approved'] },
+          ...CURRENT_SALE_REFUND_WHERE,
+        });
+      }
     });
 
     it('QUI-1284: filtra por vendedor y por quién cobró', async () => {

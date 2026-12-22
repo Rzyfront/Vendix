@@ -54,6 +54,7 @@ interface EmptiedRefund {
   amount?: Money;
   payment_id?: number | null;
   withholding_reversed?: Money;
+  shipping_refund?: Money;
 }
 
 const ZERO = new Prisma.Decimal(0);
@@ -164,20 +165,39 @@ export function remaindersByPayment(
   return result;
 }
 
-/** Dinero cobrado que sigue sin devolver en toda la orden. */
+/** Reembolsos de la venta actual cuyo dinero ya salió. */
+export function returnedRefunds(order: {
+  payments?: ReadonlyArray<EmptiedPayment> | null;
+  refunds?: ReadonlyArray<EmptiedRefund> | null;
+}): EmptiedRefund[] {
+  return (order.refunds ?? []).filter(
+    (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isClosedCycleRefund(r, order.payments),
+  );
+}
+
+/**
+ * Dinero cobrado que sigue sin devolver en toda la orden. En una venta a
+ * crédito, un abono recibido en Cuentas por Cobrar no deja fila en `payments`:
+ * solo sube `orders.total_paid` (QUI-979). `cartera_abonos` lo reemplaza cuando
+ * el llamador ya leyó esos abonos.
+ */
 export function retainedMoney(order: {
+  payment_form?: string | null;
+  total_paid?: Money;
+  cartera_abonos?: Money;
   payments?: ReadonlyArray<EmptiedPayment> | null;
   refunds?: ReadonlyArray<EmptiedRefund> | null;
 }): Prisma.Decimal {
-  const received = (order.payments ?? [])
+  const settled = (order.payments ?? [])
     .filter((p) => SETTLED_STATES.has(p.state))
     .reduce((sum, p) => sum.plus(dec(p.amount)).plus(dec(p.withheld_amount)), ZERO);
-  const returned = (order.refunds ?? [])
-    .filter(
-      (r) =>
-        RETURNED_REFUND_STATES.has(r.state ?? '') && !isClosedCycleRefund(r, order.payments),
-    )
-    .reduce((sum, r) => sum.plus(dec(r.amount)), ZERO);
+  let received = settled;
+  if (order.cartera_abonos != null) {
+    received = settled.plus(dec(order.cartera_abonos));
+  } else if (order.payment_form === '2') {
+    received = Prisma.Decimal.max(settled, dec(order.total_paid));
+  }
+  const returned = returnedRefunds(order).reduce((sum, r) => sum.plus(dec(r.amount)), ZERO);
   return Prisma.Decimal.max(received.minus(returned), 0);
 }
 

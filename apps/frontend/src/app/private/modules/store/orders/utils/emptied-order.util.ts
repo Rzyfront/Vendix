@@ -53,13 +53,23 @@ export function currentSaleItems(
   return (order.order_items ?? []).filter((item) => !previous.has(item.id));
 }
 
-/** Dinero cobrado que sigue sin devolver y que la cancelación le regresa al cliente. */
+/**
+ * Dinero cobrado que sigue sin devolver y que la cancelación le regresa al
+ * cliente. En una venta a crédito, los abonos recibidos en Cuentas por Cobrar
+ * solo están en `total_paid`. Espejo de `retainedMoney` del backend.
+ */
 export function retainedOrderMoney(
-  order: Pick<Order, 'state' | 'payments' | 'refunds'> | null | undefined,
+  order:
+    | Pick<Order, 'state' | 'payments' | 'refunds' | 'payment_form' | 'total_paid'>
+    | null
+    | undefined,
 ): number {
+  const settled = sumSettledPayments(order?.payments ?? []);
+  const received =
+    order?.payment_form === '2' ? Math.max(settled, Number(order.total_paid ?? 0)) : settled;
   const returned = currentSaleRefunds(order?.refunds ?? [], order)
     .filter((r) => r.state === 'completed' || r.state === 'approved')
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
-  const retained = Math.round((sumSettledPayments(order?.payments ?? []) - returned) * 100) / 100;
+  const retained = Math.round((received - returned) * 100) / 100;
   return retained > 0.01 ? retained : 0;
 }
