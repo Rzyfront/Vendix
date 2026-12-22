@@ -329,9 +329,15 @@ $focus-inset: '.scrollable-tab, .sticky-header-tab, .action-item, [data-ui-segme
 /* Texto en color de marca, también en la tienda en línea: mismo tono, con la fuerza
    justa para leerse (amarillo, menta). */
 #{$soft} :is(.text-primary, .text-primary-500, .text-primary-600, [class~="text-[var(--color-primary)]"]),
-#{$on} :is([class~="hover:text-primary"], [class~="hover:text-primary-500"], [class~="hover:text-primary-600"], [class~="hover:text-[var(--color-primary)]"]):hover,
-#{$on} .group:hover :is([class~="group-hover:text-primary"], [class~="group-hover:text-primary-600"], [class~="group-hover:text-[var(--color-primary)]"]) {
+#{$on} :is([class~="hover:text-primary"], [class~="hover:text-primary-500"], [class~="hover:text-primary-600"], [class~="hover:text-primary-400"], [class~="hover:text-primary-700"], [class~="hover:text-primary-800"], [class~="hover:text-primary/80"], [class~="hover:text-[var(--color-primary)]"]):hover,
+#{$on} .group:hover :is([class~="group-hover:text-primary"], [class~="group-hover:text-primary/60"], [class~="group-hover:text-primary-600"], [class~="group-hover:text-[var(--color-primary)]"]) {
   color: var(--vx-primary-text);
+}
+
+/* Menú lateral: el acento de la tienda, a pleno color, tapaba el texto al pasar el
+   mouse (2,1:1 en oscuro). Va como tinte; el activo y el tema de vidrio no cambian. */
+#{$on}:not([data-theme-preset="glass"]) app-sidebar :is(.menu-item, .submenu-item a, .submenu-item-button):hover:not(.active) {
+  background-color: color-mix(in srgb, var(--color-accent) 24%, var(--color-surface));
 }
 
 /* ── Interruptores ── encendido lleva visto; apagado, raya. */
@@ -435,6 +441,13 @@ $box: ':where(div, section, article, aside, fieldset, li):where([class~="bg-surf
 /* Tabla o indicador dentro de una tarjeta: un nivel menos. */
 #{$soft} :where(app-card, .vx-window, #{$box}) :where(.table-container, .stat-card, .item-card) {
   --vx-card-shadow: var(--vx-section-shadow);
+}
+
+/* En el celular los indicadores se deslizan en una fila que recorta: sombra corta. */
+@media (max-width: 767px) {
+  #{$soft} .stats-container {
+    --vx-card-shadow: 0 1px 3px rgb(15 23 42 / 0.1);
+  }
 }
 
 #{$soft} :where(#{$box}).shadow-2xs {
