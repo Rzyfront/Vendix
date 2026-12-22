@@ -187,37 +187,35 @@
                   <span class="account-summary__caption" aria-hidden="true">Total</span>
                 }
               </div>
-              <!-- E2 — el aviso no suma alto: la lista vive en su ventana. -->
-              @if (!isClosed() && pendingPayments().length > 0) {
-                <button
-                  type="button"
-                  class="pending-payments-notice"
-                  aria-haspopup="dialog"
-                  (click)="isPendingPaymentsOpen.set(true)"
-                >
-                  <app-icon name="bell-ring" [size]="13"></app-icon>
-                  <span>
-                    {{ pendingPayments().length }}
-                    <span class="pending-payments-notice__word">{{ pendingPayments().length === 1 ? 'pago' : 'pagos' }}</span>
-                    por confirmar
-                  </span>
-                </button>
-              } @else if (receivedPayments().length > 0) {
-                <!-- QUI-1351 — ya confirmados: ver o subir su comprobante. -->
-                <button
-                  type="button"
-                  class="pending-payments-notice pending-payments-notice--received"
-                  aria-haspopup="dialog"
-                  (click)="isPendingPaymentsOpen.set(true)"
-                >
-                  <app-icon name="receipt" [size]="13"></app-icon>
-                  <span>
-                    {{ receivedPayments().length }}
-                    {{ receivedPayments().length === 1 ? 'pago' : 'pagos' }}
-                    <span class="pending-payments-notice__word">{{ receivedPayments().length === 1 ? 'recibido' : 'recibidos' }}</span>
-                  </span>
-                </button>
-              }
+              <!-- C.7 (§5.3, base gross): el IVA es una nota informativa fuera
+                   de la aritmética, solo con desglose respaldado. -->
+              <dl class="account-summary__facts">
+                <!-- QUI-1343 — con pagos parciales manda lo que falta; toma el
+                     lugar del promedio para no pasar de 195 px. -->
+                @if (pendingBalance() > 0) {
+                  <div class="is-due">
+                    <dt>Falta por cobrar</dt>
+                    <dd>{{ pendingBalance() | currency }}</dd>
+                  </div>
+                } @else {
+                  <div>
+                    <dt>Por comensal</dt>
+                    <dd>{{ perGuestAverage() | currency }}</dd>
+                  </div>
+                }
+                @if (orderDiscount() > 0) {
+                  <div class="is-discount">
+                    <dt>Descuento</dt>
+                    <dd>-{{ orderDiscount() | currency }}</dd>
+                  </div>
+                }
+                @if (showTableVatNote()) {
+                  <div>
+                    <dt>IVA incluido</dt>
+                    <dd>{{ orderTax() | currency }}</dd>
+                  </div>
+                }
+              </dl>
             </div>
 
             <!-- QUI-1356 — cliente a todo el ancho y, debajo, dos casillas
