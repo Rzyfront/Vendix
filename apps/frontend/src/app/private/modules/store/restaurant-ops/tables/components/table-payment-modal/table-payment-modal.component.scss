@@ -55,7 +55,7 @@
 
       &.amount {
         font-size: 1.05rem;
-        color: var(--color-primary, #2f6f4e);
+        color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
       }
     }
 

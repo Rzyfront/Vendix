@@ -483,18 +483,26 @@ export class ThemeService {
     );
     if (!primary || !text || surfaces.length === 0) return;
 
-    const readable = (color: string | null, min: number) =>
-      color ? ColorUtils.ensureContrast(color, surfaces, min, text) : undefined;
+    // La marca también se escribe sobre su propio tinte (método elegido) y sobre
+    // el de éxito (cambio a entregar): el tono debe leerse ahí, no solo en liso.
+    const tinted = [primary, read('--color-success')]
+      .filter((color): color is string => !!color)
+      .map((color) => ColorUtils.mixColors(surfaces[0], color, 0.15));
+
+    const readable = (color: string | null, min: number, backgrounds = surfaces) =>
+      color ? ColorUtils.ensureContrast(color, backgrounds, min, text) : undefined;
     const labelOn = (fill: string | null, label: string) => {
       if (!fill || ColorUtils.contrastRatio(fill, label) >= 4.5) return label;
-      const best = ColorUtils.pickForeground(fill);
+      let best = ColorUtils.pickForeground(fill);
+      // Tonos medios: ni el blanco ni el gris oscuro llegan; el negro puro sí.
+      if (ColorUtils.contrastRatio(fill, best) < 4.5) best = '#000000';
       return ColorUtils.contrastRatio(fill, best) > ColorUtils.contrastRatio(fill, label) ? best : label;
     };
 
     const textSecondary = readable(inline('--color-text-secondary'), 4.5);
     const textMuted = readable(inline('--color-text-muted'), 4.5);
     this.setCssVariables({
-      '--readable-primary-text': readable(primary, 4.5),
+      '--readable-primary-text': readable(primary, 4.5, [...surfaces, ...tinted]),
       '--readable-primary-edge': readable(primary, 3),
       '--readable-secondary-text': readable(secondary, 4.5),
       '--readable-on-primary': labelOn(primary, inline('--color-text-on-primary') ?? '#FFFFFF'),

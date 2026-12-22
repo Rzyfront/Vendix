@@ -984,6 +984,7 @@ jobs:
           --include='**/store/my-notifications/my-notifications.component.spec.ts'
           --include='**/core/utils/store-scoped-cache.spec.ts'
           --include='**/core/utils/color-contrast.spec.ts'
+          --include='**/core/services/theme.service.readable-tones.spec.ts'
           --include='**/core/utils/marketing-surface.util.spec.ts'
           --include='**/store/store-scoped-stats-caches.spec.ts'
           --include='**/core/services/breadcrumb.service.super-admin.spec.ts'

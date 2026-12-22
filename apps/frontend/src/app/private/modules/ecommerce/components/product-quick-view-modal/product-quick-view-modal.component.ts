@@ -153,7 +153,7 @@ import {
                     Total por {{ quantity() }} {{ quantity() === 1 ? (selectedPresentation()?.name || 'unidad') : (selectedPresentation()?.name ? quantity() + ' ' + selectedPresentation()?.name : 'unidades') }}:
                   </span>
                   <div class="flex items-baseline gap-2">
-                    <span class="text-lg font-bold text-primary dark:text-primary-light">
+                    <span class="text-lg font-bold text-[color:var(--vx-primary-text,var(--color-primary))]">
                       {{ totalFinalPrice() | currency }}
                     </span>
                     @if (hasActiveDiscount()) {

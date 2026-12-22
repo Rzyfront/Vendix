@@ -172,7 +172,7 @@ import { EcommerceProduct } from '../../services/catalog.service';
         .product-price {
           font-size: var(--fs-sm);
           font-weight: var(--fw-bold);
-          color: var(--color-primary);
+          color: var(--vx-primary-text, var(--color-primary));
         }
       }
 

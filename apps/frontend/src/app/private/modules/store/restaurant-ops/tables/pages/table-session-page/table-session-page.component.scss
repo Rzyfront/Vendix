@@ -399,7 +399,7 @@
     .amount {
       font-size: 0.92rem;
       font-weight: 700;
-      color: var(--color-primary, #2f6f4e);
+      color: var(--vx-primary-text, var(--color-primary, #2f6f4e));
       font-variant-numeric: tabular-nums;
     }
   }

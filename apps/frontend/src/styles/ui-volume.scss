@@ -55,7 +55,7 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
   --vx-control-shadow: inset 0 -3px 3px -2px rgb(15 23 42 / 0.13), 0 1px 1px rgb(15 23 42 / 0.07);
   --vx-control-shadow-pressed: inset 0 2px 3px rgb(15 23 42 / 0.2);
 
-  --vx-tab-shadow: inset 0 0 0 1px var(--vx-line), var(--vx-control-shadow);
+  --vx-tab-shadow: inset 0 0 0 1px var(--vx-control-border), var(--vx-control-shadow);
   --vx-tab-active-shadow: inset 0 -3px 0 -1px var(--vx-edge), var(--vx-btn-shadow);
 
   /* Campos. */
@@ -222,7 +222,7 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
 }
 
 #{$soft} .vx-btn--ghost:not(:disabled) {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 14%, transparent);
+  box-shadow: inset 0 0 0 1px var(--vx-control-border);
 }
 
 #{$soft} .vx-btn--outline:not(:disabled) {
@@ -365,13 +365,14 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
   outline-color: var(--vx-line);
 }
 
-/* ── Textos de apoyo y semánticos ── */
-#{$on} {
+/* ── Textos de apoyo y semánticos ──
+   Peso de UNA clase: `hover:text-*` y `group-hover:text-*` deben seguir ganando. */
+#{$soft} {
   :is(.text-gray-400, .text-slate-400) {
     color: var(--color-text-muted);
   }
 
-  :is(.bg-gray-800, .bg-gray-900, .bg-slate-800, .bg-slate-900) :is(.text-gray-400, .text-slate-400) {
+  :where(.bg-gray-800, .bg-gray-900, .bg-slate-800, .bg-slate-900) :is(.text-gray-400, .text-slate-400) {
     color: rgb(var(--color-neutral-400-rgb));
   }
 }
@@ -451,8 +452,9 @@ $text-inputs: 'input:not([type="checkbox"], [type="radio"], [type="range"], [typ
 }
 
 /* Blanco fijo en oscuro: tarjetas de POS con texto claro sobre blanco. Mismo
-   arreglo que monocromo; las perillas y brillos redondos se quedan blancos. */
-#{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, .cursor-ns-resize, .desktop-mockup) {
+   arreglo que monocromo; las perillas y brillos redondos se quedan blancos, y el
+   papel de la firma también: su tinta es oscura fija. */
+#{$dark}:not([data-theme-preset="monocromo"]) [class~="bg-white"]:not(.rounded-full, .cursor-ns-resize, .desktop-mockup, app-signature-pad > *) {
   background-color: var(--color-surface);
 }
 

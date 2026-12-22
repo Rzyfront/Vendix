@@ -371,7 +371,7 @@
 
     &.price {
         font-size: 1.125rem;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
     }
 }
 

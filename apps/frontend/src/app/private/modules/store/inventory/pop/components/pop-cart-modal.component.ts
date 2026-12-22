@@ -688,7 +688,7 @@ import {
       .item-total {
         font-size: 15px;
         font-weight: 700;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* IVA per-line row (POP-specific) */
@@ -823,7 +823,7 @@ import {
 
       .total-amount {
         font-size: 22px;
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* Action Buttons */

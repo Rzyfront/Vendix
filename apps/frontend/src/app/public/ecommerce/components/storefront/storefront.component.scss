@@ -412,7 +412,7 @@
 .current-price {
   font-size: var(--fs-xl);
   font-weight: var(--fw-bold);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .original-price {

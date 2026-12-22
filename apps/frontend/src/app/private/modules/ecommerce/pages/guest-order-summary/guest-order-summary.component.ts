@@ -1105,7 +1105,7 @@ export interface GuestOrderSummary {
       }
 
       .meta-value.accent {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-size: var(--fs-lg);
       }
 
@@ -1542,7 +1542,7 @@ export interface GuestOrderSummary {
       }
 
       .total-row.grand span:last-child {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
       }
 
       /* ---- Actions ---- */
