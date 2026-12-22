@@ -829,6 +829,7 @@ jobs:
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
+          src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts
@@ -1029,6 +1030,8 @@ jobs:
           --include='**/analytics/config/analytics-registry.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
+          --include='**/orders/utils/emptied-order.util.spec.ts'
+          --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
