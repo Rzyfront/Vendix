@@ -1,4 +1,8 @@
 import { resolveUvt } from '@common/services/uvt-resolver';
+import {
+  localYear,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
@@ -80,7 +84,10 @@ export class FiscalConfigChecklistService {
   async build(context: FiscalOperationsContext): Promise<FiscalConfigChecklist> {
     const { organization_id, store_id, accounting_entity_id } = context;
     const client = this.prisma.withoutScope();
-    const currentYear = new Date().getFullYear();
+    const currentYear = localYear(
+      new Date(),
+      await resolveStoreTimezoneOrDefault(client, store_id),
+    );
     const entityScope = {
       OR: [
         { accounting_entity_id: null },

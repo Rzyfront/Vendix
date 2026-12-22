@@ -65,10 +65,10 @@ export class WithholdingCalculatorService {
      */
     supplier?: { tax_regime?: string | null; person_type?: string | null };
     organization_id: number;
-    year?: number;
+    /** Año de la UVT, en la zona horaria de la tienda o el del documento. */
+    year: number;
   }): Promise<WithholdingCalculationResult> {
-    const { amount, concept_code, organization_id } = params;
-    const year = params.year || new Date().getFullYear();
+    const { amount, concept_code, organization_id, year } = params;
 
     // Derive the counterparty type from the supplier record when no explicit
     // supplier_type was passed, keeping the manual-param path working.
@@ -81,7 +81,7 @@ export class WithholdingCalculatorService {
           )
         : undefined);
 
-    // 1. Get current year UVT value for the organization
+    // 1. Get the UVT value of the year for the organization
     const uvt_value = await this.getUvtValue(organization_id, year);
 
     // 2. Find active withholding concept by code for the organization

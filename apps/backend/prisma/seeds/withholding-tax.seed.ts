@@ -21,6 +21,11 @@ export async function seedWithholdingTax(
   // La heredan todas las organizaciones; `uvt_values` queda para sobrescribir.
   const official_uvt = [
     {
+      year: 2024,
+      value_cop: 47065,
+      source_ref: 'Resolución DIAN 000187 del 28 de noviembre de 2023',
+    },
+    {
       year: 2025,
       value_cop: 49799,
       source_ref: 'Resolución DIAN 000193 del 4 de diciembre de 2024',

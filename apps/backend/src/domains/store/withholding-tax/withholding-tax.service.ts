@@ -11,7 +11,11 @@ import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { resolveUvt } from '@common/services/uvt-resolver';
 import {
   fiscalIssueDate,
+  localCivil,
+  localYear,
   resolveStoreTimezone,
+  resolveStoreTimezoneOrDefault,
+  zonedWallClockToUtc,
 } from '@common/utils/store-timezone.util';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { WithholdingFlowService } from './withholding-flow.service';
@@ -450,24 +454,32 @@ export class WithholdingTaxService {
     const value_cop = new Prisma.Decimal(data.value_cop);
     const client = this.prisma.withoutScope();
 
-    await client.uvt_values.updateMany({
-      where: { organization_id, year: data.year },
-      data: { value_cop, updated_at: new Date() },
-    });
-    const general = await client.uvt_values.findFirst({
-      where: { organization_id, accounting_entity_id: null, year: data.year },
-    });
-    return (
-      general ??
-      client.uvt_values.create({
+    const alignAndFindGeneral = async () => {
+      await client.uvt_values.updateMany({
+        where: { organization_id, year: data.year },
+        data: { value_cop, updated_at: new Date() },
+      });
+      return client.uvt_values.findFirst({
+        where: { organization_id, accounting_entity_id: null, year: data.year },
+      });
+    };
+
+    const general = await alignAndFindGeneral();
+    if (general) return general;
+    try {
+      return await client.uvt_values.create({
         data: {
           organization_id,
           accounting_entity_id: null,
           year: data.year,
           value_cop,
         },
-      })
-    );
+      });
+    } catch (error) {
+      // Otra persona guardó a la vez el primer valor del año: se corrige esa fila.
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      return alignAndFindGeneral();
+    }
   }
 
   /**
@@ -491,11 +503,17 @@ export class WithholdingTaxService {
   ) {
     const context = RequestContextService.getContext()!;
 
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      context.store_id,
+    );
+
     return this.calculator.calculateWithholding({
       amount,
       concept_code,
       supplier_type,
       organization_id: context.organization_id!,
+      year: localYear(new Date(), timezone),
     });
   }
 
@@ -1175,10 +1193,22 @@ export class WithholdingTaxService {
 
   async getStats() {
     const context = RequestContextService.getContext()!;
-    const now = new Date();
-    const current_year = now.getFullYear();
-    const current_month = now.getMonth();
-    const start_of_month = new Date(current_year, current_month, 1);
+    // Año y mes de la tienda, no los del servidor (UTC).
+    const timezone = await resolveStoreTimezoneOrDefault(
+      this.prisma,
+      context.store_id,
+    );
+    const { year: current_year, month } = localCivil(new Date(), timezone);
+    const start_of_month = zonedWallClockToUtc(
+      current_year,
+      month,
+      1,
+      0,
+      0,
+      0,
+      0,
+      timezone,
+    );
     const visible = withStoreVisibility(
       {},
       'withholding_calculations',

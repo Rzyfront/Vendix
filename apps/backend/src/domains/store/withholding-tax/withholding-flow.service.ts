@@ -3,9 +3,8 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
-  DEFAULT_STORE_TIMEZONE,
-  localDateString,
-  resolveStoreTimezone,
+  localYear,
+  resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
@@ -296,22 +295,17 @@ export class WithholdingFlowService {
     store_id?: number | null,
     client?: WithholdingDbClient,
   ): Promise<number> {
-    let timezone = DEFAULT_STORE_TIMEZONE;
-    if (store_id != null) {
-      try {
-        timezone = await resolveStoreTimezone(
-          (client ?? this.prisma) as StorePrismaService,
-          Number(store_id),
-        );
-      } catch (error) {
+    const timezone = await resolveStoreTimezoneOrDefault(
+      (client ?? this.prisma) as StorePrismaService,
+      store_id,
+      (error) =>
         this.logger.warn(
-          `No se pudo leer la zona horaria de la tienda ${store_id}; se usa ${timezone}: ${
+          `No se pudo leer la zona horaria de la tienda ${store_id}; se usa la de Colombia: ${
             error instanceof Error ? error.message : String(error)
           }`,
-        );
-      }
-    }
-    return Number(localDateString(new Date(), timezone).slice(0, 4));
+        ),
+    );
+    return localYear(new Date(), timezone);
   }
 
   /** Resolves the UVT for the year, swallowing WHT_UVT_NOT_FOUND → 0. */

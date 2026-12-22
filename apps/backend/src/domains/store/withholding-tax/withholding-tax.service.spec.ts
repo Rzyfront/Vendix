@@ -486,6 +486,56 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     }
   });
 
+  it('QUI-1207: si otra persona guardó a la vez el primer valor, corrige esa fila en vez de fallar', async () => {
+    const row = { id: 5, organization_id: 1, accounting_entity_id: null, year: 2026, value_cop: 60000 };
+    const uvt_values = {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findFirst: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(row),
+      create: jest.fn().mockRejectedValue({ code: 'P2002' }),
+    };
+    const spy = jest
+      .spyOn(mock_prisma as any, 'withoutScope')
+      .mockReturnValue({ uvt_values });
+    try {
+      const save = () =>
+        inContext(() => service.createUvt({ year: 2026, value_cop: 60000 }));
+      await expect(save()).resolves.toEqual(row);
+      expect(uvt_values.updateMany).toHaveBeenCalledTimes(2);
+
+      uvt_values.findFirst.mockResolvedValue(null);
+      uvt_values.create.mockRejectedValue(new Error('sin conexión'));
+      await expect(save()).rejects.toThrow('sin conexión');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('QUI-1207: el 31 de diciembre de noche las tarjetas y la calculadora siguen en el año de la tienda', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-01T01:00:00Z'));
+    try {
+      await inContext(() => service.getStats());
+      const [monthly, yearly] = aggregate.mock.calls.map(([args]) => args.where);
+      expect(monthly.year).toBe(2026);
+      expect(monthly.created_at.gte.toISOString()).toBe('2026-12-01T05:00:00.000Z');
+      expect(yearly.year).toBe(2026);
+
+      const calculateWithholding = jest.fn().mockResolvedValue({ applies: false });
+      const manual = new WithholdingTaxService(
+        mock_prisma as any,
+        { calculateWithholding } as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+        undefined as any,
+      );
+      await inContext(() => manual.calculateWithholding(1_000_000, 'COMPRAS'));
+      expect(calculateWithholding.mock.calls[0][0].year).toBe(2026);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('QUI-1207: aplicar retención a un documento de 2025 usa la UVT 2025', async () => {
     const calculateWithholding = jest.fn().mockResolvedValue({ applies: false });
     const prisma: any = {
