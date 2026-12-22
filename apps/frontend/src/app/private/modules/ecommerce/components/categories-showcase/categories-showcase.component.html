@@ -1,4 +1,9 @@
-<section class="categories-showcase" [class]="class()">
+<section
+  class="categories-showcase"
+  [class]="class()"
+  [class.categories-showcase--all]="show_all()"
+  [class.categories-showcase--row]="is_row()"
+>
   <div class="showcase-inner">
     <div class="categories-header">
       <div>
@@ -7,7 +12,7 @@
           <p class="categories-subtitle">{{ subtitle() }}</p>
         }
       </div>
-      @if (show_all_link() && categories().length > 0) {
+      @if (!show_all() && show_all_link() && categories().length > 0) {
         <app-button
           class="see-all-btn"
           variant="primary"
@@ -16,9 +21,32 @@
           data-testid="see-all-btn"
           (clicked)="viewAllCategories()"
         >
-          Ver todas
+          Ver todo
           <app-icon slot="icon" name="arrow-right" [size]="16" />
         </app-button>
+      }
+      @if (can_expand()) {
+        <button
+          class="header-link header-link--expand"
+          type="button"
+          data-testid="categories-expand-btn"
+          [attr.aria-expanded]="expanded()"
+          (click)="expanded.set(!expanded())"
+        >
+          {{ expanded() ? 'Ver menos' : 'Ver todas (' + categories().length + ')' }}
+          <app-icon [name]="expanded() ? 'chevron-up' : 'chevron-down'" [size]="16" />
+        </button>
+      }
+      @if (show_products_shortcut()) {
+        <button
+          class="header-link header-link--products"
+          type="button"
+          data-testid="go-to-products-btn"
+          (click)="go_to_products.emit()"
+        >
+          Ir a los productos
+          <app-icon name="arrow-down" [size]="16" />
+        </button>
       }
     </div>
 

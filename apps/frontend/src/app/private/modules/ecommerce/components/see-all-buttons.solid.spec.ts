@@ -10,7 +10,7 @@ import { BrandsShowcaseComponent } from './brands-showcase/brands-showcase.compo
 import { CategoriesShowcaseComponent } from './categories-showcase/categories-showcase.component';
 
 /**
- * Los botones tipo «Ver todas» de la tienda en línea
+ * Los botones «Ver todo» (categorías) y «Ver todas» (marcas) de la tienda en línea
  * son SÓLIDOS con el color de la tienda (variante `primary` de app-button,
  * `bg-[var(--color-primary)]`), nunca outline, ghost ni fondo blanco.
  *
@@ -33,12 +33,23 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
     });
 
   const cases = [
-    { name: 'categorías', component: CategoriesShowcaseComponent },
-    { name: 'marcas', component: BrandsShowcaseComponent },
+    {
+      name: 'categorías',
+      component: CategoriesShowcaseComponent,
+      label: 'Ver todo',
+      // QUI-1335: abre los productos con todas las categorías arriba.
+      target: [['/catalog'], { queryParams: { view: 'categories' } }],
+    },
+    {
+      name: 'marcas',
+      component: BrandsShowcaseComponent,
+      label: 'Ver todas',
+      target: [['/catalog']],
+    },
   ] as const;
 
-  for (const { name, component } of cases) {
-    it(`${name}: «Ver todas» usa la variante sólida y lleva al catálogo`, async () => {
+  for (const { name, component, label, target } of cases) {
+    it(`${name}: «${label}» usa la variante sólida y lleva al catálogo`, async () => {
       setup();
       const fixture = TestBed.createComponent<object>(component);
       await fixture.whenStable();
@@ -50,7 +61,7 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
       expect(inner.className).toContain('bg-[var(--color-primary)]');
       expect(inner.className).toContain('text-[var(--color-text-on-primary)]');
       expect(inner.className).not.toContain('btn-outline-border');
-      expect(inner.textContent).toContain('Ver todas');
+      expect(inner.textContent).toContain(label);
 
       // La flecha va en el slot de icono del botón, a la derecha del texto.
       const host = btn.nativeElement as HTMLElement;
@@ -75,9 +86,9 @@ describe('Tienda en línea — botones «Ver todas» sólidos', () => {
         .toBeLessThan(4);
       host.style.width = '';
 
-      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      const navigate: jasmine.Spy = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
       inner.click();
-      expect(navigate).toHaveBeenCalledWith(['/catalog']);
+      expect(navigate).toHaveBeenCalledOnceWith(...target);
     });
   }
 });
