@@ -1,4 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
@@ -135,10 +137,12 @@ describe('SplitAccountsPanelComponent', () => {
       imports: [SplitAccountsPanelComponent],
       providers: [
         provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         { provide: TablesService, useValue: api },
         { provide: Router, useValue: router },
         { provide: DialogService, useValue: dialog },
-        { provide: AuthFacade, useValue: { hasPermission: () => true } },
+        { provide: AuthFacade, useValue: { hasPermission: () => true, userRoles: () => ['owner'], userPermissions: () => [] } },
         { provide: InvoicingService, useValue: { emitFinancialAccount: () => of({ success: true, data: {} }) } },
         { provide: DianConfigApiService, useValue: { getDianEmissionStatus: () => of({ data: { is_live: true } }) } },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },

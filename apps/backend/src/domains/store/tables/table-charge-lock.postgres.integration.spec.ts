@@ -234,6 +234,29 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     }
   });
 
+  it('QUI-1351: «Cobrar» salda la cuenta y anula solo el pago que el comensal dejó por confirmar', async () => {
+    const check = await openCheck();
+    const diner = await addPayment(check.orderId, TOTAL, 'pending');
+    await db.payments.update({
+      where: { id: diner.id },
+      data: { gateway_response: { table_session_id: check.sessionId } },
+    });
+    const other = await addPayment(check.orderId, TOTAL, 'pending');
+    await charge(check);
+    const paid = await db.payments.findFirstOrThrow({
+      where: { order_id: check.orderId, state: 'succeeded' },
+    });
+    await asStaff(() => sessions.projectOrderPaymentToTableSession(check.orderId, paid.id));
+
+    const state = async (id: number) => (await db.payments.findUniqueOrThrow({ where: { id } })).state;
+    expect(await state(diner.id)).toBe('cancelled');
+    expect(await state(other.id)).toBe('pending');
+    expect(await received(check.orderId)).toBe(TOTAL);
+    await expect(confirm(check, diner.id)).rejects.toMatchObject({
+      errorCode: 'POS_TABLE_SESSION_ALREADY_CHARGED',
+    });
+  });
+
   it('dos pagos del comensal que juntos pasan del total: solo se confirma uno', async () => {
     const check = await openCheck();
     const first = await addPayment(check.orderId, 60_000, 'pending');

@@ -90,6 +90,8 @@ export class PaymentReceiptUploadComponent {
   readonly target = input.required<ReceiptUploadTarget>();
   readonly hasReceipt = input(false);
   readonly uploaded = output<StoreReceiptUploadResult>();
+  /** Empieza (`true`) y termina (`false`) una subida. */
+  readonly busy = output<boolean>();
 
   private readonly service = inject(PaymentReceiptService);
   private readonly toast = inject(ToastService);
@@ -129,13 +131,13 @@ export class PaymentReceiptUploadComponent {
       this.error.set(invalid);
       return;
     }
-    this.uploading.set(true);
+    this.setUploading(true);
     this.service
       .upload(this.target(), file)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.uploading.set(false);
+          this.setUploading(false);
           this.toast.success(result.replaced ? 'Comprobante reemplazado' : 'Comprobante guardado');
           if (result.assistant.reused_in.length) {
             const others = result.assistant.reused_in.map((ref) => `#${ref.split(':')[1]}`).join(', ');
@@ -146,9 +148,14 @@ export class PaymentReceiptUploadComponent {
           this.uploaded.emit(result);
         },
         error: (err: unknown) => {
-          this.uploading.set(false);
+          this.setUploading(false);
           this.error.set(extractApiErrorMessage(err) || 'No pudimos guardar el comprobante. Inténtalo de nuevo.');
         },
       });
+  }
+
+  private setUploading(value: boolean): void {
+    this.uploading.set(value);
+    this.busy.emit(value);
   }
 }

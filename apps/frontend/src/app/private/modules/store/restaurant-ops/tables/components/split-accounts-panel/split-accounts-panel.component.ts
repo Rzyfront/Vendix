@@ -67,6 +67,7 @@ import type {
   Customer,
 } from '../../../../customers/models/customer.model';
 import { TablesService } from '../../services/tables.service';
+import { canConfirmTablePayments } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { SplitAccountDetailComponent } from '../split-account-detail/split-account-detail.component';
 import {
   STATUS_BADGE,
@@ -260,6 +261,8 @@ export class SplitAccountsPanelComponent {
       this.auth.hasPermission('store:pos:access'),
   );
   readonly canPay = computed(() => this.auth.hasPermission('store:pos:access'));
+  /** QUI-1351 — confirmar un pago pendiente, solo quien maneja caja. */
+  readonly canConfirmReceived = computed(() => canConfirmTablePayments(this.auth));
   readonly canInvoice = computed(() =>
     this.auth.hasPermission('invoicing:write'),
   );
@@ -406,7 +409,8 @@ export class SplitAccountsPanelComponent {
       const sourceId = this.sourceOrderId();
       this.refreshKey();
       untracked(() => {
-        if (sourceId !== this.currentSourceId) {
+        const sameSource = sourceId === this.currentSourceId;
+        if (!sameSource) {
           this.currentSourceId = sourceId;
           this.resetDraft();
           this.group.set(null);
@@ -416,7 +420,8 @@ export class SplitAccountsPanelComponent {
           this.detailOpen.set(false);
           this.payingAccount.set(null);
         }
-        if (sourceId > 0) void this.reload();
+        // Un aviso de otro equipo relee sin parpadeo y sin volver a conciliar.
+        if (sourceId > 0) void this.reload(sameSource);
       });
     });
     // Vista previa automática: recalcula con debounce cuando el reparto es válido.
@@ -497,6 +502,7 @@ export class SplitAccountsPanelComponent {
     const retained = account.role === 'paid_original';
     const action = primaryAction(account, {
       canPay: this.canPay(),
+      canConfirm: this.canConfirmReceived(),
       canInvoice: this.canInvoice(),
       electronicInvoicingLive: this.electronicInvoicingLive(),
     });
@@ -1198,7 +1204,7 @@ export class SplitAccountsPanelComponent {
     account: SplitFinancialAccount,
     paymentId: number,
   ): Promise<void> {
-    if (!account.id || !this.canPay() || this.busy()) return;
+    if (!account.id || !this.canConfirmReceived() || this.busy()) return;
     this.busy.set(true);
     try {
       const result = await firstValueFrom(

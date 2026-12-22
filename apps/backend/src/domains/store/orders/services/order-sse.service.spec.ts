@@ -1,5 +1,6 @@
 import { NotificationsSseService } from '../../notifications/notifications-sse.service';
-import { OrderSseService } from './order-sse.service';
+import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
+import { ORDER_PAYMENTS_CHANGED_EVENT, OrderSseService } from './order-sse.service';
 
 describe('OrderSseService', () => {
   let service: OrderSseService;
@@ -55,6 +56,14 @@ describe('OrderSseService', () => {
           data: { order_id: 914, kind: 'order.list_updated', reason: 'payment' },
         }),
       );
+    });
+
+    it('QUI-1351: un pago pendiente, confirmado o con comprobante nuevo usa ese aviso', () => {
+      const events = Reflect.getMetadata(
+        EVENT_LISTENER_METADATA,
+        OrderSseService.prototype.onOrderBalanceChanged,
+      ) as Array<{ event: string }>;
+      expect(events.map((entry) => entry.event)).toContain(ORDER_PAYMENTS_CHANGED_EVENT);
     });
 
     it('devoluciones y recaudos de despacho están suscritos al mismo aviso', () => {

@@ -5,7 +5,12 @@ import {
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
-import { payments_state_enum, Prisma, table_status_enum } from '@prisma/client';
+import {
+  payment_methods_type_enum,
+  payments_state_enum,
+  Prisma,
+  table_status_enum,
+} from '@prisma/client';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -23,7 +28,11 @@ import {
 import { S3Service } from '@common/services/s3.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
-import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
+import {
+  ORDER_ITEMS_CHANGED_EVENT,
+  ORDER_PAYMENTS_CHANGED_EVENT,
+} from '../orders/services/order-sse.service';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
@@ -83,6 +92,13 @@ function hasSettledLinePayment(
 ): boolean {
   return (payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
 }
+
+/** Pagos que confirma una persona; los demás los cierra su pasarela. */
+const STAFF_CONFIRMED_METHODS: ReadonlySet<payment_methods_type_enum> = new Set([
+  'cash',
+  'bank_transfer',
+  'card',
+]);
 
 /** QUI-1343 — order total minus its settled payments, never negative. */
 function orderBalanceDue(
@@ -2952,12 +2968,14 @@ export class TableSessionsService {
       }
 
       const marked = await this.markSessionPaid(openSession.id, paymentId, client);
+      const cancelledPending = await this.cancelDinerPendingPayments(client, orderId, storeId);
       let emitted = false;
       return {
         sessionId: openSession.id,
         alreadyPaid: !marked.newlyPaid,
         emitAfterCommit: () => {
-          if (marked.newlyPaid && !emitted) {
+          // Con pagos anulados también se avisa: el celular del comensal los espera.
+          if ((marked.newlyPaid || cancelledPending > 0) && !emitted) {
             emitted = true;
             this.emitSessionPaid(storeId, openSession.id, orderId, paymentId);
           }
@@ -2968,6 +2986,77 @@ export class TableSessionsService {
     const projection = tx ? await run(tx) : await this.prisma.$transaction(run);
     if (!tx) projection?.emitAfterCommit();
     return projection;
+  }
+
+  /**
+   * QUI-1351 — la cuenta quedó saldada: los pagos que el comensal pidió desde su
+   * celular y nadie confirmó ya no se van a recibir. Se anulan con el cobro, para
+   * que ni él ni caja los sigan esperando. No mueven saldo, caja ni asientos: un
+   * pago pendiente nunca los tuvo. Los pagos en línea los cierra su pasarela.
+   */
+  private async cancelDinerPendingPayments(
+    client: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<number> {
+    const pending = (
+      await client.payments.findMany({
+        where: {
+          order_id: orderId,
+          state: 'pending',
+          financial_account_id: null,
+          store_payment_method: {
+            system_payment_method: { type: { in: [...STAFF_CONFIRMED_METHODS] } },
+          },
+        },
+        select: { id: true, amount: true, gateway_response: true },
+      })
+    ).filter(
+      (payment) =>
+        (payment.gateway_response as { table_session_id?: number } | null)
+          ?.table_session_id != null,
+    );
+    if (!pending.length) return 0;
+
+    const order = await client.orders.findUnique({
+      where: { id: orderId },
+      select: { grand_total: true, stores: { select: { organization_id: true } } },
+    });
+    const settled = await client.payments.findMany({
+      where: {
+        order_id: orderId,
+        state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+      },
+      select: { state: true, amount: true, withheld_amount: true },
+    });
+    if (!order || orderBalanceDue(order.grand_total, settled) > 0.01) return 0;
+
+    let cancelled = 0;
+    for (const payment of pending) {
+      const { count } = await client.payments.updateMany({
+        where: { id: payment.id, state: 'pending' },
+        data: {
+          state: 'cancelled',
+          updated_at: new Date(),
+          gateway_response: {
+            ...(payment.gateway_response as Prisma.JsonObject),
+            cancelled_at: new Date().toISOString(),
+            cancellation_reason: 'La cuenta de la mesa se cobró de otra forma',
+          },
+        },
+      });
+      if (count !== 1) continue;
+      cancelled += 1;
+      await this.orderHistory.record(client, {
+        orderId,
+        storeId,
+        organizationId: order.stores?.organization_id ?? undefined,
+        type: 'payment_cancelled',
+        paymentId: payment.id,
+        amount: Number(payment.amount),
+      });
+    }
+    return cancelled;
   }
 
   /** True when `paymentId` is received and the order's received payments cover its total. */
@@ -3994,12 +4083,21 @@ export class TableSessionsService {
    * `TABLE_SESSION_NOT_FOUND` before we touch the payments table.
    */
   async listPendingPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending']);
+  }
+
+  /** QUI-1351 — pendientes y ya recibidos: a un pago confirmado también se le adjunta el comprobante. */
+  async listPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending', ...SETTLED_PAYMENT_STATES]);
+  }
+
+  private async listSessionPayments(sessionId: number, states: readonly string[]) {
     const session = await this.findOne(sessionId);
 
     const rows = await this.prisma.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: 'pending',
+        state: { in: [...states] as payments_state_enum[] },
       },
       orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
       include: {
@@ -4016,15 +4114,25 @@ export class TableSessionsService {
         },
       },
     });
+    const uploaders = await loadReceiptUploaders(
+      this.prisma,
+      this.requireContext().storeId,
+      rows,
+    );
 
     return rows.map((p) => ({
       id: p.id,
       order_id: p.order_id,
+      financial_account_id: p.financial_account_id ?? null,
       amount: p.amount,
       currency: p.currency,
       state: p.state,
       created_at: p.created_at,
+      paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
+      has_receipt: !!p.receipt_s3_key,
+      receipt_uploaded_at: p.receipt_s3_key ? (p.receipt_uploaded_at ?? null) : null,
+      receipt_uploaded_by: uploaders.get(p.id) ?? null,
       method: p.store_payment_method
         ? {
             store_payment_method_id: p.store_payment_method.id,
@@ -4158,11 +4266,18 @@ export class TableSessionsService {
         payment.store_payment_method?.system_payment_method?.type ?? null;
       // 3. Manual-only gate. Wompi/webhook payments are finalized by the
       //    gateway; staff must not re-confirm them.
-      const MANUAL_METHODS = new Set(['cash', 'bank_transfer', 'card']);
-      if (!methodType || !MANUAL_METHODS.has(methodType)) {
+      if (!methodType || !STAFF_CONFIRMED_METHODS.has(methodType)) {
         throw new VendixHttpException(
           ErrorCodes.PAY_METHOD_DISABLED_001,
           `El método de pago (${methodType ?? 'desconocido'}) no puede ser confirmado por staff. Use el webhook del procesador.`,
+        );
+      }
+
+      // QUI-1351 — anulado al cobrar la cuenta: no se puede dar por confirmado.
+      if (payment.state === 'cancelled') {
+        throw new VendixHttpException(
+          ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
+          'Este pago se anuló porque la cuenta ya se cobró de otra forma.',
         );
       }
 
@@ -4398,6 +4513,13 @@ export class TableSessionsService {
     //    the confirmation happened. They are safe to retry on idempotent
     //    state (`table_payment_confirmed` dedup is up to the consumer).
     if (!result.noop) {
+      // `payment.received` sale dentro de la transacción: quien recargue con ese
+      // aviso puede leer el pago aún pendiente. Este sale ya guardado (QUI-1351).
+      this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, {
+        store_id: storeId,
+        order_id: result.orderId,
+      });
+
       // 7a. SSE push — `payment.confirmed` so the comensal UI updates the
       //     live check (the `payments.pending` row disappears). Goes through
       //     the per-store subject — `TableSessionsController.stream` whitelists
@@ -4426,6 +4548,7 @@ export class TableSessionsService {
         {
           route: `/admin/restaurant-ops/tables/session/${sessionId}`,
           table_session_id: sessionId,
+          order_id: result.orderId,
           payment_id: result.payment_id,
           method: result.methodType,
         },

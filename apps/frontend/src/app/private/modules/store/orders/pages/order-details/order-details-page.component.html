@@ -257,7 +257,7 @@
         tabindex="-1"
         class="max-w-[1600px] mx-auto mb-4 outline-none scroll-mt-24"
       >
-        <app-split-accounts-panel [sourceOrderId]="orderData.id" [items]="orderData.order_items || []" [allowCreate]="canCreateFinancialSplit()" (loaded)="onFinancialAccountsLoaded($event)" (changed)="onFinancialAccountsChanged($event)" [showCancel]="true" (cancelled)="showSplitConfig.set(false)" />
+        <app-split-accounts-panel [sourceOrderId]="orderData.id" [refreshKey]="splitRefreshKey()" [items]="orderData.order_items || []" [allowCreate]="canCreateFinancialSplit()" (loaded)="onFinancialAccountsLoaded($event)" (changed)="onFinancialAccountsChanged($event)" [showCancel]="true" (cancelled)="showSplitConfig.set(false)" />
       </div>
     }
 
@@ -3799,6 +3799,21 @@
                     <p class="text-[10px] text-gray-400 mt-1">
                       {{ formatDate(payment.created_at) }}
                     </p>
+                    <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
+                    @if (isTablePaymentToConfirm(payment)) {
+                      <div class="mt-2" data-testid="table-payment-confirm">
+                        @if (canConfirmTablePayment()) {
+                          <app-button variant="primary" size="sm" (clicked)="openTablePaymentConfirm(payment)">
+                            <app-icon slot="icon" name="check-circle" size="14"></app-icon>
+                            Confirmar pago
+                          </app-button>
+                        } @else {
+                          <p class="flex items-center gap-1 text-xs font-semibold text-text-secondary">
+                            <app-icon name="lock" size="12"></app-icon> {{ confirmedByCashier }}
+                          </p>
+                        }
+                      </div>
+                    }
                     @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
                       <div class="mt-2 space-y-2">
                       @if ($any(payment).receipt_s3_key) {
@@ -3950,6 +3965,18 @@
         </app-button>
       </div>
     </app-modal>
+
+    <app-table-payment-modal
+      mode="confirm"
+      [isOpen]="!!tablePaymentToConfirm()"
+      [pendingPayment]="tablePaymentToConfirm()"
+      [isProcessing]="isConfirmingTablePayment()"
+      [tableName]="tableName() ?? ''"
+      (isOpenChange)="!$event && closeTablePaymentConfirm()"
+      (closed)="closeTablePaymentConfirm()"
+      (confirmPayment)="confirmTablePayment($event.payment_id)"
+      (receiptChanged)="refreshOrder()"
+    />
 
     <app-modal
       [isOpen]="showPaymentReceiptModal()"

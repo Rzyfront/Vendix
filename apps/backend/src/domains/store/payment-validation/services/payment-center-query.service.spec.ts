@@ -349,6 +349,7 @@ describe('PaymentCenterQueryService', () => {
         download_url: 'https://signed.example/receipt',
         expires_in_seconds: 300,
         uploaded_at: '2027-03-01T10:00:00.000Z',
+        uploaded_by: 'Cliente',
       });
       expect(s3.getPresignedUrl).toHaveBeenCalledWith('receipts/secret-key.png', 300);
       // QUI-1197: «Descargar» firma con Content-Disposition: attachment.
