@@ -218,6 +218,22 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     expect(service.getOversellWarningForItem(item)).toContain('Sobreventa de Gaseosa');
   });
 
+  it('QUI-1355: el tooltip de «Sobreventa» dice lo justo y sigue la misma regla', () => {
+    inventorySettings.set({ inventory: { allow_negative_stock: true } });
+    const detail = (stock: number, quantity: number) => {
+      const product = { id: '11', name: 'Gaseosa', sku: 'GAS', price: 1000, stock, track_inventory: true } as any;
+      const item = { id: 'line-1', itemType: 'product', product, quantity } as any;
+      service.cartState.set({ ...service.cartState(), items: [item] });
+      return service.getOversellDetailForItem(item);
+    };
+    expect(detail(0, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(1, 3)).toBe('Pides 3 y hay 1 disponible. Actualiza el inventario.');
+    expect(detail(-4, 1)).toBe('Pides 1 y hay 0 disponibles. Actualiza el inventario.');
+    expect(detail(3, 3)).toBeNull();
+    inventorySettings.set({ inventory: { allow_negative_stock: false } });
+    expect(detail(0, 1)).toBeNull();
+  });
+
   it('treats absent or null policy as strict OFF', () => {
     const product = { id: '12', name: 'Agua', sku: 'AGU', price: 1000, stock: 0, track_inventory: true } as any;
     for (const value of [null, undefined]) {
