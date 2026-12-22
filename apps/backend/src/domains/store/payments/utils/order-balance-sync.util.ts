@@ -1,5 +1,7 @@
 import type { Prisma, payments_state_enum } from '@prisma/client';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 import { getSettledOrderAmount } from '../services/payment-validator.service';
 import { fromCents, saleMoneyCents, toCents } from './credit-payment-legs.util';
 
@@ -40,6 +42,36 @@ export function creditBalanceDue(
   const remaining = toCents(order.remaining_balance);
   const debt = toCents(order.total_paid) + remaining;
   return fromCents(Math.max(Math.min(remaining, debt - creditSettledCents(payments)), 0));
+}
+
+/** What a credit order owes; its total counts while no balance is stored yet. */
+export function creditOrderBalanceDue(
+  order: { grand_total?: unknown; total_paid?: unknown; remaining_balance?: unknown },
+  payments: readonly SalePayment[],
+): number {
+  if (tracksCreditDebt({ ...order, payment_form: '2' })) return creditBalanceDue(order, payments);
+  return fromCents(Math.max(toCents(order.grand_total) - creditSettledCents(payments), 0));
+}
+
+/**
+ * QUI-1360 — a payment confirmed by hand cannot take more than the credit sale
+ * owes: Cuentas por cobrar rejects it and the order would count it anyway.
+ */
+export function assertWithinCreditBalance(
+  order: Parameters<typeof creditOrderBalanceDue>[0] & { payment_form?: string | null },
+  payments: readonly SalePayment[],
+  amount: number,
+): void {
+  if (order.payment_form !== '2') return;
+  const due = creditOrderBalanceDue(order, payments);
+  if (toCents(amount) <= toCents(due) + 1) return;
+  throw new VendixHttpException(
+    ErrorCodes.PAYVAL_EXCEEDS_CREDIT_BALANCE,
+    due > 0.01
+      ? `Este pago es de ${formatMoneyEs(toCents(amount))} y a la venta a crédito solo le faltan ${formatMoneyEs(toCents(due))}. Registra ese saldo en Cuentas por cobrar.`
+      : 'Esta venta a crédito ya está pagada: no queda saldo para este pago.',
+    { remaining_balance: due, payment_amount: amount },
+  );
 }
 
 /**

@@ -56,6 +56,7 @@ import {
 } from '../payments/utils/payment-sale-share.util';
 import {
   creditBalanceDue,
+  creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
 } from '../payments/utils/order-balance-sync.util';
 import {
@@ -3093,14 +3094,23 @@ export class TableSessionsService {
     const [order, received] = await Promise.all([
       client.orders.findUnique({
         where: { id: orderId },
-        select: { grand_total: true },
+        select: { grand_total: true, payment_form: true, total_paid: true, remaining_balance: true },
       }),
       client.payments.findMany({
         where: { order_id: orderId, state: { in: ['succeeded', 'captured'] } },
-        select: { id: true, amount: true },
+        select: {
+          id: true,
+          state: true,
+          amount: true,
+          withheld_amount: true,
+          paid_at: true,
+          gateway_response: true,
+        },
       }),
     ]);
     if (!order || !received?.some((p) => p.id === paymentId)) return false;
+    // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
+    if (order.payment_form === '2') return creditOrderBalanceDue(order, received) <= 0.01;
     const paid = received.reduce(
       (sum, p) => sum.plus(p.amount ?? 0),
       new Prisma.Decimal(0),

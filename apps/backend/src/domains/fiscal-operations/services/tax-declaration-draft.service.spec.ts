@@ -942,6 +942,30 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       expect(preview.totals.generated_tax_amount).toBe(12000);
     });
 
+    describe('venta cancelada: solo cuenta si alguna vez se reconoció', () => {
+      const cancelled = (date: string, previous_state: string, order_events: any[] = []) => ({
+        ...sale('cancelled', date), order_events,
+        internal_notes: JSON.stringify({ _flow_metadata: { previous_state } }),
+      });
+
+      it.each([
+        ['de un período anterior', '2025-12-20', '2026-02-12'],
+        ['cancelada en el siguiente', '2026-02-10', '2026-03-05'],
+      ])('nunca salió de pendiente de pago, %s: no suma ni resta', async (_case, sold, returned) => {
+        const preview = await draft(cancelled(sold, 'pending_payment'), [{ date: returned, tax: 6386.55 }]);
+        expect(preview.totals.generated_tax_amount).toBe(0);
+        expect(taxes(preview)).toEqual([]);
+      });
+
+      it.each([
+        ['se canceló ya en proceso', 'processing', []],
+        ['estuvo en proceso antes de volver a pendiente', 'pending_payment', [{ id: 1 }]],
+      ])('%s: la devolución resta en su período', async (_case, previous, events) => {
+        const preview = await draft(cancelled('2025-12-20', previous, events), [{ date: '2026-02-12', tax: 19000 }]);
+        expect(preview.totals.generated_tax_amount).toBe(-19000);
+      });
+    });
+
     describe('con impoconsumo: solo cuenta la parte de IVA', () => {
       const line = (tax_type: string | null, tax_rate: number, tax_amount: number) =>
         ({ cancelled_at: null, order_item_taxes: [{ tax_type, tax_rate, tax_amount }] });

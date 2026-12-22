@@ -274,6 +274,25 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect((service as any).notificationsSseService.push).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['con el abono de Cartera queda saldada', 100, 0, true],
+      ['aún debe', 80, 20, false],
+    ])('QUI-1360: mesa a crédito ya cerrada, %s', async (_case, total_paid, remaining_balance, settles) => {
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 76 });
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 100, payment_form: '2', total_paid, remaining_balance,
+      });
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: paymentId, state: 'succeeded', amount: total_paid - 40, withheld_amount: 0 },
+      ]);
+
+      const projection = service.projectOrderPaymentToTableSession(orderId, paymentId);
+      if (settles) await expect(projection).resolves.toBeNull();
+      else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
+    });
+
     it('S01.4: closed table session but the order is not settled: keeps the typed rejection', async () => {
       prismaMock.table_sessions.findFirst
         .mockResolvedValueOnce(null)

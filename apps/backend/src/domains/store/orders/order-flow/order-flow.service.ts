@@ -206,7 +206,10 @@ import {
   type CreditOnlineLegMarker,
   type CreditPaymentLeg,
 } from '../../payments/utils/credit-payment-legs.util';
-import { syncOrderBalanceFromPayments } from '../../payments/utils/order-balance-sync.util';
+import {
+  assertWithinCreditBalance,
+  syncOrderBalanceFromPayments,
+} from '../../payments/utils/order-balance-sync.util';
 import type { PaymentResult } from '../../payments/interfaces';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
@@ -4325,6 +4328,15 @@ export class OrderFlowService {
         if (settledBeforeConfirm.lessThan(new Prisma.Decimal(order.grand_total))) {
           throw new VendixHttpException(ErrorCodes.ORD_CONFIRM_PAYMENT_NO_PAYMENT_001);
         }
+      }
+      // QUI-1360: Cartera pudo recibir abonos después de pedirse este pago. Lo
+      // que sobra de un pago en línea ya lo separó su webhook.
+      if (pendingPayment && opts?.source !== 'webhook') {
+        assertWithinCreditBalance(
+          order,
+          order.payments,
+          settledPaymentDecimal(pendingPayment).toNumber(),
+        );
       }
       if (pendingPayment) {
         const collectorId = currentCollectorUserId();

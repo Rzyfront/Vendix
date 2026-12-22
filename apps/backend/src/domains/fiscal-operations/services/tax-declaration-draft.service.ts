@@ -151,6 +151,41 @@ const SALE_LINE_TAXES = {
 } satisfies Prisma.order_itemsSelect;
 type SaleLineTaxes = Prisma.order_itemsGetPayload<{ select: typeof SALE_LINE_TAXES }>;
 
+/** Evidence of a cancelled sale's life before the cancellation. */
+const SALE_RECOGNITION = {
+  state: true,
+  internal_notes: true,
+  order_events: {
+    where: {
+      OR: [
+        { from_state: { in: [...RECOGNIZED_ORDER_STATES] } },
+        { to_state: { in: [...RECOGNIZED_ORDER_STATES] } },
+      ],
+    },
+    select: { id: true },
+    take: 1,
+  },
+} satisfies Prisma.ordersSelect;
+
+/**
+ * QUI-1361 — a sale cancelled while still waiting for its payment was never in a
+ * recognized state, so no draft added its VAT and its return takes none back.
+ * Without proof of that, the sale counts as declared.
+ */
+function wasNeverRecognized(order: {
+  state: string;
+  internal_notes?: string | null;
+  order_events?: unknown[];
+}): boolean {
+  if (order.state !== 'cancelled' || order.order_events?.length) return false;
+  try {
+    const previous = JSON.parse(order.internal_notes ?? '')?._flow_metadata?.previous_state;
+    return ['draft', 'created', 'pending_payment'].includes(previous);
+  } catch {
+    return false;
+  }
+}
+
 @Injectable()
 export class TaxDeclarationDraftService {
   constructor(
@@ -1483,7 +1518,7 @@ export class TaxDeclarationDraftService {
           select: {
             order_items: { select: SALE_LINE_TAXES },
             order_number: true,
-            state: true,
+            ...SALE_RECOGNITION,
             completed_at: true,
             placed_at: true,
             created_at: true,
@@ -1501,7 +1536,7 @@ export class TaxDeclarationDraftService {
       return saleDate != null && saleDate >= periodRange.gte && saleDate < periodRange.lt;
     };
     for (const refund of undocumentedRefunds) {
-      if (saleLeftOutOfPeriod(refund.orders)) continue;
+      if (saleLeftOutOfPeriod(refund.orders) || wasNeverRecognized(refund.orders)) continue;
       const { tax: refundTax, base: refundBase } = this.refundVat(refund);
       if (refundTax.isZero()) continue;
       generated = generated.minus(refundTax);
@@ -1535,11 +1570,18 @@ export class TaxDeclarationDraftService {
         subtotal_refund: true,
         tax_refund: true,
         refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
-        orders: { select: { order_number: true, order_items: { select: SALE_LINE_TAXES } } },
+        orders: {
+          select: {
+            order_number: true,
+            order_items: { select: SALE_LINE_TAXES },
+            ...SALE_RECOGNITION,
+          },
+        },
       },
       orderBy: { id: 'asc' },
     });
     for (const refund of laterRefunds) {
+      if (wasNeverRecognized(refund.orders)) continue;
       const { tax: saleTax, base: saleBase } = this.refundVat(refund);
       if (saleTax.isZero()) continue;
       generated = generated.plus(saleTax);

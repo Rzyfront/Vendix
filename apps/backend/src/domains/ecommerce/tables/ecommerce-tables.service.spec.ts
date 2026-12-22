@@ -590,8 +590,20 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     });
 
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
-      arrange({ payment_form: '2', total_paid: 20000 });
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 40000 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
+    });
+
+    it('QUI-1360: a crédito con una cuota condonada, solo se le cobra lo que aún debe', async () => {
+      arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 25000 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: 25000 });
+      await pay();
+      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(25000);
+    });
+
+    it('QUI-1360: a crédito sin saldo guardado todavía, se le cobra el total', async () => {
+      arrange({ payment_form: '2', total_paid: 0, remaining_balance: 0 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL });
     });
   });
 

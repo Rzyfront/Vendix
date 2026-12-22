@@ -24,6 +24,7 @@ import { NotificationsService } from '../../store/notifications/notifications.se
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
+import { creditOrderBalanceDue } from '../../store/payments/utils/order-balance-sync.util';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -213,7 +214,7 @@ export interface BillView {
   } | null;
   /** Sum of settled payments against this order (see `dinerPaidAmount`). */
   total_paid: number;
-  /** Outstanding amount the diner still owes (`grand_total − total_paid`). */
+  /** Outstanding amount the diner still owes (see `dinerBalanceDue`). */
   balance_due: number;
   /**
    * QUI-1351 — manual payments still waiting for the cash register, so the diner
@@ -248,10 +249,20 @@ const DINER_RECEIPT_WINDOW_SECONDS = 60 * 60;
 
 /** QUI-1343 — what `dinerPaidAmount` reads from the order. */
 const DINER_PAID_SELECT = {
+  grand_total: true,
   total_paid: true,
+  remaining_balance: true,
   payment_form: true,
   active_financial_split_id: true,
-  payments: { select: { state: true, amount: true, withheld_amount: true } },
+  payments: {
+    select: {
+      state: true,
+      amount: true,
+      withheld_amount: true,
+      paid_at: true,
+      gateway_response: true,
+    },
+  },
 } satisfies Prisma.ordersSelect;
 
 /**
@@ -267,6 +278,17 @@ function dinerPaidAmount(
   if (!order || order.active_financial_split_id != null) return stored;
   const settled = getSettledOrderAmount(order).toNumber();
   return order.payment_form === '2' ? Math.max(stored, settled) : settled;
+}
+
+/** QUI-1360 — what the diner owes, with the same rule as the staff screen. */
+function dinerBalanceDue(
+  order: Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> | null,
+  grandTotal: number,
+): number {
+  if (order?.payment_form === '2' && order.active_financial_split_id == null) {
+    return creditOrderBalanceDue(order, order.payments);
+  }
+  return Math.max(Math.round((grandTotal - dinerPaidAmount(order)) * 100) / 100, 0);
 }
 
 /**
@@ -1028,7 +1050,6 @@ export class EcommerceTablesService {
       where: { id: session.order_id },
       select: {
         currency: true,
-        grand_total: true,
         tip_amount: true,
         // `remaining_balance` is not read: it is refreshed only when a payment
         // is applied and stays 0 on an unpaid draft tab while items accumulate.
@@ -1153,7 +1174,7 @@ export class EcommerceTablesService {
 
     const grandTotal = Number(orderRow?.grand_total ?? order?.grand_total ?? 0);
     const totalPaid = dinerPaidAmount(orderRow);
-    const balanceDue = Math.max(Math.round((grandTotal - totalPaid) * 100) / 100, 0);
+    const balanceDue = dinerBalanceDue(orderRow, grandTotal);
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
     let suggestedTip: BillView['suggested_tip'] = null;
@@ -1494,7 +1515,6 @@ export class EcommerceTablesService {
       where: { id: session.order_id },
       select: {
         id: true,
-        grand_total: true,
         currency: true,
         ...DINER_PAID_SELECT,
       },
@@ -1505,13 +1525,10 @@ export class EcommerceTablesService {
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
 
-    // Outstanding balance = grand_total − settled payments, same as getBill.
-    // `remaining_balance` stays 0 on an unpaid draft tab, so it is not used.
+    // Outstanding balance, same as getBill. `remaining_balance` stays 0 on an
+    // unpaid draft tab, so only a credit order uses it.
     const currencyCode = order.currency ?? 'COP';
-    const balanceDue =
-      Math.round(
-        Math.max(Number(order.grand_total) - dinerPaidAmount(order), 0) * 100,
-      ) / 100;
+    const balanceDue = dinerBalanceDue(order, Number(order.grand_total));
 
     // Default to the full outstanding balance when the diner does not pass
     // an explicit amount (full-bill pay). A client-supplied amount is
