@@ -256,11 +256,15 @@
                           class="pending-payment-action"
                           variant="primary"
                           size="sm"
+                          [disabled]="!!confirmBlockedReason(payment)"
                           (clicked)="openConfirmPayment(payment)"
                         >
                           <app-icon slot="icon" name="check-circle" [size]="13"></app-icon>
                           Confirmar
                         </app-button>
+                        @if (confirmBlockedReason(payment); as reason) {
+                          <small class="action-disabled-reason">{{ reason }}</small>
+                        }
                       </li>
                     }
                   </ul>
@@ -363,8 +367,8 @@
                   class="items-card-add"
                   variant="primary"
                   size="sm"
-                  [disabled]="isClosed() || hasFinancialSplit()"
-                  [attr.title]="hasFinancialSplit() ? splitLockedAddReason : null"
+                  [disabled]="isClosed() || !!addItemsBlockedReason()"
+                  [attr.title]="addItemsBlockedReason()"
                   (clicked)="openAddItems()"
                 >
                   <app-icon slot="icon" name="plus" [size]="14"></app-icon>
@@ -837,8 +841,8 @@
         size="md"
         customClasses="!h-11"
         [fullWidth]="true"
-        [disabled]="isClosed() || hasFinancialSplit()"
-        [attr.title]="hasFinancialSplit() ? splitLockedAddReason : null"
+        [disabled]="isClosed() || !!addItemsBlockedReason()"
+        [attr.title]="addItemsBlockedReason()"
         (clicked)="openAddItems()"
       >
         <app-icon slot="icon" name="plus" [size]="15"></app-icon>

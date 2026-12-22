@@ -7547,6 +7547,38 @@ describe('PaymentsService', () => {
       expect(credit.tx.payments.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['mostraba el total viejo', { expected_amount_due: 100000 }],
+      ['no dice qué mostraba', {}],
+    ])('QUI-1343: con 60.000 ya pagados, un cobro de un solo método que %s se rechaza con lo que falta', async (_case, seen) => {
+      const { tx } = arrangeTableWithPrior(60000);
+      const error = await service
+        .processPosPayment(
+          buildMultiDto({
+            table_session_id: 99, payments: undefined,
+            store_payment_method_id: CASH_METHOD_ID, amount_received: 100000, ...seen,
+          }),
+          posUser,
+        )
+        .catch((caught) => caught);
+      expect(error).toMatchObject({ errorCode: 'POS_TABLE_BALANCE_CHANGED_001' });
+      expect(error.getStatus()).toBe(409);
+      expect(error.getResponse()).toMatchObject({
+        message: expect.stringContaining('falta $40.000'),
+        details: { balance_due: 40000 },
+      });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+      expect(tx.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1343: el detalle de la orden la está cobrando: la mesa no cobra', async () => {
+      const { tx } = arrangeTableWithPrior(0, { state: 'processing', updated_at: new Date() });
+      await expect(
+        service.processPosPayment(buildMultiDto({ table_session_id: 99 }), posUser),
+      ).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+      expect(tx.payments.create).not.toHaveBeenCalled();
+    });
+
     describe('QUI-1343: mesa con pago previo y saldo de 40.000', () => {
       const arrangeBalance = () => {
         const arranged = arrangeTableWithPrior(60000);

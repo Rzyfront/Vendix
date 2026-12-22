@@ -907,6 +907,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
+      # QUI-1343: dos equipos sobre la misma mesa; solo con el bloqueo real se ve
+      # que entra un único pago.
+      - name: Jest — cobro simultáneo de una mesa contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres

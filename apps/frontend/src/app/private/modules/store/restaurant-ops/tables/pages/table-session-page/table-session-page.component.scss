@@ -432,6 +432,10 @@
   .pending-payment-action {
     justify-self: end;
   }
+
+  .action-disabled-reason {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 640px) {

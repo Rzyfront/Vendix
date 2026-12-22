@@ -420,6 +420,66 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1343: el pago debe caber en lo que falta por cobrar', () => {
+      const settled = (amount: number) =>
+        prismaMock.payments.findMany.mockResolvedValue([
+          { state: 'succeeded', amount, withheld_amount: 0 },
+        ]);
+      const confirm = () => service.confirmPayment(sessionId, paymentId).catch((failure) => failure);
+
+      it.each([
+        ['ya pagada', 100, 'POS_TABLE_SESSION_ALREADY_CHARGED'],
+        ['con un saldo menor al pago', 70, 'POS_TABLE_BALANCE_CHANGED_001'],
+      ])('cuenta %s: no confirma ni mueve la caja', async (_case, paid, code) => {
+        prismaMock.payments.findFirst.mockResolvedValue(payment('pending', paid));
+        settled(paid);
+        const cash = jest.spyOn(service as any, 'recordStaffCashMovement');
+
+        const error: any = await confirm();
+
+        expect(error.errorCode).toBe(code);
+        expect(error.getStatus()).toBe(409);
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+        expect(prismaMock.orders.update).not.toHaveBeenCalled();
+        expect(cash).not.toHaveBeenCalled();
+      });
+
+      it('otro cobro tiene tomada la orden: espera; pasado el minuto ya no bloquea', async () => {
+        const busy = payment('pending', 0);
+        Object.assign(busy.orders, { state: 'processing', updated_at: new Date() });
+        prismaMock.payments.findFirst.mockResolvedValue(busy);
+        expect((await confirm()).errorCode).toBe('POS_TABLE_CHARGE_IN_PROGRESS_001');
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+
+        Object.assign(busy.orders, { updated_at: new Date(Date.now() - 61_000) });
+        expect(await confirm()).toEqual({ state: 'succeeded', payment_id: paymentId });
+      });
+
+      it('bloquea la orden antes de leer el pago y guarda lo que ese pago reconoció', async () => {
+        prismaMock.payments.findFirst.mockResolvedValue({
+          ...payment('pending', 0),
+          gateway_response: { source: 'qr' },
+        });
+        prismaMock.orders.findUnique.mockResolvedValue({
+          subtotal_amount: 100, discount_amount: 0, tax_amount: 0, shipping_cost: 0,
+          shipping_tax_amount: 0, tip_amount: 0, grand_total: 100, total_paid: 0, order_items: [],
+        });
+        await confirm();
+        expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+          prismaMock.payments.findFirst.mock.invocationCallOrder[0],
+        );
+        expect(prismaMock.payments.update).toHaveBeenCalledWith({
+          where: { id: paymentId },
+          data: {
+            gateway_response: {
+              source: 'qr',
+              recognized_sale: expect.objectContaining({ subtotal_amount: 60, tax_amount: 0, tip_amount: 0 }),
+            },
+          },
+        });
+      });
+    });
+
     it('projects a settled check only after the payment transaction commits', async () => {
       prismaMock.payments.findFirst.mockResolvedValue(payment('pending', 40));
       prismaMock.orders.findUnique.mockResolvedValue({ grand_total: 100, total_paid: 40 });

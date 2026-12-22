@@ -199,6 +199,12 @@ import { WalletBalanceService } from '../wallet/services/wallet-balance.service'
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
 import { getSettledOrderAmount } from './services/payment-validator.service';
+import {
+  assertNoOrderChargeInProgress,
+  formatTableMoney,
+  rejectTableAlreadyCharged,
+  rejectTableBalanceChanged,
+} from '../tables/utils/table-charge-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
   GATE_RETRY_BY_REQUESTER,
@@ -6170,13 +6176,6 @@ export class PaymentsService {
     return { paid: paidCents / 100, dto: { ...dto, payments: legs } };
   }
 
-  private rejectTableAlreadyCharged(): never {
-    throw new VendixHttpException(
-      ErrorCodes.POS_TABLE_SESSION_ALREADY_CHARGED,
-      'La cuenta ya está pagada: no queda saldo por cobrar.',
-    );
-  }
-
   /**
    * QUI-1343 — charge of what is missing on a table check: a single method
    * becomes ONE leg for the balance, so the multi-tender path persists it with
@@ -6407,8 +6406,28 @@ export class PaymentsService {
         dto.is_draft === true ||
         this.roundMoney(Number(session.order.grand_total ?? 0) - priorSettled) <= 0.01
       ) {
-        this.rejectTableAlreadyCharged();
+        rejectTableAlreadyCharged();
       }
+    }
+    assertNoOrderChargeInProgress(session.order);
+
+    // The screen may be stale: compare what it showed with what the check owes
+    // now (stored total, before this charge reprices it). A single method over
+    // a previous payment must say what it saw; `payments[]` already has to add
+    // up to the balance.
+    const owedNow = this.roundMoney(
+      Number(session.order.grand_total ?? 0) - priorSettled,
+    );
+    const isScalarCharge = !(Array.isArray(dto.payments) && dto.payments.length > 0);
+    if (
+      dto.expected_amount_due != null
+        ? Math.abs(owedNow - dto.expected_amount_due) > 0.01
+        : hasPriorPayments && isScalarCharge
+    ) {
+      rejectTableBalanceChanged(
+        `El saldo de la cuenta cambió: falta ${formatTableMoney(owedNow)} por cobrar. Revisa el monto e intenta de nuevo.`,
+        owedNow,
+      );
     }
 
     // Same multi-tarifa validation as the regular path. `dto.items`
@@ -6598,7 +6617,7 @@ export class PaymentsService {
     const balanceDue = hasPriorPayments
       ? this.roundMoney(grandTotal - priorSettled)
       : null;
-    if (balanceDue != null && balanceDue <= 0.01) this.rejectTableAlreadyCharged();
+    if (balanceDue != null && balanceDue <= 0.01) rejectTableAlreadyCharged();
 
     const tableRegisteredBy = user?.id ?? null;
 

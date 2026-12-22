@@ -161,10 +161,10 @@ describe('Cuenta de mesa con promoción de producto', () => {
     jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
     return svc;
   };
-  const charge = (svc: any) =>
+  const charge = (svc: any, extra: Record<string, unknown> = {}) =>
     svc.applyPosPaymentToTableSession(
       tx,
-      { store_id: 105, table_session_id: 5, items: [] },
+      { store_id: 105, table_session_id: 5, items: [], ...extra },
       { id: 1 },
       105,
     );
@@ -273,7 +273,7 @@ describe('Cuenta de mesa con promoción de producto', () => {
         tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8,
       },
     });
-    const result = await charge(payments());
+    const result = await charge(payments(), { expected_amount_due: 56800 });
     const data = ordersUpdate.mock.calls[0][0].data;
     expect(data.grand_total).toBe(116800);
     expect(data).toMatchObject({ tip_amount: 5000, tip_type: 'fixed', tip_waiter_id: 8 });

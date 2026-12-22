@@ -530,6 +530,7 @@ export class TableSessionPageComponent implements OnInit {
   });
 
   readonly accountPaidReason = 'La cuenta ya está pagada';
+  readonly partiallyPaidRoomReason = 'La cuenta ya tiene pagos: cobra lo que falta';
 
   /**
    * QUI-1343 — no queda nada por cobrar. Manda el SALDO, no `paid_at`: esa marca
@@ -553,6 +554,27 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
   readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
+  /**
+   * QUI-1343 — el servidor solo agrega productos a una cuenta sin cobrar. Se
+   * dice antes de elegirlos, no con un error al guardar.
+   */
+  readonly addItemsBlockedReason = computed<string | null>(() => {
+    if (this.hasFinancialSplit()) return this.splitLockedAddReason;
+    const state = this.session()?.order?.state;
+    return this.isAccountSettled() && state != null && state !== 'draft'
+      ? 'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.'
+      : null;
+  });
+
+  /** Por qué no se puede confirmar un pago del comensal; `null` si se puede. */
+  confirmBlockedReason(payment: PaymentPendingView): string | null {
+    if (this.isAccountSettled()) return this.accountPaidReason;
+    const due = this.session()?.order?.balance_due;
+    return due != null && Number(payment.amount) > due + 0.01
+      ? 'Este pago supera lo que falta por cobrar. Usa «Cobrar».'
+      : null;
+  }
 
   /** Conservative UI gate; the backend re-reads all evidence under lock. */
   readonly canReassignClosedOrder = computed(() => {
@@ -807,8 +829,10 @@ export class TableSessionPageComponent implements OnInit {
         id: 'room-charge',
         label: 'Cargar a habitación',
         icon: 'bed-double',
-        disabled: this.items().length === 0 || this.hasFinancialSplit() || settled,
-        disabledReason: paidReason,
+        disabled:
+          this.items().length === 0 || this.hasFinancialSplit() || settled || this.pendingBalance() > 0,
+        disabledReason:
+          paidReason ?? (this.pendingBalance() > 0 ? this.partiallyPaidRoomReason : undefined),
       });
     }
 
@@ -868,11 +892,26 @@ export class TableSessionPageComponent implements OnInit {
       });
     });
 
-    // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro.
+    // QUI-1343 — un pago parcial confirmado en otro equipo cambia lo que falta:
+    // sin recargar, aquí se seguiría pidiendo el total.
+    effect(() => {
+      const event = this.adminTablesSse.lastEvent();
+      if (event?.type !== 'payment.confirmed' && event?.type !== 'table_payment_confirmed') return;
+      const sessionId = Number(this.route.snapshot.paramMap.get('id'));
+      if (Number(event.data['table_session_id']) !== sessionId) return;
+      untracked(() => {
+        this.loadSession(sessionId, { silent: true });
+        this.loadPendingPayments(sessionId, { silent: true });
+      });
+    });
+
+    // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro. Se
+    // siguen `isPaying`/`isChargingRoom`: si el aviso llega con un cobro en
+    // curso, la ventana se cierra cuando ese cobro termina rechazado.
     effect(() => {
       if (!this.isAccountSettled() || this.hasFinancialSplit()) return;
+      if (this.isPaying() || this.isChargingRoom()) return;
       untracked(() => {
-        if (this.isPaying() || this.isChargingRoom()) return;
         if (!this.isPayOpen() && !this.isSplitOpen() && !this.isRoomChargeOpen()) return;
         this.isPayOpen.set(false);
         this.isSplitOpen.set(false);
@@ -1303,6 +1342,11 @@ export class TableSessionPageComponent implements OnInit {
     }
     if (this.isClosed()) {
       this.toastService.error('La mesa está cerrada');
+      return;
+    }
+    const blocked = this.addItemsBlockedReason();
+    if (blocked) {
+      this.toastService.warning(blocked);
       return;
     }
     this.isAddItemsOpen.set(true);
@@ -2015,7 +2059,8 @@ export class TableSessionPageComponent implements OnInit {
           this.canChargeToRoom() &&
           this.items().length > 0 &&
           !this.hasFinancialSplit() &&
-          !this.isAccountSettled()
+          !this.isAccountSettled() &&
+          this.pendingBalance() === 0
         ) {
           this.isRoomChargeOpen.set(true);
         }
@@ -2173,6 +2218,7 @@ export class TableSessionPageComponent implements OnInit {
         seller_code: payload.seller_code,
         subtotal: this.orderSubtotal(),
         total_amount: this.orderTotal(),
+        expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
         ...(payload.tip_amount != null && payload.tip_amount > 0
@@ -2240,6 +2286,11 @@ export class TableSessionPageComponent implements OnInit {
 
   /** Open the modal in 'confirm' mode for a single pending row. */
   openConfirmPayment(payment: PaymentPendingView): void {
+    const blocked = this.confirmBlockedReason(payment);
+    if (blocked) {
+      this.toastService.warning(blocked);
+      return;
+    }
     this.pendingConfirmPayment.set(payment);
     this.isConfirmOpen.set(true);
   }
@@ -2277,6 +2328,9 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al confirmar el pago',
           );
+          // La cuenta pudo cambiar en otro equipo: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
+          this.loadPendingPayments(sessionId, { silent: true });
         },
       });
   }

@@ -644,6 +644,8 @@ export interface PayTableSessionDto {
   store_payment_method_id: number;
   subtotal: number;
   total_amount: number;
+  /** QUI-1343 — lo que la pantalla mostraba por cobrar, sin la propina nueva. */
+  expected_amount_due?: number;
   /** Cash received (only for cash methods, enables change calculation). */
   amount_received?: number;
   /** Reference for non-cash methods (transfer/card). */

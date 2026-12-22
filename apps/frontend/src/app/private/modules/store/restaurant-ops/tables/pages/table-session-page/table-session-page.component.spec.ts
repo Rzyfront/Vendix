@@ -1131,6 +1131,77 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.warning).toHaveBeenCalledOnceWith(REASON);
     });
 
+    /** Los efectos corren con la detección de cambios, que también dispara ngOnInit. */
+    const live = () => {
+      Object.assign(kdsSse, { connect: () => {} });
+      Object.assign(api, { listPendingPayments: () => of([]) });
+    };
+
+    it('un pago parcial confirmado en otro equipo actualiza lo que falta por cobrar', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      TestBed.tick();
+      component.openPay();
+      expect(component.amountToCharge()).toBe(20000);
+      api.getSession.and.returnValue(of(account(true, 8000)));
+      sseEvent.set({ type: 'payment.confirmed', data: { table_session_id: 7 } });
+      TestBed.tick();
+      expect(component.amountToCharge()).toBe(8000);
+      expect(component.isPayOpen()).toBeTrue();
+    });
+
+    it('envía el monto que vio el cajero', () => {
+      component.session.set(account(true, 8000));
+      api.payTableSession.and.returnValue(new Subject<any>());
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(api.payTableSession).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ total_amount: 20000, expected_amount_due: 8000 }),
+      );
+    });
+
+    it('si el aviso llega con un cobro en curso, la ventana se cierra al terminar rechazado', () => {
+      live();
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      TestBed.tick();
+      const charge$ = new Subject<any>();
+      api.payTableSession.and.returnValue(charge$);
+      component.openPay();
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      sseEvent.set({ type: 'session_paid', data: { table_session_id: 7, order_id: 30 } });
+      TestBed.tick();
+      expect(component.isPayOpen()).toBeTrue();
+      charge$.error('La cuenta ya está pagada: no queda saldo por cobrar.');
+      TestBed.tick();
+      expect(component.isPayOpen()).toBeFalse();
+    });
+
+    it('«Confirmar» se bloquea si la cuenta está pagada o el pago supera lo que falta', () => {
+      const pending = { id: 9, amount: '20000' } as any;
+      component.session.set(account(false, 20000));
+      expect(component.confirmBlockedReason(pending)).toBeNull();
+      component.session.set(account(true, 8000));
+      expect(component.confirmBlockedReason(pending)).toContain('supera lo que falta');
+      component.session.set(account(true, 0));
+      expect(component.confirmBlockedReason(pending)).toBe(REASON);
+      component.openConfirmPayment(pending);
+      expect(component.isConfirmOpen()).toBeFalse();
+    });
+
+    it('cobrada completa no ofrece agregar productos; con saldo y en borrador sí', () => {
+      const withState = (paid: boolean, balance: number, state: string) => {
+        const base = account(paid, balance);
+        return { ...base, order: { ...base.order!, state } };
+      };
+      component.session.set(withState(true, 0, 'finished'));
+      component.openAddItems();
+      expect(component.isAddItemsOpen()).toBeFalse();
+      expect(toast.warning).toHaveBeenCalledWith(component.addItemsBlockedReason()!);
+      component.session.set(withState(true, 5000, 'draft'));
+      expect(component.addItemsBlockedReason()).toBeNull();
+    });
+
     it('si el servidor rechaza el cobro trae el saldo real', () => {
       component.session.set(account(false, 20000));
       api.payTableSession.and.returnValue(throwError(() => 'La cuenta ya está pagada: no queda saldo por cobrar.'));

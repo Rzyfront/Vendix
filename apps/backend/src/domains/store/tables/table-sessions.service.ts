@@ -5,7 +5,7 @@ import {
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
-import { Prisma, table_status_enum } from '@prisma/client';
+import { payments_state_enum, Prisma, table_status_enum } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -36,7 +36,16 @@ import {
   resolveLineUnits,
   TypedTaxRate,
 } from '../taxes/utils/final-price.util';
-import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
+import {
+  resolvePaymentReceivedSaleFields,
+  withRecognizedSale,
+} from '../payments/utils/payment-sale-share.util';
+import {
+  assertNoOrderChargeInProgress,
+  formatTableMoney,
+  rejectTableAlreadyCharged,
+  rejectTableBalanceChanged,
+} from './utils/table-charge-guard.util';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   applyOptionNotes,
@@ -3944,6 +3953,8 @@ export class TableSessionsService {
    *      wallet payments are NEVER re-confirmed by staff — those are
    *      finalized by the gateway webhook (`webhook-handler.service.ts`)
    *      and the auto-entry listener (`AccountingEventsListener`).
+   *   5. The payment fits in what the check still owes (QUI-1343), read under
+   *      the order lock that the table charge also takes.
    *
    * On success:
    *   - Updates the payment to `succeeded` + `paid_at` (CAS: no-op if the
@@ -3995,6 +4006,9 @@ export class TableSessionsService {
       select: { service_session_id: true },
     });
     const result = await this.prisma.$transaction(async (tx) => {
+      // QUI-1343 — order first, then its payments: same order as the table
+      // charge, so a simultaneous «Cobrar» and «Confirmar» see each other.
+      await lockOrderLifecycle(tx, session.order_id, storeId);
       const payment = await tx.payments.findFirst({
         where: { id: paymentId, order_id: session.order_id },
         include: {
@@ -4004,6 +4018,8 @@ export class TableSessionsService {
           orders: {
             select: {
               id: true,
+              state: true,
+              updated_at: true,
               order_number: true,
               store_id: true,
               service_session_id: true,
@@ -4067,6 +4083,24 @@ export class TableSessionsService {
               Number(payment.orders.grand_total || 0),
         };
       }
+
+      // QUI-1343 — the check may have been charged after the diner asked to pay.
+      const settledPayments = await tx.payments.findMany({
+        where: {
+          order_id: payment.orders.id,
+          state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+        },
+        select: { state: true, amount: true, withheld_amount: true },
+      });
+      const balanceDue = orderBalanceDue(payment.orders.grand_total, settledPayments);
+      if (Number(payment.amount) > balanceDue + 0.01) {
+        if (balanceDue <= 0.01) rejectTableAlreadyCharged();
+        rejectTableBalanceChanged(
+          `Este pago es de ${formatTableMoney(Number(payment.amount))} y a la cuenta solo le falta ${formatTableMoney(balanceDue)}. Cobra ese saldo con «Cobrar».`,
+          balanceDue,
+        );
+      }
+      assertNoOrderChargeInProgress(payment.orders);
 
       if (payment.orders.service_session_id != null) {
         const budget = await tx.service_budgets.findFirst({
@@ -4153,6 +4187,14 @@ export class TableSessionsService {
         order_id: order.id,
         payment_id: payment.id,
         amount: Number(payment.amount),
+      });
+      // The check stays open and may still grow: keep what THIS payment
+      // recognized, so the balance only recognizes what is missing.
+      await tx.payments.update({
+        where: { id: payment.id },
+        data: {
+          gateway_response: withRecognizedSale(payment.gateway_response, sale_fields),
+        },
       });
       this.eventEmitter.emit('payment.received', {
         payment_id: payment.id,

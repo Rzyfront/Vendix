@@ -9752,6 +9752,18 @@ export const ErrorCodes = {
     devMessage:
       'La sesión de mesa ya fue cobrada; no se puede cobrar dos veces',
   },
+  // QUI-1343 — what the staff saw is no longer what the check owes.
+  POS_TABLE_BALANCE_CHANGED_001: {
+    code: 'POS_TABLE_BALANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
+  },
+  POS_TABLE_CHARGE_IN_PROGRESS_001: {
+    code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar',
+  },
   POS_TABLE_SESSION_PROJECTION_FAILED_001: {
     code: 'POS_TABLE_SESSION_PROJECTION_FAILED_001',
     httpStatus: 409,
