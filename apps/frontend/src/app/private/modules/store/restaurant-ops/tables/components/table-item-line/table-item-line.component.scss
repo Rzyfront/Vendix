@@ -364,7 +364,8 @@ p {
   }
 }
 
-/* Con ancho, todo en una fila; las columnas fijas alinean unas líneas con otras. */
+/* Con ancho, las acciones y el precio van a la derecha; las columnas fijas
+   alinean unas líneas con otras. El estado queda bajo el nombre para no quitarle ancho. */
 @container (min-width: 44rem) {
   .line,
   .line.has-controls {
@@ -373,8 +374,10 @@ p {
   }
 
   .line.has-controls:not(.is-inline) {
-    grid-template-columns: auto minmax(0, 1fr) 11.5rem 6.5rem max-content;
-    grid-template-areas: 'lead main status money actions';
+    grid-template-columns: auto minmax(0, 1fr) 6.5rem max-content;
+    grid-template-areas:
+      'lead main money actions'
+      '. status money actions';
   }
 
   .line:not(.is-inline) .line__controls {
@@ -388,5 +391,13 @@ p {
   /* Reserva acción + nota + eliminar: el precio cae en la misma columna. */
   .line:not(.is-inline) .line__actions {
     min-width: calc(14rem + 2 * var(--line-actions-gap));
+  }
+}
+
+/* Una sola fila: lo fijo ocupa unas 40rem; con menos de 56 el nombre queda en pocas letras. */
+@container (min-width: 56rem) {
+  .line.has-controls:not(.is-inline) {
+    grid-template-columns: auto minmax(0, 1fr) 11.5rem 6.5rem max-content;
+    grid-template-areas: 'lead main status money actions';
   }
 }

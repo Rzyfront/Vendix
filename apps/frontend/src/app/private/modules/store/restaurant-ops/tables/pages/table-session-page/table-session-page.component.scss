@@ -314,12 +314,23 @@
 }
 
 /* ── Items card header (title + Agregar items) ─────────────────────────── */
+/* Los botones bajan de fila si no caben: la columna es angosta y «Agregar
+   producto» no puede quedar cortado (cocina física o híbrida suma dos más). */
 .items-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
   width: 100%;
+
+  .items-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
 
   .header-title-group {
     display: flex;

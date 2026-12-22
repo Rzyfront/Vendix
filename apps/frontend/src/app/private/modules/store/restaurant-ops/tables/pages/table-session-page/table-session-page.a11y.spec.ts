@@ -33,6 +33,7 @@ import type { PaymentPendingView, TableSession, TableSessionOrderItem } from '..
 describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   let fixture: ComponentFixture<TableSessionPageComponent>;
   let settings: ReturnType<typeof signal<unknown>>;
+  let printsTickets = false;
 
   const item = (id: number, delivered: boolean): TableSessionOrderItem => ({
     id,
@@ -79,6 +80,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
 
   beforeEach(async () => {
     settings = signal<unknown>(null);
+    printsTickets = false;
     const api = jasmine.createSpyObj('TablesService', ['getFinancialSplit', 'getFloorMap']);
     api.getFinancialSplit.and.returnValue(of(null));
     api.getFloorMap.and.returnValue(of([]));
@@ -91,7 +93,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: PosTicketService, useValue: jasmine.createSpyObj('PosTicketService', ['printOrderTicket']) },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => printsTickets } },
         { provide: TablesService, useValue: api },
         { provide: KitchenTicketsService, useValue: jasmine.createSpyObj('KitchenTicketsService', ['markDelivered']) },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
@@ -185,6 +187,24 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     expect(add).toBeDefined();
     expect(accessibleName(add)).toBe('Agregar producto');
     expect(fixture.nativeElement.textContent).not.toContain('Agregar items');
+  });
+
+  it('QUI-1346: con cocina híbrida los tres botones del encabezado caben a cualquier ancho', async () => {
+    printsTickets = true;
+    await render([item(1, false)]);
+    const host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    const header = host.querySelector('.items-card-header') as HTMLElement;
+    for (const width of [320, 390, 420, 560, 736, 1280]) {
+      header.style.width = `${width}px`;
+      const edge = header.getBoundingClientRect();
+      const inside = buttons('.items-card-header app-button').map((btn) => btn.getBoundingClientRect());
+      expect(inside.length).toBe(3);
+      for (const box of inside) {
+        expect(box.right).withContext(`${width}px`).toBeLessThanOrEqual(edge.right + 0.5);
+        expect(box.left).withContext(`${width}px`).toBeGreaterThanOrEqual(edge.left - 0.5);
+      }
+    }
   });
 
   it('QUI-1343: pagada, «Cobrar» de la barra móvil queda deshabilitado con el motivo visible; con saldo se habilita', async () => {

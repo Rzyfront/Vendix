@@ -45,6 +45,17 @@ describe('TableItemLineComponent (QUI-1346)', () => {
     expect(host().querySelector('.is-late')?.textContent).toContain('Se demora');
   });
 
+  it('el nombre conserva ancho para leerse en columnas de computador', () => {
+    render({
+      line: { lead: '2×', name: 'Hamburguesa doble con queso', total: 24000, status: { label: 'En preparación', variant: 'warning', icon: 'chef-hat', ticketNumber: 12, elapsed: '28 min' } },
+      noteEditable: true, action: { label: 'Enviar', labelRest: 'a cocina', icon: 'flame', tone: 'warning' }, remove: { ariaLabel: 'Eliminar' },
+    });
+    for (const rem of [34, 44, 46, 50, 55, 56, 70]) {
+      host().style.width = `${rem}rem`;
+      expect(host().querySelector<HTMLElement>('.line__main')!.offsetWidth).withContext(`${rem}rem`).toBeGreaterThanOrEqual(200);
+    }
+  });
+
   it('acción, nota y eliminar avisan cada una por su lado; con motivo no se puede eliminar', () => {
     const seen: string[] = [];
     const line = fixture.componentInstance;
