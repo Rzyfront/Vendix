@@ -602,6 +602,11 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
   }
 }
 
+/* Flechas de las categorías del POS: círculo blanco con flecha clara. */
+#{$dark} app-pos-category-pills [class~="bg-white/95"] {
+  background-color: var(--color-surface);
+}
+
 /* Difuminado de las categorías del POS. */
 #{$dark} app-pos-category-pills .from-white {
   --tw-gradient-from: var(--color-surface) var(--tw-gradient-from-position);
@@ -644,7 +649,7 @@ $feet: '.modal-footer, .cart-footer, .cp-footer, .variant-modal__foot, .cfg-foot
 }
 
 /* Etiquetas de las listas en el celular. */
-#{$on} app-item-list :is(.detail-label, .footer-label) {
+#{$on} app-item-list :is(.detail-label, .footer-label.footer-label.footer-label) {
   color: var(--color-text-muted);
 }
 
