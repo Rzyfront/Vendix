@@ -34,6 +34,7 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { ProductCardComponent } from '../../components/product-card/product-card.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal';
+import { CategoriesShowcaseComponent } from '../../components/categories-showcase/categories-showcase.component';
 import { ShareModalComponent } from '../../components/share-modal/share-modal.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
@@ -55,6 +56,7 @@ import {
 } from '../../../../../shared/components/promotion-stack/promotion-stack.component';
 import { StoreSeoService, catalogCanonicalPath } from '../../services/store-seo';
 import { StoreScrollMemoryService } from '../../services/store-scroll-memory.service';
+import { isAllCategoriesView } from '../../utils/all-categories-view.util';
 
 interface CatalogSettings {
   products_per_page: number;
@@ -91,6 +93,7 @@ const DEFAULT_CATALOG_SETTINGS: CatalogSettings = {
     FormsModule,
     ProductCardComponent,
     ProductQuickViewModalComponent,
+    CategoriesShowcaseComponent,
     ShareModalComponent,
     ButtonComponent,
     InputComponent,
@@ -121,7 +124,15 @@ export class CatalogComponent implements OnInit {
 
   readonly products = signal<EcommerceProduct[]>([]);
   readonly categories = signal<Category[]>([]);
+  readonly categories_loading = signal(true);
   readonly brands = signal<Brand[]>([]);
+
+  /** QUI-1335: se entró por «Ver todo» y aún no hay filtros (sale de la URL). */
+  readonly all_categories_view = signal(false);
+  /** Vive aquí para que «atrás» desde una categoría conserve la lista abierta. */
+  readonly all_categories_expanded = signal(false);
+  /** La tienda muestra su carta en el inicio (restaurantes). */
+  readonly menus_enabled = signal(false);
 
   // Filters
   readonly search_term = signal('');
@@ -262,6 +273,7 @@ export class CatalogComponent implements OnInit {
   // ventana: se registra para que «atrás» vuelva a su misma altura.
   private readonly scroll_memory = inject(StoreScrollMemoryService, { optional: true });
   private readonly catalog_main = viewChild<ElementRef<HTMLElement>>('catalogMain');
+  private readonly catalog_header = viewChild<ElementRef<HTMLElement>>('catalogHeader');
   private readonly scrollContainerRegistration = afterNextRender(() => {
     const element = this.catalog_main()?.nativeElement;
     if (!element || !this.scroll_memory) return;
@@ -366,6 +378,7 @@ export class CatalogComponent implements OnInit {
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
+        this.all_categories_view.set(isAllCategoriesView(params));
         // Siempre actualizar search_term (vacío si no existe)
         this.search_term.set(params['search'] || '');
 
@@ -491,6 +504,7 @@ export class CatalogComponent implements OnInit {
     });
     this.shipping_badge_enabled.set(this.hasConfiguredShipping(ecommerce));
     this.limit.set(productsPerPage);
+    this.menus_enabled.set(ecommerce?.home_sections?.menus?.enabled === true);
 
     if (catalog.enable_filters !== true) {
       this.show_filters.set(false);
@@ -515,7 +529,9 @@ export class CatalogComponent implements OnInit {
           if (response.success) {
             this.categories.set(response.data);
           }
+          this.categories_loading.set(false);
         },
+        error: () => this.categories_loading.set(false),
       });
   }
 
@@ -557,6 +573,23 @@ export class CatalogComponent implements OnInit {
 
   onSearchChange(): void {
     this.search_subject.next(this.search_term());
+  }
+
+  /** Tarjeta de la vista «Ver todo»: mismo destino que las del inicio. */
+  async openCategory(category: Category): Promise<void> {
+    await this.router.navigate(['/catalog'], { queryParams: { category: category.id } });
+    // Misma ruta: el layout no sube la página. Después de navegar, para que la
+    // memoria de scroll guarde primero la altura a la que vuelve «atrás».
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    this.catalog_main()?.nativeElement.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  scrollToProducts(): void {
+    this.catalog_header()?.nativeElement.scrollIntoView({ block: 'start' });
+  }
+
+  goToMenus(): void {
+    this.router.navigate(['/cartas']);
   }
 
   onCategoriesChange(category_ids: (string | number)[]): void {
