@@ -1184,6 +1184,7 @@ jobs:
           --include='**/ecommerce/services/cart-line-edit.service.spec.ts'
           --include='**/ecommerce/services/store-scroll-memory.service.spec.ts'
           --include='**/ecommerce/pages/catalog/catalog.url-state.spec.ts'
+          --include='**/ecommerce/pages/catalog/catalog.all-categories.spec.ts'
           --include='**/ecommerce/components/guest-checkout-form/guest-checkout-form.component.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.guest-inline.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.bottom-bar.spec.ts'
