@@ -204,6 +204,45 @@ function recognizedTaxCents(
 }
 
 const RECOGNIZED_SALE_KEY = 'recognized_sale';
+/** QUI-1343 — parte del pago que no cabía en la cuenta: no se asienta. */
+const OVERPAID_AMOUNT_KEY = 'overpaid_amount';
+
+/** Suma de la venta que reconoce una porción, en centavos. */
+const saleTotalCents = (sale: PaymentReceivedSaleFields): number =>
+  toCents(sale.subtotal_amount) -
+  toCents(sale.discount_amount) +
+  toCents(sale.tax_amount) +
+  toCents(sale.shipping_amount) +
+  toCents(sale.tip_amount);
+
+/** ¿La porción suma exactamente `amount`? Si no, su asiento no cuadraría. */
+export const saleShareMatches = (
+  sale: PaymentReceivedSaleFields,
+  amount: number,
+): boolean => saleTotalCents(sale) === toCents(amount);
+
+/** `gateway_response` de un pago de más: asienta `sale`; `overpaid` queda por conciliar. */
+export function withOverpaidSale(
+  gateway_response: unknown,
+  sale: PaymentReceivedSaleFields,
+  overpaid: number,
+): Prisma.InputJsonObject {
+  return {
+    ...withRecognizedSale(gateway_response, sale),
+    [OVERPAID_AMOUNT_KEY]: overpaid,
+  };
+}
+
+/** Lo que un pago asienta: lo que saldó, menos lo que entró de más. */
+export function bookedPaymentAmount(
+  gateway_response: unknown,
+  settled: number,
+): number {
+  const overpaid = (gateway_response as Record<string, unknown> | null)?.[
+    OVERPAID_AMOUNT_KEY
+  ];
+  return fromCents(toCents(settled) - toCents(Number(overpaid ?? 0)));
+}
 
 /** `gateway_response` del pago con la porción de venta que reconoció. */
 export function withRecognizedSale(
@@ -234,7 +273,7 @@ export function withRecognizedSale(
   };
 }
 
-/** La porción guardada, solo si suma exactamente lo que el pago saldó. */
+/** La porción guardada, solo si suma exactamente lo que el pago asienta. */
 export function readRecognizedSale(
   gateway_response: unknown,
   settled: number,
@@ -243,13 +282,9 @@ export function readRecognizedSale(
     RECOGNIZED_SALE_KEY
   ] as PaymentSaleShare | undefined;
   if (!sale) return null;
-  const total =
-    toCents(sale.subtotal_amount) -
-    toCents(sale.discount_amount) +
-    toCents(sale.tax_amount) +
-    toCents(sale.shipping_amount) +
-    toCents(sale.tip_amount);
-  return total === toCents(settled) ? sale : null;
+  return saleShareMatches(sale, bookedPaymentAmount(gateway_response, settled))
+    ? sale
+    : null;
 }
 
 /**

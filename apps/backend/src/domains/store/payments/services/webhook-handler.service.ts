@@ -14,6 +14,7 @@ import {
   Prisma,
   order_channel_enum,
   order_delivery_type_enum,
+  payments_state_enum,
 } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import * as crypto from 'crypto';
@@ -31,10 +32,19 @@ import {
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
 import {
+  bookedPaymentAmount,
   readRecognizedSale,
   resolvePaymentReceivedSaleFields,
+  saleShareMatches,
+  withOverpaidSale,
   withRecognizedSale,
 } from '../utils/payment-sale-share.util';
+import {
+  GATEWAY_TABLE_PAYMENT_EVENT,
+  type GatewayTablePaymentEvent,
+} from '../../tables/gateway-table-payment.event';
+import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
+import { getSettledOrderAmount } from './payment-validator.service';
 import { syncOrderBalanceFromPayments } from '../utils/order-balance-sync.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
@@ -53,6 +63,8 @@ interface WebhookPaymentTransition {
    * after the claim): the admin must be told.
    */
   staleReopenClaim?: boolean;
+  /** QUI-1343 — approved gateway payment of a table check. */
+  tablePayment?: GatewayTablePaymentEvent;
 }
 
 /** A reopen claim older than this, with the order still cancelled, is considered abandoned. */
@@ -71,6 +83,13 @@ const PAYMENT_TERMINAL_STATES = [
 
 // Order states from which we can still transition to paid/cancelled.
 const ORDER_OPEN_STATES = ['created', 'pending_payment', 'processing'] as const;
+
+/**
+ * QUI-1343 — table orders whose balance nobody else writes when an online
+ * payment lands: the open check, and the ones left unpaid after voiding a
+ * charge. `pending_payment` and `processing` go through `confirmPayment`.
+ */
+const TABLE_CHECK_UNPAID_STATES = ['draft', 'created', 'shipped', 'delivered'] as const;
 
 @Injectable()
 export class WebhookHandlerService {
@@ -369,20 +388,41 @@ export class WebhookHandlerService {
           ...(gatewayResponse && typeof gatewayResponse === 'object' ? gatewayResponse : { gateway_event: gatewayResponse }),
           financial_request: (prior as any)?.financial_request,
         } : gatewayResponse;
-        const chargedAmount = approved && !posReservedPayment
-          ? await this.tableAmountToCorrect(tx, order.store_id, payment, options?.chargedAmount)
+        const tableSession = approved && !payment.financial_account_id
+          ? await tx.table_sessions.findFirst({
+              where: { store_id: order.store_id, order_id: payment.order_id },
+              orderBy: { id: 'desc' },
+              select: { id: true },
+            })
           : null;
+        const chargedAmount = tableSession && !posReservedPayment
+          ? this.tableAmountToCorrect(payment, options?.chargedAmount)
+          : null;
+        const receivedAmount = chargedAmount ?? Number(payment.amount);
+        const exceededBalance = tableSession != null && !lateApproval
+          ? await this.exceededTableBalance(tx, payment, receivedAmount) : null;
+        const tableOverpaid = exceededBalance != null;
+        const finalResponse = tableOverpaid ? {
+          ...(response && typeof response === 'object' && !Array.isArray(response) ? response : { gateway_event: response }),
+          reconciliation_required: true,
+          reconciliation_reason: 'table_overpaid',
+        } : response;
         const cas = await tx.payments.updateMany({
           where: { id: payment.id, order_id: order.id,
             state: lateApproval ? payment.state : { notIn: [...PAYMENT_TERMINAL_STATES] } },
-          data: { state: status, gateway_response: response, updated_at: new Date(),
+          data: { state: status, gateway_response: finalResponse, updated_at: new Date(),
             ...(approved ? { paid_at: new Date() } : {}), ...(options?.extraUpdate ?? {}),
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
         if (cas.count === 0) return base;
-        if (approved && !lateApproval && locked.state === 'draft') {
-          await this.settleOpenTableCheck(tx, order.store_id,
-            chargedAmount != null ? { ...payment, amount: chargedAmount } : payment, response);
+        let bookedAmount = receivedAmount;
+        if (exceededBalance != null) {
+          bookedAmount = await this.recognizeOwedPart(tx, payment, exceededBalance, receivedAmount, finalResponse);
+          // The money did enter: the order shows it, so it can be refunded.
+          await syncOrderBalanceFromPayments(tx, order.id);
+        } else if (tableSession && !lateApproval && order.payment_form !== '2' &&
+            (TABLE_CHECK_UNPAID_STATES as readonly string[]).includes(locked.state)) {
+          await this.settleOpenTableCheck(tx, { ...payment, amount: receivedAmount }, response);
         }
         if (posReservedPayment && ['failed', 'cancelled'].includes(status)) {
           // An adopted table/order was promoted before this attempt. A declined
@@ -394,6 +434,14 @@ export class WebhookHandlerService {
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
           posReservedPayment, reopenClaimed,
+          ...(tableSession && !lateApproval ? { tablePayment: {
+            store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
+            table_session_id: tableSession.id, payment_id: payment.id,
+            amount: receivedAmount, overpaid: tableOverpaid,
+            overpaid_amount: exceededBalance != null
+              ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0,
+            unbooked_amount: Math.round((receivedAmount - bookedAmount) * 100) / 100,
+          } } : {}),
           shouldConfirmOrder: approved && !lateApproval &&
             ['pending_payment', 'processing'].includes(locked.state) &&
             await this.isOrderFullyPaid(tx, payment.order_id) };
@@ -407,8 +455,15 @@ export class WebhookHandlerService {
     const moneyEntersSale = result.transitioned && approved && (!result.reconciliationRequired || reopened);
     // Money is recorded independently from delivery. An approval after a local
     // cancellation needs reconciliation, NOT the regular sale-revenue event.
-    if (moneyEntersSale && result.paymentId) {
+    // QUI-1343 — of a payment above what the table owed, only the owed part is
+    // booked: the rest of the sale is already booked by the other payment.
+    const nothingToBook = result.tablePayment != null &&
+      result.tablePayment.unbooked_amount >= result.tablePayment.amount;
+    if (moneyEntersSale && result.paymentId && !nothingToBook) {
       await this.emitPaymentReceivedAccounting(result.paymentId);
+    }
+    if (result.tablePayment) {
+      this.eventEmitter.emit(GATEWAY_TABLE_PAYMENT_EVENT, result.tablePayment);
     }
     if (result.orderId && (result.shouldConfirmOrder ||
         (reopened && await this.isOrderFullyPaid(this.prisma.withoutScope() as unknown as Prisma.TransactionClient, result.orderId)))) {
@@ -438,19 +493,12 @@ export class WebhookHandlerService {
    * paying it. The money that counts is what the gateway charged: returns it
    * when the payment row says something else, or null when nothing changes.
    */
-  private async tableAmountToCorrect(
-    tx: Prisma.TransactionClient,
-    storeId: number,
-    payment: { id: number; order_id: number; amount: unknown; financial_account_id?: number | null },
+  private tableAmountToCorrect(
+    payment: { id: number; amount: unknown },
     charged: number | undefined,
-  ): Promise<number | null> {
-    if (charged == null || !(charged > 0) || payment.financial_account_id) return null;
+  ): number | null {
+    if (charged == null || !(charged > 0)) return null;
     if (Math.round(charged * 100) === Math.round(Number(payment.amount) * 100)) return null;
-    const session = await tx.table_sessions.findFirst({
-      where: { store_id: storeId, order_id: payment.order_id },
-      select: { id: true },
-    });
-    if (!session) return null;
     this.logger.warn(
       `Payment ${payment.id}: the gateway charged ${charged}, the row had ${Number(payment.amount)}; recording what was charged`,
     );
@@ -458,23 +506,80 @@ export class WebhookHandlerService {
   }
 
   /**
-   * QUI-1343 — a gateway payment leaves the table check open (`draft`), so the
-   * check may still grow. Under the same order lock: keep what THIS payment
+   * QUI-1343 — the check may have been paid some other way (cash, another
+   * diner's online payment) while this one was in progress at the gateway.
+   * Returns what the check owed when the payment exceeds it, or null when it
+   * fits. The caller holds the order lock. Credit orders are left out: their
+   * payments are not all in `payments`.
+   */
+  private async exceededTableBalance(
+    tx: Prisma.TransactionClient,
+    payment: { id: number; order_id: number },
+    amount: number,
+  ): Promise<number | null> {
+    const order = await tx.orders.findUnique({
+      where: { id: payment.order_id },
+      select: { grand_total: true, payment_form: true },
+    });
+    if (!order || order.payment_form === '2') return null;
+    const others = await tx.payments.findMany({
+      where: {
+        order_id: payment.order_id,
+        id: { not: payment.id },
+        state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+      },
+      select: { state: true, amount: true, withheld_amount: true },
+    });
+    const owed = Math.max(
+      Number(order.grand_total ?? 0) - getSettledOrderAmount({ payments: others }).toNumber(),
+      0,
+    );
+    if (amount <= owed + 0.01) return null;
+    this.logger.warn(
+      `Payment ${payment.id}: received ${amount} but table order ${payment.order_id} only owed ${owed}; marked for reconciliation`,
+    );
+    return Math.round(owed * 100) / 100;
+  }
+
+  /**
+   * QUI-1343 — of a payment above the balance, keeps the sale of the part that
+   * was owed. Returns what will be booked: 0 when nothing was owed or when the
+   * share does not add up (booking the order totals would repeat the sale).
+   */
+  private async recognizeOwedPart(
+    tx: Prisma.TransactionClient,
+    payment: { id: number; order_id: number },
+    owed: number,
+    received: number,
+    response: unknown,
+  ): Promise<number> {
+    if (!(owed > 0)) return 0;
+    const sale = await resolvePaymentReceivedSaleFields(tx, {
+      order_id: payment.order_id,
+      payment_id: payment.id,
+      amount: owed,
+    });
+    if (!saleShareMatches(sale, owed)) return 0;
+    await tx.payments.update({
+      where: { id: payment.id },
+      data: {
+        gateway_response: withOverpaidSale(response, sale, Math.round((received - owed) * 100) / 100),
+      },
+    });
+    return owed;
+  }
+
+  /**
+   * QUI-1343 — a gateway payment leaves the table check open, so the check may
+   * still grow. Under the same order lock: keep what THIS payment
    * recognizes, so a later balance only recognizes what is missing, and write
    * the balance, so the order never shows a debt that was already paid.
    */
   private async settleOpenTableCheck(
     tx: Prisma.TransactionClient,
-    storeId: number,
-    payment: { id: number; order_id: number; amount: unknown; financial_account_id?: number | null },
+    payment: { id: number; order_id: number; amount: unknown },
     response: unknown,
   ): Promise<void> {
-    if (payment.financial_account_id) return;
-    const session = await tx.table_sessions.findFirst({
-      where: { store_id: storeId, order_id: payment.order_id },
-      select: { id: true },
-    });
-    if (!session) return;
     const sale = await resolvePaymentReceivedSaleFields(tx, {
       order_id: payment.order_id,
       payment_id: payment.id,
@@ -864,6 +969,7 @@ export class WebhookHandlerService {
       // QUI-1343 — a table check already stored, under the order lock, what this
       // payment recognizes: the entry must say exactly the same.
       const recognized = readRecognizedSale(payment.gateway_response, Number(payment.amount));
+      const booked = bookedPaymentAmount(payment.gateway_response, Number(payment.amount));
       const saleShare = recognized
         ? {
             ...recognized,
@@ -907,7 +1013,8 @@ export class WebhookHandlerService {
         organization_id: order.stores?.organization_id,
         order_id: order.id,
         order_number: order.order_number,
-        amount: Number(payment.amount),
+        amount: booked,
+        ...(booked !== Number(payment.amount) ? { received_amount: Number(payment.amount) } : {}),
         subtotal_amount: saleShare?.subtotal_amount ?? Number(order.subtotal_amount || 0),
         tax_amount: saleShare?.tax_amount ?? sale_tax.tax_amount,
         shipping_amount: saleShare?.shipping_amount ?? sale_tax.shipping_amount,
