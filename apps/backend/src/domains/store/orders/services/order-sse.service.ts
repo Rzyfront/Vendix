@@ -121,6 +121,7 @@ export class OrderSseService {
   @OnEvent('installment_payment.received')
   @OnEvent('order.paid')
   @OnEvent('refund.completed')
+  @OnEvent('payment.voided')
   @OnEvent(ORDER_BALANCE_CHANGED_EVENT)
   @OnEvent(ORDER_PAYMENTS_CHANGED_EVENT)
   onOrderBalanceChanged(payload: OrderListUpdatePayload): void {

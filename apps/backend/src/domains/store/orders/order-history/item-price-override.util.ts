@@ -159,6 +159,8 @@ export async function recordItemPriceOverrides(
     organizationId?: number | null;
     origin: 'pos' | 'order_api' | 'order_items_update' | 'order_editor' | 'service_station';
     items: PriceOverrideLine[] | null | undefined;
+    /** Edición de una orden existente: sus líneas de antes y quién la edita. */
+    edit?: { previousItems: PriceOverrideLine[]; actorUserId?: number | null };
   },
 ): Promise<void> {
   if (!history || !(input.items ?? []).some(hasPriceOverride)) return;
@@ -197,9 +199,31 @@ export async function recordItemPriceOverrides(
     alreadyRecorded.set(key, (alreadyRecorded.get(key) ?? 0) + 1);
   }
 
+  // El precio ya venía cambiado y quien edita escribió otro motivo: ese evento
+  // es suyo. La línea conserva a quien cambió el precio.
+  const previousPool = (input.edit?.previousItems ?? []).filter(hasPriceOverride);
+  const lineKey = (line: PriceOverrideLine, reason: string | null) =>
+    keyOf(line.product_id, line.product_variant_id, money(line.final_unit_price), reason);
+  const reasonEditedByActor = (line: PriceOverrideLine, reason: string | null) => {
+    if (reason === null || input.edit?.actorUserId == null) return false;
+    const same = previousPool.findIndex(
+      (prev) => lineKey(prev, overrideReason(prev)) === lineKey(line, reason),
+    );
+    if (same >= 0) {
+      previousPool.splice(same, 1);
+      return false;
+    }
+    return (input.edit.previousItems ?? []).some(
+      (prev) => hasPriceOverride(prev) && lineKey(prev, null) === lineKey(line, null),
+    );
+  };
+
   for (const line of lines) {
     const charged = money(line.final_unit_price);
     const reason = overrideReason(line);
+    const actorUserId = reasonEditedByActor(line, reason)
+      ? input.edit!.actorUserId
+      : line.price_overridden_by_user_id;
     const key = keyOf(line.product_id, line.product_variant_id, charged, reason);
     const pending = alreadyRecorded.get(key) ?? 0;
     if (pending > 0) {
@@ -211,8 +235,8 @@ export async function recordItemPriceOverrides(
       storeId: input.storeId,
       organizationId: input.organizationId ?? null,
       type: 'item_price_overridden',
-      actorUserId: line.price_overridden_by_user_id,
-      actorUnknown: line.price_overridden_by_user_id == null,
+      actorUserId,
+      actorUnknown: actorUserId == null,
       orderItemId: line.id,
       amount: charged,
       payload: {

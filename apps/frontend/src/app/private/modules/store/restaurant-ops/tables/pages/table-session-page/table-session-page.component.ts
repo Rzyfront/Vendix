@@ -1136,8 +1136,11 @@ export class TableSessionPageComponent implements OnInit {
     return item.inventory_consumed_at_fire || this.kitchenStatusFor(item) != null;
   }
 
-  /** QUI-1210: the account is charged (paid or with a settled payment): lines are refunded from the order detail. */
-  readonly isAccountCharged = computed(() => this.isPaid() || !!this.session()?.order?.has_settled_payment);
+  /**
+   * QUI-1210: the account is charged: lines are refunded from the order detail. Live payments decide, as in the
+   * server: `paid_at` outlives a voided charge and only counts when the payments are unknown.
+   */
+  readonly isAccountCharged = computed(() => this.session()?.order?.has_settled_payment ?? this.isPaid());
 
   readonly chargedLineText = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
   readonly firedOrDeliveredLineText = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
