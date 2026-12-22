@@ -16,7 +16,10 @@ export interface FiscalConfigChecklistItem {
   label: string;
   complete: boolean;
   detail: string;
-  /** Semantic navigation key — the frontend maps it to a concrete route. */
+  /**
+   * Semantic navigation key — the frontend maps it to a concrete route. Empty
+   * when the merchant has nothing to do: the item is shown as a plain notice.
+   */
   link_hint: string;
   /**
    * Severity of the requirement:
@@ -279,11 +282,13 @@ export class FiscalConfigChecklistService {
         detail: !uvt
           ? `No hay valor UVT registrado para ${currentYear}`
           : uvt.is_fallback
-            ? `Falta la UVT ${currentYear}: se está usando la de ${uvt.year_used} (${uvt.value})`
+            ? `Falta la UVT ${currentYear}: se está usando la de ${uvt.year_used} (${uvt.value}). Vendix la carga para todas las tiendas; no tienes que registrarla.`
             : `UVT ${currentYear}: ${uvt.value}${uvt.source === 'official' ? ' (valor oficial DIAN)' : ' (valor propio de la organización)'}`,
-        link_hint: 'fiscal/uvt',
+        // Con la del año anterior en uso es solo un aviso: invitar a registrarla
+        // dejaría un valor propio provisional que después taparía al oficial.
+        link_hint: uvt?.is_fallback ? '' : 'fiscal/uvt',
         severity: 'required',
-        action: this.actionFor(uvtComplete, 'Registrar UVT', 'fiscal/uvt'),
+        action: this.actionFor(uvt !== null, 'Registrar UVT', 'fiscal/uvt'),
       },
       this.conditionalItem({
         key: 'payroll_config',

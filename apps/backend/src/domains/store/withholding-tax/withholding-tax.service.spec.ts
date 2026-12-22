@@ -439,6 +439,53 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     });
   });
 
+  it('QUI-1207: con un NIT por tienda, guardar o quitar el valor propio alcanza las filas de todas las tiendas', async () => {
+    const other_org = { id: 9, organization_id: 7, accounting_entity_id: null, year: 2026, value_cop: 70000 };
+    let rows: any[] = [
+      { id: 1, organization_id: 1, accounting_entity_id: 11, year: 2026, value_cop: 61000 },
+      other_org,
+    ];
+    const matches = (row: any, where: any) =>
+      Object.entries(where).every(([key, value]) => row[key] === value);
+    const base = {
+      uvt_values: {
+        updateMany: async ({ where, data }: any) => {
+          rows = rows.map((row) => (matches(row, where) ? { ...row, ...data } : row));
+        },
+        findFirst: async ({ where }: any) => rows.find((row) => matches(row, where)) ?? null,
+        create: async ({ data }: any) => {
+          rows.push({ id: rows.length + 10, ...data });
+          return data;
+        },
+        deleteMany: async ({ where }: any) => {
+          const before = rows.length;
+          rows = rows.filter((row) => !matches(row, where));
+          return { count: before - rows.length };
+        },
+      },
+    };
+    const spy = jest.spyOn(mock_prisma, 'withoutScope').mockReturnValue(base);
+    try {
+      await inContext(() => service.createUvt({ year: 2026, value_cop: 60000 }));
+      expect(
+        rows
+          .filter((row) => row.organization_id === 1)
+          .map((row) => [row.accounting_entity_id, Number(row.value_cop)]),
+      ).toEqual([
+        [11, 60000],
+        [null, 60000],
+      ]);
+
+      await expect(inContext(() => service.removeUvt(2026))).resolves.toEqual({
+        year: 2026,
+        removed: 2,
+      });
+      expect(rows).toEqual([other_org]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('QUI-1207: aplicar retención a un documento de 2025 usa la UVT 2025', async () => {
     const calculateWithholding = jest.fn().mockResolvedValue({ applies: false });
     const prisma: any = {

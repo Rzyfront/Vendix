@@ -127,8 +127,11 @@ describe('FiscalConfigChecklistService', () => {
 
     expect(uvt.complete).toBe(false);
     expect(uvt.detail).toBe(
-      `Falta la UVT ${year}: se está usando la de ${year - 1} (49799)`,
+      `Falta la UVT ${year}: se está usando la de ${year - 1} (49799). Vendix la carga para todas las tiendas; no tienes que registrarla.`,
     );
+    // Solo aviso: sin botón que invite a crear un valor propio.
+    expect(uvt.action).toBeUndefined();
+    expect(uvt.link_hint).toBe('');
   });
 
   it('computes a partial percentage when sources are missing', async () => {
@@ -159,6 +162,7 @@ describe('FiscalConfigChecklistService', () => {
     expect(byKey.dian_config.complete).toBe(false);
     expect(byKey.accounting_mappings.complete).toBe(false);
     expect(byKey.uvt_current_year.complete).toBe(false);
+    expect(byKey.uvt_current_year.action?.label).toBe('Registrar UVT');
     // 6 of 10 complete
     expect(result.completion_pct).toBe(60);
   });

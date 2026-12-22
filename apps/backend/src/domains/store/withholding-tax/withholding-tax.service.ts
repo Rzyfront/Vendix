@@ -440,23 +440,26 @@ export class WithholdingTaxService {
 
   /**
    * Sobrescribe la UVT de un año para TODA la organización (fila general, sin
-   * entidad contable). Las filas del mismo año que ya ve este contexto se
-   * alinean, para que todos los cálculos lean el mismo valor.
+   * entidad contable). Las filas del mismo año de cualquier entidad contable se
+   * alinean: con un NIT por tienda, el cliente con alcance no ve las de las
+   * otras tiendas y esas seguirían calculando con el valor viejo. Por eso va
+   * sin alcance y con `organization_id` explícito.
    */
   async createUvt(data: { year: number; value_cop: number }) {
     const organization_id = RequestContextService.getContext()!.organization_id!;
     const value_cop = new Prisma.Decimal(data.value_cop);
+    const client = this.prisma.withoutScope();
 
-    await this.prisma.uvt_values.updateMany({
+    await client.uvt_values.updateMany({
       where: { organization_id, year: data.year },
       data: { value_cop, updated_at: new Date() },
     });
-    const general = await this.prisma.uvt_values.findFirst({
+    const general = await client.uvt_values.findFirst({
       where: { organization_id, accounting_entity_id: null, year: data.year },
     });
     return (
       general ??
-      this.prisma.uvt_values.create({
+      client.uvt_values.create({
         data: {
           organization_id,
           accounting_entity_id: null,
@@ -467,10 +470,13 @@ export class WithholdingTaxService {
     );
   }
 
-  /** Quita la sobrescritura del año: la organización vuelve a heredar la oficial. */
+  /**
+   * Quita la sobrescritura del año en toda la organización (todas sus entidades
+   * contables, ver `createUvt`): vuelve a heredar la oficial.
+   */
   async removeUvt(year: number) {
     const organization_id = RequestContextService.getContext()!.organization_id!;
-    const { count } = await this.prisma.uvt_values.deleteMany({
+    const { count } = await this.prisma.withoutScope().uvt_values.deleteMany({
       where: { organization_id, year },
     });
     return { year, removed: count };
