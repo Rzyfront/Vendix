@@ -973,6 +973,8 @@ jobs:
           --progress=false
           --include='**/core/app-update/*.spec.ts'
           --include='**/shared/components/update-notice/update-notice.component.spec.ts'
+          --include='**/invoice-sections/invoice-section-aiu.component.spec.ts'
+          --include='**/invoice-sections/invoice-section-aiu.logic.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
