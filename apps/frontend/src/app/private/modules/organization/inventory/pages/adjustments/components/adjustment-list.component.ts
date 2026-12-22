@@ -6,9 +6,8 @@ import {
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   TableAction,
@@ -45,8 +44,7 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
   standalone: true,
   imports: [
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -54,38 +52,18 @@ const STATUS_LABELS: Record<OrgAdjustmentStatus, string> = {
   template: `
     <div class="md:space-y-4">
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Ajustes ({{ paginationData().total || rows().length }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar ajuste..."
-                [debounceTime]="300"
-                (searchChange)="onSearchChange($event)"
-              />
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues"
-                [actions]="dropdownActions()"
-                [isLoading]="isLoading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onClearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Ajustes"
+          placeholder="Buscar ajuste..."
+          (searchChange)="onSearchChange($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions()"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onClearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         @if (isLoading()) {
           <div class="p-4 md:p-6 text-center">

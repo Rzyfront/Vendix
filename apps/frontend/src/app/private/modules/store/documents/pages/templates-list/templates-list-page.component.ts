@@ -4,7 +4,7 @@ import { Router } from '@angular/router';
 import {
   CardComponent,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -38,7 +38,7 @@ const STATUS_TEXT = { draft: 'Borrador', published: 'Publicada', archived: 'Arch
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
   ],
@@ -73,20 +73,15 @@ const STATUS_TEXT = { draft: 'Borrador', published: 'Publicada', archived: 'Arch
       </div>
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div class="px-2 py-1.5 md:px-6 md:py-4 md:border-b md:border-border">
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Plantillas ({{ rows().length }})
-            </h2>
-            <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-              size="sm"
-              placeholder="Buscar plantilla..."
-              [debounceTime]="300"
-              (searchChange)="onSearch($event)"
-            />
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Plantillas"
+          [total]="rows().length"
+          itemsName="plantillas"
+          placeholder="Buscar plantilla..."
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
+        />
 
         @if (loading()) {
           <div class="p-4 text-center md:p-6">

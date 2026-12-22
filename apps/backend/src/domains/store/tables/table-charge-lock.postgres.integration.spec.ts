@@ -376,6 +376,47 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
     webhookEvents.emit.mockClear();
   });
 
+  it.each([
+    ['sin volver a cobrar', 'created', 0, TOTAL, { late: 'charge_voided', overpaid: false, overpaid_amount: 0 }],
+    ['y la caja ya cobró de nuevo', 'processing', TOTAL, 2 * TOTAL, { late: 'charge_voided', overpaid: true, overpaid_amount: TOTAL }],
+    ['con la orden cancelada', 'cancelled', 0, 0, { late: 'order_closed', overpaid: false, overpaid_amount: 0 }],
+  ])('el pago en línea se anuló con el cobro y Wompi lo aprueba después, %s: saldo real, aviso una sola vez y sin asiento', async (_case, state, paid, totalPaid, notice) => {
+    const check = await openCheck();
+    const reference = `vendix_${storeId}_${check.orderId}_anulado`;
+    const voided = await db.payments.create({
+      data: {
+        order_id: check.orderId, amount: TOTAL, state: 'cancelled',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    if (paid > 0) await addPayment(check.orderId, paid, 'succeeded');
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: state as any, total_paid: paid, remaining_balance: TOTAL - paid },
+    });
+    webhookEvents.emit.mockClear();
+    const approve = () => webhook.applyWompiTransaction({
+      id: `w-${run}-${state}`, status: 'APPROVED', reference, amount_in_cents: TOTAL * 100,
+    });
+    await approve();
+    await approve();
+
+    const late = await db.payments.findUniqueOrThrow({ where: { id: voided.id } });
+    expect(late.state).toBe('succeeded');
+    expect(late.gateway_response).toMatchObject({
+      reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation',
+    });
+    const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+    expect([order.state, Number(order.total_paid), Number(order.remaining_balance)])
+      .toEqual([state, totalPaid, state === 'cancelled' ? TOTAL : 0]);
+    const notices = webhookEvents.emit.mock.calls.filter(([name]) => name === 'table.gateway_payment_settled');
+    expect(notices).toEqual([[expect.any(String), expect.objectContaining({
+      payment_id: late.id, table_session_id: check.sessionId, amount: TOTAL, unbooked_amount: TOTAL, ...notice,
+    })]]);
+    expect(webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received')).toHaveLength(0);
+    webhookEvents.emit.mockClear();
+  });
+
   it.each(['created', 'delivered'])('cobro anulado (orden en %s) y pago en línea en dos partes: saldo real y asientos que suman la venta', async (state) => {
     const check = await openCheck();
     await db.payments.create({

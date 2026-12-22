@@ -399,9 +399,15 @@ export class WebhookHandlerService {
           ? this.tableAmountToCorrect(payment, options?.chargedAmount)
           : null;
         const receivedAmount = chargedAmount ?? Number(payment.amount);
-        const exceededBalance = tableSession != null && !lateApproval
+        const orderClosed = ['cancelled', 'refunded'].includes(locked.state);
+        // QUI-1343 — money that enters now, after its charge was voided. A
+        // replayed approval of money already received announces nothing.
+        const lateTableMoney = tableSession != null && lateApproval &&
+          !(MONEY_RECEIVED_PAYMENT_STATES as readonly string[]).includes(payment.state);
+        const exceededBalance = tableSession != null &&
+          (!lateApproval || (lateTableMoney && !orderClosed))
           ? await this.exceededTableBalance(tx, payment, receivedAmount) : null;
-        const tableOverpaid = exceededBalance != null;
+        const tableOverpaid = exceededBalance != null && !lateApproval;
         const finalResponse = tableOverpaid ? {
           ...(response && typeof response === 'object' && !Array.isArray(response) ? response : { gateway_event: response }),
           reconciliation_required: true,
@@ -415,8 +421,15 @@ export class WebhookHandlerService {
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
         if (cas.count === 0) return base;
-        let bookedAmount = receivedAmount;
-        if (exceededBalance != null) {
+        // A late approval is never booked: finance reconciles it by hand.
+        let bookedAmount = lateTableMoney ? 0 : receivedAmount;
+        if (lateTableMoney) {
+          // Credit orders keep abonos outside `payments`, and a closed order
+          // keeps the balance its cancellation left.
+          if (!orderClosed && order.payment_form !== '2') {
+            await syncOrderBalanceFromPayments(tx, order.id);
+          }
+        } else if (tableOverpaid) {
           bookedAmount = await this.recognizeOwedPart(tx, payment, exceededBalance, receivedAmount, finalResponse);
           // The money did enter: the order shows it, so it can be refunded.
           await syncOrderBalanceFromPayments(tx, order.id);
@@ -434,10 +447,11 @@ export class WebhookHandlerService {
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
           posReservedPayment, reopenClaimed,
-          ...(tableSession && !lateApproval ? { tablePayment: {
+          ...(tableSession && (!lateApproval || lateTableMoney) ? { tablePayment: {
             store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
             table_session_id: tableSession.id, payment_id: payment.id,
-            amount: receivedAmount, overpaid: tableOverpaid,
+            amount: receivedAmount, overpaid: exceededBalance != null,
+            ...(lateTableMoney ? { late: orderClosed ? 'order_closed' as const : 'charge_voided' as const } : {}),
             overpaid_amount: exceededBalance != null
               ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0,
             unbooked_amount: Math.round((receivedAmount - bookedAmount) * 100) / 100,
@@ -457,12 +471,13 @@ export class WebhookHandlerService {
     // cancellation needs reconciliation, NOT the regular sale-revenue event.
     // QUI-1343 — of a payment above what the table owed, only the owed part is
     // booked: the rest of the sale is already booked by the other payment.
-    const nothingToBook = result.tablePayment != null &&
+    const nothingToBook = !reopened && result.tablePayment != null &&
       result.tablePayment.unbooked_amount >= result.tablePayment.amount;
     if (moneyEntersSale && result.paymentId && !nothingToBook) {
       await this.emitPaymentReceivedAccounting(result.paymentId);
     }
-    if (result.tablePayment) {
+    // A reopened order follows the normal paid flow: nothing to reconcile.
+    if (result.tablePayment && !reopened) {
       this.eventEmitter.emit(GATEWAY_TABLE_PAYMENT_EVENT, result.tablePayment);
     }
     if (result.orderId && (result.shouldConfirmOrder ||
@@ -930,7 +945,8 @@ export class WebhookHandlerService {
       // impuesto para que `buildTaxBreakdown` pueda armar la compuerta de
       // detección de `AutoEntryService.resolveTaxLines`.
       const orderItemsWithTaxes = await client.order_items.findMany({
-        where: { order_id: order.id },
+        // Cancelled lines keep their tax rows, but the order totals exclude them.
+        where: { order_id: order.id, cancelled_at: null },
         select: {
           total_price: true,
           // Descuento de orden: ver `buildOrderSaleTaxPayload`.

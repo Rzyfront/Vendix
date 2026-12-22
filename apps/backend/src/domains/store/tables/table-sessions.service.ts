@@ -4521,7 +4521,8 @@ export class TableSessionsService {
   /**
    * QUI-1343 — an online payment entered through the gateway webhook, with no
    * diner back on the page: refresh the open table screens. If it exceeds what
-   * the table owed (it was charged another way meanwhile), tell the staff.
+   * the table owed (it was charged another way meanwhile), or it was approved
+   * after its charge was voided, tell the staff.
    * Never throws: the payment is already committed.
    */
   @OnEvent(GATEWAY_TABLE_PAYMENT_EVENT)
@@ -4540,20 +4541,28 @@ export class TableSessionsService {
         },
         created_at: new Date().toISOString(),
       });
-      if (!event.overpaid) return;
+      if (!event.overpaid && !event.late) return;
       const order = event.order_number ? `la orden ${event.order_number}` : `la orden #${event.order_id}`;
+      const surplus = event.overpaid
+        ? ` y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra.`
+        : '.';
+      const detail = event.late === 'order_closed'
+        ? ', que ya estaba cancelada o reembolsada. Revisa si hay que devolverlo.'
+        : event.late
+          ? `, después de anularse o rechazarse ese cobro${surplus}`
+          : surplus;
       await this.notificationsService.createAndBroadcast(
         event.store_id,
         'table_payment_confirmed',
-        'Pago en línea de más en una mesa',
-        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order} y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra. En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
+        event.late ? 'Pago en línea tardío en una mesa' : 'Pago en línea de más en una mesa',
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}${detail} En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
         {
           route: `/admin/orders/sales/${event.order_id}`,
           order_id: event.order_id,
           table_session_id: event.table_session_id,
           payment_id: event.payment_id,
           amount: event.amount,
-          reason: 'table_overpaid',
+          reason: event.late ? 'table_late_approval' : 'table_overpaid',
         },
       );
     } catch (error) {

@@ -8,7 +8,6 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { Observable } from 'rxjs';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -27,13 +26,12 @@ import {
 } from '../../state/selectors/invoicing.selectors';
 
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -97,9 +95,7 @@ const INVOICE_STATUS_COLORS: Record<string, string> = {
   selector: 'app-invoice-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

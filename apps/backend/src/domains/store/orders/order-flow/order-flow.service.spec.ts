@@ -1066,6 +1066,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
   let service: OrderFlowService;
   let prismaMock: any;
   let projectTablePayment: jest.Mock;
+  let emitSessionPaid: jest.Mock;
 
   const buildOrder = () => ({
     id: 1,
@@ -1085,6 +1086,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
 
   beforeEach(() => {
     projectTablePayment = jest.fn().mockResolvedValue(null);
+    emitSessionPaid = jest.fn();
     prismaMock = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1150,7 +1152,7 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
       { logCustom: jest.fn().mockResolvedValue(undefined) } as any,
       undefined,
       undefined,
-      { get: jest.fn(() => ({ projectOrderPaymentToTableSession: projectTablePayment })) } as any,
+      { get: jest.fn(() => ({ projectOrderPaymentToTableSession: projectTablePayment, emitSessionPaid })) } as any,
     );
 
     // Aísla la rama: métodos privados/colaboradores reducidos a stubs.
@@ -1202,6 +1204,21 @@ describe('OrderFlowService — compensación de pago POS cuando el finish bloque
     expect(prismaMock.payments.create).toHaveBeenCalledTimes(1);
     expect(prismaMock.payments.update).not.toHaveBeenCalled();
     expect(projectTablePayment).toHaveBeenCalledWith(1, 999);
+    expect(emitSessionPaid).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ya estaba marcada como pagada: avisa', true, 1],
+    ['se marca ahora: el aviso lo da la proyección', false, 0],
+  ])('QUI-1343: cobrar desde el detalle una mesa que %s', async (_case, alreadyPaid, emitted) => {
+    jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: 1, state: 'finished' });
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(4);
+    projectTablePayment.mockResolvedValue({ sessionId: 77, alreadyPaid, emitAfterCommit: jest.fn() });
+
+    await service.payOrder(1, DTO);
+
+    expect(emitSessionPaid).toHaveBeenCalledTimes(emitted);
+    if (emitted) expect(emitSessionPaid).toHaveBeenCalledWith(4, 77, 1, 999);
   });
 
   it('anonymous order: a store without the key reads the default (allowed), like the rest of the panel', async () => {

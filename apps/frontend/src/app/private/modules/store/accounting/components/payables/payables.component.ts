@@ -6,7 +6,6 @@ import {Component,
   DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
-import { FormsModule } from '@angular/forms';
 
 
 import { CarteraService } from '../../services/cartera.service';
@@ -24,9 +23,8 @@ import { PayableDetailModalComponent } from './payable-detail-modal.component';
 import {
   CardComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
-  OptionsDropdownComponent,
   PaginationComponent,
   EmptyStateComponent,
   DialogService,
@@ -44,14 +42,12 @@ import type {
   selector: 'vendix-payables',
   standalone: true,
   imports: [
-    FormsModule,
     PayablePaymentModalComponent,
     PayableDetailModalComponent,
     CardComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     EmptyStateComponent,
   ],

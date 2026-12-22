@@ -1,12 +1,11 @@
 import { Component, DestroyRef, computed, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { catchError, of, Subject, switchMap } from 'rxjs';
 import {
   CardComponent,
   EmptyStateComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -42,10 +41,9 @@ type MerchantRow = MerchantListItem & {
   selector: 'app-partner-merchants-page',
   standalone: true,
   imports: [
-    FormsModule,
     StickyHeaderComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
@@ -62,23 +60,16 @@ type MerchantRow = MerchantListItem & {
       />
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-header-tabs z-10 bg-background px-2 py-1.5 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
-            <h2 class="text-sm font-bold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-              Comercios ({{ totalItems() }})
-            </h2>
-            <app-inputsearch
-              class="w-full md:w-72"
-              size="sm"
-              placeholder="Buscar por NIT o nombre"
-              [debounceTime]="300"
-              [ngModel]="search()"
-              (ngModelChange)="onSearch($event)"
-            />
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="tabs"
+          label="Comercios"
+          [total]="totalItems()"
+          itemsName="comercios"
+          placeholder="Buscar por NIT o nombre"
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [showOptions]="false"
+        />
 
         @if (!loading() && rows().length === 0) {
           <app-empty-state

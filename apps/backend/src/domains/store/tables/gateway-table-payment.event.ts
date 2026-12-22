@@ -17,4 +17,9 @@ export interface GatewayTablePaymentEvent {
   overpaid_amount: number;
   /** What did not reach accounting and must be reconciled by hand. */
   unbooked_amount: number;
+  /**
+   * The payment was approved after its charge was voided, or with the order
+   * already cancelled/refunded. None of it is booked.
+   */
+  late?: 'charge_voided' | 'order_closed';
 }

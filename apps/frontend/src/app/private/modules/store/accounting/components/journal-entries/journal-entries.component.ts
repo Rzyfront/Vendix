@@ -27,10 +27,9 @@ import { JournalEntryDetailComponent } from './journal-entry-detail/journal-entr
 import { EntrySourceLinkComponent } from './entry-source-link/entry-source-link.component';
 import {
   CardComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   StatsComponent,
   ResponsiveDataViewComponent,
-  OptionsDropdownComponent,
   PaginationComponent,
   TableColumn,
   TableAction,
@@ -53,10 +52,9 @@ interface EntryStats {
   standalone: true,
   imports: [
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     StatsComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     JournalEntryCreateComponent,
     JournalEntryDetailComponent,
@@ -123,45 +121,27 @@ interface EntryStats {
       <!-- Unified Container: Search Header + Data -->
       <app-card [responsive]="true" [padding]="false">
         <!-- Search Header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                    md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Asientos contables"
+          placeholder="Buscar asientos..."
+          (searchChange)="onSearchChange($event)"
+          [filters]="filter_configs()"
+          [filterValues]="filter_values()"
+          [actions]="dropdown_actions"
+          (filterChange)="onFilterChange($event)"
+          (actionClick)="onActionClick($event)"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                       md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Asientos Contables ({{ entries().length }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar asientos..."
-                [debounceTime]="300"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filter_configs()"
-                [filterValues]="filter_values()"
-                [actions]="dropdown_actions"
-                (filterChange)="onFilterChange($event)"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
+          <ng-container ngProjectAs="[barBelow]">
+            <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
+            <div class="mt-2">
+              <vendix-journal-entry-advanced-filters
+                scope="store"
+                [filters]="advanced_filters()"
+                (filtersChange)="onAdvancedFiltersChange($event)"
+              ></vendix-journal-entry-advanced-filters>
             </div>
-          </div>
-          <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
-          <div class="mt-2">
-            <vendix-journal-entry-advanced-filters
-              scope="store"
-              [filters]="advanced_filters()"
-              (filtersChange)="onAdvancedFiltersChange($event)"
-            ></vendix-journal-entry-advanced-filters>
-          </div>
-        </div>
+          </ng-container>
+        </app-list-search-bar>
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">

@@ -17,9 +17,8 @@ import {
   DropdownAction,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -67,8 +66,7 @@ const LOCATION_TYPE_LABELS: Record<string, string> = {
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     RouterLink,
@@ -175,40 +173,18 @@ const LOCATION_TYPE_LABELS: Record<string, string> = {
       <!-- List card -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search/header below stats on mobile -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Ubicaciones ({{ pagination().total }})
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar ubicación..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues"
-                [actions]="dropdownActions()"
-                [isLoading]="is_loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Ubicaciones"
+          placeholder="Buscar ubicación..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions()"
+          [isLoading]="is_loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Data view -->
         <div class="px-2 pb-2 pt-3 md:p-4">

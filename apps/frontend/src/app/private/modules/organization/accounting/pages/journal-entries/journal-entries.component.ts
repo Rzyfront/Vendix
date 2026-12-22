@@ -10,9 +10,9 @@ import {
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  IconComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -68,9 +68,9 @@ interface PageMeta {
     CardComponent,
     EmptyStateComponent,
     OrgJournalEntryCreateModalComponent,
-    InputsearchComponent,
+    IconComponent,
+    ListSearchBarComponent,
     JournalEntryAdvancedFiltersComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -117,61 +117,48 @@ interface PageMeta {
       </div>
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Asientos contables"
+          placeholder="Buscar número o descripción..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <div>
-              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                Asientos contables ({{ meta().total }})
-              </h2>
-              <p class="text-xs text-text-secondary md:text-sm" data-testid="journal-scope">
-                {{ scopeLabel() }}
-              </p>
-            </div>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
+          <ng-container ngProjectAs="[barEnd]">
+            @if (canCreate()) {
+              <app-button
+                [iconOnlyMobile]="true"
+                ariaLabel="Nuevo asiento"
+                variant="primary"
                 size="sm"
-                placeholder="Buscar número o descripción..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-
-              @if (canCreate()) {
-                <app-button
-                  variant="primary"
-                  size="sm"
-                  data-testid="journal-new-entry"
-                  (clicked)="createOpen.set(true)"
-                >
-                  Nuevo asiento
-                </app-button>
-              }
+                data-testid="journal-new-entry"
+                (clicked)="createOpen.set(true)"
+              >
+                <app-icon name="plus" [size]="16" slot="icon"></app-icon>
+                Nuevo asiento
+              </app-button>
+            }
+          </ng-container>
+          <ng-container ngProjectAs="[barBelow]">
+            <p class="mt-1 text-xs text-text-secondary md:text-sm" data-testid="journal-scope">
+              {{ scopeLabel() }}
+            </p>
+            <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
+            <div class="mt-2">
+              <vendix-journal-entry-advanced-filters
+                scope="organization"
+                [storeId]="establishmentStoreId()"
+                [filters]="advancedFilters()"
+                (filtersChange)="onAdvancedFiltersChange($event)"
+              ></vendix-journal-entry-advanced-filters>
             </div>
-          </div>
-          <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
-          <div class="mt-2">
-            <vendix-journal-entry-advanced-filters
-              scope="organization"
-              [storeId]="establishmentStoreId()"
-              [filters]="advancedFilters()"
-              (filtersChange)="onAdvancedFiltersChange($event)"
-            ></vendix-journal-entry-advanced-filters>
-          </div>
-        </div>
+          </ng-container>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (errorMessage()) {

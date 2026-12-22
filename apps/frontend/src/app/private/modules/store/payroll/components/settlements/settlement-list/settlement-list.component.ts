@@ -7,7 +7,6 @@ import {
   signal,
 } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 import {
   PayrollSettlement,
@@ -20,8 +19,7 @@ import {
   getSettlementStatusLabel,
 } from '../settlement-labels';
 import {
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   FilterConfig,
   FilterValues,
   DropdownAction,
@@ -37,9 +35,7 @@ import {
   selector: 'app-settlement-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
     CardComponent
