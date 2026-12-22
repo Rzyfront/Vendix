@@ -357,6 +357,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
+  ORD_EMPTIED_REFUND_PENDING_001:
+    'Esta orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  ORD_EMPTIED_MONEY_RETAINED_001:
+    'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle productos, o cancela la orden para devolverlo.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:

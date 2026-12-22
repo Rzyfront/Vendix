@@ -28,6 +28,7 @@ import {
   ModalComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import { isEmptiedOrder } from '../../utils/emptied-order.util';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -415,7 +416,11 @@ export class OrderItemsEditModalComponent {
   // ── Borrador ────────────────────────────────────────────────────────────
 
   private resetDraft(): void {
-    const items = (this.currentOrder().order_items ?? []).filter((i) => !i.cancelled_at);
+    // QUI-1311 — sin ítems activos se empieza de cero: lo reembolsado no vuelve.
+    const order = this.currentOrder();
+    const items = isEmptiedOrder(order)
+      ? []
+      : (order.order_items ?? []).filter((i) => !i.cancelled_at);
     this.draft.set(items.map((item) => this.fromExisting(item)));
     this.reason.set('');
     this.cancellationTypes.set({});

@@ -3,6 +3,7 @@ import { Order, OrderItem } from '../interfaces/order.interface';
 import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
+import { currentSaleRefunds } from '../utils/emptied-order.util';
 import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
@@ -305,7 +306,7 @@ export class OrderTicketService {
   private refundedBeyondItems(order: Order): number {
     const cents = (value: unknown) => Math.round((Number(value) || 0) * 100);
     return (
-      (order.refunds || [])
+      currentSaleRefunds(order.refunds || [], order)
         .filter((refund) => COMMITTED_REFUND_STATES.includes(refund.state))
         .reduce((sum, refund) => {
           if (isTipOnlyRefundRow(refund, order.tip_amount)) {

@@ -4609,6 +4609,13 @@
                 También se cancelarán sus citas agendadas.
               </p>
             }
+            @if (cancelRetainedMoney() > 0) {
+              <!-- QUI-1311: lo cobrado que no se ha devuelto nunca se pierde. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-retained-money">
+                Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
+                se registra su devolución al cliente por el mismo medio de pago.
+              </p>
+            }
           </div>
         </div>
 

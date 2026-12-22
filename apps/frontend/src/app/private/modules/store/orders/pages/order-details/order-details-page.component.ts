@@ -146,6 +146,7 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import { currentSaleRefunds, isEmptiedOrder, retainedOrderMoney } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
@@ -1756,7 +1757,7 @@ export class OrderDetailsPageComponent {
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return orderNetTotal(gross, this.orderRefunds());
+    return orderNetTotal(gross, currentSaleRefunds(this.orderRefunds(), this.order()));
   });
 
   /**
@@ -3120,6 +3121,19 @@ export class OrderDetailsPageComponent {
         color: 'info',
         icon: 'chef-hat',
         label: `Hay ${this.pendingKitchenItems().length + this.undeliveredKitchenItems().length} plato(s) pendientes de cocina. Entrega o cancela esos platos antes de despachar toda la orden; los productos directos se pueden entregar por separado.`,
+      } as OrderActionConfig);
+    }
+
+    // QUI-1311 — sin ítems activos la orden no se cierra sola: se explica qué
+    // puede hacer la persona con los botones de abajo.
+    if (this.isEmptied() && !order.active_financial_split_id) {
+      alerts.push({
+        id: 'emptied-order-info',
+        type: 'alert',
+        color: 'info',
+        icon: 'info',
+        label:
+          'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregarle productos y seguir usándola.',
       } as OrderActionConfig);
     }
 
@@ -5301,12 +5315,21 @@ export class OrderDetailsPageComponent {
    * de cancelación queda intacto (solo motivo).
    */
   readonly cancelKdsItems = computed<OrderItem[]>(() =>
-    (this.order()?.order_items ?? []).filter(
+    // QUI-1311 — sin ítems activos cada plato ya tuvo su decisión de insumos.
+    (this.isEmptied() ? [] : (this.order()?.order_items ?? [])).filter(
       (it) =>
         it.inventory_consumed_at_fire === true &&
         it.cancelled_at == null &&
         this.kitchenStateFor(it) != null,
     ),
+  );
+
+  /** QUI-1311 — la orden sigue abierta pero ya no tiene ítems activos. */
+  readonly isEmptied = computed(() => isEmptiedOrder(this.order()));
+
+  /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
+  readonly cancelRetainedMoney = computed(() =>
+    this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
   );
 
   /** Disparados aún en `pending`: se auto-cancelan, sin decisión. */

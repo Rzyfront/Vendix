@@ -77,9 +77,9 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
       ],
     }) as unknown as Order;
 
-  const create = () => {
+  const create = (order: Order = buildOrder()) => {
     const fixture = TestBed.createComponent(OrderItemsEditModalComponent);
-    fixture.componentRef.setInput('order', buildOrder());
+    fixture.componentRef.setInput('order', order);
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     return { fixture, component: fixture.componentInstance };
@@ -116,6 +116,18 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
         set: { template: '', imports: [] },
       })
       .compileComponents();
+  });
+
+  it('QUI-1311: sin ítems activos arranca vacío, sin ofrecer lo ya reembolsado', () => {
+    const base = buildOrder();
+    const { component } = create({
+      ...base,
+      id: 99,
+      state: 'refunded',
+      order_items: base.order_items!.map((item) => ({ ...item, refunded_qty: item.quantity })),
+    } as Order);
+    expect(component.draft()).toEqual([]);
+    expect(component.isEmpty()).toBeTrue();
   });
 
   it('only sends the edited line as update; untouched lines do not travel', () => {

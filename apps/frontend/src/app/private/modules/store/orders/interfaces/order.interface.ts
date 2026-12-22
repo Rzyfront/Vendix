@@ -41,6 +41,7 @@ export interface OrderCancellationPolicy {
     | 'ORD_CANCEL_STOCK_COMMITTED_001'
     | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     | 'ORD_CANCEL_OPEN_TABLE_001'
+    | 'ORD_EMPTIED_REFUND_PENDING_001'
     | null;
 }
 
@@ -287,6 +288,8 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    /** Pago que devolvió (null si se repartió entre varios). */
+    payment_id?: number | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
@@ -1593,6 +1596,7 @@ export interface RefundTicketResponse {
 export interface RefundRecord {
   id: number;
   order_id: number;
+  payment_id?: number | null;
   amount: number;
   subtotal_refund?: number;
   tax_refund?: number;
