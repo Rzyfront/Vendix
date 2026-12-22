@@ -130,6 +130,12 @@ jobs:
       - name: Industry Parity Audit
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && (steps.filter.outputs.backend == 'true' || steps.filter.outputs.frontend == 'true') }}
         run: bash scripts/industry-parity-audit.sh
+      # QUI-1332: versión por contenido, limpieza segura de S3 y orden del deploy (sin tocar AWS).
+      - name: App Version y limpieza del deploy
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.frontend == 'true' }}
+        run: |
+          node --test apps/frontend/scripts/app-version.test.cjs
+          node infra/cloudfront/spa-rewrite.test.cjs
 
   backend-build:
     name: Backend Build (prisma + nest)
@@ -315,6 +321,8 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
+          src/domains/auth/waiter-address-permissions.spec.ts
           src/domains/store/imports/architecture.spec.ts
           src/domains/auth/accountant-role.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
@@ -963,6 +971,8 @@ jobs:
         run: >-
           npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox
           --progress=false
+          --include='**/core/app-update/*.spec.ts'
+          --include='**/shared/components/update-notice/update-notice.component.spec.ts'
           --include='**/interceptors/auth.interceptor.spec.ts'
           --include='**/core/store/auth/auth.reducer.spec.ts'
           --include='**/core/store/notifications/notifications.effects.spec.ts'
@@ -992,6 +1002,7 @@ jobs:
           --include='**/pos/utils/register-stock-gate.util.spec.ts'
           --include='**/pos/utils/phone-format-hint.util.spec.ts'
           --include='**/pos/services/pos-cart.service.spec.ts'
+          --include='**/pos/services/pos-restaurant-integration.service.spec.ts'
           --include='**/pos/components/pos-manual-weight-modal.component.spec.ts'
           --include='**/pos/utils/manual-weigh.util.spec.ts'
           --include='**/pos/utils/line-units.util.spec.ts'
@@ -1153,6 +1164,8 @@ jobs:
           --include='**/ecommerce/components/order-detail-sheet/order-detail-sheet.component.spec.ts'
           --include='**/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts'
           --include='**/ecommerce/services/cart-line-edit.service.spec.ts'
+          --include='**/ecommerce/services/store-scroll-memory.service.spec.ts'
+          --include='**/ecommerce/pages/catalog/catalog.url-state.spec.ts'
           --include='**/ecommerce/components/guest-checkout-form/guest-checkout-form.component.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.guest-inline.spec.ts'
           --include='**/ecommerce/pages/checkout/checkout.bottom-bar.spec.ts'
@@ -1170,6 +1183,8 @@ jobs:
           --include='**/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts'
           --include='**/ecommerce/components/product-card/product-card.component.spec.ts'
           --include='**/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts'
+          --include='**/ecommerce/components/see-all-buttons.solid.spec.ts'
+          --include='**/shared/components/button/button.component.spec.ts'
           --include='**/ecommerce/pages/menus/menus-page.component.spec.ts'
           --include='**/ecommerce/pages/product-detail/product-detail.component.spec.ts'
           --include='**/ecommerce/components/hero-banner/hero-banner.component.spec.ts'
@@ -1336,6 +1351,8 @@ jobs:
           --include='**/public/tools/margin-calculator/margin-calculator.spec.ts'
           --include='**/public/tools/margin-calculator/margin-calculator-page.component.spec.ts'
           --include='**/public/landing-page/landing-page.service.spec.ts'
+          --include='**/shared/services/dian-municipality-lookup.service.spec.ts'
+          --include='**/address-form-fields/address-form-fields.component.spec.ts'
           --include='**/core/guards/panel-ui.guard.spec.ts'
           --include='**/core/guards/store-dashboard.guard.spec.ts'
           --include='**/dashboard/home-panels/home-panel.service.spec.ts'

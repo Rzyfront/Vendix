@@ -117,7 +117,9 @@
         }
         @if (departmentCatalogError(); as error) {
           <p class="field-error" role="alert">{{ error }}</p>
-          <button type="button" class="field-hint" (click)="retryDepartments()">Reintentar</button>
+          @if (departmentCatalogRetryable()) {
+            <button type="button" class="field-hint" (click)="retryDepartments()">Reintentar</button>
+          }
         }
       </div>
 
@@ -137,7 +139,9 @@
         }
         @if (municipalityCatalogError(); as error) {
           <p class="field-error" role="alert">{{ error }}</p>
-          <button type="button" class="field-hint" (click)="retryMunicipalities()">Reintentar</button>
+          @if (municipalityCatalogRetryable()) {
+            <button type="button" class="field-hint" (click)="retryMunicipalities()">Reintentar</button>
+          }
         }
         @if (legacyAddressHint(); as hint) {
           <p class="field-hint" role="status">{{ hint }} · Elige una ciudad del catálogo.</p>

@@ -36,32 +36,9 @@
   line-height: 1.6;
 }
 
+// Botón «Ver todas»: variante sólida de app-button (color de la tienda).
 .see-all-btn {
-  min-height: 28px;
-  display: inline-flex;
-  width: fit-content;
-  align-items: center;
-  justify-content: center;
-  gap: 0.25rem;
-  padding: 0.2rem 0.5rem;
-  color: var(--color-text-primary);
-  background: transparent;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold);
-  cursor: pointer;
-  transition:
-    border-color var(--transition-fast),
-    color var(--transition-fast),
-    transform var(--transition-fast);
-
-  &:hover,
-  &:focus-visible {
-    color: var(--color-primary);
-    border-color: rgba(var(--color-primary-rgb), 0.45);
-    transform: translateY(-1px);
-  }
+  flex-shrink: 0;
 }
 
 .brand-grid {
@@ -191,13 +168,6 @@
 @media (min-width: 768px) {
   .brands-showcase {
     padding: 0 0 2rem;
-  }
-
-  .see-all-btn {
-    min-height: 42px;
-    gap: 0.5rem;
-    padding: 0.6rem 0.9rem;
-    font-size: var(--fs-sm);
   }
 
   .showcase-inner {

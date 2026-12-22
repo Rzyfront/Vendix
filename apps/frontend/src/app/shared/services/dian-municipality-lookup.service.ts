@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, catchError, map, of } from 'rxjs';
+import { Observable, catchError, map, of, throwError } from 'rxjs';
 import { shareReplay } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
 
@@ -79,7 +79,8 @@ export class DianMunicipalityLookupService {
   private readonly http = inject(HttpClient);
   /**
    * Base del endpoint DANE. Por defecto `/store/addresses/dian/municipalities`
-   * (gateado por `store:addresses:read`). El super-admin reusa este servicio
+   * (gateado por `store:addresses:read|create`, `store:pos:access` o
+   * `store:customers:create`). El super-admin reusa este servicio
    * pero consume el espejo bajo `/superadmin/addresses/dian/municipalities`
    * — el form debe setearlo vía `setBaseUrl` antes de la primera consulta,
    * idealmente en su constructor o `ngOnInit`.
@@ -125,6 +126,12 @@ export class DianMunicipalityLookupService {
       .get<SuccessEnvelope<DianDepartmentOption[]>>(departmentsUrl)
       .pipe(
         map((res) => Array.isArray(res?.data) ? res.data : []),
+        // Un fallo NUNCA queda en caché: se saca la entrada para que
+        // «Reintentar» (o el siguiente formulario) vuelva a pedir de verdad.
+        catchError((err: unknown) => {
+          this.departments.delete(cacheKey);
+          return throwError(() => err);
+        }),
         shareReplay({ bufferSize: 1, refCount: false }),
       );
     this.departments.set(cacheKey, request$);
@@ -147,6 +154,10 @@ export class DianMunicipalityLookupService {
           const items = Array.isArray(res?.data) ? res.data : [];
           for (const item of items) this.byCode.set(`${municipalitiesUrl}|${item.code}`, item);
           return items;
+        }),
+        catchError((err: unknown) => {
+          this.byDepartment.delete(cacheKey);
+          return throwError(() => err);
         }),
         shareReplay({ bufferSize: 1, refCount: false }),
       );
@@ -181,7 +192,12 @@ export class DianMunicipalityLookupService {
           const total = res?.meta?.total ?? items.length;
           return { items, total, hasMore: total > items.length };
         }),
-        catchError(() => of(EMPTY_RESULT)),
+        // El vacío de un error se devuelve, pero no se cachea: si no, esa
+        // búsqueda quedaría vacía para siempre en la pestaña.
+        catchError(() => {
+          this.searches.delete(key);
+          return of(EMPTY_RESULT);
+        }),
         shareReplay({ bufferSize: 1, refCount: false }),
       );
 

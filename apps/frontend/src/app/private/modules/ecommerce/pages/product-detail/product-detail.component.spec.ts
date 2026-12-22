@@ -11,6 +11,7 @@ import { EcommerceReviewsService } from '../../services/reviews.service';
 import { TableContextService } from '../../services/table-context.service';
 import { PromotionsAnalyticsService } from '../../services/promotions-analytics.service';
 import { StoreSeoService } from '../../services/store-seo';
+import { StoreUiService } from '../../services/store-ui.service';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -321,6 +322,40 @@ describe('ProductDetailComponent — «Agregar a la orden» y «Pagar» (QUI-130
     expect(navigate).toHaveBeenCalledWith(['/book', 7], { queryParams: undefined });
     expect(addProduct).not.toHaveBeenCalled();
     expect(back).not.toHaveBeenCalled();
+  });
+
+  // Sin parpadeo de la barra vacía: mientras carga no se sabe si es un
+  // servicio con reserva (`null`); al llegar el producto se sabe.
+  it('avisa al layout si el detalle es un servicio con reserva, y `null` mientras carga', () => {
+    const ui = TestBed.inject(StoreUiService);
+    const response = new Subject<{ success: boolean; data?: ProductDetail }>();
+    const catalog = TestBed.inject(CatalogService) as unknown as {
+      getProductBySlug: () => Subject<{ success: boolean; data?: ProductDetail }>;
+    };
+    catalog.getProductBySlug = () => response;
+    spyOn(component, 'loadRecommendations');
+    spyOn(component, 'loadReviews');
+    spyOn(component, 'checkCanReview');
+
+    ui.setProductDetailBookable(false);
+    component.loadProduct('masaje');
+    expect(ui.product_detail_bookable()).toBeNull();
+    response.next({
+      success: true,
+      data: makeProduct({ product_type: 'service', requires_booking: true } as Partial<ProductDetail>),
+    });
+    expect(ui.product_detail_bookable()).toBeTrue();
+
+    component.loadProduct('hamburguesa');
+    expect(ui.product_detail_bookable()).toBeNull();
+    response.next({ success: true, data: makeProduct() });
+    expect(ui.product_detail_bookable()).toBeFalse();
+
+    // Si la carga falla, la barra vuelve a comportarse como siempre.
+    component.loadProduct('roto');
+    expect(ui.product_detail_bookable()).toBeNull();
+    response.error({ status: 500 });
+    expect(ui.product_detail_bookable()).toBeFalse();
   });
 
   it('«Pagar» conserva la compra directa: agrega y va al carrito, sin volver atrás', () => {

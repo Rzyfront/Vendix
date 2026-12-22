@@ -70,6 +70,10 @@
     </app-badge>
   </app-sticky-header>
 
+  <!-- QUI-1332 — en cocina el aviso de versión nueva es una franja: no tapa tarjetas
+       y también se ve en pantalla completa. -->
+  <app-update-notice [inline]="true" />
+
   <!--
     QUI-651 — SELECCION DE ESTACION. Solo aparece cuando la tienda tiene mas de una
     estacion activa Y todavia no se eligio: con una sola se entra directo al

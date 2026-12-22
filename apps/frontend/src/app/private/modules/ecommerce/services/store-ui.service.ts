@@ -51,6 +51,20 @@ export class StoreUiService {
     );
 
     /**
+     * ¿El detalle abierto es un servicio con reserva? Con el carrito vacío la
+     * barra del pedido no sale en ese detalle (se agenda, no se pide).
+     * `null` = aún no se sabe (el producto está cargando o no hay detalle):
+     * con el carrito vacío la barra espera, para no aparecer y desaparecer.
+     * Lo escribe el detalle al cargar el producto y lo limpia al salir.
+     */
+    private readonly product_detail_bookable_state = signal<boolean | null>(null);
+    readonly product_detail_bookable = this.product_detail_bookable_state.asReadonly();
+
+    setProductDetailBookable(bookable: boolean | null): void {
+        this.product_detail_bookable_state.set(bookable);
+    }
+
+    /**
      * PR #2011 r4 n2: un solo pedido directo por WhatsApp (y un solo modal
      * de datos del invitado) montado a la vez: el del layout o, en `/cart`,
      * el de la página. El vivo se registra aquí y la barra del carrito lo

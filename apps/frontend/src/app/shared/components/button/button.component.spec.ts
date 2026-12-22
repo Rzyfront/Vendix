@@ -136,4 +136,21 @@ describe('ButtonComponent variants', () => {
     expect(classes).toContain('bg-surface');
     expect(classes).toContain('btn-outline-fill');
   });
+
+  describe('iconPosition', () => {
+    it('defaults to left: no icon-right class, icon before the text', () => {
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(fixture.componentInstance.iconPosition()).toBe('left');
+      expect(host.classList).not.toContain('icon-right');
+    });
+
+    it('"right" sets the host class that moves the icon after the text', () => {
+      fixture.componentRef.setInput('iconPosition', 'right');
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.classList).toContain('icon-right');
+      expect(getComputedStyle(host.querySelector('.btn-icon')!).order).toBe('1');
+    });
+  });
 });

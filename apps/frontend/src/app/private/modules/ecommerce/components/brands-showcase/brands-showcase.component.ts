@@ -11,12 +11,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 
 import { Brand, CatalogService } from '../../services/catalog.service';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 
 @Component({
   selector: 'app-brands-showcase',
   standalone: true,
-  imports: [IconComponent],
+  imports: [IconComponent, ButtonComponent],
   templateUrl: './brands-showcase.component.html',
   styleUrls: ['./brands-showcase.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
