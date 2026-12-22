@@ -24,6 +24,13 @@ const PENDING_REFUND_STATES: ReadonlySet<string> = new Set([
   'requested', 'pending_approval', 'processing',
 ]);
 
+/**
+ * Marca en el `payload` del `state_changed` que volvió a abrir la orden. Ese
+ * evento identifica la venta nueva: su costo lleva asiento propio
+ * (`AutoEntryService.onOrderCompleted`).
+ */
+export const REOPENED_EMPTIED_ORDER_KEY = 'reopened_emptied_order';
+
 type Money = Prisma.Decimal | number | string | null | undefined;
 
 interface EmptiedLine {

@@ -830,6 +830,9 @@ jobs:
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.reopened-order-cogs.spec.ts
+          src/domains/store/analytics/services/financial-analytics.service.spec.ts
+          src/domains/store/analytics/services/payments-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts

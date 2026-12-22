@@ -331,6 +331,35 @@ describe('OrderTicketService — neto con reembolsos', () => {
   const line = (id: number, refunded_amount: number, cancelled_at: string | null) =>
     ({ id, product_name: 'Café', quantity: 1, unit_price: refunded_amount, refunded_qty: 1, refunded_amount, cancelled_at }) as any;
 
+  it('QUI-1311: el tiquete de la venta nueva no lista lo devuelto en la anterior', () => {
+    const ticketOf = (state: string, extra: any[] = [], extraRefunds: any[] = []) =>
+      service.toTicketData({
+        id: 7,
+        order_number: 'POS-0007',
+        state,
+        grand_total: 60,
+        created_at: '2026-08-27T14:15:00.000Z',
+        order_items: [
+          line(1, 100, '2026-08-27T15:00:00.000Z'),
+          { id: 2, product_name: 'Té', quantity: 1, unit_price: 60 },
+          ...extra,
+        ],
+        payments: [{ id: 10, state: 'cancelled' }, { id: 11, state: 'succeeded' }],
+        refunds: [
+          { state: 'completed', amount: 110, payment_id: 10, refund_items: [{ order_item_id: 1, refund_amount: 100 }] },
+          ...extraRefunds,
+        ],
+      } as unknown as Order).refunds;
+
+    expect(ticketOf('finished')).toBeUndefined();
+    // Una devolución de la venta nueva sí sale, sola.
+    const current = ticketOf('finished', [line(3, 20, null)], [
+      { state: 'completed', amount: 20, payment_id: 11, refund_items: [{ order_item_id: 3, refund_amount: 20 }] },
+    ]);
+    expect(current?.lines.map((l) => l.order_item_id)).toEqual([3]);
+    expect(current).toEqual(jasmine.objectContaining({ refunded_total: 20, net_total: 40 }));
+  });
+
   it('no resta otra vez lo reembolsado antes de entregar', () => {
     expect(netOf(70, [line(1, 30, '2026-08-27T15:00:00.000Z')])).toBe(70);
   });

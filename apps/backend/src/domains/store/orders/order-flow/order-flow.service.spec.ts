@@ -1,3 +1,4 @@
+import { LIVE_CYCLE_REFUND_WHERE } from '../shared/emptied-order.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   BadRequestException,
@@ -4975,6 +4976,26 @@ describe('OrderFlowService.resumeFinishPendingAfterPayment — R3 #1 saldo vivo'
     );
   });
 
+  it('QUI-1311: el reembolso de una venta anterior de la orden no deja deuda falsa', async () => {
+    const { service, prismaMock, update } = buildService({
+      grand_total: 50,
+      payments: [{ state: 'cancelled', amount: 100 }, { state: 'succeeded', amount: 50 }],
+    });
+    // La base filtra: el reembolso de 100 es del pago anulado.
+    prismaMock.refunds.findMany.mockImplementation(async ({ where }: any) =>
+      where.OR === LIVE_CYCLE_REFUND_WHERE.OR ? [] : [{ amount: 100 }],
+    );
+
+    await service.resumeFinishPendingAfterPayment(1);
+
+    expect(update).toHaveBeenCalledWith(
+      1,
+      'finished',
+      expect.objectContaining({ total_paid: 50, remaining_balance: 0 }),
+      expect.anything(),
+    );
+  });
+
   it('reembolso completado en la ventana: el neto (pagos − reembolsos) deja saldo y la orden no se finaliza', async () => {
     const { service, prismaMock, update } = buildService(
       { grand_total: 4000, payments: [{ state: 'partially_refunded', amount: 4000 }] },
@@ -4984,7 +5005,7 @@ describe('OrderFlowService.resumeFinishPendingAfterPayment — R3 #1 saldo vivo'
     await service.resumeFinishPendingAfterPayment(1);
 
     expect(prismaMock.refunds.findMany).toHaveBeenCalledWith({
-      where: { order_id: 1, state: 'completed' },
+      where: { order_id: 1, state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
       select: { amount: true },
     });
     expect(update).not.toHaveBeenCalled();

@@ -37,6 +37,22 @@ export function currentSaleRefunds<T extends { payment_id?: number | null }>(
   return refunds.filter((r) => r.payment_id == null || !voided.has(Number(r.payment_id)));
 }
 
+/**
+ * Líneas de la venta actual: sin las que se devolvieron en una venta anterior
+ * de la misma orden. Sin reembolsos anteriores devuelve todas.
+ */
+export function currentSaleItems(
+  order: Pick<Order, 'state' | 'payments' | 'refunds' | 'order_items'>,
+): OrderItem[] {
+  const current = new Set(currentSaleRefunds(order.refunds ?? [], order));
+  const previous = new Set(
+    (order.refunds ?? [])
+      .filter((refund) => !current.has(refund))
+      .flatMap((refund) => (refund.refund_items ?? []).map((item) => item.order_item_id)),
+  );
+  return (order.order_items ?? []).filter((item) => !previous.has(item.id));
+}
+
 /** Dinero cobrado que sigue sin devolver y que la cancelación le regresa al cliente. */
 export function retainedOrderMoney(
   order: Pick<Order, 'state' | 'payments' | 'refunds'> | null | undefined,

@@ -285,6 +285,25 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
   });
 
+  it('avisa lo que queda facturado sin nota crédito al devolver el resto', async () => {
+    const { service, db } = build({ payments: [pay(10, 'refunded', 110)] });
+    let credited = 100;
+    db.invoices.findFirst.mockResolvedValue({ id: 71 });
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type === 'credit_note'
+        ? [{ related_invoice_id: 70, total_amount: D(credited) }]
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(110) }],
+    );
+    const partial: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(partial.warnings).toEqual([
+      'La factura FE-70 todavía tiene $10 sin nota crédito. Emítela desde Facturación.',
+    ]);
+
+    credited = 110;
+    const full: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(full.warnings).toBeUndefined();
+  });
+
   it('no cancela mientras haya una devolución en curso', async () => {
     const { service, db } = build({}, [refund(10, 100, { state: 'processing' })]);
     await expect(service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any)).rejects.toMatchObject({

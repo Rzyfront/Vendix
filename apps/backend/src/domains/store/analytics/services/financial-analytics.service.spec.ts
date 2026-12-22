@@ -581,7 +581,7 @@ describe('FinancialAnalyticsService', () => {
     const arrange = (
       order: { subtotal: number; tax: number; shipping?: number },
       refund: { subtotal: number; tax: number; shipping?: number },
-      cancelled: { amount: number; tax: number },
+      cancelled: { amount: number; tax: number; shipping_base?: number },
     ) => {
       const shipping = order.shipping ?? 0;
       const shippingRefund = refund.shipping ?? 0;
@@ -609,7 +609,12 @@ describe('FinancialAnalyticsService', () => {
         const sql = sqlOf(args);
         if (/AS cancelled_amount/.test(sql)) {
           return Promise.resolve([
-            { cancelled_amount: cancelled.amount, cancelled_tax: cancelled.tax },
+            {
+              cancelled_amount: cancelled.amount,
+              cancelled_subtotal: cancelled.amount - cancelled.tax - (cancelled.shipping_base ?? 0),
+              cancelled_tax: cancelled.tax,
+              cancelled_shipping_base: cancelled.shipping_base ?? 0,
+            },
           ]);
         }
         if (/AS total_tax/.test(sql)) {
@@ -627,6 +632,9 @@ describe('FinancialAnalyticsService', () => {
       ['total: queda 0', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20 }, { amount: 100, tax: 20 }, 0, 0, 0],
       ['tras la entrega: igual que antes', { subtotal: 80, tax: 20 }, { subtotal: 24, tax: 6 }, { amount: 0, tax: 0 }, 70, 56, 14],
       ['ambos tipos: 30 antes y 10 después', { subtotal: 56, tax: 14 }, { subtotal: 32, tax: 8 }, { amount: 30, tax: 6 }, 60, 48, 12],
+      // QUI-1311: la orden devuelta completa (100 + 10 de envío) se canceló o se reabrió.
+      ['venta cerrada: el envío devuelto tampoco se resta', { subtotal: 0, tax: 0 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping_base: 10 }, 0, 0, 0],
+      ['reabierta y vendida otra vez con el mismo envío', { subtotal: 40, tax: 10, shipping: 10 }, { subtotal: 80, tax: 20, shipping: 10 }, { amount: 110, tax: 20, shipping_base: 10 }, 60, 50, 10],
       ['el envío devuelto se sigue restando', { subtotal: 56, tax: 14, shipping: 10 }, { subtotal: 24, tax: 6, shipping: 3 }, { amount: 30, tax: 6 }, 77, 63, 14],
     ])('%s', async (_name, order, refund, cancelled, balance, revenue, netTax) => {
       arrange(order, refund, cancelled);
@@ -654,6 +662,27 @@ describe('FinancialAnalyticsService', () => {
       expect(sql).toContain('oi.cancelled_at IS NOT NULL');
       expect(sql).toContain('o.store_id =');
       expect(sql).toContain('r.created_at >=');
+    });
+
+    it('QUI-1311: las consultas de caja y del estado de resultados usan el mismo criterio de ciclo cerrado', async () => {
+      arrange({ subtotal: 0, tax: 0 }, { subtotal: 0, tax: 0 }, { amount: 0, tax: 0 });
+      await service.getProfitLossSummary(QUERY as any);
+
+      const closed =
+        /EXISTS \(\s*SELECT 1 FROM payments cp WHERE cp\.id = r\.payment_id AND cp\.state = 'cancelled'\s*\)/;
+      const all: string[] = prisma.$queryRaw.mock.calls.map((call: unknown[]) => sqlOf(call));
+      const cashOut = all.filter((s) => /AS shipping_refund/.test(s));
+      const cashIn = all.filter((s) => /cancelled_refund AS/.test(s));
+      const accrual = all.filter((s) => /AS cancelled_amount/.test(s));
+      expect([cashOut.length, cashIn.length, accrual.length]).toEqual([3, 3, 2]);
+      for (const sql of [...cashOut, ...cashIn]) {
+        expect(sql).toMatch(new RegExp(`AND NOT ${closed.source}`));
+        // No depende de que la orden siga abierta.
+        expect(sql).not.toContain("o.state <> 'cancelled'");
+      }
+      for (const sql of accrual) {
+        expect(sql).toMatch(new RegExp(`o\\.state = 'cancelled' OR ${closed.source}`));
+      }
     });
 
     it('panel: la venta cobrada conserva el impuesto y el total de la línea reembolsada', async () => {

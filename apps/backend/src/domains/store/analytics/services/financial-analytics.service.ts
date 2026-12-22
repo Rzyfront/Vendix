@@ -34,6 +34,7 @@ import {
   round2 as roundMoney,
   sqlStateList,
   lineCogsSql,
+  closedCycleRefundSql,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -1116,6 +1117,9 @@ export class FinancialAnalyticsService {
         WHERE r.order_id IN (SELECT order_id FROM paid_per_order)
           AND r.state IN (${refundStates})
           AND oi.cancelled_at IS NOT NULL
+          -- QUI-1311: a refund of a previous sale of this order is not part of
+          -- what the current payments paid.
+          AND NOT ${closedCycleRefundSql()}
         GROUP BY r.order_id
       ),
       order_cost AS (
@@ -1220,16 +1224,8 @@ export class FinancialAnalyticsService {
       INNER JOIN orders o ON o.id = r.order_id
       WHERE o.store_id = ${storeId}
         AND r.state IN (${states})
-        -- QUI-1311: orden vaciada que se volvió a usar. Su pago devuelto quedó
-        -- 'cancelled' y ya no suma como ingreso: restar su reembolso lo
-        -- descontaría sin haberlo contado.
-        AND NOT (
-          o.state <> 'cancelled'
-          AND EXISTS (
-            SELECT 1 FROM payments p
-            WHERE p.id = r.payment_id AND p.state = 'cancelled'
-          )
-        )
+        -- QUI-1311: su pago ya no suma como ingreso.
+        AND NOT ${closedCycleRefundSql()}
         ${lowerBound}
         AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
     `;
@@ -1373,40 +1369,69 @@ export class FinancialAnalyticsService {
   }
 
   /**
-   * Refunded money of CANCELLED lines (refund before delivery) for one window.
+   * Refunded money whose sale is ALREADY OUT of the period's order totals, so
+   * subtracting it again would count it twice. Two cases:
    *
-   * Such a refund cancels its line and lowers the order's subtotal, tax and
-   * `grand_total`, while `refunds` keeps the full amount: subtracting it from
-   * order totals again would count it twice. SQL twin of
-   * `refundedOnCancelledLines`. Same states and instant as the P&L refund
-   * aggregate. Refunded freight is not here: `shipping_cost` is never lowered.
+   * - CANCELLED lines (refund before delivery): the line left the order's
+   *   subtotal, tax and `grand_total`, while `refunds` keeps the full amount.
+   *   SQL twin of `refundedOnCancelledLines`. Its freight is NOT here:
+   *   `shipping_cost` is never lowered on an order that is still a sale.
+   * - QUI-1311, the whole sale is out: the order is `cancelled` (absent from
+   *   {@link REVENUE_STATES}) or the refund belongs to a closed cycle
+   *   ({@link closedCycleRefundSql}). The whole refund counts, freight included.
+   *
+   * Same states and instant as the P&L refund aggregate. `shipping_base` is the
+   * freight without its tax, on the same ratio as `aggregateRefundShippingTax`.
    */
   private async aggregateCancelledLineRefunds(
     storeId: number,
     startDate: Date,
     endDate: Date,
-  ): Promise<{ amount: number; subtotal: number; tax: number }> {
+  ): Promise<{ amount: number; subtotal: number; tax: number; shipping_base: number }> {
     const states = sqlStateList([...REFUND_RECOGNIZED_STATES]);
     const rows = await (this.prisma.withoutScope() as any).$queryRaw<
-      Array<{ cancelled_amount: unknown; cancelled_tax: unknown }>
+      Array<{
+        cancelled_amount: unknown;
+        cancelled_subtotal: unknown;
+        cancelled_tax: unknown;
+        cancelled_shipping_base: unknown;
+      }>
     >`
       SELECT
-        COALESCE(SUM(ri.refund_amount), 0) AS cancelled_amount,
-        -- ri.tax_amount is per refunded item, not an order column: no fan-out.
-        COALESCE(SUM(ri.tax_amount), 0) AS cancelled_tax -- tz-audit:ignore
-      FROM refund_items ri
-      INNER JOIN refunds r ON r.id = ri.refund_id
-      INNER JOIN order_items oi ON oi.id = ri.order_item_id
+        COALESCE(SUM(CASE WHEN sale.is_out THEN r.amount
+          ELSE COALESCE(line.amount, 0) END), 0) AS cancelled_amount,
+        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.subtotal_refund, 0)
+          ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0) END), 0) AS cancelled_subtotal,
+        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.tax_refund, 0)
+          ELSE COALESCE(line.tax, 0) END), 0) AS cancelled_tax,
+        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.shipping_refund, 0)
+          * (1 - COALESCE(o.shipping_tax_amount / NULLIF(o.shipping_cost, 0), 0))
+          ELSE 0 END), 0) AS cancelled_shipping_base
+      FROM refunds r
       INNER JOIN orders o ON o.id = r.order_id
+      CROSS JOIN LATERAL (
+        SELECT (o.state = 'cancelled' OR ${closedCycleRefundSql()}) AS is_out
+      ) sale
+      LEFT JOIN LATERAL (
+        -- ri.tax_amount is per refunded item, not an order column: no fan-out.
+        SELECT SUM(ri.refund_amount) AS amount, SUM(ri.tax_amount) AS tax -- tz-audit:ignore
+        FROM refund_items ri
+        INNER JOIN order_items oi ON oi.id = ri.order_item_id
+        WHERE ri.refund_id = r.id
+          AND oi.cancelled_at IS NOT NULL
+      ) line ON TRUE
       WHERE o.store_id = ${storeId}
         AND r.state IN (${states})
         AND r.created_at >= ${startDate}
         AND r.created_at <= ${endDate}
-        AND oi.cancelled_at IS NOT NULL
     `;
-    const amount = Number(rows?.[0]?.cancelled_amount ?? 0);
-    const tax = Number(rows?.[0]?.cancelled_tax ?? 0);
-    return { amount, subtotal: amount - tax, tax };
+    const row = rows?.[0];
+    return {
+      amount: Number(row?.cancelled_amount ?? 0),
+      subtotal: Number(row?.cancelled_subtotal ?? 0),
+      tax: Number(row?.cancelled_tax ?? 0),
+      shipping_base: Number(row?.cancelled_shipping_base ?? 0),
+    };
   }
 
   /**
@@ -1700,7 +1725,7 @@ export class FinancialAnalyticsService {
     const operatingRevenueNetRefunds =
       operatingRevenue -
       (refundSubtotal - cancelledLineRefunds.subtotal) -
-      refundShippingBase;
+      (refundShippingBase - cancelledLineRefunds.shipping_base);
     const grossProfit = operatingRevenueNetRefunds - totalCOGS;
     const grossMargin =
       operatingRevenueNetRefunds > 0
@@ -1723,7 +1748,8 @@ export class FinancialAnalyticsService {
     // went back as refunds − operating expenses. COGS is intentionally
     // excluded because it is an asset-consumption charge, not a cash outflow
     // ("salidas de dinero que no signifiquen ingreso de un activo").
-    // Refunds of cancelled lines are already out of `grand_total`.
+    // Refunds of cancelled lines, cancelled orders and closed cycles are already
+    // out of `grand_total`.
     const balance =
       totalInvoiced -
       (refundAmount - cancelledLineRefunds.amount) -
@@ -1769,7 +1795,9 @@ export class FinancialAnalyticsService {
     const previousOperatingRevenueNetRefunds =
       previousOperatingRevenue -
       (previousRefundSubtotal - previousCancelledLineRefunds.subtotal) -
-      (previousRefundShipping - previousRefundShippingTax);
+      (previousRefundShipping -
+        previousRefundShippingTax -
+        previousCancelledLineRefunds.shipping_base);
 
     // DATA-CELL-1: apply the SINGLE rounding policy (`round2`) to every emitted
     // number. Internal math above stays RAW so derived figures (margins,

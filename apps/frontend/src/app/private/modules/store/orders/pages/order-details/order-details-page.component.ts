@@ -3132,8 +3132,9 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'info',
         icon: 'info',
-        label:
-          'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregarle productos y seguir usándola.',
+        label: order.available_actions?.some((a) => a.code === 'edit_order' && a.enabled)
+          ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregarle productos y seguir usándola.'
+          : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
       } as OrderActionConfig);
     }
 

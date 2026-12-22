@@ -3,7 +3,7 @@ import { Order, OrderItem } from '../interfaces/order.interface';
 import { TicketData, TicketItem } from '../../pos/models/ticket.model';
 import { customerDisplayName } from '../../../../../shared/utils/customer-display-name.util';
 import { formatStoreDate } from '../../../../../shared/utils/date.util';
-import { currentSaleRefunds } from '../utils/emptied-order.util';
+import { currentSaleItems, currentSaleRefunds } from '../utils/emptied-order.util';
 import { isTipOnlyRefundRow } from '../utils/order-refund-tip.util';
 
 /**
@@ -226,7 +226,9 @@ export class OrderTicketService {
     // cantidad reembolsada > 0; sin ellas `refunds` queda `undefined` y el
     // payload sale byte-idéntico al de antes. `total` (grand_total) intacto.
     const total = Number(order.grand_total) || 0;
-    const refundLines: TicketRefundLine[] = (order.order_items || [])
+    // QUI-1311: lo devuelto en una venta anterior de la misma orden no va aquí.
+    const saleItems = currentSaleItems(order);
+    const refundLines: TicketRefundLine[] = saleItems
       .map((item) => {
         return {
           order_item_id: item.id,
@@ -240,7 +242,7 @@ export class OrderTicketService {
     const refundedTotal =
       refundLines.reduce((sum, line) => sum + line.refunded_amount, 0) + beyondItems;
     // Lo devuelto de líneas canceladas antes de entregar ya salió de `total`.
-    const alreadyOut = (order.order_items || [])
+    const alreadyOut = saleItems
       .filter((item) => !!item.cancelled_at)
       .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0);
     const refunds: TicketRefundsSection | undefined =

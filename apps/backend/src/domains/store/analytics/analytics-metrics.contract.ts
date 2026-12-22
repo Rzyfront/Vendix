@@ -853,6 +853,21 @@ export const CASH_INCOME_PAYMENT_STATES = [
 export const REFUND_CASH_OUT_STATES = ['completed', 'approved'] as const;
 
 /**
+ * QUI-1311 — reembolso de un ciclo cerrado: su pago quedó `cancelled` (la orden
+ * se vació y se volvió a usar, o se canceló). Ese pago ya no está en
+ * {@link CASH_INCOME_PAYMENT_STATES}, así que restar su reembolso descontaría
+ * un ingreso que no se contó. No mira el estado de la orden: vale igual si
+ * sigue abierta o si después se canceló.
+ *
+ * Exige el alias `r` para `refunds`.
+ */
+export function closedCycleRefundSql(): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM payments cp WHERE cp.id = r.payment_id AND cp.state = 'cancelled'
+  )`;
+}
+
+/**
  * Estados de `refunds` que representan una devolución declarada pero AÚN NO
  * ejecutada. Se reportan como advertencia, nunca se restan de la caja.
  */

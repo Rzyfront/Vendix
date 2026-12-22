@@ -293,7 +293,7 @@ export interface Order {
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
-    refund_items?: { refund_amount: number | string | null }[];
+    refund_items?: { order_item_id?: number | null; refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];
   /** QUI-1284 — quién vendió la orden (null si no se registró). */

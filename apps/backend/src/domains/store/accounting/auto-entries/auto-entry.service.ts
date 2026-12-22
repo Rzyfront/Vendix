@@ -12,6 +12,7 @@ import {
   splitWithholdingByRole,
 } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { REOPENED_EMPTIED_ORDER_KEY } from '../../orders/shared/emptied-order.util';
 import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
@@ -3887,6 +3888,7 @@ export class AutoEntryService {
       'payroll.approved': 'auto_payroll',
       'payroll.paid': 'auto_payroll',
       'order.completed': 'auto_inventory',
+      'order.reopened_sale': 'auto_inventory',
       'production.completed': 'auto_inventory',
       'production.sale_waste': 'auto_inventory',
       'production.sale_cogs': 'auto_inventory',
@@ -7834,6 +7836,11 @@ export class AutoEntryService {
 
   /**
    * order.completed: Debit COGS, Credit Inventory
+   *
+   * Un asiento por VENTA de la orden. La primera se identifica con la orden;
+   * si se vació y se volvió a abrir (QUI-1311), la siguiente se identifica con
+   * el evento que la reabrió. Repetir el evento dentro de la misma venta da la
+   * misma llave, así que `createAutoEntry` lo sigue omitiendo.
    */
   async onOrderCompleted(data: {
     order_id: number;
@@ -7861,9 +7868,19 @@ export class AutoEntryService {
       ),
     ]);
 
+    const reopening = await this.prisma.withoutScope().order_events.findFirst({
+      where: {
+        order_id: data.order_id,
+        event_type: 'state_changed',
+        payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+
     return this.createAutoEntry({
-      source_type: 'order.completed',
-      source_id: data.order_id,
+      source_type: reopening ? 'order.reopened_sale' : 'order.completed',
+      source_id: reopening ? reopening.id : data.order_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Order completed #${data.order_id} - COGS`,

@@ -37,11 +37,13 @@ export type SourceDocumentType =
  *  - purchase_order_payment: `purchase_order_payments.id` → orden de compra
  *    (los asientos viejos sin `payment_id` guardaron el id de la orden: si no
  *    hay pago con ese id, se toma como id de la orden).
+ *  - order_reopening: `order_events.id` del evento que reabrió la orden → orden.
  */
 export type SourceDocumentVia =
   | 'depreciation_entry'
   | 'purchase_order_reception'
-  | 'purchase_order_payment';
+  | 'purchase_order_payment'
+  | 'order_reopening';
 
 export interface SourceTypeEntry {
   /** Etiqueta legible de la operación (español). */
@@ -175,6 +177,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'lodging.folio_settlement': doc('Factura de hospedaje', 'invoice'),
   // Ventas y órdenes
   'order.completed': doc('Costo de venta', 'order'),
+  'order.reopened_sale': doc('Costo de venta', 'order', 'order_reopening'),
   'credit_sale.created': doc('Venta a crédito', 'order'),
   'lodging.folio_sale': doc('Venta de hospedaje', 'order'),
   'lodging.folio_sale_settlement': doc('Venta de hospedaje', 'order'),

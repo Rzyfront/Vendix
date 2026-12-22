@@ -18,6 +18,7 @@ import {
 } from '../shared/financial-split-policy';
 import {
   LIVE_CYCLE_REFUND_WHERE,
+  REOPENED_EMPTIED_ORDER_KEY,
   PaymentRemainder,
   RETAINED_TOLERANCE,
   hasPendingRefund,
@@ -3956,7 +3957,7 @@ export class OrderFlowService {
       // valor documental (bruto), así que se resta contra lo saldado.
       .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     const refunds = await this.prisma.refunds.findMany({
-      where: { order_id: orderId, state: 'completed' },
+      where: { order_id: orderId, state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
       select: { amount: true },
     });
     const refunded = refunds.reduce(
@@ -10017,6 +10018,7 @@ export class OrderFlowService {
         } de producción ${numbers}.`,
       );
     }
+    if (emptied) warnings.push(...(await this.uncreditedInvoiceWarnings(order)));
     for (const booking of keptBookingsWithDeposit) {
       warnings.push(`La reserva ${booking.booking_number} tiene anticipo; cancélala desde Reservas.`);
     }
@@ -10262,6 +10264,7 @@ export class OrderFlowService {
         type: 'state_changed',
         fromState: order.state,
         toState: 'created',
+        payload: { [REOPENED_EMPTIED_ORDER_KEY]: true },
       });
     }
   }
@@ -10633,6 +10636,60 @@ export class OrderFlowService {
         );
       }
     });
+  }
+
+  /**
+   * QUI-1311 — cancelar una orden sin ítems activos devuelve el resto (envío,
+   * propina) aunque la factura solo tenga nota crédito por los productos. No
+   * bloquea: avisa cuánto queda facturado sin acreditar. Corre después del
+   * commit, así que nunca falla la cancelación.
+   */
+  private async uncreditedInvoiceWarnings(order: {
+    id: number;
+    store_id: number;
+  }): Promise<string[]> {
+    try {
+      const invoices = await this.prisma.invoices.findMany({
+        where: {
+          order_id: order.id,
+          store_id: order.store_id,
+          invoice_type: 'sales_invoice',
+          status: 'accepted',
+        },
+        select: { id: true, invoice_number: true, total_amount: true },
+      });
+      if (invoices.length === 0) return [];
+      const notes = await this.prisma.invoices.findMany({
+        where: {
+          related_invoice_id: { in: invoices.map((invoice) => invoice.id) },
+          invoice_type: 'credit_note',
+          status: 'accepted',
+        },
+        select: { related_invoice_id: true, total_amount: true },
+      });
+      return invoices.flatMap((invoice) => {
+        const open = notes
+          .filter((note) => note.related_invoice_id === invoice.id)
+          .reduce(
+            (rest, note) => rest.minus(note.total_amount ?? 0),
+            new Prisma.Decimal(invoice.total_amount ?? 0),
+          );
+        if (open.lte(RETAINED_TOLERANCE)) return [];
+        const number = invoice.invoice_number ?? `#${invoice.id}`;
+        const value = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(
+          open.toNumber(),
+        );
+        return [
+          `La factura ${number} todavía tiene $${value} sin nota crédito. Emítela desde Facturación.`,
+        ];
+      });
+    } catch (error) {
+      this.logger.error(
+        `Order #${order.id}: no se pudo revisar el saldo facturado sin nota crédito`,
+        (error as Error).stack,
+      );
+      return [];
+    }
   }
 
   /**
