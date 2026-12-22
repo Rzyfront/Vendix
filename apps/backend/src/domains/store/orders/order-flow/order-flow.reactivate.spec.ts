@@ -112,6 +112,21 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(events).toEqual(['reserve', 'state_write', 'commit', 'order.status_changed']);
   });
 
+  it('QUI-1361: reactivar una venta a crédito la devuelve a contabilidad, después del commit', async () => {
+    const { service, tx, emitter, events } = build();
+    jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(1 as never);
+    tx.orders.update.mockResolvedValue({
+      id: ORDER_ID, store_id: 4, state: 'processing', grand_total: 0, order_number: 'ORD-300', payment_form: '2',
+    });
+
+    await service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any);
+
+    expect(events.at(-1)).toBe('credit_sale.reactivated');
+    expect(emitter.emit).toHaveBeenCalledWith('credit_sale.reactivated', {
+      order_id: ORDER_ID, order_number: 'ORD-300', organization_id: 1, store_id: 4, user_id: 9,
+    });
+  });
+
   it('sin stock suficiente rechaza con ORD_VALIDATE_001 y no escribe el estado (sin cambios)', async () => {
     const { service, tx, emitter, stock } = build({ available: 1 });
 

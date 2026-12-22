@@ -123,8 +123,9 @@ function build(overrides: Record<string, unknown> = {}) {
         Object.assign(db.receivables.find((ar: any) => ar.id === where.id), data)),
     },
     ar_payments: {
-      // Los dos flujos que la consultan buscan abonos de Cuentas por cobrar.
-      findMany: jest.fn(async () => db.arPayments.filter((row: any) => row.payment_id == null)),
+      // Sin `payment_id` en el filtro se piden todas las filas de la cartera.
+      findMany: jest.fn(async ({ where }: any) =>
+        db.arPayments.filter((row: any) => (!('payment_id' in where) && !where.OR) || row.payment_id == null)),
       findFirst: jest.fn(async () => db.arPayments.find((row: any) => row.payment_id == null) ?? null),
       deleteMany: jest.fn(async ({ where }: any) => {
         const before = db.arPayments.length;
@@ -820,6 +821,41 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().arPayments.map((row: any) => row.id)).toEqual([399]);
     });
 
+    it('después de un reembolso parcial, orden, cuotas y cartera quedan debiendo lo mismo', async () => {
+      const h = build({ state: 'delivered' });
+      await h.pay(combined([leg(CASH, 40000), leg(TRANSFER, 60000)]));
+      h.openReceivable();
+      expect(h.db().order.remaining_balance).toBe(0);
+      // Reembolso de 30.000 sobre el efectivo: ese pago ya no se puede anular.
+      h.db().payments[0].state = 'partially_refunded';
+      h.db().order.state = 'delivered';
+
+      await h.voidPayments();
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['partially_refunded', 'cancelled']);
+      expect(h.db().order).toMatchObject({ total_paid: 40000, remaining_balance: 60000 });
+      expect(cuotas(h)).toEqual([[40000, 10000, 'partial'], [0, 50000, 'pending']]);
+      expect(cartera(h)).toMatchObject({ paid_amount: 40000, balance: 60000, status: 'partial' });
+      expect(h.events('payment.voided').map((e: any) => [e.payment_id, e.amount])).toEqual([[502, 60000]]);
+    });
+
+    it('un pago con reembolso parcial que no está en la cartera sigue contando en la orden', async () => {
+      const h = build({ state: 'delivered' });
+      h.db().installments.forEach((i: any) => { i.remaining_balance = 40000; });
+      // 20.000 de inicial, sin espejo en cartera, con reembolso parcial; luego un abono de 40.000.
+      await h.pay({ store_payment_method_id: CASH, amount: 20000 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount_paid: 0, remaining_balance: 40000, state: 'pending' }));
+      await h.pay({ store_payment_method_id: TRANSFER, amount: 40000 });
+      h.openReceivable();
+      h.db().arPayments.shift();
+      Object.assign(h.db().receivables[0], { original_amount: 80000, paid_amount: 40000, balance: 40000 });
+      h.db().payments[0].state = 'partially_refunded';
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 20000, remaining_balance: 80000 });
+      expect(cuotas(h)).toEqual([[0, 40000, 'pending'], [0, 40000, 'pending']]);
+      expect(cartera(h)).toMatchObject({ paid_amount: 0, balance: 80000, status: 'open' });
+    });
+
     it('la cuota inicial anulada vuelve a la orden y a la cartera; las cuotas no cambian', async () => {
       const h = build({ state: 'delivered' });
       // Venta de 100.000: 20.000 de inicial (no está en ninguna cuota) y dos cuotas de 40.000.
@@ -901,6 +937,28 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order.remaining_balance).toBe(0);
       expect(h.finish).not.toHaveBeenCalled();
     });
+  });
+
+  it('QUI-1361: cancelar la venta a crédito avisa a contabilidad una vez, después de los reembolsos', async () => {
+    const h = build();
+    await h.pay({ store_payment_method_id: WOMPI, amount: 30000, wompi_payment_method: NEQUI });
+    await h.settle('succeeded', 501);
+    let refunded = false;
+    h.refunds.completeCancellationNonCashRefunds.mockImplementation(async () => {
+      expect(h.events('credit_sale.voided')).toHaveLength(0);
+      refunded = true;
+    });
+    await h.cancelSale();
+    expect(refunded).toBe(true);
+    expect(h.events('credit_sale.voided')).toEqual([
+      { order_id: 1, order_number: 'CR-1', organization_id: 9, store_id: 4, user_id: 33 },
+    ]);
+  });
+
+  it('QUI-1361: cancelar una venta de contado no avisa de ninguna venta a crédito', async () => {
+    const h = build({ payment_form: '1' });
+    await h.cancelSale();
+    expect(h.events('credit_sale.voided')).toEqual([]);
   });
 
   it('cancelar avisa cuánto hay que devolver a mano si la pasarela no lo hizo', async () => {

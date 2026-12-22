@@ -199,12 +199,14 @@ import {
   pendingCreditOnlineCents,
   readCreditOnlineLeg,
   readCreditOnlineNextStep,
+  saleMoneyCents,
   sumLegCents,
   toCents,
   type CreditLegMethod,
   type CreditOnlineLegMarker,
   type CreditPaymentLeg,
 } from '../../payments/utils/credit-payment-legs.util';
+import { syncOrderBalanceFromPayments } from '../../payments/utils/order-balance-sync.util';
 import type { PaymentResult } from '../../payments/interfaces';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
 import { PaymentGatewayService } from '../../payments/services/payment-gateway.service';
@@ -4151,7 +4153,10 @@ export class OrderFlowService {
     if (requireSplit && !order.active_financial_split_id) return;
     const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
       .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
-    if (paid.lt(order.grand_total)) return;
+    // QUI-1360: a crédito, los abonos de Cuentas por cobrar también la saldan.
+    const creditSettled = order.payment_form === '2' &&
+      Number(order.total_paid ?? 0) > 0 && Number(order.remaining_balance ?? 0) <= 0.01;
+    if (paid.lt(order.grand_total) && !creditSettled) return;
     const table = await this.prisma.table_sessions.findFirst({ where: { order_id: orderId, store_id: order.store_id }, select: { id: true } });
     if (!requireSplit && !table && !serviceSession) return;
     if (order.state === 'draft') {
@@ -4372,13 +4377,18 @@ export class OrderFlowService {
         new Prisma.Decimal(order.grand_total).minus(settledAfterConfirm),
         new Prisma.Decimal(0),
       );
-      await tx.orders.updateMany({
-        where: { id: orderId, store_id: order.store_id },
-        data: {
-          total_paid: settledAfterConfirm.toNumber(),
-          remaining_balance: remainingAfterConfirm.toNumber(),
-        },
-      });
+      if (order.payment_form === '2') {
+        // QUI-1360: a crédito también cuentan los abonos de Cuentas por cobrar.
+        await syncOrderBalanceFromPayments(tx, orderId);
+      } else {
+        await tx.orders.updateMany({
+          where: { id: orderId, store_id: order.store_id },
+          data: {
+            total_paid: settledAfterConfirm.toNumber(),
+            remaining_balance: remainingAfterConfirm.toNumber(),
+          },
+        });
+      }
 
       if (order.state === 'pending_payment') {
         const claim = await tx.orders.updateMany({
@@ -4422,7 +4432,9 @@ export class OrderFlowService {
     );
     if (
       settledPayments.length > 0 &&
-      settledTotal.greaterThanOrEqualTo(result.order.grand_total) &&
+      (result.order.payment_form === '2'
+        ? Number(result.order.remaining_balance ?? 0) <= 0.01
+        : settledTotal.greaterThanOrEqualTo(result.order.grand_total)) &&
       (result.applied || ['processing', 'shipped'].includes(result.order.state))
     ) {
       try {
@@ -4715,15 +4727,64 @@ export class OrderFlowService {
   }
 
   /**
-   * QUI-1287 — «Anular pago» quita TODOS los pagos de la orden: en las cuotas
-   * solo queda abonado lo que entró por Cuentas por cobrar, que se asignó de la
-   * primera cuota en adelante. Por eso se descuenta desde la última. Parte del
-   * estado de las cuotas, así que repetirlo no cambia nada.
+   * QUI-1360 — lo que una venta a crédito sigue teniendo abonado después de
+   * «Anular pago». Un pago con reembolso parcial no se anula: sigue abonado en
+   * la orden y en las cuotas, igual que en Cuentas por cobrar. Se suma el
+   * espejo de la cartera y, aparte, los pagos que se quedan y no lo tienen.
+   * `receivableOnly` es la parte que entró por Cuentas por cobrar.
+   */
+  private async sumCreditStillPaidInTx(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: number;
+      store_id: number;
+      payments: Array<{ id: number; state: string; amount: unknown; gateway_response?: unknown }>;
+    },
+    voidedIds: number[],
+  ): Promise<{ total: Prisma.Decimal; receivableOnly: Prisma.Decimal }> {
+    const rows = await tx.ar_payments.findMany({
+      where: {
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+      },
+      select: { payment_id: true, amount: true },
+    });
+    const mirrored = new Set(rows.map((row) => row.payment_id));
+    const sumRows = (kept: typeof rows) =>
+      kept.reduce((sum, row) => sum + toCents(row.amount), 0);
+    const mirroredCents = sumRows(
+      rows.filter((row) => row.payment_id == null || !voidedIds.includes(row.payment_id)),
+    );
+    const looseCents = order.payments
+      .filter(
+        (payment) =>
+          ['captured', 'partially_refunded', 'refunded'].includes(payment.state) &&
+          !mirrored.has(payment.id),
+      )
+      .reduce((sum, payment) => sum + saleMoneyCents(payment), 0);
+    return {
+      total: new Prisma.Decimal(fromCents(mirroredCents + looseCents)),
+      receivableOnly: new Prisma.Decimal(
+        fromCents(sumRows(rows.filter((row) => row.payment_id == null))),
+      ),
+    };
+  }
+
+  /**
+   * QUI-1287 — «Anular pago» quita los pagos vigentes de la orden: en las cuotas
+   * solo queda abonado lo que entró por Cuentas por cobrar (y los pagos con
+   * reembolso parcial, que no se anulan), que se asignó de la primera cuota en
+   * adelante. Por eso se descuenta desde la última. Parte del estado de las
+   * cuotas, así que repetirlo no cambia nada.
    */
   private async restoreInstallmentsAfterVoid(
     tx: Prisma.TransactionClient,
     orderId: number,
-    stillPaid: Prisma.Decimal,
+    receivableAbonos: Prisma.Decimal,
+    voidedCents: number,
   ): Promise<void> {
     const installments = await tx.order_installments.findMany({
       where: {
@@ -4731,9 +4792,12 @@ export class OrderFlowService {
         state: { in: ['pending', 'partial', 'overdue', 'paid', 'forgiven'] },
       },
     });
-    let excessCents =
+    // Nunca más de lo anulado: un pago con reembolso parcial sigue en sus cuotas.
+    let excessCents = Math.min(
       installments.reduce((sum, row) => sum + toCents(row.amount_paid), 0) -
-      toCents(stillPaid);
+        toCents(receivableAbonos),
+      voidedCents,
+    );
     const lastFirst = [...installments].sort(
       (a, b) => b.installment_number - a.installment_number,
     );
@@ -5005,10 +5069,14 @@ export class OrderFlowService {
       // A Cuentas por Cobrar abono is not one of the payments voided here: the
       // customer still paid it, so it stays in the order totals. Wiping it
       // would also reopen the order for item edits (QUI-1259).
-      const receivableAbonos = await this.sumReceivableAbonosInTx(tx, freshOrder);
       // A crédito la deuda no es `grand_total`: puede llevar intereses o cuotas
       // condonadas. Lo pagado más lo pendiente es la deuda vigente.
       const isCreditOrder = freshOrder.payment_form === '2';
+      const creditPaid = isCreditOrder
+        ? await this.sumCreditStillPaidInTx(tx, freshOrder, cancelledPaymentIds)
+        : null;
+      const stillPaid =
+        creditPaid?.total ?? (await this.sumReceivableAbonosInTx(tx, freshOrder));
       const owed =
         isCreditOrder && freshOrder.remaining_balance != null
           ? new Prisma.Decimal(freshOrder.total_paid ?? 0).plus(
@@ -5016,11 +5084,18 @@ export class OrderFlowService {
             )
           : new Prisma.Decimal(freshOrder.grand_total);
       const unpaidTotals = {
-        total_paid: receivableAbonos,
-        remaining_balance: Prisma.Decimal.max(owed.minus(receivableAbonos), 0),
+        total_paid: stillPaid,
+        remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid), 0),
       };
-      if (isCreditOrder) {
-        await this.restoreInstallmentsAfterVoid(tx, orderId, receivableAbonos);
+      if (creditPaid) {
+        await this.restoreInstallmentsAfterVoid(
+          tx,
+          orderId,
+          creditPaid.receivableOnly,
+          activePayments
+            .filter((p) => p.state === 'succeeded')
+            .reduce((sum, p) => sum + saleMoneyCents(p), 0),
+        );
         await this.restoreReceivableAfterVoid(tx, freshOrder, cancelledPaymentIds);
       }
 
@@ -10169,6 +10244,20 @@ export class OrderFlowService {
       }
     }
 
+    // QUI-1361: contabilidad reversa lo que quede de la venta. Va después de los
+    // reembolsos de arriba, que reversan su propia parte.
+    const creditOrganizationId =
+      order.stores?.organization_id ?? RequestContextService.getOrganizationId();
+    if (order.payment_form === '2' && creditOrganizationId) {
+      this.eventEmitter.emit('credit_sale.voided', {
+        order_id: orderId,
+        order_number: order.order_number,
+        organization_id: creditOrganizationId,
+        store_id: order.store_id,
+        user_id: RequestContextService.getUserId(),
+      });
+    }
+
     this.logger.log(
       `Order #${orderId} cancelled: ${dto.reason} ` +
         `(kitchenDisposition=${dto.kitchenDisposition ?? 'n/a'} ticketsCancelled=${cancelledTicketIds.length})`,
@@ -11199,6 +11288,18 @@ export class OrderFlowService {
     }, { timeout: 20_000, maxWait: 5_000 });
 
     for (const publish of afterCommit) publish();
+    // QUI-1361: la venta a crédito vuelve a contabilidad por lo que reversó su
+    // cancelación.
+    const creditOrganizationId = RequestContextService.getOrganizationId();
+    if (reactivated?.payment_form === '2' && creditOrganizationId) {
+      this.eventEmitter.emit('credit_sale.reactivated', {
+        order_id: orderId,
+        order_number: reactivated.order_number,
+        organization_id: creditOrganizationId,
+        store_id: reactivated.store_id,
+        user_id: userId,
+      });
+    }
     return reactivated;
   }
 

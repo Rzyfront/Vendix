@@ -1,0 +1,107 @@
+import type { Prisma } from '@prisma/client';
+import { creditBalanceDue, syncOrderBalanceFromPayments } from './order-balance-sync.util';
+
+/** QUI-1360 — el saldo de una venta a crédito cuenta los abonos de Cuentas por cobrar. */
+function ledger(input: {
+  order: Record<string, unknown>;
+  payments?: Array<Record<string, unknown>>;
+  abonos?: number[];
+  installments?: number[];
+}) {
+  const db = {
+    order: { grand_total: 100000, store_id: 4, payment_form: '2', ...input.order } as Record<string, any>,
+    installments: (input.installments ?? []).map((remaining_balance, i) => ({
+      id: i + 1, installment_number: i + 1, amount_paid: 0, remaining_balance, state: 'pending',
+    })) as Array<Record<string, any>>,
+  };
+  const mocks = {
+    orders: {
+      findUnique: jest.fn(async () => ({ ...db.order })),
+      update: jest.fn(async ({ data }: any) => Object.assign(db.order, data)),
+    },
+    payments: { findMany: jest.fn(async () => input.payments ?? []) },
+    ar_payments: { findMany: jest.fn(async () => (input.abonos ?? []).map((amount) => ({ amount }))) },
+    order_installments: {
+      findMany: jest.fn(async ({ where }: any) =>
+        db.installments.filter((row) => where.state.in.includes(row.state)).map((row) => ({ ...row }))),
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(db.installments.find((row) => row.id === where.id)!, data)),
+    },
+  };
+  return { db, mocks, sync: () => syncOrderBalanceFromPayments(mocks as unknown as Prisma.TransactionClient, 1) };
+}
+const paid = (amount: number, extra = {}) => ({ state: 'succeeded', amount, withheld_amount: 0, ...extra });
+const cuotas = (h: ReturnType<typeof ledger>) =>
+  h.db.installments.map((row) => [row.amount_paid, row.remaining_balance, row.state]);
+
+describe('syncOrderBalanceFromPayments (QUI-1360)', () => {
+  it('abono de 40.000 en Cartera y pago de 30.000 en la mesa: la orden queda debiendo 30.000', async () => {
+    const h = ledger({
+      order: { total_paid: 40000, remaining_balance: 60000 }, payments: [paid(30000)], abonos: [40000],
+      installments: [10000, 50000],
+    });
+    expect(await h.sync()).toBe(70000);
+    expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+    expect(cuotas(h)).toEqual([[10000, 0, 'paid'], [20000, 30000, 'partial']]);
+    expect(h.mocks.ar_payments.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        payment_id: null,
+        accounts_receivable: { store_id: 4, source_type: { in: ['credit_sale', 'order'] }, source_id: 1 },
+      }),
+    }));
+
+    // Repetirlo no vuelve a abonar nada.
+    const before = cuotas(h);
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+    expect(cuotas(h)).toEqual(before);
+  });
+
+  it('la deuda es la vigente (intereses y cuotas condonadas), no el total de la venta', async () => {
+    const h = ledger({ order: { total_paid: 0, remaining_balance: 110000 }, payments: [paid(10000)] });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 10000, remaining_balance: 100000 });
+  });
+
+  it('la cuota inicial no descuenta de las cuotas', async () => {
+    const h = ledger({
+      order: { total_paid: 0, remaining_balance: 100000 }, payments: [paid(20000)], installments: [40000, 40000],
+    });
+    await h.sync();
+    expect(h.db.order.remaining_balance).toBe(80000);
+    expect(cuotas(h)).toEqual([[0, 40000, 'pending'], [0, 40000, 'pending']]);
+  });
+
+  it('lo que sobró de un abono en línea y quedó por conciliar no baja la deuda', async () => {
+    const h = ledger({
+      order: { total_paid: 0, remaining_balance: 100000 },
+      payments: [paid(30000, {
+        paid_at: new Date(),
+        gateway_response: { credit_payment_leg: true, reconciliation_required: true, applied_amount: 10000 },
+      })],
+    });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 10000, remaining_balance: 90000 });
+  });
+
+  it('una venta de contado sigue igual: total menos pagos, sin mirar la cartera', async () => {
+    const h = ledger({
+      order: { payment_form: '1', total_paid: 0, remaining_balance: 0 }, payments: [paid(48000, { withheld_amount: 2000 })],
+    });
+    await h.sync();
+    expect(h.db.order).toMatchObject({ total_paid: 50000, remaining_balance: 50000 });
+    expect(h.mocks.ar_payments.findMany).not.toHaveBeenCalled();
+    expect(h.mocks.order_installments.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('creditBalanceDue (QUI-1360)', () => {
+  it.each([
+    ['cuenta el abono de Cartera', { total_paid: 40000, remaining_balance: 60000 }, [], 60000],
+    ['un pago ya escrito no resta dos veces', { total_paid: 70000, remaining_balance: 30000 }, [paid(30000)], 30000],
+    ['un pago que la orden aún no refleja sí resta', { total_paid: 0, remaining_balance: 100000 }, [paid(30000)], 70000],
+    ['un pago por confirmar no resta', { total_paid: 0, remaining_balance: 100000 }, [{ ...paid(30000), state: 'pending' }], 100000],
+  ])('%s', (_case, order, payments, due) => {
+    expect(creditBalanceDue(order, payments)).toBe(due);
+  });
+});

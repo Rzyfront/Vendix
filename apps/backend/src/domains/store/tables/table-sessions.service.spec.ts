@@ -563,6 +563,51 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(orderFlowService.settlePaidTableOrder).toHaveBeenCalledWith(orderId, USER_ID);
     });
 
+    describe('QUI-1360: mesa a crédito con un abono hecho en Cuentas por cobrar', () => {
+      const credit = (amount: number) => {
+        const row = payment('pending', 0, amount);
+        Object.assign(row.orders, { payment_form: '2', total_paid: 40, remaining_balance: 60 });
+        prismaMock.payments.findFirst.mockResolvedValue(row);
+        prismaMock.payments.findMany.mockImplementation(async ({ where }: any) =>
+          prismaMock.payments.updateMany.mock.calls.length && where?.id?.not !== paymentId
+            ? [{ id: paymentId, state: 'succeeded', amount, withheld_amount: 0 }]
+            : [],
+        );
+        prismaMock.orders.findUnique.mockResolvedValue({
+          grand_total: 100, payment_form: '2', store_id: STORE_ID, total_paid: 40, remaining_balance: 60,
+        });
+        prismaMock.ar_payments = { findMany: jest.fn().mockResolvedValue([{ amount: 40 }]) };
+        prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() };
+        prismaMock.table_sessions.findFirst.mockResolvedValue({ id: sessionId, paid_at: null });
+        prismaMock.table_sessions.findUnique.mockResolvedValue({ id: sessionId, paid_at: new Date(), order_id: orderId });
+      };
+
+      it('confirmar un pago parcial conserva el abono y no da la cuenta por pagada', async () => {
+        credit(30);
+        await service.confirmPayment(sessionId, paymentId);
+        expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ total_paid: 70, remaining_balance: 30 }),
+        }));
+        expect(prismaMock.table_sessions.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('confirmar lo que falta deja el saldo en cero y la mesa pagada', async () => {
+        credit(60);
+        await service.confirmPayment(sessionId, paymentId);
+        expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
+        }));
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalled();
+      });
+
+      it('un pago pedido por el total, antes del abono, no se confirma: solo faltan 60', async () => {
+        credit(100);
+        const error: any = await service.confirmPayment(sessionId, paymentId).catch((failure) => failure);
+        expect(error.errorCode).toBe('POS_TABLE_BALANCE_CHANGED_001');
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+      });
+    });
+
     it('does not bump the balance when the cash movement fails (same transaction)', async () => {
       prismaMock.payments.findFirst.mockResolvedValue(payment('pending', 0));
       settingsService.getSettings.mockResolvedValue({
@@ -3847,6 +3892,16 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         // Productos agregados después del pago: manda el saldo, no `paid_at`.
         expect((await viewWith([pay('succeeded', 35000)])).balance_due).toBe(15000);
         expect((await viewWith([pay('pending', 50000)])).balance_due).toBe(50000);
+      });
+
+      it('QUI-1360: a crédito, el saldo por cobrar descuenta lo abonado en Cuentas por cobrar', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: {
+            ...findOneRow().order, grand_total: 50000, payment_form: '2', total_paid: 20000, remaining_balance: 30000, payments: [],
+          },
+        });
+        expect(((await service.findOne(83)).order as any).balance_due).toBe(30000);
       });
     });
 

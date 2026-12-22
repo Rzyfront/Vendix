@@ -54,7 +54,10 @@ import {
   resolvePaymentReceivedSaleFields,
   withRecognizedSale,
 } from '../payments/utils/payment-sale-share.util';
-import { syncOrderBalanceFromPayments } from '../payments/utils/order-balance-sync.util';
+import {
+  creditBalanceDue,
+  syncOrderBalanceFromPayments,
+} from '../payments/utils/order-balance-sync.util';
 import {
   assertNoOrderChargeInProgress,
   formatTableMoney,
@@ -109,6 +112,21 @@ function orderBalanceDue(
     getSettledOrderAmount({ payments }),
   );
   return due.gt(0) ? due.toDecimalPlaces(2).toNumber() : 0;
+}
+
+/** QUI-1360 — same, but a credit sale also counts the abonos from Cartera. */
+function tableOrderBalanceDue(
+  order: {
+    grand_total: Prisma.Decimal | number | null;
+    payment_form?: string | null;
+    total_paid?: unknown;
+    remaining_balance?: unknown;
+  },
+  payments: Parameters<typeof creditBalanceDue>[1],
+): number {
+  return order.payment_form === '2'
+    ? creditBalanceDue(order, payments)
+    : orderBalanceDue(order.grand_total, payments);
 }
 
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
@@ -3021,16 +3039,22 @@ export class TableSessionsService {
 
     const order = await client.orders.findUnique({
       where: { id: orderId },
-      select: { grand_total: true, stores: { select: { organization_id: true } } },
+      select: {
+        grand_total: true,
+        payment_form: true,
+        total_paid: true,
+        remaining_balance: true,
+        stores: { select: { organization_id: true } },
+      },
     });
     const settled = await client.payments.findMany({
       where: {
         order_id: orderId,
         state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
       },
-      select: { state: true, amount: true, withheld_amount: true },
+      select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
     });
-    if (!order || orderBalanceDue(order.grand_total, settled) > 0.01) return 0;
+    if (!order || tableOrderBalanceDue(order, settled) > 0.01) return 0;
 
     let cancelled = 0;
     for (const payment of pending) {
@@ -3408,7 +3432,12 @@ export class TableSessionsService {
               select: { discount_amount: true },
             },
             // QUI-1210 / QUI-1343: para saber si la cuenta está cobrada y cuánto falta. Los pagos no salen en la vista.
-            payments: { select: { state: true, amount: true, withheld_amount: true } },
+            payment_form: true,
+            total_paid: true,
+            remaining_balance: true,
+            payments: {
+              select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+            },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -3686,7 +3715,7 @@ export class TableSessionsService {
             // QUI-1343: lo que falta por cobrar decide si la mesa ofrece «Cobrar». Cocina no lo recibe (ADR-10).
             ...(this.isKitchenRole()
               ? {}
-              : { balance_due: orderBalanceDue(order.grand_total, order.payments) }),
+              : { balance_due: tableOrderBalanceDue(order, order.payments) }),
             order_promotions: order.order_promotions,
             order_items: order.order_items.map((it) => ({
               id: it.id,
@@ -4238,6 +4267,8 @@ export class TableSessionsService {
               tip_amount: true,
               grand_total: true,
               total_paid: true,
+              payment_form: true,
+              remaining_balance: true,
               customer_id: true,
               active_financial_split_id: true,
               stores: { select: { organization_id: true } },
@@ -4294,8 +4325,10 @@ export class TableSessionsService {
           orderId: payment.orders.id,
           shouldProject:
             payment.state === 'succeeded' &&
-            Number(payment.orders.total_paid || 0) >=
-              Number(payment.orders.grand_total || 0),
+            (payment.orders.payment_form === '2'
+              ? Number(payment.orders.remaining_balance || 0) <= 0.01
+              : Number(payment.orders.total_paid || 0) >=
+                Number(payment.orders.grand_total || 0)),
         };
       }
 
@@ -4305,9 +4338,9 @@ export class TableSessionsService {
           order_id: payment.orders.id,
           state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
         },
-        select: { state: true, amount: true, withheld_amount: true },
+        select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
       });
-      const balanceDue = orderBalanceDue(payment.orders.grand_total, settledPayments);
+      const balanceDue = tableOrderBalanceDue(payment.orders, settledPayments);
       if (Number(payment.amount) > balanceDue + 0.01) {
         if (balanceDue <= 0.01) rejectTableAlreadyCharged();
         rejectTableBalanceChanged(
@@ -4438,7 +4471,10 @@ export class TableSessionsService {
         amount: Number(payment.amount),
         methodType,
         newTotalPaid: orderTotalPaid,
-        shouldProject: orderTotalPaid >= Number(order.grand_total || 0),
+        shouldProject:
+          order.payment_form === '2'
+            ? balanceDue - Number(payment.amount) <= 0.01
+            : orderTotalPaid >= Number(order.grand_total || 0),
       };
     }, serviceOrderTxOptions(serviceOrder?.service_session_id)).catch((error: unknown) => {
       if ((error as { code?: string })?.code === 'P2034') {

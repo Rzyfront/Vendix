@@ -350,6 +350,7 @@ jobs:
           src/domains/organization/accounting/fiscal-periods/fiscal-periods.service.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.credit-sale-voided.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.service.r4-c1.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
           src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
@@ -842,6 +843,8 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
+          src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
+          src/domains/store/payments/utils/order-balance-sync.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts

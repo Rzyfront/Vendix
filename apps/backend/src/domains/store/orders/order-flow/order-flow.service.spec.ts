@@ -6322,7 +6322,6 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       ).toBe(true);
       const { where } = prismaMock.ar_payments.findMany.mock.calls[0][0];
       expect(where).toMatchObject({
-        payment_id: null,
         accounts_receivable: { store_id: 100, source_id: ORDER_ID },
       });
     },
@@ -6885,6 +6884,31 @@ describe('OrderFlowService.confirmPayment — B8 (release-855) settles the balan
     expect(balanceWrite).toBeDefined();
     expect(Number(balanceWrite![0].data.remaining_balance)).toBe(0);
     expect(Number(balanceWrite![0].data.total_paid)).toBe(59.50);
+  });
+
+  it('QUI-1360: a crédito, confirmar un pago no pierde lo abonado en Cuentas por cobrar', async () => {
+    const credit = {
+      payment_form: '2', grand_total: new Prisma.Decimal(100), total_paid: new Prisma.Decimal(40),
+      remaining_balance: new Prisma.Decimal(60),
+    };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+      id: ORDER_ID, state: 'pending_payment', ...credit,
+      payments: [buildPayment({ id: 5001, state: 'pending', amount: new Prisma.Decimal(30) })],
+    }));
+    prismaMock.orders.findUnique = jest.fn().mockResolvedValue({ ...credit, store_id: 10 });
+    prismaMock.orders.update = jest.fn();
+    prismaMock.payments.findMany = jest.fn().mockResolvedValue([{ state: 'succeeded', amount: 30, withheld_amount: 0 }]);
+    prismaMock.ar_payments = { findMany: jest.fn().mockResolvedValue([{ amount: 40 }]) };
+    prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]) };
+
+    await service.confirmPayment(ORDER_ID);
+
+    expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ total_paid: 70, remaining_balance: 30 }),
+    }));
+    expect(prismaMock.orders.updateMany.mock.calls.some(
+      (call: any[]) => call[0]?.data?.remaining_balance !== undefined,
+    )).toBe(false);
   });
 
   it('PLAN-pago-multimetodo-pendientes paso 2 — emite payment.received UNA vez para el pago confirmado', async () => {
