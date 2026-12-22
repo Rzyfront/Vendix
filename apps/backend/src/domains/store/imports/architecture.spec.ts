@@ -634,6 +634,8 @@ const NOT_BULK: Record<string, string> = {
     SELECTION_ACTION,
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.addAttachment':
     MEDIA_OR_ATTACHMENT,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.uploadReceipt':
+    PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-receipt-upload.controller.ts#PaymentReceiptUploadController.uploadFromOrder':
     PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-receipt-upload.controller.ts#PaymentReceiptUploadController.uploadFromPaymentCenter':

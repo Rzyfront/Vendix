@@ -85,6 +85,7 @@ import {
   Inject,
   forwardRef,
 } from '@nestjs/common';
+import { assertCanConfirmTablePayments } from '../../payments/utils/payment-confirm-permission.util';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from '../utils/invoice-lock.util';
@@ -485,6 +486,16 @@ export function isManualConfirmationPending(
   const system = payment.store_payment_method?.system_payment_method;
   if (!system || system.processing_mode === 'ON_DELIVERY') return false;
   return !['wallet', 'wompi'].includes(system.type ?? '');
+}
+
+/** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
+function isPendingTablePayment(
+  payment: Parameters<typeof isManualConfirmationPending>[0] & {
+    gateway_response?: unknown;
+  },
+): boolean {
+  const origin = payment?.gateway_response as { table_session_id?: number } | null;
+  return origin?.table_session_id != null && isManualConfirmationPending(payment);
 }
 
 type ReservationGroup = {
@@ -2264,11 +2275,30 @@ export class OrderFlowService {
               products: { select: { product_type: true } },
             },
           },
+          payments: {
+            where: { state: 'pending' },
+            select: {
+              state: true,
+              gateway_response: true,
+              store_payment_method: {
+                select: {
+                  system_payment_method: {
+                    select: { type: true, processing_mode: true },
+                  },
+                },
+              },
+            },
+          },
         },
       });
       if (probe) {
         assertNoActiveFinancialSplit(probe);
         assertNotLodgingFolioOrder(probe);
+        // QUI-1351 — «Registrar pago» confirma en sitio el pago manual pendiente:
+        // si lo pidió el comensal desde la mesa, vale la misma regla que confirmar.
+        if ((probe.payments ?? []).some(isPendingTablePayment)) {
+          assertCanConfirmTablePayments();
+        }
       }
       const needsDispatch =
         (!probe?.delivery_type ||
@@ -3758,7 +3788,13 @@ export class OrderFlowService {
     try {
       const { TableSessionsService: TableSessionsToken } = require('../../tables/table-sessions.service') as typeof import('../../tables/table-sessions.service');
       const tableSessionsService = this.moduleRef.get(TableSessionsToken, { strict: false });
-      await tableSessionsService.projectOrderPaymentToTableSession(orderId, paymentId);
+      const projection = await tableSessionsService.projectOrderPaymentToTableSession(orderId, paymentId);
+      // QUI-1343 — charged again after voiding a payment: `paid_at` was already
+      // set, so the projection stays silent, but the other devices must see it.
+      const storeId = RequestContextService.getStoreId();
+      if (projection?.alreadyPaid && storeId) {
+        tableSessionsService.emitSessionPaid(storeId, projection.sessionId, orderId, paymentId);
+      }
     } catch (error) {
       this.logger.error(
         `[flow/pay table projection failed] order=${orderId} payment=${paymentId}: ${(error as Error)?.message ?? String(error)}`,

@@ -13,7 +13,7 @@
   color: var(--color-text-secondary, #6b7280);
 }
 
-/* ── Resumen arriba, productos debajo: los dos a todo el ancho ─────────── */
+/* ── Resumen a la izquierda y productos en el resto; apilados en móvil y tablet ── */
 .session-stack {
   display: flex;
   flex-direction: column;
@@ -25,262 +25,347 @@
   }
 }
 
+/* 390 px en pantallas amplias; baja hasta 340 px para no apretar los nombres
+   de los productos cuando el menú lateral quita ancho. */
+@media (min-width: 1024px) {
+  .session-stack {
+    display: grid;
+    grid-template-columns: clamp(340px, 31vw, 390px) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem;
+  }
+}
+
 /*
- * QUI-1347 — resumen de cuenta: máximo 150 px de alto TOTAL (borde incluido)
- * a cualquier ancho. Tres filas; en móvil el detalle del dinero puede bajar a
- * su propia línea y aun así cabe. No añadir filas ni agrandar sin volver a
- * medir en 390, 768 y 1280 px con todos los datos a la vez.
+ * Resumen de cuenta: máximo 195 px de alto TOTAL (borde incluido) a cualquier
+ * ancho (QUI-1356): título, dinero y casillas. No añadir filas ni agrandar sin
+ * volver a medir en 390, 768, 1280 y 1440 px con todos los datos.
  */
 .account-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.5rem 1rem;
+  /* `--color-text-secondary` del tema claro no llega a 4.5:1. */
+  --summary-soft: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
+
+  /* Unidad de alto: en tamaño «grande» crece la letra, no el resumen. */
+  --u: 1rem;
+
   /* El ancho útil depende del menú lateral, no solo de la pantalla. */
   container-type: inline-size;
 }
 
-.account-summary__head {
+:host-context([data-ui-scale='large']) .account-summary {
+  --u: calc(1rem / 1.1);
+}
+
+/* En los tamaños pequeños sobra alto hasta 195 px: se usa para dar aire. */
+:host-context([data-ui-scale='small']) .account-summary,
+:host-context([data-ui-scale='compact']) .account-summary {
+  --u: 1.2rem;
+}
+
+:host-context([data-ui-scale='medium']) .account-summary {
+  --u: 1.1rem;
+}
+
+.account-summary__head,
+.account-summary__money {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  height: 2rem;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-inline: 1rem;
+}
+
+.account-summary__head {
+  padding-top: calc(0.75 * var(--u));
+}
+
+.account-summary__heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(0.25 * var(--u));
+  min-width: 0;
 }
 
 .account-summary__title {
   margin: 0;
   overflow: hidden;
   color: var(--color-text-primary);
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 700;
+  line-height: max(1.125 * var(--u), 1.1em);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.account-summary__status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: calc(1.25 * var(--u));
 }
 
 .account-summary__badge {
   flex: 0 0 auto;
   white-space: nowrap;
-}
 
-/* 44×44 para el dedo sin crecer la fila: el margen negativo absorbe el resto. */
-.note-button {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  margin: -0.375rem -0.375rem -0.375rem auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-
-  .note-button__face {
+  app-icon {
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border-radius: var(--radius-md, 8px);
-    transition: background-color 0.15s ease;
-  }
-
-  &:hover .note-button__face {
-    background: color-mix(in srgb, var(--color-border) 45%, transparent);
-  }
-
-  &:focus-visible {
-    outline: none;
-
-    .note-button__face {
-      outline: 2px solid var(--color-primary);
-      outline-offset: 1px;
-    }
-  }
-
-  /* Con nota: relleno y punto, para que nadie la pase por alto. */
-  &.has-note {
-    color: var(--color-warning-700, #b45309);
-
-    .note-button__face {
-      background: var(--color-warning-100, #fef3c7);
-    }
-
-    &::after {
-      position: absolute;
-      top: 0.25rem;
-      right: 0.25rem;
-      width: 0.625rem;
-      height: 0.625rem;
-      border: 2px solid var(--color-surface);
-      border-radius: 50%;
-      background: var(--color-warning);
-      content: '';
-    }
+    margin-right: 0.25rem;
   }
 }
 
-.account-summary__money {
-  display: flex;
+.account-summary__mixed {
+  display: inline-flex;
   align-items: center;
-  gap: 0.125rem 0.875rem;
-}
-
-.account-summary__total {
-  color: var(--vx-primary-text, var(--color-primary));
-  font-size: 1.5rem;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1.75rem;
-  white-space: nowrap;
-}
-
-/* Cifras de dinero: no pueden leerse como texto deshabilitado. */
-.account-summary__facts {
-  display: flex;
-  flex: 1 1 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 0.75rem;
+  gap: 0.25rem;
   min-width: 0;
-  color: color-mix(in srgb, var(--color-text-primary) 78%, transparent);
+  color: var(--summary-soft);
   font-size: 0.75rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.0625rem;
-
-  > span {
-    white-space: nowrap;
-  }
-
-  .is-discount {
-    color: var(--color-error, #dc2626);
-  }
-
-  .is-mixed {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    color: var(--color-warning-700, #b45309);
-    font-weight: 600;
-  }
-}
-
-/* E2 — aviso corto que abre la ventana con la lista. */
-.pending-payments-notice {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0.3rem;
-  height: 1.75rem;
-  margin-left: auto;
-  padding: 0 0.625rem;
-  border: none;
-  border-radius: 999px;
-  background: var(--color-warning-100, #fef3c7);
-  color: var(--color-warning-700, #b45309);
-  font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
 
-  /* Área táctil de 44 px sin sumar alto al resumen. Crece solo hacia abajo:
-     arriba le quitaría toques al ícono de nota. */
-  &::before {
-    position: absolute;
-    inset: 0 0 -1rem;
-    content: '';
+  app-icon {
+    display: inline-flex;
+    flex: none;
   }
-
-  &:hover {
-    background: var(--color-warning-200, #fde68a);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--color-primary);
-    outline-offset: 1px;
-  }
-}
-
-.account-summary__meta {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  color: color-mix(in srgb, var(--color-text-primary) 78%, transparent);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.125rem;
 
   > span {
-    display: inline-flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 0.25rem;
-    white-space: nowrap;
-  }
-
-  > .is-customer {
-    flex: 0 1 auto;
-    min-width: 0;
-    color: var(--color-text-primary);
-    font-weight: 600;
-  }
-
-  .account-summary__customer {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 }
 
-@container (max-width: 40rem) {
-  .account-summary__title {
-    font-size: 0.9375rem;
-  }
+/* Igual al botón «Nota» del carrito del POS. */
+.note-button {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  height: max(2rem, 0.75 * var(--ui-touch-min, 0px));
+  min-height: 0;
+  padding: 0 0.625rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 0.75rem);
+  background: color-mix(in srgb, var(--color-text-primary) 6%, var(--color-surface));
+  color: var(--summary-soft);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
 
-  /* El aviso sube junto al total; el detalle, si no cabe al lado, baja a su
-     propia línea (hasta tres renglones sin pasar de 150 px). */
-  .account-summary__money {
-    flex-wrap: wrap;
-  }
-
-  .account-summary__facts {
-    flex: 0 1 auto;
-    order: 1;
-    line-height: 1rem;
-  }
-
-  .account-summary__meta {
-    line-height: 1rem;
-  }
-
-  .account-summary__word {
+  /* 44×44 para el dedo sin crecer la fila. */
+  &::before {
     position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+    inset: min(0px, (100% - var(--ui-touch-min, 0px)) / 2) 0;
+    content: '';
+  }
+
+  &:hover {
+    background: color-mix(in srgb, var(--color-text-primary) 11%, var(--color-surface));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 1px;
+  }
+
+  &.has-note {
+    border-color: color-mix(in srgb, var(--color-primary) 25%, var(--color-surface));
+    background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+    color: var(--vx-primary-text, var(--color-primary-on-tint));
+
+    &:hover {
+      background: color-mix(in srgb, var(--color-primary) 18%, var(--color-surface));
+    }
   }
 }
 
-/* Celulares de 360 px: total de ocho cifras y aviso siguen en la misma línea;
-   «pagos» queda solo para el lector de pantalla. */
-@container (max-width: 20.5rem) {
-  .account-summary__title {
-    font-size: 0.875rem;
+.account-summary__money {
+  min-height: calc(3 * var(--u));
+  margin-block: calc(0.5 * var(--u));
+}
+
+.account-summary__main {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.account-summary__total {
+  color: var(--vx-primary-text, var(--color-primary-on-tint));
+  font-size: 1.5rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: calc(1.75 * var(--u));
+  white-space: nowrap;
+}
+
+.account-summary__caption {
+  color: var(--summary-soft);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: max(var(--u), 1.2em);
+}
+
+/* Rótulos y cifras en dos columnas pegadas al borde derecho. */
+.account-summary__facts {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto;
+  justify-content: end;
+  gap: 0 0.5rem;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: max(var(--u), 1.2em);
+
+  > div {
+    display: contents;
   }
 
+  dt {
+    overflow: hidden;
+    color: var(--summary-soft);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  dd {
+    margin: 0;
+    color: var(--color-text-primary);
+    font-weight: 700;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .is-due dt {
+    color: var(--color-text-primary);
+    font-weight: 700;
+  }
+
+  .is-discount dd {
+    color: rgb(var(--color-error-800-rgb));
+  }
+}
+
+/* ── Cuatro casillas iguales, separadas por líneas suaves: 2 × 2, o en fila si caben ── */
+.account-summary__tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-border);
+}
+
+/* El cliente toma la fila completa. */
+.tile--wide {
+  grid-column: 1 / -1;
+}
+
+.tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'icon value'
+    'icon label';
+  align-content: center;
+  align-items: center;
+  column-gap: 0.625rem;
+  height: max(2.25 * var(--u), 2.625em);
+  padding-inline: 1rem 0.5rem;
+  background: color-mix(in srgb, var(--color-text-primary) 3%, var(--color-surface));
+  font-size: 0.75rem;
+
+  dt,
+  dd {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  dt {
+    grid-area: label;
+    color: var(--summary-soft);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: max(0.8125 * var(--u), 1.2em);
+  }
+
+  dd {
+    grid-area: value;
+    color: var(--color-text-primary);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: max(var(--u), 1.2em);
+  }
+
+  app-icon {
+    display: inline-flex;
+    grid-area: icon;
+    color: var(--summary-soft);
+  }
+}
+
+/* E2 — aviso corto que abre la ventana con la lista. */
+.pending-payments-notice--received.pending-payments-notice {
+  background: var(--color-background, #f3f4f6);
+  color: var(--color-text-secondary, #6b7280);
+}
+
+.pending-payments-notice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: calc(1.25 * var(--u));
+  min-height: 0;
+  padding: 0 0.5rem;
+  border: none;
+  border-radius: var(--radius-pill, 9999px);
+  background: rgb(var(--color-warning-100-rgb));
+  color: rgb(var(--color-warning-800-rgb));
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1rem;
+  white-space: nowrap;
+  cursor: pointer;
+
+  /* Zona de 44 px sin sumar alto: crece sobre el total y las casillas, que no
+     se tocan. */
+  &::before {
+    position: absolute;
+    inset: min(0px, (100% - var(--ui-touch-min, 0px)) / 2) 0;
+    content: '';
+  }
+
+  &:hover {
+    background: rgb(var(--color-warning-200-rgb));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-text-primary);
+    outline-offset: 1px;
+  }
+}
+
+/* Columna de resumen (340 a 390 px) y celular. */
+@container (max-width: 30rem) {
   .account-summary__money {
-    column-gap: 0.5rem;
+    gap: 0.5rem;
   }
 
-  .account-summary__total {
-    font-size: 1.25rem;
+  .account-summary__total.is-long {
+    font-size: 1.125rem;
   }
 
   .pending-payments-notice__word {
@@ -292,19 +377,42 @@
   }
 }
 
-@media (max-width: 640px) {
-  .account-summary {
-    padding-block: 0.375rem;
+/* Tablet: título y estado en un renglón, total más grande. */
+@container (min-width: 30.01rem) {
+  .account-summary__heading {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
   }
+
+  .account-summary__title {
+    font-size: 1rem;
+  }
+
+  .account-summary__total {
+    font-size: 1.75rem;
+  }
+
 }
 
 /* ── Items card header (title + Agregar items) ─────────────────────────── */
+/* Los botones bajan de fila si no caben: la columna es angosta y «Agregar
+   producto» no puede quedar cortado (cocina física o híbrida suma dos más). */
 .items-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.5rem 0.75rem;
   width: 100%;
+
+  .items-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
 
   .header-title-group {
     display: flex;
@@ -328,127 +436,9 @@
     padding: 0 0.4rem;
     border-radius: 999px;
     background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-    color: var(--vx-primary-text, var(--color-primary));
+    color: var(--vx-primary-text, var(--color-primary-on-tint));
     font-size: 0.75rem;
     font-weight: 700;
-  }
-}
-
-/* Filtros + «Enviar todos a cocina»: una fila en escritorio, dos en móvil. */
-.comanda-toolbar {
-  margin-bottom: 0.75rem;
-
-  .fire-all {
-    display: flex;
-  }
-}
-
-@media (min-width: 768px) {
-  .comanda-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
-    padding-bottom: 0.75rem;
-    border-bottom: 1px solid var(--color-border);
-
-    .filter-tabs {
-      margin-bottom: 0;
-      padding-bottom: 0;
-      border-bottom: none;
-    }
-  }
-}
-
-/* ── Filter Tabs ───────────────────────────────────────────────────────── */
-.filter-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  margin-bottom: 1rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--color-border);
-
-  .filter-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.35rem 0.7rem;
-    border-radius: 999px;
-    border: 1px solid var(--color-border);
-    background: var(--color-surface);
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--color-text-secondary);
-    cursor: pointer;
-    transition:
-      background-color 0.15s ease,
-      border-color 0.15s ease,
-      color 0.15s ease;
-
-    &:hover {
-      background: var(--color-background);
-      color: var(--color-text-primary);
-    }
-
-    /*
-     * Peso reducido: antes rellenaba con `--color-primary` sólido, compitiendo
-     * visualmente con los botones primary de la fila. Un tinte + borde +
-     * texto en el mismo color de marca basta para leerse como "activo" sin
-     * pesar como un botón.
-     */
-    &.active {
-      background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-      border-color: var(--color-primary);
-      color: var(--vx-primary-text, var(--color-primary));
-
-      .tab-count {
-        background: color-mix(in srgb, var(--color-primary) 20%, transparent);
-        color: var(--vx-primary-text, var(--color-primary));
-      }
-    }
-
-    .tab-count {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 1.125rem;
-      height: 1.125rem;
-      padding: 0 0.3rem;
-      border-radius: 999px;
-      background: color-mix(in srgb, var(--color-border) 60%, transparent);
-      font-size: 0.7rem;
-      font-weight: 700;
-    }
-
-    &.has-pending:not(.active) {
-      border-color: color-mix(in srgb, var(--color-warning) 50%, var(--color-border));
-      color: var(--color-warning);
-
-      .tab-count {
-        background: color-mix(in srgb, var(--color-warning) 15%, transparent);
-        color: var(--color-warning);
-      }
-    }
-  }
-}
-
-@media (max-width: 640px) {
-  .filter-tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
-
-    .filter-tab {
-      flex-shrink: 0;
-    }
   }
 }
 
@@ -531,6 +521,36 @@
   .pending-payment-action {
     justify-self: end;
   }
+
+  .action-disabled-reason {
+    grid-column: 1 / -1;
+  }
+
+  .pending-payment-receipt {
+    grid-column: 1 / -1;
+  }
+
+  .pending-payment-cashier {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-text-secondary, #6b7280);
+  }
+
+  &--received {
+    border-color: transparent;
+    background: var(--color-background, #f9fafb);
+  }
+}
+
+.received-payments-title {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-secondary, #6b7280);
 }
 
 @media (max-width: 640px) {
@@ -559,582 +579,18 @@
 /* ── Item list ─────────────────────────────────────────────────────────── */
 /* QUI-1210: one-line notice for a charged account (lines are refunded from the order detail). */
 .charged-line-notice {
-  margin: 0 0 0.5rem;
+  margin: 0.75rem 1rem;
   padding: 0.35rem 0.75rem;
   font-size: 0.8125rem;
   line-height: 1.25rem;
-  color: var(--color-text-secondary);
+  /* `--color-text-secondary` del tema claro no llega a 4.5:1. */
+  color: color-mix(in srgb, var(--color-text-primary) 74%, var(--color-surface));
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md, 0.5rem);
-}
 
-.item-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.625rem 0.875rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 8px);
-  background: var(--color-surface);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease,
-    box-shadow 0.15s ease;
-
-  &:not(.is-fired) {
-    background: color-mix(in srgb, var(--color-warning) 3%, var(--color-surface));
-  }
-
-  &.is-fired {
-    background: color-mix(in srgb, var(--color-success) 4%, var(--color-surface));
-  }
-
-  /*
-   * carril D / lina — D2: la fila se atenúa cuando el ítem fue
-   * cancelado (soft cancel). El backend ya excluye este ítem del
-   * subtotal/tax/grand_total; aquí solo es presentación.
-   */
-  &.is-cancelled {
-    background: color-mix(in srgb, var(--color-error) 4%, var(--color-surface));
-    opacity: 0.7;
-
-    .name {
-      text-decoration: line-through;
-      text-decoration-color: color-mix(
-        in srgb,
-        var(--color-error) 50%,
-        transparent
-      );
-    }
-  }
-
-  /*
-   * R2/D4 — `money` y `action` eran pistas `auto`: su ancho lo decidía el
-   * contenido de CADA fila (el ancho del botón de turno), así que el importe
-   * no alineaba entre filas. `max-content` fija ambas pistas al mayor
-   * contenido de la COLUMNA (no de la fila), y `.item-money` con
-   * `min-width` propio asegura una X estable incluso si una fila no trae
-   * botón. `main` usa `minmax(0, 1fr)` — no basta con `1fr`: un track `1fr`
-   * solo, sin `minmax`, sigue tomando el `min-content` de su contenido
-   * (el nombre en `white-space: nowrap`) como mínimo implícito y sigue
-   * infriendo la pista (causa raíz de R2/D1 en desktop).
-   */
-  .item-fields {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto max-content max-content;
-    grid-template-areas: "qty main status money action";
-    align-items: center;
-    gap: 0.75rem 1rem;
-  }
-}
-
-.item-qty {
-  grid-area: qty;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 2rem;
-  height: 1.75rem;
-  padding: 0 0.35rem;
-  border-radius: var(--radius-sm, 6px);
-  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
-  color: var(--vx-primary-text, var(--color-primary));
-  font-size: 0.8rem;
-  font-weight: 800;
-  line-height: 1;
-}
-
-.item-main {
-  grid-area: main;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  min-width: 0;
-  overflow: hidden;
-
-  .item-title-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.375rem;
-  }
-
-  .name {
-    font-weight: 600;
-    color: var(--color-text-primary);
-    font-size: 0.9rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /*
-   * QUI-736 — sub-línea de variante. Mismo tratamiento visual que la
-   * comanda de cocina (`.kds-card__variant` en el KDS) para que salón
-   * y cocina lean la variante igual: peso 600, tamaño más chico que
-   * el nombre, color secundario. Se mantiene el nombre de clase del KDS
-   * a propósito: si un dev busca "kds-card__variant" lo encuentra acá
-   * también, y un cambio futuro en uno lo unificamos en el otro.
-   */
-  .kds-card__variant {
-    margin: 0.125rem 0 0 0;
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--color-text-secondary, #4b5563);
-  }
-
-  .item-addon {
-    margin: 0.1rem 0 0 0;
-    padding-left: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--color-text-secondary, #6b7280);
-    overflow-wrap: anywhere;
-  }
-
-  .item-comanda-note {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    margin: 0.15rem 0 0 0;
-    padding: 0.1rem 0.35rem;
-    border-radius: var(--radius-sm, 4px);
-    background-color: var(--color-warning-100, #fef3c7);
-    color: var(--color-warning-700, #b45309);
-    font-size: 0.75rem;
-    font-weight: 500;
-    width: fit-content;
-    max-width: 100%;
-
-    &.is-updating {
-      opacity: 0.6;
-      pointer-events: none;
-    }
-
-    .item-comanda-note__text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 22rem;
-    }
-
-    .item-note-edit-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      background: none;
-      border: none;
-      padding: 0.1rem;
-      margin-left: 0.15rem;
-      cursor: pointer;
-      color: var(--color-warning-700, #b45309);
-      opacity: 0.7;
-      border-radius: 2px;
-      transition: opacity 0.15s ease;
-
-      &:hover:not(:disabled) {
-        opacity: 1;
-      }
-    }
-  }
-
-  .item-note-add-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.2rem;
-    margin: 0.15rem 0 0 0;
-    padding: 0.08rem 0.35rem;
-    border-radius: var(--radius-sm, 4px);
-    border: 1px dashed var(--color-border, #d1d5db);
-    background: transparent;
-    color: var(--color-text-secondary, #6b7280);
-    font-size: 0.72rem;
-    font-weight: 500;
-    cursor: pointer;
-    width: fit-content;
-    transition: all 0.15s ease;
-
-    &:hover:not(:disabled) {
-      border-color: var(--color-warning-500, #f59e0b);
-      color: var(--color-warning-700, #b45309);
-      background-color: var(--color-warning-50, #fffbeb);
-    }
-
-    &.is-updating {
-      opacity: 0.6;
-      pointer-events: none;
-    }
-  }
-
-  .item-meta {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--color-text-secondary);
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.item-status {
-  grid-area: status;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-
-  .status-extra {
-    white-space: nowrap;
-  }
-}
-
-.item-money {
-  grid-area: money;
-  min-width: 6.5rem;
-  text-align: right;
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: var(--color-text-primary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-// Promo de producto: precio de lista tachado sobre el total ya descontado.
-.item-money__list {
-  display: block;
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  text-decoration: line-through;
-}
-
-.item-money__promo {
-  display: block;
-  color: var(--color-success, #16a34a);
-}
-
-// Monto descontado en la línea (referencia junto al total ya descontado).
-.item-money__discount {
-  display: block;
-  font-size: 0.68rem;
-  font-weight: 600;
-  color: var(--color-success, #16a34a);
-}
-
-.item-action {
-  grid-area: action;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.375rem;
-}
-
-/*
- * D4 — el importe no alineaba entre filas. Cada `<li>` es su PROPIA rejilla:
- * `max-content` iguala las pistas dentro de una fila, nunca entre filas, así
- * que el ancho de la columna de acciones (nada / papelera / botón + papelera)
- * corría el importe de cada línea a una x distinta. Reservar aquí el ancho de
- * la acción más ancha ("Marcar entregado" + papelera) fija esa columna y con
- * ella el borde derecho del importe, sin necesidad de `subgrid`.
- */
-@media (min-width: 641px) {
-  .item-action {
-    min-width: 13rem;
-  }
-}
-
-/*
- * QUI-785 — Tablet (641–1023px) — zona muerta entre las dos rejillas
- * existentes. La rama de escritorio aplica aquí (5 columnas fijas: auto
- * minmax(0, 1fr) auto max-content max-content) y `.item-action {
- * min-width: 13rem }` también (bloque anterior), así que la suma de
- * pistas no-encogibles (qty + status + money + action + 3 gaps × 1rem)
- * son ~488 px contra un viewport de 768 px con sidebar: la pista
- * `minmax(0, 1fr)` del nombre colapsa a ~100 px y `.name { text-overflow:
- * ellipsis }` pinta `…` después del primer carácter.
- *
- * Mismo patrón de 3-filas que en móvil, con la acción alineada a la
- * derecha (no full-width) para no estirar la fila más allá de lo
- * necesario y mantener la metáfora visual "fila de comanda arriba /
- * fila de control abajo".
- *
- * `.item-fields` se redefine ANIDADO dentro de `.item-row` para igualar
- * la especificidad de la regla de escritorio (R2/D2): una media query NO
- * suma especificidad, y la regla suelta pierde siempre contra la anidada.
- */
-@media (min-width: 641px) and (max-width: 1023px) {
-  .item-row .item-fields {
-    grid-template-columns: auto minmax(0, 1fr) max-content;
-    grid-template-areas:
-      "qty    main   money"
-      "status status action";
-    align-items: center;
-    gap: 0.75rem 1rem;
-  }
-
-  /*
-   * `min-width: 5.5rem` (vs 6.5rem de desktop): en tablet el importe ya
-   * no comparte fila con la acción, así que no necesita la reserva de
-   * ancho del botón "Marcar entregado". 5.5rem sigue siendo suficiente
-   * para alinear la X del importe entre filas de la fila 1.
-   */
-  .item-money {
-    min-width: 5.5rem;
-  }
-
-  /* Status en su propia pista izquierda: el chip se queda como viene. */
-  .item-status {
-    justify-self: start;
-  }
-
-  /*
-   * Action a la derecha de la fila 2: alinea el borde derecho de los
-   * botones entre filas. No necesita `min-width` propio: la pista
-   * `max-content` ya se acomoda al contenido, y dejar el `13rem` de
-   * arriba consumiría el espacio ganado al reorganizar.
-   */
-  .item-action {
-    justify-self: end;
-  }
-}
-
-.item-remove-btn {
-  flex: 0 0 auto;
-}
-
-/* Pending tag (no kitchen ticket yet) */
-.pending-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-warning) 16%, var(--color-surface));
-  color: var(--color-warning);
-  font-size: 0.72rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-/*
- * R2/D5 — Unified "Entregado" chip: same class, same markup, whether the
- * dish went through the kitchen (`isPrepared` + `kitchenStatusFor === 'delivered'`)
- * or not (`isDelivered`, non-kitchen item). The kitchen provenance is a
- * `--hint` INSIDE this one chip, never a second component/style.
- */
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.2rem 0.55rem;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 600;
-  white-space: nowrap;
-
-  &--done {
-    background: color-mix(in srgb, var(--color-success) 14%, var(--color-surface));
-    color: var(--color-success);
-  }
-
-  &__hint {
-    font-weight: 500;
-    opacity: 0.75;
-  }
-}
-
-/* Takeaway pill */
-.item-takeaway {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background-color: color-mix(in srgb, var(--color-warning) 15%, var(--color-surface));
-  color: var(--color-warning, #b45309);
-  font-size: 0.68rem;
-  font-weight: 600;
-  white-space: nowrap;
-  vertical-align: middle;
-}
-
-// Promo de la línea: mismo pill que "Para llevar", en el verde de éxito.
-.item-promo {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background-color: color-mix(in srgb, var(--color-success, #16a34a) 14%, var(--color-surface));
-  color: var(--color-success, #16a34a);
-  font-size: 0.68rem;
-  font-weight: 600;
-  white-space: nowrap;
-  vertical-align: middle;
-  // Nombre largo de promo: se corta con elipsis (el `title` lo trae completo).
-  max-width: 10rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Cancelled pill — D2 soft cancel */
-.item-cancelled-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  background-color: color-mix(in srgb, var(--color-error) 15%, var(--color-surface));
-  color: var(--color-error, #b91c1c);
-  font-size: 0.68rem;
-  font-weight: 600;
-  white-space: nowrap;
-  vertical-align: middle;
-}
-
-.item-cancelled-reason {
-  margin: 0.25rem 0 0;
-  font-size: 0.72rem;
-  color: var(--color-text-secondary, #6b7280);
-  font-style: italic;
-}
-
-@media (max-width: 640px) {
-  .item-row {
-    align-items: flex-start;
-    padding: 0.75rem;
-    min-height: 44px;
-
-    /*
-     * R2/D2 — causa raíz REAL del desborde: esta regla vivía como
-     * `.item-fields` suelta (especificidad 0,1,0), pero la regla de
-     * escritorio la define ANIDADA en `.item-row` (compila a
-     * `.item-row .item-fields`, especificidad 0,2,0). Una media query NO
-     * suma especificidad — sin anidar aquí también, la regla de escritorio
-     * SIEMPRE ganaba, incluso a 390px: la rejilla móvil nunca se aplicaba
-     * y la fila seguía siendo la de 5 columnas de escritorio (de ahí el
-     * min-content de ~494px que arrastraba a toda la página bajo
-     * `overflow-x-hidden`).
-     *
-     * Además, `status` y `action` ya NO comparten columna con `money`:
-     * antes las tres pistas de escritorio quedaban en la 3ª columna
-     * (`auto`, que se dimensiona al MAYOR contenido de esa pista en toda
-     * la fila) — un botón "Marcar entregado" de 210px inflaba esa columna
-     * y con ella la fila entera. Cada una vive ahora en su propia fila de
-     * ancho completo: sin presupuesto de ancho compartido, no hay forma de
-     * que un botón lateral vuelva a inflar la rejilla.
-     */
-    /*
-     * `status` y `action` ocupan filas COMPLETAS a propósito, no una
-     * columna propia. Un ítem colocado en una sola pista intrínseca
-     * (`auto` / `max-content`) impone su ancho a esa pista: el botón
-     * "Marcar entregado" (~165px) dejaría al nombre del plato con ~90px
-     * en un viewport de 390px, que es exactamente por qué el nombre no se
-     * veía. Al abarcar también la pista flexible `minmax(0, 1fr)`, el
-     * algoritmo de rejilla resuelve su contribución contra ese `1fr` y no
-     * infla ni `qty` ni `money`: el nombre recupera todo el ancho libre.
-     */
-    .item-fields {
-      grid-template-columns: auto minmax(0, 1fr) max-content;
-      grid-template-areas:
-        "qty    main   money"
-        "status status status"
-        "action action action";
-      align-items: center;
-      column-gap: 0.625rem;
-      row-gap: 0.375rem;
-    }
-  }
-
-  .item-status {
-    justify-self: start;
-
-    /* Sin chip no debe reservar altura ni hueco propio. */
-    &:empty {
-      display: none;
-    }
-  }
-
-  /*
-   * Cuando la única acción de la línea es eliminar, el botón (40px) cabe de
-   * sobra en la pista del importe (~50px) y no necesita fila propia: en fila
-   * aparte dejaba una banda vacía a lo ancho de la tarjeta. Sólo se aplica
-   * en ese caso — con "Enviar a cocina" o "Marcar entregado" el botón sí
-   * mide más que el importe y volvería a estrangular el nombre del plato.
-   */
-  .item-fields:has(.item-action > .item-remove-btn:only-child) {
-    grid-template-areas:
-      "qty    main   money"
-      "status status action";
-  }
-
-  // ── T6 (unificado) — Fila simétrica 44pt (HIG iOS): botón
-  // principal flex:1 centrado + papelera 44×44 danger-outline.
-  // Un solo bloque evita la colisión de especificidad que antes
-  // duplicaba `.item-action`. Simetría = misma altura (44px), mismo
-  // gap (0.375rem) y borde/hover idéntico en desktop/mobile porque
-  // el color lo aporta variant="outline-danger" / "success".
-  .item-action {
-    display: flex;
-    flex-direction: row;
-    align-items: stretch;
-    justify-content: flex-end;
-    gap: 0.375rem;
-    width: 100%;
-
-    &:empty {
-      display: none;
-    }
-
-    > app-button:not(.item-remove-btn) {
-      flex: 1 1 auto;
-      min-height: 44px;
-      min-width: 0;
-      justify-content: center;
-    }
-  }
-
-  // Destructive — cuadrado 44×44 pegado al principal.
-  // Usa variant="outline-danger" del sistema (btn-outline-danger-border) para
-  // que el color/borde/hover queden centralizados en ButtonComponent, idéntico
-  // en desktop y mobile. Aquí sólo se fija el tamaño táctil 44×44 (HIG iOS).
-  // El `button` interno hereda la altura para que el borde/hover del variant
-  // (outline-danger / success) ocupe todo el área táctil y quede simétrico
-  // con "Marcar entregado" (misma altura, mismo gap).
-  .item-remove-btn {
-    flex: 0 0 44px;
-    width: 44px;
-    min-height: 44px;
-    // El `<button>` interno se dimensiona via `customClasses="!h-11 !w-11
-    // !px-0"` en el HTML. La encapsulación Emulated de Angular NO deja
-    // llegar al inner button desde el SCSS del padre — el :where(button)
-    // anterior no aplicaba y los !important no salvaban nada.
-  }
-
-  // Texto del nombre y del importe legibles sin zoom a 375px. La densidad
-  // de comanda ya baja a 0.875rem en :1210/:1226, pero a 375px sigue
-  // pequeno para un mesero de pie. Nombre a 1rem, importe a 1rem, meta a
-  // 0.85rem — sin perder el contraste con el header de la comanda.
-  .item-main {
-    .name {
-      font-size: 1rem;
-    }
-
-    .item-meta {
-      font-size: 0.85rem;
-    }
-  }
-
-  .item-money {
-    font-size: 1rem;
+  @media (min-width: 640px) {
+    margin-inline: 1.5rem;
   }
 }
 
@@ -1225,6 +681,13 @@
   gap: 0.25rem;
 }
 
+/* Motivo de una acción deshabilitada, debajo de su nombre. */
+.action-disabled-reason {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 .actions-sheet-item {
   display: flex;
   align-items: center;
@@ -1286,6 +749,20 @@
     // decide el botón, no el hueco — así que el host ya no necesita imponer
     // `min-height`. El `__more` además fuerza `!w-11 !px-0` para quedar
     // cuadrado alrededor del icono.
+    /* Fuera del flujo: los botones no se mueven ni cambian de alto. */
+    .session-cta__note {
+      position: absolute;
+      right: 0;
+      bottom: 100%;
+      left: 0;
+      margin: 0;
+      padding: 0.25rem 1rem;
+      background: var(--color-surface, #fff);
+      color: var(--color-text-secondary);
+      font-size: 0.75rem;
+      text-align: center;
+    }
+
     .session-cta__more {
       flex: 0 0 auto;
     }
@@ -1316,7 +793,7 @@
   }
 
   .session-body {
-    padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -1358,70 +835,6 @@
     .items-card-add {
       display: none;
     }
-  }
-
-  /* ── Riel de filtros ───────────────────────────────────────────────── */
-  /*
-   * Sangra hasta el borde de la tarjeta (la tarjeta recorta con
-   * `overflow-hidden`) para que se lea como un riel deslizable, pero el
-   * primer chip sigue alineado al gutter. El degradado de la derecha es la
-   * única señal de que hay más chips: sin él, el último aparece cortado en
-   * seco contra el borde y parece un defecto de maquetación.
-   */
-  .filter-tabs {
-    margin: 0 -1rem 0.75rem;
-    padding: 0 1rem 0.625rem;
-    -webkit-mask-image: linear-gradient(
-      to right,
-      #000 calc(100% - 1.75rem),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      #000 calc(100% - 1.75rem),
-      transparent
-    );
-
-    .filter-tab {
-      padding: 0.4rem 0.65rem;
-      font-size: 0.76rem;
-    }
-  }
-
-  /* ── Densidad de la comanda ────────────────────────────────────────── */
-  .item-list {
-    gap: 0.5rem;
-  }
-
-  .item-row {
-    padding: 0.625rem 0.75rem;
-  }
-
-  .item-qty {
-    align-self: center;
-    min-width: 1.85rem;
-    height: 1.6rem;
-    font-size: 0.76rem;
-  }
-
-  .item-main {
-    .name {
-      font-size: 0.875rem;
-    }
-
-    .item-meta {
-      font-size: 0.74rem;
-    }
-  }
-
-  /*
-   * `min-width: 6.5rem` era una reserva pensada para alinear la columna de
-   * dinero en escritorio; en 390px se come el ancho del nombre. En móvil el
-   * importe vive en su propia pista `max-content`, así que la reserva sobra.
-   */
-  .item-money {
-    min-width: 0;
-    font-size: 0.875rem;
   }
 
   /* ── Barra fija inferior ───────────────────────────────────────────── */

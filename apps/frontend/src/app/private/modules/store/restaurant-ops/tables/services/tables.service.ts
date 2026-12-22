@@ -684,6 +684,21 @@ export class TablesService {
   }
 
   /**
+   * QUI-1351 — pagos pendientes y ya recibidos de la cuenta, con su comprobante
+   * (`GET /store/table-sessions/:id/payments`).
+   */
+  listPayments(sessionId: number): Observable<PaymentPendingView[]> {
+    return this.http
+      .get<ApiResponse<PaymentPendingView[]>>(
+        `${this.apiUrl}/store/table-sessions/${sessionId}/payments`,
+      )
+      .pipe(
+        map((res) => res.data ?? []),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
    * Staff-side confirmation of a pending table-session payment
    * (`POST /store/table-sessions/:id/payments/:paymentId/confirm`).
    *
@@ -743,6 +758,9 @@ export class TablesService {
       ...(payload.seller_code ? { seller_code: payload.seller_code } : {}),
       subtotal: payload.subtotal,
       total_amount: payload.total_amount,
+      ...(payload.expected_amount_due != null
+        ? { expected_amount_due: payload.expected_amount_due }
+        : {}),
       ...(hasMultiPayments
         ? { payments: payload.payments }
         : {

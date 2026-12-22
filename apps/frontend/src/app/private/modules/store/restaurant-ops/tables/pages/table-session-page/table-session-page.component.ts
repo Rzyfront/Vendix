@@ -10,6 +10,11 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { PaymentReceiptControlComponent } from '../../../../payment-center/components/payment-receipt-control/payment-receipt-control.component';
+import {
+  PAYMENT_CONFIRM_BY_CASHIER,
+  canConfirmTablePayments,
+} from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize, forkJoin, interval, Observable, switchMap, tap } from 'rxjs';
 import {
@@ -75,6 +80,8 @@ import {
   deliverHintFor,
   kitchenLineLabel,
   latestKitchenStatus,
+  lineServicePhase,
+  LineServicePhase,
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
@@ -89,6 +96,20 @@ import {
   AddItemsAccountLine,
   AddItemsModalComponent,
 } from '../../components/add-items-modal/add-items-modal.component';
+import {
+  GroupedTableItem,
+  TableItemGroupsComponent,
+} from '../../components/table-item-groups/table-item-groups.component';
+import {
+  TableItemLineAction,
+  TableItemLineComponent,
+  TableItemLineRemove,
+  TableItemLineStatus,
+  TableItemLineView,
+} from '../../components/table-item-line/table-item-line.component';
+import { isPastPrepTime } from '../../../kds/utils/kds-urgency.util';
+import { isCounting } from '../../../kds/utils/kds-ticket-times.util';
+import { elapsedLabel } from '../../utils/my-deliveries.util';
 import { SplitAccountsPanelComponent } from '../../components/split-accounts-panel/split-accounts-panel.component';
 import { SplitOrderModalComponent } from '../../components/split-order-modal/split-order-modal.component';
 import {
@@ -102,6 +123,14 @@ import { TransferTableModalComponent } from '../../components/transfer-table-mod
 import { RoomChargeModalComponent } from '../../../../hospitality/reservations/components/room-charge-modal/room-charge-modal.component';
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { InHouseRoom } from '../../../../hospitality/reservations/interfaces/folio.interface';
+
+/** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
+interface SessionLine {
+  item: TableSessionOrderItem;
+  view: TableItemLineView;
+  action: TableItemLineAction | null;
+  remove: TableItemLineRemove | null;
+}
 
 /** One entry of the `Opciones` overflow menu (desktop dropdown + mobile action sheet). */
 interface SecondaryAction {
@@ -118,6 +147,8 @@ interface SecondaryAction {
   label: string;
   icon: string;
   disabled?: boolean;
+  /** Motivo visible cuando está deshabilitada. */
+  disabledReason?: string;
   danger?: boolean;
 }
 
@@ -153,9 +184,12 @@ interface SecondaryAction {
     SpinnerComponent,
     DropdownComponent,
     ModalComponent,
+    PaymentReceiptControlComponent,
     ItemCancellationModalComponent,
     CurrencyPipe,
     AddItemsModalComponent,
+    TableItemGroupsComponent,
+    TableItemLineComponent,
     SplitOrderModalComponent,
     SplitAccountsPanelComponent,
     TablePaymentModalComponent,
@@ -201,6 +235,8 @@ export class TableSessionPageComponent implements OnInit {
   /** Null until the order detail proves the closed check has no financial blockers. */
   readonly reassignmentEvidence = signal<TableOrderReassignmentEvidence | null>(null);
   readonly reassignmentFloorLoaded = signal(false);
+  /** QUI-1343 — todas las cuentas de la división activa están pagadas. */
+  readonly financialSplitSettled = signal(false);
   readonly splitRefreshKey = signal(0);
   readonly isPayOpen = signal(false);
   readonly isAssignCustomerOpen = signal(false);
@@ -326,7 +362,7 @@ export class TableSessionPageComponent implements OnInit {
 
   /**
    * Clock tick (ms), refreshed every 60s. Drives `elapsedSinceOpen` and
-   * `firedMinutesFor` without a per-row `setInterval` — a single ticker for
+   * `elapsedLabel` without a per-row `setInterval` — a single ticker for
    * the whole page, cleaned up via `takeUntilDestroyed` in the constructor.
    */
   private readonly now = signal(Date.now());
@@ -343,6 +379,11 @@ export class TableSessionPageComponent implements OnInit {
   // ── Pending payments (E2 — staff confirmation) ────────────────────
   /** Pending manual payments for the order backing this session. */
   readonly pendingPayments = signal<PaymentPendingView[]>([]);
+  /** QUI-1351 — pagos ya recibidos: se les puede adjuntar el comprobante después. */
+  readonly receivedPayments = signal<PaymentPendingView[]>([]);
+  /** Solo confirma quien maneja caja; los demás leen «Lo confirma caja». */
+  readonly canConfirmPayments = computed(() => canConfirmTablePayments(this.authFacade));
+  protected readonly confirmedByCashier = PAYMENT_CONFIRM_BY_CASHIER;
   /** QUI-1347 — ventana con la lista, abierta desde el aviso del resumen. */
   readonly isPendingPaymentsOpen = signal(false);
   readonly isLoadingPendingPayments = signal(false);
@@ -416,6 +457,10 @@ export class TableSessionPageComponent implements OnInit {
    */
   readonly showTableVatNote = computed(
     () => this.authFacade.printsVatBreakdown() && this.orderTax() > 0,
+  );
+
+  readonly hasPendingPaymentsNotice = computed(
+    () => !this.isClosed() && this.pendingPayments().length > 0,
   );
 
   /**
@@ -519,6 +564,68 @@ export class TableSessionPageComponent implements OnInit {
     return !!session?.paid_at || (session != null && this.paidFromSseSessionId() === session.id);
   });
 
+  readonly accountPaidReason = 'La cuenta ya está pagada';
+  readonly partiallyPaidRoomReason = 'La cuenta ya tiene pagos: cobra lo que falta';
+
+  /**
+   * QUI-1343 — no queda nada por cobrar. Manda el SALDO, no `paid_at`: esa marca
+   * queda puesta aunque después se agreguen productos. Dividida, cuando todas
+   * sus cuentas están pagadas.
+   */
+  readonly isAccountSettled = computed(() => {
+    if (this.hasFinancialSplit()) return this.financialSplitSettled();
+    const order = this.session()?.order;
+    if (order?.balance_due == null) return this.isPaid();
+    return order.has_settled_payment === true && order.balance_due <= 0.01;
+  });
+
+  /** Lo que falta cuando la cuenta ya tiene pagos; 0 si no aplica. */
+  readonly pendingBalance = computed(() => {
+    const order = this.session()?.order;
+    if (this.hasFinancialSplit() || !order?.has_settled_payment) return 0;
+    const due = order.balance_due ?? 0;
+    return due > 0.01 ? due : 0;
+  });
+
+  /**
+   * «Pagada» en pantalla. `paid_at` sobrevive a un pago anulado: si ya no hay
+   * pagos y se debe la cuenta, no se muestra pagada junto a «Cobrar» activo.
+   * Un pago en línea completo no deja `paid_at`: manda el saldo.
+   */
+  readonly showsAsPaid = computed(() => {
+    if (this.isAccountSettled()) return true;
+    if (!this.isPaid() || this.pendingBalance() > 0) return false;
+    const order = this.session()?.order;
+    return this.hasFinancialSplit()
+      || order?.has_settled_payment !== false
+      || (order.balance_due ?? 0) <= 0.01;
+  });
+
+  /** Monto del cobro: el total, o solo lo que falta si ya hubo pagos. */
+  readonly amountToCharge = computed(() => this.pendingBalance() || this.orderTotal());
+
+  /**
+   * QUI-1343 — el servidor solo agrega productos a una cuenta sin cobrar. Se
+   * dice antes de elegirlos, no con un error al guardar.
+   */
+  readonly addItemsBlockedReason = computed<string | null>(() => {
+    if (this.hasFinancialSplit()) return this.splitLockedAddReason;
+    const state = this.session()?.order?.state;
+    return this.isAccountSettled() && state != null && state !== 'draft'
+      ? 'La cuenta ya se cobró. Cierra la mesa y ábrela de nuevo para agregar productos.'
+      : null;
+  });
+
+  /** Por qué no se puede confirmar un pago del comensal; `null` si se puede. */
+  confirmBlockedReason(payment: PaymentPendingView): string | null {
+    if (!this.canConfirmPayments()) return PAYMENT_CONFIRM_BY_CASHIER;
+    if (this.isAccountSettled()) return this.accountPaidReason;
+    const due = this.session()?.order?.balance_due;
+    return due != null && Number(payment.amount) > due + 0.01
+      ? 'Este pago supera lo que falta por cobrar. Usa «Cobrar».'
+      : null;
+  }
+
   /** Conservative UI gate; the backend re-reads all evidence under lock. */
   readonly canReassignClosedOrder = computed(() => {
     const session = this.session();
@@ -563,42 +670,6 @@ export class TableSessionPageComponent implements OnInit {
     }
     return `Mesa ${trimmed}`;
   });
-
-  /** Quick filter tabs for multi-item table orders */
-  readonly activeFilter = signal<'all' | 'unfired' | 'in_kitchen' | 'delivered'>('all');
-
-  readonly inKitchenCount = computed(() =>
-    this.items().filter((it) => {
-      const st = this.kitchenStatusFor(it);
-      return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-    }).length,
-  );
-
-  readonly deliveredCount = computed(() =>
-    this.items().filter((it) => !it.cancelled_at && this.isDelivered(it)).length,
-  );
-
-  readonly filteredItems = computed<TableSessionOrderItem[]>(() => {
-    const filter = this.activeFilter();
-    const all = this.items();
-    if (filter === 'unfired') {
-      return this.pendingPreparedItems();
-    }
-    if (filter === 'in_kitchen') {
-      return all.filter((it) => {
-        const st = this.kitchenStatusFor(it);
-        return st != null && st !== 'delivered' && st !== 'cancelled' && st !== 'expired';
-      });
-    }
-    if (filter === 'delivered') {
-      return all.filter((it) => !it.cancelled_at && this.isDelivered(it));
-    }
-    return all;
-  });
-
-  setFilter(filter: 'all' | 'unfired' | 'in_kitchen' | 'delivered'): void {
-    this.activeFilter.set(filter);
-  }
 
   /**
    * Number of `prepared` items still pending fire-to-kitchen. Non-dish
@@ -738,21 +809,27 @@ export class TableSessionPageComponent implements OnInit {
         : [];
     }
     const actions: SecondaryAction[] = [];
+    const settled = this.isAccountSettled();
+    const paidReason = settled ? this.accountPaidReason : undefined;
 
     if (this.checkoutEnabled()) {
       const split = this.hasFinancialSplit();
+      // «Ver cuentas» sigue disponible en una división ya pagada.
+      const splitBlocked = settled && !split;
       actions.push(
         {
           id: 'pay',
           label: split ? 'Cobrar cuentas' : 'Cobrar',
           icon: 'credit-card',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || settled,
+          disabledReason: paidReason,
         },
         {
           id: 'split',
           label: split ? 'Ver cuentas' : 'Dividir cuenta',
           icon: 'split',
-          disabled: this.items().length === 0,
+          disabled: this.items().length === 0 || splitBlocked,
+          disabledReason: splitBlocked ? paidReason : undefined,
         },
       );
     }
@@ -763,7 +840,10 @@ export class TableSessionPageComponent implements OnInit {
         id: 'room-charge',
         label: 'Cargar a habitación',
         icon: 'bed-double',
-        disabled: this.items().length === 0 || this.hasFinancialSplit(),
+        disabled:
+          this.items().length === 0 || this.hasFinancialSplit() || settled || this.pendingBalance() > 0,
+        disabledReason:
+          paidReason ?? (this.pendingBalance() > 0 ? this.partiallyPaidRoomReason : undefined),
       });
     }
 
@@ -803,11 +883,31 @@ export class TableSessionPageComponent implements OnInit {
       untracked(() => this.mergeTicketsForOrder(orderId, tickets));
     });
 
-    // QUI-1347: sin pagos por confirmar no hay lista que mostrar.
+    // QUI-1347: sin pagos no hay lista que mostrar.
     effect(() => {
-      if (this.isClosed() || this.pendingPayments().length === 0) {
+      if (this.pendingPayments().length + this.receivedPayments().length === 0) {
         this.isPendingPaymentsOpen.set(false);
       }
+    });
+
+    // QUI-1351 — otra persona confirmó este mismo pago: no se ofrece dos veces.
+    effect(() => {
+      const target = this.pendingConfirmPayment();
+      if (!target || !this.isConfirmOpen() || this.isConfirmingPayment()) return;
+      const confirmed = this.receivedPayments().some((payment) => payment.id === target.id);
+      // Se cobró la cuenta con «Cobrar»: el pago que esperaba se anuló.
+      const cancelled =
+        !confirmed &&
+        this.isAccountSettled() &&
+        !this.pendingPayments().some((payment) => payment.id === target.id);
+      if (!confirmed && !cancelled) return;
+      untracked(() => {
+        this.isConfirmOpen.set(false);
+        this.pendingConfirmPayment.set(null);
+        this.toastService.info(
+          confirmed ? 'Este pago ya se confirmó en otro equipo.' : this.accountPaidReason,
+        );
+      });
     });
 
     // The staff event carries the session identity, not its persisted paid_at.
@@ -819,7 +919,57 @@ export class TableSessionPageComponent implements OnInit {
       if (event.data.table_session_id !== sessionId) return;
       untracked(() => {
         this.paidFromSseSessionId.set(sessionId);
+        // QUI-1343 — el aviso solo sale con la cuenta saldada: «Cobrar» se
+        // apaga ya, sin esperar la recarga que trae los valores exactos.
+        this.session.update((s) =>
+          s?.id === sessionId && s.order
+            ? { ...s, order: { ...s.order, has_settled_payment: true, balance_due: 0 } }
+            : s,
+        );
         this.loadSession(sessionId, { silent: true });
+      });
+    });
+
+    // QUI-1343 — un pago parcial confirmado en otro equipo cambia lo que falta:
+    // sin recargar, aquí se seguiría pidiendo el total.
+    effect(() => {
+      const event = this.adminTablesSse.lastEvent();
+      if (!event) return;
+      const sessionId = Number(this.route.snapshot.paramMap.get('id'));
+      const data = event.data as Record<string, unknown> | undefined;
+      const isPaymentEvent =
+        event.type === 'payment.pending' ||
+        event.type === 'payment.confirmed' ||
+        event.type === 'table_payment_pending' ||
+        event.type === 'table_payment_confirmed';
+      // QUI-1351 — un pago nuevo, su confirmación desde la orden o su
+      // comprobante también llegan como cambio de la orden de esta mesa.
+      const isOrderPayment = event.type === 'order.list_updated' && data?.['reason'] === 'payment';
+      if (isPaymentEvent) {
+        if (Number(data?.['table_session_id']) !== sessionId) return;
+      } else if (!isOrderPayment || Number(data?.['order_id']) !== untracked(this.session)?.order_id) {
+        return;
+      }
+      untracked(() => {
+        this.loadSession(sessionId, { silent: true });
+        this.loadPendingPayments(sessionId, { silent: true });
+        // En cuentas divididas, cada cuenta muestra sus propios pagos.
+        this.splitRefreshKey.update((value) => value + 1);
+      });
+    });
+
+    // QUI-1343 — otro equipo cobró mientras aquí estaba abierto el cobro. Se
+    // siguen `isPaying`/`isChargingRoom`: si el aviso llega con un cobro en
+    // curso, la ventana se cierra cuando ese cobro termina rechazado.
+    effect(() => {
+      if (!this.isAccountSettled() || this.hasFinancialSplit()) return;
+      if (this.isPaying() || this.isChargingRoom()) return;
+      untracked(() => {
+        if (!this.isPayOpen() && !this.isSplitOpen() && !this.isRoomChargeOpen()) return;
+        this.isPayOpen.set(false);
+        this.isSplitOpen.set(false);
+        this.isRoomChargeOpen.set(false);
+        this.toastService.warning(this.accountPaidReason);
       });
     });
   }
@@ -1059,12 +1209,195 @@ export class TableSessionPageComponent implements OnInit {
     );
   }
 
-  /** Whole minutes elapsed since the item's most recent ticket was fired. */
-  firedMinutesFor(item: TableSessionOrderItem): number | null {
+  // ── QUI-1346: grupos y línea de producto ───────────────────────────────
+
+  /** Productos con el grupo que les toca; se recalcula con cada aviso de cocina. */
+  readonly groupedItems = computed<GroupedTableItem<SessionLine>[]>(() =>
+    this.items().map((item) => ({
+      id: item.id,
+      phase: this.linePhase(item),
+      item: {
+        item,
+        view: this.lineView(item),
+        action: this.lineAction(item),
+        remove: this.lineRemove(item),
+      },
+    })),
+  );
+
+  /** Regla compartida con estaciones, con dos casos que la mesa debe dejar a la vista. */
+  linePhase(item: TableSessionOrderItem): LineServicePhase {
+    const phase = lineServicePhase({
+      delivered: this.isDelivered(item),
+      cancelled: item.cancelled_at != null,
+      needsKitchen: this.needsKitchen(item),
+      kitchenStatus: this.kitchenStatusFor(item),
+    });
+    // Cocina lo canceló pero sigue en la cuenta (se prepare o no): no se esconde
+    // en «Cancelados» ni se anuncia como listo.
+    const open = !item.cancelled_at && !this.isDelivered(item);
+    if (open && this.kitchenStatusFor(item) === 'cancelled') return 'in_kitchen';
+    // Consumido al enviar y sin ticket a la vista: ya no se puede enviar.
+    if (phase === 'to_fire' && this.isItemFired(item)) return 'in_kitchen';
+    return phase;
+  }
+
+  private lineView(item: TableSessionOrderItem): TableItemLineView {
+    const total = item.discounted_total_price ?? item.final_total_price ?? item.total_price;
+    return {
+      lead: `${item.quantity}×`,
+      image: this.stableImage(item.image_url),
+      name: item.product_name,
+      variant: item.variant_label,
+      addons: (item.order_item_options ?? []).map((option) =>
+        option.note ? `${option.option_name} · ${option.note}` : option.option_name,
+      ),
+      note: item.notes,
+      takeaway: item.is_takeaway,
+      promotion: item.promotion_label,
+      status: this.lineStatus(item),
+      cancelled: item.cancelled_at
+        ? { reason: item.cancellation_reason, suffix: this.cancellationSuffix(item) }
+        : null,
+      total: Number(total),
+      listTotal: this.itemListTotal(item),
+      savings: this.itemSavings(item),
+      unitPrice:
+        item.quantity > 1 ? Number(item.final_unit_price ?? item.unit_price) : null,
+    };
+  }
+
+  /** Foto ya mostrada → dirección con la que cargó. */
+  private readonly shownImages = new Map<string, { url: string; at: number }>();
+
+  /**
+   * El servidor firma la foto de nuevo en cada aviso de cocina: con la dirección
+   * nueva se descargaría otra vez y parpadearía. Se conserva la primera mientras
+   * la firma (24 h) siga vigente.
+   */
+  private stableImage(url: string | null | undefined): string | null {
+    if (!url) return null;
+    const key = url.split('?')[0];
+    const shown = this.shownImages.get(key);
+    if (shown && Date.now() - shown.at < 12 * 60 * 60 * 1000) return shown.url;
+    this.shownImages.set(key, { url, at: Date.now() });
+    return url;
+  }
+
+  private cancellationSuffix(item: TableSessionOrderItem): string | null {
+    switch (item.cancellation_type) {
+      case 'after_fire_waste':
+      case 'delivered_waste':
+        return 'merma';
+      case 'after_fire_reused':
+      case 'delivered_restock':
+        return 'reuso';
+      default:
+        return null;
+    }
+  }
+
+  private lineStatus(item: TableSessionOrderItem): TableItemLineStatus {
+    if (item.cancelled_at) {
+      return this.isDelivered(item)
+        ? {
+            label: 'Entrega reversada',
+            variant: 'error',
+            icon: 'rotate-ccw',
+            hint: 'La entrega de este plato fue reversada',
+          }
+        : { label: 'Cancelado', variant: 'error', icon: 'ban' };
+    }
+    const status = this.kitchenStatusFor(item);
+    if (this.isDelivered(item)) {
+      return {
+        label: 'Entregado',
+        variant: this.kitchenBadgeVariant('delivered'),
+        icon: 'circle-check',
+        ticketNumber: this.ticketNumberFor(item),
+      };
+    }
+    if (status == null) {
+      if (!this.needsKitchen(item)) {
+        return { label: 'Por entregar', variant: this.kitchenBadgeVariant('ready'), icon: 'check' };
+      }
+      return this.isItemFired(item)
+        ? { label: 'Enviado', variant: this.kitchenBadgeVariant('pending'), icon: 'chef-hat' }
+        : { label: 'Sin enviar', variant: 'warning', icon: 'clock', hint: this.deliverHint(item) };
+    }
+    const closed = status === 'cancelled' || status === 'expired';
     const firedAt = item.kitchen_ticket_items?.[0]?.kitchen_ticket?.fired_at;
-    if (!firedAt) return null;
-    const diffMs = this.now() - new Date(firedAt).getTime();
-    return Math.max(0, Math.floor(diffMs / 60000));
+    return {
+      label:
+        status === 'cancelled'
+          ? 'Cancelado en cocina'
+          : this.kitchenStatusLabel(status, item),
+      variant: this.kitchenBadgeVariant(status),
+      icon: status === 'ready' ? 'check' : 'chef-hat',
+      hint: this.deliverHint(item),
+      ticketNumber: closed ? null : this.ticketNumberFor(item),
+      elapsed:
+        closed || !firedAt ? null : elapsedLabel(new Date(firedAt).getTime(), this.now()),
+      late: this.isLate(item, status),
+    };
+  }
+
+  /**
+   * ¿El plato se demora? La misma regla de Cocina, plato por plato: sin tiempo de
+   * preparación configurado cuenta 10 minutos, igual que allá. El dato llega en
+   * los tickets de cocina en vivo; mientras no llegue el ticket, no se avisa.
+   */
+  private isLate(item: TableSessionOrderItem, status: KitchenTicketItemRefStatus): boolean {
+    if (!isCounting(status)) return false;
+    const ticketId = item.kitchen_ticket_items?.[0]?.kitchen_ticket_id;
+    const ticket = this.kdsSse.tickets().find((t) => t.id === ticketId);
+    const dish = ticket?.items?.find((line) => line.order_item_id === item.id);
+    if (!ticket || !dish || dish.is_delivery_only) return false;
+    return isPastPrepTime({ ...ticket, items: [dish] }, this.now());
+  }
+
+  /** Una sola acción por línea, según lo que falta. Mismas reglas de siempre. */
+  lineAction(item: TableSessionOrderItem): TableItemLineAction | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.isPrepared(item) && !this.isItemFired(item)) {
+      return {
+        label: 'Enviar',
+        labelRest: 'a cocina',
+        icon: 'flame',
+        tone: 'warning',
+        ariaLabel: `Enviar a cocina: ${item.product_name}`,
+        loading: this.isFiring() && this.firingItemId() === item.id,
+      };
+    }
+    if (!this.canDeliver(item)) return null;
+    return {
+      label: 'Entregar',
+      icon: 'check',
+      tone: this.linePhase(item) === 'to_deliver' ? 'strong' : 'quiet',
+      ariaLabel: `Entregar: ${item.product_name}`,
+      hint: this.deliverHint(item),
+      loading: this.deliveringItemId() === item.id,
+    };
+  }
+
+  onLineAction(item: TableSessionOrderItem): void {
+    if (this.isPrepared(item) && !this.isItemFired(item)) this.fireItem(item);
+    else this.markDelivered(item);
+  }
+
+  /** Eliminar: disponible, visible con su motivo, o ausente. */
+  lineRemove(item: TableSessionOrderItem): TableItemLineRemove | null {
+    if (this.isClosed() || item.cancelled_at) return null;
+    if (this.canRemoveItem(item)) {
+      return {
+        ariaLabel: `Eliminar ${item.product_name} de la cuenta`,
+        loading: this.removingItemId() === item.id,
+      };
+    }
+    const reason = this.removeDisabledReason(item);
+    return reason
+      ? { ariaLabel: `Eliminar ${item.product_name}: ${reason}`, disabledReason: reason }
+      : null;
   }
 
   /**
@@ -1185,6 +1518,11 @@ export class TableSessionPageComponent implements OnInit {
     }
     if (this.isClosed()) {
       this.toastService.error('La mesa está cerrada');
+      return;
+    }
+    const blocked = this.addItemsBlockedReason();
+    if (blocked) {
+      this.toastService.warning(blocked);
       return;
     }
     this.isAddItemsOpen.set(true);
@@ -1693,11 +2031,19 @@ export class TableSessionPageComponent implements OnInit {
       this.toastService.error('Agrega al menos un ítem antes de dividir');
       return;
     }
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isSplitOpen.set(true);
   }
 
   onFinancialSplitLoaded(result: SplitResult | null): void {
     const active = !!result?.split_group_id;
+    const payable = (result?.accounts ?? []).filter((account) => account.role !== 'paid_original');
+    this.financialSplitSettled.set(
+      active && payable.length > 0 && payable.every((account) => account.payment_state === 'paid'),
+    );
     this.hasFinancialSplit.set(active);
     this.financialSplitAccountCount.set(
       active ? (result?.accounts?.length ?? 0) + (result?.retained_account ? 1 : 0) : null,
@@ -1935,7 +2281,13 @@ export class TableSessionPageComponent implements OnInit {
         this.openSplit();
         return;
       case 'room-charge':
-        if (this.canChargeToRoom() && this.items().length > 0 && !this.hasFinancialSplit()) {
+        if (
+          this.canChargeToRoom() &&
+          this.items().length > 0 &&
+          !this.hasFinancialSplit() &&
+          !this.isAccountSettled() &&
+          this.pendingBalance() === 0
+        ) {
           this.isRoomChargeOpen.set(true);
         }
         return;
@@ -2056,6 +2408,10 @@ export class TableSessionPageComponent implements OnInit {
   // ── Checkout (cobro) ───────────────────────────────────────────────────
 
   openPay(): void {
+    if (this.isAccountSettled()) {
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     if (this.hasFinancialSplit()) {
       this.isSplitOpen.set(true);
       return;
@@ -2075,6 +2431,11 @@ export class TableSessionPageComponent implements OnInit {
     if (this.hasFinancialSplit()) { this.isSplitOpen.set(true); return; }
     const sessionId = this.session()?.id;
     if (!sessionId || this.isClosed()) return;
+    if (this.isAccountSettled()) {
+      this.isPayOpen.set(false);
+      this.toastService.warning(this.accountPaidReason);
+      return;
+    }
     this.isPaying.set(true);
     this.tablesService
       .payTableSession({
@@ -2083,6 +2444,7 @@ export class TableSessionPageComponent implements OnInit {
         seller_code: payload.seller_code,
         subtotal: this.orderSubtotal(),
         total_amount: this.orderTotal(),
+        expected_amount_due: this.amountToCharge(),
         amount_received: payload.amount_received,
         payment_reference: payload.payment_reference,
         ...(payload.tip_amount != null && payload.tip_amount > 0
@@ -2115,6 +2477,8 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             this.describeAddOrPayError(err, 'Error al procesar el cobro'),
           );
+          // Otro equipo pudo cobrar primero: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
         },
       });
   }
@@ -2129,25 +2493,39 @@ export class TableSessionPageComponent implements OnInit {
   loadPendingPayments(sessionId: number, opts: { silent?: boolean } = {}): void {
     if (!opts.silent) this.isLoadingPendingPayments.set(true);
     this.tablesService
-      .listPendingPayments(sessionId)
+      .listPayments(sessionId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (rows) => {
-          this.pendingPayments.set(rows ?? []);
+          this.pendingPayments.set((rows ?? []).filter((row) => row.state === 'pending'));
+          this.receivedPayments.set((rows ?? []).filter((row) => row.state !== 'pending'));
           if (!opts.silent) this.isLoadingPendingPayments.set(false);
         },
         error: () => {
           // Don't toast on refetch failures — they are usually background
           // and the next interaction will retry. Initial load still gets
           // a clear empty state.
+          if (opts.silent) return;
           this.pendingPayments.set([]);
-          if (!opts.silent) this.isLoadingPendingPayments.set(false);
+          this.receivedPayments.set([]);
+          this.isLoadingPendingPayments.set(false);
         },
       });
   }
 
+  /** Tras subir un comprobante: quién y cuándo salen del servidor. */
+  onPaymentReceiptChanged(): void {
+    const sessionId = this.session()?.id;
+    if (sessionId) this.loadPendingPayments(sessionId, { silent: true });
+  }
+
   /** Open the modal in 'confirm' mode for a single pending row. */
   openConfirmPayment(payment: PaymentPendingView): void {
+    const blocked = this.confirmBlockedReason(payment);
+    if (blocked) {
+      this.toastService.warning(blocked);
+      return;
+    }
     this.pendingConfirmPayment.set(payment);
     this.isConfirmOpen.set(true);
   }
@@ -2174,7 +2552,7 @@ export class TableSessionPageComponent implements OnInit {
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);
-          this.toastService.success('Pago confirmado por staff');
+          this.toastService.success('Pago confirmado');
           // Silent refetch: keeps the page body intact while the
           // pending row disappears and the order balance updates.
           this.loadPendingPayments(sessionId, { silent: true });
@@ -2185,6 +2563,9 @@ export class TableSessionPageComponent implements OnInit {
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al confirmar el pago',
           );
+          // La cuenta pudo cambiar en otro equipo: se trae el saldo real.
+          this.loadSession(sessionId, { silent: true });
+          this.loadPendingPayments(sessionId, { silent: true });
         },
       });
   }
@@ -2244,7 +2625,7 @@ export class TableSessionPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Cerrar mesa',
-        message: this.isPaid()
+        message: this.showsAsPaid()
           ? '¿Cerrar la mesa? La cuenta ya está pagada; los cobros registrados se conservarán.'
           : '¿Cerrar la mesa? La cuenta seguirá activa para ser cobrada después.',
         confirmText: 'Cerrar mesa',

@@ -115,6 +115,6 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentAiProcessor,
     PaymentAiSweeperJob,
   ],
-  exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService],
+  exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
 })
 export class PaymentValidationModule {}

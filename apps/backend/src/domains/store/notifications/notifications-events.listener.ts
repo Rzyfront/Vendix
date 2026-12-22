@@ -495,11 +495,12 @@ export class NotificationsEventsListener {
 
   @OnEvent('payment.received')
   async handlePaymentReceived(event: PaymentReceivedEvent) {
+    const received = event.received_amount ?? event.amount;
     await this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
       'Pago Recibido',
-      `Pago de $${event.amount} ${event.currency} para orden #${event.order_number}`,
+      `Pago de $${received} ${event.currency} para orden #${event.order_number}`,
       { order_id: event.order_id, payment_method: event.payment_method },
     );
 
@@ -508,7 +509,7 @@ export class NotificationsEventsListener {
       event.order_id,
       'payment_received',
       'Recibimos tu pago',
-      `Registramos tu pago de $${event.amount} ${event.currency} para el pedido #${event.order_number}`,
+      `Registramos tu pago de $${received} ${event.currency} para el pedido #${event.order_number}`,
       { order_number: event.order_number },
     );
   }

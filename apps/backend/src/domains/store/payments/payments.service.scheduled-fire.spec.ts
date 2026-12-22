@@ -878,7 +878,7 @@ describe('PaymentsService fire-to-kitchen vs pedidos programados (QUI-989)', () 
               order: { id: 10, store_id: 1, stores: { organization_id: 55 } },
             }),
           }),
-          payments: model({ findFirst: jest.fn().mockResolvedValue(null) }),
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 10 }]),
           orders: model({ update: jest.fn().mockResolvedValue(updated) }),
           order_items: model({
             findMany: jest.fn(async (args: any) => {

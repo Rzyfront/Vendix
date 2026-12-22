@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom } from 'rxjs';
+import { MonoTypeOperatorFunction, firstValueFrom, identity, timeout } from 'rxjs';
 
 import {
   PRINT_DEFAULTS,
@@ -334,10 +334,12 @@ export class DocumentPrintService {
    * backend only emits automatically with `auto_emit` on, so a stale `true`
    * finds no issued e-invoice to print in the POS auto-print wait.
    */
-  async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
+  async canAutoPrint(formatType: PrintFormatType, timeoutMs?: number): Promise<boolean> {
     try {
       if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
-      const detail = await firstValueFrom(this.gatewayClient.getFormatDetail(formatType));
+      const detail = await firstValueFrom(
+        this.gatewayClient.getFormatDetail(formatType).pipe(this.requestLimit(timeoutMs)),
+      );
       return (
         detail.is_active &&
         isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
@@ -347,6 +349,11 @@ export class DocumentPrintService {
       // automatic print based on stale legacy settings.
       return false;
     }
+  }
+
+  /** Cancels a gateway request that does not answer in time (no limit by default). */
+  private requestLimit<T>(timeoutMs?: number): MonoTypeOperatorFunction<T> {
+    return timeoutMs ? timeout<T, T>({ first: timeoutMs }) : identity;
   }
 
   /** `invoicing.pos.auto_emit` of the current store (default off). */
@@ -523,8 +530,13 @@ export class DocumentPrintService {
     title?: string;
     trigger?: PrintTrigger;
     fallbackRequest?: PrintRequest;
+    /** Limit for each gateway request; past it the print counts as failed. */
+    timeoutMs?: number;
   }): Promise<PrintResult | null> {
-    if (params.trigger === 'automatic' && !(await this.canAutoPrint(params.formatType))) {
+    if (
+      params.trigger === 'automatic' &&
+      !(await this.canAutoPrint(params.formatType, params.timeoutMs))
+    ) {
       return {
         documents: 0,
         pages: 0,
@@ -535,7 +547,9 @@ export class DocumentPrintService {
 
     try {
       const response = await firstValueFrom(
-        this.gatewayClient.renderDocument(params.formatType, params.documentId, 'html'),
+        this.gatewayClient
+          .renderDocument(params.formatType, params.documentId, 'html')
+          .pipe(this.requestLimit(params.timeoutMs)),
       );
 
       if (response && response.html) {

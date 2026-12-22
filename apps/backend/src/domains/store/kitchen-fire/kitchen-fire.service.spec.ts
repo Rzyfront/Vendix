@@ -2165,7 +2165,9 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       total_price: 60,
       item_type: 'physical',
       cost_price: 10,
-      is_price_overridden: false,
+      is_price_overridden: true,
+      price_override_reason: 'Convenio',
+      price_overridden_by_user_id: 9,
       inventory_committed: false,
       is_takeaway: false,
       notes: null,
@@ -2192,6 +2194,12 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     expect(splitCreate.mock.calls[0][0].data.product_variant_id).toBe(5);
     // `product_variant_id` ya se preservaba; A.6 solo exige que no se regrese.
     expect(splitCreate.mock.calls[0][0].data.quantity).toBe(1);
+    // QUI-1357: y también el motivo del cambio de precio y quién lo hizo.
+    expect(splitCreate.mock.calls[0][0].data).toMatchObject({
+      is_price_overridden: true,
+      price_override_reason: 'Convenio',
+      price_overridden_by_user_id: 9,
+    });
     expect(res.orderItemIds).toContain(20);
     const remapped = res.exclusions.find(
       (e: any) => e.order_item_id === 20,

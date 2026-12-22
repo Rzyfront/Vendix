@@ -229,6 +229,32 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     expect(footerGap()).toBeLessThan(40);
   });
 
+  it('QUI-1351: «Pagar la cuenta» deja elegir otro método y, si caja cobró de otra forma, dice que ya está pagada', async () => {
+    await render('/cartas', 1, true);
+    const table = TestBed.inject(TableContextService);
+    const layout = fixture.componentInstance;
+    Object.assign(table, { enableTableCheckout: signal(true) });
+    table.bill.set({ items: [], grand_total: 20000, total_paid: 5000, balance_due: 15000 } as never);
+    table.paymentPending.set({ payment_id: 8, amount: 15000, method: 'bank_transfer', state: 'pending' });
+    layout.show_payment_modal.set(true);
+    fixture.changeDetectorRef.markForCheck();
+    await settle();
+    const text = () => document.body.textContent ?? '';
+    expect(text()).toContain('Esperando que caja confirme tu pago');
+    expect(text()).toContain('Elegir otro método');
+
+    layout.choosing_other_method.set(true);
+    await settle();
+    expect(text()).toContain('lo que falta de la cuenta:');
+    expect(text()).toContain('$15000');
+    expect(text()).not.toContain('Esperando que caja confirme tu pago');
+
+    table.applySessionPaid();
+    await settle();
+    expect(text()).toContain('La cuenta ya está pagada');
+    layout.closePaymentModal();
+  });
+
   // QUI-1319: en celular la barra del carrito sale en todas las vistas donde
   // se compra, también en el detalle del producto (antes se apagaba en
   // /products/<slug>).

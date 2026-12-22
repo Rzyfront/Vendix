@@ -689,6 +689,12 @@ span {
   overflow-wrap: anywhere;
 }
 
+/* QUI-1357: motivo de hasta 500 caracteres, completo y sin desbordar. */
+.oi-override-reason {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
 .oi-desk-text app-icon {
   display: inline-flex;
   margin-right: 0.25rem;
