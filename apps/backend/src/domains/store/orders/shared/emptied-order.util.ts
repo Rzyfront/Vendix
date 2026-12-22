@@ -1,10 +1,12 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, order_delivery_type_enum } from '@prisma/client';
+import type { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 
 /**
  * QUI-1311 — orden sin ítems activos: tiene líneas y todas están canceladas o
  * reembolsadas por completo. No se cierra sola (decisión de Rafael): ofrece
- * «Cancelar la orden» y «Modificar» (agregarle ítems y seguir usándola),
- * también en estados donde una orden con ítems no los ofrece.
+ * «Cancelar la orden» y «Modificar», también en estados donde una orden con
+ * ítems no los ofrece. Si nunca tuvo dinero, «Modificar» sigue en la misma
+ * orden; si lo tuvo, crea otra enlazada y esta no se toca (`hasReceivedMoney`).
  *
  * `finished` queda fuera (ya se cerró) y `cancelled` tiene su reactivación.
  */
@@ -12,6 +14,15 @@ const EMPTIED_EXIT_STATES: ReadonlySet<string> = new Set([
   'draft', 'created', 'pending_payment', 'processing',
   'shipped', 'pending_delivery', 'delivered', 'refunded',
 ]);
+
+/** Entrega de la orden nueva: sin envío copiado ni mesa cerrada. */
+export function continuationDeliveryType(
+  previous: order_delivery_type_enum,
+  open_table: boolean,
+): order_delivery_type_enum {
+  if (open_table) return 'dine_in';
+  return previous === 'home_delivery' || previous === 'dine_in' ? 'direct_delivery' : previous;
+}
 
 /** Un pago en estos estados recibió dinero (espejo de `SETTLED_PAYMENT_STATES`). */
 const SETTLED_STATES: ReadonlySet<string> = new Set([
@@ -25,83 +36,46 @@ const PENDING_REFUND_STATES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Marca en el `payload` del `state_changed` que volvió a abrir la orden. Ese
- * evento identifica la venta nueva: su costo lleva asiento propio
- * (`AutoEntryService.onOrderCompleted`).
+ * Enlace entre una orden vaciada que ya tuvo dinero y la que siguió con los
+ * productos nuevos. Cada una lleva un evento `order_continued` en su historial
+ * (append-only): la anterior con `to_*` y la nueva con `from_*`.
  */
-export const REOPENED_EMPTIED_ORDER_KEY = 'reopened_emptied_order';
-
-/** Clave del mismo `payload` con la propina de la venta que se devolvió. */
-export const PREVIOUS_TIP_KEY = 'previous_tip_amount';
-
-type OrderEventsReader = {
-  order_events: { findMany: (args: Prisma.order_eventsFindManyArgs) => Promise<unknown[]> };
-};
-
-/** Evento que abrió la venta actual de una orden que se volvió a usar. */
-export interface SaleReopening {
-  /** `order_events.id`: identifica el asiento de costo de la venta nueva. */
+export interface OrderLink {
   id: number;
-  created_at: Date;
+  order_number: string;
+}
+export const ORDER_LINK_EVENTS = {
+  where: { event_type: 'order_continued' },
+  orderBy: { id: 'asc' },
+  select: { payload: true },
+} satisfies Prisma.orders$order_eventsArgs;
+
+export function readOrderLinks(
+  events?: ReadonlyArray<{ payload: Prisma.JsonValue }> | null,
+): { continues_in: OrderLink | null; continues_from: OrderLink | null } {
+  const payloads = (events ?? []).map((e) => (e.payload ?? {}) as Prisma.JsonObject);
+  const link = (side: 'to' | 'from'): OrderLink | null => {
+    const payload = payloads.find((p) => p[`${side}_order_id`] != null);
+    return payload
+      ? {
+          id: Number(payload[`${side}_order_id`]),
+          order_number: String(payload[`${side}_order_number`] ?? ''),
+        }
+      : null;
+  };
+  return { continues_in: link('to'), continues_from: link('from') };
 }
 
-/**
- * Reapertura que inició la venta actual de cada orden que se vació y se volvió
- * a usar. Las que solo tuvieron una venta no salen en el mapa.
- */
-export async function currentSaleReopenings(
-  db: OrderEventsReader,
-  order_ids: number[],
-): Promise<Map<number, SaleReopening>> {
-  if (order_ids.length === 0) return new Map();
-  const events = (await db.order_events.findMany({
-    where: {
-      order_id: { in: order_ids },
-      event_type: 'state_changed',
-      payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
-    },
-    orderBy: { id: 'asc' },
-    select: { id: true, order_id: true, created_at: true },
-  })) as Array<SaleReopening & { order_id: number }>;
-  return new Map(
-    events.map(({ order_id, id, created_at }) => [order_id, { id, created_at }]),
+export async function findOrderLinks(
+  db: Prisma.TransactionClient | StorePrismaService,
+  order_id: number,
+) {
+  return readOrderLinks(
+    await db.order_events.findMany({
+      ...ORDER_LINK_EVENTS,
+      where: { ...ORDER_LINK_EVENTS.where, order_id },
+    }),
   );
-}
-
-/** Solo la fecha de `currentSaleReopenings`. */
-export async function currentSaleStarts(
-  db: OrderEventsReader,
-  order_ids: number[],
-): Promise<Map<number, Date>> {
-  const reopenings = await currentSaleReopenings(db, order_ids);
-  return new Map([...reopenings].map(([order_id, { created_at }]) => [order_id, created_at]));
-}
-
-/**
- * ¿El pago es de una venta anterior de la orden? Al volver a usarla, los pagos
- * recibidos quedan `cancelled`. La fecha de creación no basta: un pago que
- * estaba pendiente antes de «Modificar» se confirma después en su misma fila y
- * paga la venta nueva. Uno `cancelled` cuenta por la fecha en que se recibió,
- * porque también se anula el de una venta nueva que luego se cancela.
- */
-export function isPreviousSalePayment(
-  payment: { state: string; paid_at?: Date | null; created_at?: Date | null },
-  sale_start: Date,
-): boolean {
-  if (payment.state !== 'cancelled') return false;
-  const received_at = payment.paid_at ?? payment.created_at;
-  return !received_at || received_at < sale_start;
-}
-
-/** Lo contrario de `isPreviousSalePayment`, en SQL. */
-export function currentSalePaymentWhere(sale_start: Date) {
-  return {
-    OR: [
-      { state: { not: 'cancelled' } },
-      { paid_at: { gte: sale_start } },
-      { paid_at: null, created_at: { gte: sale_start } },
-    ],
-  } satisfies Prisma.paymentsWhereInput;
 }
 
 type Money = Prisma.Decimal | number | string | null | undefined;
@@ -157,32 +131,26 @@ export function hasPendingRefund(
 }
 
 /**
- * Reembolso de un ciclo ya cerrado: su pago quedó `cancelled` cuando la orden
- * se vació y se volvió a usar. Ese dinero entró y salió completo, así que ni
- * el pago ni el reembolso cuentan para lo que se cobre después.
+ * ¿Entró dinero alguna vez, aunque ya se haya devuelto o anulado? Un pago
+ * anulado que sí se recibió conserva su `paid_at`. Con dinero, «Modificar»
+ * sigue en una orden nueva y esta queda como está.
  */
-export function isClosedCycleRefund(
+export function hasReceivedMoney(
+  payments?: ReadonlyArray<{ state: string; paid_at?: Date | string | null }> | null,
+): boolean {
+  return (payments ?? []).some(
+    (p) => SETTLED_STATES.has(p.state) || (p.state === 'cancelled' && p.paid_at != null),
+  );
+}
+
+/** El reembolso de un pago ya anulado no descuenta lo que se cobró después. */
+function isRefundOfVoidedPayment(
   refund: { payment_id?: number | null },
   payments?: ReadonlyArray<{ id?: number; state: string }> | null,
 ): boolean {
   if (refund.payment_id == null) return false;
-  return (payments ?? []).some(
-    (p) => p.id === refund.payment_id && p.state === 'cancelled',
-  );
+  return (payments ?? []).some((p) => p.id === refund.payment_id && p.state === 'cancelled');
 }
-
-/** Mismo criterio que `isClosedCycleRefund`, en SQL: solo reembolsos vigentes. */
-export const LIVE_CYCLE_REFUND_WHERE = {
-  OR: [{ payment_id: null }, { payments: { state: { not: 'cancelled' } } }],
-} satisfies Prisma.refundsWhereInput;
-
-/**
- * Reembolsos que cuentan para el neto de la venta actual: los vigentes y, en
- * una orden cancelada, todos (su pago queda `cancelled` al cancelarla).
- */
-export const CURRENT_SALE_REFUND_WHERE = {
-  OR: [...LIVE_CYCLE_REFUND_WHERE.OR, { orders: { state: 'cancelled' } }],
-} satisfies Prisma.refundsWhereInput;
 
 export interface PaymentRemainder {
   /** Dinero cobrado que sigue en la tienda. */
@@ -208,7 +176,7 @@ export function remaindersByPayment(
   let looseWithheld = ZERO;
   for (const refund of refunds) {
     if (!RETURNED_REFUND_STATES.has(refund.state ?? '')) continue;
-    if (isClosedCycleRefund(refund, payments)) continue;
+    if (isRefundOfVoidedPayment(refund, payments)) continue;
     const withheld = dec(refund.withholding_reversed);
     const cash = dec(refund.amount).minus(withheld);
     const own = refund.payment_id != null ? result.get(refund.payment_id) : undefined;
@@ -238,13 +206,13 @@ export function remaindersByPayment(
   return result;
 }
 
-/** Reembolsos de la venta actual cuyo dinero ya salió. */
+/** Reembolsos cuyo dinero ya salió. */
 export function returnedRefunds(order: {
   payments?: ReadonlyArray<EmptiedPayment> | null;
   refunds?: ReadonlyArray<EmptiedRefund> | null;
 }): EmptiedRefund[] {
   return (order.refunds ?? []).filter(
-    (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isClosedCycleRefund(r, order.payments),
+    (r) => RETURNED_REFUND_STATES.has(r.state ?? '') && !isRefundOfVoidedPayment(r, order.payments),
   );
 }
 

@@ -1,8 +1,3 @@
-import {
-  CURRENT_SALE_REFUND_WHERE,
-  LIVE_CYCLE_REFUND_WHERE,
-  currentSaleStarts,
-} from '../../shared/emptied-order.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
@@ -633,20 +628,6 @@ export class RefundFlowService {
     await this.emitCancellationRefundCompleted(order, result, 'cash', 'cash');
   }
 
-  /** Taxes of the order's lines, to split a refund by fiscal type. QUI-1311: an
-   * order used again also keeps the lines of its returned sale; they stay out. */
-  private async currentSaleTaxRows(orderId: number) {
-    const saleStart = (await currentSaleStarts(this.prisma, [orderId])).get(orderId);
-    const items = await this.prisma.order_items.findMany({
-      where: {
-        order_id: orderId,
-        ...(saleStart ? { created_at: { gte: saleStart } } : {}),
-      },
-      select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
-    });
-    return items.flatMap((item) => item.order_item_taxes || []);
-  }
-
   /** `refund.completed` of a cancellation refund (cash or non-cash leg):
    * same payload, the channel decides the journal credit side. */
   private async emitCancellationRefundCompleted(
@@ -662,8 +643,12 @@ export class RefundFlowService {
       this.logger.error(`Refund #${result.refund.id}: store #${order.store_id} missing; accounting event not emitted`);
       return;
     }
+    const items = await this.prisma.order_items.findMany({
+      where: { order_id: order.id },
+      select: { order_item_taxes: { select: { tax_type: true, tax_amount: true } } },
+    });
     const tax_breakdown = scaleBreakdownToTotal(
-      buildTaxBreakdown(await this.currentSaleTaxRows(order.id)),
+      buildTaxBreakdown(items.flatMap((item) => item.order_item_taxes || [])),
       Number(result.breakdown.tax),
     );
     if (result.breakdown.shippingTax.greaterThan(0) && result.breakdown.shippingTaxType) {
@@ -1003,7 +988,7 @@ export class RefundFlowService {
         payments: {
           select: { id: true, state: true, transaction_id: true, amount: true, withheld_amount: true },
         },
-        refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true } },
       },
     });
 
@@ -1068,7 +1053,7 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true } },
       },
     });
 
@@ -1307,7 +1292,7 @@ export class RefundFlowService {
             grand_total: true,
             active_financial_split_id: true,
             payments: { select: { state: true, amount: true, withheld_amount: true } },
-            refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
+            refunds: { select: { state: true, amount: true } },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -1886,8 +1871,16 @@ export class RefundFlowService {
         try {
           // Preserve the original fiscal-type mix so the tax reversal posts
           // proportionally against each tax's PUC account (IVA→2408, INC→2436).
+          const items = await this.prisma.order_items.findMany({
+            where: { order_id: orderId },
+            select: {
+              order_item_taxes: {
+                select: { tax_type: true, tax_amount: true },
+              },
+            },
+          });
           const tax_breakdown = scaleBreakdownToTotal(
-            buildTaxBreakdown(await this.currentSaleTaxRows(orderId)),
+            buildTaxBreakdown(items.flatMap((i) => i.order_item_taxes || [])),
             Number(calculation.tax_refund || 0),
           );
           // Impuesto del envío devuelto (proporcional a la copia de la orden):
@@ -3154,7 +3147,7 @@ export class RefundFlowService {
           },
         },
         refunds: {
-          where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
+          where: { state: 'completed' },
           select: {
             id: true,
             amount: true,
@@ -3272,7 +3265,7 @@ export class RefundFlowService {
         // shipping/tip allocation snapshot has a deterministic predecessor.
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
         const prior = await tx.refunds.findMany({
-          where: { order_id: orderId, state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
+          where: { order_id: orderId, state: 'completed' },
           select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura

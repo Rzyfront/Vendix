@@ -24,7 +24,6 @@ import {
   refundedBeyondItems,
   refundedOnCancelledLines,
 } from '../../orders/shared/refund-cancelled-lines.util';
-import { CURRENT_SALE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { attributeRefundTipCents } from '../../orders/order-flow/utils/refund-tip.util';
 import {
   formatRefundActorName,
@@ -222,8 +221,6 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         where: {
           order_id: orderId,
           state: { in: ['completed', 'pending_approval', 'processing'] },
-          // QUI-1311 — lo devuelto antes de volver a usar la orden es de otra venta.
-          ...CURRENT_SALE_REFUND_WHERE,
         },
         select: {
           id: true,

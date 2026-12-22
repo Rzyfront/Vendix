@@ -90,7 +90,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       orders: {
         findMany: jest.fn().mockResolvedValue([]),
       },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       accounting_entry_failures: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -1735,92 +1734,6 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       const { outflows } = await service.getCloseReport(SESSION_ID);
       const w = outflows.find((o) => o.id === 10)!;
       expect(w).toMatchObject({ kind: 'withdrawal', reference: 'Taxi', notes: 'Mensajero', reason: ' Mensajero ' });
-    });
-
-    it('QUI-1311: la orden que se volvió a usar cuenta en el turno de la venta actual', async () => {
-      // Se cobró $50.000 a las 14, se devolvió, se reabrió a las 18 y se cobró $80.000.
-      const OTHER = SESSION_ID + 1;
-      const sale = (id: number, amount: number, session_id: number, hour: number) => ({
-        id, type: 'sale', amount, payment_method: 'cash', order_id: 1, session_id, created_at: T(hour),
-      });
-      const run = async (first_session: number, second_session: number) => {
-        wire(base, [ord(1, 80000)]);
-        const all = [sale(1, 50000, first_session, 14), sale(2, 80000, second_session, 19)];
-        prismaMock.cash_register_movements.findMany.mockImplementation(async ({ where }: any) =>
-          where.session_id ? all.filter((m) => m.session_id === where.session_id) : all,
-        );
-        prismaMock.orders.findMany.mockImplementation(async ({ where }: any) =>
-          where.id?.in?.includes(1) ? [ord(1, 80000)] : [],
-        );
-        prismaMock.order_events.findMany.mockResolvedValue([{ order_id: 1, created_at: T(18) }]);
-        return service.getCloseReport(SESSION_ID);
-      };
-      const second = await run(OTHER, SESSION_ID);
-      expect(second.sales_summary).toMatchObject({ orders_count: 1, orders_grand_total: 80000 });
-      expect(second.integrity).toEqual({ sales_match: true, notes: [] });
-
-      const first = await run(SESSION_ID, OTHER);
-      expect(first.sales_summary).toMatchObject({ orders_count: 0, grand_total: 50000 });
-
-      const same = await run(SESSION_ID, SESSION_ID);
-      expect(same.sales_summary).toMatchObject({ orders_count: 1, grand_total: 130000 });
-      expect(same.integrity.notes).toEqual([]);
-    });
-
-    it('QUI-1311: «Ventas netas» no resta la devolución de la venta anterior, con envío y propina', async () => {
-      // Venta anterior: 50.000 + 10.000 de envío + 5.000 de propina, devuelta
-      // completa a las 15. Reabierta a las 18; venta nueva: 80.000 + 10.000 de envío.
-      const OTHER = SESSION_ID + 1;
-      const order = { ...ord(1, 90000), subtotal_amount: 80000, shipping_cost: 10000 };
-      const previous = {
-        id: 9, order_id: 1, created_at: T(15), amount: 65000, tax_refund: 7983, refund_method: 'cash',
-        refund_items: [{ refund_amount: 50000, tax_amount: 7983, order_items: { cancelled_at: T(15) } }],
-      };
-      const current = {
-        id: 10, order_id: 1, created_at: T(20), amount: 2000, tax_refund: 300, refund_method: 'cash',
-        refund_items: [{ refund_amount: 2000, tax_amount: 300, order_items: { cancelled_at: null } }],
-      };
-      const sale = (id: number, amount: number, session_id: number, hour: number) => ({
-        id, type: 'sale', amount, payment_method: 'cash', order_id: 1, session_id, created_at: T(hour),
-      });
-      const run = async (first_session: number, second_session: number, refunds: any[], extra: any[] = []) => {
-        wire(base, [order]);
-        const all = [sale(1, 65000, first_session, 14), sale(2, 90000, second_session, 19), ...extra];
-        prismaMock.cash_register_movements.findMany.mockImplementation(async ({ where }: any) =>
-          all.filter((m) => (where.session_id ? m.session_id === where.session_id : m.type === 'sale')),
-        );
-        prismaMock.orders.findMany.mockImplementation(async ({ where }: any) =>
-          where.id?.in?.includes(1) ? [order] : [],
-        );
-        prismaMock.refunds.findMany.mockResolvedValue(refunds);
-        prismaMock.order_events.findMany.mockImplementation(async ({ where }: any) =>
-          where.order_id.in.includes(1) ? [{ id: 7, order_id: 1, created_at: T(18) }] : [],
-        );
-        return service.getCloseReport(SESSION_ID);
-      };
-
-      const same = await run(SESSION_ID, SESSION_ID, [previous]);
-      expect(same.net).toEqual({ net_sales: 90000, net_taxes: 0 });
-      // Lo devuelto en el turno se sigue informando completo.
-      expect(same.returns).toMatchObject({ refunds_total: 65000, refunds_tax: 7983 });
-
-      expect((await run(SESSION_ID, OTHER, [previous])).net).toEqual({ net_sales: 0, net_taxes: 0 });
-      expect((await run(OTHER, SESSION_ID, [])).net.net_sales).toBe(90000);
-      // Devuelta en un turno sin cobros de la orden.
-      expect((await run(OTHER, OTHER, [previous])).net).toEqual({ net_sales: 0, net_taxes: 0 });
-      // La devolución de la venta actual sí se resta.
-      expect((await run(SESSION_ID, SESSION_ID, [previous, current])).net).toEqual({
-        net_sales: 88000, net_taxes: -300,
-      });
-
-      // Pago anulado: solo se resta el de la venta actual.
-      const annulled = (id: number, amount: number, hour: number) => ({
-        id, type: 'refund', reference: 'payment_cancelled', amount, payment_method: 'cash',
-        order_id: 1, session_id: SESSION_ID, created_at: T(hour),
-      });
-      const payments = await run(SESSION_ID, SESSION_ID, [], [annulled(3, 65000, 15), annulled(4, 1000, 20)]);
-      expect(payments.net.net_sales).toBe(89000);
-      expect(payments.returns.payments_cancelled_total).toBe(66000);
     });
 
     it('anticipo de reserva con tarjeta: entra a la fila de su método como ingreso, no como venta (S14)', async () => {

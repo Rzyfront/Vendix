@@ -17,12 +17,10 @@ import {
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
 import {
-  LIVE_CYCLE_REFUND_WHERE,
-  PREVIOUS_TIP_KEY,
-  REOPENED_EMPTIED_ORDER_KEY,
   PaymentRemainder,
   RETAINED_TOLERANCE,
-  currentSaleStarts,
+  continuationDeliveryType,
+  findOrderLinks,
   hasPendingRefund,
   isEmptiedOrder,
   remaindersByPayment,
@@ -108,6 +106,7 @@ import {
   isOrderInvoiceLocked,
 } from '../utils/invoice-lock.util';
 import { hasUndeliveredDispatchNote } from '../utils/undelivered-dispatch-note.util';
+import { nextPosOrderNumber } from '../utils/pos-order-number.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -3972,7 +3971,7 @@ export class OrderFlowService {
       // valor documental (bruto), así que se resta contra lo saldado.
       .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
     const refunds = await this.prisma.refunds.findMany({
-      where: { order_id: orderId, state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
+      where: { order_id: orderId, state: 'completed' },
       select: { amount: true },
     });
     const refunded = refunds.reduce(
@@ -5340,7 +5339,6 @@ export class OrderFlowService {
     const [refunds, itemsWithKitchen] = await Promise.all([
       this.prisma.refunds.findMany({
         where: { order_id: orderId },
-        // `payment_id`: QUI-1311, reembolsos de un ciclo ya cerrado.
         select: { state: true, amount: true, payment_id: true },
       }),
       this.prisma.order_items.findMany({
@@ -5391,6 +5389,7 @@ export class OrderFlowService {
         ? {
             reopenInvoiceBlock: await findReopenInvoiceBlock(this.prisma, orderId),
             undeliveredDispatchNote: await hasUndeliveredDispatchNote(this.prisma, orderId),
+            continues_in: (await findOrderLinks(this.prisma, orderId)).continues_in,
           }
         : {}),
     };
@@ -6938,7 +6937,7 @@ export class OrderFlowService {
       select: {
         grand_total: true,
         payments: { select: { state: true, amount: true, withheld_amount: true } },
-        refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
+        refunds: { select: { state: true, amount: true } },
       },
     });
     if (fresh && orderOverpaidAfterRemoving(fresh as any, 0)) {
@@ -8657,31 +8656,16 @@ export class OrderFlowService {
       // QUI-1127 fase 2 — a replacement annexed to the order (shipped at $0
       // from a partial-delivery return) only shows in its detail: it never
       // holds or moves the order state.
-      // QUI-1311 — una orden que se volvió a usar solo sigue las remisiones de
-      // la venta actual: las anteriores entregaron productos ya devueltos.
-      const saleStart = (await currentSaleStarts(this.prisma, [order_id])).get(order_id);
-      const currentNotesWhere = {
-        order_id,
-        store_id,
-        ...(saleStart ? { created_at: { gte: saleStart } } : {}),
-        ...NOT_ANNEXED_REPLACEMENT_WHERE,
-      };
       const notes = await this.prisma.dispatch_notes.findMany({
-        where: { ...currentNotesWhere, status: { not: 'voided' } },
+        where: {
+          order_id,
+          store_id,
+          status: { not: 'voided' },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+        },
         select: { id: true, status: true },
       });
       if (notes.length === 0) {
-        // Un aviso de una remisión anterior no devuelve la orden: solo cuenta
-        // si se anuló una de la venta actual.
-        if (
-          saleStart &&
-          !(await this.prisma.dispatch_notes.findFirst({
-            where: { ...currentNotesWhere, status: 'voided' },
-            select: { id: true },
-          }))
-        ) {
-          return;
-        }
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
         // derivado-de-despacho (shipped/delivered/finished), la fuente-de-verdad
         // de despacho dice "no hay despacho" → revertir al piso pre-despacho.
@@ -10335,66 +10319,43 @@ export class OrderFlowService {
   }
 
   /**
-   * QUI-1311 — vuelve a abrir una orden sin ítems activos para agregarle ítems.
-   * La llama `OrderItemChangesService.apply` con la orden bloqueada y las
-   * reglas de `canReopenEmptiedOrder` ya verificadas en la misma transacción.
-   *
-   * Los pagos anteriores ya se devolvieron completos: quedan `cancelled` para
-   * que no paguen los ítems nuevos, con su reembolso enlazado
-   * (`isClosedCycleRefund`). No emite asientos ni movimientos de caja: el
-   * cobro y su devolución ya tienen los suyos.
+   * QUI-1311 — una orden sin ítems activos no recibe abonos ni condonaciones:
+   * saldarla la finalizaría, sin salidas y con el dinero adentro.
+   */
+  private async assertNotEmptied(
+    client: Prisma.TransactionClient | StorePrismaService,
+    orderId: number,
+  ): Promise<void> {
+    const order = await client.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        state: true,
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+      },
+    });
+    if (order && isEmptiedOrder(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
+    }
+  }
+
+  /**
+   * QUI-1311 — vuelve a abrir una orden sin ítems activos que nunca recibió
+   * dinero. La llama `OrderItemChangesService.apply` con la orden bloqueada y
+   * `canReopenEmptiedOrder` ya verificada en la misma transacción.
    */
   async reopenEmptiedOrderInTx(
     tx: Prisma.TransactionClient,
     orderId: number,
-    reason: string,
   ): Promise<void> {
     const order = await this.getOrder(orderId, tx);
-    const settled = order.payments.filter((p) => SETTLED_PAYMENT_STATES.has(p.state));
-    await this.closeRefundedLinesInTx(tx, order, reason);
-    // La retención de la venta devuelta conserva su fila (año, cliente y valor)
-    // pero deja de ser de esta orden: la factura, el total retenido y las
-    // devoluciones de la venta nueva leen las filas por orden.
-    const withholdings = await tx.withholding_calculations.findMany({
-      where: { order_id: orderId, role: 'suffered' },
-      select: { id: true },
-    });
-    const withholdingIds = withholdings.map((row) => row.id);
-    if (withholdingIds.length > 0) {
-      await tx.withholding_calculations.updateMany({
-        where: { id: { in: withholdingIds }, order_id: orderId },
-        data: { order_id: null },
-      });
-    }
-    if (settled.length > 0) {
-      // Un reembolso repartido entre varios pagos no tiene enlace: se le pone
-      // el primero para que quede claro que es de este ciclo.
-      await tx.refunds.updateMany({
-        where: {
-          order_id: orderId,
-          payment_id: null,
-          ar_payment_id: null,
-          state: { in: ['completed', 'approved'] },
-        },
-        data: { payment_id: settled[0].id },
-      });
-      await tx.payments.updateMany({
-        where: { id: { in: settled.map((p) => p.id) }, order_id: orderId },
-        data: { state: 'cancelled', updated_at: new Date() },
-      });
-    }
     await this.appendFlowMetadata(
       orderId,
       {
         delivered_at: null,
         shipped_at: null,
-        paid_at: null,
         finished_at: null,
         reopened_at: new Date(),
         reopened_from: order.state,
-        ...(withholdingIds.length > 0
-          ? { previous_sale_withholding_ids: withholdingIds }
-          : {}),
       },
       tx,
     );
@@ -10403,35 +10364,121 @@ export class OrderFlowService {
       data: {
         state: 'created',
         completed_at: null,
-        total_paid: 0,
         discount_amount: 0,
-        // La propina ya se devolvió: el próximo cobro la vuelve a preguntar.
         tip_amount: null,
         tip_type: null,
         tip_value: null,
-        // Lo despachado fueron los ítems devueltos; los nuevos están por salir.
-        ...(order.dispatch_fulfillment === 'full'
-          ? { dispatch_fulfillment: 'partial' as const }
-          : {}),
         updated_at: new Date(),
       },
     });
-    // Siempre se registra: la contabilidad separa las ventas de la orden por la
-    // fecha de este evento. El historial descarta un cambio al mismo estado, así
-    // que una orden que ya estaba en `created` va sin estado de origen.
     await this.orderHistoryService?.record(tx, {
       orderId,
       storeId: order.store_id,
       organizationId: order.stores?.organization_id,
       type: 'state_changed',
-      fromState: order.state === 'created' ? null : order.state,
+      fromState: order.state,
       toState: 'created',
-      payload: {
-        [REOPENED_EMPTIED_ORDER_KEY]: true,
-        // La orden ya no la guarda y el reporte de reembolsos la necesita.
-        [PREVIOUS_TIP_KEY]: Number(order.tip_amount ?? 0),
-      },
     });
+  }
+
+  /**
+   * QUI-1311 — orden nueva para seguir vendiendo desde una sin ítems activos
+   * que ya tuvo dinero (decisión de Rafael). Lleva cliente, canal y mesa; no
+   * lleva descuentos, propina, envío, cupones ni pagos. De la anterior solo
+   * cambia su historial, que gana el enlace. Exige la orden anterior bloqueada
+   * y sin continuación: así un doble clic no crea dos.
+   */
+  async createContinuationOrderInTx(
+    tx: Prisma.TransactionClient,
+    previousOrderId: number,
+  ): Promise<{ id: number; order_number: string }> {
+    const history = this.orderHistoryService;
+    if (!history) {
+      throw new InternalServerErrorException('OrderHistoryService no disponible para enlazar la orden nueva');
+    }
+    const previous = await this.getOrder(previousOrderId, tx);
+    const { store_id } = previous;
+    // Una mesa que ya cerró no se vuelve a abrir: la orden va sin mesa.
+    const session = await tx.table_sessions.findFirst({
+      where: { order_id: previousOrderId, store_id, closed_at: null },
+      select: { id: true },
+    });
+    const order_number = await nextPosOrderNumber(tx, store_id);
+    // La cuenta sigue siendo de la caja donde nació, si esa caja sigue abierta.
+    const [cashSession] = previous.origin_cash_session_id
+      ? await tx.$queryRaw<Array<{ id: number }>>`
+          SELECT id FROM cash_register_sessions
+          WHERE id = ${previous.origin_cash_session_id}
+            AND store_id = ${store_id}
+            AND status = 'open'
+          FOR UPDATE
+        `
+      : [];
+    const created = await tx.orders.create({
+      data: {
+        store_id,
+        order_number,
+        state: session ? 'draft' : 'created',
+        channel: previous.channel,
+        delivery_type: continuationDeliveryType(previous.delivery_type, session != null),
+        currency: previous.currency,
+        customer_id: previous.customer_id,
+        customer_alias: previous.customer_alias,
+        contact_name: previous.contact_name,
+        contact_phone: previous.contact_phone,
+        contact_email: previous.contact_email,
+        contact_document_type: previous.contact_document_type,
+        contact_document_number: previous.contact_document_number,
+        is_guest_checkout: previous.is_guest_checkout,
+        created_by_user_id: RequestContextService.getUserId() ?? null,
+        origin_cash_session_id: cashSession?.id ?? null,
+        updated_at: new Date(),
+      },
+      select: { id: true, order_number: true },
+    });
+    if (session) {
+      const moved = await tx.table_sessions.updateMany({
+        where: { id: session.id, order_id: previousOrderId, closed_at: null },
+        data: { order_id: created.id, paid_at: null, updated_at: new Date() },
+      });
+      if (moved.count !== 1) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_EDIT_INVALID_STATE_001,
+          'La mesa cambió mientras guardabas. Vuelve a intentarlo.',
+        );
+      }
+    }
+    const link = {
+      storeId: store_id,
+      organizationId: previous.stores?.organization_id,
+      type: 'order_continued' as const,
+    };
+    await history.record(tx, {
+      ...link,
+      orderId: previousOrderId,
+      payload: { to_order_id: created.id, to_order_number: created.order_number },
+    });
+    await history.record(tx, {
+      ...link,
+      orderId: created.id,
+      payload: { from_order_id: previousOrderId, from_order_number: previous.order_number },
+    });
+    return created;
+  }
+
+  /** QUI-1311 — la mesa abierta pasó a otra orden: el mapa de mesas la recarga. */
+  async announceTableOrder(orderId: number): Promise<void> {
+    if (!this.moduleRef) return;
+    try {
+      const session = await this.prisma.table_sessions.findFirst({
+        where: { order_id: orderId, closed_at: null },
+      });
+      if (!session) return;
+      const { TableSessionsService: TableSessionsToken } = require('../../tables/table-sessions.service') as typeof import('../../tables/table-sessions.service');
+      this.moduleRef.get(TableSessionsToken, { strict: false }).emitSessionOpened(session.store_id, session);
+    } catch (error) {
+      this.logger.warn(`Order #${orderId}: table refresh not announced: ${(error as Error).message}`);
+    }
   }
 
   /**
@@ -11642,6 +11689,7 @@ export class OrderFlowService {
       throw new NotFoundException('Order not found');
     }
     assertNoActiveFinancialSplit(order);
+    await this.assertNotEmptied(this.prisma, orderId);
 
     // Validate it's a credit order
     if (order.payment_form !== '2') {
@@ -11765,6 +11813,7 @@ export class OrderFlowService {
       if (!locked) {
         throw new NotFoundException('Order not found');
       }
+      await this.assertNotEmptied(tx, orderId);
       const lockedRemaining = Number(locked.remaining_balance);
       if (lockedRemaining <= 0) {
         throw new BadRequestException('This order has no remaining balance');
@@ -11962,6 +12011,7 @@ export class OrderFlowService {
         'Esta orden no es de tipo crédito. Solo se pueden condonar cuotas en órdenes a crédito.',
       );
     }
+    await this.assertNotEmptied(this.prisma, orderId);
 
     const installment = order.order_installments.find(
       (i: any) => i.id === installmentId,

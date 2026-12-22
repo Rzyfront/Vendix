@@ -20,7 +20,6 @@ import {
   localPeriodSql,
 } from '@common/utils/store-timezone.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { CURRENT_SALE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { totalRefundedTipCents } from '../../orders/order-flow/utils/refund-tip.util';
 import {
   formatQuantityInSaleUnit,
@@ -82,14 +81,14 @@ const SALES_BY_USER_PERSON_SELECT = {
   email: true,
 } satisfies Prisma.usersSelect;
 
-/** Vendedor de la orden y lo devuelto de su venta actual (QUI-1284, QUI-1311). */
+/** Vendedor de la orden y lo devuelto de ella (QUI-1284). */
 const SALES_BY_USER_SELLER_SELECT = {
   created_by_user_id: true,
   seller_user_id: true,
   users_orders_created_by: { select: SALES_BY_USER_PERSON_SELECT },
   users_orders_seller: { select: SALES_BY_USER_PERSON_SELECT },
   refunds: {
-    where: { state: { in: [...REFUND_CASH_OUT_STATES] }, ...CURRENT_SALE_REFUND_WHERE },
+    where: { state: { in: [...REFUND_CASH_OUT_STATES] } },
     select: { amount: true },
   },
 } satisfies Prisma.ordersSelect;
@@ -2148,9 +2147,8 @@ export class SalesAnalyticsService {
         tip_waiter_id: true,
         // QUI-1293 / QUI-1300 — reembolsos completados con la misma regla de
         // atribución que el cálculo y el tiquete (`totalRefundedTipCents`).
-        // QUI-1311 — sin los de una venta anterior de la misma orden.
         refunds: {
-          where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
+          where: { state: 'completed' },
           select: {
             amount: true,
             subtotal_refund: true,

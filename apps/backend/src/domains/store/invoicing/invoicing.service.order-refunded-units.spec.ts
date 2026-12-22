@@ -333,28 +333,6 @@ describe('InvoicingService.createFromOrder — orden entregada y reembolsada en 
     expect(Number(data.shipping_amount)).toBeLessThan(4201.69);
   });
 
-  it('QUI-1311: la orden que se volvió a usar factura el envío que cobró otra vez', async () => {
-    const order = orderOf(shipping);
-    await refund(order, [[1, 3], [2, 2], [3, 1]], { shipping: true });
-    const [previous] = order.refunds;
-    expect(Number(previous.shipping_refund)).toBe(5000);
-    // «Modificar»: cobro anterior cancelado, líneas viejas cerradas y una nueva.
-    const reopened = orderOf({
-      ...shipping,
-      order_items: [line(9, 'Gorra', 1, '80000', [])],
-      refunds: [previous],
-    });
-    prisma.orders.findFirst.mockImplementation(async (args: any) => {
-      const { OR } = (args.include ?? args.select).refunds.where;
-      const live = OR.some((o: any) => o.payments?.state?.not === 'cancelled');
-      return { ...reopened, refunds: live ? [] : reopened.refunds };
-    });
-    await service.createFromOrder(reopened.id);
-    const data = prisma.invoices.create.mock.calls[0][0].data;
-    expect(Number(data.total_amount)).toBe(85000);
-    expect(Number(data.invoice_items.create.at(-1).tax_amount)).toBeCloseTo(798.31, 2);
-  });
-
   it('un reembolso fallido no resta', async () => {
     // La consulta ya excluye los reembolsos fallidos: la orden llega sin ellos.
     prisma.orders.findFirst.mockResolvedValue(orderOf());

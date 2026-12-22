@@ -458,6 +458,22 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     expect(component.isOpen()).toBeFalse();
   });
 
+  it('orden sin ítems que ya tuvo dinero: avisa el número de la orden nueva y la entrega para abrirla', async () => {
+    const created = { id: 90 } as Order;
+    ordersService.applyItemChanges.and.returnValue(
+      of({ order: created, summary: previewOf(), new_order: { id: 90, order_number: 'POS-90' } }),
+    );
+    const { fixture, component } = create();
+    const emitted: Order[] = [];
+    component.saved.subscribe((o) => emitted.push(o));
+    component.remove(component.draft()[0]);
+    component.reason.set('Motivo válido');
+    await settle(fixture);
+    component.save();
+    expect(toast.success.calls.mostRecent().args[0]).toContain('POS-90');
+    expect(emitted).toEqual([created]);
+  });
+
   it('adds a searched product as add[] with its variant', () => {
     const { component } = create();
     const product = {

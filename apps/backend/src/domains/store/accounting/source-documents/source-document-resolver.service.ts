@@ -194,11 +194,6 @@ const VIA_SQL: Record<SourceDocumentVia, (ids: number[], organization_id: number
       FROM purchase_order_payments pop
       JOIN purchase_orders po ON po.id = pop.purchase_order_id
      WHERE pop.id = ANY(${ids}::int[]) AND po.organization_id = ${org}`,
-  order_reopening: (ids, org) => Prisma.sql`
-    SELECT oe.id AS source_id, oe.order_id AS document_id
-      FROM order_events oe
-      JOIN stores st ON st.id = oe.store_id
-     WHERE oe.id = ANY(${ids}::int[]) AND st.organization_id = ${org}`,
 };
 
 /** Inverso de VIA_SQL: ids de origen que pertenecen a un documento de la organización. */
@@ -215,11 +210,6 @@ const VIA_REVERSE_SQL: Record<SourceDocumentVia, (document_id: number, organizat
     SELECT pop.id FROM purchase_order_payments pop
       JOIN purchase_orders po ON po.id = pop.purchase_order_id
      WHERE pop.purchase_order_id = ${id} AND po.organization_id = ${org}`,
-  order_reopening: (id, org) => Prisma.sql`
-    SELECT oe.id FROM order_events oe
-      JOIN stores st ON st.id = oe.store_id
-     WHERE oe.order_id = ${id} AND oe.event_type = 'state_changed'
-       AND st.organization_id = ${org}`,
 };
 
 interface DocumentRow {

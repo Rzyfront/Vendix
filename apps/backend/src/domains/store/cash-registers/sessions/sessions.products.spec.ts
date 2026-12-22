@@ -97,7 +97,6 @@ describe('SessionsService — productos vendidos por sesión (QUI-1288)', () => 
       cash_register_movements: { findMany: jest.fn().mockResolvedValue([]) },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       order_promotions: { findMany: jest.fn().mockResolvedValue([]) },
       coupon_uses: { findMany: jest.fn().mockResolvedValue([]) },
       store_settings: { findUnique: jest.fn().mockResolvedValue(null) },

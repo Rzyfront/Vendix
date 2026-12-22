@@ -3,7 +3,6 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderValidationResult } from '../interfaces';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
-import { isClosedCycleRefund } from '../../orders/shared/emptied-order.util';
 import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 
 type TypedOrderValidationResult = OrderValidationResult & { errorCode?: string };
@@ -12,7 +11,6 @@ type MonetaryValue = Prisma.Decimal | number | string;
 type OrderSettlementSnapshot = {
   grand_total: MonetaryValue | null | undefined;
   payments?: ReadonlyArray<{
-    id?: number;
     state: string;
     amount: MonetaryValue;
     /** QUI-576: retención sufrida que saldó el pago (0 si no hubo).
@@ -21,7 +19,7 @@ type OrderSettlementSnapshot = {
     withheld_amount: MonetaryValue;
     gateway_response?: unknown;
   }>;
-  refunds?: ReadonlyArray<{ state: string; amount: MonetaryValue; payment_id?: number | null }>;
+  refunds?: ReadonlyArray<{ state: string; amount: MonetaryValue }>;
 };
 
 /** Shared, exact-money settlement check for POS and the locked order-pay path.
@@ -73,12 +71,8 @@ export function isOrderFullyPaid(
   order: OrderSettlementSnapshot,
   settledAmount = getSettledOrderAmount(order),
 ): boolean {
-  // QUI-1311: lo devuelto de un pago ya anulado no descuenta lo que se debe hoy.
-  const refunds = (order.refunds ?? []).filter(
-    (refund) => !isClosedCycleRefund(refund, order.payments),
-  );
   const owed = new Prisma.Decimal(order.grand_total ?? 0).minus(
-    getCompletedRefundAmount({ refunds }),
+    getCompletedRefundAmount(order),
   );
   return settledAmount.gte(owed);
 }

@@ -58,7 +58,6 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     accounting_entry_failures: { create: jest.fn() },
     $queryRaw: jest.fn(),
     refund_items: { create: jest.fn(), findMany: jest.fn() },
-    order_events: { findMany: jest.fn().mockResolvedValue([]) },
     order_items: { findFirst: jest.fn(), findMany: jest.fn() },
     payments: {
       update: jest.fn(),
@@ -500,41 +499,6 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
       const payload = eventEmitter.emit.mock.calls.find(([n]) => n === 'refund.completed')![1];
       expect(payload.tax_amount).toBe(800);
-      expect(payload.tax_breakdown).toEqual([{ tax_type: 'inc', tax_amount: 800 }]);
-    });
-
-    it('QUI-1311: la orden que se volvió a usar reparte el impuesto solo entre las líneas de la venta actual', async () => {
-      const reopened = new Date('2026-12-20T18:00:00Z');
-      mockPrisma.order_events.findMany.mockResolvedValueOnce([{ id: 7, order_id: 1, created_at: reopened }]);
-      mockPrisma.orders.findFirst.mockResolvedValue({
-        id: 1, store_id: 10, state: 'finished',
-        payments: [{ id: 100, state: 'succeeded' }],
-        stores: { id: 10, organization_id: 1 },
-        order_items: [],
-      });
-      mockCalculationService.calculate.mockResolvedValue({
-        items: [], subtotal_refund: 10000, tax_refund: 800, shipping_refund: 0,
-        shipping_tax_refund: 0, shipping_tax_type: null,
-        total_refund: 10800, is_full_refund: false, already_refunded: 0, max_refundable: 10800,
-      });
-      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: null, organization_id: 1 });
-      mockPrisma.refunds.create.mockResolvedValue({ id: 999, state: 'pending' });
-      mockPrisma.refunds.update.mockResolvedValue({ id: 999, state: 'completed', refund_items: [] });
-      const lines = [
-        { created_at: new Date('2026-12-20T14:00:00Z'), order_item_taxes: [{ tax_type: 'iva', tax_amount: 1900 }] },
-        { created_at: new Date('2026-12-20T18:00:01Z'), order_item_taxes: [{ tax_type: 'inc', tax_amount: 800 }] },
-      ];
-      mockPrisma.order_items.findMany.mockImplementation(async ({ where }: any) =>
-        lines.filter((l) => !where.created_at || l.created_at >= where.created_at.gte),
-      );
-      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(mockPrisma));
-      mockPrisma.payments.update.mockResolvedValue({});
-
-      await service.createRefund(1, {
-        items: [], include_shipping: false, refund_method: 'store_credit', reason: 'test',
-      } as any);
-
-      const payload = eventEmitter.emit.mock.calls.find(([n]) => n === 'refund.completed')![1];
       expect(payload.tax_breakdown).toEqual([{ tax_type: 'inc', tax_amount: 800 }]);
     });
 

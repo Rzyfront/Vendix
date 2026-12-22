@@ -688,7 +688,7 @@ export class OrderItemsEditModalComponent {
     this.ordersService.applyItemChanges(order.id, dto).subscribe({
       next: (result) => {
         if (result?.reload_required) {
-          this.finishSavedWithReload(order.id, result);
+          this.finishSavedWithReload(result.new_order?.id ?? order.id, result);
           return;
         }
         this.saving.set(false);
@@ -696,7 +696,14 @@ export class OrderItemsEditModalComponent {
           this.toastService.error('No se pudo confirmar el guardado de los cambios');
           return;
         }
-        this.toastService.success('Productos de la orden actualizados');
+        if (result.already_continued) {
+          // Doble guardado: la orden nueva ya existía y no se agregó nada más.
+          this.toastService.info(
+            `Esta orden ya continúa en la orden ${result.order.order_number}. Revisa allí los productos.`,
+          );
+        } else {
+          this.toastService.success(this.savedMessage(result));
+        }
         this.afterKitchenEffects(result);
         this.saved.emit(result.order);
         this.isOpen.set(false);
@@ -726,7 +733,7 @@ export class OrderItemsEditModalComponent {
    * exitoso. Se imprime, se avisa y se recarga la orden por separado.
    */
   private finishSavedWithReload(orderId: number, result: ItemChangesApplyResult): void {
-    this.toastService.success('Productos de la orden actualizados');
+    this.toastService.success(this.savedMessage(result));
     this.afterKitchenEffects(result);
     this.ordersService.getOrderById(String(orderId)).subscribe({
       next: (fresh) => {
@@ -743,6 +750,12 @@ export class OrderItemsEditModalComponent {
         this.isOpen.set(false);
       },
     });
+  }
+
+  private savedMessage(result: ItemChangesApplyResult): string {
+    return result.new_order
+      ? `Se creó la orden ${result.new_order.order_number} con los productos nuevos`
+      : 'Productos de la orden actualizados';
   }
 
   /** Comanda en papel y avisos de stock tras un apply exitoso (mismo trato que un fire manual). */

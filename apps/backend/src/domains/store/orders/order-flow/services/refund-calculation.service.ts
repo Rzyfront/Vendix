@@ -1,4 +1,3 @@
-import { LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import {
   Injectable,
   NotFoundException,
@@ -411,8 +410,8 @@ export class RefundCalculationService {
         },
         refunds: {
           where: include_pending_states
-            ? { state: { in: CEILING_RESERVING_STATES }, ...LIVE_CYCLE_REFUND_WHERE }
-            : { state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
+            ? { state: { in: CEILING_RESERVING_STATES } }
+            : { state: 'completed' },
           include: { refund_items: true },
         },
       },

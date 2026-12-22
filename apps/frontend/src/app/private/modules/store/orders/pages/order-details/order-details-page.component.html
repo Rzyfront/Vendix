@@ -86,6 +86,23 @@
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
     <div class="max-w-[1600px] mx-auto mt-3">
+      <!-- QUI-1311: enlace entre la orden devuelta y la que siguió. -->
+      @if (orderData.continues_in || orderData.continues_from) {
+        <p class="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-text-secondary" data-testid="order-continuation">
+          @if (orderData.continues_from; as previous) {
+            <span>
+              Viene de la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', previous.id]">{{ previous.order_number }}</a>
+            </span>
+          }
+          @if (orderData.continues_in; as next) {
+            <span>
+              Continúa en la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', next.id]">{{ next.order_number }}</a>
+            </span>
+          }
+        </p>
+      }
   <!-- C.9 CP-pos-exclusive-tax-double-charge — banner de alerta fiscal derivado
        del diccionario (`orders/utils/fiscal-alert-dictionary.ts`), nunca copy
        fijo: `fiscal_alert_code` lo fija el auto-envío del webhook cuando la
@@ -4031,7 +4048,7 @@
       <app-order-items-edit-modal
         [(isOpen)]="showItemsEditModal"
         [order]="orderData"
-        (saved)="loadData()"
+        (saved)="onItemsSaved($event)"
         (orderReloaded)="loadData()"
       />
     }

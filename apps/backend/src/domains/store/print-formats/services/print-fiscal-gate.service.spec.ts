@@ -1,4 +1,3 @@
-import { LIVE_CYCLE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { PrintFiscalGateService } from './print-fiscal-gate.service';
 
 /**
@@ -100,10 +99,7 @@ describe('PrintFiscalGateService.isOrderPaymentPending — pre-cuenta', () => {
     expect(args.select.payments.where).toEqual({
       state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
     });
-    expect(args.select.refunds).toEqual({
-      where: LIVE_CYCLE_REFUND_WHERE,
-      select: { state: true, amount: true },
-    });
+    expect(args.select.refunds).toEqual({ select: { state: true, amount: true } });
   });
 
   it('is pending while a partial payment leaves balance', async () => {

@@ -1,4 +1,3 @@
-import { CURRENT_SALE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { staffCreatorWhere } from '../../sellers/order-people.util';
 import { Prisma } from '@prisma/client';
 import { SalesAnalyticsService } from './sales-analytics.service';
@@ -825,14 +824,6 @@ describe('SalesAnalyticsService', () => {
       // El archivo trae los mismos vendedores y los mismos valores.
       const exported = await service.getSalesByUserForExport({} as any);
       expect(exported.summary).toEqual(data);
-
-      // QUI-1311: lo devuelto en una venta anterior de la misma orden no resta.
-      for (const [args] of prisma.orders.findMany.mock.calls as any[]) {
-        expect(args.select.refunds.where).toEqual({
-          state: { in: ['completed', 'approved'] },
-          ...CURRENT_SALE_REFUND_WHERE,
-        });
-      }
     });
 
     it('QUI-1284: filtra por vendedor y por quién cobró', async () => {
@@ -986,10 +977,7 @@ describe('SalesAnalyticsService', () => {
       expect(prisma.orders.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           select: expect.objectContaining({
-            // QUI-1311 — sin los reembolsos de una venta anterior de la orden.
-            refunds: expect.objectContaining({
-              where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
-            }),
+            refunds: expect.objectContaining({ where: { state: 'completed' } }),
           }),
         }),
       );

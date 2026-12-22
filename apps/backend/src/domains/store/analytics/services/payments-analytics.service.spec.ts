@@ -211,12 +211,6 @@ describe('PaymentsAnalyticsService', () => {
       await service.getSummary(QUERY);
       const totals = capturedSql()[0];
       expect(totals.text).toContain('SUM(r.amount - r.withholding_reversed) AS refunded');
-      // QUI-1311: el reembolso de un pago anulado no resta un ingreso que no sumó.
-      const states = /SUM\(p\.amount\) FILTER \(WHERE p\.state IN \(([^)]*)\)\), 0\) AS total_collected/.exec(totals.text)![1];
-      expect(states).not.toContain('cancelled');
-      expect(totals.text).toContain(
-        `SUM(rf.refunded) FILTER (WHERE p.state IN (${states})), 0) AS total_refunded`,
-      );
     });
   });
 

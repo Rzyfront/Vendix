@@ -2,10 +2,6 @@ import { Injectable, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
-import {
-  currentSaleReopenings,
-  isPreviousSalePayment,
-} from '../../orders/shared/emptied-order.util';
 
 export type UnpostedDocumentType = 'sales' | 'purchases' | 'payments';
 
@@ -47,18 +43,12 @@ const PAYMENT_STATES = ['succeeded', 'captured'] as const;
  * unposted only when NONE of its documents has an entry.
  */
 const ORDER_SOURCE_TYPES = [
+  'order.completed',
   'credit_sale.created',
   'lodging.folio_sale',
   'lodging.folio_sale_settlement',
   'order.zero_total_sale',
 ];
-/**
- * Cost of the sale, keyed by the order. QUI-1311: in an order emptied and used
- * again that one is of its previous sale; the current one is keyed by the
- * reopening event.
- */
-const COST_SOURCE_TYPES = ['order.completed'];
-const REOPENED_COST_SOURCE_TYPES = ['order.reopened_sale'];
 const INVOICE_SOURCE_TYPES = ['invoice.validated', 'lodging.folio_settlement'];
 const PAYMENT_SOURCE_TYPES = [
   'payment.received',
@@ -136,54 +126,25 @@ export class UnpostedDocumentsService {
         order_number: true,
         created_at: true,
         grand_total: true,
-        invoices: { select: { id: true, created_at: true } },
-        payments: {
-          select: { id: true, state: true, paid_at: true, created_at: true },
-        },
+        invoices: { select: { id: true } },
+        payments: { select: { id: true } },
       },
     });
     if (orders.length === 0) return [];
 
-    // QUI-1311 — only the documents of the current sale: the entries of a sale
-    // already returned say nothing about the one that followed.
-    const reopenings = await currentSaleReopenings(
-      this.prisma,
-      orders.map((o) => o.id),
-    );
-    const sales = orders.map((o) => {
-      const reopening = reopenings.get(o.id);
-      const start = reopening?.created_at;
-      return {
-        order: o,
-        reopening_id: reopening?.id,
-        invoices: o.invoices.filter(
-          (i) => !start || !i.created_at || i.created_at >= start,
-        ),
-        payments: o.payments.filter((p) => !start || !isPreviousSalePayment(p, start)),
-      };
-    });
-
     const posted = await this.postedSources([
-      [ORDER_SOURCE_TYPES, sales.map((s) => s.order.id)],
-      [COST_SOURCE_TYPES, sales.filter((s) => !s.reopening_id).map((s) => s.order.id)],
-      [REOPENED_COST_SOURCE_TYPES, sales.flatMap((s) => s.reopening_id ?? [])],
-      [INVOICE_SOURCE_TYPES, sales.flatMap((s) => s.invoices.map((i) => i.id))],
-      [PAYMENT_SOURCE_TYPES, sales.flatMap((s) => s.payments.map((p) => p.id))],
+      [ORDER_SOURCE_TYPES, orders.map((o) => o.id)],
+      [INVOICE_SOURCE_TYPES, orders.flatMap((o) => o.invoices.map((i) => i.id))],
+      [PAYMENT_SOURCE_TYPES, orders.flatMap((o) => o.payments.map((p) => p.id))],
     ]);
 
-    return sales
+    return orders
       .filter(
-        (s) =>
-          !posted.has(key(ORDER_SOURCE_TYPES, s.order.id)) &&
-          !posted.has(
-            s.reopening_id
-              ? key(REOPENED_COST_SOURCE_TYPES, s.reopening_id)
-              : key(COST_SOURCE_TYPES, s.order.id),
-          ) &&
-          !s.invoices.some((i) => posted.has(key(INVOICE_SOURCE_TYPES, i.id))) &&
-          !s.payments.some((p) => posted.has(key(PAYMENT_SOURCE_TYPES, p.id))),
+        (o) =>
+          !posted.has(key(ORDER_SOURCE_TYPES, o.id)) &&
+          !o.invoices.some((i) => posted.has(key(INVOICE_SOURCE_TYPES, i.id))) &&
+          !o.payments.some((p) => posted.has(key(PAYMENT_SOURCE_TYPES, p.id))),
       )
-      .map((s) => s.order)
       .map((o) => ({
         type: 'sales' as const,
         document_label: 'Venta',

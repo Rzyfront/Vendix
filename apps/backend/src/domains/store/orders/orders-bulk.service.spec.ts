@@ -753,7 +753,7 @@ describe('OrdersBulkService', () => {
 
       // Sin `payments` el tiquete pierde "Efectivo recibido" / "Cambio".
       expect(args.include.payments).toEqual(
-        expect.objectContaining({ where: { state: { in: ['succeeded', 'cancelled'] } } }),
+        expect.objectContaining({ where: { state: 'succeeded' } }),
       );
       expect(args.include.payments.select).toEqual(
         expect.objectContaining({ gateway_response: true }),
@@ -786,8 +786,7 @@ describe('OrdersBulkService', () => {
       expect(args.include.refunds.select).toEqual({
         state: true,
         amount: true,
-        payment_id: true,
-        refund_items: { select: { order_item_id: true, refund_amount: true } },
+        refund_items: { select: { refund_amount: true } },
       });
 
       // Lo que el layout de factura de PDFKit arrastraba y el tiquete no lee.

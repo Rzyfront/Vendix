@@ -1,4 +1,3 @@
-import { CURRENT_SALE_REFUND_WHERE, LIVE_CYCLE_REFUND_WHERE } from './shared/emptied-order.util';
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -1025,7 +1024,7 @@ describe('OrdersService', () => {
       expect(result.data[0]).not.toHaveProperty('refunds');
       expect(mockPrismaService.orders.findMany.mock.calls[0][0].include.refunds)
         .toEqual({
-          where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
+          where: { state: 'completed' },
           select: {
             amount: true,
             refund_items: {
@@ -1514,7 +1513,7 @@ describe('OrdersService', () => {
         state: true,
         amount: true,
         payment_id: true,
-        refund_items: { select: { order_item_id: true, refund_amount: true } },
+        refund_items: { select: { refund_amount: true } },
       });
     });
 
@@ -3844,7 +3843,7 @@ describe('OrdersService', () => {
         errorCode: ErrorCodes.ORD_EDIT_BELOW_PAID_001.code,
       });
       expect(t.refunds.findMany).toHaveBeenCalledWith({
-        where: { order_id: 500, state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
+        where: { order_id: 500, state: 'completed' },
         select: { amount: true },
       });
     });

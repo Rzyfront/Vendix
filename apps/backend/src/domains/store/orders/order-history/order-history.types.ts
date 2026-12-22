@@ -82,7 +82,10 @@ export type OrderEventType =
    * Actor = quien lo programó (cliente en la tienda en línea o usuario del
    * panel/POS). Payload: `channel: 'scheduled'`, `scheduled_start`,
    * `scheduled_end`, `fulfillment_type`. */
-  | 'order_scheduled';
+  | 'order_scheduled'
+  /** QUI-1311: una orden vaciada que ya tuvo dinero siguió en otra. Payload:
+   * `to_order_id`/`to_order_number` en la anterior, `from_*` en la nueva. */
+  | 'order_continued';
 
 /** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
 export interface OrderFieldChange {

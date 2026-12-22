@@ -10,6 +10,8 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { isEmptiedOrder } from '../orders/shared/emptied-order.util';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { arCustomerSelect, projectArCustomer } from './utils/ar-customer.projection';
@@ -239,6 +241,14 @@ export class AccountsReceivableService {
         const order = await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
         if (order.state === 'cancelled') {
           throw new BadRequestException('No se puede abonar una orden cancelada');
+        }
+        // QUI-1311 — sin ítems activos la deuda se anula al cancelar la orden.
+        const order_items = await tx.order_items.findMany({
+          where: { order_id: ar.source_id },
+          select: { cancelled_at: true, quantity: true, refunded_qty: true },
+        });
+        if (isEmptiedOrder({ state: order.state, order_items })) {
+          throw new VendixHttpException(ErrorCodes.ORD_EMPTIED_NO_ITEMS_001);
         }
       }
 

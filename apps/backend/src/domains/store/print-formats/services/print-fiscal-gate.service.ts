@@ -1,4 +1,3 @@
-import { LIVE_CYCLE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { payments_state_enum, print_format_type_enum } from '@prisma/client';
 import { PRINTABLE_ORDER_INVOICE_WHERE } from '../lib/printable-order-invoice';
@@ -212,7 +211,7 @@ export class PrintFiscalGateService {
             where: { state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] } },
             select: { state: true, amount: true, withheld_amount: true, gateway_response: true },
           },
-          refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
+          refunds: { select: { state: true, amount: true } },
         },
       });
       if (

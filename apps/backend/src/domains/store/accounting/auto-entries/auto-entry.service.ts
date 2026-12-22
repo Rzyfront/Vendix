@@ -13,10 +13,6 @@ import {
 } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import {
-  REOPENED_EMPTIED_ORDER_KEY,
-  currentSalePaymentWhere,
-} from '../../orders/shared/emptied-order.util';
-import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
   decideMappingAccount,
@@ -354,7 +350,6 @@ type ReturnReader = Pick<
   | 'invoice_data_requests'
   | 'accounting_entries'
   | 'accounting_entry_failures'
-  | 'order_events'
 >;
 
 /** Document being posted; `cents` = sale value a refund takes back. */
@@ -2200,13 +2195,8 @@ export class AutoEntryService {
   ): Promise<ReturnDocument[]> {
     const isCurrent = (id: number) =>
       current.kind === 'return_order' && current.id === id;
-    const sale_start = await this.currentSaleStart(order_id, db);
     const rows = await db.return_orders.findMany({
-      where: {
-        related_order_id: order_id,
-        organization_id,
-        ...(sale_start ? { created_at: { gte: sale_start } } : {}),
-      },
+      where: { related_order_id: order_id, organization_id },
       select: { id: true, created_at: true },
     });
     const ids = rows
@@ -2238,44 +2228,6 @@ export class AutoEntryService {
         ? [{ id: -current.id, cents: current.cents ?? 0n, lines: [] }]
         : []),
     ];
-  }
-
-  /**
-   * QUI-1311 — start of the current sale of an order that was emptied and used
-   * again; `null` = it only had one sale. An issued invoice blocks reopening,
-   * so invoices and credit notes always belong to the current sale: the
-   * returns made before this date never share it with them. For payments use
-   * `currentSalePaymentWhere`: one created before may be confirmed after.
-   */
-  private async currentSaleStart(
-    order_id: number,
-    db: Pick<ReturnReader, 'order_events'>,
-  ): Promise<Date | null> {
-    const reopening = await db.order_events.findFirst({
-      where: {
-        order_id,
-        event_type: 'state_changed',
-        payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
-      },
-      orderBy: { id: 'desc' },
-      select: { created_at: true },
-    });
-    return reopening?.created_at ?? null;
-  }
-
-  /** Was this refund (or return order) made in a sale before `sale_start`? */
-  private async isReturnBefore(
-    id: number,
-    sale_start: Date,
-    from_return_order: boolean,
-    transaction?: Prisma.TransactionClient,
-  ): Promise<boolean> {
-    const db = transaction ?? this.prisma.withoutScope();
-    const args = { where: { id }, select: { created_at: true } };
-    const row = from_return_order
-      ? await db.return_orders.findFirst(args)
-      : await db.refunds.findFirst(args);
-    return !!row?.created_at && row.created_at < sale_start;
   }
 
   /** Posted (or waiting in the tray) sale reversals of the given documents. */
@@ -2396,13 +2348,8 @@ export class AutoEntryService {
         : current.cents ?? 0n;
     if (!notes.length || value_cents <= 0n) return null;
 
-    const sale_start = await this.currentSaleStart(order_id, db);
     const return_orders = await db.return_orders.findMany({
-      where: {
-        related_order_id: order_id,
-        organization_id,
-        ...(sale_start ? { created_at: { gte: sale_start } } : {}),
-      },
+      where: { related_order_id: order_id, organization_id },
       select: { id: true },
     });
     const refund_ids = returns.refunds.map((refund) => refund.id);
@@ -3979,7 +3926,6 @@ export class AutoEntryService {
       'payroll.approved': 'auto_payroll',
       'payroll.paid': 'auto_payroll',
       'order.completed': 'auto_inventory',
-      'order.reopened_sale': 'auto_inventory',
       'production.completed': 'auto_inventory',
       'production.sale_waste': 'auto_inventory',
       'production.sale_cogs': 'auto_inventory',
@@ -5280,12 +5226,8 @@ export class AutoEntryService {
     }
     const order_id = invoice.order_id;
 
-    // QUI-1311 — lo cobrado en una venta anterior de la orden ya se devolvió:
-    // no reconoce la venta que documenta esta factura. Un pago pendiente desde
-    // antes que se confirmó en la venta actual sí la reconoce.
-    const sale_start = await this.currentSaleStart(order_id, db);
     const payments = await db.payments.findMany({
-      where: { order_id, ...(sale_start ? currentSalePaymentWhere(sale_start) : {}) },
+      where: { order_id },
       select: { id: true },
     });
     const payment_ids = payments.map((row: any) => row.id);
@@ -5577,20 +5519,17 @@ export class AutoEntryService {
    * sus `refunds` y `return_order.refund` de sus devoluciones (`return_orders`
    * con `related_order_id`). Cada uno en su propio espacio de ids, así que un
    * `refunds.id` nunca choca con un `return_orders.id`. Las reclasificaciones
-   * posteriores a una NC tienen source_type propio y no cuentan. Tampoco los
-   * de una venta anterior de la misma orden (QUI-1311): la NC es de la actual.
+   * posteriores a una NC tienen source_type propio y no cuentan.
    */
   private async sumPostedRefundEntries(
     order_id: number,
     organization_id: number,
   ): Promise<{ cents: bigint; entry_ids: number[] }> {
     const db = this.prisma.withoutScope();
-    const sale_start = await this.currentSaleStart(order_id, db);
-    const current_sale = sale_start ? { created_at: { gte: sale_start } } : {};
     const [refunds, returns] = await Promise.all([
-      db.refunds.findMany({ where: { order_id, ...current_sale }, select: { id: true } }),
+      db.refunds.findMany({ where: { order_id }, select: { id: true } }),
       db.return_orders.findMany({
-        where: { related_order_id: order_id, organization_id, ...current_sale },
+        where: { related_order_id: order_id, organization_id },
         select: { id: true },
       }),
     ]);
@@ -8007,11 +7946,6 @@ export class AutoEntryService {
 
   /**
    * order.completed: Debit COGS, Credit Inventory
-   *
-   * Un asiento por VENTA de la orden. La primera se identifica con la orden;
-   * si se vació y se volvió a abrir (QUI-1311), la siguiente se identifica con
-   * el evento que la reabrió. Repetir el evento dentro de la misma venta da la
-   * misma llave, así que `createAutoEntry` lo sigue omitiendo.
    */
   async onOrderCompleted(data: {
     order_id: number;
@@ -8039,19 +7973,9 @@ export class AutoEntryService {
       ),
     ]);
 
-    const reopening = await this.prisma.withoutScope().order_events.findFirst({
-      where: {
-        order_id: data.order_id,
-        event_type: 'state_changed',
-        payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
-      },
-      orderBy: { id: 'desc' },
-      select: { id: true },
-    });
-
     return this.createAutoEntry({
-      source_type: reopening ? 'order.reopened_sale' : 'order.completed',
-      source_id: reopening ? reopening.id : data.order_id,
+      source_type: 'order.completed',
+      source_id: data.order_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Order completed #${data.order_id} - COGS`,
@@ -8763,21 +8687,9 @@ export class AutoEntryService {
     // cobro, este refund no los reversa otra vez. Sólo reclasifica esa cuenta
     // contra el canal real de salida del dinero (p.ej. NC acreditó 1105 y el
     // refund salió por banco 1110). Misma cuenta ⇒ no hay nada que postear.
-    // QUI-1311 — la NC es de la venta actual de la orden. El reembolso de una
-    // venta anterior (p. ej. un reintento tardío) no la comparte.
-    const sale_start = data.order_id
-      ? await this.currentSaleStart(
-          data.order_id,
-          transaction ?? this.prisma.withoutScope(),
-        )
-      : null;
-    const lane_order_id =
-      sale_start && (await this.isReturnBefore(data.refund_id, sale_start, from_return_order, transaction))
-        ? undefined
-        : data.order_id;
-    const credit_note_lane = lane_order_id
+    const credit_note_lane = data.order_id
       ? await this.findPostedPosCreditNoteReversal(
-          lane_order_id,
+          data.order_id,
           data.organization_id,
           transaction,
         )
@@ -8793,8 +8705,8 @@ export class AutoEntryService {
     // it, up to the value returned so far (QUI-1244): a credit note of the
     // same return leaves nothing to reverse, one of another return does not
     // block this one.
-    if (lane_order_id) {
-      const order_id = lane_order_id;
+    if (data.order_id) {
+      const order_id = data.order_id;
       const source = {
         organization_id: data.organization_id,
         store_id: data.store_id,
@@ -8872,18 +8784,15 @@ export class AutoEntryService {
       // se abstuvieron no dejan asiento, así que se cuenta desde `refunds`.
       // Las devoluciones (`return_orders`) no guardan monto: cuentan por sus
       // asientos posteados (reversa o reclasificación), más la actual.
-      // QUI-1311: solo los de la venta actual; éste siempre cuenta (abajo).
       const db = transaction ?? this.prisma.withoutScope();
-      const current_sale = sale_start ? { created_at: { gte: sale_start } } : {};
       const completed = await db.refunds.findMany({
-        where: { order_id: data.order_id, state: 'completed', ...current_sale },
+        where: { order_id: data.order_id, state: 'completed' },
         select: { id: true, amount: true, subtotal_refund: true, tax_refund: true, shipping_refund: true },
       });
       const returns = await db.return_orders.findMany({
         where: {
           related_order_id: data.order_id,
           organization_id: data.organization_id,
-          ...current_sale,
         },
         select: { id: true },
       });
@@ -8989,10 +8898,10 @@ export class AutoEntryService {
     // QUI-1231: same single lane for an invoice that booked its own revenue.
     // The note credited the receivable; the payout crosses it.
     const lane =
-      !credit_note_lane && lane_order_id
+      !credit_note_lane && data.order_id
         ? await this.ownSaleReversal({
             organization_id: data.organization_id,
-            order_id: lane_order_id,
+            order_id: data.order_id,
             current,
             transaction,
             returns: order_returns,

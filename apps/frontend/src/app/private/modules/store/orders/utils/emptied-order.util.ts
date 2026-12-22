@@ -22,38 +22,6 @@ export function isEmptiedOrder(
 }
 
 /**
- * Reembolsos de la venta actual. Si la orden se vació y se volvió a usar, los
- * de antes quedaron enlazados a un pago anulado y son de otra venta. En una
- * orden cancelada cuentan todos. Espejo de `CURRENT_SALE_REFUND_WHERE`.
- */
-export function currentSaleRefunds<T extends { payment_id?: number | null }>(
-  refunds: ReadonlyArray<T>,
-  order: Pick<Order, 'state' | 'payments'> | null | undefined,
-): T[] {
-  if (!order || order.state === 'cancelled') return [...refunds];
-  const voided = new Set(
-    (order.payments ?? []).filter((p) => p.state === 'cancelled').map((p) => Number(p.id)),
-  );
-  return refunds.filter((r) => r.payment_id == null || !voided.has(Number(r.payment_id)));
-}
-
-/**
- * Líneas de la venta actual: sin las que se devolvieron en una venta anterior
- * de la misma orden. Sin reembolsos anteriores devuelve todas.
- */
-export function currentSaleItems(
-  order: Pick<Order, 'state' | 'payments' | 'refunds' | 'order_items'>,
-): OrderItem[] {
-  const current = new Set(currentSaleRefunds(order.refunds ?? [], order));
-  const previous = new Set(
-    (order.refunds ?? [])
-      .filter((refund) => !current.has(refund))
-      .flatMap((refund) => (refund.refund_items ?? []).map((item) => item.order_item_id)),
-  );
-  return (order.order_items ?? []).filter((item) => !previous.has(item.id));
-}
-
-/**
  * Dinero cobrado que sigue sin devolver y que la cancelación le regresa al
  * cliente. En una venta a crédito, los abonos recibidos en Cuentas por Cobrar
  * solo están en `total_paid`. Espejo de `retainedMoney` del backend.
@@ -67,8 +35,13 @@ export function retainedOrderMoney(
   const settled = sumSettledPayments(order?.payments ?? []);
   const received =
     order?.payment_form === '2' ? Math.max(settled, Number(order.total_paid ?? 0)) : settled;
-  const returned = currentSaleRefunds(order?.refunds ?? [], order)
+  // El reembolso de un pago ya anulado no descuenta lo que se cobró después.
+  const voided = new Set(
+    (order?.payments ?? []).filter((p) => p.state === 'cancelled').map((p) => Number(p.id)),
+  );
+  const returned = (order?.refunds ?? [])
     .filter((r) => r.state === 'completed' || r.state === 'approved')
+    .filter((r) => r.payment_id == null || !voided.has(Number(r.payment_id)))
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const retained = Math.round((received - returned) * 100) / 100;
   return retained > 0.01 ? retained : 0;

@@ -11,13 +11,12 @@ import {
   hasNonDirectSettledPayment,
   OrderCancellationSnapshot,
 } from './order-cancellation-policy.util';
-import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import type { KitchenMode } from '../../settings/interfaces/store-settings.interface';
 import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   RETAINED_TOLERANCE,
   hasPendingRefund,
-  isClosedCycleRefund,
+  hasReceivedMoney,
   isEmptiedOrder,
   retainedMoney,
   returnedRefunds,
@@ -74,6 +73,7 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       id?: number;
+      paid_at?: Date | string | null;
       amount?: Prisma.Decimal | number | string;
       /** QUI-576: retención sufrida que saldó el pago (`payments.withheld_amount`).
        * Lo saldado por el pago es `amount + withheld_amount`. */
@@ -103,6 +103,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** QUI-1311 — resuelto por el llamador (`findReopenInvoiceBlock`): factura
    * que impide volver a abrir una orden sin ítems activos. */
   reopenInvoiceBlock?: 'issued' | 'draft' | null;
+  /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
+  continues_in?: { id: number } | null;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -168,14 +170,10 @@ function toSettlementSnapshot(order: OrderActionSnapshot) {
       amount: p.amount ?? 0,
       withheld_amount: p.withheld_amount ?? 0,
     })),
-    // QUI-1311 — lo devuelto de un pago ya anulado (orden vaciada y vuelta a
-    // usar) no descuenta lo que se debe ahora.
-    refunds: (order.refunds ?? [])
-      .filter((r) => !isClosedCycleRefund(r, order.payments))
-      .map((r) => ({
-        state: r.state ?? '',
-        amount: r.amount ?? 0,
-      })),
+    refunds: (order.refunds ?? []).map((r) => ({
+      state: r.state ?? '',
+      amount: r.amount ?? 0,
+    })),
   };
 }
 
@@ -610,14 +608,13 @@ export function canEditOrder(
 }
 
 /**
- * QUI-1311 — orden sin ítems activos que hay que volver a abrir para agregarle
- * ítems: ya salió de `draft`/`created` o conserva pagos de lo que se devolvió.
- * Una orden vaciada sin cobros en `draft`/`created` ya se edita como siempre.
+ * QUI-1311 — orden sin ítems activos que no se edita tal como está: ya salió de
+ * `draft`/`created` (se vuelve a abrir) o tuvo dinero (sigue en otra orden).
  */
 export function isEmptiedReopen(order: OrderActionSnapshot): boolean {
   return (
     isEmptiedOrder(order) &&
-    (!EDITABLE_ORDER_STATES.has(order.state) || hasSettledPayment(order))
+    (!EDITABLE_ORDER_STATES.has(order.state) || hasReceivedMoney(order.payments))
   );
 }
 
@@ -644,8 +641,8 @@ export function pushEmptiedOrderExits(
   }
 }
 
-/** Reglas de dinero, factura y dueño para volver a abrir una orden vaciada;
- * las comparten el botón «Modificar» y `OrderItemChangesService`. */
+/** Reglas para seguir vendiendo desde una orden vaciada, en ella o en una
+ * nueva; las comparten el botón «Modificar» y `OrderItemChangesService`. */
 export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionResult {
   if (order.lodging_folio) {
     return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
@@ -655,24 +652,27 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   if (order.payment_form === '2') {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CREDIT_001.code };
   }
+  if (order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CONTINUED_001.code };
+  }
+  if (hasPendingRefund(order.refunds)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
+  }
+  // El dinero que sigue en la tienda se devuelve primero: nunca pasa a la nueva.
+  if (retainedMoney(order).gt(RETAINED_TOLERANCE)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_MONEY_RETAINED_001.code };
+  }
+  // Con dinero la venta sigue en otra orden: la factura y la remisión de esta
+  // se quedan con ella.
+  if (hasReceivedMoney(order.payments)) return { enabled: true };
   if (order.reopenInvoiceBlock === 'issued') {
     return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
   }
   if (order.reopenInvoiceBlock === 'draft') {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
   }
-  if (hasPendingRefund(order.refunds)) {
-    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
-  }
   if (order.undeliveredDispatchNote) {
     return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001.code };
-  }
-  // El dinero que sigue en la tienda pagaría los ítems nuevos o se perdería.
-  if (
-    retainedMoney(order).gt(RETAINED_TOLERANCE) ||
-    (order.payments ?? []).some((p) => isDepositAdvancePayment(p.transaction_id))
-  ) {
-    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_MONEY_RETAINED_001.code };
   }
   return { enabled: true };
 }
@@ -762,6 +762,7 @@ export interface CreditPaymentSnapshot {
   state: string;
   payment_form?: string | null;
   remaining_balance?: Prisma.Decimal | number | string | null;
+  order_items?: OrderActionSnapshot['order_items'];
 }
 export function canCreditPayment(
   order: CreditPaymentSnapshot & { active_financial_split_id?: number | null },
@@ -769,6 +770,10 @@ export function canCreditPayment(
   if (order.payment_form !== '2') return { enabled: false };
   if (order.active_financial_split_id) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  // QUI-1311 — abonar una orden sin ítems la finalizaría con el dinero adentro.
+  if (isEmptiedOrder(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_NO_ITEMS_001.code };
   }
   if (order.state === 'pending_payment') return { enabled: true };
   if (order.state === 'finished') {

@@ -591,8 +591,7 @@ export class PaymentsAnalyticsService {
           COUNT(*) AS payments_count,
           COALESCE(SUM(p.amount) FILTER (WHERE p.state IN (${pending})), 0) AS pending_amount,
           COUNT(*) FILTER (WHERE p.state = 'failed') AS failed_count,
-          -- QUI-1311: solo reembolsos de pagos que sí suman en total_collected.
-          COALESCE(SUM(rf.refunded) FILTER (WHERE p.state IN (${collected})), 0) AS total_refunded
+          COALESCE(SUM(rf.refunded), 0) AS total_refunded
         ${this.baseJoins(storeId)}
         LEFT JOIN LATERAL (
           SELECT SUM(r.amount - r.withholding_reversed) AS refunded

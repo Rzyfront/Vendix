@@ -37,7 +37,7 @@ function fakeDb(f: Fixture) {
       else if (sql.includes('FROM refund_items ri')) rows = f.refundLines ?? [];
       else if (sql.includes('FROM order_items oi')) {
         // La lista de órdenes viaja como UN parámetro int[] (= ANY).
-        const ids = new Set(values.find((v): v is number[] => Array.isArray(v)) ?? []);
+        const ids = new Set((values[2] as number[]) ?? []);
         rows = f.lines.filter((l) => ids.has(l.order_id as number));
       } else if (sql.includes('FROM cash_register_sessions')) rows = f.sessions ?? [];
       else if (sql.includes("LIKE 'refund:%'")) rows = f.linked ?? [];
@@ -132,39 +132,6 @@ describe('computeSessionProductSales (QUI-1288)', () => {
     expect(res.totals.net_amount).toBe(17000);
     expect(res.orders_count).toBe(3);
     expect(res.reconciliation).toMatchObject({ close_sales_amount: 17000, matches: true, causes: [] });
-  });
-
-  it('QUI-1311: la orden que se volvió a usar cuenta donde se cobró cada venta', async () => {
-    // Pan de 2.000 vendido y devuelto en la sesión 10; café de 3.000 en la 20.
-    const f: Fixture = {
-      orders: [
-        order(1, {
-          first_sale_session_id: 20, previous_sale_session_id: 10, subtotal_amount: D(3000),
-        }),
-      ],
-      lines: [
-        line(11, 1, 200, 'Pan', 1, 2000, { cancelled: true, refunded_valid_qty: 1, previous_sale: true }),
-        line(12, 1, 100, 'Café', 1, 3000, { previous_sale: false }),
-      ],
-      sessions: [SESSION_10],
-      refunds: [{ id: 900, cash_session_id: 10, processed_at: OPEN, processed_by_user_id: 7 }],
-    };
-    f.refundLines = [
-      { ...f.lines[0], refund_id: 900, refund_quantity: 1, refund_amount: D(2000), refund_tax: D(0), refund_discount: D(0), seller_id: 7 },
-    ];
-    const first = await computeSessionProductSales(fakeDb(f).db, { store_id: 1, session_ids: [10] });
-    expect(first.rows.map((r) => [r.product_name, r.sold_amount, r.net_amount])).toEqual([['Pan', 2000, 0]]);
-    expect(first.reconciliation).toMatchObject({
-      close_sales_amount: 0,
-      causes: [{ kind: 'fully_refunded_orders', count: 1, amount: 2000 }],
-    });
-
-    const second = await computeSessionProductSales(
-      fakeDb({ ...f, sessions: [], refunds: [], refundLines: [] }).db,
-      { store_id: 1, session_ids: [20] },
-    );
-    expect(second.rows.map((r) => [r.product_name, r.net_amount])).toEqual([['Café', 3000]]);
-    expect(second.reconciliation).toMatchObject({ close_sales_amount: 3000, matches: true });
   });
 
   it('una devolución de 1 café en la misma sesión deja Café en 2 netos, con la devolución visible', async () => {
@@ -307,7 +274,7 @@ describe('computeSessionProductSales (QUI-1288)', () => {
     expect(res.orders_count).toBe(N);
     const linesCall = seen.find((c) => c.sql.includes('FROM order_items oi'))!;
     expect(linesCall.sql).toContain('oi.order_id = ANY(');
-    expect(linesCall.values.find((v) => Array.isArray(v))).toHaveLength(N);
+    expect(linesCall.values[2]).toHaveLength(N);
     // Ninguna consulta arma la lista de ids como un parámetro por id.
     for (const c of seen) {
       const flat = Prisma.sql(c.sql.split('?') as unknown as TemplateStringsArray, ...c.values);

@@ -207,8 +207,6 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
         refunds: [],
       });
       jest.spyOn(ctx.service as any, 'ownSaleReversal').mockResolvedValue(null);
-      // QUI-1311 — la orden solo tuvo una venta.
-      jest.spyOn(ctx.service as any, 'currentSaleStart').mockResolvedValue(null);
       jest
         .spyOn(ctx.service as any, 'postedLedger')
         .mockImplementation(async (_org: any, where: any, side: any) => {

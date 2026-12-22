@@ -67,6 +67,8 @@ const build = (lines: any[], orderOver: Record<string, any> = {}, emitter?: any)
   };
   const db: any = {
     orders: { findFirst: jest.fn().mockResolvedValue(order), update: jest.fn() },
+    order_events: { findMany: jest.fn().mockResolvedValue([]) },
+    workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: {
       findMany: jest.fn().mockResolvedValue(lines),
       update: jest.fn().mockResolvedValue({}),
@@ -185,6 +187,8 @@ describe('OrderItemChangesService (QUI-650)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   describe('QUI-1311 — orden sin ítems activos', () => {
+    const NEW_ID = 901;
+    const UNPAID = { state: 'shipped', payments: [] };
     const emptied = (over: Record<string, any> = {}, refunds?: any[], invoice: any = null) => {
       const ctx = build(
         [
@@ -205,6 +209,22 @@ describe('OrderItemChangesService (QUI-650)', () => {
       ctx.db.lodging_folios = { findFirst: jest.fn().mockResolvedValue(null) };
       ctx.db.invoices = { findMany: jest.fn().mockResolvedValue(invoice ? [invoice] : []) };
       ctx.db.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.table_sessions = { findFirst: jest.fn().mockResolvedValue(null) };
+      // Base mínima con dos órdenes: la nueva existe desde que se crea.
+      const links: any[] = [];
+      ctx.db.order_events = { findMany: jest.fn(async () => [...links]) };
+      const fresh = { ...ctx.order, id: NEW_ID, state: 'created', payments: [], discount_amount: 0, order_number: 'POS-9' };
+      ctx.db.orders.findFirst.mockImplementation(async ({ where }: any) => (where.id === NEW_ID ? fresh : ctx.order));
+      const lines = ctx.db.order_items.findMany.getMockImplementation();
+      ctx.db.order_items.findMany.mockImplementation(async (args: any) =>
+        args.where?.order_id === NEW_ID ? [] : lines(args),
+      );
+      ctx.ordersService.findOne.mockImplementation(async (id: number) => ({ id }));
+      (ctx.orderFlow as any).announceTableOrder = jest.fn().mockResolvedValue(undefined);
+      (ctx.orderFlow as any).createContinuationOrderInTx = jest.fn(async () => {
+        links.push({ payload: { to_order_id: NEW_ID, to_order_number: 'POS-9' } });
+        return { id: NEW_ID, order_number: 'POS-9' };
+      });
       ctx.db.products.findMany.mockResolvedValue([
         {
           id: 50, name: 'Limonada', product_type: 'physical', is_sellable: true, state: 'active',
@@ -222,23 +242,57 @@ describe('OrderItemChangesService (QUI-650)', () => {
     };
     const dto = { add: [{ product_id: 50, quantity: 1 }] };
 
-    it('agrega el producto y reabre la orden una vez, antes de crear la línea', async () => {
-      const ctx = emptied();
+    it('sin dinero: agrega el producto a la misma orden y la reabre una vez, antes de crear la línea', async () => {
+      const ctx = emptied(UNPAID, []);
       const preview = await ctx.service.preview(ORDER_ID, dto);
       expect(preview.can_apply).toBe(true);
       expect(preview.totals.before).toMatchObject({ subtotal: 0, discount: 0 });
       expect(preview.totals.after.subtotal).toBe(40);
 
-      await applyV(ctx, dto);
+      const result: any = await applyV(ctx, dto);
       const reopen = (ctx.orderFlow as any).reopenEmptiedOrderInTx;
       expect(reopen).toHaveBeenCalledTimes(1);
       expect(ctx.db.order_items.create).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(ORDER_ID);
       expect(reopen.mock.invocationCallOrder[0]).toBeLessThan(
         ctx.db.order_items.create.mock.invocationCallOrder[0],
       );
-      expect(ctx.ordersService.assertTableOrderEditable).toHaveBeenCalledWith(ORDER_ID, 4, {
-        ignoreSettledPayments: true,
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
+      expect(result.new_order).toBeUndefined();
+    });
+
+    it('con dinero: ver el resumen no crea nada; guardar agrega los productos a una orden nueva', async () => {
+      const ctx = emptied({ shipping_cost: 12 });
+      const create = (ctx.orderFlow as any).createContinuationOrderInTx;
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(create).not.toHaveBeenCalled();
+      expect(preview.totals.after).toMatchObject({ subtotal: 40, discount: 0, shipping: 0, grand_total: 40 });
+      expect(preview.warnings.join(' ')).toContain('orden nueva');
+
+      const result: any = await ctx.service.apply(ORDER_ID, { ...dto, expected_version: preview.version });
+      expect(result).toMatchObject({ order: { id: NEW_ID }, new_order: { id: NEW_ID, order_number: 'POS-9' } });
+      expect(ctx.db.order_items.create.mock.calls[0][0].data.order_id).toBe(NEW_ID);
+      expect((ctx.orderFlow as any).recalcOrderTotalsFromActiveLinesInTx.mock.calls.map((c: any) => c[2])).toEqual([NEW_ID]);
+      expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+      expect(ctx.db.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('doble clic o reintento: una sola orden nueva, sin repetir productos', async () => {
+      const ctx = emptied();
+      const { version } = await ctx.service.preview(ORDER_ID, dto);
+      const save = () => ctx.service.apply(ORDER_ID, { ...dto, expected_version: version });
+      // El bloqueo de la orden anterior pone los dos guardados en fila.
+      let lock: Promise<unknown> = Promise.resolve();
+      ctx.db.$transaction.mockImplementation((fn: any) => {
+        const turn = lock.then(() => fn(ctx.db));
+        lock = turn.catch(() => undefined);
+        return turn;
       });
+      const [first, second]: any[] = await Promise.all([save(), save()]);
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create).toHaveBeenCalledTimes(1);
+      expect(first.new_order.id).toBe(NEW_ID);
+      expect(second).toEqual({ order: { id: NEW_ID }, already_continued: true });
     });
 
     it('con dinero sin devolver o devolución en curso no agrega nada', async () => {
@@ -258,22 +312,23 @@ describe('OrderItemChangesService (QUI-650)', () => {
         ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
       ).rejects.toMatchObject(blocked);
       expect((ctx.orderFlow as any).reopenEmptiedOrderInTx).not.toHaveBeenCalled();
+      expect((ctx.orderFlow as any).createContinuationOrderInTx).not.toHaveBeenCalled();
     });
 
     it('una orden facturada conserva su bloqueo', async () => {
       await expect(
-        emptied({}, undefined, { id: 1, status: 'accepted' }).service.preview(ORDER_ID, dto),
+        emptied(UNPAID, [], { id: 1, status: 'accepted' }).service.preview(ORDER_ID, dto),
       ).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
     });
 
     it('con una factura en borrador el guardado rechaza con ese motivo, no con uno genérico', async () => {
       await expect(
-        emptied({}, undefined, { status: 'draft' }).service.preview(ORDER_ID, dto),
+        emptied(UNPAID, [], { status: 'draft' }).service.preview(ORDER_ID, dto),
       ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_DRAFT_INVOICE_001' });
     });
 
     it('con una remisión sin entregar no se vuelve a abrir', async () => {
-      const ctx = emptied();
+      const ctx = emptied(UNPAID, []);
       ctx.db.dispatch_notes.findFirst.mockResolvedValue({ id: 5 });
       await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
         errorCode: 'ORD_EMPTIED_DISPATCH_PENDING_001',

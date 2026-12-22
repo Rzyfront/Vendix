@@ -1085,11 +1085,8 @@ export class OrdersBulkService {
         // 5 órdenes: `metadata.payment_method` es `undefined` en todas. Sin
         // esta relación el tiquete seguiría imprimiendo `Método de pago: N/A`
         // aunque el include de `payments` esté puesto.
-        //
-        // QUI-1311: `cancelled` va para que el tiquete reconozca los reembolsos
-        // de una venta anterior de la misma orden (`currentSaleRefunds`).
         payments: {
-          where: { state: { in: ['succeeded', 'cancelled'] } },
+          where: { state: 'succeeded' },
           select: {
             id: true,
             state: true,
@@ -1132,8 +1129,7 @@ export class OrdersBulkService {
           select: {
             state: true,
             amount: true,
-            payment_id: true,
-            refund_items: { select: { order_item_id: true, refund_amount: true } },
+            refund_items: { select: { refund_amount: true } },
           },
         },
         // `id` + `name`, nada más. El emisor (razón social, NIT, dirección) y

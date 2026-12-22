@@ -1,4 +1,3 @@
-import { LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { buildOrder, buildOrderItem } from 'src/testing/money-fixtures';
@@ -106,7 +105,7 @@ describe('RefundCalculationService — per-line quantity integrity', () => {
       expect.objectContaining({
         include: expect.objectContaining({
           refunds: {
-            where: { state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
+            where: { state: 'completed' },
             include: { refund_items: true },
           },
         }),

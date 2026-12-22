@@ -1,4 +1,4 @@
-import { currentSaleRefunds, isEmptiedOrder, retainedOrderMoney } from './emptied-order.util';
+import { isEmptiedOrder, retainedOrderMoney } from './emptied-order.util';
 import type { Order } from '../interfaces/order.interface';
 
 const order = (over: Record<string, unknown>) => over as unknown as Order;
@@ -46,12 +46,5 @@ describe('emptied-order.util (QUI-1311)', () => {
     const credit = { payment_form: '2', total_paid: 40, payments: [], refunds: [] };
     expect(retainedOrderMoney(order(credit))).toBe(40);
     expect(retainedOrderMoney(order({ ...credit, payment_form: '1' }))).toBe(0);
-  });
-
-  it('separa los reembolsos de la venta anterior, salvo en una orden cancelada', () => {
-    const payments = [{ id: 1, state: 'cancelled' }, { id: 2, state: 'succeeded' }];
-    const refunds = [{ payment_id: 1 }, { payment_id: 2 }, { payment_id: null }];
-    expect(currentSaleRefunds(refunds, order({ state: 'processing', payments })).length).toBe(2);
-    expect(currentSaleRefunds(refunds, order({ state: 'cancelled', payments })).length).toBe(3);
   });
 });

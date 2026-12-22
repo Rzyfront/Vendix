@@ -15,7 +15,6 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { AIEngineService } from '../../../../ai-engine/ai-engine.service';
-import { currentSaleStarts } from '../../orders/shared/emptied-order.util';
 import { OpenSessionDto } from '../dto/open-session.dto';
 import { CloseSessionDto } from '../dto/close-session.dto';
 import { QuerySessionDto } from '../dto/query-session.dto';
@@ -1361,13 +1360,6 @@ export class SessionsService {
       ),
     ];
     let order_ids: number[] = [];
-    // QUI-1311 — una orden que se volvió a usar pertenece a la sesión donde se
-    // cobró la venta actual, no a la de la venta anterior ya devuelta.
-    const sale_starts = await currentSaleStarts(this.prisma, candidate_ids);
-    const is_current_sale = (m: { order_id?: number | null; created_at?: Date | null }) => {
-      const start = m.order_id ? sale_starts.get(m.order_id) : undefined;
-      return !start || !m.created_at || m.created_at >= start;
-    };
     const sale_all_by_order = new Map<number, number>();
     if (candidate_ids.length) {
       const all_sales = await this.prisma.cash_register_movements.findMany({
@@ -1385,7 +1377,6 @@ export class SessionsService {
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
         if (m.type !== undefined && m.type !== 'sale') continue;
-        if (!is_current_sale(m)) continue;
         sale_all_by_order.set(
           m.order_id!,
           (sale_all_by_order.get(m.order_id!) ?? 0) + toCents(m.amount),
@@ -1562,8 +1553,6 @@ export class SessionsService {
       },
       select: {
         id: true,
-        order_id: true,
-        created_at: true,
         amount: true,
         tax_refund: true,
         refund_method: true,
@@ -1582,39 +1571,10 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
-    // QUI-1311 — el total de una orden que se volvió a usar es solo el de la
-    // venta actual: lo devuelto o anulado de la venta anterior (envío y propina
-    // incluidos) no se resta. Se busca por la orden de cada devolución, que
-    // puede no tener cobros en esta sesión.
-    const cancelled_payments = movements.filter(
-      (m) => m.type === 'refund' && m.reference === 'payment_cancelled',
-    );
-    const return_sale_starts = await currentSaleStarts(this.prisma, [
-      ...new Set(
-        [...refunds_rows, ...cancelled_payments]
-          .map((r) => r.order_id)
-          .filter((id): id is number => !!id),
-      ),
-    ]);
-    const is_current_return = (r: {
-      order_id?: number | null;
-      created_at?: Date | null;
-    }) => {
-      const start = r.order_id ? return_sale_starts.get(r.order_id) : undefined;
-      return !start || !r.created_at || r.created_at >= start;
-    };
-    const net_refunds = refunds_rows.filter(is_current_return);
     // Lo devuelto de líneas canceladas ya salió del total de la orden.
-    const already_out = refundedOnCancelledLines(net_refunds);
-    const refunds_to_net =
-      net_refunds.reduce((t, rf) => t + Number(rf.amount), 0) -
-      already_out.amount.toNumber();
-    const refunds_tax_to_net =
-      net_refunds.reduce((t, rf) => t + Number(rf.tax_refund ?? 0), 0) -
-      already_out.tax.toNumber();
-    const cancellations_to_net = cancelled_payments
-      .filter(is_current_return)
-      .reduce((t, m) => t + Number(m.amount), 0);
+    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
+    const refunds_to_net = refunds_total - already_out.amount.toNumber();
+    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1690,7 +1650,7 @@ export class SessionsService {
     for (const o of live_orders as any[]) {
       const total_c = toCents(o.grand_total);
       const session_c = sale_movements
-        .filter((m: any) => m.order_id === o.id && is_current_sale(m))
+        .filter((m: any) => m.order_id === o.id)
         .reduce((t: number, m: any) => t + toCents(m.amount), 0);
       const all_c = sale_all_by_order.get(o.id) ?? session_c;
       const label = o.order_number ? `#${o.order_number}` : `id ${o.id}`;
@@ -1805,7 +1765,7 @@ export class SessionsService {
         payments_cancelled_total: r2(cancellations.total),
       },
       net: {
-        net_sales: r2(grand_total - refunds_to_net - cancellations_to_net),
+        net_sales: r2(grand_total - refunds_to_net - cancellations.total),
         net_taxes: r2(taxes - refunds_tax_to_net),
       },
       pending_collection: {

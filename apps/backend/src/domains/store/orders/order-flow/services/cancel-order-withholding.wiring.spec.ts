@@ -81,7 +81,6 @@ describe('Cancelación de una venta POS con retención sufrida — cableado hast
   };
   const prisma = {
     stores: { findUnique: jest.fn() },
-    order_events: { findMany: jest.fn().mockResolvedValue([]) },
     order_items: { findMany: jest.fn() },
   };
 
@@ -153,7 +152,6 @@ describe('Cancelación de una venta POS con retención sufrida — cableado hast
           findMany: jest.fn().mockResolvedValue([]),
         },
         invoices: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
-        order_events: { findFirst: jest.fn().mockResolvedValue(null) },
         refunds: { findMany: jest.fn().mockResolvedValue([]) },
         return_orders: { findMany: jest.fn().mockResolvedValue([]) },
       }),

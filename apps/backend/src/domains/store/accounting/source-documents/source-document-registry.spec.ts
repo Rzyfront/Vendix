@@ -131,8 +131,6 @@ function fakeDb(tables: Record<string, any[]>) {
       else if (text.includes('FROM payments p')) rows = pick('payments');
       else if (text.includes('FROM purchase_order_receptions')) {
         rows = (tables.purchase_order_receptions ?? []).filter((r) => ids.includes(r.source_id) && inOrg(r));
-      } else if (text.includes('FROM order_events oe')) {
-        rows = (tables.order_events ?? []).filter((r) => ids.includes(r.source_id));
       } else if (text.includes('FROM purchase_orders po')) rows = pick('purchase_orders');
       else if (text.includes('FROM stores')) rows = pick('stores');
       calls.push(text.replace(/\s+/g, ' ').slice(0, 60));
@@ -204,17 +202,6 @@ describe('SourceDocumentResolverService · FT1 RT1.2/RT1.4', () => {
     ]);
     expect(result.get(1)!.display).toBe('Factura FE-1045');
     expect(result.get(8)).toEqual(expect.objectContaining({ display: 'Factura FE-1045', reversal_of_entry_number: 'AE-2026-000007' }));
-  });
-
-  it('QUI-1311: el costo de una orden reabierta lleva a la orden, no al evento', async () => {
-    const db = fakeDb({
-      order_events: [{ source_id: 9000, document_id: 20 }],
-      orders: [{ id: 20, reference: 'ORD-0001', variant: null, third_party_name: null, third_party_tax_id: null, document_date: null, organization_id: 1, store_id: 5, link_id: 20 }],
-    });
-    const result = await service.describeEntries(db, 1, [
-      { id: 1, entry_type: 'auto_inventory', source_type: 'order.reopened_sale', source_id: 9000 },
-    ]);
-    expect(result.get(1)).toEqual(expect.objectContaining({ display: 'Orden ORD-0001', operation: 'Costo de venta', document_id: 20 }));
   });
 
   it('llega a la orden de compra desde la recepción (vía)', async () => {

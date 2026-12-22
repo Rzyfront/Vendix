@@ -62,7 +62,6 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
       stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }]) },
       invoices: {
@@ -880,41 +879,6 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     expect(preview.lines).toContainEqual(expect.objectContaining({
       line_type: 'vat_generated', source_type: 'order', tax_amount: 190, description: 'Venta sin documento electrónico POS-0001',
     }));
-  });
-
-  it('declares only the current sale of an order that was emptied and used again (QUI-1311)', async () => {
-    const { service, prisma } = createService();
-    prisma.invoices.findMany.mockResolvedValue([]);
-    const before = new Date('2026-02-10T15:00:00.000Z');
-    const reopened = new Date('2026-03-05T15:00:00.000Z');
-    const after = new Date('2026-03-05T15:00:01.000Z');
-    const line = (id: number, tax_amount: number, created_at: Date, cancelled_at: Date | null) => ({
-      id, created_at, cancelled_at, order_item_taxes: [{ id, tax_type: 'iva', tax_rate: 0.19, tax_amount }],
-    });
-    prisma.orders.findMany.mockResolvedValue([
-      {
-        id: 1, order_number: 'POS-1', completed_at: after, order_items: [
-          line(1, 95, before, before), line(2, 152, after, null), line(3, 19, after, after),
-        ],
-      },
-      // Never reopened: its line cancelled by a refund still counts.
-      { id: 2, order_number: 'POS-2', completed_at: after, order_items: [line(4, 38, before, after)] },
-    ] as any);
-    prisma.refunds.findMany.mockResolvedValue([
-      { id: 11, order_id: 1, created_at: before, subtotal_refund: 500, tax_refund: 95, orders: { order_number: 'POS-1' } },
-      { id: 12, order_id: 1, created_at: after, subtotal_refund: 100, tax_refund: 19, orders: { order_number: 'POS-1' } },
-      { id: 13, order_id: 2, created_at: before, subtotal_refund: 200, tax_refund: 38, orders: { order_number: 'POS-2' } },
-    ] as any);
-    prisma.order_events.findMany.mockResolvedValue([{ id: 7, order_id: 1, created_at: reopened }] as any);
-
-    const preview = await service.preview(context, {
-      declaration_type: 'vat', period_year: 2026, period_month: 3,
-    });
-
-    expect(preview.totals).toMatchObject({ generated_tax_amount: 152, taxable_base_amount: 800 });
-    expect(preview.lines.map((l) => [l.source_type, l.source_id, l.tax_amount])).toEqual([
-      ['order', 1, 171], ['order', 2, 38], ['refund', 12, -19], ['refund', 13, -38],
-    ]);
   });
 
   it('credits suffered ReteIVA and reports exempt and excluded sales in VAT', async () => {

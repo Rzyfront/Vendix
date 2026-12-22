@@ -34,7 +34,6 @@ import {
   round2 as roundMoney,
   sqlStateList,
   lineCogsSql,
-  closedCycleRefundSql,
 } from '../analytics-metrics.contract';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -45,26 +44,6 @@ import {
   cashMethodLabel,
   computeSalesByMethod,
 } from '../../cash-registers/sessions/sales-by-method.util';
-import {
-  PREVIOUS_TIP_KEY,
-  REOPENED_EMPTIED_ORDER_KEY,
-} from '../../orders/shared/emptied-order.util';
-
-/**
- * Tip of the sale a refund (`r`) of an order (`o`) belongs to. QUI-1311: an
- * order used again drops its old tip, so a refund made before the reopening
- * takes the tip that event kept. `refunds.created_at` is naive UTC.
- */
-const REFUND_SALE_TIP_SQL = Prisma.sql`COALESCE((
-            SELECT (oe.payload->>${PREVIOUS_TIP_KEY})::numeric
-            FROM order_events oe
-            WHERE oe.order_id = o.id
-              AND oe.event_type = 'state_changed'
-              AND oe.payload->>${REOPENED_EMPTIED_ORDER_KEY} = 'true'
-              AND oe.created_at > r.created_at AT TIME ZONE 'UTC'
-            ORDER BY oe.id ASC
-            LIMIT 1
-          ), o.tip_amount, 0)`;
 
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
@@ -1137,9 +1116,6 @@ export class FinancialAnalyticsService {
         WHERE r.order_id IN (SELECT order_id FROM paid_per_order)
           AND r.state IN (${refundStates})
           AND oi.cancelled_at IS NOT NULL
-          -- QUI-1311: a refund of a previous sale of this order is not part of
-          -- what the current payments paid.
-          AND NOT ${closedCycleRefundSql()}
         GROUP BY r.order_id
       ),
       order_cost AS (
@@ -1244,8 +1220,6 @@ export class FinancialAnalyticsService {
       INNER JOIN orders o ON o.id = r.order_id
       WHERE o.store_id = ${storeId}
         AND r.state IN (${states})
-        -- QUI-1311: su pago ya no suma como ingreso.
-        AND NOT ${closedCycleRefundSql()}
         ${lowerBound}
         AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
     `;
@@ -1396,9 +1370,8 @@ export class FinancialAnalyticsService {
    *   subtotal, tax and `grand_total`, while `refunds` keeps the full amount.
    *   SQL twin of `refundedOnCancelledLines`. Its freight is NOT here:
    *   `shipping_cost` is never lowered on an order that is still a sale.
-   * - QUI-1311, the whole sale is out: the order is `cancelled` (absent from
-   *   {@link REVENUE_STATES}) or the refund belongs to a closed cycle
-   *   ({@link closedCycleRefundSql}). The whole refund counts, freight included.
+   * - CANCELLED orders (QUI-1311, a refunded order can be cancelled): absent
+   *   from {@link REVENUE_STATES}, so the whole refund counts, freight included.
    *
    * Same states and instant as the P&L refund aggregate. `shipping_base` is the
    * freight without its tax, on the same ratio as `aggregateRefundShippingTax`.
@@ -1418,20 +1391,17 @@ export class FinancialAnalyticsService {
       }>
     >`
       SELECT
-        COALESCE(SUM(CASE WHEN sale.is_out THEN r.amount
+        COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN r.amount
           ELSE COALESCE(line.amount, 0) END), 0) AS cancelled_amount,
-        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.subtotal_refund, 0)
+        COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.subtotal_refund, 0)
           ELSE COALESCE(line.amount, 0) - COALESCE(line.tax, 0) END), 0) AS cancelled_subtotal,
-        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.tax_refund, 0)
+        COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.tax_refund, 0)
           ELSE COALESCE(line.tax, 0) END), 0) AS cancelled_tax,
-        COALESCE(SUM(CASE WHEN sale.is_out THEN COALESCE(r.shipping_refund, 0)
+        COALESCE(SUM(CASE WHEN o.state = 'cancelled' THEN COALESCE(r.shipping_refund, 0)
           * (1 - COALESCE(o.shipping_tax_amount / NULLIF(o.shipping_cost, 0), 0))
           ELSE 0 END), 0) AS cancelled_shipping_base
       FROM refunds r
       INNER JOIN orders o ON o.id = r.order_id
-      CROSS JOIN LATERAL (
-        SELECT (o.state = 'cancelled' OR ${closedCycleRefundSql()}) AS is_out
-      ) sale
       LEFT JOIN LATERAL (
         -- ri.tax_amount is per refunded item, not an order column: no fan-out.
         SELECT SUM(ri.refund_amount) AS amount, SUM(ri.tax_amount) AS tax -- tz-audit:ignore
@@ -1511,13 +1481,14 @@ export class FinancialAnalyticsService {
             + COALESCE(r.tax_refund, 0)
             + COALESCE(r.shipping_refund, 0)
           ) AS residue,
-          ${REFUND_SALE_TIP_SQL} AS tip
+          COALESCE(o.tip_amount, 0) AS tip
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
         WHERE o.store_id = ${storeId}
           AND r.state IN ('completed', 'approved')
           AND r.created_at >= ${startDate}
           AND r.created_at <= ${endDate}
+          AND COALESCE(o.tip_amount, 0) > 0
       ) t
       WHERE t.residue > 0 AND t.residue <= t.tip
     `;
@@ -1767,8 +1738,7 @@ export class FinancialAnalyticsService {
     // went back as refunds − operating expenses. COGS is intentionally
     // excluded because it is an asset-consumption charge, not a cash outflow
     // ("salidas de dinero que no signifiquen ingreso de un activo").
-    // Refunds of cancelled lines, cancelled orders and closed cycles are already
-    // out of `grand_total`.
+    // Refunds of cancelled lines and orders are already out of `grand_total`.
     const balance =
       totalInvoiced -
       (refundAmount - cancelledLineRefunds.amount) -
@@ -2138,7 +2108,7 @@ export class FinancialAnalyticsService {
               COALESCE(r.subtotal_refund, 0)
               + COALESCE(r.tax_refund, 0)
               + COALESCE(r.shipping_refund, 0)
-            ) BETWEEN 0 AND ${REFUND_SALE_TIP_SQL}
+            ) BETWEEN 0 AND COALESCE(o.tip_amount, 0)
           )
       `),
       // Time series by the store's LOCAL period. `refunds.created_at` is an

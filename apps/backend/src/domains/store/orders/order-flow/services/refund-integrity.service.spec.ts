@@ -119,7 +119,6 @@ describe('Refund integrity — real flow + real calculation', () => {
       refunds: ['create', 'update'],
       refund_items: ['create', 'findMany'],
       order_items: ['findMany', 'findFirst'],
-      order_events: ['findMany'],
       payments: ['update'],
       accounts_receivable: ['findMany'],
     });
@@ -136,7 +135,6 @@ describe('Refund integrity — real flow + real calculation', () => {
     prisma.refund_items.create.mockResolvedValue({ id: 91 });
     prisma.refund_items.findMany.mockResolvedValue([]);
     prisma.order_items.findMany.mockResolvedValue([]);
-    prisma.order_events.findMany.mockResolvedValue([]);
     stock.updateStock.mockResolvedValue(undefined);
     serialEnforcement.isSerialized.mockResolvedValue(false);
     settings.getSettings.mockResolvedValue({

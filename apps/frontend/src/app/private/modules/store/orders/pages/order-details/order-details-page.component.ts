@@ -147,7 +147,7 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
-import { currentSaleRefunds, isEmptiedOrder, retainedOrderMoney } from '../../utils/emptied-order.util';
+import { isEmptiedOrder, retainedOrderMoney } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
@@ -1269,10 +1269,7 @@ export function orderEventLabel(
   );
   if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
-    // QUI-1311 — una orden «creada» que se volvió a usar no tiene estado de origen.
-    return evt.from_state
-      ? `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`
-      : `Estado: ${orderStateLabel(evt.to_state)}`;
+    return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
   if (evt.event_type === 'payment_registered') {
     // QUI-1063 — pago que creó la aplicación del anticipo de la reserva.
@@ -1283,6 +1280,12 @@ export function orderEventLabel(
     const method = typeof rawMethod === 'string' ? rawMethod : '';
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
+  }
+  if (evt.event_type === 'order_continued') {
+    const to = evt.payload?.['to_order_number'];
+    return to
+      ? `Continúa en la orden ${to}`
+      : `Viene de la orden ${evt.payload?.['from_order_number'] ?? ''}`.trim();
   }
   if (evt.event_type === 'invoice_issued') {
     const number = evt.payload?.['invoice_number'];
@@ -1765,7 +1768,7 @@ export class OrderDetailsPageComponent {
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return orderNetTotal(gross, currentSaleRefunds(this.orderRefunds(), this.order()));
+    return orderNetTotal(gross, this.orderRefunds());
   });
 
   /**
@@ -3141,7 +3144,7 @@ export class OrderDetailsPageComponent {
         color: 'info',
         icon: 'info',
         label: order.available_actions?.some((a) => a.code === 'edit_order' && a.enabled)
-          ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregarle productos y seguir usándola.'
+          ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
           : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
       } as OrderActionConfig);
     }
@@ -5335,6 +5338,16 @@ export class OrderDetailsPageComponent {
 
   /** QUI-1311 — la orden sigue abierta pero ya no tiene ítems activos. */
   readonly isEmptied = computed(() => isEmptiedOrder(this.order()));
+
+  /** QUI-1311 — si la orden ya tuvo dinero, los productos quedan en una nueva:
+   * se abre esa. La ruta recarga el detalle por su cuenta. */
+  onItemsSaved(saved: Order): void {
+    if (String(saved.id) === this.orderId) {
+      this.loadData();
+      return;
+    }
+    this.router.navigate(['/admin/orders', saved.id]);
+  }
 
   /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
   readonly cancelRetainedMoney = computed(() =>

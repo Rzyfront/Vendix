@@ -1,4 +1,3 @@
-import { LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -95,7 +94,6 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
       accounting_entry_failures: { create: jest.fn().mockResolvedValue({ id: 77 }) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       refund_items: { create: jest.fn().mockResolvedValue({ id: 1 }), findMany: jest.fn().mockResolvedValue([]) },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       payments: { update: jest.fn().mockResolvedValue({}) },
       // Firma real de Prisma: `$transaction(fn, options)`; el 2º arg son las
@@ -500,7 +498,6 @@ describe('RefundCalculationService — techo pendiente-aware + cancelled_at (pas
               state: {
                 in: ['completed', 'pending_approval', 'processing'],
               },
-              ...LIVE_CYCLE_REFUND_WHERE,
             },
           }),
         }),
@@ -525,7 +522,7 @@ describe('RefundCalculationService — techo pendiente-aware + cancelled_at (pas
     expect(prisma.orders.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         include: expect.objectContaining({
-          refunds: expect.objectContaining({ where: { state: 'completed', ...LIVE_CYCLE_REFUND_WHERE } }),
+          refunds: expect.objectContaining({ where: { state: 'completed' } }),
         }),
       }),
     );

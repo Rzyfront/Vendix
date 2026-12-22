@@ -41,7 +41,6 @@ import {
   isBlockedLegacyFormat,
 } from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
-import { currentSaleStarts } from '../../store/orders/shared/emptied-order.util';
 import { resolveCiiu } from '@common/helpers/fiscal-identity.helper';
 
 interface DeclarationCalculation {
@@ -1410,8 +1409,6 @@ export class TaxDeclarationDraftService {
         order_items: {
           select: {
             id: true,
-            created_at: true,
-            cancelled_at: true,
             order_item_taxes: {
               select: { id: true, tax_type: true, tax_rate: true, tax_amount: true },
             },
@@ -1420,17 +1417,7 @@ export class TaxDeclarationDraftService {
       },
       orderBy: { id: 'asc' },
     });
-    // QUI-1311: an order that was emptied and used again keeps the lines of the
-    // returned sale (all cancelled). That sale and its return cancel out, so
-    // both stay out and the order declares only its current sale.
-    const saleStarts = await currentSaleStarts(
-      this.prisma,
-      undocumentedOrders
-        .filter((order) => order.order_items.some((item) => item.cancelled_at))
-        .map((order) => order.id),
-    );
     for (const order of undocumentedOrders) {
-      const saleStart = saleStarts.get(order.id);
       let orderTax = new Prisma.Decimal(0);
       let orderBase = new Prisma.Decimal(0);
       const addRow = (
@@ -1449,7 +1436,6 @@ export class TaxDeclarationDraftService {
         }
       };
       for (const item of order.order_items) {
-        if (saleStart && item.created_at && item.created_at < saleStart) continue;
         for (const row of item.order_item_taxes) {
           addRow(row.tax_type as string | null, row.tax_rate, row.tax_amount);
         }
@@ -1487,20 +1473,13 @@ export class TaxDeclarationDraftService {
       },
       select: {
         id: true,
-        order_id: true,
-        created_at: true,
         subtotal_refund: true,
         tax_refund: true,
         orders: { select: { order_number: true } },
       },
       orderBy: { id: 'asc' },
     });
-    const refundSaleStarts = await currentSaleStarts(this.prisma, [
-      ...new Set(undocumentedRefunds.map((refund) => refund.order_id)),
-    ]);
     for (const refund of undocumentedRefunds) {
-      const saleStart = refundSaleStarts.get(refund.order_id);
-      if (saleStart && refund.created_at && refund.created_at < saleStart) continue;
       const refundTax = this.parseFiniteMoney(refund.tax_refund);
       if (!refundTax || refundTax.isZero()) continue;
       const refundBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);

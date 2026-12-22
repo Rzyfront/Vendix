@@ -367,6 +367,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden tiene una factura en borrador con los productos anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
   ORD_EMPTIED_DISPATCH_PENDING_001:
     'Esta orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  ORD_EMPTIED_NO_ITEMS_001:
+    'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones. Cancélala para anular la deuda.',
+  ORD_EMPTIED_CONTINUED_001:
+    'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí.',
   ORD_EMPTIED_CREDIT_001:
     'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:

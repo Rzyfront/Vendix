@@ -3,13 +3,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from './order-flow.service';
 import {
   canCancel,
+  canCreditPayment,
   canEditOrder,
-  canPay,
   pushEmptiedOrderExits,
 } from './order-action-policy.util';
 import { getOrderCancellationPolicy } from './order-cancellation-policy.util';
 import {
-  isClosedCycleRefund,
+  hasReceivedMoney,
   isEmptiedOrder,
   remaindersByPayment,
   retainedMoney,
@@ -55,6 +55,8 @@ const snapshot = (over: Record<string, unknown> = {}): any => ({
   refunds: [refund(10, 100)],
   ...over,
 });
+
+const UNPAID = { payments: [], refunds: [] };
 
 describe('orden sin ítems activos — reglas puras', () => {
   it.each(['draft', 'created', 'pending_payment', 'processing', 'shipped', 'pending_delivery', 'delivered', 'refunded'])(
@@ -114,7 +116,7 @@ describe('orden sin ítems activos — reglas puras', () => {
       enabled: false,
       reason: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
     });
-    // Un reembolso de una venta anterior de la misma orden no cuenta.
+    // El reembolso de un pago ya anulado no cuenta.
     expect(
       canCancel(
         credit(50, { payments: [pay(10, 'cancelled', 100), pay(11, 'succeeded', 50)] }),
@@ -132,7 +134,7 @@ describe('orden sin ítems activos — reglas puras', () => {
   it('una remisión sin entregar bloquea las dos salidas con su motivo', () => {
     const blocked = { enabled: false, reason: 'ORD_EMPTIED_DISPATCH_PENDING_001' };
     expect(canCancel(snapshot({ undeliveredDispatchNote: true }))).toEqual(blocked);
-    expect(canEditOrder(snapshot({ undeliveredDispatchNote: true }), ADMIN)).toEqual(blocked);
+    expect(canEditOrder(snapshot({ ...UNPAID, undeliveredDispatchNote: true }), ADMIN)).toEqual(blocked);
     const active = snapshot({
       state: 'processing', undeliveredDispatchNote: true, payments: [], refunds: [],
       order_items: [{ id: 3, quantity: 1, cancelled_at: null }],
@@ -143,8 +145,8 @@ describe('orden sin ítems activos — reglas puras', () => {
   it('conserva rol, cuentas divididas, factura, folio de hotel y mesa abierta', () => {
     expect(canEditOrder(snapshot(), { roles: ['cashier'] }).reason).toBe('FORBIDDEN');
     expect(canCancel(snapshot({ active_financial_split_id: 3 })).enabled).toBe(false);
-    expect(canEditOrder(snapshot({ reopenInvoiceBlock: 'issued' }), ADMIN).reason).toBe('ORD_INVOICED_LOCKED_001');
-    expect(canEditOrder(snapshot({ reopenInvoiceBlock: 'draft' }), ADMIN).reason).toBe('ORD_EMPTIED_DRAFT_INVOICE_001');
+    expect(canEditOrder(snapshot({ ...UNPAID, reopenInvoiceBlock: 'issued' }), ADMIN).reason).toBe('ORD_INVOICED_LOCKED_001');
+    expect(canEditOrder(snapshot({ ...UNPAID, reopenInvoiceBlock: 'draft' }), ADMIN).reason).toBe('ORD_EMPTIED_DRAFT_INVOICE_001');
     expect(canCancel(snapshot({ lodging_folio: { id: 1 } })).reason).toBe('ORD_RESERVATION_LOCKED_001');
     const table = snapshot({ state: 'draft', payments: [], refunds: [], table_sessions: [{ id: 1, closed_at: null }] });
     expect(canCancel(table).reason).toBe('ORD_CANCEL_OPEN_TABLE_001');
@@ -161,15 +163,28 @@ describe('orden sin ítems activos — reglas puras', () => {
     expect(codes('created')).toEqual([]);
   });
 
-  it('el reembolso de un pago anulado no paga los ítems nuevos', () => {
-    const order = snapshot({
-      state: 'created',
-      grand_total: 50,
-      order_items: [CANCELLED, { id: 3, quantity: 1, cancelled_at: null }],
-      payments: [pay(10, 'cancelled', 100)],
+  it('con dinero, la factura y la remisión son de la orden anterior: no impiden seguir en una nueva', () => {
+    const order = snapshot({ reopenInvoiceBlock: 'issued', undeliveredDispatchNote: true });
+    expect(canEditOrder(order, ADMIN)).toEqual({ enabled: true });
+  });
+
+  it('una orden que ya continúa en otra no crea una segunda', () => {
+    expect(canEditOrder(snapshot({ continues_in: { id: 9 } }), ADMIN)).toEqual({
+      enabled: false, reason: 'ORD_EMPTIED_CONTINUED_001',
     });
-    expect(isClosedCycleRefund(order.refunds[0], order.payments)).toBe(true);
-    expect(canPay(order)).toEqual({ enabled: true });
+  });
+
+  it('reconoce el dinero recibido aunque se haya devuelto o anulado', () => {
+    expect(hasReceivedMoney([])).toBe(false);
+    expect(hasReceivedMoney([{ state: 'pending' }, { state: 'failed' }, { state: 'cancelled', paid_at: null }])).toBe(false);
+    expect(hasReceivedMoney([{ state: 'refunded' }])).toBe(true);
+    expect(hasReceivedMoney([{ state: 'cancelled', paid_at: new Date() }])).toBe(true);
+  });
+
+  it('una venta a crédito sin ítems no recibe abonos', () => {
+    const credit = snapshot({ ...UNPAID, state: 'pending_payment', payment_form: '2', remaining_balance: 80 });
+    expect(canCreditPayment(credit)).toEqual({ enabled: false, reason: 'ORD_EMPTIED_NO_ITEMS_001' });
+    expect(canCreditPayment({ ...credit, order_items: [{ id: 3, quantity: 1, cancelled_at: null }] })).toEqual({ enabled: true });
   });
 
   it('reparte un reembolso sin pago enlazado primero sobre el efectivo', () => {
@@ -514,33 +529,6 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       expect(await reconcile([{ ...REFUNDED, refunded_qty: 0 }])).toEqual(['delivered', 'finished']);
     });
 
-    it('reabierta: anular su remisión nueva no la finaliza por la remisión de la venta anterior', async () => {
-      const START = new Date('2026-12-20T10:00:00Z');
-      const reconcile = async (notes: { status: string; created_at: Date }[]) => {
-        const { service, db } = build();
-        db.orders.findFirst.mockResolvedValue({
-          id: ORDER_ID, state: 'shipped', delivery_type: 'home_delivery', remaining_balance: 0,
-          order_items: [CANCELLED, { ...REFUNDED, refunded_qty: 0 }],
-        });
-        db.order_events.findMany.mockResolvedValue([{ order_id: ORDER_ID, created_at: START }]);
-        const matching = (where: any) =>
-          notes.filter(
-            (n) =>
-              n.created_at >= (where.created_at?.gte ?? new Date(0)) &&
-              (where.status === 'voided' ? n.status === 'voided' : n.status !== 'voided'),
-          );
-        db.dispatch_notes.findMany.mockImplementation(async ({ where }: any) => matching(where));
-        db.dispatch_notes.findFirst.mockImplementation(async ({ where }: any) => matching(where)[0] ?? null);
-        const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
-        await service.reconcileOrderFromDispatch(ORDER_ID, 4);
-        return update.mock.calls.map((c) => c[1]);
-      };
-      const old = { status: 'delivered', created_at: new Date('2026-12-19T10:00:00Z') };
-      const voided = { status: 'voided', created_at: new Date('2026-12-20T11:00:00Z') };
-      expect(await reconcile([old, voided])).toEqual(['processing']);
-      // Un aviso tardío de la remisión anterior no mueve la orden.
-      expect(await reconcile([old])).toEqual([]);
-    });
   });
 
   it('no cancela mientras haya una devolución en curso', async () => {
@@ -559,55 +547,90 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
-  it('reabrir: vuelve a creada, sin cobros ni descuento, y no mueve plata ni stock', async () => {
-    const { service, db, stock, emitter } = build({ dispatch_fulfillment: 'full' });
-    await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
-
-    expect(db.payments.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: { in: [10] }, order_id: ORDER_ID },
-        data: expect.objectContaining({ state: 'cancelled' }),
-      }),
-    );
-    const last = db.orders.update.mock.calls.at(-1)[0].data;
-    expect(last).toMatchObject({
-      state: 'created', completed_at: null, total_paid: 0, discount_amount: 0,
-      tip_amount: null, dispatch_fulfillment: 'partial',
+  it('un abono o una condonación no cierra una orden a crédito sin ítems', async () => {
+    const { service, db } = build();
+    db.orders.findFirst.mockResolvedValue({
+      id: ORDER_ID, store_id: 4, state: 'pending_payment', payment_form: '2', remaining_balance: D(80),
+      service_session_id: null, active_financial_split_id: null, payments: [],
+      order_items: [CANCELLED], order_installments: [{ id: 5, state: 'pending', remaining_balance: D(80) }],
     });
-    const notes = db.orders.update.mock.calls
-      .map((c: any) => c[0].data.internal_notes)
-      .filter(Boolean)
-      .at(-1);
-    expect(JSON.parse(notes)._flow_metadata).toMatchObject({ delivered_at: null, reopened_from: 'refunded' });
+    const blocked = { errorCode: 'ORD_EMPTIED_NO_ITEMS_001' };
+    await expect(service.registerCreditPayment(ORDER_ID, { amount: 80 } as any)).rejects.toMatchObject(blocked);
+    await expect(service.forgiveInstallment(ORDER_ID, 5)).rejects.toMatchObject(blocked);
+    expect(db.order_installments.update).not.toHaveBeenCalled();
+    expect(db.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('sin dinero: vuelve a abrir la misma orden, sin descuento ni propina', async () => {
+    const { service, db, stock, emitter } = build({ state: 'shipped', payments: [] }, []);
+    await service.reopenEmptiedOrderInTx(db, ORDER_ID);
+
+    expect(db.orders.update.mock.calls.at(-1)[0]).toMatchObject({
+      where: { id: ORDER_ID },
+      data: { state: 'created', discount_amount: 0, tip_amount: null },
+    });
+    expect(db.payments.updateMany).not.toHaveBeenCalled();
     expect(stock.updateStock).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
   });
 
-  it('reabrir: la retención de la venta devuelta deja de contar en la orden, sin borrarse', async () => {
-    const { service, db } = build();
-    db.withholding_calculations.findMany.mockResolvedValue([{ id: 41 }, { id: 42 }]);
-    await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
+  describe('con dinero: orden nueva enlazada', () => {
+    const run = async (over: Record<string, any> = {}, openSession: any = null) => {
+      const ctx = build({
+        channel: 'pos', delivery_type: 'dine_in', currency: 'COP', customer_id: 7, customer_alias: null,
+        origin_cash_session_id: 3, coupon_id: 8, coupon_code: 'X', discount_amount: D(5), tip_amount: D(7), ...over,
+      });
+      const { db, service } = ctx;
+      const record = jest.fn();
+      (service as any).orderHistoryService = { record };
+      db.$executeRaw = jest.fn().mockResolvedValue(1);
+      db.$queryRaw = jest.fn().mockResolvedValueOnce([{ seq: 41 }]).mockResolvedValue([]);
+      db.table_sessions.findFirst.mockResolvedValue(openSession);
+      db.orders.create = jest.fn().mockImplementation(async ({ data }: any) => ({ id: 1400, order_number: data.order_number }));
+      const created = await service.createContinuationOrderInTx(db, ORDER_ID);
+      return { ...ctx, record, created, data: db.orders.create.mock.calls[0][0].data };
+    };
 
-    expect(db.withholding_calculations.findMany.mock.calls[0][0].where).toEqual({
-      order_id: ORDER_ID, role: 'suffered',
-    });
-    expect(db.withholding_calculations.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: [41, 42] }, order_id: ORDER_ID },
-      data: { order_id: null },
-    });
-  });
+    it('copia cliente y canal, no el dinero, y deja la anterior idéntica', async () => {
+      const { db, data, record, created, stock, emitter, refundFlow } = await run({ delivery_type: 'home_delivery' });
 
-  it('reabrir una orden que ya estaba creada también deja el evento que separa las ventas', async () => {
-    const { service, db } = build({ state: 'created', tip_amount: D(7) });
-    const record = jest.fn();
-    (service as any).orderHistoryService = { record };
-    await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
-    expect(record).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({
-        type: 'state_changed', fromState: null, toState: 'created',
-        payload: { reopened_emptied_order: true, previous_tip_amount: 7 },
-      }),
-    );
+      expect(data).toMatchObject({
+        store_id: 4, state: 'created', channel: 'pos', customer_id: 7, delivery_type: 'direct_delivery',
+        origin_cash_session_id: null,
+      });
+      for (const field of [
+        'discount_amount', 'coupon_id', 'coupon_code', 'tip_amount', 'shipping_cost', 'shipping_method_id',
+        'shipping_address_id', 'payment_form', 'total_paid', 'internal_notes',
+      ]) expect(data).not.toHaveProperty(field);
+
+      // Ni la orden anterior ni nada suyo se escribe: solo gana el enlace en su historial.
+      for (const [name, model] of Object.entries<any>(db)) {
+        if (typeof model === 'function') continue;
+        expect([name, model.update.mock.calls.length, model.updateMany.mock.calls.length]).toEqual([name, 0, 0]);
+      }
+      expect(stock.releaseReservationsByReference).not.toHaveBeenCalled();
+      expect(emitter.emit).not.toHaveBeenCalled();
+      expect(refundFlow.recordCancellationCashRefund).not.toHaveBeenCalled();
+      expect(record.mock.calls.map(([, e]: any) => [e.orderId, e.type, e.payload])).toEqual([
+        [ORDER_ID, 'order_continued', { to_order_id: 1400, to_order_number: created.order_number }],
+        [1400, 'order_continued', { from_order_id: ORDER_ID, from_order_number: 'ORD-1311' }],
+      ]);
+    });
+
+    it('mesa abierta: la nueva queda en la misma sesión, sin pagar', async () => {
+      const { db, data } = await run({}, { id: 55 });
+      expect(data).toMatchObject({ state: 'draft', delivery_type: 'dine_in' });
+      expect(db.table_sessions.updateMany).toHaveBeenCalledWith({
+        where: { id: 55, order_id: ORDER_ID, closed_at: null },
+        data: expect.objectContaining({ order_id: 1400, paid_at: null }),
+      });
+    });
+
+    it('mesa cerrada: la orden nueva va sin mesa y no la reabre', async () => {
+      const { db, data } = await run();
+      expect(db.table_sessions.findFirst.mock.calls[0][0].where).toMatchObject({ closed_at: null });
+      expect(data).toMatchObject({ state: 'created', delivery_type: 'direct_delivery' });
+      expect(db.table_sessions.updateMany).not.toHaveBeenCalled();
+    });
   });
 });

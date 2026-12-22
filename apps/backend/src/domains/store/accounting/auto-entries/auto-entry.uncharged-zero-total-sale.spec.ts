@@ -13,7 +13,6 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
     'payment.received.cash': '110505',
     'payment.received.revenue': '413595',
     'payment.received.vat_payable': '240802',
-    'payment.received.iva_payable': '240802',
     'payment.received.sales_discount': '417505',
     'payment.received.tip_payable': '238005',
   };
@@ -63,7 +62,6 @@ describe('AutoEntryService.onZeroTotalSale — venta de $0 cerrada sin cobro (QU
       accounting_entries: entries,
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
-      order_events: { findFirst: jest.fn().mockResolvedValue(null) },
       payments: { findMany: jest.fn().mockResolvedValue([]) },
     };
     // Emulates Postgres `pg_advisory_xact_lock` per (namespace, order_id):

@@ -47,7 +47,6 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
 import { prorateShippingTaxRefundCents } from '../../shipping/utils/shipping-tax.util';
-import { CURRENT_SALE_REFUND_WHERE, currentSaleStarts } from '../../orders/shared/emptied-order.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   GateDecision,
@@ -970,17 +969,6 @@ export class CreditNotesService {
       });
     }
 
-    // QUI-1311 — an issued invoice blocks reopening, so this invoice belongs to
-    // the current sale: a refund of the previous one has nothing to credit here.
-    const sale_start = (await currentSaleStarts(this.prisma, [refund.order_id])).get(refund.order_id);
-    if (sale_start && refund.created_at && refund.created_at < sale_start) {
-      throw new VendixHttpException(
-        ErrorCodes.INVOICING_CREDIT_NOTE_001,
-        'Este reembolso es de una venta anterior de la orden, que no está en esta factura. No necesita nota crédito.',
-        { refund_id: refund.id, related_invoice_id: related_invoice.id, reason: 'refund_from_previous_sale' },
-      );
-    }
-
     const live_link = await this.prisma.invoices.findFirst({
       where: {
         refund_id: refund.id,
@@ -1082,7 +1070,6 @@ export class CreditNotesService {
         order_id: refund.order_id,
         id: { not: refund.id },
         state: refunds_state_enum.completed,
-        ...CURRENT_SALE_REFUND_WHERE,
       },
       select: { shipping_refund: true },
     });

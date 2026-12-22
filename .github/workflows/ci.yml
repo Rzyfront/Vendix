@@ -837,18 +837,8 @@ jobs:
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
           src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
-          src/domains/store/accounting/auto-entries/auto-entry.reopened-order-cogs.spec.ts
-          src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
-          src/domains/store/accounting/reports/unposted-documents.service.spec.ts
+          src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/analytics/services/financial-analytics.service.spec.ts
-          src/domains/store/analytics/services/payments-analytics.service.spec.ts
-          src/domains/store/analytics/services/sales-analytics.service.spec.ts
-          src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
-          src/domains/store/cash-registers/sessions/sessions.products.spec.ts
-          src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
-          src/domains/store/invoicing/invoicing.service.order-refunded-units.spec.ts
-          src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
-          src/domains/store/payments/services/payment-gateway.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.standalone-cod-cash.spec.ts

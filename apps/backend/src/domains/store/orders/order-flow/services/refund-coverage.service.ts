@@ -6,7 +6,6 @@ import {
   CreditedLine,
   LIVE_REFUND_CREDIT_NOTE_WHERE,
 } from '../../../invoicing/credit-notes/credit-note-balance.service';
-import { currentSaleStarts } from '../../shared/emptied-order.util';
 import {
   buildRefundCoverageLedger,
   REFUND_LEDGER_STATES,
@@ -224,7 +223,6 @@ export class RefundCoverageService {
         select: {
           id: true,
           state: true,
-          created_at: true,
           shipping_refund: true,
           refund_items: {
             select: {
@@ -339,16 +337,7 @@ export class RefundCoverageService {
       { refunded_qty: 0, refunded_amount: 0, nc_covered_qty: 0, nc_covered_amount: 0 },
     );
 
-    // QUI-1311 — la factura es de la venta actual: los reembolsos de una venta
-    // anterior de la misma orden no necesitan nota crédito.
-    const sale_start =
-      fe && refunds.length > 0
-        ? (await currentSaleStarts(this.prisma, [order_id])).get(order_id)
-        : undefined;
-    const current_refunds = sale_start
-      ? refunds.filter((r) => !r.created_at || r.created_at >= sale_start)
-      : refunds;
-    const pending = fe ? await this.resolvePendingRefunds(current_refunds, fiscal) : [];
+    const pending = fe ? await this.resolvePendingRefunds(refunds, fiscal) : [];
     const fe_notice = fe ? this.buildFeNotice(fe, pending) : null;
 
     return {

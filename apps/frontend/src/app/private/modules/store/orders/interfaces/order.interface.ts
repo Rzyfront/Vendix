@@ -294,9 +294,12 @@ export interface Order {
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
-    refund_items?: { order_item_id?: number | null; refund_amount: number | string | null }[];
+    refund_items?: { refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];
+  /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
+  continues_in?: { id: number; order_number: string } | null;
+  continues_from?: { id: number; order_number: string } | null;
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
   /** QUI-1284 — quién registró la orden. */
@@ -1429,6 +1432,8 @@ export type OrderEventType =
   // payload {product_name, previous_price, charged_price, reason, origin}.
   | 'item_price_overridden'
   | 'order_scheduled'
+  // QUI-1311 — la orden siguió en otra: payload {to_order_*} o {from_order_*}.
+  | 'order_continued'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
   | 'legacy_audit'
@@ -1609,7 +1614,6 @@ export interface RefundTicketResponse {
 export interface RefundRecord {
   id: number;
   order_id: number;
-  payment_id?: number | null;
   amount: number;
   subtotal_refund?: number;
   tax_refund?: number;
@@ -1834,7 +1838,11 @@ export interface ItemChangesApplyResult {
   /** `null` cuando el guardado hizo commit pero falló la relectura (`reload_required`). */
   order: Order | null;
   reload_required?: boolean;
-  summary: ItemChangesPreview;
+  summary?: ItemChangesPreview;
+  /** QUI-1311 — la orden ya tuvo dinero: los productos quedaron en esta. */
+  new_order?: { id: number; order_number: string };
+  /** QUI-1311 — ya continuaba en `order`: este guardado no agregó nada. */
+  already_continued?: boolean;
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];

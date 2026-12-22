@@ -22,7 +22,6 @@ import { BasePaymentProcessor } from '../interfaces/base-processor.interface';
 import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/errors';
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
-import { isClosedCycleRefund } from '../../orders/shared/emptied-order.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
@@ -1111,12 +1110,7 @@ export class PaymentGatewayService {
     // `r.status === 'succeeded'` dejaba `totalRefunded` siempre en 0 y la orden
     // nunca pasaba a `refunded` por el carril de pasarela.
     const totalRefunded = order.refunds
-      .filter(
-        (r) =>
-          r.state === refunds_state_enum.completed &&
-          // QUI-1311 — lo devuelto en una venta anterior de la orden no cuenta.
-          !isClosedCycleRefund(r, order.payments),
-      )
+      .filter((r) => r.state === refunds_state_enum.completed)
       .reduce((sum: number, r) => sum + Number(r.amount), 0);
 
     const netAmount = totalPaid - totalRefunded;
