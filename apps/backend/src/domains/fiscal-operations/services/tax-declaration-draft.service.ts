@@ -144,6 +144,13 @@ const DECLARATION_STATUS_TRANSITIONS: Record<
   voided: [],
 };
 
+/** Tax rows of a sale line, to tell its IVA from its other taxes. */
+const SALE_LINE_TAXES = {
+  cancelled_at: true,
+  order_item_taxes: { select: { tax_type: true, tax_rate: true, tax_amount: true } },
+} satisfies Prisma.order_itemsSelect;
+type SaleLineTaxes = Prisma.order_itemsGetPayload<{ select: typeof SALE_LINE_TAXES }>;
+
 @Injectable()
 export class TaxDeclarationDraftService {
   constructor(
@@ -1471,8 +1478,10 @@ export class TaxDeclarationDraftService {
         id: true,
         subtotal_refund: true,
         tax_refund: true,
+        refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
         orders: {
           select: {
+            order_items: { select: SALE_LINE_TAXES },
             order_number: true,
             state: true,
             completed_at: true,
@@ -1493,9 +1502,8 @@ export class TaxDeclarationDraftService {
     };
     for (const refund of undocumentedRefunds) {
       if (saleLeftOutOfPeriod(refund.orders)) continue;
-      const refundTax = this.parseFiniteMoney(refund.tax_refund);
-      if (!refundTax || refundTax.isZero()) continue;
-      const refundBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);
+      const { tax: refundTax, base: refundBase } = this.refundVat(refund);
+      if (refundTax.isZero()) continue;
       generated = generated.minus(refundTax);
       taxableBase = taxableBase.minus(refundBase);
       lines.push({
@@ -1526,14 +1534,14 @@ export class TaxDeclarationDraftService {
         order_id: true,
         subtotal_refund: true,
         tax_refund: true,
-        orders: { select: { order_number: true } },
+        refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
+        orders: { select: { order_number: true, order_items: { select: SALE_LINE_TAXES } } },
       },
       orderBy: { id: 'asc' },
     });
     for (const refund of laterRefunds) {
-      const saleTax = this.parseFiniteMoney(refund.tax_refund);
-      if (!saleTax || saleTax.isZero()) continue;
-      const saleBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);
+      const { tax: saleTax, base: saleBase } = this.refundVat(refund);
+      if (saleTax.isZero()) continue;
       generated = generated.plus(saleTax);
       taxableBase = taxableBase.plus(saleBase);
       lines.push({
@@ -1690,6 +1698,66 @@ export class TaxDeclarationDraftService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * IVA that a refund takes back. `refunds.tax_refund` adds up every tax of the
+   * sale (IVA, INC, ICA): each returned line counts by the share of IVA in its
+   * own taxes, and a refund without lines by the share in the whole sale.
+   */
+  private refundVat(refund: {
+    tax_refund: Prisma.Decimal | null;
+    subtotal_refund: Prisma.Decimal | null;
+    refund_items?: Array<{ tax_amount: Prisma.Decimal | null; order_items: SaleLineTaxes | null }>;
+    orders: { order_items?: SaleLineTaxes[] };
+  }): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    const zero = new Prisma.Decimal(0);
+    const tax = this.parseFiniteMoney(refund.tax_refund) ?? zero;
+    const base = this.parseFiniteMoney(refund.subtotal_refund) ?? zero;
+    const lineTaxes = (line: SaleLineTaxes | null | undefined) => {
+      const totals = { all: zero, vat: zero, vatBase: zero };
+      for (const row of line?.order_item_taxes ?? []) {
+        const amount = this.parseFiniteMoney(row.tax_amount) ?? zero;
+        totals.all = totals.all.plus(amount);
+        // Untyped rows mean IVA (vendix-tax-typing).
+        if (row.tax_type != null && row.tax_type !== 'iva') continue;
+        const rate = this.parseFiniteMoney(row.tax_rate);
+        totals.vat = totals.vat.plus(amount);
+        if (rate?.gt(0)) totals.vatBase = totals.vatBase.plus(amount.div(rate));
+      }
+      return totals;
+    };
+    const lines = refund.orders.order_items ?? [];
+    const live = lines.filter((line) => line.cancelled_at == null);
+    const returned = (refund.refund_items ?? [])
+      .map((item) => ({
+        weight: this.parseFiniteMoney(item.tax_amount) ?? zero,
+        taxes: lineTaxes(item.order_items),
+      }))
+      .filter((item) => item.weight.gt(0) && item.taxes.all.gt(0));
+    const parts = returned.length
+      ? returned
+      : (live.length ? live : lines)
+          .map((line) => lineTaxes(line))
+          .filter((taxes) => taxes.all.gt(0))
+          .map((taxes) => ({ weight: taxes.all, taxes }));
+
+    let all = zero;
+    let vat = zero;
+    let vatBase = zero;
+    for (const { weight, taxes } of parts) {
+      const factor = weight.div(taxes.all);
+      all = all.plus(weight);
+      vat = vat.plus(taxes.vat.mul(factor));
+      vatBase = vatBase.plus(taxes.vatBase.mul(factor));
+    }
+    // Only IVA, or no detail of the taxes: the refund as it was recorded.
+    if (all.isZero() || vat.eq(all)) return { tax, base };
+    const scale = tax.div(all);
+    return {
+      tax: vat.mul(scale).toDecimalPlaces(2),
+      base: vatBase.mul(scale).toDecimalPlaces(2),
+    };
   }
 
   private moneyNumber(value: Prisma.Decimal): number {

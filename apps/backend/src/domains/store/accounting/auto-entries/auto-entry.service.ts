@@ -5886,14 +5886,14 @@ export class AutoEntryService {
     if (voided_sale) {
       this.logger.log(
         `credit_note.accepted #${data.invoice_id}: la cancelación de la venta a crédito ya ` +
-          `reversó lo pendiente en [${voided_sale.id}]; la nota no postea un segundo reverso.`,
+          `reversó lo pendiente en [${voided_sale.id ?? 'bandeja'}]; la nota no postea un segundo reverso.`,
       );
       await this.markInvoiceRecognizedElsewhere(data.invoice_id, data.organization_id);
       return {
         id: null,
         skipped: true,
         reason: 'sale_reversal_already_posted_by_cancellation',
-        covering_entry_ids: [voided_sale.id],
+        covering_entry_ids: voided_sale.id == null ? [] : [voided_sale.id],
       };
     }
 
@@ -6897,6 +6897,8 @@ export class AutoEntryService {
    * or the last link of its cancellations (`voided`, reverses the previous one)
    * and reactivations (`reinstated`, reverses the cancellation). Each link has
    * the id of the entry it reverses as `source_id`, so it is posted only once.
+   * `pending`: the next link failed and waits in the tray, where a retry would
+   * post it.
    */
   private async creditSaleStanding(order_id: number, organization_id: number) {
     const db = this.prisma.withoutScope();
@@ -6933,14 +6935,40 @@ export class AutoEntryService {
         voided ? 'credit_sale.reinstated' : 'credit_sale.voided',
         entry.id,
       );
-      if (!next) return { entry, voided, reinstated };
+      if (!next) {
+        const waiting = await this.pendingEntries(organization_id, {
+          source_type: voided ? 'credit_sale.reinstated' : 'credit_sale.voided',
+          source_id: entry.id,
+        });
+        return { entry, voided, reinstated, pending: waiting.length > 0 };
+      }
       entry = next;
       voided = !voided;
       reinstated ||= !voided;
     }
   }
 
-  /** Posted cancellation of the credit sale a credit note belongs to, if any. */
+  /**
+   * Takes out of the tray the next link of a credit sale that no longer applies
+   * (the sale was reactivated, or cancelled again, before it could be posted),
+   * so a later retry does not post it.
+   */
+  private async dropPendingCreditSaleLink(
+    organization_id: number,
+    source_type: 'credit_sale.voided' | 'credit_sale.reinstated',
+    entry_id: number,
+  ): Promise<void> {
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: { organization_id, source_type, source_id: entry_id, resolved_at: null },
+      data: { resolved_at: new Date() },
+    });
+    this.logger.log(`${source_type} #${entry_id}: retirado de la bandeja, ya no aplica`);
+  }
+
+  /**
+   * Cancellation of the credit sale a credit note belongs to, if any: posted, or
+   * waiting in the tray (`id: null`), which counts as posted.
+   */
   private async voidedCreditSaleOfNote(credit_note_id: number, organization_id: number) {
     const note = await this.prisma.withoutScope().invoices.findFirst({
       where: { id: credit_note_id, organization_id },
@@ -6949,7 +6977,8 @@ export class AutoEntryService {
     const order_id = note?.related_invoice?.order_id;
     if (!order_id) return null;
     const standing = await this.creditSaleStanding(order_id, organization_id);
-    return standing?.voided ? standing.entry : null;
+    if (!standing || standing.voided === standing.pending) return null;
+    return { id: standing.voided ? standing.entry.id : null };
   }
 
   /**
@@ -7100,7 +7129,18 @@ export class AutoEntryService {
           `credit_sale.voided #${data.order_id}: ` +
             (standing ? `ya reversada (asiento #${standing.entry.id})` : 'la venta no tiene asiento'),
         );
+        if (standing?.pending) {
+          await this.dropPendingCreditSaleLink(
+            data.organization_id,
+            'credit_sale.reinstated',
+            standing.entry.id,
+          );
+        }
         return standing?.entry ?? null;
+      }
+      if (standing.pending) {
+        this.logger.debug(`credit_sale.voided #${data.order_id}: la reversa ya espera en la bandeja`);
+        return null;
       }
       const { entry, reinstated } = standing;
       const returned = await this.creditSaleReturned(
@@ -7136,7 +7176,16 @@ export class AutoEntryService {
   /** QUI-1361 — credit_sale.reactivated: undoes the entry of the cancellation. */
   async onCreditSaleReactivated(data: CreditSaleLifecycleEvent) {
     return this.withOrderReturnLock(data.order_id, undefined, async () => {
-      const standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      let standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      if (standing && !standing.voided && standing.pending) {
+        await this.dropPendingCreditSaleLink(
+          data.organization_id,
+          'credit_sale.voided',
+          standing.entry.id,
+        );
+        // Its retry may have posted it meanwhile.
+        standing = await this.creditSaleStanding(data.order_id, data.organization_id);
+      }
       if (!standing?.voided) return null;
       const { entry } = standing;
       return this.createAutoEntry({

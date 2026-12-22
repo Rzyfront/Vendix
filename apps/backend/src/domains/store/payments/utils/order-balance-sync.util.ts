@@ -16,6 +16,18 @@ function creditSettledCents(payments: readonly SalePayment[]): number {
     );
 }
 
+/** Credit sale whose stored balance says how much it owes. */
+export function tracksCreditDebt(order: {
+  payment_form?: string | null;
+  total_paid?: unknown;
+  remaining_balance?: unknown;
+}): boolean {
+  return (
+    order.payment_form === '2' &&
+    toCents(order.total_paid) + toCents(order.remaining_balance) > 0
+  );
+}
+
 /**
  * QUI-1360 — balance of a credit sale. The stored balance already counts the
  * abonos from Cuentas por cobrar; the payments only lower it when one of them
@@ -80,6 +92,11 @@ export async function syncOrderBalanceFromPayments(
           source_type: { in: ['credit_sale', 'order'] },
           source_id: orderId,
         },
+        // An abono given back when the sale was cancelled is no longer paid.
+        OR: [
+          { refunds: { is: null } },
+          { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
+        ],
       },
       select: { amount: true },
     });

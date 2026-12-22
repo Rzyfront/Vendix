@@ -47,6 +47,8 @@ describe('syncOrderBalanceFromPayments (QUI-1360)', () => {
       where: expect.objectContaining({
         payment_id: null,
         accounts_receivable: { store_id: 4, source_type: { in: ['credit_sale', 'order'] }, source_id: 1 },
+        // Los abonos devueltos al cancelar la venta no cuentan.
+        OR: [{ refunds: { is: null } }, { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } }],
       }),
     }));
 

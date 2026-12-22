@@ -888,7 +888,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     const inRange = (date: Date, from: any) => date >= from.gte && (!from.lt || date < from.lt);
 
     /** Una venta de 100.000 + 19.000 de IVA y sus devoluciones; responde según los filtros de la consulta. */
-    const draft = async (order: Sale, refunds: Array<{ date: string; tax: number }>) => {
+    const draft = async (order: Sale, refunds: Array<{ date: string; tax: number; base?: number; items?: any[] }>, lines: any[] = []) => {
       const { service, prisma } = createService();
       prisma.invoices.findMany.mockResolvedValue([]);
       const counts = ['processing', 'shipped', 'delivered', 'finished', 'pending_delivery'].includes(order.state);
@@ -901,7 +901,8 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         if (where.orders.state && (counts || !inRange(saleDate, where.orders.OR[0].completed_at))) return [];
         return refunds.map((row, i) => ({ row, i })).filter(({ row }) => inRange(new Date(row.date), where.processed_at))
           .map(({ row, i }) => ({
-            id: 900 + i, order_id: 71, tax_refund: row.tax, subtotal_refund: row.tax / 0.19, orders: { order_number: 'POS-71', ...order },
+            id: 900 + i, order_id: 71, tax_refund: row.tax, subtotal_refund: row.base ?? row.tax / 0.19, refund_items: row.items ?? [],
+            orders: { order_number: 'POS-71', order_items: lines, ...order },
           }));
       });
       return service.preview(context, {
@@ -939,6 +940,41 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         { date: '2026-02-12', tax: 7000 }, { date: '2026-03-05', tax: 12000 },
       ]);
       expect(preview.totals.generated_tax_amount).toBe(12000);
+    });
+
+    describe('con impoconsumo: solo cuenta la parte de IVA', () => {
+      const line = (tax_type: string | null, tax_rate: number, tax_amount: number) =>
+        ({ cancelled_at: null, order_item_taxes: [{ tax_type, tax_rate, tax_amount }] });
+      const inc = line('inc', 0.08, 8000);
+      const iva = line('iva', 0.19, 19000);
+
+      it.each([
+        ['devuelta después', '2026-02-10', '2026-03-05'],
+        ['de un período anterior', '2025-12-20', '2026-02-12'],
+      ])('venta solo con impoconsumo, %s: no suma ni resta IVA', async (_case, sold, returned) => {
+        const preview = await draft(sale('refunded', sold), [{ date: returned, tax: 8000, base: 100000 }], [inc]);
+        expect(preview.totals.generated_tax_amount).toBe(0);
+        expect(preview.totals.taxable_base_amount).toBe(0);
+        expect(taxes(preview)).toEqual([]);
+      });
+
+      it.each([
+        ['devuelta después', '2026-02-10', '2026-03-05', 1],
+        ['de un período anterior', '2025-12-20', '2026-02-12', -1],
+      ])('venta con IVA e impoconsumo, %s: cuenta 19.000 sobre 100.000', async (_case, sold, returned, sign) => {
+        const preview = await draft(sale('refunded', sold), [{ date: returned, tax: 27000, base: 200000 }], [iva, inc]);
+        expect(preview.totals.generated_tax_amount).toBe(19000 * sign);
+        expect(preview.totals.taxable_base_amount).toBe(100000 * sign);
+      });
+
+      it('una devolución por productos usa los impuestos de lo devuelto', async () => {
+        const preview = await draft(sale('finished', '2025-12-20'), [
+          { date: '2026-02-12', tax: 8000, base: 100000, items: [{ tax_amount: 8000, order_items: inc }] },
+          { date: '2026-02-13', tax: 9500, base: 50000, items: [{ tax_amount: 9500, order_items: iva }] },
+        ], [iva, inc]);
+        expect(taxes(preview)).toEqual([['refund', -9500]]);
+        expect(preview.totals.taxable_base_amount).toBe(-50000);
+      });
     });
   });
 

@@ -171,7 +171,12 @@ export function saleMoneyCents(payment: {
   paid_at?: unknown;
   gateway_response?: unknown;
 }): number {
-  if (!readCreditOnlineLeg(payment)) return toCents(payment.amount);
+  if (!readCreditOnlineLeg(payment)) {
+    // Pago en línea de una mesa a crédito que pasó del saldo (QUI-1360).
+    return asRecord(payment.gateway_response).applied_amount == null
+      ? toCents(payment.amount)
+      : toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+  }
   if (!wasCreditOnlineApproved(payment)) return 0;
   return toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
 }

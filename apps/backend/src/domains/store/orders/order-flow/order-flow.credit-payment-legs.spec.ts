@@ -856,6 +856,32 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(cartera(h)).toMatchObject({ paid_amount: 0, balance: 80000, status: 'open' });
     });
 
+    it.each([
+      ['processing', 0, 100000],
+      ['completed', 0, 100000],
+      ['failed', 40000, 60000],
+    ])('en una venta reactivada, un abono de Cartera con devolución %s deja %d abonado', async (state, total_paid, remaining_balance) => {
+      const h = build({ state: 'delivered' });
+      Object.assign(h.db().order, { total_paid: 40000, remaining_balance: 60000 });
+      await h.pay({ store_payment_method_id: CASH, amount: 30000 });
+      h.openReceivable(40000);
+      h.db().arPayments.find((row: any) => row.id === 399).refunds = { state };
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid, remaining_balance });
+    });
+
+    it('en una venta reactivada, un pago devuelto al cancelar tampoco cuenta aunque siga en la cartera', async () => {
+      const h = build({ state: 'delivered' });
+      await h.pay({ store_payment_method_id: CASH, amount: 40000 });
+      await h.pay({ store_payment_method_id: TRANSFER, amount: 30000 });
+      h.openReceivable();
+      h.db().payments[0].state = 'cancelled';
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 100000 });
+    });
+
     it('la cuota inicial anulada vuelve a la orden y a la cartera; las cuotas no cambian', async () => {
       const h = build({ state: 'delivered' });
       // Venta de 100.000: 20.000 de inicial (no está en ninguna cuota) y dos cuotas de 40.000.

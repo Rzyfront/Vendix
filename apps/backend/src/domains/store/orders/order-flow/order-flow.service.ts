@@ -4750,13 +4750,25 @@ export class OrderFlowService {
           source_id: order.id,
         },
       },
-      select: { payment_id: true, amount: true },
+      select: { payment_id: true, amount: true, refunds: { select: { state: true } } },
     });
+    // Lo que se devolvió al cancelar la venta ya no está abonado, aunque su fila
+    // siga en la cartera de una venta reactivada.
+    const returnedIds = new Set(
+      order.payments
+        .filter((payment) => ['cancelled', 'failed'].includes(payment.state))
+        .map((payment) => payment.id),
+    );
+    const isHeld = (row: (typeof rows)[number]) =>
+      (!row.refunds || ['failed', 'cancelled'].includes(row.refunds.state)) &&
+      (row.payment_id == null || !returnedIds.has(row.payment_id));
     const mirrored = new Set(rows.map((row) => row.payment_id));
     const sumRows = (kept: typeof rows) =>
       kept.reduce((sum, row) => sum + toCents(row.amount), 0);
     const mirroredCents = sumRows(
-      rows.filter((row) => row.payment_id == null || !voidedIds.includes(row.payment_id)),
+      rows.filter(
+        (row) => isHeld(row) && (row.payment_id == null || !voidedIds.includes(row.payment_id)),
+      ),
     );
     const looseCents = order.payments
       .filter(
@@ -4768,7 +4780,7 @@ export class OrderFlowService {
     return {
       total: new Prisma.Decimal(fromCents(mirroredCents + looseCents)),
       receivableOnly: new Prisma.Decimal(
-        fromCents(sumRows(rows.filter((row) => row.payment_id == null))),
+        fromCents(sumRows(rows.filter((row) => row.payment_id == null && isHeld(row)))),
       ),
     };
   }

@@ -347,6 +347,78 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
     h.expectNoSale();
   });
 
+  describe('con un paso que falló y espera en la bandeja', () => {
+    /** El próximo asiento de ese tipo falla y queda en la bandeja. */
+    const failNext = (h: ReturnType<typeof build>, source_type: string) => {
+      const post = h.create.getMockImplementation()!;
+      h.create.mockImplementation(async (event: any) => {
+        if (event.source_type !== source_type) return post(event);
+        h.create.mockImplementation(post);
+        h.t.accounting_entry_failures.push({
+          organization_id: ORG, source_type, source_id: event.source_id, resolved_at: null,
+          error_message: 'FISCAL_PERIOD_CLOSED', event_payload: event,
+        });
+        throw new Error('FISCAL_PERIOD_CLOSED');
+      });
+    };
+    /** «Reintentar» en la bandeja: solo lo que sigue pendiente. */
+    const retry = async (h: ReturnType<typeof build>) => {
+      for (const row of h.t.accounting_entry_failures.filter((failure) => !failure.resolved_at)) {
+        await h.service.createAutoEntry(row.event_payload);
+        row.resolved_at = new Date();
+      }
+    };
+
+    it('reactivar retira la reversa pendiente: el reintento no saca la venta activa', async () => {
+      const h = build();
+      await h.sale();
+      failNext(h, 'credit_sale.voided');
+      await expect(h.cancel()).rejects.toThrow('FISCAL_PERIOD_CLOSED');
+      expect(await h.reactivate()).toBeNull();
+      await retry(h);
+      expect(h.entries('credit_sale.voided')).toHaveLength(0);
+      expect(h.balance('130505')).toBe(119000);
+
+      await h.cancel();
+      h.expectNoSale();
+    });
+
+    it('una nota crédito aceptada mientras espera no reversa otra vez', async () => {
+      const h = build();
+      await h.sale();
+      failNext(h, 'credit_sale.voided');
+      await expect(h.cancel()).rejects.toThrow();
+      expect(await h.note(20, 100000, 19000)).toMatchObject({
+        skipped: true, reason: 'sale_reversal_already_posted_by_cancellation', covering_entry_ids: [],
+      });
+      await retry(h);
+      h.expectNoSale();
+    });
+
+    it('el aviso repetido no crea otra reversa', async () => {
+      const h = build();
+      await h.sale();
+      failNext(h, 'credit_sale.voided');
+      await expect(h.cancel()).rejects.toThrow();
+      expect(await h.cancel()).toBeNull();
+      await retry(h);
+      expect(h.entries('credit_sale.voided')).toHaveLength(1);
+      h.expectNoSale();
+    });
+
+    it('volver a cancelar retira la reactivación pendiente', async () => {
+      const h = build();
+      await h.sale();
+      await h.cancel();
+      failNext(h, 'credit_sale.reinstated');
+      await expect(h.reactivate()).rejects.toThrow();
+      await h.cancel();
+      await retry(h);
+      expect(h.entries('credit_sale.reinstated')).toHaveLength(0);
+      h.expectNoSale();
+    });
+  });
+
   it('reactivar una venta que no se había reversado no crea nada', async () => {
     const h = build();
     await h.sale();

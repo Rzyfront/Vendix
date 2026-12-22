@@ -1,0 +1,127 @@
+import { WebhookHandlerService } from './webhook-handler.service';
+import { GATEWAY_TABLE_PAYMENT_EVENT } from '../../tables/gateway-table-payment.event';
+
+/**
+ * QUI-1360 — como cajero, quiero que un pago en línea del comensal en una mesa a
+ * crédito con abonos en Cuentas por cobrar deje la orden debiendo lo correcto,
+ * para no cobrarle dos veces.
+ */
+const SETTLED = ['succeeded', 'captured', 'partially_refunded', 'refunded'];
+
+function build(input: { amount: number; order?: Record<string, any>; abono?: number; payment?: Record<string, any> }) {
+  const abono = input.abono ?? 40000;
+  const order: Record<string, any> = {
+    id: 12, store_id: 3, order_number: 'M-12', customer_id: 5, state: 'delivered', payment_form: '2',
+    active_financial_split_id: null, grand_total: 100000, subtotal_amount: 100000, discount_amount: 0, tax_amount: 0,
+    shipping_cost: 0, shipping_tax_amount: 0, tip_amount: 0, order_items: [], currency: 'COP',
+    stores: { organization_id: 2 }, total_paid: abono, remaining_balance: 100000 - abono, ...input.order,
+  };
+  const payment: Record<string, any> = {
+    id: 77, order_id: 12, state: 'pending', amount: input.amount, withheld_amount: 0, paid_at: null,
+    store_payment_method_id: 8, gateway_reference: 'vendix_3_12_1700000000000', gateway_response: {}, ...input.payment,
+  };
+  const tx: any = {
+    $queryRaw: jest.fn(async () => [{ id: 12, state: order.state }]),
+    orders: {
+      findUnique: jest.fn(async () => ({ ...order, payments: [{ ...payment }] })),
+      update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
+    payments: {
+      findFirst: jest.fn(async () => ({ ...payment })),
+      findUnique: jest.fn(async () => ({
+        ...payment, orders: { ...order }, store_payment_method: { system_payment_method: { type: 'wompi' } },
+      })),
+      findMany: jest.fn(async ({ where }: any) =>
+        SETTLED.includes(payment.state) && where.id?.not !== payment.id ? [{ ...payment }] : []),
+      update: jest.fn(async ({ data }: any) => Object.assign(payment, data)),
+      updateMany: jest.fn(async ({ data }: any) => {
+        Object.assign(payment, data);
+        return { count: 1 };
+      }),
+    },
+    ar_payments: { findMany: jest.fn(async () => (abono ? [{ amount: abono }] : [])) },
+    order_installments: { findMany: jest.fn(async () => []), update: jest.fn() },
+    order_items: { findMany: jest.fn(async () => []) },
+    table_sessions: { findFirst: jest.fn(async () => ({ id: 6 })) },
+  };
+  const events = { emit: jest.fn() };
+  const handler = new WebhookHandlerService(
+    { withoutScope: () => tx, $transaction: jest.fn((fn: any) => fn(tx)) } as any,
+    events as any,
+    { runInStoreContext: jest.fn((_store: number, fn: any) => fn()) } as any,
+    {} as any, {} as any, {} as any, {} as any,
+  );
+  const confirm = jest.spyOn(handler as any, 'confirmOrderPaid').mockResolvedValue(undefined);
+  return {
+    order, payment, confirm,
+    approve: () => (handler as any).updatePaymentStatus(payment.gateway_reference, 'succeeded',
+      { transaction: { id: 'w-1', status: 'APPROVED' } }),
+    events: (name: string) => events.emit.mock.calls.filter(([event]) => event === name).map(([, data]) => data),
+  };
+}
+
+describe('Pago en línea en una mesa a crédito con abono en Cartera (QUI-1360)', () => {
+  it('cuenta de 100.000 con 40.000 abonados: pagar 60.000 la deja en cero', async () => {
+    const h = build({ amount: 60000 });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.events('payment.received')).toEqual([expect.objectContaining({ payment_id: 77, amount: 60000 })]);
+    expect(h.events('credit.online_payment_unapplied')).toEqual([]);
+
+    // Repetido por la pasarela: nada cambia.
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.events('payment.received')).toHaveLength(1);
+  });
+
+  it('un pago parcial baja solo su parte', async () => {
+    const h = build({ amount: 30000 });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 70000, remaining_balance: 30000 });
+  });
+
+  it.each([[60000, 1], [30000, 0]])(
+    'en una orden en proceso, %d confirma la venta solo si la salda',
+    async (amount, times) => {
+      const h = build({ amount, order: { state: 'processing' } });
+      await h.approve();
+      expect(h.order.remaining_balance).toBe(60000 - amount);
+      expect(h.confirm).toHaveBeenCalledTimes(times);
+    },
+  );
+
+  it('si paga el total anterior al abono, solo se aplica lo que debía y el resto queda a su favor', async () => {
+    const h = build({ amount: 100000 });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.payment.gateway_response).toMatchObject({
+      reconciliation_required: true, applied_amount: 60000, overpaid_amount: 40000,
+    });
+    expect(h.events('payment.received')).toEqual([expect.objectContaining({ amount: 60000 })]);
+    expect(h.events('credit.online_payment_unapplied')).toEqual([
+      expect.objectContaining({ payment_id: 77, order_id: 12, customer_id: 5, amount: 100000, unapplied_amount: 40000 }),
+    ]);
+    // Un solo aviso al personal: el del saldo a favor.
+    expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toEqual([expect.objectContaining({ overpaid: false })]);
+  });
+
+  it('si la cuenta ya no debía nada, todo queda a favor del cliente', async () => {
+    const h = build({ amount: 50000, abono: 100000 });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.events('payment.received')).toEqual([]);
+    expect(h.events('credit.online_payment_unapplied')).toEqual([expect.objectContaining({ unapplied_amount: 50000 })]);
+  });
+
+  it('una mesa de contado con un pago de más sigue igual', async () => {
+    const h = build({ amount: 120000, abono: 0, order: { payment_form: '1', total_paid: 0, remaining_balance: 100000 } });
+    await h.approve();
+    expect(h.order).toMatchObject({ total_paid: 120000, remaining_balance: 0 });
+    expect(h.payment.gateway_response).not.toHaveProperty('applied_amount');
+    expect(h.events('credit.online_payment_unapplied')).toEqual([]);
+    expect(h.events(GATEWAY_TABLE_PAYMENT_EVENT)).toEqual([
+      expect.objectContaining({ overpaid: true, overpaid_amount: 20000 }),
+    ]);
+  });
+});
