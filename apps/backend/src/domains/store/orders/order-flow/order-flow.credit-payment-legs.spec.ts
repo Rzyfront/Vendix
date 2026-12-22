@@ -199,6 +199,7 @@ function build(overrides: Record<string, unknown> = {}) {
         create: jest.fn(async ({ data }: any) => ({ id: 800, ...data })),
         update: jest.fn(async ({ data }: any) => ({ id: 800, ...data, refund_items: [] })),
       };
+      prisma.ar_payments ??= { findFirst: jest.fn(async () => null) };
       prisma.stores = { findUnique: jest.fn(async () => ({ default_location_id: 5, organization_id: 9 })) };
       prisma.inventory_locations = { findFirst: jest.fn(async () => ({ id: 5 })) };
       prisma.order_items ??= {};
@@ -785,6 +786,53 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       await h.refundSale(20000, false, 'original_payment');
       expect(h.prisma.refunds.create.mock.calls[0][0].data.payment_id).toBe(502);
       expect(h.db().payments.map((p: any) => [p.id, p.state])).toEqual([[501, 'pending'], [502, 'partially_refunded']]);
+    });
+
+    describe('«Pago original» con un pago en línea aprobado', () => {
+      const payOnline = async (h: Harness) => {
+        await h.pay({ store_payment_method_id: WOMPI, amount: 50000, wompi_payment_method: NEQUI });
+        await h.settle('succeeded', h.db().payments.at(-1).id);
+      };
+      const payCash = (h: Harness) => h.pay({ store_payment_method_id: CASH, amount: 50000 });
+
+      it.each([
+        ['efectivo → Wompi', [payCash, payOnline]],
+        ['Wompi → efectivo', [payOnline, payCash]],
+      ])('%s: se rechaza sin mover nada y en efectivo sí se devuelve', async (_name, pays) => {
+        const h = build({ state: 'delivered' });
+        for (const pay of pays) await pay(h);
+        h.gateway.reversePaymentWithProcessor = jest.fn();
+
+        const before = structuredClone(h.db());
+        const error = await h.refundSale(100000, true, 'original_payment').catch((e) => e);
+        expect(codeOf(error)).toBe('REFUND_ORIGINAL_MIXED_ONLINE_001');
+        expect(error.message).toContain('Elige efectivo, transferencia o billetera');
+        expect(h.prisma.refunds.create).not.toHaveBeenCalled();
+        expect(h.gateway.reversePaymentWithProcessor).not.toHaveBeenCalled();
+        expect(h.db()).toEqual(before);
+
+        await h.refundSale(100000, true, 'cash');
+        expect(h.db().order.state).toBe('refunded');
+      });
+
+      it('con un abono de Cuentas por cobrar también se rechaza', async () => {
+        const h = build({ state: 'delivered' });
+        await payOnline(h);
+        h.prisma.ar_payments = { findFirst: jest.fn(async () => ({ id: 1 })) };
+        const error = await h.refundSale(50000, false, 'original_payment').catch((e) => e);
+        expect(codeOf(error)).toBe('REFUND_ORIGINAL_MIXED_ONLINE_001');
+        expect(h.prisma.refunds.create).not.toHaveBeenCalled();
+      });
+
+      it('toda la venta por Wompi se sigue pidiendo a Wompi', async () => {
+        const h = build({ state: 'delivered' });
+        await payOnline(h);
+        await payOnline(h);
+        h.gateway.reversePaymentWithProcessor = jest.fn(async () => ({ success: true, status: 'succeeded', refundId: 'r-1' }));
+        await h.refundSale(50000, false, 'original_payment');
+        expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
+        expect(h.gateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('un sobrante por conciliar sigue visible después de reembolsar toda la venta', async () => {

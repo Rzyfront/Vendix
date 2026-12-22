@@ -401,6 +401,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
   REFUND_PRE_DELIVERY_GATEWAY_001:
     'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  REFUND_ORIGINAL_MIXED_ONLINE_001:
+    'Esta venta tiene un pago en línea junto con otros métodos, y «Pago original» no puede devolverla. Elige efectivo, transferencia o billetera del cliente.',
   REFUND_WRITE_OFF_STOCK_001:
     'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:

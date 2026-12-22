@@ -229,6 +229,47 @@ export function selectRefundChannelPayments<T extends RefundLeg>(
     : sorted.filter((p) => p.state === 'pending');
 }
 
+/**
+ * QUI-1287 — la venta tiene un pago en línea (Wompi) aprobado junto con dinero
+ * recibido por otro método, incluidos los abonos de Cuentas por cobrar.
+ * «Pago original» usa un solo canal para todo el monto: ahí daría por devuelto
+ * el dinero de Wompi sin pedírselo, o le pediría de más.
+ */
+export async function mixesOnlineAndOtherMethods(
+  client: Pick<StorePrismaService, 'ar_payments'>,
+  order: { id: number; store_id: number },
+  payments: Array<
+    RefundLeg & {
+      transaction_id?: string | null;
+      store_payment_method?: {
+        system_payment_method?: { type: string } | null;
+      } | null;
+    }
+  >,
+): Promise<boolean> {
+  const isOnline = selectRefundableLegs(payments)
+    .filter((p) => CHANNEL_PAYMENT_STATES.includes(p.state))
+    .map(
+      (p) =>
+        !isDepositAdvancePayment(p.transaction_id) &&
+        p.store_payment_method?.system_payment_method?.type === 'wompi',
+    );
+  if (!isOnline.includes(true)) return false;
+  if (isOnline.includes(false)) return true;
+  const receivableAbono = await client.ar_payments.findFirst({
+    where: {
+      payment_id: null,
+      accounts_receivable: {
+        store_id: order.store_id,
+        source_type: { in: ['credit_sale', 'order'] },
+        source_id: order.id,
+      },
+    },
+    select: { id: true },
+  });
+  return receivableAbono !== null;
+}
+
 export interface RefundAllocationLeg {
   payment_id: number;
   type: string | null;
@@ -1110,6 +1151,13 @@ export class RefundFlowService {
     // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
     // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
     await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
+
+    if (
+      dto.refund_method === 'original_payment' &&
+      (await mixesOnlineAndOtherMethods(this.prisma, order, order.payments ?? []))
+    ) {
+      throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
+    }
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.

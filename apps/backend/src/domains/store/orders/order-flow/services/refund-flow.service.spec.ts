@@ -63,6 +63,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       update: jest.fn(),
     },
     service_deposits: { findMany: jest.fn() },
+    ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
     $transaction: jest.fn(),
   };
   const manualRefundDelivery = { deliver: jest.fn(), enqueue: jest.fn() };

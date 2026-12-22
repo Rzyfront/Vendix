@@ -75,6 +75,16 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
     expect(component.refundItems()[0].locationId).toBe(7);
   });
 
+  it('QUI-1287: si «Pago original» no está disponible, no queda elegido ni se envía', () => {
+    const component = open(1);
+    methods.next({ methods: [
+      { value: 'original_payment', label: 'Pago original', icon: 'rotate-ccw', available: false, reason_unavailable: 'Combina métodos' },
+      { value: 'cash', label: 'Efectivo', icon: 'banknote', available: true },
+    ], bank_accounts: [] } as never);
+    expect(component.refundMethod()).toBe('cash');
+    expect(component['buildDto']().refund_method).toBe('cash');
+  });
+
   it('envía reabastecer para todos los platos seleccionados de un reembolso múltiple', () => {
     const component = open(3);
     component.toggleSelectAll();

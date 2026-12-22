@@ -109,10 +109,17 @@ describe('Vencimiento del tramo en línea de un abono', () => {
     }));
     expect(paid.webhook.applyWompiTransaction).toHaveBeenCalledTimes(1);
     const [query] = paid.findMany.mock.calls[0] as any[];
-    // Sin filtro de estado: la única condición es que nunca se haya aprobado.
+    // Nunca aprobado y, si está `failed`, cerrado aquí: lo que Wompi rechazó no
+    // vuelve a la cola. Condiciones positivas: negar una ruta JSON ausente
+    // descartaría en silencio pagos que sí hay que consultar.
     expect(query.where.OR).toContainEqual({
       paid_at: null, created_at: { gt: expect.any(Date) },
       gateway_response: { path: ['credit_payment_leg'], equals: true },
+      OR: [
+        { state: { not: 'failed' } },
+        { gateway_response: { path: ['gateway_event', 'source'], equals: 'manual_discard' } },
+        { gateway_response: { path: ['gateway_event', 'source'], equals: 'credit_online_expired' } },
+      ],
     });
 
     const unpaid = await run(aged(2 * HOUR, discarded), none);

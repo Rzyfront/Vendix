@@ -11,6 +11,8 @@ import {
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 import {
+  CREDIT_DISCARD_SOURCE,
+  CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_LEG_KEY,
   readCreditOnlineLeg,
 } from '../utils/credit-payment-legs.util';
@@ -155,11 +157,23 @@ export class WompiReconciliationService {
           },
           // Never approved, whatever closed it here (void, discard, cancel,
           // refund, cleanup): the customer may still pay it, so a missed
-          // webhook must not lose that money.
+          // webhook must not lose that money. A `failed` leg that staff did not
+          // discard and did not expire was rejected by Wompi: asking again only
+          // takes a batch slot from payments that can still change. Written as
+          // positive matches because a negated JSON path drops rows without it.
           {
             paid_at: null,
             created_at: { gt: maxAgeCutoff },
             gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
+            OR: [
+              { state: { not: 'failed' } },
+              ...[CREDIT_DISCARD_SOURCE, CREDIT_EXPIRED_SOURCE].map((source) => ({
+                gateway_response: {
+                  path: ['gateway_event', 'source'],
+                  equals: source,
+                },
+              })),
+            ],
           },
         ],
         store_payment_method: {
