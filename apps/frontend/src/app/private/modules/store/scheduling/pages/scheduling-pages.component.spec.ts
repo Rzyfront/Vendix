@@ -146,7 +146,9 @@ describe('Agenda unificada F1 — Programación', () => {
     expect(api.getEvents).toHaveBeenCalledWith(
       jasmine.objectContaining({ from: '2026-11-25', order: 'asc', page: 1, limit: 20 }),
     );
-    expect(fixture.nativeElement.textContent).toContain('Programación (1)');
+    expect(
+      fixture.nativeElement.querySelector('app-list-search-bar').getAttribute('aria-label'),
+    ).toBe('Programación');
     expect(fixture.nativeElement.textContent).toContain('Corte de cabello');
   });
 
@@ -353,6 +355,8 @@ describe('Agenda unificada F1 — pestañas embebidas', () => {
     list.detectChanges();
     TestBed.flushEffects();
     expect(list.nativeElement.querySelector('app-sticky-header')).toBeNull();
+    // QUI-1352: fija, la barra taparía el comienzo de la lista en celular.
+    expect(list.nativeElement.querySelector('app-list-search-bar').classList).not.toContain('sticky');
     const ids = shell.buttons().filter((b) => b.visible !== false).map((b) => b.id);
     expect(ids).toContain(agendaUrl('configuracion', 'equipo'));
     expect(ids).toContain('create-booking');

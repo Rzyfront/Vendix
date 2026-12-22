@@ -2,7 +2,7 @@ import {Component, OnInit, OnDestroy, signal, DestroyRef, inject} from '@angular
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { RouterModule } from '@angular/router';
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Subscription } from 'rxjs';
 
@@ -25,7 +25,7 @@ import {
 
 // Import shared components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   IconComponent,
   ButtonComponent,
   DialogService,
@@ -35,7 +35,6 @@ import {
   TableColumn,
   TableAction,
   PaginationComponent,
-  OptionsDropdownComponent,
   DropdownAction,
 } from '../../../../shared/components/index';
 
@@ -47,14 +46,12 @@ import './domains.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
     ReactiveFormsModule,
-    InputsearchComponent,
+    ListSearchBarComponent,
     IconComponent,
     ResponsiveDataViewComponent,
     ButtonComponent,
     PaginationComponent,
-    OptionsDropdownComponent,
     DomainCreateModalComponent,
     DomainEditModalComponent,
     DomainStatsComponent,
@@ -67,36 +64,18 @@ import './domains.component.css';
 
       <!-- Domains List -->
       <div class="bg-surface rounded-card shadow-card border border-border overflow-visible">
-        <div class="px-6 py-4 border-b border-border">
-          <div
-            class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
-          >
-            <div class="flex-1 min-w-0">
-              <h2 class="text-lg font-semibold text-text-primary">
-                Todos los Dominios ({{ pagination().total }})
-              </h2>
-            </div>
-
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-            >
-              <!-- Input de búsqueda -->
-              <app-inputsearch
-                class="w-full sm:w-64"
-                size="sm"
-                placeholder="Buscar dominios..."
-                [debounceTime]="1000"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                [actions]="dropdownActions"
-                [isLoading]="isLoading()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Dominios"
+          [total]="pagination().total"
+          itemsName="dominios"
+          placeholder="Buscar dominios..."
+          [debounceTime]="1000"
+          (searchChange)="onSearchChange($event)"
+          [actions]="dropdownActions"
+          [isLoading]="isLoading()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Loading State -->
         @if (isLoading()) {

@@ -327,9 +327,9 @@ describe('Cuenta de mesa con promoción de producto', () => {
     });
 
     it('anulado un pago con propina, la propina nueva se suma a la que ya mostraba la cuenta', async () => {
-      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000 });
+      openCheck(116800, { state: 'created', tip_amount: 5000, tip_type: 'fixed', tip_value: 5000, tip_waiter_id: 8 });
       await charge(payments(), { expected_amount_due: 116800, tip_amount: 2000, tip_type: 'fixed', tip_value: 2000 });
-      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 118800, tip_amount: 7000 });
+      expect(ordersUpdate.mock.calls[0][0].data).toMatchObject({ grand_total: 118800, tip_amount: 7000, tip_waiter_id: 8 });
     });
 
     it('cobro sin el monto visto y con un pago previo: manda a cobrar desde la mesa', async () => {

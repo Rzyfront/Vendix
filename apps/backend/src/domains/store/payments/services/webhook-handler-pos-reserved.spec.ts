@@ -206,6 +206,34 @@ describe('WebhookHandlerService reserved POS Wompi settlement', () => {
     }));
   });
 
+  it('QUI-1343: un producto cancelado no suma su impuesto al asiento del pago en línea', async () => {
+    const line = (total_price: number, tax: number, cancelled_at: Date | null) => ({
+      total_price, discount_amount: 0, quantity: 1, tax_amount_item: tax, weight: null,
+      price_unit_quantity: null, cancelled_at,
+      order_item_taxes: [{ tax_type: 'iva', tax_amount: tax, tax_rate: 0.19 }],
+    });
+    const lines = [line(10000, 1900, null), line(5000, 950, new Date())];
+    const order: any = { id: 12, store_id: 3, subtotal_amount: 10000, tax_amount: 1900, shipping_cost: 0,
+      discount_amount: 0, tip_amount: 0, grand_total: 11900, currency: 'COP', stores: { organization_id: 2 } };
+    const client: any = {
+      payments: { findUnique: jest.fn().mockResolvedValue({ id: 77, order_id: 12,
+        amount: new Prisma.Decimal(11900), orders: order,
+        gateway_response: { recognized_sale: { subtotal_amount: 10000, discount_amount: 0, tax_amount: 1900,
+          shipping_amount: 0, tip_amount: 0, tax_breakdown: [{ tax_type: 'iva', tax_amount: 1900 }] } },
+        store_payment_method: { system_payment_method: { type: 'wompi' } } }) },
+      order_items: { findMany: jest.fn(async ({ where }: any) =>
+        lines.filter((row) => !('cancelled_at' in where) || row.cancelled_at === where.cancelled_at)) },
+    };
+    const events: any = { emit: jest.fn() };
+    const handler = new WebhookHandlerService({ withoutScope: () => client } as any,
+      events, {} as any, {} as any, {} as any, {} as any, {} as any);
+    await (handler as any).emitPaymentReceivedAccounting(77);
+    const sale = events.emit.mock.calls.find(([name]: [string]) => name === 'payment.received')[1];
+    const tax = sale.tax_breakdown.reduce((sum: number, row: any) => sum + row.tax_amount, 0);
+    expect(tax).toBe(1900);
+    expect(sale.subtotal_amount + tax).toBe(sale.amount);
+  });
+
   it.each([
     ['mesa', { id: 5 }, 60000],
     ['orden sin mesa', null, undefined],

@@ -6579,7 +6579,7 @@ export class PaymentsService {
       : addsToPriorTip ? tip : resolvedTip.value;
     const resolvedTipWaiterId = keepsPriorTip
       ? session.order.tip_waiter_id
-      : (dto.tip_waiter_id ?? null);
+      : (dto.tip_waiter_id ?? (addsToPriorTip ? session.order.tip_waiter_id : null));
     // Re-evaluate promotions + coupons over the merged subtotal so the
     // final total stays consistent with the fresh path.
     // La promo se cotiza sobre TODAS las líneas vivas de la cuenta: las ya

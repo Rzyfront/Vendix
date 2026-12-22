@@ -19,9 +19,8 @@ import {
   IconComponent,
   FilterConfig,
   FilterValues,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
   TableAction,
@@ -55,8 +54,7 @@ import {
     IconComponent,
     ReopenPeriodModalComponent,
     RouterLink,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
   ],
@@ -108,50 +106,29 @@ import {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Meses contables"
+          placeholder="Buscar periodo o año..."
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [isLoading]="loading()"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
         >
-          <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
-            <div>
-              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                Meses contables ({{ filteredRows().length }})
-              </h2>
-              <p class="hidden text-sm text-text-secondary md:block">
-                Meses contables del alcance fiscal seleccionado.
-              </p>
-              @if (canOpenCloseChecklist()) {
-                <a
-                  routerLink="/admin/fiscal/close"
-                  class="text-sm text-primary underline"
-                  data-testid="close-checklist-link"
-                >
-                  Ver qué falta para cerrar en Operación fiscal
-                </a>
-              }
-            </div>
-
-            <div class="flex w-full items-center gap-2 md:w-auto">
-              <app-inputsearch
-                class="flex-1 rounded-md shadow-2xs md:w-72 md:shadow-none"
-                size="sm"
-                placeholder="Buscar periodo o año..."
-                [debounceTime]="300"
-                (search)="onSearch($event)"
-              />
-
-              <app-options-dropdown
-                class="rounded-md shadow-2xs md:shadow-none"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                triggerLabel="Filtros"
-                triggerIcon="filter"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-            </div>
-          </div>
-        </div>
+          @if (canOpenCloseChecklist()) {
+            <a
+              barBelow
+              routerLink="/admin/fiscal/close"
+              class="mt-1.5 block w-fit text-sm text-primary underline"
+              data-testid="close-checklist-link"
+            >
+              Ver qué falta para cerrar en Operación fiscal
+            </a>
+          }
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (lockedYears().length) {

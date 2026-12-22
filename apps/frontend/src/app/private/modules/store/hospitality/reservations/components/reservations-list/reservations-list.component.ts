@@ -9,7 +9,6 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { format, parseISO } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -21,9 +20,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -103,12 +101,10 @@ type ListResult =
     RouterLink,
     HospitalityLoadErrorComponent,
     SpinnerComponent,
-    FormsModule,
     StatsComponent,
     EmptyStateComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     ReservationFormModalComponent,
@@ -173,64 +169,46 @@ type ListResult =
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          offset="header-tabs"
+          label="Reservas"
+          [total]="total()"
+          itemsName="reservas"
+          placeholder="Buscar reservas..."
+          [searchValue]="search()"
+          (termChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onFilterChange({})"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
+          <!-- R-CTA-01/06: visible create button; blocked without room types. -->
+          @if (canBook()) {
+            <app-button
+              variant="primary"
+              size="md"
+              [iconOnlyMobile]="true"
+              customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+              class="shrink-0"
+              [disabled]="noActiveTypes()"
+              [ariaLabel]="noActiveTypes() ? 'Nueva reserva: primero crea un tipo de habitación' : 'Nueva reserva'"
+              (clicked)="isFormOpen.set(true)"
+              data-testid="reservations-new"
             >
-              Reservas
-              <span class="text-text-secondary font-normal">({{ total() }})</span>
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar reservas..."
-                [debounceTime]="300"
-                [ngModel]="search()"
-                (ngModelChange)="onSearch($event)"
-              />
-              <!-- R-CTA-01/06: visible create button; blocked without room types. -->
-              @if (canBook()) {
-                <app-button
-                  variant="primary"
-                  size="md"
-                  [iconOnlyMobile]="true"
-                  customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                  class="shrink-0"
-                  [disabled]="noActiveTypes()"
-                  [ariaLabel]="noActiveTypes() ? 'Nueva reserva: primero crea un tipo de habitación' : 'Nueva reserva'"
-                  (clicked)="isFormOpen.set(true)"
-                  data-testid="reservations-new"
-                >
-                  <app-icon slot="icon" name="plus" [size]="18" />
-                  Nueva reserva
-                </app-button>
-              }
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [isLoading]="isLoading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onFilterChange({})"
-              />
-            </div>
-          </div>
-          @if (noActiveTypes()) {
-            <p class="mt-2 text-sm text-text-secondary" data-testid="reservations-needs-types">
-              Primero crea un tipo de habitación →
-              <a class="font-medium text-primary underline" routerLink="/admin/hospitality/rooms">Ir a Tipos</a>
-            </p>
+              <app-icon slot="icon" name="plus" [size]="18" />
+              Nueva reserva
+            </app-button>
           }
-        </div>
+          <ng-container ngProjectAs="[barBelow]">
+            @if (noActiveTypes()) {
+              <p class="mt-2 text-sm text-text-secondary" data-testid="reservations-needs-types">
+                Primero crea un tipo de habitación →
+                <a class="font-medium text-primary underline" routerLink="/admin/hospitality/rooms">Ir a Tipos</a>
+              </p>
+            }
+          </ng-container>
+        </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (loadError() !== null || statsError() !== null) {
