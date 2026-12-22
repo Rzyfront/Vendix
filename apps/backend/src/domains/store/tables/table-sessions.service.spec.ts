@@ -343,6 +343,31 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     });
   });
 
+  describe('QUI-1343: pago en línea que entra solo por el webhook', () => {
+    const event = {
+      store_id: 3, order_id: 12, order_number: 'P-12', table_session_id: 5,
+      payment_id: 77, amount: 60000, overpaid: false,
+    };
+
+    it('refresca la mesa abierta y no crea otro aviso', async () => {
+      const notify = jest.fn();
+      (service as any).notificationsService = { createAndBroadcast: notify };
+      await service.handleGatewayTablePayment(event);
+      expect((service as any).notificationsSseService.push).toHaveBeenCalledWith(3, expect.objectContaining({
+        type: 'payment.confirmed', data: expect.objectContaining({ table_session_id: 5, payment_id: 77 }),
+      }));
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('si entró más de lo que se debía, avisa al personal con enlace a la orden', async () => {
+      const notify = jest.fn();
+      (service as any).notificationsService = { createAndBroadcast: notify };
+      await service.handleGatewayTablePayment({ ...event, overpaid: true });
+      expect(notify).toHaveBeenCalledWith(3, 'table_payment_confirmed', 'Pago en línea de más en una mesa',
+        expect.stringContaining('P-12'), expect.objectContaining({ route: '/admin/orders/sales/12' }));
+    });
+  });
+
   describe('confirmPayment — paid table projection (B.2)', () => {
     const orderId = 9001;
     const paymentId = 501;

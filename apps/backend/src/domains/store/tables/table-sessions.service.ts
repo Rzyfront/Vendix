@@ -6,11 +6,15 @@ import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
 import { payments_state_enum, Prisma, table_status_enum } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { TablesService } from './tables.service';
+import {
+  GATEWAY_TABLE_PAYMENT_EVENT,
+  type GatewayTablePaymentEvent,
+} from './gateway-table-payment.event';
 import { SettingsService } from '../settings/settings.service';
 import {
   assertTableSessionSettled,
@@ -4389,6 +4393,51 @@ export class TableSessionsService {
       payment_id: result.payment_id,
       ...(effectsPending ? { effects_pending: true } : {}),
     };
+  }
+
+  /**
+   * QUI-1343 — an online payment entered through the gateway webhook, with no
+   * diner back on the page: refresh the open table screens. If it exceeds what
+   * the table owed (it was charged another way meanwhile), tell the staff.
+   * Never throws: the payment is already committed.
+   */
+  @OnEvent(GATEWAY_TABLE_PAYMENT_EVENT)
+  async handleGatewayTablePayment(event: GatewayTablePaymentEvent): Promise<void> {
+    try {
+      this.notificationsSseService.push(event.store_id, {
+        id: 0,
+        type: 'payment.confirmed',
+        title: 'Pago confirmado',
+        body: `Pago #${event.payment_id} confirmado`,
+        data: {
+          table_session_id: event.table_session_id,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          method: 'online',
+        },
+        created_at: new Date().toISOString(),
+      });
+      if (!event.overpaid) return;
+      const order = event.order_number ? `la orden ${event.order_number}` : `la orden #${event.order_id}`;
+      await this.notificationsService.createAndBroadcast(
+        event.store_id,
+        'table_payment_confirmed',
+        'Pago en línea de más en una mesa',
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}, más de lo que se debía. Revisa los pagos y devuelve lo que sobra.`,
+        {
+          route: `/admin/orders/sales/${event.order_id}`,
+          order_id: event.order_id,
+          table_session_id: event.table_session_id,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          reason: 'table_overpaid',
+        },
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[handleGatewayTablePayment] payment ${event.payment_id}: ${(error as Error)?.message ?? error}`,
+      );
+    }
   }
 
   /**

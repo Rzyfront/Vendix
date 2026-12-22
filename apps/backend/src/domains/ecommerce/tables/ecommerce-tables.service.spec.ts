@@ -457,6 +457,13 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.payments.create).not.toHaveBeenCalled();
     });
 
+    it('si no se puede consultar el pago anterior en Wompi, no abre otro', async () => {
+      const client = arrange(60000, [opened]);
+      client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
     it('un intento rechazado en Wompi no estorba', async () => {
       arrange(60000, [opened], [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]);
       await expect(pay()).resolves.toMatchObject({ payment_id: 9 });
