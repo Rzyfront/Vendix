@@ -366,6 +366,10 @@ describe('TableFloorMapComponent mesa pagada', () => {
   it('una marca vieja de un cobro anulado antes de esta versión no la muestra pagada', () => {
     expect(isPaid(occupied('2026-12-22T14:00:00Z', 'unpaid'))).toBeFalse();
     expect(isPaid(occupied('2026-12-22T14:00:00Z', 'paid'))).toBeTrue();
+    // Una cuenta de $0 nunca tiene pagos: manda la marca.
+    const free = occupied('2026-12-22T14:00:00Z', 'unpaid');
+    free.active_session!.account!.money!.grand_total = 0;
+    expect(isPaid(free)).toBeTrue();
     // Cocina no recibe montos: manda la marca.
     expect(isPaid(occupied('2026-12-22T14:00:00Z'))).toBeTrue();
   });

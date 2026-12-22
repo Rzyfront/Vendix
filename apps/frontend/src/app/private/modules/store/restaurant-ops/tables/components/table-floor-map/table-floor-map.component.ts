@@ -334,9 +334,11 @@ export class TableFloorMapComponent {
         customerLabel: t.active_session?.customer_label?.trim() || null,
         isPaid: sessionId != null && (
           // QUI-1362 — `paid_at` puede ser de un cobro ya anulado: si la cuenta
-          // no tiene pagos vigentes, la mesa no está pagada.
+          // debe algo y no tiene pagos vigentes, la mesa no está pagada. Una cuenta
+          // de $0 nunca tiene fila de pago: ahí manda la marca.
           (!!t.active_session?.paid_at &&
-            t.active_session.account?.money?.payment_state !== 'unpaid') ||
+            !(t.active_session.account?.money?.payment_state === 'unpaid' &&
+              Number(t.active_session.account.money.grand_total) > 0)) ||
           paidSessionIds.has(sessionId)
         ),
         live,

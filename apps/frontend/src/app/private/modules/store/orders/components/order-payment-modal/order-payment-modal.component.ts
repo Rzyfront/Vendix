@@ -179,9 +179,12 @@ export class OrderPaymentModalComponent {
   /**
    * QUI-1362 — propina que el total ya trae (p. ej. de un cobro anulado): el
    * servidor la reemplaza por la nueva, así que el total en pantalla también.
+   * Con abonos vigentes la propina puede estar pagada y no se toca, salvo en una
+   * cuenta `draft`: ahí ningún cobro con propina quedó vigente.
    */
   protected readonly replaceableTip = computed<number>(() =>
-    this.isCreditOrder() || this.manualPaymentPending()
+    this.isCreditOrder() ||
+    (this.manualPaymentPending() && this.order()?.state !== 'draft')
       ? 0
       : Number(this.order()?.tip_amount ?? 0) || 0,
   );

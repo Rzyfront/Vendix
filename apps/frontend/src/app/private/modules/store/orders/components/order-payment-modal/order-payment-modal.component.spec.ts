@@ -60,6 +60,11 @@ describe('OrderPaymentModalComponent credit abonos', () => {
     fixture.detectChanges();
     const replaceable = () => (fixture.componentInstance as unknown as { replaceableTip: () => number }).replaceableTip();
     expect(replaceable()).toBe(10000);
+    // Con abonos vigentes puede estar pagada; en una cuenta `draft` (estaciones), no.
+    fixture.componentRef.setInput('manualPaymentPending', true);
+    expect(replaceable()).toBe(0);
+    fixture.componentRef.setInput('order', { id: 5, state: 'draft', grand_total: 110000, tip_amount: '10000.00', payments: [] });
+    expect(replaceable()).toBe(10000);
     fixture.componentRef.setInput('isCreditOrder', true);
     expect(replaceable()).toBe(0);
     fixture.destroy();
