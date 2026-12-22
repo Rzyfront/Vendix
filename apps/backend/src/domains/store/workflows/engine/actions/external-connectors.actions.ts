@@ -14,6 +14,7 @@ import { localDateString, resolveStoreTimezone } from '@common/utils/store-timez
 import { buildEmailHtml } from '../../connectors/connector-delivery';
 import { WorkflowUnconfirmedEffectError } from '../workflow-engine.types';
 import { HttpCallError } from './http.actions';
+import { flowOutboundLog } from './flow-outbound-log';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
@@ -172,7 +173,9 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
     // A node delivery keeps its outbox id across retries: Resend drops the repeat.
     const idempotencyKey = ctx.outboxId === undefined ? undefined : `wf-${ctx.outboxId}`;
     const sent = await this.call(() =>
-      this.client.emailApiSend(ctx.instance.store_id, provider, credential, email, idempotencyKey),
+      this.client.emailApiSend(ctx.instance.store_id, provider, credential, email, idempotencyKey, {
+        outbound_log: flowOutboundLog(this.prisma, ctx),
+      }),
     );
     return { record_id: null, data: sent };
   }
@@ -185,7 +188,9 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
     const from = i.text('from', 320) ?? '';
     const email = await this.email(ctx, i, from);
     const sent = await this.call(() =>
-      this.client.smtpSend(ctx.instance.store_id, credential, user, port, email),
+      this.client.smtpSend(ctx.instance.store_id, credential, user, port, email, {
+        outbound_log: flowOutboundLog(this.prisma, ctx),
+      }),
     );
     return { record_id: null, data: sent };
   }

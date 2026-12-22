@@ -45,7 +45,14 @@ const NON_SEND_METHODS = [
   'isConfigured',
   'testConnection',
 ] as const;
-const SEND_CALL = new RegExp(`\\.(${SEND_METHODS.join('|')})\\(`, 'g');
+/**
+ * QUI-1279: sends with the store's own account (SMTP, Resend, SendGrid). They
+ * do not go through `EmailService`, but follow the very same rules: each call
+ * is classified below and a customer send carries `outbound_log`.
+ */
+const CONNECTORS_CLIENT = 'domains/store/workflows/connectors/external-connectors.client.ts';
+const CONNECTOR_SEND_METHODS = ['emailApiSend', 'smtpSend'] as const;
+const SEND_CALL = new RegExp(`\\.(${[...SEND_METHODS, ...CONNECTOR_SEND_METHODS].join('|')})\\(`, 'g');
 
 /** Public members of a class source (2-space indentation, not private/protected). */
 function publicMethods(source: string): string[] {
@@ -132,6 +139,9 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
   { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: 'sendOtp', calls: 1 , origins: ['notification'] },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'sendEmail', calls: 1 , origins: ['direct', 'flow'] },
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'sendEmail', calls: 1 , origins: ['flow'], originIn: [{ file: 'domains/store/workflows/engine/actions/flow-outbound-log.ts', member: 'flowOutboundLog' }] },
+  // QUI-1279: the flow sends with the store's own account.
+  { file: 'domains/store/workflows/engine/actions/external-connectors.actions.ts', member: 'emailApi', calls: 1, origins: ['flow'], originIn: [{ file: 'domains/store/workflows/engine/actions/flow-outbound-log.ts', member: 'flowOutboundLog' }] },
+  { file: 'domains/store/workflows/engine/actions/external-connectors.actions.ts', member: 'smtp', calls: 1, origins: ['flow'], originIn: [{ file: 'domains/store/workflows/engine/actions/flow-outbound-log.ts', member: 'flowOutboundLog' }] },
   { file: 'messaging/providers/ses-email.provider.ts', member: 'send', calls: 1 , origins: ['campaign', 'direct'], originIn: [{ member: 'outboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequester', calls: 1 , origins: ['notification'], originIn: [{ member: 'requesterOutboundLog' }] },
   { file: 'domains/support/pqr/pqr-email.service.ts', member: 'notifyRequesterResponse', calls: 1 , origins: ['direct', 'notification'], originIn: [{ member: 'responseOutboundLog' }, { member: 'requesterOutboundLog' }] },
@@ -252,13 +262,29 @@ const INVOICE_DELIVERY_CALLERS: Array<Site & { origin: InvoiceOrigin }> = [
   { file: 'domains/store/workflows/engine/actions/operations.actions.ts', member: 'sendInvoiceEmail', origin: 'flow' },
 ];
 
-/** Only these files may talk to an email SDK directly (grep 2 of S3). */
+/**
+ * Only these files may talk to an email SDK or API directly (grep 2 of S3).
+ * The connectors client (QUI-1279) uses the store's own account, not the
+ * platform's, so it cannot go through `EmailService`; its sends are audited
+ * like those («QUI-1279 · sends with the store's own account»).
+ */
 const DIRECT_PROVIDER_CLIENTS = [
+  CONNECTORS_CLIENT,
   'email/email.service.ts',
   'email/providers/resend.provider.ts',
   'email/providers/sendgrid.provider.ts',
   'email/providers/ses.provider.ts',
 ];
+
+/** SDKs of an email provider (searched in the whole file, comments included). */
+const EMAIL_SDK =
+  /nodemailer|SESClient|SESv2Client|@aws-sdk\/client-ses|SendEmailCommand|SendRawEmail|@sendgrid|new Resend/;
+/** QUI-1279: HTTP APIs of Resend and SendGrid, called without their SDK. */
+const EMAIL_API = /api(?:\.eu)?\.resend\.com|api(?:\.eu)?\.sendgrid\.com|\/v3\/mail\/send/i;
+
+function talksToEmailProvider(source: string): boolean {
+  return EMAIL_SDK.test(source) || EMAIL_API.test(withoutComments(source));
+}
 
 interface FoundCall {
   file: string;
@@ -735,13 +761,51 @@ describe('Email send sites audit (QUI-1198)', () => {
     );
   });
 
-  it('no other file talks to an email SDK directly (every email goes through EmailService)', () => {
+  describe("QUI-1279 · sends with the store's own account (SMTP, Resend, SendGrid)", () => {
+    const source = withoutComments(readFileSync(join(SRC, CONNECTORS_CLIENT), 'utf8'));
+    const member = (name: string) => withoutComments(memberSource(CONNECTORS_CLIENT, name));
+    const count = (code: string, pattern: RegExp) => [...code.matchAll(pattern)].length;
+
+    it('the scanner sees the Resend and SendGrid APIs without an SDK, and not a comment that names them', () => {
+      expect(talksToEmailProvider("fetch('https://api.resend.com/emails')")).toBe(true);
+      expect(talksToEmailProvider("post('https://api.sendgrid.com/v3/mail/send')")).toBe(true);
+      expect(talksToEmailProvider('post(`https://${host}/v3/mail/send`)')).toBe(true);
+      expect(talksToEmailProvider('/** API key of api.resend.com */ const a = 1;')).toBe(false);
+    });
+
+    it('each real delivery lives only in its private member, which only its public send reaches', () => {
+      for (const [pattern, deliver, send] of [
+        [/\.sendMail\(/g, 'deliverSmtp', 'smtpSend'],
+        [/\$\{host\}\/emails`/g, 'deliverEmailApi', 'emailApiSend'],
+        [/\/v3\/mail\/send/g, 'deliverEmailApi', 'emailApiSend'],
+      ] as Array<[RegExp, string, string]>) {
+        expect(count(source, pattern)).toBe(1);
+        expect(count(member(deliver), pattern)).toBe(1);
+        const callsDeliver = new RegExp(`this\\.${deliver}\\(`, 'g');
+        expect(count(source, callsDeliver)).toBe(1);
+        expect(count(member(send), callsDeliver)).toBe(1);
+      }
+    });
+
+    it('both public sends go through the member that records the result and the failure', () => {
+      for (const send of CONNECTOR_SEND_METHODS) {
+        expect(member(send)).toMatch(/return this\.recorded\(/);
+      }
+      expect(count(member('recorded'), /this\.recordEmail\(/g)).toBe(2);
+      expect(member('recordEmail')).toMatch(/this\.emailRecorder\.capture\(/);
+    });
+
+    it('the recorder reaches the client: EmailModule exports it and the flows module imports EmailModule', () => {
+      const emailModule = withoutComments(readFileSync(join(SRC, 'email/email.module.ts'), 'utf8'));
+      expect(emailModule).toMatch(/exports:\s*\[[^\]]*\bOutboundEmailRecorderService\b/);
+      const flows = withoutComments(readFileSync(join(SRC, 'domains/store/workflows/workflows.module.ts'), 'utf8'));
+      expect(flows).toMatch(/imports:\s*\[[\s\S]*?\bEmailModule\b[\s\S]*?providers:/);
+    });
+  });
+
+  it('no other file talks to an email SDK or API directly (every email goes through EmailService)', () => {
     const direct = walk(SRC)
-      .filter((path) =>
-        /nodemailer|SESClient|SESv2Client|@aws-sdk\/client-ses|SendEmailCommand|SendRawEmail|@sendgrid|new Resend/.test(
-          readFileSync(path, 'utf8'),
-        ),
-      )
+      .filter((path) => talksToEmailProvider(readFileSync(path, 'utf8')))
       .map((path) => relative(SRC, path).split(sep).join('/'))
       .sort();
     expect(direct).toEqual(DIRECT_PROVIDER_CLIENTS);
