@@ -43,6 +43,36 @@ const ADDRESS_SORT_FIELDS = new Set([
   'label',
 ]);
 
+/**
+ * Permiso que exige tocar una dirección de la PROPIA tienda (local, bodega,
+ * emisor DIAN). En los roles base solo lo tienen dueño, administrador y
+ * gerente. `store:addresses:*` lo tienen además cajero y mesero, para guardar
+ * las direcciones de los clientes desde el POS.
+ */
+export const STORE_ADDRESS_ADMIN_PERMISSION = 'store:settings:update';
+
+const STORE_ADDRESS_DENIED_MESSAGE =
+  'Solo el dueño, un administrador o un gerente pueden cambiar las direcciones de la tienda.';
+
+/** Únicos tipos que puede llevar la dirección de un cliente. */
+const CUSTOMER_ADDRESS_TYPES: ReadonlySet<string> = new Set([
+  address_type_enum.shipping,
+  address_type_enum.billing,
+]);
+
+/**
+ * Tipos que el sistema lee como dirección de la tienda (retiro, «Dirección del
+ * local», bodega) sin mirar si la fila tiene cliente.
+ */
+const STORE_ADDRESS_TYPES: ReadonlySet<string> = new Set([
+  address_type_enum.store_physical,
+  address_type_enum.headquarters,
+  address_type_enum.branch_office,
+  address_type_enum.warehouse,
+  address_type_enum.legal,
+  address_type_enum.pickup,
+]);
+
 @Injectable()
 export class AddressesService {
   constructor(
@@ -77,6 +107,77 @@ export class AddressesService {
     return trimmed;
   }
 
+  private canManageStoreAddresses(): boolean {
+    const context = RequestContextService.getContext();
+    return !!(
+      context?.is_super_admin ||
+      context?.is_owner ||
+      context?.permissions?.includes(STORE_ADDRESS_ADMIN_PERMISSION)
+    );
+  }
+
+  /**
+   * Sin permiso de administración solo se crean direcciones de clientes. La
+   * entrega de una venta sin ficha de cliente (nombre de referencia) también
+   * es de un cliente: no lleva dueño y siempre es `shipping`.
+   */
+  private assertCanCreateAddress(dto: CreateAddressDto): void {
+    const type = dto.type ?? address_type_enum.shipping;
+    const isCustomerAddress = dto.customer_id
+      ? CUSTOMER_ADDRESS_TYPES.has(type)
+      : type === address_type_enum.shipping;
+    if (isCustomerAddress || this.canManageStoreAddresses()) return;
+    throw new VendixHttpException(
+      ErrorCodes.ADDR_STORE_MANAGED_001,
+      STORE_ADDRESS_DENIED_MESSAGE,
+    );
+  }
+
+  /**
+   * Sin permiso de administración solo se cambian direcciones de clientes, y
+   * ninguna puede pasar a ser de la tienda cambiándole el tipo.
+   */
+  private async assertCanChangeAddress(
+    address: { id: number; user_id: number | null; type: address_type_enum },
+    nextType?: string,
+  ): Promise<void> {
+    if (this.canManageStoreAddresses()) return;
+    const ownedByCustomer =
+      address.user_id != null
+        ? !STORE_ADDRESS_TYPES.has(address.type) &&
+          (!nextType || CUSTOMER_ADDRESS_TYPES.has(nextType))
+        : (!nextType || nextType === address_type_enum.shipping) &&
+          (await this.isCustomerlessDelivery(address.id));
+    if (!ownedByCustomer) {
+      throw new VendixHttpException(
+        ErrorCodes.ADDR_STORE_MANAGED_001,
+        STORE_ADDRESS_DENIED_MESSAGE,
+      );
+    }
+  }
+
+  /**
+   * Dirección de entrega de una venta sin ficha de cliente: no tiene dueño,
+   * igual que las de la tienda. La distingue estar en una orden como entrega y
+   * no ser la principal, ni de la organización, una bodega o un proveedor.
+   */
+  private async isCustomerlessDelivery(id: number): Promise<boolean> {
+    const delivery = await this.prisma.addresses.findFirst({
+      where: {
+        id,
+        user_id: null,
+        organization_id: null,
+        type: address_type_enum.shipping,
+        is_primary: false,
+        orders_orders_shipping_address_idToaddresses: { some: {} },
+        inventory_locations: { none: {} },
+        suppliers: { none: {} },
+      },
+      select: { id: true },
+    });
+    return delivery !== null;
+  }
+
   async create(createAddressDto: CreateAddressDto, user: any) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -99,6 +200,8 @@ export class AddressesService {
         'Para asociar una dirección a un cliente usa «customer_id», no «user_id»: la dirección se resuelve contra los clientes de esta tienda y «user_id» apuntaría a un usuario del panel.',
       );
     }
+
+    this.assertCanCreateAddress(createAddressDto);
 
     // If customer_id is provided, resolve the user_id from the customer in this store
     let resolvedUserId: number | null = null;
@@ -281,6 +384,8 @@ export class AddressesService {
       }
     }
 
+    await this.assertCanChangeAddress(address, updateAddressDto.type);
+
     const update_data: Prisma.addressesUpdateInput = {};
     if (updateAddressDto.address_line_1)
       update_data.address_line1 = updateAddressDto.address_line_1;
@@ -342,6 +447,8 @@ export class AddressesService {
 
   async remove(id: number, user: any) {
     const address = await this.findOne(id, user);
+
+    await this.assertCanChangeAddress(address);
 
     // `orders`, `sales_orders` y `bookings` apuntan a la dirección con FK
     // Restrict (sin snapshot completo): borrarla rompería esa historia.

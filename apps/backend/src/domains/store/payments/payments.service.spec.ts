@@ -2445,6 +2445,13 @@ describe('PaymentsService', () => {
         user,
       );
 
+      // La dirección de la propia tienda (sin dueño también) nunca se reutiliza.
+      expect(client.addresses.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: {
+          id: 901, store_id: 1, user_id: null,
+          organization_id: null, type: 'shipping', is_primary: false,
+        },
+      }));
       expect(client.addresses.update).toHaveBeenCalledWith({
         where: { id: 901, store_id: 1 },
         data: expect.objectContaining({ address_line1: 'Calle 5 # 4-3', user_id: null }),
