@@ -227,7 +227,10 @@ describe('DianDirectProvider.loadIssuerData', () => {
     expect(include.organization.include.addresses.where).toEqual({
       type: 'billing',
     });
-    expect(include.store.include.addresses.where).toEqual({ type: 'billing' });
+    expect(include.store.include.addresses.where).toEqual({
+      type: 'billing',
+      user_id: null,
+    });
   });
 
   it('paso 3 — el orderBy por is_primary sigue presente como desempate secundario', async () => {
