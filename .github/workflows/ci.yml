@@ -315,6 +315,7 @@ jobs:
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
+          src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
           src/domains/store/imports/architecture.spec.ts
           src/domains/auth/accountant-role.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
@@ -1340,6 +1341,8 @@ jobs:
           --include='**/public/tools/margin-calculator/margin-calculator.spec.ts'
           --include='**/public/tools/margin-calculator/margin-calculator-page.component.spec.ts'
           --include='**/public/landing-page/landing-page.service.spec.ts'
+          --include='**/shared/services/dian-municipality-lookup.service.spec.ts'
+          --include='**/address-form-fields/address-form-fields.component.spec.ts'
           --include='**/core/guards/panel-ui.guard.spec.ts'
           --include='**/core/guards/store-dashboard.guard.spec.ts'
           --include='**/dashboard/home-panels/home-panel.service.spec.ts'
