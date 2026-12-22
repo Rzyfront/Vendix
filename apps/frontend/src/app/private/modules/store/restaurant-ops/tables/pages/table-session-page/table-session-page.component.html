@@ -203,22 +203,17 @@
               </dl>
             </div>
 
-            <!-- QUI-1356 — cuatro casillas iguales; un texto largo se recorta,
-                 nunca cambia el ancho. -->
+            <!-- QUI-1356 — cliente a todo el ancho y, debajo, dos casillas
+                 iguales; un texto largo se recorta, nunca cambia el ancho. -->
             <dl class="account-summary__tiles">
               <!--
                 carril D / lina — D1: `customerName` siempre devuelve string
                 (cliente formal, alias solo, o "Consumidor Final").
               -->
-              <div class="tile" [title]="customerName()">
+              <div class="tile tile--wide" [title]="customerName()">
                 <app-icon name="user-check" [size]="16"></app-icon>
                 <dt>Cliente</dt>
                 <dd>{{ customerName() }}</dd>
-              </div>
-              <div class="tile">
-                <app-icon name="users" [size]="16"></app-icon>
-                <dt>{{ (session()?.guest_count ?? 1) === 1 ? 'Comensal' : 'Comensales' }}</dt>
-                <dd>{{ session()?.guest_count ?? 1 }}</dd>
               </div>
               <div class="tile">
                 <app-icon name="utensils" [size]="16"></app-icon>

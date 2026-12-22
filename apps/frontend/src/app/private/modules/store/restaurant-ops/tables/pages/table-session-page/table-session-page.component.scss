@@ -55,6 +55,16 @@
   --u: calc(1rem / 1.1);
 }
 
+/* En los tamaños pequeños sobra alto hasta 195 px: se usa para dar aire. */
+:host-context([data-ui-scale='small']) .account-summary,
+:host-context([data-ui-scale='compact']) .account-summary {
+  --u: 1.2rem;
+}
+
+:host-context([data-ui-scale='medium']) .account-summary {
+  --u: 1.1rem;
+}
+
 .account-summary__head,
 .account-summary__money {
   display: flex;
@@ -254,6 +264,11 @@
   background: var(--color-border);
 }
 
+/* El cliente toma la fila completa. */
+.tile--wide {
+  grid-column: 1 / -1;
+}
+
 .tile {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -356,7 +371,7 @@
   }
 }
 
-/* Tablet: título y estado en un renglón, casillas en fila. */
+/* Tablet: título y estado en un renglón, total más grande. */
 @container (min-width: 30.01rem) {
   .account-summary__heading {
     flex-direction: row;
@@ -372,13 +387,6 @@
     font-size: 1.75rem;
   }
 
-  .account-summary__tiles {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .tile {
-    height: calc(2.875 * var(--u));
-  }
 }
 
 /* ── Items card header (title + Agregar items) ─────────────────────────── */

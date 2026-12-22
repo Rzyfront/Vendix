@@ -249,8 +249,11 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
       await fixture.whenStable();
       const summary = host.querySelector('.account-summary') as HTMLElement;
       expect(summary.offsetHeight).withContext(`${width}px`).toBeLessThanOrEqual(193); // 195 con el borde de la tarjeta
-      const tiles = Array.from(host.querySelectorAll<HTMLElement>('.tile'), (tile) => tile.offsetWidth);
-      expect(tiles.length).toBe(4);
+      const wide = host.querySelector('.tile--wide') as HTMLElement;
+      const list = host.querySelector('.account-summary__tiles') as HTMLElement;
+      expect(wide.offsetWidth).withContext(`cliente ${width}px`).toBe(list.offsetWidth);
+      const tiles = Array.from(host.querySelectorAll<HTMLElement>('.tile:not(.tile--wide)'), (tile) => tile.offsetWidth);
+      expect(tiles.length).toBe(2);
       expect(Math.max(...tiles) - Math.min(...tiles)).withContext(`${width}px`).toBeLessThanOrEqual(1);
       expect(summary.scrollWidth).withContext(`${width}px`).toBeLessThanOrEqual(summary.clientWidth);
     }
