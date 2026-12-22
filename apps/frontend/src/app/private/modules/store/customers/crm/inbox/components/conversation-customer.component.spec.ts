@@ -16,6 +16,7 @@ import { ConversationCustomerComponent } from './conversation-customer.component
 class CustomerModalStub {
   readonly isOpen = input(false);
   readonly customer = input<unknown>(null);
+  readonly nameOnlyRequired = input(false);
   readonly initialValues = input<Partial<CreateCustomerRequest> | null>(null);
   readonly loading = input(false);
   readonly isOpenChange = output<boolean>();
@@ -206,6 +207,7 @@ describe('ConversationCustomerComponent', () => {
   it('opens the canonical form with the number and the name of the profile', async () => {
     await render();
     const modal = await openForm();
+    expect(modal.nameOnlyRequired()).toBeTrue();
     expect(modal.isOpen()).toBeTrue();
     expect(modal.customer()).toBeNull();
     expect(modal.initialValues()).toEqual({

@@ -377,6 +377,7 @@ const EDIT_BUTTON =
           [isOpen]="true"
           [customer]="customer"
           [loading]="store.customerSaving()"
+          [nameOnlyRequired]="true"
           [showPriceTier]="true"
           [deferAddressSave]="true"
           (closed)="closeFiscalModal()"
