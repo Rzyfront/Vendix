@@ -215,6 +215,7 @@ export function isWhatsappWindowClosed(
 
     <app-crm-template-picker-modal
       [(isOpen)]="templateOpen"
+      [conversationId]="conversation().id"
       [sending]="sending()"
       (picked)="sendTemplate($event)"
     ></app-crm-template-picker-modal>
@@ -224,7 +225,6 @@ export class MessageComposerComponent {
   private readonly inbox = inject(CrmInboxService);
   private readonly quickRepliesApi = inject(CrmQuickRepliesService);
   private readonly toast = inject(ToastService);
-  private readonly templatePicker = viewChild(TemplatePickerModalComponent);
   private readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
 
   readonly conversation = input.required<CrmConversation>();
@@ -247,6 +247,8 @@ export class MessageComposerComponent {
   private requestId = newClientRequestId();
   /** Separate from the text draft: a template is a different send. */
   private templateRequestId = newClientRequestId();
+  /** Content sent with `templateRequestId`: another content is another send. */
+  private templatePayload = '';
 
   /** Only the id: a refreshed copy of the same conversation keeps the draft. */
   private readonly conversationId = computed(() => this.conversation().id);
@@ -301,6 +303,7 @@ export class MessageComposerComponent {
       untracked(() => {
         this.resetDraft();
         this.templateRequestId = newClientRequestId();
+        this.templateOpen.set(false);
       });
     });
     effect(() => {
@@ -352,6 +355,11 @@ export class MessageComposerComponent {
   protected async sendTemplate(template: CrmTemplateInput): Promise<void> {
     if (this.sending()) return;
     const id = this.conversation().id;
+    const payload = JSON.stringify(template);
+    if (payload !== this.templatePayload) {
+      this.templatePayload = payload;
+      this.templateRequestId = newClientRequestId();
+    }
     this.sending.set(true);
     try {
       const message = await firstValueFrom(
@@ -361,7 +369,6 @@ export class MessageComposerComponent {
         }),
       );
       this.templateRequestId = newClientRequestId();
-      this.templatePicker()?.reset();
       this.templateOpen.set(false);
       this.sent.emit(message);
     } catch (error) {

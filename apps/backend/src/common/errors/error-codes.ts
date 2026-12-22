@@ -10385,6 +10385,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   },
+  // QUI-1337: se valida antes de llamar a WhatsApp.
+  CRM_INBOX_010: {
+    code: 'CRM_INBOX_010',
+    httpStatus: 422,
+    devMessage:
+      'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  },
+  CRM_INBOX_011: {
+    code: 'CRM_INBOX_011',
+    httpStatus: 422,
+    devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
+  },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {
     code: 'CRM_AGENT_UNAVAILABLE',
