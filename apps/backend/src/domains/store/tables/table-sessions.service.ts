@@ -20,6 +20,7 @@ import {
   assertTableSessionSettled,
   blocksCloseWithoutPayment,
 } from './utils/table-unpaid-balance.util';
+import { S3Service } from '@common/services/s3.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
 import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
@@ -188,6 +189,8 @@ export interface TableSessionView {
       // sigue siendo el nombre BASE del producto (no se toca).
       variant_label: string | null;
       product_name: string;
+      /** QUI-1356 — foto firmada (variante o producto, como en la orden). */
+      image_url?: string | null;
       quantity: number;
       /** QUI-1277 — adiciones de la línea, sin precio (la vista la lee cocina). */
       order_item_options?: Array<{
@@ -431,6 +434,8 @@ export class TableSessionsService {
     // QUI-1277 — adiciones: misma validación y precio que los demás canales.
     // Opcional solo para los specs; `TablesModule` siempre lo provee.
     @Optional() private readonly optionPricing?: OptionPricingService,
+    // QUI-1356 — firma la foto de cada línea. Opcional solo para los specs.
+    @Optional() private readonly s3Service?: S3Service,
   ) {}
 
   // ------------------------------------------------------------------ helpers
@@ -3357,6 +3362,18 @@ export class TableSessionsService {
                 product_variants: {
                   select: { name: true },
                 },
+                // QUI-1356 — foto de la línea, con la regla del detalle de la
+                // orden: la de la variante vendida o la principal del producto.
+                variant_image_url: true,
+                products: {
+                  select: {
+                    product_images: {
+                      where: { is_main: true },
+                      take: 1,
+                      select: { image_url: true },
+                    },
+                  },
+                },
                 // Snapshot of product_type (see addItems at L311).
                 // Read-only projection: lets the table-session UI hide
                 // the kitchen controls for non-dish items.
@@ -3528,6 +3545,7 @@ export class TableSessionsService {
         // Cosmético: la cuenta sigue mostrando precio y descuento.
       }
     }
+    const imageUrlByItemId = await this.signLineImages(order?.order_items ?? []);
     return {
       ...rest,
       table: session.table
@@ -3580,6 +3598,7 @@ export class TableSessionsService {
               product_variant_id: it.product_variant_id,
               variant_label: this.variantLabelFor(it),
               product_name: it.product_name,
+              image_url: imageUrlByItemId.get(it.id) ?? null,
               quantity: it.quantity,
               unit_price: it.unit_price,
               total_price: it.total_price,
@@ -3626,6 +3645,37 @@ export class TableSessionsService {
           }
         : undefined,
     };
+  }
+
+  /**
+   * QUI-1356 — foto firmada por línea. La base guarda la llave de S3; una foto
+   * repetida se firma una sola vez y, si falla, la línea sale sin foto.
+   */
+  private async signLineImages(
+    items: Array<{
+      id: number;
+      variant_image_url?: string | null;
+      products?: { product_images?: Array<{ image_url: string }> } | null;
+    }>,
+  ): Promise<Map<number, string>> {
+    const signedByKey = new Map<string, Promise<string | undefined>>();
+    const byItemId = new Map<number, string>();
+    await Promise.all(
+      items.map(async (it) => {
+        const key =
+          it.variant_image_url || it.products?.product_images?.[0]?.image_url;
+        if (!key || !this.s3Service) return;
+        if (!signedByKey.has(key)) {
+          signedByKey.set(
+            key,
+            this.s3Service.signUrl(key).catch(() => undefined),
+          );
+        }
+        const url = await signedByKey.get(key);
+        if (url) byItemId.set(it.id, url);
+      }),
+    );
+    return byItemId;
   }
 
   /**

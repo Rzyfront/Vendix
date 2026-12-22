@@ -3256,6 +3256,41 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledTimes(1);
     });
 
+    it('QUI-1356: findOne trae la foto firmada (variante o producto) sin consultar por línea; si falla, sale sin foto', async () => {
+      const signUrl = jest.fn((key: string) =>
+        key === 'rota.png' ? Promise.reject(new Error('S3')) : Promise.resolve(`https://cdn/${key}?firma`),
+      );
+      (service as any).s3Service = { signUrl };
+      const row = findOneRow();
+      const [base] = row.order.order_items;
+      const products = (key: string) => ({ product_images: [{ image_url: key }] });
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+        ...row,
+        order: {
+          ...row.order,
+          order_items: [
+            { ...base, id: 1, variant_image_url: 'variante.png', products: products('plato.png') },
+            { ...base, id: 2, products: products('plato.png') },
+            { ...base, id: 3, products: products('plato.png') },
+            { ...base, id: 4, products: { product_images: [] } },
+            { ...base, id: 5, products: products('rota.png') },
+          ],
+        },
+      });
+
+      const items = ((await service.findOne(83)).order as any).order_items;
+
+      expect(items.map((it: any) => it.image_url)).toEqual([
+        'https://cdn/variante.png?firma',
+        'https://cdn/plato.png?firma',
+        'https://cdn/plato.png?firma',
+        null,
+        null,
+      ]);
+      expect(signUrl).toHaveBeenCalledTimes(3);
+      expect(prismaMock.table_sessions.findFirst).toHaveBeenCalledTimes(1);
+    });
+
     it('QUI-1304: findOne proyecta la estación del ticket y la hora de la línea para «Mis entregas»', async () => {
       const createdAt = new Date('2026-12-19T12:05:00.000Z');
       const firedAt = new Date('2026-12-19T12:10:00.000Z');
