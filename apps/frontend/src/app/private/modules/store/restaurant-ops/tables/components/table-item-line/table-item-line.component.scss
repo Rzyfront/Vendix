@@ -398,14 +398,17 @@ p {
   }
 }
 
-/* Tabla: las mismas columnas que el encabezado. */
+/* Tabla: las mismas columnas que el encabezado, con el estado bajo el nombre. */
 @container (min-width: #{columns.$table}) {
   .line.has-controls:not(.is-inline) {
     @include columns.table(auto minmax(0, 1fr));
 
-    grid-template-rows: auto;
-    grid-template-areas: 'photo main status money actions';
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      'photo main money actions'
+      'photo status money actions';
     align-items: center;
+    row-gap: 0.25rem;
     padding-block: 0.875rem;
 
     .line__controls {
@@ -416,9 +419,15 @@ p {
       align-self: start;
     }
 
+    .line__main {
+      align-self: end;
+    }
+
     .line__status {
+      flex-flow: row wrap;
       align-items: center;
-      text-align: center;
+      align-self: start;
+      column-gap: 0.5rem;
     }
   }
 
@@ -429,6 +438,26 @@ p {
 
   .line__status-icon {
     display: none;
+  }
+}
+
+/* El estado, en su propia columna. */
+@container (min-width: #{columns.$status}) {
+  .line.has-controls:not(.is-inline) {
+    @include columns.with-status(auto minmax(0, 1fr));
+
+    grid-template-rows: auto;
+    grid-template-areas: 'photo main status money actions';
+
+    .line__main,
+    .line__status {
+      align-self: center;
+    }
+
+    .line__status {
+      flex-flow: column nowrap;
+      text-align: center;
+    }
   }
 }
 

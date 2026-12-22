@@ -2,30 +2,38 @@
  * QUI-1356 — columnas de la lista de la mesa: Producto | Estado | Total |
  * Acciones. Las comparten el encabezado (table-item-groups) y cada línea
  * (table-item-line): solo «Producto» se estira, así todo cae en la misma x.
- * Los cortes miran el ancho de la lista, no la pantalla.
+ * Los cortes miran el ancho de la lista, no la pantalla. Entre `$table` y
+ * `$status` el estado va bajo el nombre: con su propia columna, el nombre
+ * quedaría en pocas letras.
  */
 $table: 40rem;
+$status: 50rem;
 $wide: 60rem;
 
 /* Botones de 32 px, como el «…» de la orden; donde se toca con el dedo, 44 reales. */
 $button: max(2rem, var(--ui-touch-min, 0px));
 $buttons-gap: 0.375rem;
 
-@mixin _tracks($product, $status, $total, $main-action) {
+/* `$product` incluye la columna de estado cuando la hay. */
+@mixin _tracks($product, $total, $main-action) {
   grid-template-columns:
-    $product $status $total
+    $product $total
     calc((#{$main-action} + 2 * #{$button} + 2 * #{$buttons-gap}) * var(--item-actions, 1));
 }
 
 @mixin table($product) {
-  @include _tracks($product, clamp(7.25rem, 16cqi, 9rem), 6rem, 5.25rem);
+  @include _tracks($product, 6rem, 5.25rem);
 
   column-gap: 0.625rem;
   padding-inline: 1.5rem;
 }
 
+@mixin with-status($product) {
+  @include table($product 9rem);
+}
+
 @mixin wide($product) {
-  @include _tracks($product, 11rem, 7rem, 9.5rem);
+  @include _tracks($product 11rem, 7rem, 9.5rem);
 
   column-gap: 1rem;
   padding-inline: 1.5rem;

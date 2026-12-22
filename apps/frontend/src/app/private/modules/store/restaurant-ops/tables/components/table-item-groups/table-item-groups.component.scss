@@ -129,7 +129,9 @@
     text-transform: uppercase;
   }
 
+  /* Aquí el estado va bajo el nombre: no tiene columna. */
   .head__center {
+    display: none;
     text-align: center;
   }
 
@@ -139,6 +141,16 @@
 
   .group__header {
     padding-inline: 1.5rem;
+  }
+}
+
+@container (min-width: #{columns.$status}) {
+  .head {
+    @include columns.with-status(minmax(0, 1fr));
+  }
+
+  .head__center {
+    display: block;
   }
 }
 

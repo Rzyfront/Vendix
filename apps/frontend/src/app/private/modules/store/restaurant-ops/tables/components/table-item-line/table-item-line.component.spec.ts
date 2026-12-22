@@ -64,6 +64,23 @@ describe('TableItemLineComponent (QUI-1346)', () => {
     expect(host().querySelector('.is-late')?.textContent).toContain('Se demora');
   });
 
+  it('el nombre conserva ancho para leerse en columnas de computador', () => {
+    render({
+      line: { lead: '2×', name: 'Hamburguesa doble con queso', total: 24000, status: { label: 'En preparación', variant: 'warning', icon: 'chef-hat', ticketNumber: 12, elapsed: '28 min' } },
+      noteEditable: true, action: { label: 'Enviar', labelRest: 'a cocina', icon: 'flame', tone: 'warning' }, remove: { ariaLabel: 'Eliminar' },
+    });
+    // Con el dedo los botones miden 44 px reales y le quitan ancho al nombre.
+    host().style.maxWidth = 'none';
+    for (const touch of ['0px', '44px']) {
+      host().style.setProperty('--ui-touch-min', touch);
+      for (const rem of [34, 39.9, 40, 44, 46, 49.9, 50, 55, 56, 59.9, 60, 70]) {
+        host().style.width = `${rem}rem`;
+        expect(host().offsetWidth).toBeCloseTo(rem * 16, -1);
+        expect(host().querySelector<HTMLElement>('.line__main')!.offsetWidth).withContext(`${rem}rem, táctil ${touch}`).toBeGreaterThanOrEqual(200);
+      }
+    }
+  });
+
   it('acción, nota y eliminar avisan cada una por su lado; con motivo no se puede eliminar', () => {
     const seen: string[] = [];
     const line = fixture.componentInstance;

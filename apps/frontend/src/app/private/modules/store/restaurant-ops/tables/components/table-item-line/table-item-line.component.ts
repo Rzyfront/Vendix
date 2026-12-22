@@ -47,7 +47,7 @@ export interface TableItemLineView {
 /** La única acción principal de la línea. */
 export interface TableItemLineAction {
   label: string;
-  /** Resto del rótulo («a cocina»): se omite solo en celulares muy angostos. */
+  /** Resto del rótulo («a cocina»): se omite cuando la lista no tiene el ancho completo. */
   labelRest?: string;
   icon: string;
   tone: 'strong' | 'warning' | 'quiet';
@@ -69,10 +69,9 @@ export interface TableItemLineRemove {
  * divididas y agregar productos. Solo presentación: quien la usa decide qué
  * acciones hay y qué hace cada una.
  *
- * Los botones son nativos y no `app-button` porque se ven de 36 px y se tocan
- * en 44: la zona extra es un `::after` que `app-button` recorta
- * (`overflow-hidden`). `data-ui-dense` evita que el mínimo táctil global los
- * agrande y devuelva el alto que la línea ahorra.
+ * Los botones son nativos y no `app-button` porque su tamaño (32 px; 44 donde
+ * se toca con el dedo) sale de `_columns.scss`, igual que el ancho de la columna
+ * de acciones. `data-ui-dense` los deja fuera del mínimo táctil global.
  */
 @Component({
   selector: 'app-table-item-line',

@@ -1186,8 +1186,10 @@ export class TableSessionPageComponent implements OnInit {
       needsKitchen: this.needsKitchen(item),
       kitchenStatus: this.kitchenStatusFor(item),
     });
-    // Cocina lo canceló pero sigue en la cuenta: no se esconde en «Cancelados».
-    if (phase === 'cancelled' && !item.cancelled_at) return 'in_kitchen';
+    // Cocina lo canceló pero sigue en la cuenta (se prepare o no): no se esconde
+    // en «Cancelados» ni se anuncia como listo.
+    const open = !item.cancelled_at && !this.isDelivered(item);
+    if (open && this.kitchenStatusFor(item) === 'cancelled') return 'in_kitchen';
     // Consumido al enviar y sin ticket a la vista: ya no se puede enviar.
     if (phase === 'to_fire' && this.isItemFired(item)) return 'in_kitchen';
     return phase;

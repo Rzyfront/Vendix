@@ -178,7 +178,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       await expect(service.confirmWompiTablePayment(TOKEN, 8)).resolves.toMatchObject({ state: 'succeeded' });
       expect(apply).toHaveBeenCalledWith(txn);
       expect(prismaMock.payments.update).not.toHaveBeenCalled();
-      expect(sseService.push).toHaveBeenCalledTimes(1);
+      // Las pantallas las avisa el evento del webhook, una sola vez.
+      expect(sseService.push).not.toHaveBeenCalled();
       expect(notificationsService.createAndBroadcast).toHaveBeenCalledTimes(1);
     });
 
@@ -467,6 +468,53 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     it('un intento rechazado en Wompi no estorba', async () => {
       arrange(60000, [opened], [{ id: 'w', status: 'DECLINED', amount_in_cents: 5000000 }]);
       await expect(pay()).resolves.toMatchObject({ payment_id: 9 });
+    });
+  });
+
+  describe('QUI-1343: el comensal no paga dos veces aunque total_paid esté desactualizado', () => {
+    const TOTAL = 60000;
+    const arrange = (order: Record<string, unknown>) => {
+      jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
+        store_id: STORE_ID, table: { id: TABLE_ID, name: 'M5' }, session: { id: SESSION_ID, order_id: ORDER_ID },
+      });
+      jest.spyOn(service as any, 'getQrSettings').mockResolvedValue({ enable_table_checkout: true });
+      prismaMock.orders.findFirst.mockResolvedValue({
+        id: ORDER_ID, grand_total: TOTAL, total_paid: 0, currency: 'COP', payment_form: '1',
+        active_financial_split_id: null, payments: [], ...order,
+      });
+      (service as any).storePaymentMethodsService = {
+        findOne: jest.fn().mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type: 'cash' } }),
+      };
+      prismaMock.payments = { create: jest.fn().mockResolvedValue({ id: 9 }) };
+      prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
+      tableSessionsService.findOne = jest.fn().mockResolvedValue({ order: { grand_total: TOTAL } });
+    };
+    const pay = () => service.payTable(TOKEN, { store_payment_method_id: 1 } as any);
+    const voided = { state: 'cancelled', amount: TOTAL };
+
+    it('cobro anulado y luego pago completo en línea: cuenta en $0 y otro pago rechazado', async () => {
+      arrange({ payments: [voided, { state: 'succeeded', amount: TOTAL }] });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: TOTAL, balance_due: 0 });
+      await expect(pay()).rejects.toMatchObject({ errorCode: 'PAY_INVALID_AMOUNT_001' });
+      expect(prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('cobro anulado sin otro pago: puede pagar el total', async () => {
+      arrange({ payments: [voided] });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
+      await pay();
+      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+    });
+
+    it('pago parcial en línea: solo puede pagar lo que falta', async () => {
+      arrange({ payments: [{ state: 'succeeded', amount: 50000 }] });
+      await pay();
+      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(10000);
+    });
+
+    it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
+      arrange({ payment_form: '2', total_paid: 20000 });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
     });
   });
 

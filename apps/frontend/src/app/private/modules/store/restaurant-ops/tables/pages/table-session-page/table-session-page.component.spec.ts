@@ -315,6 +315,10 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(line.phase).toBe('in_kitchen');
       expect(line.view.status?.label).toBe('Cancelado en cocina');
       expect(line.action).toBeNull();
+      // Tampoco se anuncia como listo si es un producto que no se prepara; entregarlo sigue la regla de siempre.
+      const drink = lineOf({ ...kitchenItem(10, 'cancelled'), item_type: 'physical' });
+      expect(drink.phase).toBe('in_kitchen');
+      expect(drink.action?.tone).not.toBe('strong');
     });
 
     it('una sola acción: enviar si falta, entregar en fuerte si está listo, ninguna si KDS aún lo prepara', () => {
