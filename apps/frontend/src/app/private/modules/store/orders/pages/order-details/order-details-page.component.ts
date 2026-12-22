@@ -4380,7 +4380,7 @@ export class OrderDetailsPageComponent {
    * kitchen pending, finish blocked, …) still arrive wrapped as a 409
    * `ORD_FLOW_PAYMENT_FAILED_001` with the typed cause in `details.cause_code`.
    */
-  private readonly MULTI_TENDER_COPY: Record<string, string> = {
+  private static readonly MULTI_TENDER_COPY: Record<string, string> = {
     PAY_MULTI_TENDER_SUM_MISMATCH:
       'La suma de los métodos no coincide con el total a cobrar. Revisa los montos.',
     PAY_MULTI_TENDER_METHOD_NOT_ALLOWED:
@@ -4392,14 +4392,15 @@ export class OrderDetailsPageComponent {
   };
 
   /** QUI-1287 — el abono admite todos los métodos: el texto de contado no aplica. */
-  private readonly ABONO_COPY: Record<string, string> = {
-    ...this.MULTI_TENDER_COPY,
+  private static readonly ABONO_COPY: Record<string, string> = {
+    ...OrderDetailsPageComponent.MULTI_TENDER_COPY,
     PAY_CREDIT_EXCEEDS_BALANCE:
       'El abono supera el saldo disponible. Actualiza la orden y revisa los montos.',
     PAY_CREDIT_IDEMPOTENCY_CONFLICT:
       'Este abono ya se registró. Actualiza la orden antes de volver a abonar.',
-    PAY_MULTI_TENDER_METHOD_NOT_ALLOWED:
-      'Uno de los métodos del abono no está disponible. No se registró ningún pago.',
+    // Vacío a propósito: el servidor explica el motivo exacto (Wallet inactiva,
+    // «Contra entrega», datos del pago en línea…) y ese es el texto que se ve.
+    PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
   };
 
   private normalizeOrderPayload(raw: any): Order {
@@ -4652,7 +4653,9 @@ export class OrderDetailsPageComponent {
           typeof causeDetails?.cause_code === 'string'
             ? causeDetails.cause_code
             : '';
-        const copy = isCredit ? this.ABONO_COPY : this.MULTI_TENDER_COPY;
+        const copy = isCredit
+          ? OrderDetailsPageComponent.ABONO_COPY
+          : OrderDetailsPageComponent.MULTI_TENDER_COPY;
         const code = copy[surface] ? surface : cause;
         const message =
           (code && copy[code]) ||

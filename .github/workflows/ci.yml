@@ -845,6 +845,7 @@ jobs:
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
+          src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-dish.spec.ts
           src/domains/store/orders/order-flow/services/refund-write-off-reserved-stock.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts

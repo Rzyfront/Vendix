@@ -35,8 +35,6 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       discardingPaymentId: signal<number | null>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
-      MULTI_TENDER_COPY: {},
-      ABONO_COPY: { PAY_CREDIT_EXCEEDS_BALANCE: 'El abono supera el saldo disponible.' },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
       toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
@@ -109,6 +107,16 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(key()).toBe(first);
     self.onPaymentSubmitted({ ...combined, amount: 80000 });
     expect(key()).not.toBe(first);
+  });
+
+  it('un método rechazado muestra el motivo que dio el servidor', () => {
+    const message = 'El cliente no tiene una Wallet activa en esta tienda. No se registró ningún pago.';
+    const error_code = 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED';
+    const self = page(
+      throwError(() => ({ errorCode: error_code, cause: { error: { error_code, message } } })),
+    );
+    self.onPaymentSubmitted(combined);
+    expect(self.toastService.error).toHaveBeenCalledOnceWith(message);
   });
 
   it('el cobro de contado no lleva clave de abono ni datos en línea', () => {
