@@ -1652,6 +1652,8 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
+  /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
+  gateway_response?: { manual_payout_required?: boolean } | null;
   processed_at?: string;
   created_at: string;
   refund_items: RefundItemRecord[];

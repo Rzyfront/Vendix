@@ -3945,6 +3945,7 @@ export class AutoEntryService {
       'inventory.adjusted': 'auto_inventory',
       'credit_sale.created': 'auto_invoice', // Uses auto_invoice type (revenue recognition without payment)
       installment_payment: 'auto_installment_payment',
+      'installment_payment.unapplied': 'auto_installment_payment',
       'layaway.payment': 'auto_payment',
       'layaway.completed': 'auto_payment',
       'lodging.folio_payment': 'auto_payment',
@@ -6730,6 +6731,9 @@ export class AutoEntryService {
    * pago es no-op silencioso vía su propio guard — igual reforzado aquí con
    * un chequeo explícito para no depender solo de esa red de seguridad.
    *
+   * QUI-1287 — el abono de una venta a crédito (y su cuota inicial) se asienta
+   * como `installment_payment`: si no hay `payment.received`, se revierte ese.
+   *
    * Idempotente y NUNCA lanza hacia el listener: si el pago nunca se asentó
    * (contabilidad inactiva, mapping faltante, etc. — no hay asiento
    * `payment.received` que reversar) o ya fue revertido, solo deja un log
@@ -6744,10 +6748,10 @@ export class AutoEntryService {
     user_id?: number;
   }) {
     const db = this.prisma.withoutScope();
-    const original = await db.accounting_entries.findFirst({
+    const findPosted = (source_type: string) => db.accounting_entries.findFirst({
       where: {
         organization_id: data.organization_id,
-        source_type: 'payment.received',
+        source_type,
         source_id: data.payment_id,
         status: 'posted',
       },
@@ -6767,11 +6771,14 @@ export class AutoEntryService {
         },
       },
     });
+    const original =
+      (await findPosted('payment.received')) ??
+      (await findPosted('installment_payment'));
 
     if (!original) {
       this.logger.debug(
         `Skipping payment.voided reversal for payment #${data.payment_id}: ` +
-          `no hay asiento posteado 'payment.received' para ese pago (contabilidad ` +
+          `no hay asiento posteado de ese pago (contabilidad ` +
           `inactiva al momento del cobro, o el pago nunca se asentó)`,
       );
       return null;
@@ -9953,6 +9960,64 @@ export class AutoEntryService {
         `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
       lines,
       user_id: data.user_id,
+    });
+  }
+
+  /**
+   * QUI-1287 — sobrante «Por conciliar» de un abono en línea: la pasarela
+   * recibió más de lo que se debía. DR la misma cuenta del medio de pago que usa
+   * el abono → CR Anticipos de Clientes (saldo a favor). No es ingreso ni baja
+   * cartera. `source_id` = el pago, que solo se aprueba una vez.
+   */
+  async onInstallmentPaymentUnapplied(data: {
+    payment_id: number;
+    amount: number;
+    store_id: number;
+    organization_id: number;
+    store_payment_method_id?: number | null;
+    order_id: number;
+    order_number?: string | null;
+    customer?: AutoEntryThirdParty;
+  }) {
+    const spm = data.store_payment_method_id
+      ? await this.prisma.store_payment_methods.findUnique({
+          where: { id: data.store_payment_method_id },
+          include: { system_payment_method: { select: { name: true } } },
+        })
+      : null;
+    const description = `Saldo a favor del cliente - Pago en línea de la orden ${data.order_number ?? `#${data.order_id}`}`;
+    const lines = await Promise.all([
+      this.resolveAccountLine(
+        data.organization_id,
+        this.resolveCashBankKey(spm?.system_payment_method?.name ?? 'wompi', {
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source_type: 'installment_payment.unapplied',
+          source_id: data.payment_id,
+        }),
+        description,
+        data.amount,
+        0,
+        data.store_id,
+        data.customer,
+      ),
+      this.resolveAccountLine(
+        data.organization_id,
+        'wallet.topup.customer_advance',
+        description,
+        0,
+        data.amount,
+        data.store_id,
+        data.customer,
+      ),
+    ]);
+    return this.createAutoEntry({
+      source_type: 'installment_payment.unapplied',
+      source_id: data.payment_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description,
+      lines,
     });
   }
 

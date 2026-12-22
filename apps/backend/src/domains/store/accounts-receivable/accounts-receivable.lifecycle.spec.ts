@@ -38,7 +38,7 @@ function setup() {
     order_installments: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     agreement_installments: { findFirst: jest.fn().mockResolvedValue(null) },
     ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
-    payments: { findMany: jest.fn().mockResolvedValue([]) },
+    payments: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     $executeRawUnsafe: jest.fn().mockResolvedValue(0),
   };
   const prisma = {
@@ -143,5 +143,30 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     expect(tx.accounts_receivable.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ paid_amount: 20, balance: 80, status: 'partial' }),
     }));
+  });
+
+  it('QUI-1287: el aviso de un pago ya anulado no baja la cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'delivered' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.payments.findFirst.mockResolvedValue({ state: 'cancelled' });
+    await expect(service.registerPayment(55, { amount: 40, payment_id: 9 }, 1)).rejects.toThrow('ya fue anulado');
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1287: castigar usa el saldo releído con la orden bloqueada', async () => {
+    const { service, tx } = setup();
+    const emit = (service as any).event_emitter.emit as jest.Mock;
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'delivered' });
+    // Un abono de 40 entró mientras se esperaba el bloqueo.
+    tx.accounts_receivable.findFirst.mockResolvedValue({ ...creditAr, paid_amount: 40, balance: 60, status: 'partial' });
+    await service.writeOff(55, 1);
+    expect(emit).toHaveBeenCalledWith('ar.written_off', expect.objectContaining({ amount: 60 }));
+
+    emit.mockClear();
+    tx.accounts_receivable.findFirst.mockResolvedValue({ ...creditAr, balance: 0, status: 'paid' });
+    await expect(service.writeOff(55, 1)).rejects.toThrow('ya pagada');
+    expect(emit).not.toHaveBeenCalled();
   });
 });

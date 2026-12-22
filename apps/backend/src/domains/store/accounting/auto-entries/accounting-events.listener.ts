@@ -417,14 +417,13 @@ export class AccountingEventsListener {
     reason: 'payment_cancelled';
   }) {
     try {
-      if (
-        !(await this.isFlowEnabled(
-          event.store_id,
-          'payments',
-          event.organization_id,
-        ))
-      )
-        return;
+      // El abono a crédito se asienta bajo `installments` y la cuota inicial bajo
+      // `credit_sales`: basta que uno esté activo para que exista un asiento.
+      let enabled = false;
+      for (const flow of ['payments', 'installments', 'credit_sales']) {
+        enabled ||= await this.isFlowEnabled(event.store_id, flow, event.organization_id);
+      }
+      if (!enabled) return;
       await this.auto_entry_service.onPaymentVoided({
         payment_id: event.payment_id,
         organization_id: event.organization_id,
@@ -1969,6 +1968,43 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for installment_payment.received - Credit ${event.credit_number}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1287 — lo que Wompi recibió de más queda como saldo a favor del cliente. */
+  @OnEvent('credit.online_payment_unapplied')
+  async handleCreditOnlinePaymentUnapplied(event: {
+    store_id: number;
+    organization_id?: number | null;
+    order_id: number;
+    order_number: string | null;
+    payment_id: number;
+    unapplied_amount: number;
+    store_payment_method_id?: number | null;
+    customer_id?: number | null;
+  }) {
+    try {
+      if (!(Number(event.unapplied_amount) > 0)) return;
+      const organization_id =
+        event.organization_id || (await this.resolveOrgId(event.store_id));
+      if (!(await this.isFlowEnabled(event.store_id, 'installments', organization_id))) return;
+      await this.auto_entry_service.onInstallmentPaymentUnapplied({
+        payment_id: event.payment_id,
+        amount: Number(event.unapplied_amount),
+        store_id: event.store_id,
+        organization_id,
+        store_payment_method_id: event.store_payment_method_id,
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...(event.customer_id
+          ? { customer: { id: event.customer_id, type: 'customer' as const } }
+          : {}),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for credit.online_payment_unapplied #${event.payment_id}: ${error.message}`,
         error.stack,
       );
     }

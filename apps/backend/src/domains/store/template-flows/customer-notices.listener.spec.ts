@@ -97,6 +97,22 @@ describe('CustomerNoticesListener · pedidos y pagos', () => {
     expect(call.notice.lines.join(' ')).toContain('ORD-31');
   });
 
+  it.each([
+    [true, 'Tu pago en línea venció', 'venció sin confirmarse'],
+    [undefined, 'No pudimos procesar tu pago', 'no se pudo completar'],
+  ])('abono a crédito (vencido: %s): aclara que solo es la parte en línea, con su monto', async (expired, title, text) => {
+    const { listener, notices } = build();
+    await listener.onPaymentFailed({
+      store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 30000, customer_id: 5,
+      credit_online_leg: true, expired,
+    });
+    const { notice } = lastCall(notices);
+    expect(notice.title).toBe(title);
+    expect(notice.lines[0]).toMatch(/El pago en línea de .*30[.,]000.* de tu pedido ORD-31/);
+    expect(notice.lines[0]).toContain(text);
+    expect(notice.lines[0]).toContain('Si hiciste otros abonos, siguen registrados.');
+  });
+
   it('payment.failed sin cliente no envía nada', async () => {
     const { listener, notices } = build();
     await listener.onPaymentFailed({ store_id: STORE, order_id: 31, order_number: 'ORD-31', payment_id: 8, amount: 1, reason: 'x', customer_id: null });

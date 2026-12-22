@@ -6286,7 +6286,12 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       // Venta de 59,50 con 20 abonados en Cuentas por Cobrar y 10 en efectivo.
       const order = deliveredOrder(
         [directCashPayment({ amount: new Prisma.Decimal('10') })],
-        { state, payment_form: '2', total_paid: new Prisma.Decimal('30') },
+        {
+          state,
+          payment_form: '2',
+          total_paid: new Prisma.Decimal('30'),
+          remaining_balance: new Prisma.Decimal('29.5'),
+        },
       );
       jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
       prismaMock.$queryRaw = jest
@@ -6297,6 +6302,11 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
         { amount: new Prisma.Decimal('15') },
         { amount: new Prisma.Decimal('5') },
       ]);
+      prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]) };
+      prismaMock.accounts_receivable = {
+        ...prismaMock.accounts_receivable,
+        findMany: jest.fn().mockResolvedValue([]),
+      };
 
       await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
 
