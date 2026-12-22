@@ -79,6 +79,68 @@ export function readCreditOnlineLeg(
   };
 }
 
+/** `gateway_event.source` del pago en línea que el personal descartó a mano. */
+export const CREDIT_DISCARD_SOURCE = 'manual_discard';
+/** Marca en `gateway_response`: la conciliación lo sigue consultando 24 h. */
+export const CREDIT_DISCARDED_KEY = 'discarded_by_staff';
+
+/**
+ * Medios en los que Wompi publica la página del banco (o el QR) DESPUÉS de crear
+ * la transacción: hay que volver a consultarla hasta que aparezca.
+ */
+const LATE_NEXT_STEP_TYPES: ReadonlySet<string> = new Set([
+  'PSE',
+  'BANCOLOMBIA_TRANSFER',
+  'BANCOLOMBIA_QR',
+  'BANCOLOMBIA_BNPL',
+  'SU_PLUS',
+  'DAVIPLATA',
+  'PCOL',
+]);
+
+export interface CreditOnlineNextStep {
+  type: 'redirect' | 'await';
+  url: string | null;
+  qr_image: string | null;
+  /** Wompi todavía no publica la página del banco o el QR. */
+  preparing: boolean;
+}
+
+/**
+ * Qué le falta al cliente para pagar, leído de la transacción de Wompi. Nunca
+ * usa `redirect_url`: esa es la dirección de RETORNO al comercio, no el banco.
+ */
+export function readCreditOnlineNextStep(transaction: unknown): CreditOnlineNextStep {
+  const txn = asRecord(transaction);
+  const method = asRecord(txn.payment_method);
+  const extra = asRecord(method.extra);
+  const url =
+    [extra.async_payment_url, extra.url].find(
+      (value): value is string =>
+        typeof value === 'string' && /^https?:\/\//i.test(value),
+    ) ?? null;
+  const qr_image =
+    typeof extra.qr_image === 'string' && extra.qr_image ? extra.qr_image : null;
+  const type = String(txn.payment_method_type ?? method.type ?? '');
+  return {
+    type: url ? 'redirect' : 'await',
+    url,
+    qr_image,
+    preparing: !url && !qr_image && LATE_NEXT_STEP_TYPES.has(type),
+  };
+}
+
+/** Parte de un pago en línea aprobado que no cupo en el saldo (por conciliar). */
+export function creditUnappliedAmount(
+  payment: { amount?: unknown; gateway_response?: unknown } | null | undefined,
+): number {
+  const response = asRecord(payment?.gateway_response);
+  if (response.reconciliation_required !== true) return 0;
+  return fromCents(
+    Math.max(toCents(payment?.amount) - toCents(response.applied_amount), 0),
+  );
+}
+
 /** Saldo (en centavos) reservado por abonos en línea que aún no se confirman. */
 export function pendingCreditOnlineCents(
   payments:

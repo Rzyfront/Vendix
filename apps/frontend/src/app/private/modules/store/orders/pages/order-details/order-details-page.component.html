@@ -3820,17 +3820,42 @@
                             class="block text-xs font-semibold text-primary underline"
                             >Abrir la página del banco</a
                           >
+                        } @else if (nextStep.preparing) {
+                          <p class="text-[11px] text-text-secondary">
+                            El banco aún prepara su página de pago. Toca «Verificar pago» en unos
+                            segundos.
+                          </p>
                         }
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          [loading]="verifyingPaymentId() === payment.id"
-                          [disabled]="verifyingPaymentId() !== null"
-                          (clicked)="verifyOnlineAbono(payment.id)"
-                        >
-                          Verificar pago
-                        </app-button>
+                        <div class="flex flex-wrap gap-2">
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            [loading]="verifyingPaymentId() === payment.id"
+                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
+                            (clicked)="verifyOnlineAbono(payment.id)"
+                          >
+                            Verificar pago
+                          </app-button>
+                          <app-button
+                            variant="outline-danger"
+                            size="xsm"
+                            [loading]="discardingPaymentId() === payment.id"
+                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
+                            (clicked)="discardOnlineAbono(payment)"
+                          >
+                            Descartar
+                          </app-button>
+                        </div>
                       </div>
+                    }
+                    @if (onlineAbonoUnapplied(payment); as unapplied) {
+                      <p
+                        class="mt-1 text-[11px] font-semibold text-warning"
+                        role="status"
+                        data-testid="online-abono-unapplied"
+                      >
+                        Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
+                      </p>
                     }
                     @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
                       <div class="mt-2 space-y-2">

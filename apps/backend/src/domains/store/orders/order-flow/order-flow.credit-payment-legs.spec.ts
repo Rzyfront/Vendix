@@ -344,6 +344,40 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       await expect(h.pay(combined([leg(CASH, 50000), leg(TRANSFER, 30000)]))).resolves.toMatchObject({ finished: true });
     });
 
+    it('PSE sin página del banco: nunca ofrece la dirección de retorno', async () => {
+      const h = build();
+      const back = 'https://tienda.example/admin/orders/1';
+      h.gateway.processReservedCreditPayment.mockResolvedValue({
+        success: true, status: 'pending', transactionId: 'w-1',
+        nextAction: { type: 'redirect', url: back },
+        gatewayResponse: {
+          id: 'w-1', status: 'PENDING', payment_method_type: 'PSE', redirect_url: back,
+          payment_method: { type: 'PSE', extra: {} },
+        },
+      });
+      const result = await h.pay(dto);
+      expect(result.online_payment.next_action).toEqual({
+        type: 'await', url: null, qr_image: null, preparing: true,
+      });
+    });
+
+    it('descartado: libera el cupo sin avisar un rechazo; si luego se paga, se aplica', async () => {
+      const h = build();
+      await h.pay(dto);
+      await h.settle('failed', 502, { source: 'manual_discard', discarded_by_user_id: 33 });
+      expect(h.db().payments[1]).toMatchObject({
+        state: 'failed', gateway_response: { discarded_by_staff: true },
+      });
+      expect(h.events('payment.failed')).toEqual([]);
+      await h.pay({ store_payment_method_id: CASH, amount: 60000 });
+      const late = await h.settle('succeeded', 502);
+      expect(late.reconciliationRequired).toBe(true);
+      expect(h.db().order.remaining_balance).toBe(0);
+      expect(h.events('credit.online_payment_unapplied')).toEqual([
+        expect.objectContaining({ payment_id: 502, amount: 30000, unapplied_amount: 10000 }),
+      ]);
+    });
+
     it('vencido y luego aprobado: el dinero igual se aplica', async () => {
       const h = build();
       await h.pay(dto);

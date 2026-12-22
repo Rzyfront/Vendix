@@ -51,6 +51,17 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ order_id: 12, payment_id: 77, route: '/admin/orders/sales/12' }));
   });
 
+  it('credit.online_payment_unapplied -> late payment notice with the money left to reconcile', async () => {
+    const n = make();
+    await n.listener.handleCreditOnlinePaymentUnapplied({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, amount: 30000, unapplied_amount: 20000,
+    });
+    const [store, type, title, body, data] = call(n);
+    expect([store, type, title]).toEqual([3, 'payment_received', 'Pago en línea por conciliar']);
+    expect(body).toContain('$20.000 no se aplicó');
+    expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', payment_id: 77 }));
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });

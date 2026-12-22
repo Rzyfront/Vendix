@@ -11,6 +11,7 @@ import {
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 import {
+  CREDIT_DISCARDED_KEY,
   CREDIT_ONLINE_LEG_KEY,
   readCreditOnlineLeg,
 } from '../utils/credit-payment-legs.util';
@@ -146,11 +147,20 @@ export class WompiReconciliationService {
     // (webhook flow does the exact same thing).
     const stalePayments = await this.prisma.withoutScope().payments.findMany({
       where: {
-        state: 'pending',
         created_at: { lt: minAgeCutoff },
         OR: [
-          { created_at: { gt: maxAgeCutoff } },
-          { gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true } },
+          { state: 'pending', created_at: { gt: maxAgeCutoff } },
+          {
+            state: 'pending',
+            gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
+          },
+          // Discarded by the staff: the customer may still pay it, so a missed
+          // webhook must not lose that money.
+          {
+            state: 'failed',
+            created_at: { gt: maxAgeCutoff },
+            gateway_response: { path: [CREDIT_DISCARDED_KEY], equals: true },
+          },
         ],
         store_payment_method: {
           system_payment_method: { type: 'wompi' },
@@ -221,7 +231,7 @@ export class WompiReconciliationService {
     outcome: ReconcileOutcome,
     now: number,
   ): Promise<boolean> {
-    if (!readCreditOnlineLeg(payment)) return false;
+    if (payment.state !== 'pending' || !readCreditOnlineLeg(payment)) return false;
     const age = now - new Date(payment.created_at).getTime();
     const limit =
       outcome === 'not_found'

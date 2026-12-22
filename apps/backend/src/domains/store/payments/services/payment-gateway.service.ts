@@ -19,6 +19,7 @@ import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { PaymentValidatorService } from './payment-validator.service';
 import { PaymentError, PaymentErrorCodes } from '../utils';
 import { BasePaymentProcessor } from '../interfaces/base-processor.interface';
+import type { WompiProcessor } from '../processors/wompi/wompi.processor';
 import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/errors';
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
@@ -360,8 +361,8 @@ export class PaymentGatewayService {
     if (!wompiConfig?.public_key || !wompiConfig?.private_key) {
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, 'Wompi no está configurado para esta tienda');
     }
-    const processor = this.getProcessor('wompi');
-    const result = await processor.processPayment({
+    const processor = this.getProcessor('wompi') as WompiProcessor;
+    const data: PaymentData = {
       orderId: payment.order_id,
       customerId: payment.orders.customer_id ?? undefined,
       amount: Number(payment.amount),
@@ -377,21 +378,26 @@ export class PaymentGatewayService {
         wompiConfig,
       },
       returnUrl: input.return_url,
-    });
+    };
     // El aviso de Wompi puede ganar mientras la llamada está en vuelo: solo se
     // anota la transacción si el pago sigue pendiente; nunca se cambia su estado.
-    await this.prisma.payments.updateMany({
-      where: { id: payment.id, state: 'pending', gateway_reference: reference },
-      data: {
-        ...(result.transactionId ? { transaction_id: result.transactionId } : {}),
-        gateway_response: {
-          ...(payment.gateway_response as Record<string, any>),
-          provider_response: result.gatewayResponse ?? null,
-          nextAction: result.nextAction ?? null,
+    const saveTransaction = (current: PaymentResult) =>
+      this.prisma.payments.updateMany({
+        where: { id: payment.id, state: 'pending', gateway_reference: reference },
+        data: {
+          ...(current.transactionId ? { transaction_id: current.transactionId } : {}),
+          gateway_response: {
+            ...(payment.gateway_response as Record<string, any>),
+            provider_response: current.gatewayResponse ?? null,
+          },
+          updated_at: new Date(),
         },
-        updated_at: new Date(),
-      },
-    });
+      });
+    const initial = await processor.processPayment(data);
+    // Se guarda antes de esperar al banco: la transacción ya existe en Wompi.
+    await saveTransaction(initial);
+    const result = await processor.waitForNextStep(initial, data);
+    if (result !== initial) await saveTransaction(result);
     return { ...result, gatewayReference: reference! };
   }
 

@@ -32,16 +32,19 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       showPayModal: signal(true),
       payModalError: signal<unknown>(null),
       verifyingPaymentId: signal<number | null>(null),
+      discardingPaymentId: signal<number | null>(null),
+      dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
       MULTI_TENDER_COPY: {},
       ABONO_COPY: { PAY_CREDIT_EXCEEDS_BALANCE: 'El abono supera el saldo disponible.' },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
-      toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info']),
+      toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
       loadData: jasmine.createSpy('loadData'),
       ordersService: {
         flowCreditPayment: jasmine.createSpy('flowCreditPayment').and.returnValue(response$),
         flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$),
+        discardOnlineAbono: jasmine.createSpy('discardOnlineAbono').and.returnValue(response$),
         verifyOnlineAbono: jasmine.createSpy('verifyOnlineAbono').and.returnValue(response$),
       },
     });
@@ -117,5 +120,54 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     approved.verifyOnlineAbono(8);
     expect(approved.ordersService.verifyOnlineAbono).toHaveBeenCalledOnceWith(8);
     expect(approved.loadData).toHaveBeenCalled();
+  });
+
+  it('«Verificar pago» trae la página del banco cuando PSE ya la entregó', () => {
+    const self = page(
+      of({ state: 'pending', next_action: { type: 'redirect', url: 'https://banco.example', qr_image: null } }),
+    );
+    self.verifyOnlineAbono(8);
+    expect(self.loadData).toHaveBeenCalled();
+    expect(self.toastService.info.calls.mostRecent().args[0]).toContain('Historial de Pagos');
+  });
+
+  it('un pago aprobado que no cupo en el saldo no se anuncia como aplicado', () => {
+    const self = page(of({ state: 'succeeded', unapplied_amount: 20000 }));
+    self.verifyOnlineAbono(8);
+    expect(self.toastService.success).not.toHaveBeenCalled();
+    expect(self.toastService.warning.calls.mostRecent().args[0]).toContain('$20000 no se aplicó');
+  });
+
+  describe('«Descartar»', () => {
+    const payment = { id: 8, amount: 50000 };
+
+    it('pide confirmación y libera el monto', async () => {
+      const self = page(of({ state: 'failed' }));
+      await self.discardOnlineAbono(payment);
+      expect(self.ordersService.discardOnlineAbono).toHaveBeenCalledOnceWith(8);
+      expect(self.toastService.success.calls.mostRecent().args[0]).toContain('$50000');
+      expect(self.loadData).toHaveBeenCalled();
+      expect(self.discardingPaymentId()).toBeNull();
+    });
+
+    it('sin confirmar no hace nada', async () => {
+      const self = page(of({ state: 'failed' }));
+      self.dialogService.confirm.and.resolveTo(false);
+      await self.discardOnlineAbono(payment);
+      expect(self.ordersService.discardOnlineAbono).not.toHaveBeenCalled();
+    });
+
+    it('si el cliente ya había pagado, informa que se aplicó', async () => {
+      const self = page(of({ state: 'succeeded', unapplied_amount: 0 }));
+      await self.discardOnlineAbono(payment);
+      expect(self.toastService.success.calls.mostRecent().args[0]).toContain('confirmado');
+    });
+
+    it('si Wompi no responde, dice que no se descartó', async () => {
+      const self = page(throwError(() => ({ errorCode: 'PAY_CREDIT_DISCARD_UNVERIFIED' })));
+      await self.discardOnlineAbono(payment);
+      expect(self.toastService.error.calls.mostRecent().args[0]).toContain('no se descartó');
+      expect(self.discardingPaymentId()).toBeNull();
+    });
   });
 });

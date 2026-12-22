@@ -88,8 +88,9 @@ export class PayOrderDto {
   seller_code?: string | null;
 
   /**
-   * Cobro multimétodo de contado: 2..5 tramos cuya suma debe ser igual al
-   * total a cobrar (`amountToCharge`). Sólo se acepta con
+   * Cobro multimétodo: 2..5 tramos. De contado, su suma debe ser igual al
+   * total a cobrar (`amountToCharge`); en un abono a crédito
+   * (`credit-payment`, QUI-1287) puede ser menor al saldo. Sólo se acepta con
    * `payment_type: 'direct'`. Si no llega, el cobro sigue el camino escalar de
    * siempre. Ver `normalizePaymentLegs`.
    */

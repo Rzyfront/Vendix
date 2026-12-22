@@ -1328,8 +1328,25 @@ export interface OnlineAbonoPayment {
   payment_id: number;
   amount: number;
   state: string;
-  next_action: { type: string; url: string | null; qr_image: string | null } | null;
+  next_action: OnlineAbonoNextAction | null;
   message?: string;
+}
+
+export interface OnlineAbonoNextAction {
+  type: string;
+  url: string | null;
+  qr_image: string | null;
+  /** El banco todavía no entrega su página de pago. */
+  preparing?: boolean;
+}
+
+/** Respuesta de «Verificar pago» y «Descartar» de un abono en línea. */
+export interface OnlineAbonoStatus {
+  state: string;
+  message?: string;
+  next_action?: OnlineAbonoNextAction | null;
+  /** Dinero que Wompi recibió y no cupo en el saldo. */
+  unapplied_amount?: number;
 }
 
 /**

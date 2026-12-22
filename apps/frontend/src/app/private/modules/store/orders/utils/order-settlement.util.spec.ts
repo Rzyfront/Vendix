@@ -1,6 +1,7 @@
 import {
   buildWithholdingDisplayLines,
   onlineAbonoNextStep,
+  onlineAbonoUnapplied,
   paymentSettledAmount,
   paymentWithheldAmount,
   summarizeOrderSettlement,
@@ -131,7 +132,36 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
     expect(step).toEqual({
       url: 'https://banco.example/pse',
       qrImage: 'data:image/svg+xml;base64,PHN2Zz4=',
+      preparing: false,
     });
-    expect(onlineAbonoNextStep(null)).toEqual({ url: null, qrImage: null });
+    expect(onlineAbonoNextStep(null)).toEqual({ url: null, qrImage: null, preparing: false });
+  });
+
+  it('PSE recién creado: no ofrece la dirección de retorno como página del banco', () => {
+    const step = onlineAbonoNextStep({
+      state: 'pending',
+      gateway_response: {
+        credit_payment_leg: true,
+        nextAction: { type: 'redirect', url: 'https://tienda.example/orden/5' },
+        provider_response: {
+          payment_method_type: 'PSE',
+          redirect_url: 'https://tienda.example/orden/5',
+          payment_method: { type: 'PSE', extra: {} },
+        },
+      },
+    } as never);
+    expect(step).toEqual({ url: null, qrImage: null, preparing: true });
+  });
+
+  it('muestra cuánto de un pago aprobado quedó por conciliar', () => {
+    const paid = (extra: Record<string, unknown>) => ({
+      state: 'succeeded',
+      amount: 30000,
+      gateway_response: { credit_payment_leg: true, ...extra },
+    });
+    expect(onlineAbonoUnapplied(paid({ applied_amount: 30000 }))).toBe(0);
+    expect(
+      onlineAbonoUnapplied(paid({ reconciliation_required: true, applied_amount: 10000 })),
+    ).toBe(20000);
   });
 });

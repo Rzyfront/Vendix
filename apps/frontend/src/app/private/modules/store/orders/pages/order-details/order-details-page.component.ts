@@ -159,6 +159,7 @@ import {
   OrderActionConfig,
   PayOrderDto,
   PayOrderResponse,
+  OnlineAbonoStatus,
   RefundRecord,
   RefundCoverageResult,
   RefundCoverageLine,
@@ -193,6 +194,7 @@ import {
   sumSettledPayments,
   isPendingOnlineAbono,
   onlineAbonoNextStep,
+  onlineAbonoUnapplied,
 } from '../../utils/order-settlement.util';
 
 /** Pagos ya asentados (sin reembolsos): base de «¿queda saldo por registrar?». */
@@ -4238,8 +4240,10 @@ export class OrderDetailsPageComponent {
   /** Clave del intento en curso; cambia cuando cambia lo que se va a cobrar. */
   private abonoAttempt: { content: string; key: string } | null = null;
   readonly verifyingPaymentId = signal<number | null>(null);
+  readonly discardingPaymentId = signal<number | null>(null);
   protected readonly isPendingOnlineAbono = isPendingOnlineAbono;
   protected readonly onlineAbonoNextStep = onlineAbonoNextStep;
+  protected readonly onlineAbonoUnapplied = onlineAbonoUnapplied;
 
   private abonoIdempotencyKey(dto: PayOrderDto): string {
     const content = JSON.stringify([this.orderId, dto]);
@@ -4265,7 +4269,9 @@ export class OrderDetailsPageComponent {
     const step =
       next?.url || next?.qr_image
         ? ' Complétalo desde el Historial de Pagos de esta orden.'
-        : '';
+        : next?.preparing
+          ? ' El banco aún prepara su página: toca «Verificar pago» en el Historial de Pagos en unos segundos.'
+          : '';
     this.toastService.info(
       `El pago en línea de ${amount} queda pendiente: el saldo baja cuando se confirme.${step}`,
     );
@@ -4273,30 +4279,93 @@ export class OrderDetailsPageComponent {
 
   /** «Verificar pago» de un abono en línea pendiente. */
   verifyOnlineAbono(paymentId: number): void {
-    if (this.verifyingPaymentId() !== null) return;
+    if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
     this.ordersService
       .verifyOnlineAbono(paymentId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ state }) => {
+        next: (status) => {
           this.verifyingPaymentId.set(null);
-          if (state === 'pending' || state === 'authorized') {
-            this.toastService.info('El pago en línea sigue sin confirmarse.');
-            return;
-          }
-          if (state === 'succeeded' || state === 'captured') {
-            this.toastService.success('Pago en línea confirmado. El saldo ya se actualizó.');
-          } else {
-            this.toastService.error('El pago en línea no se aprobó. El saldo no cambió.');
-          }
-          this.loadData();
+          this.onOnlineAbonoStatus(status);
         },
         error: () => {
           this.verifyingPaymentId.set(null);
           this.toastService.error('No se pudo verificar el pago. Intenta de nuevo.');
         },
       });
+  }
+
+  /** «Descartar» un abono en línea pendiente para volver a usar su monto. */
+  async discardOnlineAbono(payment: Payment): Promise<void> {
+    if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
+    const amount = this.currencyService.format(Number(payment.amount));
+    const confirmed = await this.dialogService.confirm({
+      title: '¿Descartar el pago en línea?',
+      message: `Los ${amount} vuelven a quedar disponibles para cobrarlos por otro medio. Hazlo solo si el cliente ya no va a pagar en línea: si aun así paga, el dinero se aplica al saldo que quede y lo que sobre queda por conciliar.`,
+      confirmText: 'Descartar pago',
+      cancelText: 'Volver',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
+    const paymentId = Number(payment.id);
+    this.discardingPaymentId.set(paymentId);
+    this.ordersService
+      .discardOnlineAbono(paymentId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (status) => {
+          this.discardingPaymentId.set(null);
+          if (status.state === 'failed') {
+            this.toastService.success(
+              `Pago en línea descartado. Los ${amount} vuelven a estar disponibles.`,
+            );
+            this.loadData();
+            return;
+          }
+          // Wompi ya lo había resuelto: se aplicó en vez de descartarse.
+          this.onOnlineAbonoStatus(status);
+        },
+        error: (err: { errorCode?: string | null }) => {
+          this.discardingPaymentId.set(null);
+          this.toastService.error(
+            err?.errorCode === 'PAY_CREDIT_DISCARD_UNVERIFIED'
+              ? 'Wompi no responde y no se sabe si el cliente ya pagó, así que no se descartó. Intenta de nuevo en unos minutos.'
+              : 'No se pudo descartar el pago. Actualiza la orden e intenta de nuevo.',
+          );
+        },
+      });
+  }
+
+  /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
+  private onOnlineAbonoStatus(status: OnlineAbonoStatus): void {
+    if (status.state === 'pending' || status.state === 'authorized') {
+      const next = status.next_action;
+      if (next?.url || next?.qr_image) {
+        this.toastService.info(
+          'El pago sigue pendiente. Complétalo desde el Historial de Pagos de esta orden.',
+        );
+        this.loadData();
+        return;
+      }
+      this.toastService.info(
+        next?.preparing
+          ? 'El banco todavía no entrega su página de pago. Verifica de nuevo en unos segundos.'
+          : 'El pago en línea sigue sin confirmarse.',
+      );
+      return;
+    }
+    const unapplied = status.unapplied_amount ?? 0;
+    if (status.state !== 'succeeded' && status.state !== 'captured') {
+      this.toastService.error('El pago en línea no se aprobó. El saldo no cambió.');
+    } else if (unapplied > 0) {
+      this.toastService.warning(
+        `Wompi recibió el pago, pero ${this.currencyService.format(unapplied)} no se aplicó al saldo y queda por conciliar.`,
+      );
+    } else {
+      this.toastService.success('Pago en línea confirmado. El saldo ya se actualizó.');
+    }
+    this.loadData();
   }
 
   /**

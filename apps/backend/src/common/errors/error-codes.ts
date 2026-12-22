@@ -868,6 +868,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The idempotency key was already used for a different credit payment',
   },
+  PAY_CREDIT_DISCARD_UNVERIFIED: {
+    code: 'PAY_CREDIT_DISCARD_UNVERIFIED',
+    httpStatus: 409,
+    devMessage:
+      'Wompi could not be asked about this online payment, so it was not discarded',
+  },
   // Fase 2 paso 5 (pos-draft-without-cash-session-plan) — carril "registrar
   // pago": el parcial (`dto.amount` < saldo) sólo se admite sobre una orden en
   // `pending_payment`. Sobre cualquier otro estado el operador debe cobrar el

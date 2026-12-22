@@ -1,3 +1,6 @@
+import { PaymentsService } from '../payments.service';
+import { WompiProcessor } from '../processors/wompi/wompi.processor';
+import { PaymentGatewayService } from './payment-gateway.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 import { WompiReconciliationService } from './wompi-reconciliation.service';
 
@@ -99,8 +102,173 @@ describe('Vencimiento del tramo en línea de un abono', () => {
     expect(webhook.expireCreditOnlinePayment).not.toHaveBeenCalled();
   });
 
+  it('uno descartado se sigue consultando: si Wompi lo aprobó se aplica, y nunca vence otra vez', async () => {
+    const discarded = {
+      state: 'failed',
+      gateway_response: { credit_payment_leg: true, discarded_by_staff: true },
+    };
+    const paid = await run(aged(2 * HOUR, discarded), async () => ({
+      data: [{ id: 'w-1', status: 'APPROVED', created_at: new Date() }],
+    }));
+    expect(paid.webhook.applyWompiTransaction).toHaveBeenCalledTimes(1);
+    const [query] = paid.findMany.mock.calls[0] as any[];
+    expect(query.where.OR).toContainEqual(expect.objectContaining({
+      state: 'failed', gateway_response: { path: ['discarded_by_staff'], equals: true },
+    }));
+
+    const unpaid = await run(aged(2 * HOUR, discarded), none);
+    expect(unpaid.webhook.expireCreditOnlinePayment).not.toHaveBeenCalled();
+  });
+
   it('los demás pagos Wompi no vencen aquí', async () => {
     const { webhook } = await run(aged(2 * HOUR, { gateway_response: { payment_type: 'online' } }), none);
     expect(webhook.expireCreditOnlinePayment).not.toHaveBeenCalled();
+  });
+});
+
+describe('Página del banco de un abono por PSE', () => {
+  const BACK = 'https://tienda.example/admin/orders/1';
+  const BANK = 'https://banco.example/pse';
+  const txn = (extra: Record<string, unknown> = {}, status = 'PENDING') => ({
+    id: 'w-1', status, payment_method_type: 'PSE', redirect_url: BACK,
+    payment_method: { type: 'PSE', extra },
+  });
+
+  describe('al crear el pago', () => {
+    const start = async (answers: Array<() => Promise<any>>) => {
+      const getTransaction = jest.fn(() => (answers.shift() ?? (async () => ({ data: txn() })))());
+      const processor = new WompiProcessor({ getClient: () => ({ getTransaction }) } as any, {} as any, {} as any);
+      jest.spyOn(processor, 'processPayment').mockResolvedValue({
+        success: true, status: 'pending', transactionId: 'w-1', gatewayResponse: txn(),
+        nextAction: { type: 'redirect', url: BACK },
+      } as any);
+      const wait = processor.waitForNextStep.bind(processor);
+      jest.spyOn(processor, 'waitForNextStep').mockImplementation((result, data) => wait(result, data, 60, 5));
+      const updateMany = jest.fn(async (_args: any) => ({ count: 1 }));
+      const payment = creditLeg({
+        orders: { currency: 'COP' },
+        store_payment_method: { system_payment_method: { type: 'wompi' } },
+      });
+      const gateway = new PaymentGatewayService(
+        { payments: { findFirst: jest.fn(async () => payment), updateMany } } as any,
+        {} as any, {} as any,
+        { decryptConfig: () => ({ public_key: 'pk', private_key: 'sk' }) } as any,
+      );
+      gateway.registerProcessor('wompi', processor);
+      const result = await gateway.processReservedCreditPayment(502, 4, {
+        wompi_payment_method: { type: 'PSE' }, return_url: BACK,
+      });
+      return { result, updateMany, getTransaction, saved: updateMany.mock.calls.at(-1)![0].data };
+    };
+
+    it('la respuesta inicial no la trae: consulta hasta obtenerla y la guarda', async () => {
+      const h = await start([
+        async () => ({ data: txn() }),
+        async () => { throw new Error('fetch failed'); },
+        async () => ({ data: txn({ async_payment_url: BANK }) }),
+      ]);
+      expect(h.getTransaction).toHaveBeenCalledTimes(3);
+      expect(h.updateMany).toHaveBeenCalledTimes(2);
+      expect(h.saved.gateway_response).toMatchObject({
+        credit_payment_leg: true,
+        provider_response: { payment_method: { extra: { async_payment_url: BANK } } },
+      });
+      expect(h.result.status).toBe('pending');
+    });
+
+    it('si el banco no la entrega a tiempo, el pago sigue pendiente', async () => {
+      const h = await start([]);
+      expect(h.result).toMatchObject({ status: 'pending', transactionId: 'w-1' });
+      expect(h.saved.gateway_response).not.toHaveProperty('nextAction');
+    });
+
+    it('si Wompi lo rechaza mientras se espera, devuelve el rechazo', async () => {
+      const h = await start([async () => ({ data: txn({}, 'DECLINED') })]);
+      expect(h.result).toMatchObject({ success: false, status: 'failed', transactionId: 'w-1' });
+    });
+
+    it('una consulta colgada no pasa del límite de tiempo', async () => {
+      const h = await start([() => new Promise(() => undefined)]);
+      expect(h.result.status).toBe('pending');
+      expect(h.getTransaction).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('«Verificar pago» y «Descartar»', () => {
+    const make = (lookup: () => Promise<any>, row: Record<string, unknown> = {}) => {
+      const payment: any = creditLeg({
+        transaction_id: 'w-1',
+        store_payment_method: { custom_config: {}, system_payment_method: { type: 'wompi' } },
+        orders: { stores: { id: 4 } },
+        ...row,
+      });
+      const service: any = Object.create(PaymentsService.prototype);
+      Object.assign(service, {
+        logger: { log: jest.fn(), warn: jest.fn() },
+        prisma: { payments: {
+          findUnique: jest.fn(async () => ({ ...payment })),
+          updateMany: jest.fn(async ({ data }: any) => { Object.assign(payment, data); return { count: 1 }; }),
+        } },
+        paymentEncryption: { decryptConfig: () => ({ public_key: 'pk', private_key: 'sk' }) },
+        wompiClientFactory: { getClient: () => ({ getTransaction: lookup, getTransactionsByReference: lookup }) },
+        webhookHandler: {
+          applyWompiTransaction: jest.fn(async (t: any) => {
+            if (t.status !== 'APPROVED') return null;
+            payment.state = 'succeeded';
+            payment.gateway_response = {
+              ...payment.gateway_response, reconciliation_required: true, applied_amount: 10000,
+            };
+            return 'succeeded';
+          }),
+          discardCreditOnlinePayment: jest.fn(async () => { payment.state = 'failed'; return true; }),
+        },
+        validateUserAccess: jest.fn(async () => undefined),
+      });
+      return { service, payment };
+    };
+
+    it('verificar guarda la página del banco mientras sigue pendiente', async () => {
+      const h = make(async () => ({ data: txn({ async_payment_url: BANK }) }));
+      const result = await h.service.confirmCreditWompiPayment(502, { id: 33 });
+      expect(result).toMatchObject({ state: 'pending', next_action: { url: BANK }, unapplied_amount: 0 });
+      expect(result).not.toHaveProperty('transaction');
+      expect(h.payment.gateway_response).toMatchObject({
+        credit_payment_leg: true, provider_response: { id: 'w-1' },
+      });
+    });
+
+    it('verificar informa lo que no cupo en el saldo', async () => {
+      const h = make(async () => ({ data: txn({}, 'APPROVED') }));
+      const result = await h.service.confirmCreditWompiPayment(502, { id: 33 });
+      expect(result).toMatchObject({ state: 'succeeded', next_action: null, unapplied_amount: 20000 });
+    });
+
+    it('descartar un pago pendiente lo cierra y registra quién lo hizo', async () => {
+      const h = make(async () => ({ data: txn() }));
+      const result = await h.service.discardCreditWompiPayment(502, { id: 33 });
+      expect(h.service.webhookHandler.discardCreditOnlinePayment)
+        .toHaveBeenCalledWith(expect.objectContaining({ id: 502 }), 33);
+      expect(h.service.validateUserAccess).toHaveBeenCalledWith({ id: 33 }, 4);
+      expect(result.state).toBe('failed');
+    });
+
+    it('descartar uno que ya se pagó lo aplica en vez de descartarlo', async () => {
+      const h = make(async () => ({ data: txn({}, 'APPROVED') }));
+      const result = await h.service.discardCreditWompiPayment(502, { id: 33 });
+      expect(h.service.webhookHandler.discardCreditOnlinePayment).not.toHaveBeenCalled();
+      expect(result.state).toBe('succeeded');
+    });
+
+    it('si Wompi no responde, no descarta a ciegas', async () => {
+      const h = make(async () => { throw new Error('fetch failed'); });
+      const error = await h.service.discardCreditWompiPayment(502, { id: 33 }).catch((e: any) => e);
+      expect(error.errorCode).toBe('PAY_CREDIT_DISCARD_UNVERIFIED');
+      expect(h.payment.state).toBe('pending');
+    });
+
+    it('solo acepta pagos en línea de un abono', async () => {
+      const h = make(async () => ({ data: txn() }), { gateway_response: { payment_type: 'online' } });
+      await expect(h.service.discardCreditWompiPayment(502, { id: 33 })).rejects.toThrow();
+    });
   });
 });

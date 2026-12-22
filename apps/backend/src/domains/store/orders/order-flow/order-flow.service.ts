@@ -188,10 +188,13 @@ import {
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
   buildCreditPaymentLegs,
+  CREDIT_DISCARD_SOURCE,
+  CREDIT_DISCARDED_KEY,
   CREDIT_ONLINE_PENDING_STATES,
   fromCents,
   pendingCreditOnlineCents,
   readCreditOnlineLeg,
+  readCreditOnlineNextStep,
   sumLegCents,
   toCents,
   type CreditLegMethod,
@@ -11553,7 +11556,6 @@ export class OrderFlowService {
             online_payment: this.describeOnlineCreditPayment(
               online,
               online.state,
-              online.gateway_response?.nextAction,
               online.gateway_response?.provider_response,
             ),
           }
@@ -12013,7 +12015,6 @@ export class OrderFlowService {
     return this.describeOnlineCreditPayment(
       payment,
       state,
-      result?.nextAction,
       result?.gatewayResponse,
       state === 'failed' ? message : undefined,
     );
@@ -12022,24 +12023,15 @@ export class OrderFlowService {
   private describeOnlineCreditPayment(
     payment: { id: number; amount: unknown },
     state: string,
-    nextAction?: { type?: string; url?: string } | null,
-    providerResponse?: any,
+    providerResponse?: unknown,
     message?: string,
   ) {
-    const extra = providerResponse?.payment_method?.extra;
-    const url = extra?.async_payment_url ?? nextAction?.url ?? null;
     return {
       payment_id: payment.id,
       amount: Number(payment.amount),
       state,
       next_action:
-        state === 'pending'
-          ? {
-              type: nextAction?.type ?? 'await',
-              url,
-              qr_image: extra?.qr_image ?? null,
-            }
-          : null,
+        state === 'pending' ? readCreditOnlineNextStep(providerResponse) : null,
       ...(message ? { message } : {}),
     };
   }
@@ -12051,6 +12043,8 @@ export class OrderFlowService {
    *  - Aprobado: baja saldo y cuota, y emite los mismos eventos que un abono.
    *  - Fallido o vencido: solo cambia ese pago. Nunca cancela la venta ni toca
    *    los demás tramos (a diferencia del cobro de contado).
+   *  - Descartado por el personal: igual que vencido, sin avisar un rechazo de la
+   *    pasarela que no ocurrió.
    *  - Repetido: el pago ya aprobado no se vuelve a aplicar.
    *  - Si la venta ya no admite todo el monto (cancelada, o saldada por otra
    *    vía) el dinero igual se registra y lo que sobra queda por conciliar.
@@ -12064,6 +12058,10 @@ export class OrderFlowService {
     extraUpdate?: Record<string, unknown>;
   }): Promise<{ transitioned: boolean; state: string | null; reconciliationRequired: boolean }> {
     const approved = input.status === 'succeeded' || input.status === 'captured';
+    const discarded =
+      !approved &&
+      (input.gatewayResponse as { source?: unknown } | null)?.source ===
+        CREDIT_DISCARD_SOURCE;
     const outcome = await this.prisma.$transaction(async (tx) => {
       const lifecycle = await lockOrderLifecycle(tx, input.orderId, input.storeId);
       const payment = await tx.payments.findFirst({
@@ -12120,6 +12118,7 @@ export class OrderFlowService {
           gateway_response: {
             ...(payment.gateway_response as Record<string, any>),
             gateway_event: input.gatewayResponse ?? null,
+            ...(discarded ? { [CREDIT_DISCARDED_KEY]: true } : {}),
             ...(approved ? { applied_amount: fromCents(appliedCents) } : {}),
             ...(reconciliationRequired
               ? {
@@ -12180,6 +12179,14 @@ export class OrderFlowService {
       this.logger.warn(
         `Online credit payment ${payment.id} approved but only ${fromCents(outcome.appliedCents)} of ${payment.amount} applied to order #${order.id}: requires reconciliation`,
       );
+      this.eventEmitter.emit('credit.online_payment_unapplied', {
+        store_id: order.store_id,
+        order_id: order.id,
+        order_number: order.order_number ?? null,
+        payment_id: payment.id,
+        amount: Number(payment.amount),
+        unapplied_amount: fromCents(toCents(payment.amount) - outcome.appliedCents),
+      });
     }
     if (outcome.appliedCents > 0) {
       this.emitCreditPaymentEvents(
@@ -12205,7 +12212,7 @@ export class OrderFlowService {
           );
         }
       }
-    } else if (input.status === 'failed') {
+    } else if (input.status === 'failed' && !discarded) {
       const raw = input.gatewayResponse as any;
       const reason = [raw?.transaction?.status_message, raw?.message].find(
         (text) => typeof text === 'string' && text.trim() !== '',

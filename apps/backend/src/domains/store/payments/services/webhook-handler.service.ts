@@ -1,7 +1,7 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
-import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
+import { CREDIT_DISCARD_SOURCE, readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -1378,6 +1378,29 @@ export class WebhookHandlerService {
       `credit-online-expired-${payment.id}`,
       'failed',
       { source: 'wompi-reconciliation-cron', message: 'El pago en línea venció sin confirmarse.' },
+      { matchedPayment: payment },
+    );
+    return result.transitioned;
+  }
+
+  /**
+   * QUI-1287: el personal descarta el pago en línea pendiente de un abono para
+   * volver a usar su monto. Mismo cierre que un vencimiento: si Wompi lo aprueba
+   * después, se aplica hasta donde alcance el saldo.
+   */
+  async discardCreditOnlinePayment(
+    payment: { id: number },
+    userId: number | null,
+  ): Promise<boolean> {
+    const result = await this.updatePaymentStatus(
+      `credit-online-discarded-${payment.id}`,
+      'failed',
+      {
+        source: CREDIT_DISCARD_SOURCE,
+        message: 'La tienda descartó el pago en línea.',
+        discarded_by_user_id: userId,
+        discarded_at: new Date().toISOString(),
+      },
       { matchedPayment: payment },
     );
     return result.transitioned;

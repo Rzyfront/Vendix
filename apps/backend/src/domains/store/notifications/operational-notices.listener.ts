@@ -116,6 +116,37 @@ export class OperationalNoticesListener {
     });
   }
 
+  /** QUI-1287: Wompi recibió dinero de un abono que ya no cupo en el saldo. */
+  @OnEvent('credit.online_payment_unapplied')
+  async handleCreditOnlinePaymentUnapplied(event: {
+    store_id: number;
+    order_id: number;
+    order_number: string | null;
+    payment_id: number;
+    amount: number;
+    unapplied_amount: number;
+  }): Promise<void> {
+    await this.safely('credit.online_payment_unapplied', async () => {
+      const order = event.order_number ? `el pedido ${event.order_number}` : `el pedido #${event.order_id}`;
+      await this.notify(
+        event.store_id,
+        'payment_received',
+        'Pago en línea por conciliar',
+        `Wompi recibió ${money(event.amount)} de ${order}, pero ${money(event.unapplied_amount)} no se aplicó al saldo: revísalo o devuelve el dinero.`,
+        {
+          order_id: event.order_id,
+          order_number: event.order_number,
+          payment_id: event.payment_id,
+          amount: event.amount,
+          unapplied_amount: event.unapplied_amount,
+          reason: 'credit_online_payment_unapplied',
+          flow_variant: 'late_payment',
+          route: `/admin/orders/sales/${event.order_id}`,
+        },
+      );
+    });
+  }
+
   @OnEvent('stock.out')
   async handleStockOut(event: {
     store_id: number;

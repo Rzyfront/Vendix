@@ -161,7 +161,11 @@ import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
-import { readCreditOnlineLeg } from './utils/credit-payment-legs.util';
+import {
+  creditUnappliedAmount,
+  readCreditOnlineLeg,
+  readCreditOnlineNextStep,
+} from './utils/credit-payment-legs.util';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
@@ -696,16 +700,88 @@ export class PaymentsService {
     }
   }
 
-  /** QUI-1287 — igual que `confirmPosWompiPayment`, solo para el tramo en línea de un abono. */
+  /**
+   * QUI-1287 — «Verificar pago» del tramo en línea de un abono. Además de aplicar
+   * el estado de Wompi, guarda la página del banco o el QR cuando ya existen.
+   */
   async confirmCreditWompiPayment(paymentId: number, user: any) {
+    await this.assertCreditOnlineLeg(paymentId);
+    const { transaction, lookupFailed: _lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    if (result.state === 'pending' && transaction?.id) {
+      const current = await this.prisma.payments.findUnique({
+        where: { id: paymentId },
+        select: { gateway_response: true },
+      });
+      await this.prisma.payments.updateMany({
+        where: { id: paymentId, state: 'pending' },
+        data: {
+          transaction_id: String(transaction.id),
+          gateway_response: {
+            ...(current?.gateway_response as Record<string, any>),
+            provider_response: transaction,
+          },
+          updated_at: new Date(),
+        },
+      });
+    }
+    return this.describeCreditOnlinePayment(paymentId, result);
+  }
+
+  /**
+   * QUI-1287 — «Descartar» el pago en línea pendiente de un abono y liberar su
+   * monto. Antes consulta Wompi: si ya se pagó, se aplica en vez de descartarse;
+   * si Wompi no responde, no se descarta a ciegas.
+   */
+  async discardCreditWompiPayment(paymentId: number, user: any) {
+    const payment = await this.assertCreditOnlineLeg(paymentId);
+    const { transaction: _transaction, lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    if (['pending', 'authorized'].includes(result.state)) {
+      if (lookupFailed) {
+        throw new VendixHttpException(ErrorCodes.PAY_CREDIT_DISCARD_UNVERIFIED);
+      }
+      await this.webhookHandler.discardCreditOnlinePayment(
+        payment,
+        user?.id ?? null,
+      );
+    }
+    return this.describeCreditOnlinePayment(paymentId, result);
+  }
+
+  private async assertCreditOnlineLeg(paymentId: number) {
     const payment = await this.prisma.payments.findUnique({
       where: { id: paymentId },
-      select: { gateway_response: true },
+      select: { id: true, order_id: true, amount: true, gateway_response: true },
     });
-    if (!readCreditOnlineLeg(payment)) {
+    if (!payment || !readCreditOnlineLeg(payment)) {
       throw new VendixHttpException(ErrorCodes.PAY_FIND_001);
     }
-    return this.confirmPosWompiPayment(paymentId, user);
+    return payment;
+  }
+
+  /** Estado real del pago tras consultar o descartar, y lo que la persona debe ver. */
+  private async describeCreditOnlinePayment<T extends { state: string }>(
+    paymentId: number,
+    result: T,
+  ) {
+    const payment = await this.prisma.payments.findUnique({
+      where: { id: paymentId },
+      select: { state: true, amount: true, gateway_response: true },
+    });
+    const state: string = payment?.state ?? result.state;
+    return {
+      ...result,
+      state,
+      next_action:
+        state === 'pending'
+          ? readCreditOnlineNextStep(
+              (payment?.gateway_response as Record<string, unknown> | null)
+                ?.provider_response,
+            )
+          : null,
+      unapplied_amount: creditUnappliedAmount(payment),
+    };
   }
 
   /**
@@ -734,6 +810,26 @@ export class PaymentsService {
     transactionId: string | null;
     alreadyConfirmed: boolean;
     message?: string;
+  }> {
+    const { transaction: _transaction, lookupFailed: _lookupFailed, ...result } =
+      await this.syncWompiPayment(paymentId, user);
+    return result;
+  }
+
+  /**
+   * Consulta y aplicación comunes a POS y abonos. `transaction` es lo que Wompi
+   * respondió; `lookupFailed` indica que no se le pudo preguntar.
+   */
+  private async syncWompiPayment(
+    paymentId: number,
+    user: any,
+  ): Promise<{
+    state: string;
+    transactionId: string | null;
+    alreadyConfirmed: boolean;
+    message?: string;
+    transaction?: any;
+    lookupFailed?: boolean;
   }> {
     const payment = await this.prisma.payments.findUnique({
       where: { id: paymentId },
@@ -807,6 +903,7 @@ export class PaymentsService {
     //     placeholder format `wompi_<ts>_<rand>` or `vendix_*`)
     //  2. gateway_reference -> /v1/transactions/?reference=
     let txn: any = null;
+    let lookupFailed = false;
     const placeholderRe = /^[a-z_]+_\d{10,}_[a-z0-9]+$/i;
 
     if (
@@ -821,6 +918,7 @@ export class PaymentsService {
           txn = response.data;
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `confirmPosWompiPayment getTransaction failed: ${(err as Error).message}`,
         );
@@ -849,6 +947,7 @@ export class PaymentsService {
           }, txns[0]);
         }
       } catch (err) {
+        lookupFailed = true;
         this.logger.warn(
           `confirmPosWompiPayment getTransactionsByReference failed: ${(err as Error).message}`,
         );
@@ -865,6 +964,7 @@ export class PaymentsService {
         transactionId: payment.transaction_id,
         alreadyConfirmed: false,
         message: 'No transaction recorded at gateway yet',
+        lookupFailed,
       };
     }
 
@@ -882,6 +982,7 @@ export class PaymentsService {
       state: updated?.state ?? mappedState ?? payment.state,
       transactionId: updated?.transaction_id ?? payment.transaction_id,
       alreadyConfirmed: false,
+      transaction: txn,
     };
   }
 

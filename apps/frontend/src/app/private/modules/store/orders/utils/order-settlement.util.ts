@@ -162,27 +162,69 @@ export function isPendingOnlineAbono(
   );
 }
 
-/** Qué falta para terminar el pago en línea: página del banco o código QR. */
+/** Medios cuya página del banco llega después de crear el pago en Wompi. */
+const LATE_BANK_PAGE_TYPES: ReadonlySet<string> = new Set([
+  'PSE',
+  'BANCOLOMBIA_TRANSFER',
+  'BANCOLOMBIA_QR',
+  'BANCOLOMBIA_BNPL',
+  'SU_PLUS',
+  'DAVIPLATA',
+  'PCOL',
+]);
+
+/**
+ * Qué falta para terminar el pago en línea: página del banco o código QR. La
+ * dirección de retorno (`redirect_url`) nunca se muestra: vuelve a esta orden.
+ */
 export function onlineAbonoNextStep(payment: SettlementPaymentLike | null | undefined): {
   url: string | null;
   qrImage: string | null;
+  /** El banco todavía no entrega su página: «Verificar pago» la trae. */
+  preparing: boolean;
 } {
   const response = payment?.gateway_response as {
-    nextAction?: { url?: string | null } | null;
     provider_response?: {
-      payment_method?: { extra?: { async_payment_url?: string; qr_image?: string } };
+      payment_method_type?: string;
+      payment_method?: {
+        type?: string;
+        extra?: { async_payment_url?: string; url?: string; qr_image?: string };
+      };
     } | null;
   } | null | undefined;
-  const extra = response?.provider_response?.payment_method?.extra;
+  const transaction = response?.provider_response;
+  const extra = transaction?.payment_method?.extra;
   const qr = extra?.qr_image;
+  const url =
+    [extra?.async_payment_url, extra?.url].find(
+      (value) => typeof value === 'string' && /^https?:\/\//i.test(value),
+    ) ?? null;
+  const type = transaction?.payment_method_type ?? transaction?.payment_method?.type ?? '';
   return {
-    url: extra?.async_payment_url ?? response?.nextAction?.url ?? null,
+    url,
+    preparing: !url && !qr && LATE_BANK_PAGE_TYPES.has(type),
     qrImage: !qr
       ? null
       : /^(data:|https?:)/.test(qr)
         ? qr
         : `data:image/svg+xml;base64,${qr}`,
   };
+}
+
+/** Parte de un pago en línea aprobado que no se aplicó al saldo (por conciliar). */
+export function onlineAbonoUnapplied(
+  payment: SettlementPaymentLike | null | undefined,
+): number {
+  const response = payment?.gateway_response as {
+    credit_payment_leg?: unknown;
+    reconciliation_required?: unknown;
+    applied_amount?: unknown;
+  } | null | undefined;
+  if (response?.credit_payment_leg !== true || response.reconciliation_required !== true) {
+    return 0;
+  }
+  const applied = toFiniteNumber(response.applied_amount) ?? 0;
+  return Math.max(round2((toFiniteNumber(payment?.amount) ?? 0) - applied), 0);
 }
 
 /** Saldo apartado por abonos en línea sin confirmar (aún no baja la deuda). */
