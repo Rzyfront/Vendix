@@ -532,6 +532,10 @@ export interface SplitAccountPayment {
   created_at: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
+  /** QUI-1351 — comprobante de este pago. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | null;
+  receipt_uploaded_by?: string | null;
 }
 
 export type SplitResultMode = 'equal' | 'custom' | 'items';
@@ -739,8 +743,12 @@ export interface PaymentPendingView {
   /** Total amount the diner paid (manual methods only). */
   amount: number | string;
   currency: string;
-  /** Always 'pending' — terminal rows are filtered out by the service. */
-  state: 'pending';
+  /** 'pending' por confirmar; 'succeeded' / 'captured' ya recibido. */
+  state: string;
+  /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
+  has_receipt?: boolean;
+  receipt_uploaded_at?: string | Date | null;
+  receipt_uploaded_by?: string | null;
   created_at: string | Date;
   /** Gateway reference (e.g. cash voucher id, transfer reference). */
   transaction_id: string | null;

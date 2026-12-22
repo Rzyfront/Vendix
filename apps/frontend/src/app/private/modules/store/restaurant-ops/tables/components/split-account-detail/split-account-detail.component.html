@@ -76,11 +76,24 @@
                   <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="confirmPayment(payment.paymentId)">
                     Confirmar recibido
                   </app-button>
+                } @else if (payment.byCashier) {
+                  <span class="text-xs font-semibold text-[var(--color-text-secondary)]">{{ confirmedByCashier }}</span>
                 }
                 @if (payment.continueUrl; as url) {
                   <a class="text-sm text-[var(--color-primary)] underline" [href]="url" target="_blank" rel="noopener noreferrer">Continuar pago</a>
                 }
               </div>
+              @if (payment.takesReceipt && orderId(); as order) {
+                <app-payment-receipt-control
+                  class="basis-full"
+                  [orderId]="order"
+                  [paymentId]="payment.id"
+                  [receiptAvailable]="payment.hasReceipt"
+                  [uploadedAt]="payment.receiptAt"
+                  [uploadedBy]="payment.receiptBy"
+                  (changed)="receiptChanged.emit()"
+                />
+              }
             </li>
           }
         </ul>

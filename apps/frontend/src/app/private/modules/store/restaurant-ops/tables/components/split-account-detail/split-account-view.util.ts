@@ -29,6 +29,8 @@ export interface SplitPrimaryAction {
 
 export interface SplitActionPermissions {
   canPay: boolean;
+  /** QUI-1351 — confirmar un pago pendiente es de quien maneja caja. */
+  canConfirm: boolean;
   canInvoice: boolean;
   /**
    * FE realmente viva (`is_live` de la config DIAN). Fail-closed: sin ella una
@@ -154,13 +156,13 @@ export function primaryAction(
     };
   }
   if (status === 'awaiting_confirmation') {
-    if (!perms.canPay) return null;
     const open = account.payments.filter((p) =>
       ['pending', 'processing', 'authorized'].includes(p.state),
     );
     const confirmable = open.find((p) => p.can_confirm);
-    if (confirmable)
+    if (confirmable && perms.canConfirm)
       return { kind: 'confirm', label: 'Confirmar recibido', paymentId: confirmable.id };
+    if (!perms.canPay) return null;
     const withUrl = open.find((p) => paymentNextUrl(p));
     if (withUrl)
       return {

@@ -15,9 +15,14 @@ function build() {
 }
 
 describe('PaymentReceiptUploadController (QUI-1197)', () => {
-  it('desde la orden exige editar órdenes; desde Pagos, validar pagos', () => {
+  it('desde la orden: editar órdenes o manejar caja (QUI-1351); desde Pagos, validar pagos', () => {
     const proto = PaymentReceiptUploadController.prototype;
-    expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.uploadFromOrder)).toEqual(['store:orders:update']);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.uploadFromOrder)).toEqual([
+      'store:orders:update',
+      'store:payments:validate',
+      'store:cash_registers:open_session',
+      'store:cash_registers:movements',
+    ]);
     expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.uploadFromPaymentCenter)).toEqual(['store:payments:validate']);
   });
 

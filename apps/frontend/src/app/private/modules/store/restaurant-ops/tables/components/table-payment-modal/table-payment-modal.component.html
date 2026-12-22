@@ -48,6 +48,21 @@
         </div>
       </div>
 
+      @if (pendingPayment(); as payment) {
+        <section class="confirm-receipt" aria-label="Comprobante del pago">
+          <h4>Comprobante <span>(opcional)</span></h4>
+          <app-payment-receipt-control
+            [orderId]="payment.order_id"
+            [paymentId]="payment.id"
+            [receiptAvailable]="!!payment.has_receipt"
+            [uploadedAt]="payment.receipt_uploaded_at ?? null"
+            [uploadedBy]="payment.receipt_uploaded_by ?? null"
+            (busy)="isUploadingReceipt.set($event)"
+            (changed)="receiptChanged.emit()"
+          />
+        </section>
+      }
+
       <p class="confirm-hint">
         <app-icon name="info" [size]="14"></app-icon>
         La sesión seguirá abierta hasta cubrir el total de la cuenta.
