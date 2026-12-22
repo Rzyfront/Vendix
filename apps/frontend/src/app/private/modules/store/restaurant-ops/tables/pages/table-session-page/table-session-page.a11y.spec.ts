@@ -10,6 +10,9 @@ import { TablesService } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { KitchenTicketsService, KdsSseService } from '../../../kds/services';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
+import { TableItemGroupsComponent } from '../../components/table-item-groups/table-item-groups.component';
+import { TableItemLineComponent } from '../../components/table-item-line/table-item-line.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -94,6 +97,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
         { provide: AdminTablesSseService, useValue: { lastEvent: signal(null), connect: () => {}, disconnect: () => {} } },
         { provide: StoreSettingsFacade, useValue: { settings } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (v: number) => `$${Math.round(v)}` } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], printsVatBreakdown: () => false } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm', 'prompt']) },
@@ -103,7 +107,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     })
       .overrideComponent(TableSessionPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, ButtonComponent, IconComponent],
+          imports: [CommonModule, CurrencyPipe, ButtonComponent, IconComponent, TableItemGroupsComponent, TableItemLineComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -119,7 +123,15 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
     fixture.componentInstance.session.set(session(items));
     fixture.detectChanges();
     await fixture.whenStable();
+    // «Entregados» y «Cancelados» empiezan plegados.
+    const closed = fixture.nativeElement.querySelectorAll('.group__toggle[aria-expanded="false"]');
+    closed.forEach((toggle: HTMLButtonElement) => toggle.click());
+    fixture.detectChanges();
+    await fixture.whenStable();
   };
+
+  const trashes = (): HTMLButtonElement[] =>
+    Array.from(fixture.nativeElement.querySelectorAll('button.line__icon--remove'));
 
   const buttons = (selector: string): HTMLButtonElement[] =>
     Array.from(fixture.nativeElement.querySelectorAll(`${selector} button`));
@@ -130,7 +142,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('la papelera deshabilitada de un ítem entregado nombra al plato y el motivo en el <button>', async () => {
     await render([item(1, true)]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash).toBeDefined();
     expect(trash.disabled).toBeTrue();
     expect(trash.getAttribute('aria-label')).toBe(
@@ -141,7 +153,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('QUI-1210: la papelera de un plato ya enviado a cocina queda deshabilitada y nombra el motivo', async () => {
     await render([item(2, false)]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash.disabled).toBeTrue();
     expect(trash.getAttribute('aria-label')).toBe(
       'Eliminar Plato 2: Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
@@ -151,7 +163,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('la papelera de un ítem pendiente sigue nombrando al plato', async () => {
     await render([{ ...item(2, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] }]);
 
-    const [trash] = buttons('app-button.item-remove-btn');
+    const [trash] = trashes();
     expect(trash).toBeDefined();
     expect(trash.getAttribute('aria-label')).toBe('Eliminar Plato 2 de la cuenta');
   });
@@ -273,7 +285,7 @@ describe('TableSessionPageComponent accesibilidad (QUI-1053)', () => {
   it('ningún botón de app-button queda sin nombre con ítems entregados y pendientes', async () => {
     await render([item(1, true), item(2, true), item(3, false)]);
 
-    const all = buttons('app-button');
+    const all: HTMLButtonElement[] = Array.from(fixture.nativeElement.querySelectorAll('button'));
     expect(all.length).toBeGreaterThan(0);
     const sinNombre = all.filter((btn) => accessibleName(btn) === '').map((btn) => btn.outerHTML.slice(0, 160));
     expect(sinNombre).toEqual([]);
