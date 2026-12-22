@@ -107,6 +107,12 @@ const ZERO_TOTAL_SALE_LOCK_KEY = 471210;
 const ORDER_RETURN_LOCK_KEY = 471211;
 
 /**
+ * QUI-1280: returns this process posts at once under that lock. Each one uses
+ * two connections (lock and writes), so the pool must never fill with locks.
+ */
+const ORDER_RETURN_LOCK_SLOTS = 4;
+
+/**
  * r7 H1 — liabilities that the payroll payment drains. Each one is debited
  * with the SAME mapping key that credited it in the accrual
  * (`buildPayrollAccrualLinesForItem`), so every 2505/2370/2380 auxiliary the
@@ -617,6 +623,9 @@ export class AutoEntryService {
 
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
   private readonly source_documents = new SourceDocumentResolverService();
+
+  private order_return_slots = ORDER_RETURN_LOCK_SLOTS;
+  private readonly order_return_queue: (() => void)[] = [];
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -5639,6 +5648,8 @@ export class AutoEntryService {
       await lock(transaction);
       return run();
     }
+    if (this.order_return_slots > 0) this.order_return_slots--;
+    else await new Promise<void>((resolve) => this.order_return_queue.push(resolve));
     let running: Promise<T> | undefined;
     try {
       return await this.prisma.$transaction(
@@ -5651,12 +5662,17 @@ export class AutoEntryService {
       );
     } catch (error) {
       // Already running: its own outcome counts, never a second run.
-      if (running) return running;
+      if (running) return await running;
       this.logger.warn(
         `No se pudo tomar el candado de devoluciones de la orden #${order_id}: ` +
           `${error instanceof Error ? error.message : String(error)}; se contabiliza sin él.`,
       );
-      return run();
+      return await run();
+    } finally {
+      // The slot goes straight to the next one in line.
+      const next = this.order_return_queue.shift();
+      if (next) next();
+      else this.order_return_slots++;
     }
   }
 
@@ -8513,16 +8529,17 @@ export class AutoEntryService {
   ) {
     const run = () => this.postRefundCompleted(data, transaction);
     if (!data.order_id || data.return_type === 'replacement') return run();
-    // Only a credit note shares the reversal with the refund.
-    const has_notes = await (transaction ?? this.prisma.withoutScope()).invoices.findFirst({
+    // Only a credit note shares the reversal with the refund, and it needs an
+    // invoice. The note itself may still arrive while this refund is posted.
+    const invoiced = await (transaction ?? this.prisma.withoutScope()).invoices.findFirst({
       where: {
         organization_id: data.organization_id,
-        invoice_type: 'credit_note',
-        related_invoice: { order_id: data.order_id },
+        order_id: data.order_id,
+        invoice_type: { not: 'credit_note' },
       },
       select: { id: true },
     });
-    return has_notes ? this.withOrderReturnLock(data.order_id, transaction, run) : run();
+    return invoiced ? this.withOrderReturnLock(data.order_id, transaction, run) : run();
   }
 
   /**

@@ -1008,6 +1008,43 @@ describe('Nota crédito y reembolso que se contabilizan a la vez (QUI-1280)', ()
     }
   }
 
+  for (const [name, sell] of Object.entries(lanes)) {
+    it(`${name}: la nota se crea y se acepta mientras se contabiliza el reembolso`, async () => {
+      const ctx = build();
+      await sell(ctx);
+      // The refund starts when the order has no credit note yet.
+      const refund = ctx.refund(31, 1000);
+      expect(ctx.t.invoices.some((row) => row.invoice_type === 'credit_note')).toBe(false);
+      await Promise.all([refund, ctx.note(20, 1000, { refund_id: 31 })]);
+      expectReturnedOnce(ctx);
+    });
+  }
+
+  it('muchas devoluciones a la vez: pocas ocupan conexión y todas terminan', async () => {
+    const ctx = build();
+    await lanes['venta a crédito'](ctx);
+    const transaction = ctx.$transaction.getMockImplementation()!;
+    let open = 0;
+    let most = 0;
+    let calls = 0;
+    ctx.$transaction.mockImplementation(async (run) => {
+      most = Math.max(most, ++open);
+      try {
+        // One of them cannot take the lock: its slot must be released too.
+        if (++calls === 2) throw new Error('Unable to start a transaction');
+        return await transaction(run);
+      } finally {
+        open--;
+      }
+    });
+    await Promise.all(Array.from({ length: 10 }, (_, i) => ctx.refund(31 + i, 100)));
+    expect(calls).toBe(10);
+    expect(most).toBe(4);
+    expect(ctx.balance('110505')).toBe(0);
+    expect(ctx.balance('413505') + ctx.balance('417505')).toBe(0);
+    expect(ctx.balance('240802')).toBe(0);
+  });
+
   it('sin candado disponible, el asiento se contabiliza igual', async () => {
     const ctx = build();
     await lanes['venta a crédito'](ctx);
@@ -1031,9 +1068,9 @@ describe('Nota crédito y reembolso que se contabilizan a la vez (QUI-1280)', ()
     expectReturnedOnce(ctx);
   });
 
-  it('un reembolso sin nota crédito en la orden no espera candado', async () => {
+  it('un reembolso de una orden sin factura no espera candado', async () => {
     const ctx = build();
-    await lanes['venta POS pagada'](ctx);
+    ctx.posSale();
     await ctx.refund(31, 1000);
     expect(ctx.$transaction).not.toHaveBeenCalled();
   });
@@ -1227,7 +1264,7 @@ describe('Reverso de autorretención que falla dentro de la transacción del ree
 
   it('fallo de base de datos: se relanza y la bandeja queda sin fila', async () => {
     const ctx = await prepare();
-    const tx = { ...ctx.db };
+    const tx = { ...ctx.db, $executeRaw: jest.fn(async () => 0) };
     // Postgres rejects every statement once the transaction is aborted.
     ctx.recordSkip.mockImplementation(async (_row: any, client: any) => {
       if (client) throw new Error('current transaction is aborted');
@@ -1239,7 +1276,7 @@ describe('Reverso de autorretención que falla dentro de la transacción del ree
 
   it('fallo de configuración: el reembolso sigue y el aviso viaja en su transacción', async () => {
     const ctx = await prepare();
-    const tx = { ...ctx.db };
+    const tx = { ...ctx.db, $executeRaw: jest.fn(async () => 0) };
     await ctx.refund(31, 400, { tx });
     expect(ctx.recordSkip).toHaveBeenCalledTimes(1);
     expect(ctx.recordSkip).toHaveBeenCalledWith(
@@ -1877,6 +1914,7 @@ describe('Entrega del reembolso manual con un fallo dentro de su transacción (Q
     const tx = {
       ...db,
       $queryRaw: jest.fn(async () => [{ id: 1 }]),
+      $executeRaw: jest.fn(async () => 0),
       orders: { findFirst: jest.fn(async () => order) },
       accounting_entry_failures: {
         ...db.accounting_entry_failures,
