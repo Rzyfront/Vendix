@@ -13,7 +13,7 @@
   color: var(--color-text-secondary, #6b7280);
 }
 
-/* ── Resumen arriba, productos debajo: los dos a todo el ancho ─────────── */
+/* ── Resumen 2/5 y productos 3/5 en computador; apilados en móvil y tablet ── */
 .session-stack {
   display: flex;
   flex-direction: column;
@@ -22,6 +22,16 @@
   /* R2/D1 — sin esto un hijo no encogible desborda la página en móvil. */
   > * {
     min-width: 0;
+  }
+}
+
+/* El resumen y cada producto ya se acomodan al ancho de su columna (@container). */
+@media (min-width: 1024px) {
+  .session-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start;
+    gap: 1rem;
   }
 }
 
