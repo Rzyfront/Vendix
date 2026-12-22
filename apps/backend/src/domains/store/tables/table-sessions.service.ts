@@ -18,7 +18,11 @@ import {
 } from './utils/table-unpaid-balance.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsSseService } from '../notifications/notifications-sse.service';
-import { ORDER_ITEMS_CHANGED_EVENT } from '../orders/services/order-sse.service';
+import {
+  ORDER_ITEMS_CHANGED_EVENT,
+  ORDER_PAYMENTS_CHANGED_EVENT,
+} from '../orders/services/order-sse.service';
+import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
@@ -3934,12 +3938,21 @@ export class TableSessionsService {
    * `TABLE_SESSION_NOT_FOUND` before we touch the payments table.
    */
   async listPendingPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending']);
+  }
+
+  /** QUI-1351 — pendientes y ya recibidos: a un pago confirmado también se le adjunta el comprobante. */
+  async listPayments(sessionId: number) {
+    return this.listSessionPayments(sessionId, ['pending', ...SETTLED_PAYMENT_STATES]);
+  }
+
+  private async listSessionPayments(sessionId: number, states: readonly string[]) {
     const session = await this.findOne(sessionId);
 
     const rows = await this.prisma.payments.findMany({
       where: {
         order_id: session.order_id,
-        state: 'pending',
+        state: { in: [...states] as payments_state_enum[] },
       },
       orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
       include: {
@@ -3956,15 +3969,25 @@ export class TableSessionsService {
         },
       },
     });
+    const uploaders = await loadReceiptUploaders(
+      this.prisma,
+      this.requireContext().storeId,
+      rows,
+    );
 
     return rows.map((p) => ({
       id: p.id,
       order_id: p.order_id,
+      financial_account_id: p.financial_account_id ?? null,
       amount: p.amount,
       currency: p.currency,
       state: p.state,
       created_at: p.created_at,
+      paid_at: p.paid_at ?? null,
       transaction_id: p.transaction_id,
+      has_receipt: !!p.receipt_s3_key,
+      receipt_uploaded_at: p.receipt_s3_key ? (p.receipt_uploaded_at ?? null) : null,
+      receipt_uploaded_by: uploaders.get(p.id) ?? null,
       method: p.store_payment_method
         ? {
             store_payment_method_id: p.store_payment_method.id,
@@ -4338,6 +4361,13 @@ export class TableSessionsService {
     //    the confirmation happened. They are safe to retry on idempotent
     //    state (`table_payment_confirmed` dedup is up to the consumer).
     if (!result.noop) {
+      // `payment.received` sale dentro de la transacción: quien recargue con ese
+      // aviso puede leer el pago aún pendiente. Este sale ya guardado (QUI-1351).
+      this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, {
+        store_id: storeId,
+        order_id: result.orderId,
+      });
+
       // 7a. SSE push — `payment.confirmed` so the comensal UI updates the
       //     live check (the `payments.pending` row disappears). Goes through
       //     the per-store subject — `TableSessionsController.stream` whitelists
@@ -4366,6 +4396,7 @@ export class TableSessionsService {
         {
           route: `/admin/restaurant-ops/tables/session/${sessionId}`,
           table_session_id: sessionId,
+          order_id: result.orderId,
           payment_id: result.payment_id,
           method: result.methodType,
         },

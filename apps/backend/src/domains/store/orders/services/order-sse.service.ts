@@ -66,6 +66,13 @@ export const ORDER_ITEMS_CHANGED_EVENT = 'order.items_changed';
  */
 export const ORDER_BALANCE_CHANGED_EVENT = 'order.balance_changed';
 
+/**
+ * QUI-1351 — cambió la lista de pagos de una orden (nació uno pendiente, se
+ * confirmó o llegó su comprobante). Evento interno post-commit: aquí se reenvía
+ * al SSE para que la mesa y el detalle de la orden se actualicen solos.
+ */
+export const ORDER_PAYMENTS_CHANGED_EVENT = 'order.payments_changed';
+
 /** Lo mínimo que traen los eventos internos que mueven una fila del listado. */
 interface OrderListUpdatePayload {
   store_id?: number | null;
@@ -115,6 +122,7 @@ export class OrderSseService {
   @OnEvent('order.paid')
   @OnEvent('refund.completed')
   @OnEvent(ORDER_BALANCE_CHANGED_EVENT)
+  @OnEvent(ORDER_PAYMENTS_CHANGED_EVENT)
   onOrderBalanceChanged(payload: OrderListUpdatePayload): void {
     this.pushListUpdated(payload, 'payment');
   }

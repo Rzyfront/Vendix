@@ -11,14 +11,19 @@ import {
   Query,
   Req,
   Sse,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Request } from 'express';
 import { randomUUID } from 'crypto';
 import { Observable, Subject, defer, from, interval, merge } from 'rxjs';
 import { filter, map } from 'rxjs/operators';
 import { EcommerceTablesService } from './ecommerce-tables.service';
 import { NotificationsSseService } from '../../store/notifications/notifications-sse.service';
+import { ReceiptTooLargeInterceptor } from '../../store/payment-validation/controllers/receipt-too-large.interceptor';
+import { DINER_RECEIPT_MAX_BYTES } from '../../store/payment-validation/services/payment-receipt-upload.service';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -535,6 +540,25 @@ export class EcommerceTablesController {
   ) {
     const userId = RequestContextService.getUserId() ?? undefined;
     const data = await this.service.payTable(token, dto, userId);
+    return { success: true, data };
+  }
+
+  /**
+   * QUI-1351 — el comensal adjunta la foto del comprobante de su pago pendiente.
+   * Mismo acceso que `:token/pay` (el token del QR y la cuenta abierta).
+   */
+  @Post(':token/payments/:paymentId/receipt')
+  @OptionalAuth()
+  @UseInterceptors(
+    new ReceiptTooLargeInterceptor(ErrorCodes.PAYVAL_RECEIPT_DINER_TOO_LARGE),
+    FileInterceptor('file', { limits: { fileSize: DINER_RECEIPT_MAX_BYTES, files: 1 } }),
+  )
+  async uploadReceipt(
+    @Param('token') token: string,
+    @Param('paymentId', ParseIntPipe) paymentId: number,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    const data = await this.service.uploadPaymentReceipt(token, paymentId, file);
     return { success: true, data };
   }
 
