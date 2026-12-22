@@ -213,6 +213,120 @@ describe('AppUpdateService (QUI-1332)', () => {
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
+  it('si abren un diálogo durante la descarga, avisa antes de recargar', async () => {
+    const karmaUnload = window.onbeforeunload;
+    window.onbeforeunload = null; // Karma toma cualquier `beforeunload` como una recarga.
+    (work.preserve as jasmine.Spy).and.callThrough();
+    let finish!: () => void;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.textContent = 'Agregar a la cuenta';
+    try {
+      start();
+      publish(B);
+      const reply = (window.fetch as jasmine.Spy).and;
+      const assetReady = new Promise<void>((resolve) => (finish = resolve));
+      reply.callFake(async (input: RequestInfo) => {
+        const url = String(input);
+        if (url === '/app-version.json') return response(replies.version!);
+        if (url === '/index.html') return response(replies.shell!);
+        await assetReady;
+        return response(replies.asset!);
+      });
+      void service.update();
+      await advance(3000);
+      expect(kind()).toBe('updating');
+      document.body.appendChild(dialog);
+      finish();
+      await advance(1000);
+      expect(kind()).toBe('confirm');
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      dialog.remove();
+      window.onbeforeunload = karmaUnload;
+    }
+  });
+
+  describe('copia para cruzar la recarga', () => {
+    let copy: boolean;
+    let lost: string | null;
+    const karmaUnload = window.onbeforeunload;
+    beforeEach(() => {
+      window.onbeforeunload = null;
+      copy = false;
+      lost = null;
+      (work.preserve as jasmine.Spy).and.callThrough();
+      work.register({
+        hasWork: () => true,
+        preserve: () => ((copy = true), lost),
+        discard: () => (copy = false),
+      });
+      start();
+      publish(B);
+    });
+    afterEach(() => (window.onbeforeunload = karmaUnload));
+
+    it('queda escrita al recargar y se borra si la recarga no ocurre', async () => {
+      void service.update();
+      await advance(3000);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(copy).toBeTrue();
+      await advance(16_000);
+      expect(kind()).toBe('message');
+      expect(copy).toBeFalse();
+    });
+
+    it('no queda si falla la descarga', async () => {
+      replies.asset = null;
+      void service.update();
+      await advance(3000);
+      expect(kind()).toBe('message');
+      expect(copy).toBeFalse();
+    });
+
+    it('no queda con «Volver y guardar» y sí al continuar sin guardar', async () => {
+      lost = 'el cobro que tienes abierto';
+      void service.update();
+      await advance(1000);
+      expect(kind()).toBe('confirm');
+      expect(copy).toBeFalse();
+      void service.acceptLoss();
+      await advance(3000);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(copy).toBeTrue();
+    });
+  });
+
+  it('un mensaje se retira solo aunque el mouse vuelva a pasar por encima', async () => {
+    start();
+    replies.version = null;
+    void service.update();
+    await advance(3000);
+    expect(kind()).toBe('message');
+    service.hold(true);
+    await advance(MIN);
+    expect(kind()).toBe('message');
+    service.hold(false);
+    await advance(NOTICE_VISIBLE_MS + 1000);
+    expect(service.notice()).toBeNull();
+  });
+
+  it('dentro de un iframe no avisa, pero recarga una sola vez si falta una parte', () => {
+    (AppUpdateService.prototype as unknown as { isEmbedded: jasmine.Spy }).isEmbedded.and.returnValue(true);
+    sessionStorage.removeItem('vendix:chunk-reload-attempted');
+    // El evento real haría fallar a Jasmine, que también escucha los rechazos sin atender.
+    const listen = spyOn(window, 'addEventListener').and.callThrough();
+    start();
+    const handler = listen.calls.allArgs().find(([type]) => (type as string) === 'unhandledrejection')![1] as (e: unknown) => void;
+    handler({ reason: new Error('otro error') });
+    expect(navigate).not.toHaveBeenCalled();
+    handler({ reason: chunkError() });
+    handler({ reason: chunkError() });
+    expect(navigate).toHaveBeenCalledOnceWith(null);
+    expect(service.notice()).toBeNull();
+    sessionStorage.removeItem('vendix:chunk-reload-attempted');
+  });
+
   it('no recarga mientras se está guardando algo', async () => {
     start();
     publish(B);
@@ -270,6 +384,15 @@ describe('AppUpdateService (QUI-1332)', () => {
       await advance(3000);
       expect(navigate).not.toHaveBeenCalled();
       expect(kind()).toBe('section-updated');
+    });
+
+    it('cerrar un fallo de conexión no gasta el primer recordatorio', async () => {
+      start();
+      fail();
+      await advance(3000);
+      expect(kind()).toBe('section-failed');
+      service.later();
+      expect(localStorage.getItem('vendix:update-reminder')).toBeNull();
     });
 
     it('sin versión nueva habla de la conexión, no de una actualización', async () => {

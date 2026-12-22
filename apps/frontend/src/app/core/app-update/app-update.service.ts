@@ -45,7 +45,7 @@ const STILL_SAVING = 'Todavía se está guardando algo. Inténtalo de nuevo en u
 
 const ATTEMPT_KEY = 'vendix:update-attempt';
 const AUTO_RELOADED_KEY = 'vendix:update-auto-reloaded';
-const LEGACY_RELOAD_KEY = 'vendix:chunk-reload-attempted';
+const EMBEDDED_RELOAD_KEY = 'vendix:chunk-reload-attempted';
 const REMINDER_LOCK = 'vendix-update-reminder';
 
 /** QUI-1332 — detecta una versión nueva, avisa sin estorbar y actualiza cuando la persona decide. */
@@ -86,10 +86,14 @@ export class AppUpdateService {
   }
 
   start(): void {
-    if (this.started || typeof window === 'undefined' || this.isEmbedded()) return;
+    if (this.started || typeof window === 'undefined') return;
+    const { signal } = this.listeners;
+    if (this.isEmbedded()) {
+      window.addEventListener('unhandledrejection', this.reloadEmbeddedOnce, { signal });
+      return;
+    }
     this.started = true;
     this.work.startTracking(document);
-    const { signal } = this.listeners;
     window.addEventListener('beforeunload', this.skipAcceptedPrompt, { capture: true, signal });
     window.addEventListener(
       'unhandledrejection',
@@ -106,7 +110,7 @@ export class AppUpdateService {
         if (kind === 'section-updated' || kind === 'section-failed') this.hide();
       }
     });
-    this.storage('session')?.removeItem(LEGACY_RELOAD_KEY);
+    this.storage('session')?.removeItem(EMBEDDED_RELOAD_KEY);
 
     // Sin versión en el HTML (portada comercial, desarrollo local) no hay con qué comparar.
     this.ownVersion = readDocumentVersion(document);
@@ -133,7 +137,8 @@ export class AppUpdateService {
   /** Mientras la persona está sobre el aviso no se retira solo. */
   hold(active: boolean): void {
     clearTimeout(this.hideTimer);
-    if (!active && this.current()?.kind === 'available') this.startHideTimer();
+    const kind = this.current()?.kind;
+    if (!active && (kind === 'available' || kind === 'message')) this.startHideTimer();
   }
 
   /** Vuelve a abrir la pantalla que falló por la conexión; si ya se intentó, recarga la página. */
@@ -174,6 +179,8 @@ export class AppUpdateService {
       return this.postpone(STILL_SAVING);
     }
     if (!force && this.warnAboutLoss(url, true)) return;
+    // Era solo la revisión previa: la copia que cruza la recarga se escribe al final.
+    this.work.discardPreserved();
 
     const shell = await this.probe.confirmNewVersion(this.ownVersion, CHUNK_CONFIRM_DELAY_MS);
     if (!shell || !(await this.probe.download(shell))) {
@@ -227,8 +234,10 @@ export class AppUpdateService {
 
   private warnAboutLoss(url: string | null, update: boolean): boolean {
     const lost = this.work.preserve();
-    if (lost.length) this.current.set({ kind: 'confirm', lost, url, update });
-    return lost.length > 0;
+    if (!lost.length) return false;
+    this.work.discardPreserved();
+    this.current.set({ kind: 'confirm', lost, url, update });
+    return true;
   }
 
   private reload(url: string | null, to?: string): void {
@@ -268,6 +277,7 @@ export class AppUpdateService {
   }
 
   private postpone(text: string): void {
+    this.work.discardPreserved();
     this.ladder?.snooze(Date.now());
     this.current.set({ kind: 'message', text });
     this.startHideTimer();
@@ -329,16 +339,9 @@ export class AppUpdateService {
     return undefined;
   }
 
-  /**
-   * Con un diálogo abierto (cobro, variantes) el aviso espera un rato. El cajón del carrito móvil
-   * del POS vive siempre en la página: cerrado queda oculto o sin recibir toques, y no cuenta.
-   */
+  /** Con un diálogo abierto (cobro, variantes) el aviso espera un rato. */
   private dialogBlocks(): boolean {
-    const open = Array.from(document.querySelectorAll('[aria-modal="true"]')).some((dialog) => {
-      const { visibility, pointerEvents } = getComputedStyle(dialog);
-      return dialog.getClientRects().length > 0 && visibility !== 'hidden' && pointerEvents !== 'none';
-    });
-    if (!open) {
+    if (this.work.openDialogs().length === 0) {
       this.dialogWaitSince = 0;
       return false;
     }
@@ -364,6 +367,12 @@ export class AppUpdateService {
 
   private readonly skipAcceptedPrompt = (event: Event): void => {
     if (this.reloadAccepted) event.stopImmediatePropagation();
+  };
+
+  /** Dentro de un iframe no hay avisos: si falta una parte de la app, se recarga una sola vez. */
+  private readonly reloadEmbeddedOnce = (event: PromiseRejectionEvent): void => {
+    if (!isChunkLoadError(event.reason) || this.readSession(EMBEDDED_RELOAD_KEY)) return;
+    if (this.writeSession(EMBEDDED_RELOAD_KEY, 1)) this.navigate(null);
   };
 
   /** Vistas previas dentro de un iframe y páginas abiertas desde la app móvil. */

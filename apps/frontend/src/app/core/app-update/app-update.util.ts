@@ -128,9 +128,10 @@ export class ReminderLadder {
     return true;
   }
 
-  /** Reinicia la espera actual desde ahora, sin subir de escalón. */
+  /** Reinicia la espera actual desde ahora, sin subir de escalón. Sin avisos previos no hay nada que aplazar. */
   snooze(now: number): void {
-    this.write(this.read(now)?.count ?? 1, now);
+    const entry = this.read(now);
+    if (entry) this.write(entry.count, now);
   }
 
   private write(count: number, now: number): void {

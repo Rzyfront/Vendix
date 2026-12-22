@@ -178,6 +178,21 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
       expect(service.restoreEditAfterUpdate(500)).toBeFalse();
     });
 
+    it('si la recarga no ocurrió, una orden ya guardada no vuelve a las cantidades viejas', async () => {
+      await edited();
+      work().preserve();
+      work().discardPreserved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+      expect(service.getCurrentState().items[0].quantity).toBe(7);
+    });
+
+    it('guardar la orden borra la copia', async () => {
+      await edited();
+      work().preserve();
+      service.markSaved();
+      expect(service.restoreEditAfterUpdate(500)).toBeFalse();
+    });
+
     it('no mezcla los cambios con otra orden', async () => {
       await edited();
       work().preserve();

@@ -239,6 +239,14 @@ export class PosRestaurantIntegrationService {
     }
   }
 
+  private discardTableStash(): void {
+    try {
+      sessionStorage.removeItem(PosRestaurantIntegrationService.TABLE_STASH_KEY);
+    } catch {
+      // Sin almacenamiento tampoco hay copia.
+    }
+  }
+
   private restoreTableSession(): void {
     try {
       const raw = sessionStorage.getItem(PosRestaurantIntegrationService.TABLE_STASH_KEY);
@@ -258,6 +266,7 @@ export class PosRestaurantIntegrationService {
       inject(UnsavedWorkService).register({
         hasWork: () => this.currentTableSession() !== null,
         preserve: () => this.preserveTableSession(),
+        discard: () => this.discardTableStash(),
       }),
     );
     // T10 A2: la suscripcion a `selectStoreSettings` YA NO alimenta un

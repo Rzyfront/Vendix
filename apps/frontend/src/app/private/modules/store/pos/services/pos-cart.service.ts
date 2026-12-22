@@ -165,6 +165,7 @@ export class PosCartService {
       inject(UnsavedWorkService).register({
         hasWork: () => this.cartState().items.length > 0,
         preserve: () => this.preserveForReload(),
+        discard: () => this.discardEditStash(),
       }),
     );
   }
@@ -195,6 +196,14 @@ export class PosCartService {
       return null;
     } catch {
       return label;
+    }
+  }
+
+  private discardEditStash(): void {
+    try {
+      sessionStorage.removeItem(PosCartService.EDIT_STASH_KEY);
+    } catch {
+      // Sin almacenamiento tampoco hay copia.
     }
   }
 
@@ -881,6 +890,7 @@ export class PosCartService {
    * nuevo la orden guardada.
    */
   markSaved(): void {
+    this.discardEditStash();
     const current = this.cartState();
     if (!current.hasUnsavedChanges) return;
     this.cartState.set({ ...current, hasUnsavedChanges: false });

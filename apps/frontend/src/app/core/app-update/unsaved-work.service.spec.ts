@@ -82,6 +82,25 @@ describe('UnsavedWorkService (QUI-1332)', () => {
     expect(work.preserve()).toEqual([]);
   });
 
+  it('un diálogo abierto cuenta aunque solo tenga cantidades; cerrado, no', () => {
+    host.innerHTML = '<div aria-modal="true">Platos<app-quantity-control><input></app-quantity-control></div>';
+    expect(work.hasWork()).toBeTrue();
+    expect(work.preserve()).toEqual(['lo que tienes en la ventana abierta']);
+    const off = work.register({ hasWork: () => true, preserve: () => 'el cobro que tienes abierto' });
+    expect(work.preserve()).toEqual(['el cobro que tienes abierto']);
+    off();
+    host.innerHTML = '';
+    expect(work.hasWork()).toBeFalse();
+  });
+
+  it('el carrito móvil del POS no se anuncia como pérdida, pero sí un diálogo abierto dentro de él', () => {
+    host.innerHTML = '<app-pos-cart-modal><div aria-modal="true">Carrito<p></p></div></app-pos-cart-modal>';
+    expect(work.openDialogs().length).toBe(1);
+    expect(work.preserve()).toEqual([]);
+    host.querySelector('p')!.innerHTML = '<span aria-modal="true">Precio</span>';
+    expect(work.preserve()).toEqual(['lo que tienes en la ventana abierta']);
+  });
+
   it('cuenta lo que se está guardando, pero no las consultas', async () => {
     const http = TestBed.inject(HttpClient);
     const backend = TestBed.inject(HttpTestingController);

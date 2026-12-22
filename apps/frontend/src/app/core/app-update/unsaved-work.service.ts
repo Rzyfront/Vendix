@@ -9,13 +9,18 @@ import { Injectable } from '@angular/core';
 export interface UnsavedWorkSource {
   hasWork(): boolean;
   preserve(): string | null;
+  /** La recarga no ocurrió: borra la copia, que ya no debe reponerse encima de datos más nuevos. */
+  discard?(): void;
 }
 
 const FIELD_SELECTOR = 'input, textarea, select, [contenteditable]';
-/** Buscadores y cantidades: no son datos sin guardar (la cantidad vive en el carrito). */
+/** Buscadores y cantidades: en pantalla viven en el carrito; dentro de un diálogo cuenta el diálogo. */
 const IGNORED_SELECTOR =
   'input[type="search"], [role="search"], [role="searchbox"], app-inputsearch, app-list-search-bar, app-quantity-control, app-update-notice';
 const GENERIC_LABEL = 'los datos que escribiste en esta pantalla';
+const DIALOG_LABEL = 'lo que tienes en la ventana abierta';
+/** El carrito móvil del POS solo muestra la venta, que se conserva aparte (PosCartService). */
+const CART_DIALOG_SELECTOR = 'app-pos-cart-modal > *';
 
 interface TouchedField {
   initial: string;
@@ -72,8 +77,20 @@ export class UnsavedWorkService {
       this.hasMutationInFlight() ||
       [...this.sources].some((source) => source.hasWork()) ||
       this.hasEditedFields() ||
+      this.dialogAtRisk() ||
       this.pageWarnsOnUnload()
     );
+  }
+
+  /**
+   * Diálogos a la vista. El cajón del carrito móvil del POS vive siempre en la página: cerrado
+   * queda oculto o sin recibir toques, y no cuenta.
+   */
+  openDialogs(): Element[] {
+    return Array.from(document.querySelectorAll('[aria-modal="true"]')).filter((dialog) => {
+      const { visibility, pointerEvents } = getComputedStyle(dialog);
+      return dialog.getClientRects().length > 0 && visibility !== 'hidden' && pointerEvents !== 'none';
+    });
   }
 
   /** Guarda lo que se puede y devuelve lo que se perdería al recargar. */
@@ -84,7 +101,19 @@ export class UnsavedWorkService {
       if (label) lost.add(label);
     }
     if (this.hasEditedFields() || this.pageWarnsOnUnload()) lost.add(GENERIC_LABEL);
+    // Lo elegido en un diálogo (platos para una mesa) vive solo en memoria. Si ya hay un aviso
+    // más preciso (el cobro abierto), no se repite.
+    if (lost.size === 0 && this.dialogAtRisk()) lost.add(DIALOG_LABEL);
     return [...lost];
+  }
+
+  /** La recarga no va a ocurrir: las copias de `preserve` no pueden sobrevivir a lo que se guarde después. */
+  discardPreserved(): void {
+    for (const source of this.sources) source.discard?.();
+  }
+
+  private dialogAtRisk(): boolean {
+    return this.openDialogs().some((dialog) => !dialog.matches(CART_DIALOG_SELECTOR));
   }
 
   private rememberInitial(event: Event): void {
