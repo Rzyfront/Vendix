@@ -194,6 +194,7 @@ import {
   CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_PENDING_STATES,
   creditUnappliedAmount,
+  wasCreditOnlineApproved,
   fromCents,
   pendingCreditOnlineCents,
   readCreditOnlineLeg,
@@ -10103,6 +10104,8 @@ export class OrderFlowService {
    */
   private async resolveCancelPaymentLegs(
     order: {
+      id: number;
+      store_id: number;
       grand_total?: Prisma.Decimal | number | null;
       payments: { id: number; state: string; amount?: unknown; gateway_response?: unknown }[];
     },
@@ -10174,9 +10177,23 @@ export class OrderFlowService {
       .filter((payment) => coveredIds.has(payment.id))
       .reduce((sum, payment) => sum + toCents(creditUnappliedAmount(payment)), 0);
     if (unappliedCents > 0) {
+      // Los abonos de Cuentas por cobrar también se devuelven: mismos que
+      // `voidOrderCreditBalances` convierte en pierna de reembolso.
+      const receivableAbonos = await (client as Prisma.TransactionClient).ar_payments.findMany({
+        where: {
+          accounts_receivable: {
+            source_id: order.id,
+            store_id: order.store_id,
+            source_type: { in: ['credit_sale', 'order'] },
+          },
+          OR: [{ payment_id: null }, { payment_id: { notIn: [...coveredIds] } }],
+        },
+        select: { amount: true },
+      });
       const receivedCents = [
         cashReversal?.amount,
         cashReversal?.withheld,
+        ...receivableAbonos.map((abono) => abono.amount),
         ...nonCashLegs.flatMap((leg) => [leg.amount, leg.withheld_amount]),
       ].reduce((sum: number, value) => sum + toCents(value), 0);
       if (receivedCents > toCents(order.grand_total) + 1) {
@@ -12116,7 +12133,8 @@ export class OrderFlowService {
    *    pasarela que no ocurrió.
    *  - Anulado con «Anular pago» y pagado después: se aplica mientras la venta
    *    siga activa y hasta donde alcance el saldo.
-   *  - Repetido: el pago ya aprobado no se vuelve a aplicar.
+   *  - Repetido: el pago ya aprobado no se vuelve a aplicar, tampoco si después
+   *    se devolvió al cancelar la venta.
    *  - Si la venta ya no admite todo el monto (cancelada, o saldada por otra
    *    vía) el dinero igual se registra y lo que sobra queda por conciliar.
    */
@@ -12145,7 +12163,11 @@ export class OrderFlowService {
       );
       // Una aprobación gana aunque aquí ya hubiera vencido o fallado; cualquier
       // otro cambio solo aplica a un pago todavía pendiente.
-      const isLate = ['failed', 'cancelled'].includes(payment.state);
+      // Si ya se aprobó una vez, su `cancelled` es una devolución: Wompi puede
+      // seguir respondiendo `APPROVED` y ese dinero no se vuelve a recibir.
+      const isLate =
+        ['failed', 'cancelled'].includes(payment.state) &&
+        !wasCreditOnlineApproved(payment);
       if (!settleable && !(approved && isLate)) {
         return { payment, transitioned: false as const };
       }
@@ -12174,6 +12196,9 @@ export class OrderFlowService {
         : 0;
       const reconciliationRequired = approved && appliedCents < amountCents;
       const providerId = (input.gatewayResponse as any)?.transaction?.id;
+      const previousResponse = { ...(payment.gateway_response as Record<string, any>) };
+      // Ya se cobró: la conciliación deja de vigilarlo.
+      if (approved) delete previousResponse[CREDIT_DISCARDED_KEY];
       const claimed = await tx.payments.updateMany({
         where: { id: payment.id, order_id: input.orderId, state: payment.state },
         data: {
@@ -12185,7 +12210,7 @@ export class OrderFlowService {
           ...(approved ? { paid_at: new Date() } : {}),
           updated_at: new Date(),
           gateway_response: {
-            ...(payment.gateway_response as Record<string, any>),
+            ...previousResponse,
             gateway_event: input.gatewayResponse ?? null,
             ...(discarded ? { [CREDIT_DISCARDED_KEY]: true } : {}),
             ...(approved ? { applied_amount: fromCents(appliedCents) } : {}),

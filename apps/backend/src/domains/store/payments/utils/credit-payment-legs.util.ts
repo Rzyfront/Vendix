@@ -143,6 +143,16 @@ export function creditUnappliedAmount(
   );
 }
 
+/** El pago en línea ya se aprobó alguna vez, aunque después se haya devuelto. */
+export function wasCreditOnlineApproved(
+  payment: { paid_at?: unknown; gateway_response?: unknown } | null | undefined,
+): boolean {
+  return (
+    payment?.paid_at != null ||
+    asRecord(payment?.gateway_response).applied_amount != null
+  );
+}
+
 /** Saldo (en centavos) reservado por abonos en línea que aún no se confirman. */
 export function pendingCreditOnlineCents(
   payments:

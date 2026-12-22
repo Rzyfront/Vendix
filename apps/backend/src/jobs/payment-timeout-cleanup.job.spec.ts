@@ -39,6 +39,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       payments: {
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
@@ -130,6 +131,31 @@ describe('PaymentTimeoutCleanupJob', () => {
   });
 
   describe('cancelStaleOrder', () => {
+    it('QUI-1287: el pago en línea de un abono queda en vigilancia al cancelarse', async () => {
+      const { job, tx } = buildJob();
+      const rows: any[] = [
+        { id: 502, state: 'pending', gateway_response: { credit_payment_leg: true, credit_installment_id: 12 } },
+        { id: 503, state: 'pending', gateway_response: { payment_type: 'online' } },
+      ];
+      tx.payments.findMany.mockImplementation(async ({ where }: any) =>
+        rows.filter((row) => row.state === where.state && row.gateway_response[where.gateway_response.path[0]] === true));
+      tx.payments.updateMany.mockImplementation(async ({ where, data }: any) => {
+        const hit = rows.filter((row) => (where.id == null || row.id === where.id) && row.state === where.state);
+        hit.forEach((row) => Object.assign(row, data));
+        return { count: hit.length };
+      });
+
+      await (job as any).cancelStaleOrder({ id: 42, order_number: 'ORD-42', store_id: 7, stores: null });
+
+      expect(rows).toEqual([
+        expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: { credit_payment_leg: true, credit_installment_id: 12, discarded_by_staff: true },
+        }),
+        expect.objectContaining({ state: 'cancelled', gateway_response: { payment_type: 'online' } }),
+      ]);
+    });
+
     it('registra state_changed con source job dentro de la misma tx que cancela la orden', async () => {
       const { job, tx, orderHistory } = buildJob();
 
