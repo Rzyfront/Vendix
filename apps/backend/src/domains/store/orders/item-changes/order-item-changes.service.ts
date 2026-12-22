@@ -58,7 +58,14 @@ import {
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
-import { isCreditSaleWithAbono } from '../order-flow/order-action-policy.util';
+import {
+  OrderActionSnapshot,
+  canReopenEmptiedOrder,
+  isCreditSaleWithAbono,
+  isEmptiedReopen,
+} from '../order-flow/order-action-policy.util';
+import { SETTLED_PAYMENT_STATES } from '../order-flow/order-cancellation-policy.util';
+import { isOrderInvoiceLocked } from '../utils/invoice-lock.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -185,6 +192,8 @@ interface PlannedAdd {
 interface ItemChangesPlan {
   preview: ItemChangesPreview;
   order: any;
+  /** QUI-1311 — la orden estaba sin ítems activos y hay que volver a abrirla. */
+  reopen: boolean;
   removes: PlannedRemove[];
   updates: PlannedUpdate[];
   reprices: PlannedReprice[];
@@ -267,16 +276,20 @@ export class OrderItemChangesService {
           );
         } catch (err) {
           if (
-            err instanceof VendixHttpException &&
-            err.errorCode === ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code
+            !(err instanceof VendixHttpException) ||
+            err.errorCode !== ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code
           ) {
+            throw err;
+          }
+          // QUI-1311 — la orden ya quedó bloqueada: si no tiene ítems activos,
+          // `buildPlan` decide con sus reglas propias.
+          if (!(await this.isEmptiedReopenInTx(tx, orderId, storeId))) {
             const d = (err.getResponse() as any)?.details ?? {};
             throw new VendixHttpException(
               ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
               this.editBlockMessage(d.reason, d.state ?? ''),
             );
           }
-          throw err;
         }
         // Historial de auditoría: foto tomada con la orden ya bloqueada.
         const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
@@ -288,6 +301,13 @@ export class OrderItemChangesService {
           throw this.firstBlock(plan);
         }
         const order = { ...plan.order, id: orderId };
+        if (plan.reopen) {
+          await this.orderFlowService.reopenEmptiedOrderInTx(
+            tx,
+            orderId,
+            reason || 'Orden modificada para agregar productos',
+          );
+        }
 
         const reserveWarnings: InsufficientStockItem[] = [];
         // --- Quitar: soft-cancel reutilizando el núcleo de OrderFlow -------
@@ -727,7 +747,7 @@ export class OrderItemChangesService {
     const { storeId } = this.requireContext();
     const db = client as any;
 
-    const order = await db.orders.findFirst({
+    let order = await db.orders.findFirst({
       where: { id: orderId, store_id: storeId },
       include: {
         stores: {
@@ -770,11 +790,22 @@ export class OrderItemChangesService {
         'La orden cambió mientras editabas. Revisa los cambios.',
       );
     }
-    if (!EDITABLE_ORDER_STATES.includes(order.state)) {
+    // QUI-1311 — orden sin ítems activos: se planifica como quedará al volver a
+    // abrirla (`reopenEmptiedOrderInTx`), sin escribir nada todavía.
+    const reopen = await this.needsReopen(db, order);
+    if (!reopen && !EDITABLE_ORDER_STATES.includes(order.state)) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_NOT_ALLOWED_001);
     }
     assertNoActiveFinancialSplit(order);
-    await this.ordersService.assertTableOrderEditable(orderId, storeId);
+    if (reopen) {
+      await this.assertReopenable(db, order);
+      await this.ordersService.assertTableOrderEditable(orderId, storeId, {
+        ignoreSettledPayments: true,
+      });
+      order = this.asReopened(order);
+    } else {
+      await this.ordersService.assertTableOrderEditable(orderId, storeId);
+    }
 
     // Guarda de orden (crédito con abono / pagada / terminal). `apply` arma el
     // plan con la orden ya bloqueada, así que esta lectura ve todo abono previo.
@@ -818,7 +849,7 @@ export class OrderItemChangesService {
         },
       },
     });
-    const activeLines = lineRows.filter((l) => l.cancelled_at == null);
+    const activeLines = reopen ? [] : lineRows.filter((l) => l.cancelled_at == null);
     const lineById = new Map<number, any>(activeLines.map((l) => [l.id, l]));
 
     // "La orden reserva stock": estado created, mesa abierta, o al menos una
@@ -2354,6 +2385,7 @@ export class OrderItemChangesService {
         warnings: [...new Set(warnings)],
       },
       order,
+      reopen,
       removes,
       updates,
       reprices,
@@ -2381,6 +2413,73 @@ export class OrderItemChangesService {
   }
 
   /** Mensaje propio de edición (el de cancelar un ítem no aplica a add/update). */
+  /** QUI-1311 — ¿la orden no tiene ítems activos y hay que volver a abrirla?
+   * Solo consulta las líneas si la orden no se puede editar tal como está. */
+  private async needsReopen(db: any, order: any): Promise<boolean> {
+    const settled = (order.payments ?? []).some((p: any) =>
+      SETTLED_PAYMENT_STATES.has(p.state),
+    );
+    if (EDITABLE_ORDER_STATES.includes(order.state) && !settled) return false;
+    const order_items = await db.order_items.findMany({
+      where: { order_id: order.id },
+      select: { cancelled_at: true, quantity: true, refunded_qty: true },
+    });
+    return isEmptiedReopen({ ...order, order_items });
+  }
+
+  private async isEmptiedReopenInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<boolean> {
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { id: true, state: true, payments: { select: { state: true } } },
+    });
+    return order != null && this.needsReopen(tx, order);
+  }
+
+  /** Mismas reglas que el botón «Modificar» (`canReopenEmptiedOrder`). */
+  private async assertReopenable(db: any, order: any): Promise<void> {
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_EDIT_CREDIT_PAID_001);
+    }
+    const [refunds, lodging_folio, invoiceLocked] = await Promise.all([
+      db.refunds.findMany({
+        where: { order_id: order.id },
+        select: { state: true, amount: true, payment_id: true },
+      }),
+      db.lodging_folios.findFirst({ where: { order_id: order.id }, select: { id: true } }),
+      isOrderInvoiceLocked(db, order.id),
+    ]);
+    const snapshot: OrderActionSnapshot = { ...order, refunds, lodging_folio, invoiceLocked };
+    const verdict = canReopenEmptiedOrder(snapshot);
+    if (!verdict.enabled) {
+      throw new VendixHttpException(
+        findErrorCodeEntry(verdict.reason ?? '') ?? ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+      );
+    }
+  }
+
+  /** La orden como queda tras `reopenEmptiedOrderInTx`: sin cobros, descuento
+   * ni propina, y con el envío que ya tenía. */
+  private asReopened(order: any): any {
+    return {
+      ...order,
+      state: 'created',
+      payments: (order.payments ?? []).map((p: any) =>
+        SETTLED_PAYMENT_STATES.has(p.state) ? { ...p, state: 'cancelled' } : p,
+      ),
+      subtotal_amount: 0,
+      discount_amount: 0,
+      tax_amount: 0,
+      tip_amount: null,
+      tip_type: null,
+      tip_value: null,
+      grand_total: Number(order.shipping_cost ?? 0),
+    };
+  }
+
   private editBlockMessage(
     reason: 'paid' | 'terminal_state' | undefined,
     state: string,

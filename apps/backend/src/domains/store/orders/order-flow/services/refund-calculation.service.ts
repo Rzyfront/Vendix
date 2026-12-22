@@ -1,3 +1,4 @@
+import { LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import {
   Injectable,
   NotFoundException,
@@ -410,8 +411,8 @@ export class RefundCalculationService {
         },
         refunds: {
           where: include_pending_states
-            ? { state: { in: CEILING_RESERVING_STATES } }
-            : { state: 'completed' },
+            ? { state: { in: CEILING_RESERVING_STATES }, ...LIVE_CYCLE_REFUND_WHERE }
+            : { state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
           include: { refund_items: true },
         },
       },
@@ -951,6 +952,7 @@ export class RefundCalculationService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
     },
     withheldAmount: Prisma.Decimal.Value = 0,
   ) {
@@ -982,14 +984,19 @@ export class RefundCalculationService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      /** QUI-1311 — orden sin ítems activos: lo cobrado que no se ha devuelto
+       * es el techo exacto (sus totales ya no lo reflejan). */
+      retained_remainder?: Prisma.Decimal;
     },
     kindLabel = 'Cancellation refund',
     withheldAmount: Prisma.Decimal.Value = 0,
   ) {
-    const ceiling = await this.calculate(
-      { order_id: orderId, items: [], include_shipping: false, skip_paid_cap: true },
-      client,
-    );
+    const ceiling = totals.retained_remainder
+      ? { max_refundable: totals.retained_remainder.toNumber() }
+      : await this.calculate(
+          { order_id: orderId, items: [], include_shipping: false, skip_paid_cap: true },
+          client,
+        );
     const cash = new Prisma.Decimal(paidAmount);
     const withheldRaw = new Prisma.Decimal(withheldAmount ?? 0);
     const withholdingReversal = withheldRaw.greaterThan(0)

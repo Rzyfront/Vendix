@@ -1,3 +1,4 @@
+import { CURRENT_SALE_REFUND_WHERE, LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
@@ -435,6 +436,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -511,6 +513,7 @@ export class RefundFlowService {
       shipping_tax_amount: Prisma.Decimal;
       shipping_tax_type: string | null;
       tip_amount?: Prisma.Decimal | null;
+      retained_remainder?: Prisma.Decimal;
       currency: string | null;
       payments: { id: number; state: string }[];
     },
@@ -523,9 +526,11 @@ export class RefundFlowService {
     }
     // B19: el tramo de cancelación sale del propio pago (que puede estar ya
     // anulado en esta tx): el tope por pagos no aplica a este carril.
-    const ceiling = await this.calculationService.calculate(
-      { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
-    );
+    const ceiling = order.retained_remainder
+      ? { max_refundable: order.retained_remainder.toNumber() }
+      : await this.calculationService.calculate(
+          { order_id: order.id, items: [], include_shipping: false, skip_paid_cap: true }, tx,
+        );
     // QUI-576 — el techo se mide contra lo documental (lo saldado).
     const plannedTotal = legs.reduce(
       (acc, leg) =>
@@ -984,7 +989,7 @@ export class RefundFlowService {
         payments: {
           select: { id: true, state: true, transaction_id: true, amount: true, withheld_amount: true },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
       },
     });
 
@@ -1049,7 +1054,7 @@ export class RefundFlowService {
             },
           },
         },
-        refunds: { select: { state: true, amount: true } },
+        refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
       },
     });
 
@@ -1288,7 +1293,7 @@ export class RefundFlowService {
             grand_total: true,
             active_financial_split_id: true,
             payments: { select: { state: true, amount: true, withheld_amount: true } },
-            refunds: { select: { state: true, amount: true } },
+            refunds: { where: LIVE_CYCLE_REFUND_WHERE, select: { state: true, amount: true } },
           },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
@@ -3143,7 +3148,7 @@ export class RefundFlowService {
           },
         },
         refunds: {
-          where: { state: 'completed' },
+          where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
           select: {
             id: true,
             amount: true,
@@ -3261,7 +3266,7 @@ export class RefundFlowService {
         // shipping/tip allocation snapshot has a deterministic predecessor.
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
         const prior = await tx.refunds.findMany({
-          where: { order_id: orderId, state: 'completed' },
+          where: { order_id: orderId, state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
           select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura

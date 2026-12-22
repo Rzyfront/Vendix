@@ -1,3 +1,4 @@
+import { CURRENT_SALE_REFUND_WHERE, LIVE_CYCLE_REFUND_WHERE, isEmptiedOrder } from './shared/emptied-order.util';
 import {
   ORDER_CREATOR_SELECT,
   ORDER_PERSON_SELECT,
@@ -132,6 +133,7 @@ import {
   canCreditPayment,
   requiresPaymentRegistration,
   canEditOrder,
+  pushEmptiedOrderExits,
   canDispatchOrder,
   canManualShip,
   canReadyForPickupBeforePayment,
@@ -1631,6 +1633,8 @@ export class OrdersService {
               inventory_committed: true,
               inventory_consumed_at_fire: true,
               delivered_at: true,
+              // QUI-1311 — orden sin ítems activos: se puede cancelar.
+              refunded_qty: true,
               products: { select: { product_type: true } },
               // Keep all real KDS attempts for this order line. Consumers
               // prefer an in-flight attempt over an older terminal attempt.
@@ -1659,7 +1663,7 @@ export class OrdersService {
             },
           },
           refunds: {
-            where: { state: 'completed' },
+            where: { state: 'completed', ...CURRENT_SALE_REFUND_WHERE },
             select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
           },
           // Cliente para la columna "Cliente" de los listados (wizard de
@@ -2106,6 +2110,7 @@ export class OrdersService {
           select: {
             state: true,
             amount: true,
+            payment_id: true,
             refund_items: { select: { refund_amount: true } },
           },
         },
@@ -2550,7 +2555,7 @@ export class OrdersService {
       REFUNDABLE_ORDER_STATES.includes(order.state)
         ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
         : false;
-    const refundInvoiceLocked = isPreDeliveryRefundState(order.state)
+    const refundInvoiceLocked = isPreDeliveryRefundState(order.state) || isEmptiedOrder(order)
       ? await isOrderInvoiceLocked(this.prisma, id)
       : false;
     // QUI-1307 — «Finalizar Orden» de una orden de $0 solo si ningún otro
@@ -2945,6 +2950,8 @@ export class OrdersService {
       invoiceLocked,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
+    // QUI-1311 — espejo de `OrderFlowService.getAvailableActions`.
+    pushEmptiedOrderExits(actions, snapshot, roleCtx);
 
     if (state === 'draft' || state === 'created') {
       actions.push({
@@ -3888,7 +3895,12 @@ export class OrdersService {
     return assertOrderNotInvoiceLocked(this.prisma, orderId);
   }
 
-  async assertTableOrderEditable(orderId: number, storeId: number): Promise<void> {
+  async assertTableOrderEditable(
+    orderId: number,
+    storeId: number,
+    /** QUI-1311 — orden vaciada: sus pagos ya se devolvieron completos. */
+    opts: { ignoreSettledPayments?: boolean } = {},
+  ): Promise<void> {
     // ADR-07: una sesión nueva abierta manda sobre cualquier historial cerrado.
     const openSession = await this.prisma.table_sessions.findFirst({
       where: { order_id: orderId, store_id: storeId, closed_at: null },
@@ -3905,13 +3917,15 @@ export class OrdersService {
     // QUI-940: tras cerrar la mesa, la orden sigue editable mientras esté
     // impaga y sin factura titular; el split financiero activo ya lo bloquea
     // `assertNoActiveFinancialSplit` en los callers.
-    const settledPayment = await this.prisma.payments.findFirst({
-      where: {
-        order_id: orderId,
-        state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
-      },
-      select: { id: true },
-    });
+    const settledPayment = opts.ignoreSettledPayments
+      ? null
+      : await this.prisma.payments.findFirst({
+          where: {
+            order_id: orderId,
+            state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
+          },
+          select: { id: true },
+        });
     const titularInvoice = await this.findActiveTitularInvoice(orderId);
     if (settledPayment || titularInvoice) {
       throw new VendixHttpException(ErrorCodes.ORD_EDIT_NOT_ALLOWED_001);
@@ -3975,7 +3989,7 @@ export class OrdersService {
     // A7: `refunded`/`partially_refunded` siguen contando su monto bruto, así
     // que el neto resta los reembolsos completados de la orden.
     const refunds = await tx.refunds.findMany({
-      where: { order_id: orderId, state: 'completed' },
+      where: { order_id: orderId, state: 'completed', ...LIVE_CYCLE_REFUND_WHERE },
       select: { amount: true },
     });
     const refunded = refunds.reduce(

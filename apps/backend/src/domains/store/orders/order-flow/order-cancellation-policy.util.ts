@@ -1,9 +1,11 @@
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
+import { hasPendingRefund, isEmptiedOrder } from '../shared/emptied-order.util';
 
 export type CancellationBlockerCode =
   | 'ORD_CANCEL_STOCK_COMMITTED_001'
   | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
-  | 'ORD_CANCEL_OPEN_TABLE_001';
+  | 'ORD_CANCEL_OPEN_TABLE_001'
+  | 'ORD_EMPTIED_REFUND_PENDING_001';
 
 /** Structural snapshot: callers must load lines and payment-method relations. */
 export interface OrderCancellationSnapshot {
@@ -15,7 +17,12 @@ export interface OrderCancellationSnapshot {
     inventory_consumed_at_fire?: boolean | null;
     delivered_at?: Date | string | null;
     cancelled_at?: Date | string | null;
+    /** QUI-1311 — con `refunded_qty` se sabe si la línea se devolvió completa. */
+    quantity?: number | null;
+    refunded_qty?: number | null;
   }>;
+  /** QUI-1311 — ausente = no cargado; la escritura los relee bajo el lock. */
+  refunds?: ReadonlyArray<{ state?: string | null }>;
   payments?: ReadonlyArray<{
     state: string;
     transaction_id?: string | null;
@@ -207,14 +214,21 @@ export function canCancelUnfulfilledPayment(
 export function getOrderCancellationPolicy(
   order: OrderCancellationSnapshot,
 ): OrderCancellationPolicy {
-  const reason_code = getCancellationBlocker(order) ?? (
+  // QUI-1311 — sin ítems activos no hay mercancía que proteger: la orden se
+  // puede cancelar en cualquier estado no cerrado. El dinero que siga en la
+  // tienda lo devuelve `cancelOrder`; una devolución a medias se termina antes.
+  const emptied = isEmptiedOrder(order);
+  const blocker = emptied
+    ? hasPendingRefund(order.refunds) ? 'ORD_EMPTIED_REFUND_PENDING_001' : null
+    : getCancellationBlocker(order);
+  const reason_code = blocker ?? (
     order.state === 'draft' &&
     (order.table_sessions ?? []).some((session) => session.closed_at == null)
       ? 'ORD_CANCEL_OPEN_TABLE_001'
       : null
   );
   return {
-    can_cancel: reason_code === null && CANCELABLE_STATES.has(order.state),
+    can_cancel: reason_code === null && (emptied || CANCELABLE_STATES.has(order.state)),
     // `reason_code` describes the cancel-ORDER blocker only: a committed-
     // stock order can still cancel its PAYMENT (see
     // `canCancelUnfulfilledPayment`).

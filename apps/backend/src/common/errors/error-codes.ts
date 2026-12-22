@@ -1865,6 +1865,18 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La orden pertenece a una mesa abierta; cierra la cuenta desde Mesas antes de cancelarla.',
   },
+  ORD_EMPTIED_REFUND_PENDING_001: {
+    code: 'ORD_EMPTIED_REFUND_PENDING_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  },
+  ORD_EMPTIED_MONEY_RETAINED_001: {
+    code: 'ORD_EMPTIED_MONEY_RETAINED_001',
+    httpStatus: 409,
+    devMessage:
+      'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle ítems, o cancela la orden para devolverlo.',
+  },
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001: {
     code: 'ORD_CANCEL_CREDIT_NOTE_REQUIRED_001',
     httpStatus: 409,

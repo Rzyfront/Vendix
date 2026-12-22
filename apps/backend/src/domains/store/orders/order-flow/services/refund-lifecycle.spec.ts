@@ -1,3 +1,4 @@
+import { LIVE_CYCLE_REFUND_WHERE } from '../../shared/emptied-order.util';
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -498,6 +499,7 @@ describe('RefundCalculationService — techo pendiente-aware + cancelled_at (pas
               state: {
                 in: ['completed', 'pending_approval', 'processing'],
               },
+              ...LIVE_CYCLE_REFUND_WHERE,
             },
           }),
         }),
@@ -522,7 +524,7 @@ describe('RefundCalculationService — techo pendiente-aware + cancelled_at (pas
     expect(prisma.orders.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         include: expect.objectContaining({
-          refunds: expect.objectContaining({ where: { state: 'completed' } }),
+          refunds: expect.objectContaining({ where: { state: 'completed', ...LIVE_CYCLE_REFUND_WHERE } }),
         }),
       }),
     );

@@ -184,6 +184,89 @@ describe('OrderItemChangesService (QUI-650)', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  describe('QUI-1311 — orden sin ítems activos', () => {
+    const emptied = (over: Record<string, any> = {}, refunds?: any[], invoice: any = null) => {
+      const ctx = build(
+        [
+          mkLine(1, { cancelled_at: new Date() }),
+          mkLine(2, { refunded_qty: 2, delivered_at: new Date() }),
+        ],
+        {
+          state: 'refunded',
+          tip_amount: 0,
+          discount_amount: 5,
+          payments: [{ id: 70, state: 'refunded', amount: 100, withheld_amount: 0, transaction_id: null }],
+          ...over,
+        },
+      );
+      ctx.db.refunds = {
+        findMany: jest.fn().mockResolvedValue(refunds ?? [{ state: 'completed', amount: 100, payment_id: 70 }]),
+      };
+      ctx.db.lodging_folios = { findFirst: jest.fn().mockResolvedValue(null) };
+      ctx.db.invoices = { findFirst: jest.fn().mockResolvedValue(invoice) };
+      ctx.db.products.findMany.mockResolvedValue([
+        {
+          id: 50, name: 'Limonada', product_type: 'physical', is_sellable: true, state: 'active',
+          base_price: 40, track_inventory: false, product_variants: [], price_unit_quantity: null,
+        },
+      ]);
+      (ctx.orderFlow as any).reopenEmptiedOrderInTx = jest.fn().mockResolvedValue(undefined);
+      // El estado y el pago la rechazarían: así llega una orden ya reembolsada.
+      ctx.orderFlow.assertOrderItemsCancellableInTx.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE, 'x', {
+          reason: 'terminal_state', state: 'refunded',
+        }),
+      );
+      return ctx;
+    };
+    const dto = { add: [{ product_id: 50, quantity: 1 }] };
+
+    it('agrega el producto y reabre la orden una vez, antes de crear la línea', async () => {
+      const ctx = emptied();
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(preview.can_apply).toBe(true);
+      expect(preview.totals.before).toMatchObject({ subtotal: 0, discount: 0 });
+      expect(preview.totals.after.subtotal).toBe(40);
+
+      await applyV(ctx, dto);
+      const reopen = (ctx.orderFlow as any).reopenEmptiedOrderInTx;
+      expect(reopen).toHaveBeenCalledTimes(1);
+      expect(ctx.db.order_items.create).toHaveBeenCalledTimes(1);
+      expect(reopen.mock.invocationCallOrder[0]).toBeLessThan(
+        ctx.db.order_items.create.mock.invocationCallOrder[0],
+      );
+      expect(ctx.ordersService.assertTableOrderEditable).toHaveBeenCalledWith(ORDER_ID, 4, {
+        ignoreSettledPayments: true,
+      });
+    });
+
+    it('con dinero sin devolver o devolución en curso no agrega nada', async () => {
+      await expect(
+        emptied({}, [{ state: 'completed', amount: 90, payment_id: 70 }]).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_MONEY_RETAINED_001' });
+      await expect(
+        emptied({}, [{ state: 'pending_approval', amount: 100, payment_id: 70 }]).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_EMPTIED_REFUND_PENDING_001' });
+    });
+
+    it('una orden facturada conserva su bloqueo', async () => {
+      await expect(
+        emptied({}, undefined, { id: 1, status: 'accepted' }).service.preview(ORDER_ID, dto),
+      ).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+    });
+
+    it('una orden terminal con ítems vigentes sigue sin poder modificarse', async () => {
+      const ctx = emptied();
+      ctx.db.order_items.findMany.mockResolvedValue([mkLine(1)]);
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: VERSION }),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code });
+      await expect(ctx.service.preview(ORDER_ID, dto)).rejects.toMatchObject({
+        errorCode: 'ORD_EDIT_NOT_ALLOWED_001',
+      });
+    });
+  });
+
   it('QUI-995) tras aplicar re-sincroniza las órdenes de producción de la venta (post-commit)', async () => {
     const emitter = { emitAsync: jest.fn().mockResolvedValue([]) };
     const { service } = build([mkLine(1)], {}, emitter);

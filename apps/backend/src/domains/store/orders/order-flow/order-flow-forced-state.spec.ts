@@ -84,6 +84,7 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       // que estos tests miden (claim atómico + precondiciones forzadas).
       invoices: { findMany: jest.fn().mockResolvedValue([]) },
       accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_installments: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $transaction: jest.fn((cb: any) => cb(prismaMock)),
     };

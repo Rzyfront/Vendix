@@ -1220,6 +1220,16 @@ export class FinancialAnalyticsService {
       INNER JOIN orders o ON o.id = r.order_id
       WHERE o.store_id = ${storeId}
         AND r.state IN (${states})
+        -- QUI-1311: orden vaciada que se volvió a usar. Su pago devuelto quedó
+        -- 'cancelled' y ya no suma como ingreso: restar su reembolso lo
+        -- descontaría sin haberlo contado.
+        AND NOT (
+          o.state <> 'cancelled'
+          AND EXISTS (
+            SELECT 1 FROM payments p
+            WHERE p.id = r.payment_id AND p.state = 'cancelled'
+          )
+        )
         ${lowerBound}
         AND COALESCE(r.processed_at, r.requested_at, r.created_at) <= ${endDate}
     `;
