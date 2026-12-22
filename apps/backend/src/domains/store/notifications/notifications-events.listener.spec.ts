@@ -1345,3 +1345,27 @@ describe('NotificationsEventsListener — cuota vencida', () => {
     expect(createAndBroadcast.mock.calls[0][5]).toEqual({ rethrow: false });
   });
 });
+
+describe('NotificationsEventsListener — pago en línea de más (QUI-1343)', () => {
+  it.each([
+    ['asentado en parte', { amount: 10000, received_amount: 60000 }],
+    ['normal', { amount: 60000 }],
+  ])('pago %s: el aviso dice lo que entró de verdad', async (_case, money) => {
+    const notificationsService = { createAndBroadcast: jest.fn().mockResolvedValue({}) } as any;
+    const listener = new NotificationsEventsListener(
+      notificationsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    const toCustomer = jest.spyOn(listener as any, 'notifyOrderCustomer').mockResolvedValue(undefined);
+    await listener.handlePaymentReceived({
+      store_id: 3, order_id: 12, order_number: 'P-12', currency: 'COP', payment_method: 'Wompi', ...money,
+    });
+    expect(notificationsService.createAndBroadcast.mock.calls[0][3]).toContain('$60000 COP');
+    expect(toCustomer.mock.calls[0][4]).toContain('$60000 COP');
+  });
+});

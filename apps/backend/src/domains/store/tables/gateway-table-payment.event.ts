@@ -11,6 +11,10 @@ export interface GatewayTablePaymentEvent {
   table_session_id: number;
   payment_id: number;
   amount: number;
-  /** More than what the table owed: recorded, not booked, pending reconciliation. */
+  /** More than what the table owed: only the owed part is booked. */
   overpaid: boolean;
+  /** What exceeds the balance (0 when it fits). */
+  overpaid_amount: number;
+  /** What did not reach accounting and must be reconciled by hand. */
+  unbooked_amount: number;
 }

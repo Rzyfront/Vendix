@@ -4423,7 +4423,7 @@ export class TableSessionsService {
         event.store_id,
         'table_payment_confirmed',
         'Pago en línea de más en una mesa',
-        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order}, más de lo que se debía. Revisa los pagos y devuelve lo que sobra.`,
+        `Entró un pago en línea de ${formatTableMoney(event.amount)} en ${order} y sobran ${formatTableMoney(event.overpaid_amount)}. Revisa los pagos y devuelve lo que sobra. En contabilidad faltan ${formatTableMoney(event.unbooked_amount)} por registrar.`,
         {
           route: `/admin/orders/sales/${event.order_id}`,
           order_id: event.order_id,
