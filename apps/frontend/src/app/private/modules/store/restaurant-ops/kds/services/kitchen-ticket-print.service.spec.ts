@@ -217,6 +217,10 @@ describe('KitchenTicketPrintService', () => {
       [10, 'explicit'],
       [11, 'explicit'],
     ]);
+    // QUI-1358: con tope, una petición colgada no retiene la cola ni el botón.
+    expect(printViaGateway.calls.argsFor(0)[0].timeoutMs).toBe(
+      KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
+    );
   });
 
   describe('MINOR-4 — marca de impresión manual', () => {

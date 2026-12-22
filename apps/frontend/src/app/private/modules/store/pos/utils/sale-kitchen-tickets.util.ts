@@ -1,6 +1,6 @@
 import type { OrderItem } from '../../orders/interfaces/order.interface';
 
-/** Estados que el papel ya no lleva (mismo criterio que la hoja del backend). */
+/** Platos que ya no se preparan: no cuentan para ofrecer la comanda. */
 const VOID_STATES = new Set<string>(['cancelled', 'expired']);
 
 /**

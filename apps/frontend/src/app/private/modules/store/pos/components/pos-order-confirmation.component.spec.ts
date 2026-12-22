@@ -1870,6 +1870,29 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7]);
     });
 
+    it('si la lectura no responde, a los 30 s se libera y el toque reintenta', async () => {
+      spyOn(console, 'error');
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date());
+      try {
+        getOrder.and.returnValue(NEVER);
+        fixture.componentRef.setInput('isOpen', true);
+        fixture.componentRef.setInput('orderData', sale);
+        fixture.detectChanges();
+        expect(component.kitchenPrintBusy()).toBeTrue();
+
+        jasmine.clock().tick(PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
+        expect(component.kitchenPrintBusy()).toBeFalse();
+        expect(component.showKitchenPrint()).toBeTrue();
+
+        getOrder.and.returnValue(of(orderWith(row(7))));
+        component.printKitchenTickets();
+        expect(mockKitchenPrint.printTickets).toHaveBeenCalledOnceWith([7]);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
     it('la respuesta tardía de la venta anterior no pone su comanda en la nueva', async () => {
       const first = new Subject<unknown>();
       getOrder.and.returnValue(first);

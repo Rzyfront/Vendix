@@ -76,6 +76,12 @@ export class KitchenTicketPrintService {
   /** QUI-1333 r4 — reintentos de la marca `manual_printed_at` (híbrida). */
   static readonly MANUAL_MARK_RETRIES = 2;
   static readonly MANUAL_MARK_RETRY_DELAY_MS = 1_500;
+  /**
+   * QUI-1358 — tope de cada petición de impresión. Se corta la petición y no
+   * solo la espera del botón: una hoja colgada retendría la cola y saldría
+   * repetida junto con el reintento.
+   */
+  static readonly PRINT_REQUEST_TIMEOUT_MS = 30_000;
   private readonly recentAutoPrints = new Map<number, number>();
   private printChain: Promise<void> = Promise.resolve();
 
@@ -264,6 +270,7 @@ export class KitchenTicketPrintService {
         documentId,
         title: `Comanda #${ticketId}`,
         trigger,
+        timeoutMs: KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no

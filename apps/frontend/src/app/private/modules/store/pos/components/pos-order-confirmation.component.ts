@@ -11,7 +11,7 @@ import {
   DestroyRef } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { Subscription, firstValueFrom, switchMap } from 'rxjs';
+import { Subscription, firstValueFrom, switchMap, timeout } from 'rxjs';
 
 
 import {
@@ -1333,7 +1333,11 @@ private authFacade = inject(AuthFacade);
     this.kitchenTickets.set({ state: 'loading', ids: [] });
     return this.storeOrdersService
       .getOrderById(String(orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // Sin respuesta a tiempo cuenta como fallo: el toque reintenta.
+        timeout({ first: PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS }),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (order) => {
           if (this.kitchenOrderId() !== orderId) return;
