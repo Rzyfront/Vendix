@@ -146,6 +146,25 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
   const confirm = (check: { sessionId: number }, paymentId: number) =>
     asStaff(() => sessions.confirmPayment(check.sessionId, paymentId));
 
+  /** El comensal paga en línea y Wompi lo aprueba; devuelve el pago guardado. */
+  const payOnline = async (orderId: number, amount: number, tag: string) => {
+    const reference = `vendix_${storeId}_${orderId}_${tag}`;
+    const { id } = await db.payments.create({
+      data: {
+        order_id: orderId, amount, state: 'pending',
+        store_payment_method_id: methodId, gateway_reference: reference,
+      },
+    });
+    webhookEvents.emit.mockClear();
+    await webhook.applyWompiTransaction({
+      id: `w-${run}-${tag}`, status: 'APPROVED', reference, amount_in_cents: amount * 100,
+    });
+    return db.payments.findUniqueOrThrow({ where: { id } });
+  };
+
+  const saleEntries = (): any[] =>
+    webhookEvents.emit.mock.calls.filter(([name]) => name === 'payment.received').map(([, sale]) => sale);
+
   const received = async (orderId: number) =>
     Number(
       (
@@ -285,41 +304,76 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
   });
 
   it.each([
-    ['otro pago en línea por 50.000 ya entró', 50_000, 60_000, 'draft'],
-    ['la caja ya cobró toda la mesa', TOTAL, TOTAL, 'processing'],
-  ])('Wompi aprueba tarde y %s: el dinero queda registrado y marcado, sin otro asiento', async (_case, paid, online, state) => {
+    ['otro pago en línea por 50.000 ya entró', 50_000, 60_000, 'draft', 10_000],
+    ['la caja ya cobró toda la mesa', TOTAL, TOTAL, 'processing', 0],
+  ])('Wompi aprueba tarde y %s: el dinero queda registrado y marcado, y se asienta solo lo que se debía', async (_case, paid, online, state, booked) => {
     const check = await openCheck();
-    await addPayment(check.orderId, paid, 'succeeded');
+    if (paid < TOTAL) {
+      // $50.000 + 10.000 de IVA: la parte que falta debe llevar su impuesto.
+      const line = await db.order_items.findFirstOrThrow({ where: { order_id: check.orderId } });
+      await db.order_items.update({
+        where: { id: line.id },
+        data: {
+          unit_price: 50_000, total_price: 50_000, tax_amount_item: 10_000,
+          order_item_taxes: {
+            create: [{ tax_name: 'IVA', tax_rate: 0.2, tax_amount: 10_000, tax_type: 'iva' }],
+          },
+        },
+      });
+    }
     await db.orders.update({
       where: { id: check.orderId },
-      data: { state: state as any, ...(paid < TOTAL ? { grand_total: 60_000, subtotal_amount: 60_000 } : {}) },
-    });
-    jest.spyOn(webhook as any, 'confirmOrderPaid').mockResolvedValue(undefined);
-    const reference = `vendix_${storeId}_${check.orderId}_tarde`;
-    const late = await db.payments.create({
       data: {
-        order_id: check.orderId, amount: online, state: 'pending',
-        store_payment_method_id: methodId, gateway_reference: reference,
+        state: state as any,
+        ...(paid < TOTAL ? { subtotal_amount: 50_000, tax_amount: 10_000, grand_total: 60_000 } : {}),
       },
     });
-    webhookEvents.emit.mockClear();
+    await addPayment(check.orderId, paid, 'succeeded');
+    jest.spyOn(webhook as any, 'confirmOrderPaid').mockResolvedValue(undefined);
+    const late = await payOnline(check.orderId, online, `tarde-${state}`);
 
-    await webhook.applyWompiTransaction({
-      id: `w-${run}-tarde-${state}`, status: 'APPROVED', reference, amount_in_cents: online * 100,
-    });
-
-    const row = await db.payments.findUniqueOrThrow({ where: { id: late.id } });
-    expect(row.state).toBe('succeeded');
-    expect(row.gateway_response).toMatchObject({
+    expect(late.state).toBe('succeeded');
+    expect(late.gateway_response).toMatchObject({
       reconciliation_required: true, reconciliation_reason: 'table_overpaid',
     });
     const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
     expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([paid + online, 0]);
-    const names = webhookEvents.emit.mock.calls.map(([name]) => name);
-    expect(names).not.toContain('payment.received');
+    const entries = saleEntries();
+    expect(entries).toHaveLength(booked > 0 ? 1 : 0);
+    if (booked > 0) {
+      expect(entries[0]).toMatchObject({ payment_id: late.id, amount: booked, received_amount: online });
+      expect(entries[0].tax_amount).toBeGreaterThan(0);
+      expect(entries[0].tax_breakdown).toEqual([{ tax_type: 'iva', tax_amount: entries[0].tax_amount }]);
+      expect(entries[0].subtotal_amount + entries[0].tax_amount).toBeCloseTo(booked, 2);
+    }
     expect(webhookEvents.emit).toHaveBeenCalledWith('table.gateway_payment_settled', expect.objectContaining({
       table_session_id: check.sessionId, payment_id: late.id, amount: online, overpaid: true,
+      overpaid_amount: online - booked, unbooked_amount: online - booked,
     }));
+    webhookEvents.emit.mockClear();
+  });
+
+  it.each(['created', 'delivered'])('cobro anulado (orden en %s) y pago en línea en dos partes: saldo real y asientos que suman la venta', async (state) => {
+    const check = await openCheck();
+    await db.payments.create({
+      data: { order_id: check.orderId, amount: TOTAL, state: 'cancelled', store_payment_method_id: methodId },
+    });
+    await db.orders.update({
+      where: { id: check.orderId },
+      data: { state: state as any, total_paid: 0, remaining_balance: TOTAL },
+    });
+    const balance = async () => {
+      const order = await db.orders.findUniqueOrThrow({ where: { id: check.orderId } });
+      return [order.state, Number(order.total_paid), Number(order.remaining_balance)];
+    };
+
+    await payOnline(check.orderId, 40_000, `parte1-${state}`);
+    expect(await balance()).toEqual([state, 40_000, 60_000]);
+    expect(saleEntries()).toEqual([expect.objectContaining({ amount: 40_000, subtotal_amount: 40_000 })]);
+
+    await payOnline(check.orderId, 60_000, `parte2-${state}`);
+    expect(await balance()).toEqual([state, TOTAL, 0]);
+    expect(saleEntries()).toEqual([expect.objectContaining({ amount: 60_000, subtotal_amount: 60_000 })]);
     webhookEvents.emit.mockClear();
   });
 

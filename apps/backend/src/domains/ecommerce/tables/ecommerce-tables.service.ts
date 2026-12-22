@@ -22,6 +22,7 @@ import { NotificationsSseService } from '../../store/notifications/notifications
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { StorePaymentMethodsService } from '../../store/payments/services/store-payment-methods.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
+import { getSettledOrderAmount } from '../../store/payments/services/payment-validator.service';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
@@ -207,7 +208,7 @@ export interface BillView {
     amount: number;
     total_with_tip: number;
   } | null;
-  /** Sum of applied (succeeded) payments against this order. */
+  /** Sum of settled payments against this order (see `dinerPaidAmount`). */
   total_paid: number;
   /** Outstanding amount the diner still owes (`grand_total − total_paid`). */
   balance_due: number;
@@ -221,6 +222,29 @@ export interface BillView {
    * desglosa impuesto aunque `tax_amount` sea positivo.
    */
   prints_vat_breakdown: boolean;
+}
+
+/** QUI-1343 — what `dinerPaidAmount` reads from the order. */
+const DINER_PAID_SELECT = {
+  total_paid: true,
+  payment_form: true,
+  active_financial_split_id: true,
+  payments: { select: { state: true, amount: true, withheld_amount: true } },
+} satisfies Prisma.ordersSelect;
+
+/**
+ * QUI-1343 — what the diner already paid, from the settled payments, as the
+ * staff screen does: `total_paid` may miss an online payment and would ask for
+ * the money again. A split check is paid by account and keeps `total_paid`; a
+ * credit order also has abonos outside `payments`, so the larger one counts.
+ */
+function dinerPaidAmount(
+  order: Prisma.ordersGetPayload<{ select: typeof DINER_PAID_SELECT }> | null,
+): number {
+  const stored = Number(order?.total_paid ?? 0);
+  if (!order || order.active_financial_split_id != null) return stored;
+  const settled = getSettledOrderAmount(order).toNumber();
+  return order.payment_form === '2' ? Math.max(stored, settled) : settled;
 }
 
 /**
@@ -978,14 +1002,11 @@ export class EcommerceTablesService {
       select: {
         currency: true,
         grand_total: true,
-        total_paid: true,
         tip_amount: true,
-        // `remaining_balance` exists on the order but is refreshed ONLY when
-        // a payment is applied (syncOrderBalanceFromPayments); for an unpaid draft
-        // tab it stays 0 while items accumulate. We therefore derive the
-        // live balance from `grand_total − total_paid` (the same formula
-        // syncOrderBalanceFromPayments uses) instead of reading it directly.
-        remaining_balance: true,
+        // `remaining_balance` is not read: it is refreshed only when a payment
+        // is applied and stays 0 on an unpaid draft tab while items accumulate.
+        // The live balance is `grand_total` − settled payments.
+        ...DINER_PAID_SELECT,
         // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — insumos de
         // `resolvePrintsVatBreakdownForPrint`, misma forma que los providers
         // del gateway de impresión. La cuenta QR-mesa es `@OptionalAuth`: no
@@ -1104,7 +1125,7 @@ export class EcommerceTablesService {
     );
 
     const grandTotal = Number(orderRow?.grand_total ?? order?.grand_total ?? 0);
-    const totalPaid = Number(orderRow?.total_paid ?? 0);
+    const totalPaid = dinerPaidAmount(orderRow);
     const balanceDue = Math.max(Math.round((grandTotal - totalPaid) * 100) / 100, 0);
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
@@ -1446,13 +1467,8 @@ export class EcommerceTablesService {
       select: {
         id: true,
         grand_total: true,
-        total_paid: true,
-        // Denormalized column; stale (0) for an unpaid draft tab — see the
-        // balance derivation below. Selected for completeness/parity with
-        // getBill; the live balance is computed from grand_total/total_paid.
-        remaining_balance: true,
         currency: true,
-        active_financial_split_id: true,
+        ...DINER_PAID_SELECT,
       },
     });
     if (!order) {
@@ -1461,15 +1477,12 @@ export class EcommerceTablesService {
     // Cuenta dividida: la orden principal es informativa; se cobra por cuenta.
     assertNoActiveFinancialSplit(order);
 
-    // Outstanding balance = grand_total − succeeded payments (total_paid).
-    // Derived instead of reading `remaining_balance` directly because that
-    // column is only refreshed when a payment is applied (syncOrderBalanceFromPayments)
-    // and stays 0 for an unpaid draft tab while items accumulate. `total_paid`
-    // counts succeeded payments only, so this is the true amount owed.
+    // Outstanding balance = grand_total − settled payments, same as getBill.
+    // `remaining_balance` stays 0 on an unpaid draft tab, so it is not used.
     const currencyCode = order.currency ?? 'COP';
     const balanceDue =
       Math.round(
-        Math.max(Number(order.grand_total) - Number(order.total_paid), 0) * 100,
+        Math.max(Number(order.grand_total) - dinerPaidAmount(order), 0) * 100,
       ) / 100;
 
     // Default to the full outstanding balance when the diner does not pass
@@ -1748,8 +1761,8 @@ export class EcommerceTablesService {
    * terminal state transition.
    *
    * On terminal success, fires:
-   *   - `payment.confirmed` onto the per-store SSE subject (diner
-   *     filter, see `matchesDiner`).
+   *   - `payment.confirmed` onto the per-store SSE subject, through
+   *     `GATEWAY_TABLE_PAYMENT_EVENT` (diner filter, see `matchesDiner`).
    *   - `table_payment_confirmed` staff notification (bell + push).
    */
   async confirmWompiTablePayment(
@@ -1791,22 +1804,6 @@ export class EcommerceTablesService {
       );
     }
 
-    const pushConfirmed = (state: string, amount = Number(payment.amount)) =>
-      this.sseService.push(store_id, {
-        id: Date.now(),
-        type: 'payment.confirmed',
-        title: 'Pago confirmado',
-        body: `Mesa ${table.name}`,
-        data: {
-          table_session_id: session.id,
-          payment_id: payment.id,
-          amount,
-          method: 'wompi',
-          state,
-        },
-        created_at: new Date().toISOString(),
-      });
-
     // Idempotency — terminal states short-circuit.
     const terminal = [
       'succeeded',
@@ -1816,9 +1813,22 @@ export class EcommerceTablesService {
       'refunded',
     ];
     if (terminal.includes(payment.state)) {
-      // The webhook landed first and does not notify the screens (QUI-1343).
+      // The webhook landed first: refresh the screens that missed its event.
       if (['succeeded', 'captured'].includes(payment.state)) {
-        pushConfirmed(payment.state);
+        this.sseService.push(store_id, {
+          id: Date.now(),
+          type: 'payment.confirmed',
+          title: 'Pago confirmado',
+          body: `Mesa ${table.name}`,
+          data: {
+            table_session_id: session.id,
+            payment_id: payment.id,
+            amount: Number(payment.amount),
+            method: 'wompi',
+            state: payment.state,
+          },
+          created_at: new Date().toISOString(),
+        });
       }
       const order = await this.prisma.orders.findFirst({
         where: { id: payment.order_id },
@@ -1923,12 +1933,12 @@ export class EcommerceTablesService {
       select: { state: true },
     });
 
-    // Terminal success → post-commit diner push + staff notification.
+    // Terminal success → staff notification. The open screens were already told
+    // by GATEWAY_TABLE_PAYMENT_EVENT, emitted by whoever moved the payment.
     const finalState = finalPayment?.state ?? payment.state;
     if (finalState === 'succeeded' || finalState === 'captured') {
       // The row now holds what Wompi really charged.
       const paidAmount = Number(finalPayment?.amount ?? payment.amount);
-      pushConfirmed(finalState, paidAmount);
       await this.notificationsService.createAndBroadcast(
         store_id,
         'table_payment_confirmed',

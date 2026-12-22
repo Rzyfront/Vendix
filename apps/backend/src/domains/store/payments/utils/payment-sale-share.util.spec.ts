@@ -1,10 +1,13 @@
 import { Prisma } from '@prisma/client';
 import {
+  bookedPaymentAmount,
   computePaymentSaleShare,
   prorateWithholdingLines,
   resolvePaymentReceivedSaleFields,
   settledPaymentAmount,
   splitWithholdingLines,
+  readRecognizedSale,
+  withOverpaidSale,
   withRecognizedSale,
 } from './payment-sale-share.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
@@ -720,5 +723,23 @@ describe('resolvePaymentReceivedSaleFields — lo que un pago previo ya reconoci
     const fields = await resolve(order, [paid(54000, sale)], 43000);
     expect(fields).toEqual(await resolve(order, [{ amount: 54000 }], 43000));
     expect(fields.subtotal_amount + fields.tax_amount).toBeCloseTo(43000, 2);
+  });
+});
+
+describe('QUI-1343: pago de más', () => {
+  const sale = { subtotal_amount: 8000, discount_amount: 0, tax_amount: 2000, tip_amount: 0 };
+
+  it('asienta solo lo que cabía: 60.000 recibidos, 50.000 de más', () => {
+    const response = withOverpaidSale({ a: 1 }, sale, 50000);
+    expect(response).toMatchObject({ a: 1, overpaid_amount: 50000 });
+    expect(bookedPaymentAmount(response, 60000)).toBe(10000);
+    expect(readRecognizedSale(response, 60000)).toMatchObject({ subtotal_amount: 8000, tax_amount: 2000 });
+    // Sin la marca, 10.000 no explican un pago de 60.000.
+    expect(readRecognizedSale(withRecognizedSale({}, sale), 60000)).toBeNull();
+  });
+
+  it('un pago normal asienta todo', () => {
+    expect(bookedPaymentAmount(null, 60000)).toBe(60000);
+    expect(bookedPaymentAmount(withRecognizedSale({}, sale), 10000)).toBe(10000);
   });
 });
