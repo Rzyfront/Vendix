@@ -1,3 +1,4 @@
+import { belongsToSale } from '../../../payments/utils/credit-payment-legs.util';
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { bankAccountAvailableInStoreWhere } from '@common/helpers/bank-account-availability.helper';
@@ -60,8 +61,7 @@ export class RefundMethodsService {
           where: {
             state: { in: ['succeeded', 'pending', 'partially_refunded'] },
           },
-          select: { id: true },
-          take: 1,
+          select: { amount: true, paid_at: true, gateway_response: true },
         },
       },
     });
@@ -92,7 +92,7 @@ export class RefundMethodsService {
       orderBy: { name: 'asc' },
     });
 
-    const originalPaymentAvailable = order.payments.length > 0;
+    const originalPaymentAvailable = order.payments.some(belongsToSale);
 
     const methods: RefundMethodOption[] = [
       {

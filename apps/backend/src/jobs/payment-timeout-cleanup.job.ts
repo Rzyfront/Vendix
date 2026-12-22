@@ -1,14 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { syncDenormalizedProductStock } from '../domains/store/inventory/shared/helpers/sync-product-stock.helper';
 import { OrderHistoryService } from '../domains/store/orders/order-history/order-history.service';
-import {
-  CREDIT_DISCARDED_KEY,
-  CREDIT_ONLINE_LEG_KEY,
-} from '../domains/store/payments/utils/credit-payment-legs.util';
 import { OrderLineBookingsService } from '../domains/store/reservations/order-line-bookings.service';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
@@ -312,28 +307,6 @@ export class PaymentTimeoutCleanupJob {
           type: 'bookings_auto_released',
           source: 'job',
           payload: { booking_ids: bookingOutcome.cancelled, reason: TIMEOUT_BOOKINGS_RELEASE_REASON },
-        });
-      }
-
-      // QUI-1287: the customer can still pay the online leg of a credit abono.
-      // Same mark as a manual cancel, so the reconciliation keeps asking Wompi.
-      const onlineLegs = await tx.payments.findMany({
-        where: {
-          order_id: order.id,
-          state: 'pending',
-          gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
-        },
-        select: { id: true, gateway_response: true },
-      });
-      for (const leg of onlineLegs) {
-        await tx.payments.updateMany({
-          where: { id: leg.id, state: 'pending' },
-          data: {
-            gateway_response: {
-              ...(leg.gateway_response as Prisma.JsonObject),
-              [CREDIT_DISCARDED_KEY]: true,
-            },
-          },
         });
       }
 

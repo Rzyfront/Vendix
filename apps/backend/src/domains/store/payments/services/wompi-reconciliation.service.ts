@@ -11,7 +11,6 @@ import {
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 import {
-  CREDIT_DISCARDED_KEY,
   CREDIT_ONLINE_LEG_KEY,
   readCreditOnlineLeg,
 } from '../utils/credit-payment-legs.util';
@@ -154,12 +153,13 @@ export class WompiReconciliationService {
             state: 'pending',
             gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
           },
-          // Discarded or voided by the staff: the customer may still pay it, so a missed
+          // Never approved, whatever closed it here (void, discard, cancel,
+          // refund, cleanup): the customer may still pay it, so a missed
           // webhook must not lose that money.
           {
-            state: { in: ['failed', 'cancelled'] },
+            paid_at: null,
             created_at: { gt: maxAgeCutoff },
-            gateway_response: { path: [CREDIT_DISCARDED_KEY], equals: true },
+            gateway_response: { path: [CREDIT_ONLINE_LEG_KEY], equals: true },
           },
         ],
         store_payment_method: {

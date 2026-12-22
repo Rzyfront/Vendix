@@ -102,19 +102,18 @@ describe('Vencimiento del tramo en línea de un abono', () => {
     expect(webhook.expireCreditOnlinePayment).not.toHaveBeenCalled();
   });
 
-  it('uno descartado se sigue consultando: si Wompi lo aprobó se aplica, y nunca vence otra vez', async () => {
-    const discarded = {
-      state: 'failed',
-      gateway_response: { credit_payment_leg: true, discarded_by_staff: true },
-    };
+  it.each(['failed', 'cancelled', 'partially_refunded', 'refunded'])('sin aprobar y ya cerrado aquí (%s) se sigue consultando: si Wompi lo aprobó se aplica, y nunca vence otra vez', async (state) => {
+    const discarded = { state, paid_at: null };
     const paid = await run(aged(2 * HOUR, discarded), async () => ({
       data: [{ id: 'w-1', status: 'APPROVED', created_at: new Date() }],
     }));
     expect(paid.webhook.applyWompiTransaction).toHaveBeenCalledTimes(1);
     const [query] = paid.findMany.mock.calls[0] as any[];
-    expect(query.where.OR).toContainEqual(expect.objectContaining({
-      state: { in: ['failed', 'cancelled'] }, gateway_response: { path: ['discarded_by_staff'], equals: true },
-    }));
+    // Sin filtro de estado: la única condición es que nunca se haya aprobado.
+    expect(query.where.OR).toContainEqual({
+      paid_at: null, created_at: { gt: expect.any(Date) },
+      gateway_response: { path: ['credit_payment_leg'], equals: true },
+    });
 
     const unpaid = await run(aged(2 * HOUR, discarded), none);
     expect(unpaid.webhook.expireCreditOnlinePayment).not.toHaveBeenCalled();

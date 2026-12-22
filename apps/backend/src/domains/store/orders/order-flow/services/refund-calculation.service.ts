@@ -1,3 +1,4 @@
+import { creditUnappliedAmount } from '../../../payments/utils/credit-payment-legs.util';
 import {
   Injectable,
   NotFoundException,
@@ -318,6 +319,7 @@ export class RefundCalculationService {
         id: number;
         amount: Prisma.Decimal | number;
         withheld_amount?: Prisma.Decimal | number | null;
+        gateway_response?: unknown;
       }[];
     },
     client: Prisma.TransactionClient | StorePrismaService,
@@ -330,7 +332,9 @@ export class RefundCalculationService {
       payments.map((p) => [p.id, settledPaymentDecimal(p)]),
     );
     let paid = payments.reduce(
-      (sum, p) => sum.plus(settledPaymentDecimal(p)),
+      // QUI-1287: el sobrante «Por conciliar» de un abono en línea es del
+      // cliente, no de la venta: no sube el tope del reembolso.
+      (sum, p) => sum.plus(settledPaymentDecimal(p)).minus(creditUnappliedAmount(p)),
       new Prisma.Decimal(0),
     );
 
@@ -406,7 +410,7 @@ export class RefundCalculationService {
               in: ['succeeded', 'captured', 'partially_refunded', 'refunded'],
             },
           },
-          select: { id: true, amount: true, withheld_amount: true },
+          select: { id: true, amount: true, withheld_amount: true, gateway_response: true },
         },
         refunds: {
           where: include_pending_states

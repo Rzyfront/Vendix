@@ -77,6 +77,18 @@ describe('RefundMethodsService — refund overhaul availability', () => {
     });
   });
 
+  it.each([
+    ['sin aprobar', null, false],
+    ['aprobado', new Date(), true],
+  ])('QUI-1287: «Pago original» con solo un abono en línea %s', async (_name, paid_at, available) => {
+    mockPrisma.orders.findFirst.mockResolvedValue({
+      id: 1, store_id: 10, customer_id: 5,
+      payments: [{ amount: 30000, paid_at, gateway_response: { credit_payment_leg: true } }],
+    });
+    const result = await service.getAvailableMethods(1);
+    expect(findMethod(result.methods, 'original_payment').available).toBe(available);
+  });
+
   describe('bank_transfer — siempre disponible (incluso sin cuentas)', () => {
     it('bank_transfer.available === true y bank_accounts === [] cuando no hay cuentas activas', async () => {
       // ARRANGE: bank_accounts.findMany devuelve [] (sin cuentas activas

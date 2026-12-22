@@ -8,6 +8,16 @@
  *     cupo del saldo y solo lo baja cuando la pasarela lo aprueba
  *     (`OrderFlowService.settleOnlineCreditPayment`).
  *
+ * REGLA ÚNICA del pago en línea tardío: el tramo es dinero recibido solo desde
+ * que la pasarela lo aprueba (`wasCreditOnlineApproved`), sin importar su estado
+ * ni lo que haya pasado con la venta (anular, cancelar, reembolsar, abonar en
+ * caja, cerrar). De ahí salen tres consecuencias:
+ *   1. Sin aprobar, ningún flujo lo cuenta, lo devuelve ni lo marca como
+ *      reembolsado (`saleMoneyCents` = 0).
+ *   2. La primera aprobación siempre se registra: baja la deuda hasta donde
+ *      alcance y el resto queda «Por conciliar» con aviso.
+ *   3. Mientras no se apruebe, la conciliación lo consulta en cualquier estado.
+ *
  * Lógica pura: no toca Prisma. Montos comparados en centavos enteros.
  */
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
@@ -83,8 +93,6 @@ export function readCreditOnlineLeg(
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
 /** `gateway_event.source` del pago en línea que venció sin confirmarse. */
 export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
-/** Descartado o anulado por el personal: la conciliación lo consulta 24 h más. */
-export const CREDIT_DISCARDED_KEY = 'discarded_by_staff';
 
 /**
  * Medios en los que Wompi publica la página del banco (o el QR) DESPUÉS de crear
@@ -151,6 +159,26 @@ export function wasCreditOnlineApproved(
     payment?.paid_at != null ||
     asRecord(payment?.gateway_response).applied_amount != null
   );
+}
+
+/**
+ * Dinero (en centavos) que un pago le aportó a la venta, y por tanto lo máximo
+ * que un reembolso de la venta puede devolver por él. El tramo en línea sin
+ * aprobar no aporta nada; el sobrante «Por conciliar» tampoco es de la venta.
+ */
+export function saleMoneyCents(payment: {
+  amount?: unknown;
+  paid_at?: unknown;
+  gateway_response?: unknown;
+}): number {
+  if (!readCreditOnlineLeg(payment)) return toCents(payment.amount);
+  if (!wasCreditOnlineApproved(payment)) return 0;
+  return toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+}
+
+/** El pago no es un tramo en línea sin aprobar ni uno que quedó entero por conciliar. */
+export function belongsToSale(payment: Parameters<typeof saleMoneyCents>[0]): boolean {
+  return !readCreditOnlineLeg(payment) || saleMoneyCents(payment) > 0;
 }
 
 /** Saldo (en centavos) reservado por abonos en línea que aún no se confirman. */

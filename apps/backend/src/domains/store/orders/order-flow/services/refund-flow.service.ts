@@ -1,3 +1,9 @@
+import {
+  belongsToSale,
+  creditUnappliedAmount,
+  fromCents,
+  saleMoneyCents,
+} from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
@@ -170,6 +176,41 @@ export type CancellationLegRefundResult = Awaited<
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
 
+type RefundLeg = {
+  id: number;
+  state: string;
+  amount?: unknown;
+  paid_at?: unknown;
+  gateway_response?: unknown;
+};
+
+/**
+ * Pagos de la venta que un reembolso puede enlazar, marcar o reversar, `id asc`.
+ * QUI-1287: un abono en línea sin aprobar no es dinero recibido, y uno que quedó
+ * entero por conciliar no es de la venta; el reembolso no los toca.
+ */
+export function selectRefundableLegs<T extends RefundLeg>(
+  payments: T[] | null | undefined,
+): T[] {
+  return (payments ?? [])
+    .filter(
+      (p) =>
+        ['succeeded', 'pending', 'partially_refunded'].includes(p.state) &&
+        belongsToSale(p),
+    )
+    .sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Estado de un pago tras reembolsar toda la venta. Con sobrante «Por conciliar»
+ * todavía queda dinero del cliente en ese pago: no está devuelto del todo.
+ */
+export function fullyRefundedLegState(
+  leg: RefundLeg,
+): 'refunded' | 'partially_refunded' {
+  return creditUnappliedAmount(leg) > 0 ? 'partially_refunded' : 'refunded';
+}
+
 /**
  * Pagos que pueden fijar el canal del reembolso, en orden determinista
  * (`id asc`). Solo cuentan los que de verdad retuvieron dinero
@@ -178,10 +219,10 @@ const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
  * nunca decide el canal. Si no hay ninguno (p.ej. cobro `pending` contra
  * entrega) se cae a los pagos `pending`, como el resto del flujo.
  */
-export function selectRefundChannelPayments<
-  T extends { id: number; state: string },
->(payments: T[] | null | undefined): T[] {
-  const sorted = [...(payments ?? [])].sort((a, b) => a.id - b.id);
+export function selectRefundChannelPayments<T extends RefundLeg>(
+  payments: T[] | null | undefined,
+): T[] {
+  const sorted = selectRefundableLegs(payments);
   const settled = sorted.filter((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
   return settled.length > 0
     ? settled
@@ -1249,7 +1290,10 @@ export class RefundFlowService {
         dto.refund_method,
         effectiveChannel,
         channelPayments.map(paymentTypeOf),
-        await this.remainingRefundCapacity(dto.refund_method, channelPayments),
+        await this.remainingRefundCapacity(
+          dto.refund_method,
+          channelPayments.map((p) => ({ id: p.id, amount: fromCents(saleMoneyCents(p)) })),
+        ),
       )
     ) {
       await this.sessionsService.assertSessionForSales(userId);
@@ -1354,13 +1398,7 @@ export class RefundFlowService {
         // order already `refunded`). The refund links to the first settled
         // leg by id — deterministic for single-payment orders; scalar
         // `payment_id` cannot split-link a multi-payment distribution.
-        const settledPayments = (order.payments ?? [])
-          .filter((p) =>
-            p.state === 'succeeded' ||
-            p.state === 'pending' ||
-            p.state === 'partially_refunded',
-          )
-          .sort((a, b) => a.id - b.id);
+        const settledPayments = selectRefundableLegs(order.payments);
         const linkedPaymentId =
           settledPayments.length > 0 ? settledPayments[0].id : null;
 
@@ -1700,7 +1738,7 @@ export class RefundFlowService {
           for (const leg of settledPayments) {
             await tx.payments.update({
               where: { id: leg.id },
-              data: { state: 'refunded', updated_at: new Date() },
+              data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
             });
           }
         } else if (linkedPaymentId != null) {
@@ -1776,7 +1814,7 @@ export class RefundFlowService {
             channelPayments: channelPayments.map((p) => ({
               id: p.id,
               type: paymentTypeOf(p),
-              amount: Number((p as { amount?: unknown }).amount ?? 0),
+              amount: fromCents(saleMoneyCents(p)),
             })),
             linkedPaymentId: completedRefund.payment_id ?? null,
             typeByPaymentId: new Map(
@@ -1843,7 +1881,7 @@ export class RefundFlowService {
           // dispatch mismo (DB update fallido, etc.).
           try {
             const dispatchResult = await this.dispatchRefundProcessor(
-              order,
+              { ...order, payments: selectRefundableLegs(order.payments) },
               completedRefund,
               cashRefund,
             );
@@ -3127,6 +3165,9 @@ export class RefundFlowService {
           select: {
             id: true,
             state: true,
+            amount: true,
+            paid_at: true,
+            gateway_response: true,
             store_payment_method: {
               select: { system_payment_method: { select: { type: true } } },
             },
@@ -3228,14 +3269,7 @@ export class RefundFlowService {
       REFUNDABLE_STATES.includes(order.state);
     // Piernas liquidadas con el mismo predicado del paso 2: una pierna
     // `partially_refunded` sigue en juego para promoverse a `refunded`.
-    const settledLegs = (order.payments ?? [])
-      .filter(
-        (leg) =>
-          leg.state === 'succeeded' ||
-          leg.state === 'pending' ||
-          leg.state === 'partially_refunded',
-      )
-      .sort((a, b) => a.id - b.id);
+    const settledLegs = selectRefundableLegs(order.payments);
 
     const newState = targetState === 'completed'
       ? refunds_state_enum.completed
@@ -3336,7 +3370,7 @@ export class RefundFlowService {
             for (const leg of settledLegs) {
               await tx.payments.update({
                 where: { id: leg.id },
-                data: { state: 'refunded', updated_at: new Date() },
+                data: { state: fullyRefundedLegState(leg), updated_at: new Date() },
               });
             }
           } else {

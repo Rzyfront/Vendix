@@ -190,7 +190,6 @@ import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors
 import {
   buildCreditPaymentLegs,
   CREDIT_DISCARD_SOURCE,
-  CREDIT_DISCARDED_KEY,
   CREDIT_EXPIRED_SOURCE,
   CREDIT_ONLINE_PENDING_STATES,
   creditUnappliedAmount,
@@ -4843,11 +4842,6 @@ export class OrderFlowService {
               cancelled_by: cancelledBy,
               cancelled_at: new Date().toISOString(),
               cancellation_reason: dto.reason || 'Payment cancelled by admin',
-              // QUI-1287: el cliente aún puede pagarlo; la conciliación lo
-              // sigue consultando por si se pierde el aviso de Wompi.
-              ...(activePayment.state === 'pending' && readCreditOnlineLeg(activePayment)
-                ? { [CREDIT_DISCARDED_KEY]: true }
-                : {}),
             },
           },
         });
@@ -9709,20 +9703,7 @@ export class OrderFlowService {
       for (const payment of activePayments) {
         await tx.payments.update({
           where: { id: payment.id },
-          data: {
-            state: 'cancelled',
-            updated_at: new Date(),
-            // QUI-1287: como en «Anular pago», el cliente aún puede pagar el
-            // tramo en línea; la conciliación lo sigue consultando.
-            ...(payment.state === 'pending' && readCreditOnlineLeg(payment)
-              ? {
-                  gateway_response: {
-                    ...(payment.gateway_response as Record<string, any>),
-                    [CREDIT_DISCARDED_KEY]: true,
-                  },
-                }
-              : {}),
-          },
+          data: { state: 'cancelled', updated_at: new Date() },
         });
       }
 
@@ -12131,10 +12112,11 @@ export class OrderFlowService {
    *    los demás tramos (a diferencia del cobro de contado).
    *  - Descartado por el personal: igual que vencido, sin avisar un rechazo de la
    *    pasarela que no ocurrió.
-   *  - Anulado con «Anular pago» y pagado después: se aplica mientras la venta
-   *    siga activa y hasta donde alcance el saldo.
+   *  - Pagado tarde, después de anular, descartar, cancelar, reembolsar, abonar
+   *    en caja o cerrar la venta: la primera aprobación se registra SIEMPRE, sin
+   *    mirar el estado del pago (regla única en `credit-payment-legs.util`).
    *  - Repetido: el pago ya aprobado no se vuelve a aplicar, tampoco si después
-   *    se devolvió al cancelar la venta.
+   *    se devolvió.
    *  - Si la venta ya no admite todo el monto (cancelada, o saldada por otra
    *    vía) el dinero igual se registra y lo que sobra queda por conciliar.
    */
@@ -12161,14 +12143,10 @@ export class OrderFlowService {
       const settleable = (CREDIT_ONLINE_PENDING_STATES as readonly string[]).includes(
         payment.state,
       );
-      // Una aprobación gana aunque aquí ya hubiera vencido o fallado; cualquier
-      // otro cambio solo aplica a un pago todavía pendiente.
-      // Si ya se aprobó una vez, su `cancelled` es una devolución: Wompi puede
-      // seguir respondiendo `APPROVED` y ese dinero no se vuelve a recibir.
-      const isLate =
-        ['failed', 'cancelled'].includes(payment.state) &&
-        !wasCreditOnlineApproved(payment);
-      if (!settleable && !(approved && isLate)) {
+      // La primera aprobación gana en cualquier estado; cualquier otro cambio
+      // solo aplica a un pago todavía pendiente. Si ya se aprobó una vez, Wompi
+      // puede seguir respondiendo `APPROVED` y ese dinero no se vuelve a recibir.
+      if (approved ? wasCreditOnlineApproved(payment) : !settleable) {
         return { payment, transitioned: false as const };
       }
 
@@ -12196,9 +12174,6 @@ export class OrderFlowService {
         : 0;
       const reconciliationRequired = approved && appliedCents < amountCents;
       const providerId = (input.gatewayResponse as any)?.transaction?.id;
-      const previousResponse = { ...(payment.gateway_response as Record<string, any>) };
-      // Ya se cobró: la conciliación deja de vigilarlo.
-      if (approved) delete previousResponse[CREDIT_DISCARDED_KEY];
       const claimed = await tx.payments.updateMany({
         where: { id: payment.id, order_id: input.orderId, state: payment.state },
         data: {
@@ -12210,9 +12185,8 @@ export class OrderFlowService {
           ...(approved ? { paid_at: new Date() } : {}),
           updated_at: new Date(),
           gateway_response: {
-            ...previousResponse,
+            ...(payment.gateway_response as Record<string, any>),
             gateway_event: input.gatewayResponse ?? null,
-            ...(discarded ? { [CREDIT_DISCARDED_KEY]: true } : {}),
             ...(approved ? { applied_amount: fromCents(appliedCents) } : {}),
             ...(reconciliationRequired
               ? {

@@ -2,6 +2,7 @@ import { OrderFlowService } from './order-flow.service';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentError, PaymentErrorCodes } from '../../payments/utils/payment-errors';
+import { RefundFlowService } from './services/refund-flow.service';
 
 /**
  * QUI-1287 — abono a crédito con varios métodos. La base es un doble en memoria
@@ -163,6 +164,9 @@ function build(overrides: Record<string, unknown> = {}) {
   const refunds: any = {
     recordCancellationPendingRefunds: jest.fn(async (_tx: any, _order: any, legs: any[]) => legs.map((leg) => ({ leg }))),
     completeCancellationNonCashRefunds: jest.fn(async () => undefined),
+    recordCancellationCashRefund: jest.fn(async () => ({ refund: { id: 801 }, breakdown: {} })),
+    completeCancellationCashRefund: jest.fn(async () => undefined),
+    emitCancellationCashRefund: jest.fn(async () => undefined),
   };
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.runIsolated(
@@ -185,6 +189,41 @@ function build(overrides: Record<string, unknown> = {}) {
       jest.spyOn(flow, 'recordPaymentCompensationInTx').mockResolvedValue(undefined);
       jest.spyOn(flow, 'sumReceivableAbonosInTx').mockResolvedValue(new Prisma.Decimal(0));
       return run(() => service.cancelPayment(1, { reason: 'Efectivo mal digitado' } as any, 'owner'));
+    },
+    /**
+     * `createRefund` real en efectivo; la calculadora se simula (tiene su spec).
+     * `method: 'original_payment'` lo reparte entre los pagos de la venta.
+     */
+    refundSale: (amount: number, full = false, method = 'cash'): Promise<any> => {
+      prisma.refunds = {
+        create: jest.fn(async ({ data }: any) => ({ id: 800, ...data })),
+        update: jest.fn(async ({ data }: any) => ({ id: 800, ...data, refund_items: [] })),
+      };
+      prisma.stores = { findUnique: jest.fn(async () => ({ default_location_id: 5, organization_id: 9 })) };
+      prisma.inventory_locations = { findFirst: jest.fn(async () => ({ id: 5 })) };
+      prisma.order_items ??= {};
+      prisma.order_items.findMany = jest.fn(async () => []);
+      prisma.cash_register_movements.groupBy = jest.fn(async () => []);
+      prisma.orders.findFirst.mockImplementation(async () => {
+        const order = orderView();
+        return {
+          ...order, stores: { id: 4, organization_id: 9 }, order_items: [], refunds: [],
+          payments: order.payments.map((row: any) => ({ ...row, store_payment_method: METHODS[row.store_payment_method_id] })),
+        };
+      });
+      const calculation = {
+        items: [], subtotal_refund: amount, tax_refund: 0, shipping_refund: 0, tip_refund: amount,
+        total_refund: amount, is_full_refund: full,
+      };
+      const refundFlow = new RefundFlowService(
+        prisma, emitter, { calculate: jest.fn(async () => ({ ...calculation })) } as any,
+        {} as any, {} as any, { assertSessionForSales: jest.fn() } as any,
+        { recordRefundCashMovementDurable: jest.fn(), resolveSaleActor: jest.fn() } as any,
+        {} as any, {} as any, {} as any, {} as any, gateway, {} as any,
+      );
+      return run(() => refundFlow.createRefund(1, {
+        items: [], include_shipping: false, refund_method: method, reason: 'Devolvió un producto',
+      } as any));
     },
     /** `cancelOrder` real: el pago recibido se devuelve y pasa a `cancelled`. */
     cancelSale: (): Promise<any> => {
@@ -209,6 +248,17 @@ function build(overrides: Record<string, unknown> = {}) {
       prisma.payments.findMany.mockImplementation(async (args: any) => {
         if (args.where.OR) return db.payments.filter((row: any) => args.where.id.in.includes(row.id)).map(withMethod);
         return args.where.store_payment_method ? [] : findPayments(args);
+      });
+      jest.spyOn(flow, 'assertCashSessionForCashOut').mockResolvedValue(undefined);
+      jest.spyOn(flow, 'registerCancelCashOut').mockResolvedValue(undefined);
+      jest.spyOn(flow, 'resolveCancelCashReversal').mockImplementation(async (order: any) => {
+        const cash = order.payments.filter((p: any) => p.state === 'succeeded' && p.store_payment_method_id === CASH);
+        if (cash.length === 0) return null;
+        return {
+          paymentIds: cash.map((p: any) => p.id),
+          amount: new Prisma.Decimal(cash.reduce((sum: number, p: any) => sum + p.amount, 0)),
+          withheld: new Prisma.Decimal(0),
+        };
       });
       flow.stockLevelManager = { releaseReservationsByReference: jest.fn() };
       emitter.emitAsync = jest.fn(async () => []);
@@ -456,9 +506,7 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       const h = build();
       await h.pay(dto);
       await h.settle('failed', 502, { source: 'manual_discard', discarded_by_user_id: 33 });
-      expect(h.db().payments[1]).toMatchObject({
-        state: 'failed', gateway_response: { discarded_by_staff: true },
-      });
+      expect(h.db().payments[1].state).toBe('failed');
       expect(h.events('payment.failed')).toEqual([]);
       await h.pay({ store_payment_method_id: CASH, amount: 60000 });
       const late = await h.settle('succeeded', 502);
@@ -528,8 +576,6 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       await h.pay(dto);
       await h.voidPayments();
       expect(h.db().payments.map((p: any) => p.state)).toEqual(['cancelled', 'cancelled']);
-      expect(h.db().payments[1].gateway_response.discarded_by_staff).toBe(true);
-      expect(h.db().payments[0].gateway_response).not.toHaveProperty('discarded_by_staff');
       expect(h.db().order.remaining_balance).toBe(100000);
 
       const late = await h.settle('succeeded', 502, { transaction: { id: 'w-1' } });
@@ -570,19 +616,18 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       const online = () => h.db().payments.find((p: any) => p.id === 501);
       const approve = () => h.settle('succeeded', 501, { transaction: { id: 'w-1', status: 'APPROVED' } });
       await drop({ ...h, settle: (status: string, _id: number, response: any) => h.settle(status, 501, response) });
-      expect(online().gateway_response.discarded_by_staff).toBe(true);
+      expect(online().paid_at ?? null).toBeNull();
       // Lo abonado por Cuentas por cobrar baja el saldo sin dejar un pago en la orden.
       Object.assign(h.db().order, { total_paid: otherPaid, remaining_balance: 100000 - otherPaid });
 
       await approve();
       expect(online()).toMatchObject({ state: 'succeeded', gateway_response: { applied_amount: applied } });
-      // Sin la marca, la revisión automática deja de consultarlo.
-      expect(online().gateway_response).not.toHaveProperty('discarded_by_staff');
+      // Con fecha de pago, la revisión automática deja de consultarlo.
+      expect(online().paid_at).toBeInstanceOf(Date);
 
       await h.cancelSale();
       expect(h.db().order.state).toBe('cancelled');
       expect(online().state).toBe('cancelled');
-      expect(online().gateway_response).not.toHaveProperty('discarded_by_staff');
       expect(h.refunds.recordCancellationPendingRefunds.mock.calls[0][2]).toEqual([
         expect.objectContaining({ payment_id: 501, amount: new Prisma.Decimal(30000) }),
       ]);
@@ -599,13 +644,12 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.refunds.recordCancellationPendingRefunds).toHaveBeenCalledTimes(1);
     });
 
-    it('un pago ya devuelto que conserve la marca vieja tampoco revive', async () => {
+    it.each(['cancelled', 'refunded', 'partially_refunded'])('un pago ya aprobado y devuelto (%s) no revive', async (state) => {
       const h = build();
       await h.pay(dto);
       await h.settle('succeeded', 502);
-      Object.assign(h.db().payments[1], { state: 'cancelled' });
-      h.db().payments[1].gateway_response.discarded_by_staff = true;
-      await expect(h.settle('succeeded', 502)).resolves.toMatchObject({ transitioned: false, state: 'cancelled' });
+      Object.assign(h.db().payments[1], { state });
+      await expect(h.settle('succeeded', 502)).resolves.toMatchObject({ transitioned: false, state });
       expect(h.db().payments[1].gateway_response.applied_amount).toBe(30000);
       expect(h.events('credit.online_payment_unapplied')).toEqual([]);
     });
@@ -650,6 +694,119 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(result).toMatchObject({ payment_recorded: false, finished: false });
       expect(h.db().order.remaining_balance).toBe(100000);
       expect(h.finish).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * Regla única: el pago en línea es dinero solo desde que Wompi lo aprueba. Se
+   * recorre cada acción y cada par ordenado de acciones antes de la aprobación.
+   */
+  describe('pago en línea tardío: ningún camino pierde el dinero', () => {
+    const ONLINE = 501;
+    const ONLINE_AMOUNT = 30000;
+    type Harness = ReturnType<typeof build>;
+    const online = (h: Harness) => h.db().payments.find((p: any) => p.id === ONLINE);
+
+    const ACTIONS: Record<string, { state: string; run: (h: Harness) => Promise<any> }> = {
+      'anular pago': { state: 'delivered', run: (h) => h.voidPayments() },
+      'cancelar la orden': { state: 'processing', run: (h) => h.cancelSale() },
+      'reembolso parcial': { state: 'delivered', run: (h) => h.refundSale(20000) },
+      'reembolso total': { state: 'delivered', run: (h) => h.refundSale(50000, true) },
+      'abonar en caja': { state: 'delivered', run: (h) => h.pay({ store_payment_method_id: CASH }) },
+      'cerrar la orden': {
+        state: 'delivered',
+        run: async (h) => {
+          if (!['processing', 'delivered'].includes(h.db().order.state)) throw new Error('no se puede cerrar');
+          h.db().order.state = 'finished';
+        },
+      },
+      descartar: { state: 'delivered', run: (h) => h.settle('failed', ONLINE, { source: 'manual_discard' }) },
+      vencer: { state: 'delivered', run: (h) => h.settle('failed', ONLINE, { source: 'credit_online_expired' }) },
+    };
+
+    /** Nequi por confirmar (primer pago de la orden) y $50.000 en efectivo. */
+    const start = async (state: string) => {
+      const h = build({ state });
+      await h.pay({ store_payment_method_id: WOMPI, amount: ONLINE_AMOUNT, wompi_payment_method: NEQUI });
+      await h.pay({ store_payment_method_id: CASH, amount: 50000 });
+      return h;
+    };
+
+    const approveAndCheck = async (h: Harness) => {
+      // Sin aprobar no es dinero: nadie lo marcó como cobrado ni como devuelto,
+      // y conserva lo que la conciliación usa para seguir consultándolo.
+      expect(['pending', 'failed', 'cancelled']).toContain(online(h).state);
+      expect(online(h).paid_at ?? null).toBeNull();
+      expect(online(h).gateway_response.credit_payment_leg).toBe(true);
+
+      const before = structuredClone(h.db().order);
+      h.emitter.emit.mockClear();
+      const approve = () => h.settle('succeeded', ONLINE, { transaction: { id: 'w-1', status: 'APPROVED' } });
+      const late = await approve();
+
+      expect(late.transitioned).toBe(true);
+      const applied = before.remaining_balance - h.db().order.remaining_balance;
+      const unapplied = ONLINE_AMOUNT - applied;
+      const closed = ['cancelled', 'refunded'].includes(before.state);
+      expect(applied).toBe(closed ? 0 : Math.min(ONLINE_AMOUNT, before.remaining_balance));
+      expect(h.db().order.total_paid - before.total_paid).toBe(applied);
+      expect(online(h)).toMatchObject({ state: 'succeeded', gateway_response: { applied_amount: applied } });
+      // Lo que no bajó la deuda queda «Por conciliar» y el equipo recibe un aviso.
+      expect(online(h).gateway_response.reconciliation_required ?? false).toBe(unapplied > 0);
+      expect(h.events('credit.online_payment_unapplied').map((e: any) => e.unapplied_amount))
+        .toEqual(unapplied > 0 ? [unapplied] : []);
+
+      const after = structuredClone(h.db());
+      await expect(approve()).resolves.toMatchObject({ transitioned: false });
+      expect(h.db()).toEqual(after);
+    };
+
+    it.each(Object.keys(ACTIONS))('%s y pagado después', async (name) => {
+      const h = await start(ACTIONS[name].state);
+      await ACTIONS[name].run(h);
+      await approveAndCheck(h);
+    });
+
+    const pairs = Object.keys(ACTIONS).flatMap((first) => Object.keys(ACTIONS).map((second) => [first, second]));
+    it.each(pairs)('%s, luego %s, y pagado después', async (first, second) => {
+      // Solo se cancela antes de entregar; solo se reembolsa después.
+      const cancels = second === 'cancelar la orden' && !first.startsWith('reembolso');
+      const h = await start(cancels ? 'processing' : ACTIONS[first].state);
+      await ACTIONS[first].run(h);
+      // Una segunda acción que la venta ya no admite no debe cambiar nada.
+      await ACTIONS[second].run(h).catch((error) => {
+        if (error instanceof TypeError) throw error;
+      });
+      await approveAndCheck(h);
+    });
+
+    it('reembolso parcial: se enlaza al efectivo recibido, no al pago en línea pendiente', async () => {
+      const h = await start('delivered');
+      await h.refundSale(20000, false, 'original_payment');
+      expect(h.prisma.refunds.create.mock.calls[0][0].data.payment_id).toBe(502);
+      expect(h.db().payments.map((p: any) => [p.id, p.state])).toEqual([[501, 'pending'], [502, 'partially_refunded']]);
+    });
+
+    it('un sobrante por conciliar sigue visible después de reembolsar toda la venta', async () => {
+      const h = await start('delivered');
+      await h.settle('failed', ONLINE, { source: 'manual_discard' });
+      await h.pay({ store_payment_method_id: CASH, amount: 40000 });
+      await h.settle('succeeded', ONLINE);
+      expect(online(h).gateway_response).toMatchObject({ applied_amount: 10000, reconciliation_required: true });
+
+      await h.refundSale(100000, true);
+      expect(h.db().order.state).toBe('refunded');
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['partially_refunded', 'refunded', 'refunded']);
+    });
+
+    it('un pago en línea entero por conciliar no se usa para devolver la venta', async () => {
+      const h = await start('delivered');
+      await h.settle('failed', ONLINE, { source: 'manual_discard' });
+      await h.pay({ store_payment_method_id: CASH });
+      await h.settle('succeeded', ONLINE);
+      await h.refundSale(100000, true, 'original_payment');
+      expect(h.prisma.refunds.create.mock.calls[0][0].data.payment_id).toBe(502);
+      expect(online(h)).toMatchObject({ state: 'succeeded', gateway_response: { applied_amount: 0 } });
     });
   });
 });

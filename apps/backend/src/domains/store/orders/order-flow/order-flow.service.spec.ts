@@ -5288,26 +5288,20 @@ describe('OrderFlowService.cancelOrder — egreso de caja de la venta cobrada en
     });
   });
 
-  it('QUI-1287: el pago en línea pendiente de un abono se sigue vigilando tras cancelar', async () => {
+  it('QUI-1287: cancelar conserva los datos con que se sigue vigilando el pago en línea de un abono', async () => {
     const online = {
       id: 901, state: 'pending', amount: 30000, transaction_id: 'w-1',
       gateway_response: { credit_payment_leg: true, credit_installment_id: 12 },
     };
-    const other = { id: 902, state: 'pending', amount: 100, transaction_id: null, gateway_response: null };
     jest.spyOn(service as any, 'getOrder').mockResolvedValue({
-      ...cancelableOrder([]), payments: [online, other],
+      ...cancelableOrder([]), payments: [online],
     });
 
     await service.cancelOrder(ORDER_ID, DTO);
 
-    const dataOf = (id: number) =>
-      prismaMock.payments.update.mock.calls.find(([arg]: any[]) => arg.where.id === id)![0].data;
-    expect(dataOf(901)).toMatchObject({
-      state: 'cancelled',
-      gateway_response: { credit_payment_leg: true, credit_installment_id: 12, discarded_by_staff: true },
+    expect(prismaMock.payments.update).toHaveBeenCalledWith({
+      where: { id: 901 }, data: { state: 'cancelled', updated_at: expect.any(Date) },
     });
-    expect(dataOf(902).state).toBe('cancelled');
-    expect(dataOf(902)).not.toHaveProperty('gateway_response');
   });
 
   it.each(['finished', 'refunded', 'cancelled'] as const)(
