@@ -9,6 +9,7 @@ import { TableSessionPageComponent } from './table-session-page.component';
 import { TablesService, InformalNotesConflictError } from '../../services/tables.service';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
 import { KitchenTicketsService, KdsSseService } from '../../../kds/services';
+import type { FirePreview, FirePreviewItem } from '../../../kds/interfaces';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
@@ -887,8 +888,13 @@ describe('TableSessionPageComponent waiter delivery', () => {
       ...item(id, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...extra,
     });
     const fireResult = { kitchen_ticket_id: 51, order_id: 30, cogs_total: 0 };
+    const preview = (items: Partial<FirePreviewItem>[] = []): FirePreview => ({
+      order_id: 30, items: items as FirePreviewItem[], skipped_item_ids: [],
+    });
 
-    it('un toque envía solo lo pendiente, sin ventana ni previsualización, con el mismo cuerpo que confirmar sin cambios', () => {
+    beforeEach(() => kitchen.previewFire.and.returnValue(of(preview())));
+
+    it('un toque envía solo lo pendiente, sin ventana, con el mismo cuerpo que confirmar sin cambios', () => {
       component.session.set(session([
         pending(1, { notes: 'Sin cebolla' }), pending(2), pending(3),
         item(4, false),
@@ -902,9 +908,70 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.fireAllPending();
 
       expect(kitchen.fireOrderItems).toHaveBeenCalledOnceWith({ order_id: 30, order_item_ids: [1, 2, 3] });
-      expect(kitchen.previewFire).not.toHaveBeenCalled();
       expect(component.kitchenConfirmOpen()).toBeFalse();
       expect(toast.success).toHaveBeenCalled();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('avisa qué plato va sin receta y cuál tiene una receta sin ingredientes, y los envía igual', () => {
+      component.session.set(session([pending(1), pending(2), pending(3)]));
+      kitchen.previewFire.and.returnValue(of(preview([
+        { order_item_id: 1, product_name: 'Bandeja', has_active_recipe: true, components: [{} as never] },
+        { order_item_id: 2, product_name: 'Torta', has_active_recipe: false, components: [] },
+        { order_item_id: 3, product_name: 'Sopa', has_active_recipe: true, components: [] },
+      ])));
+      kitchen.fireOrderItems.and.returnValue(of({ ...fireResult, fired_item_ids: [1, 2, 3] }));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+
+      component.fireAllPending();
+
+      expect(kitchen.fireOrderItems).toHaveBeenCalledOnceWith({ order_id: 30, order_item_ids: [1, 2, 3] });
+      expect(component.kitchenConfirmOpen()).toBeFalse();
+      const warnings = toast.warning.calls.allArgs().map(([message]) => message);
+      expect(warnings).toEqual([
+        'Sin receta activa, no se descontaron ingredientes: Torta.',
+        'La receta no arroja ingredientes y no se descontó nada; revisa su rendimiento y su merma: Sopa.',
+      ]);
+    });
+
+    it('mientras consulta las recetas queda bloqueado, y salir de la pantalla no pierde el envío', () => {
+      component.session.set(session([pending(1)]));
+      const check = new Subject<FirePreview>();
+      kitchen.previewFire.and.returnValue(check);
+      kitchen.fireOrderItems.and.returnValue(of(fireResult));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+
+      component.fireAllPending();
+      component.fireAllPending();
+      expect(component.isFiring()).toBeTrue();
+      expect(kitchen.previewFire).toHaveBeenCalledTimes(1);
+      expect(kitchen.fireOrderItems).not.toHaveBeenCalled();
+
+      TestBed.resetTestingModule(); // destruye la pantalla
+      check.next(preview());
+      expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1);
+    });
+
+    it('si falla la consulta de recetas no envía nada y avisa el motivo', () => {
+      component.session.set(session([pending(1)]));
+      kitchen.previewFire.and.returnValue(throwError(() => 'Sin conexión'));
+
+      component.fireAllPending();
+
+      expect(kitchen.fireOrderItems).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Sin conexión');
+      expect(component.isFiring()).toBeFalse();
+      expect(component.pendingCount()).toBe(1);
+    });
+
+    it('solo marca como enviados los platos que cocina recibió', () => {
+      component.session.set(session([pending(1), pending(2)]));
+      kitchen.fireOrderItems.and.returnValue(of({ ...fireResult, fired_item_ids: [1] }));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+
+      component.fireAllPending();
+
+      expect(component.pendingCount()).toBe(1);
     });
 
     it('un doble toque no envía dos veces, ni mientras envía ni antes de que recargue la cuenta', () => {

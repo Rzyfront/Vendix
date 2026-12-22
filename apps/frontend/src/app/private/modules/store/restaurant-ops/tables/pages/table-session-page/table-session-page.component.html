@@ -161,8 +161,11 @@
                   (click)="isPendingPaymentsOpen.set(true)"
                 >
                   <app-icon name="bell-ring" [size]="13"></app-icon>
-                  {{ pendingPayments().length }}
-                  {{ pendingPayments().length === 1 ? 'pago' : 'pagos' }} por confirmar
+                  <span>
+                    {{ pendingPayments().length }}
+                    <span class="pending-payments-notice__word">{{ pendingPayments().length === 1 ? 'pago' : 'pagos' }}</span>
+                    por confirmar
+                  </span>
                 </button>
               }
             </div>
@@ -725,11 +728,11 @@
           variant="warning"
           tone="token"
           icon="alert-triangle"
-          heading="Otro mesero cambió estas notas"
+          heading="Otro mesero cambió esta nota"
           class="informal-notes__conflict"
         >
           <p>Tu texto no se guardó. Esta es la nota actual de la mesa:</p>
-          <p class="informal-notes__server" data-testid="informal-notes-server">{{ informalNotesServerText() || 'La mesa quedó sin notas.' }}</p>
+          <p class="informal-notes__server" data-testid="informal-notes-server">{{ informalNotesServerText() || 'La mesa quedó sin nota.' }}</p>
           <p>Tu borrador sigue abajo. Elige cómo seguir antes de guardar.</p>
           <div bannerActions class="informal-notes__conflict-actions">
             <app-button variant="outline" size="sm" (clicked)="useServerInformalNotes()">
@@ -746,7 +749,7 @@
         rows="3"
         [attr.maxlength]="informalNotesMaxLength"
         placeholder="Ej: el cliente pidió un vaso adicional"
-        aria-label="Notas de la mesa"
+        aria-label="Nota de la mesa"
         [value]="informalNotesText()"
         [disabled]="isSavingInformalNotes()"
         (input)="onInformalNotesInput($event)"

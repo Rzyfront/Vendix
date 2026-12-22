@@ -65,6 +65,7 @@
 /* 44×44 para el dedo sin crecer la fila: el margen negativo absorbe el resto. */
 .note-button {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -189,10 +190,11 @@
   white-space: nowrap;
   cursor: pointer;
 
-  /* Área táctil de 44 px sin sumar alto al resumen. */
+  /* Área táctil de 44 px sin sumar alto al resumen. Crece solo hacia abajo:
+     arriba le quitaría toques al ícono de nota. */
   &::before {
     position: absolute;
-    inset: -0.5rem 0;
+    inset: 0 0 -1rem;
     content: '';
   }
 
@@ -266,7 +268,8 @@
   }
 }
 
-/* Celulares de 360 px: total de ocho cifras y aviso siguen en la misma línea. */
+/* Celulares de 360 px: total de ocho cifras y aviso siguen en la misma línea;
+   «pagos» queda solo para el lector de pantalla. */
 @container (max-width: 20.5rem) {
   .account-summary__title {
     font-size: 0.875rem;
@@ -278,6 +281,14 @@
 
   .account-summary__total {
     font-size: 1.25rem;
+  }
+
+  .pending-payments-notice__word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 

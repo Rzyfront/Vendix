@@ -11,7 +11,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { finalize, forkJoin, interval, Observable, tap } from 'rxjs';
+import { finalize, forkJoin, interval, Observable, switchMap, tap } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -78,7 +78,7 @@ import {
   resolveKitchenStatus,
 } from '../../../kds/utils/order-item-service-state.util';
 import { kitchenMutationErrorText } from '../../../kds/utils/kitchen-mutation-error.util';
-import { announceFireResult, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
+import { announceFireResult, announceRecipeGaps, buildFireOrderItemsPayload } from '../../../kds/utils/kitchen-fire.util';
 import { readInsufficientStockItems } from '../../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -1522,7 +1522,7 @@ export class TableSessionPageComponent implements OnInit {
           this.informalNotesConflict.set(false);
           this.isInformalNotesOpen.set(false);
           this.toastService.success(
-            trimmed ? 'Notas de la mesa guardadas' : 'Notas de la mesa eliminadas',
+            trimmed ? 'Nota de la mesa guardada' : 'Nota de la mesa eliminada',
           );
         },
         error: (err: unknown) => {
@@ -1534,7 +1534,7 @@ export class TableSessionPageComponent implements OnInit {
           // Red, 403, 500…: el borrador se conserva tal cual y no hay nada
           // nuevo que traer del servidor, así que no se recarga la sesión.
           this.toastService.error(
-            typeof err === 'string' ? err : 'Error al guardar las notas de la mesa',
+            typeof err === 'string' ? err : 'Error al guardar la nota de la mesa',
           );
         },
       });
@@ -1740,13 +1740,14 @@ export class TableSessionPageComponent implements OnInit {
    * QUI-1344 — «Enviar todos a cocina»: un toque envía todo lo pendiente, sin
    * ventana. Sin exclusiones ni notas en el cuerpo equivale a confirmar la
    * ventana sin tocar nada: el backend toma la receta completa, las adiciones
-   * de cada línea y la nota guardada en `order_items.notes`.
+   * de cada línea y la nota guardada en `order_items.notes`. Las recetas se
+   * consultan justo antes, solo para avisar qué platos van sin ingredientes.
    */
   fireAllPending(): void {
     if (this.isClosed() || this.isFiring()) return;
     const ids = this.pendingPreparedItems().map((it) => it.id);
     if (ids.length === 0) return;
-    this.executeFire(ids, null, []);
+    this.executeFire(ids, null, [], true);
   }
 
   /**
@@ -1799,38 +1800,57 @@ export class TableSessionPageComponent implements OnInit {
     orderItemIds: number[],
     singleItemId: number | null,
     confirmed: FireConfirmPayload | FireItemExclusion[],
+    checkRecipes = false,
   ): void {
     const order = this.session()?.order;
     if (!order) return;
     this.isFiring.set(true);
     this.firingItemId.set(singleItemId);
-    this.kitchenService
-      .fireOrderItems(buildFireOrderItemsPayload(order.id, orderItemIds, confirmed))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.isFiring.set(false);
-          this.firingItemId.set(null);
-          // «Enviar todos»: los platos dejan de estar pendientes ya, sin esperar
-          // la recarga; un segundo toque en ese hueco no vuelve a enviarlos.
-          if (singleItemId === null && res?.kitchen_ticket_id) {
-            this.liveKitchenState.update(
-              (prev) => new Map([...prev, ...orderItemIds.map((id) => [id, 'pending'] as const)]),
-            );
-          }
-          // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
-          announceFireResult(res, this.toastService, this.kitchenTicketPrint);
-          // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
-          // Using order.id here previously triggered a 404 that — even with `silent: true` —
-          // raced with the optimistic SSE merge and blanked the page.
-          this.loadSession(this.session()?.id ?? order.id, { silent: true });
-        },
-        error: (err: unknown) => {
-          this.isFiring.set(false);
-          this.firingItemId.set(null);
-          this.onKitchenMutationError(err);
-        },
-      });
+    const fire = () =>
+      this.kitchenService.fireOrderItems(
+        buildFireOrderItemsPayload(order.id, orderItemIds, confirmed),
+      );
+    let preview: FirePreview | null = null;
+    // Con consulta previa NO se corta al salir de la pantalla: si el mesero
+    // toca «Enviar todos» y vuelve al mapa, el envío todavía no ha salido y se
+    // perdería en silencio. Las dos peticiones terminan solas.
+    const request$ = checkRecipes
+      ? this.kitchenService
+          .previewFire({ order_id: order.id, order_item_ids: orderItemIds })
+          .pipe(
+            tap((res) => (preview = res)),
+            switchMap(fire),
+          )
+      : fire().pipe(takeUntilDestroyed(this.destroyRef));
+    request$.subscribe({
+      next: (res) => {
+        this.isFiring.set(false);
+        this.firingItemId.set(null);
+        // «Enviar todos»: los platos dejan de estar pendientes ya, sin esperar
+        // la recarga; un segundo toque en ese hueco no vuelve a enviarlos.
+        if (singleItemId === null && res?.kitchen_ticket_id) {
+          this.liveKitchenState.update(
+            (prev) =>
+              new Map([
+                ...prev,
+                ...(res.fired_item_ids ?? orderItemIds).map((id) => [id, 'pending'] as const),
+              ]),
+          );
+        }
+        // QUI-1192: same announcement as the station (ticket confirmed, comanda printed, stock warnings).
+        announceFireResult(res, this.toastService, this.kitchenTicketPrint);
+        announceRecipeGaps(preview, res, this.toastService);
+        // Refetch by SESSION id (the route param drives getSession → /store/table-sessions/:id).
+        // Using order.id here previously triggered a 404 that — even with `silent: true` —
+        // raced with the optimistic SSE merge and blanked the page.
+        this.loadSession(this.session()?.id ?? order.id, { silent: true });
+      },
+      error: (err: unknown) => {
+        this.isFiring.set(false);
+        this.firingItemId.set(null);
+        this.onKitchenMutationError(err);
+      },
+    });
   }
 
   // ── Mark delivered ─────────────────────────────────────────────────────
