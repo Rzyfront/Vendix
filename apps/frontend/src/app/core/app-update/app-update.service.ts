@@ -301,6 +301,10 @@ export class AppUpdateService {
       this.schedule();
       return;
     }
+    if (this.dialogBlocks()) {
+      this.schedule(DIALOG_RETRY_MS);
+      return;
+    }
     this.checking = true;
     this.lastCheckAt = Date.now();
     let retryIn: number | undefined;
@@ -317,16 +321,29 @@ export class AppUpdateService {
 
   /** Muestra el aviso si esta pestaña toma el turno. Devuelve en cuánto reintentar si hay un diálogo abierto. */
   private async showAvailable(): Promise<number | undefined> {
-    if (document.querySelector('[aria-modal="true"]')) {
-      this.dialogWaitSince ||= Date.now();
-      if (Date.now() - this.dialogWaitSince < DIALOG_MAX_WAIT_MS) return DIALOG_RETRY_MS;
-    }
-    this.dialogWaitSince = 0;
+    if (this.dialogBlocks()) return DIALOG_RETRY_MS;
     if (document.hidden || this.current()) return undefined;
     if (!(await this.claimTurn())) return undefined;
     this.current.set({ kind: 'available' });
     this.startHideTimer();
     return undefined;
+  }
+
+  /**
+   * Con un diálogo abierto (cobro, variantes) el aviso espera un rato. El cajón del carrito móvil
+   * del POS vive siempre en la página: cerrado queda oculto o sin recibir toques, y no cuenta.
+   */
+  private dialogBlocks(): boolean {
+    const open = Array.from(document.querySelectorAll('[aria-modal="true"]')).some((dialog) => {
+      const { visibility, pointerEvents } = getComputedStyle(dialog);
+      return dialog.getClientRects().length > 0 && visibility !== 'hidden' && pointerEvents !== 'none';
+    });
+    if (!open) {
+      this.dialogWaitSince = 0;
+      return false;
+    }
+    this.dialogWaitSince ||= Date.now();
+    return Date.now() - this.dialogWaitSince < DIALOG_MAX_WAIT_MS;
   }
 
   private async claimTurn(): Promise<boolean> {

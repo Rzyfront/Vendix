@@ -82,8 +82,9 @@ import { IconComponent } from '../icon/icon.component';
                   </app-button>
                 }
                 @case ('confirm') {
-                  <app-button size="sm" variant="primary" (clicked)="updates.later()">Volver y guardar</app-button>
+                  <!-- En el lugar de «Actualizar» queda la opción segura: un doble clic no pierde nada. -->
                   <app-button size="sm" variant="outline" (clicked)="updates.acceptLoss()">Continuar sin guardar</app-button>
+                  <app-button size="sm" variant="primary" (clicked)="updates.later()">Volver y guardar</app-button>
                 }
               }
             </div>

@@ -39,6 +39,8 @@ test('el HTML queda con una sola marca de versión y la shell noindex la hereda'
   assert.equal(twice.match(/vendix-app-version/g).length, 1);
   assert.ok(twice.includes('b'.repeat(32)));
   assert.equal(twice.replace(/<meta name="vendix-app-version"[^>]*>/, ''), HTML);
+  assert.ok(stampHtml('<html><head lang="es"></head><header class="x"></header></html>', 'v').startsWith('<html><head lang="es"><meta name="vendix-app-version"'));
+  assert.throws(() => stampHtml('<html><header></header></html>', 'v'), /<head>/);
   assert.ok(makeNoindexShell(twice).includes('b'.repeat(32)));
 });
 

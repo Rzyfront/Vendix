@@ -44,9 +44,10 @@ function computeVersion(browserDir) {
 
 function stampHtml(html, version) {
   const clean = html.replace(META_RE, '');
-  const heads = clean.match(/<head[^>]*>/g) || [];
-  if (heads.length !== 1) throw new Error('Se esperaba un <head> en el HTML y hay ' + heads.length + '.');
-  return clean.replace(heads[0], `${heads[0]}<meta name="vendix-app-version" content="${version}">`);
+  // `<head>`, no `<header>`: las páginas comerciales prerenderizadas traen los dos.
+  const head = /<head(?:\s[^>]*)?>/i;
+  if (!head.test(clean)) throw new Error('El HTML no tiene <head>.');
+  return clean.replace(head, (tag) => `${tag}<meta name="vendix-app-version" content="${version}">`);
 }
 
 function stampFile(file, version) {

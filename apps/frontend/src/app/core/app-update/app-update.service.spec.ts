@@ -100,6 +100,24 @@ describe('AppUpdateService (QUI-1332)', () => {
     expect(JSON.parse(localStorage.getItem('vendix:update-reminder')!)[A].count).toBe(1);
   });
 
+  it('con un diálogo a la vista espera sin consultar; uno oculto (carrito móvil del POS) no estorba', async () => {
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.textContent = 'Cobro';
+    try {
+      start();
+      publish(B);
+      await advance(8 * MIN);
+      expect(requests).toEqual([]);
+      expect(localStorage.getItem('vendix:update-reminder')).toBeNull();
+      dialog.style.pointerEvents = 'none';
+      await advance(MIN);
+      expect(JSON.parse(localStorage.getItem('vendix:update-reminder')!)[A].count).toBe(1);
+    } finally {
+      dialog.remove();
+    }
+  });
+
   it('ignorado vuelve a los 5, 10, 20, 40 y 80 minutos, aunque salga otra versión en el medio', async () => {
     start();
     publish(B);
