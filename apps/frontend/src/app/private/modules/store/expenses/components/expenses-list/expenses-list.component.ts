@@ -7,7 +7,6 @@ import {
   output,
 } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 
@@ -23,13 +22,12 @@ import {
 } from '../../state/selectors/expenses.selectors';
 
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -45,9 +43,7 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
   selector: 'app-expenses-list',
   standalone: true,
   imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

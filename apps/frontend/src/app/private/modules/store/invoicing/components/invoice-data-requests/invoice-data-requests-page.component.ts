@@ -6,14 +6,12 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 
 import {
   CardComponent,
   IconComponent,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
@@ -152,10 +150,8 @@ const EMPTY_SUMMARY: InvoiceDataRequestSummary = {
   standalone: true,
   imports: [
     CardComponent,
-    FormsModule,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
@@ -209,43 +205,22 @@ const EMPTY_SUMMARY: InvoiceDataRequestSummary = {
       }
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-text-primary tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Solicitudes de factura ({{ totalItems() }})
-            </h2>
-
-            <div class="flex flex-wrap items-center gap-2 w-full min-w-0 md:w-auto">
-              <app-inputsearch
-                class="min-w-0 flex-1 basis-40 md:w-72 shadow-none rounded-[10px]"
-                placeholder="Orden, nombre, documento o correo"
-                ariaLabel="Buscar solicitudes de factura"
-                [ngModel]="searchValue()"
-                (ngModelChange)="searchValue.set($event)"
-                (search)="onSearch($event)"
-                (clear)="onSearch('')"
-              ></app-inputsearch>
-              <app-options-dropdown
-                class="shrink-0"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Solicitudes de factura"
+          placeholder="Orden, nombre, documento o correo"
+          searchLabel="Buscar solicitudes de factura"
+          [searchValue]="searchValue()"
+          (termChange)="searchValue.set($event)"
+          (searchChange)="onSearch($event)"
+          (searchClear)="onSearch('')"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4 space-y-3">
           @if (error(); as message) {

@@ -3,8 +3,7 @@ import { Component, inject, input, output } from '@angular/core';
 
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { CardComponent } from '../../../../../../../shared/components/card/card.component';
-import { InputsearchComponent } from '../../../../../../../shared/components/inputsearch/inputsearch.component';
-import { OptionsDropdownComponent } from '../../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ListSearchBarComponent } from '../../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   FilterConfig,
   FilterValues,
@@ -26,8 +25,7 @@ import { EmployeeAdvance } from '../../../interfaces/payroll.interface';
   standalone: true,
 imports: [
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent
   ],
   templateUrl: './advance-list.component.html',

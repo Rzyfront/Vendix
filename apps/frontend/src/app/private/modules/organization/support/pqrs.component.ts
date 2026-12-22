@@ -7,7 +7,6 @@ import {
   effect,
 } from '@angular/core';
 import { CommonModule, DatePipe } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { catchError, of } from 'rxjs';
@@ -17,8 +16,7 @@ import {
   StatsComponent,
   StickyHeaderComponent,
   CardComponent,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
 } from '../../../../shared/components';
 import type {
   FilterConfig,
@@ -44,14 +42,12 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
   standalone: true,
   imports: [
     CommonModule,
-    FormsModule,
     DatePipe,
     IconComponent,
     StatsComponent,
     StickyHeaderComponent,
     CardComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
   ],
   template: `
     <div class="pqr-list-page">
@@ -109,37 +105,19 @@ import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sti
 
       <!-- ── List card ─────────────────────────────────────────────── -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
-        <div
-          class="px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:text-text-primary"
-            >
-              Todas las solicitudes ({{ total() }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Asunto o número de ticket…"
-                (search)="onSearch($event)"
-              ></app-inputsearch>
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs"
-                [filterValues]="filterValues"
-                [actions]="dropdownActions"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearAllFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Solicitudes"
+          placeholder="Asunto o número de ticket…"
+          (searchChange)="onSearch($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues"
+          [actions]="dropdownActions"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearAllFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         @if (loading() && tickets().length === 0) {
         <div class="p-6 text-center">

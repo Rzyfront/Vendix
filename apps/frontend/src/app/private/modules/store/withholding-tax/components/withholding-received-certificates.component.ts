@@ -62,9 +62,9 @@ const STATUS_COLORS = {
               Ventas donde el cliente agente retenedor practicó retención y su certificado.
             </p>
           </div>
-          <div class="flex items-center gap-2 w-full md:w-auto">
+          <div class="flex items-center gap-2 w-full md:flex-1">
             <app-inputsearch
-              class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+              class="flex-1 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
               size="sm"
               placeholder="Buscar por orden o cliente..."
               [debounceTime]="300"

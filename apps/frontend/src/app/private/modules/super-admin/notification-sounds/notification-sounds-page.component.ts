@@ -7,13 +7,13 @@ import {
   computed,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { ReactiveFormsModule } from '@angular/forms';
 
 import {
   CardComponent,
   ButtonComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ResponsiveDataViewComponent,
   EmptyStateComponent,
   PaginationComponent,
@@ -37,12 +37,11 @@ import { EditNotificationSoundModalComponent } from './components/edit-notificat
   selector: 'app-notification-sounds-page',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     CardComponent,
     ButtonComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     EmptyStateComponent,
     PaginationComponent,
