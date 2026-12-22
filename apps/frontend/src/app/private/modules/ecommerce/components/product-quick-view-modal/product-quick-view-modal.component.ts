@@ -555,7 +555,7 @@ import {
       &.selected {
         border-color: var(--color-primary);
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       &.out-of-stock {

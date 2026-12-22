@@ -875,7 +875,7 @@ import {
 
       .modal-actions .create-btn {
         background: var(--color-primary);
-        color: white;
+        color: var(--color-text-on-primary);
       }
 
       .modal-actions .create-btn:hover:not(:disabled) {

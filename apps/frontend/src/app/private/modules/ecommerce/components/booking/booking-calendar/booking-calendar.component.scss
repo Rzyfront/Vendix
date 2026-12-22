@@ -144,7 +144,7 @@
 
 .cal-cell--selected {
   background: var(--color-primary);
-  color: white;
+  color: var(--color-text-on-primary);
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px var(--color-primary-alpha, rgba(99, 102, 241, 0.25));
   transform: scale(1.04);

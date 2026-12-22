@@ -141,7 +141,7 @@
 
 .svc-option--selected .svc-option__icon {
   background: var(--color-primary);
-  color: white;
+  color: var(--color-text-on-primary);
 }
 
 .svc-option__body {
@@ -376,7 +376,7 @@
   border-radius: 8px;
   border: none;
   background: var(--color-primary);
-  color: white;
+  color: var(--color-text-on-primary);
   font: inherit;
   font-weight: 600;
   cursor: pointer;

@@ -350,7 +350,7 @@ import {
       }
 
       .ai-result-stage__icon {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         background: color-mix(in oklab, var(--color-primary) 12%, transparent);
         box-shadow:
           0 0 0 1px color-mix(in oklab, var(--color-primary) 25%, transparent),

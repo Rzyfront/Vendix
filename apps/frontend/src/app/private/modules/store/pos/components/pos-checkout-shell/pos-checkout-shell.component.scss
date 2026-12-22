@@ -123,7 +123,7 @@
 .progress-total-value {
   font-size: 18px;
   font-weight: 700;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   white-space: nowrap;
 }
 
@@ -205,7 +205,7 @@
   border: 1px solid var(--color-primary);
   border-radius: 999px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   cursor: pointer;
   transition: background 0.2s;
 }
@@ -387,7 +387,7 @@
 }
 
 .section-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .section-title {
@@ -656,7 +656,7 @@
 }
 
 .sale-type-btn.selected app-icon {
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
 }
 
 .sale-type-info {
@@ -1156,7 +1156,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-weight: 600;
   font-size: 13.5px;
   cursor: pointer;
@@ -1291,7 +1291,7 @@
   padding: 4px 10px;
   border-radius: 999px;
   background: rgba(var(--color-primary-rgb), 0.1);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -1341,7 +1341,7 @@
   border: 1.5px solid var(--color-primary);
   border-radius: 12px;
   background: var(--color-surface);
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -1410,7 +1410,7 @@
   background: none;
   border: none;
   padding: 0;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-size: 13px;
   font-weight: 600;
   text-decoration: underline;

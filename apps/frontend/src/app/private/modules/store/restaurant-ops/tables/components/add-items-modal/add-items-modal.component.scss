@@ -419,7 +419,7 @@
   font-size: var(--fs-xl, 1.25rem);
   font-weight: 800;
   line-height: 1.15;
-  color: var(--color-primary);
+  color: var(--vx-primary-text, var(--color-primary));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

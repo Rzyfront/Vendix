@@ -246,7 +246,7 @@
 
     &.selected {
         background: var(--color-primary) !important;
-        color: white !important;
+        color: var(--color-text-on-primary) !important;
     }
 
     &:disabled {

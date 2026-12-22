@@ -1378,7 +1378,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           gap: 0.4rem;
           padding: 0.55rem 1rem;
           background: var(--color-primary);
-          color: #fff;
+          color: var(--color-text-on-primary);
           border: 0;
           border-radius: var(--radius-lg);
           font-size: 0.875rem;
@@ -1480,7 +1480,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
             color: var(--color-text-secondary);
             &.active {
               background: var(--color-primary);
-              color: white;
+              color: var(--color-text-on-primary);
               border-color: var(--color-primary);
             }
           }
@@ -1604,7 +1604,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
           font-size: 0.8rem;
           &.active {
             background: var(--color-primary);
-            color: white;
+            color: var(--color-text-on-primary);
             border-color: var(--color-primary);
           }
         }

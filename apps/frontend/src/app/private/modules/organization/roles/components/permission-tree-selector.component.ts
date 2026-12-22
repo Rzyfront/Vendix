@@ -222,7 +222,7 @@ import {
     .domain-chip.active {
       background: var(--color-primary);
       border-color: var(--color-primary);
-      color: white;
+      color: var(--color-text-on-primary);
     }
 
     .domain-chip .count {

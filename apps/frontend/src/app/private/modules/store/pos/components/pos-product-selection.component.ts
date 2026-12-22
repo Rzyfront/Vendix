@@ -1077,7 +1077,7 @@ export function scannedPriceTierIdOf(product: {
 
       /* Price styling */
       .price-primary {
-        color: var(--color-primary);
+        color: var(--vx-primary-text, var(--color-primary));
         font-weight: var(--fw-bold);
       }
 

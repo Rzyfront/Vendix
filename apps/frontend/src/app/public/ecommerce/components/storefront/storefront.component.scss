@@ -133,7 +133,7 @@
     top: 0.25rem;
     right: 0.25rem;
     background: var(--color-primary);
-    color: white;
+    color: var(--color-text-on-primary);
     font-size: 0.65rem;
     font-weight: 700;
     min-width: 1rem;
@@ -587,7 +587,7 @@
 
 .storefront-footer {
   background: var(--color-text-primary);
-  color: var(--color-text-on-primary);
+  color: var(--vx-paper, var(--color-text-on-primary));
   margin-top: 4rem;
 }
 
