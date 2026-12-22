@@ -2,6 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import {
+  localYear,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { deriveCounterpartyType } from './withholding-classification.util';
@@ -37,7 +41,8 @@ export interface WithholdingDbClient {
   suppliers: { findFirst: (args: any) => any };
   store_settings: { findFirst: (args: any) => any };
   organization_settings: { findFirst: (args: any) => any };
-  uvt_values: { findFirst: (args: any) => any };
+  uvt_values: { findMany: (args: any) => any };
+  official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
   withholding_calculations: { createMany: (args: any) => any };
 }
@@ -280,6 +285,29 @@ export class WithholdingFlowService {
     return fiscal as Record<string, unknown>;
   }
 
+  /**
+   * Año en curso en la zona horaria de la tienda, para los llamadores que no
+   * pasan `year` (cobros). El reloj del servidor está en UTC: el 31 de diciembre
+   * desde las 7 p. m. de Colombia ya usaría la UVT del año siguiente. Sin tienda
+   * o si la lectura falla, usa la hora de Colombia.
+   */
+  private async currentCivilYear(
+    store_id?: number | null,
+    client?: WithholdingDbClient,
+  ): Promise<number> {
+    const timezone = await resolveStoreTimezoneOrDefault(
+      (client ?? this.prisma) as StorePrismaService,
+      store_id,
+      (error) =>
+        this.logger.warn(
+          `No se pudo leer la zona horaria de la tienda ${store_id}; se usa la de Colombia: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        ),
+    );
+    return localYear(new Date(), timezone);
+  }
+
   /** Resolves the UVT for the year, swallowing WHT_UVT_NOT_FOUND → 0. */
   private async safeUvtValue(
     organization_id: number,
@@ -313,8 +341,6 @@ export class WithholdingFlowService {
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
-    const year = params.year ?? new Date().getFullYear();
-
     if (!params.supplier_id) {
       // No counterparty → we never withhold.
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
@@ -337,6 +363,9 @@ export class WithholdingFlowService {
     if (!supplier) {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
+
+    const year =
+      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
 
     const tenant = await this.getTenantFiscalProfile(
       params.organization_id,
@@ -393,8 +422,6 @@ export class WithholdingFlowService {
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
-    const year = params.year ?? new Date().getFullYear();
-
     if (!params.customer_id) {
       // Anonymous / counter B2C sale → a customer can never withhold us.
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
@@ -414,6 +441,9 @@ export class WithholdingFlowService {
     if (!customer) {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
+
+    const year =
+      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
 
     const tenant = await this.getTenantFiscalProfile(
       params.organization_id,
@@ -562,8 +592,6 @@ export class WithholdingFlowService {
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
-    const year = params.year ?? new Date().getFullYear();
-
     const tenant = await this.getTenantFiscalProfile(
       params.organization_id,
       params.store_id ?? null,
@@ -576,6 +604,9 @@ export class WithholdingFlowService {
     if (tenant.is_self_withholder !== true) {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
+
+    const year =
+      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
 
     const lines = await this.resolver.resolveSelfWithholding({
       organization_id: params.organization_id,
@@ -608,38 +639,39 @@ export class WithholdingFlowService {
    * operation).
    */
   async persistWithholdingLines(ctx: PersistWithholdingContext): Promise<void> {
-    const year = ctx.year ?? new Date().getFullYear();
+    const persistable = ctx.lines.filter(
+      (line): line is WithholdingLine & { concept_id: number } =>
+        typeof line.concept_id === 'number' && line.amount > 0,
+    );
 
-    const rows = ctx.lines
-      .filter(
-        (line): line is WithholdingLine & { concept_id: number } =>
-          typeof line.concept_id === 'number' && line.amount > 0,
-      )
-      .map((line) => ({
-        organization_id: ctx.organization_id,
-        store_id: ctx.store_id ?? null,
-        accounting_entity_id: ctx.accounting_entity_id ?? null,
-        invoice_id: ctx.invoice_id ?? null,
-        order_id: ctx.order_id ?? null,
-        ...(ctx.purchase_order_id != null
-          ? { purchase_order_id: ctx.purchase_order_id }
-          : {}),
-        supplier_id: ctx.role === 'practiced' ? (ctx.supplier_id ?? null) : null,
-        customer_id: ctx.role === 'suffered' ? (ctx.customer_id ?? null) : null,
-        concept_id: line.concept_id,
-        role: ctx.role,
-        counterparty_type: ctx.counterparty_type ?? null,
-        withholding_type: line.withholding_type,
-        base_amount: new Prisma.Decimal(line.base),
-        withholding_rate: new Prisma.Decimal(line.rate),
-        withholding_amount: new Prisma.Decimal(line.amount),
-        uvt_value_used: new Prisma.Decimal(ctx.uvt_value_used),
-        year,
-      }));
-
-    if (rows.length === 0) {
+    if (persistable.length === 0) {
       return;
     }
+
+    const year =
+      ctx.year ?? (await this.currentCivilYear(ctx.store_id, ctx.client));
+
+    const rows = persistable.map((line) => ({
+      organization_id: ctx.organization_id,
+      store_id: ctx.store_id ?? null,
+      accounting_entity_id: ctx.accounting_entity_id ?? null,
+      invoice_id: ctx.invoice_id ?? null,
+      order_id: ctx.order_id ?? null,
+      ...(ctx.purchase_order_id != null
+        ? { purchase_order_id: ctx.purchase_order_id }
+        : {}),
+      supplier_id: ctx.role === 'practiced' ? (ctx.supplier_id ?? null) : null,
+      customer_id: ctx.role === 'suffered' ? (ctx.customer_id ?? null) : null,
+      concept_id: line.concept_id,
+      role: ctx.role,
+      counterparty_type: ctx.counterparty_type ?? null,
+      withholding_type: line.withholding_type,
+      base_amount: new Prisma.Decimal(line.base),
+      withholding_rate: new Prisma.Decimal(line.rate),
+      withholding_amount: new Prisma.Decimal(line.amount),
+      uvt_value_used: new Prisma.Decimal(ctx.uvt_value_used),
+      year,
+    }));
 
     // `ctx.client` = escritura DENTRO de la transacción del llamador. Sin él las
     // filas se confirman por su cuenta y un rollback posterior deja retenciones

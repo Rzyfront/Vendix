@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { WorkflowApiKeyMeta } from '@common/workflows/contract';
 import {
@@ -21,6 +21,13 @@ import {
 import { WorkflowAuditService } from '../audit/workflow-audit.service';
 import { WorkflowLimitsService } from '../limits/workflow-limits.service';
 import { HttpCallError, blockedError, maskSecrets } from '../engine/actions/http.actions';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import type { EmailResult, EmailSendOptions } from '../../../../email/interfaces/email.interface';
+import {
+  DeliveryReasonCode,
+  providerFailureReason,
+} from '../../../../email/outbound-log/delivery-reason';
+import { OutboundEmailRecorderService } from '../../../../email/outbound-log/outbound-email-recorder.service';
 
 /**
  * QUI-1225 (F6): the fixed domain of each external service. A stored API key
@@ -190,6 +197,36 @@ type ApiKeyCredential = ResolvedCredential & { meta: WorkflowApiKeyMeta };
 
 const invalid = (message: string) => new HttpCallError('invalid', message, false);
 
+/** The store's own account is wrong (sender, user, credential): a definitive `invalid`. */
+class StoreAccountError extends HttpCallError {
+  constructor(message: string) {
+    super('invalid', message, false);
+  }
+}
+const invalidAccount = (message: string) => new StoreAccountError(message);
+
+/** QUI-1279: `crm_messages.provider` of an email sent with the store's own account. */
+const EMAIL_PROVIDER_COLUMN = {
+  smtp: 'smtp_email',
+  resend: 'resend_email',
+  sendgrid: 'sendgrid_email',
+} as const;
+
+/** QUI-1279: why the send failed, as «Correos enviados» shows it. */
+function emailFailureReason(e: unknown): DeliveryReasonCode {
+  if (e instanceof VendixHttpException && e.errorCode === ErrorCodes.WORKFLOW_PLAN_LIMIT_REACHED.code) {
+    return 'plan_limit';
+  }
+  if (e instanceof HttpCallError) {
+    if (e.unconfirmed) return 'send_unconfirmed';
+    if (e.retryable) return 'store_account_unavailable';
+    if (e instanceof StoreAccountError || e.kind === 'secret' || e.kind === 'blocked') {
+      return 'store_account_error';
+    }
+  }
+  return providerFailureReason(e instanceof Error ? e.message : undefined);
+}
+
 /**
  * The service may have done it and cannot drop a repeat (no idempotency key):
  * definitive, a person checks in the service before repeating.
@@ -220,10 +257,10 @@ const SMTP_CONNECT_CODES = [
 const SMTP_SETUP_COMMANDS = ['EHLO', 'HELO', 'STARTTLS', 'MAIL FROM', 'RCPT TO'];
 
 /** Validates one email address (`a@b.co` or `Nombre <a@b.co>`). */
-export function assertEmailAddress(value: string, label: string): string {
+export function assertEmailAddress(value: string, label: string, fail = invalid): string {
   const v = value.trim();
   if (EMAIL_ADDRESS.test(v) || NAMED_ADDRESS.test(v)) return v;
-  throw invalid(`${label}: "${v.slice(0, 60)}" no es un correo válido.`);
+  throw fail(`${label}: "${v.slice(0, 60)}" no es un correo válido.`);
 }
 
 function parseJson(text: string): Record<string, unknown> | null {
@@ -259,6 +296,7 @@ const idText = (v: unknown): string | null =>
  */
 @Injectable()
 export class ExternalConnectorsClient {
+  private readonly logger = new Logger(ExternalConnectorsClient.name);
   /** Seams for tests: the URL policy stays real. */
   transport: OutboundHttpTransport = outboundHttpTransport;
   resolver?: DnsResolver;
@@ -271,6 +309,7 @@ export class ExternalConnectorsClient {
     private readonly secrets: WorkflowSecretsService,
     @Optional() private readonly limits?: WorkflowLimitsService,
     @Optional() private readonly audit?: WorkflowAuditService,
+    @Optional() private readonly emailRecorder?: OutboundEmailRecorderService,
   ) {}
 
   // ---- credentials ----
@@ -331,7 +370,7 @@ export class ExternalConnectorsClient {
       );
     }
     if (CONTROL_CHARS.test(cred.value)) {
-      throw invalid(`La credencial "${cred.name}" contiene caracteres de control.`);
+      throw invalidAccount(`La credencial "${cred.name}" contiene caracteres de control.`);
     }
     return cred as ApiKeyCredential;
   }
@@ -421,7 +460,7 @@ export class ExternalConnectorsClient {
       return new HttpCallError('network', `${label} respondió con error ${status}${detail}.`, true);
     }
     if (status === 401 || status === 403) {
-      return invalid(`${label} rechazó la credencial "${cred.name}" (${status})${detail}.`);
+      return invalidAccount(`${label} rechazó la credencial "${cred.name}" (${status})${detail}.`);
     }
     return invalid(`${label} rechazó la llamada (${status})${detail}.`);
   }
@@ -607,16 +646,102 @@ export class ExternalConnectorsClient {
     return str(json.spreadsheet);
   }
 
+  // ---- Email with the store's own account ----
+
+  /**
+   * QUI-1279: every email sent here goes through this member, so it lands in
+   * «Correos enviados» like the ones of `EmailService`. Same golden rule:
+   * recording is fire and forget; it never delays, fails nor repeats a send,
+   * and the caller gets the very same result or error.
+   */
+  private async recorded<T>(
+    service: keyof typeof EMAIL_PROVIDER_COLUMN,
+    email: ConnectorEmail,
+    options: EmailSendOptions | undefined,
+    send: () => Promise<T>,
+    messageId: (sent: T) => string | null,
+  ): Promise<T> {
+    let sent: T;
+    try {
+      sent = await send();
+    } catch (e) {
+      this.recordEmail(service, email, options, {
+        success: false,
+        error: e instanceof Error ? e.message : String(e),
+        failureReason: emailFailureReason(e),
+      });
+      throw e;
+    }
+    const id = messageId(sent) ?? undefined;
+    this.recordEmail(service, email, options, {
+      success: true,
+      messageId: id,
+      // SMTP only knows the RFC Message-ID; the APIs give their own id.
+      ...(service === 'smtp' ? {} : { providerMessageId: id }),
+    });
+    return sent;
+  }
+
+  private recordEmail(
+    service: keyof typeof EMAIL_PROVIDER_COLUMN,
+    email: ConnectorEmail,
+    options: EmailSendOptions | undefined,
+    result: EmailResult,
+  ): void {
+    const context = options?.outbound_log;
+    if (!context || !this.emailRecorder) return;
+    const failed = (e: unknown) =>
+      this.logger.error(
+        `Outbound email record failed (${service}): ${e instanceof Error ? e.message : String(e)}`,
+      );
+    try {
+      void Promise.resolve(
+        this.emailRecorder.capture(
+          {
+            context,
+            provider: EMAIL_PROVIDER_COLUMN[service],
+            to: email.to,
+            subject: email.subject,
+            html: email.html,
+            text: email.text,
+            attachments: [],
+          },
+          result,
+        ),
+      ).catch(failed);
+    } catch (e) {
+      failed(e);
+    }
+  }
+
   // ---- Resend / SendGrid ----
 
+  /** `options.outbound_log`: inbox context of the email (QUI-1279). */
   async emailApiSend(
     storeId: number,
     provider: EmailApiProvider,
     credentialName: string | undefined,
     email: ConnectorEmail,
     idempotencyKey?: string,
+    options?: EmailSendOptions,
   ): Promise<{ id: string | null }> {
-    const from = assertEmailAddress(email.from, 'De');
+    return this.recorded(
+      provider,
+      email,
+      options,
+      () => this.deliverEmailApi(storeId, provider, credentialName, email, idempotencyKey),
+      (sent) => sent.id,
+    );
+  }
+
+  private async deliverEmailApi(
+    storeId: number,
+    provider: EmailApiProvider,
+    credentialName: string | undefined,
+    email: ConnectorEmail,
+    idempotencyKey?: string,
+  ): Promise<{ id: string | null }> {
+    const from = assertEmailAddress(email.from, 'De', invalidAccount);
     const to = assertEmailAddress(email.to, 'Para');
     const cred = await this.credential(storeId, credentialName, provider);
     const host = CONNECTOR_HOSTS[provider];
@@ -722,15 +847,15 @@ export class ExternalConnectorsClient {
     port: number | undefined,
   ) {
     if (!credentialName?.trim()) {
-      throw invalid('Elige la credencial del servidor SMTP.');
+      throw invalidAccount('Elige la credencial del servidor SMTP.');
     }
     const p = port ?? SMTP_DEFAULT_PORT;
     if (!(SMTP_PORTS as readonly number[]).includes(p)) {
-      throw invalid(`El puerto SMTP debe ser ${SMTP_PORTS.join(', ')}.`);
+      throw invalidAccount(`El puerto SMTP debe ser ${SMTP_PORTS.join(', ')}.`);
     }
     const u = user.trim();
     if (u === '' || u.length > 200 || CONTROL_CHARS.test(u)) {
-      throw invalid('El usuario SMTP no es válido.');
+      throw invalidAccount('El usuario SMTP no es válido.');
     }
     const cred = await this.apiKey(storeId, credentialName.trim());
     const host = cred.meta.allowed_host.toLowerCase();
@@ -773,7 +898,7 @@ export class ExternalConnectorsClient {
     };
     const detail = maskSecrets(String(err?.response ?? err?.message ?? ''), [cred.value]).slice(0, 200);
     if (err?.code === 'EAUTH' || err?.responseCode === 535) {
-      return invalid(`El servidor SMTP ${host} rechazó el usuario o la contraseña de "${cred.name}".`);
+      return invalidAccount(`El servidor SMTP ${host} rechazó el usuario o la contraseña de "${cred.name}".`);
     }
     if (typeof err?.responseCode === 'number' && err.responseCode >= 500) {
       return invalid(`El servidor SMTP ${host} rechazó el correo (${err.responseCode}): ${detail}`);
@@ -794,7 +919,25 @@ export class ExternalConnectorsClient {
     );
   }
 
+  /** `options.outbound_log`: inbox context of the email (QUI-1279). */
   async smtpSend(
+    storeId: number,
+    credentialName: string,
+    user: string,
+    port: number | undefined,
+    email: ConnectorEmail,
+    options?: EmailSendOptions,
+  ): Promise<{ message_id: string | null }> {
+    return this.recorded(
+      'smtp',
+      email,
+      options,
+      () => this.deliverSmtp(storeId, credentialName, user, port, email),
+      (sent) => sent.message_id,
+    );
+  }
+
+  private async deliverSmtp(
     storeId: number,
     credentialName: string,
     user: string,
@@ -803,7 +946,7 @@ export class ExternalConnectorsClient {
   ): Promise<{ message_id: string | null }> {
     const to = assertEmailAddress(email.to, 'Para');
     const fromRaw = email.from.trim() === '' ? user.trim() : email.from;
-    const from = assertEmailAddress(fromRaw, 'De');
+    const from = assertEmailAddress(fromRaw, 'De', invalidAccount);
     const { transport, cred, host } = await this.smtpTransport(storeId, credentialName, user, port);
     try {
       const info = (await transport.sendMail({

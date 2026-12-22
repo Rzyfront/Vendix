@@ -621,6 +621,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Withholding Tax (Retención en la Fuente)
   WHT_CONCEPT_NOT_FOUND: 'No se encontró el concepto de retención.',
   WHT_UVT_NOT_FOUND: 'No se encontró el valor UVT para el año especificado.',
+  OFFICIAL_UVT_EXISTS:
+    'La UVT de ese año ya está registrada. Edítala para cambiar su valor.',
+  OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
+  OFFICIAL_UVT_YEAR_INVALID:
+    'Solo se puede registrar la UVT hasta el año siguiente.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
@@ -693,6 +698,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
   CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
+  CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.

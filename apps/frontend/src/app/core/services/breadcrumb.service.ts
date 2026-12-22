@@ -488,6 +488,12 @@ export class BreadcrumbService {
       icon: 'database',
     },
     {
+      path: '/super-admin/fiscal/uvt',
+      title: 'UVT por año',
+      parent: 'Super Admin',
+      icon: 'calculator',
+    },
+    {
       path: '/super-admin/system/payroll-defaults',
       title: 'Parámetros de Nómina',
       parent: 'Super Admin',

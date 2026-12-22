@@ -247,7 +247,7 @@ export function isDefaultTaxesStepSatisfied(
 }
 
 export interface FiscalWizardPrefillAccountingMappings {
-  /** Rows saved in this scope (store or organization). */
+  /** Rows saved in this scope (store or organization) for the keys that count. */
   total: number;
   mapped_keys: string[];
   /**

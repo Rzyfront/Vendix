@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { invalidatesAccountMappings } from '../../../../../shared/utils/account-mapping-cache';
 import { environment } from '../../../../../../environments/environment';
 import {
   ChartAccount,
@@ -80,7 +81,7 @@ export class AccountingService {
     return this.http.post<ApiResponse<ChartAccount>>(
       this.getApiUrl('chart-of-accounts'),
       dto,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // PUT, no PATCH: `chart-of-accounts.controller.ts` declara `@Put(':id')` y no
@@ -90,13 +91,13 @@ export class AccountingService {
     return this.http.put<ApiResponse<ChartAccount>>(
       this.getApiUrl(`chart-of-accounts/${id}`),
       dto,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   deleteAccount(id: number): Observable<ApiResponse<null>> {
     return this.http.delete<ApiResponse<null>>(
       this.getApiUrl(`chart-of-accounts/${id}`),
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // ── Journal Entries ──────────────────────────────────────────────
@@ -308,14 +309,14 @@ export class AccountingService {
     return this.http.put<ApiResponse<any>>(
       this.getApiUrl('account-mappings'),
       body,
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   resetAccountMappings(body?: { store_id?: number }): Observable<ApiResponse<any>> {
     return this.http.post<ApiResponse<any>>(
       this.getApiUrl('account-mappings/reset'),
       body || {},
-    );
+    ).pipe(invalidatesAccountMappings());
   }
 
   // ── Fixed Assets ───────────────────────────────────────────────

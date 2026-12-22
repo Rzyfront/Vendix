@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- UVT oficial por año (20270423120700, QUI-1207) ---
+  // Retenciones, nómina y el centro fiscal la leen: sin la migración dan 500.
+  'official_uvt_values.value_cop',
   // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
   // listar órdenes, pagos y usuarios dan 500.
@@ -522,6 +525,9 @@ const REQUIRED_COLUMNS = [
   'kitchen_tickets.auto_printed_at',
   // QUI-1333 (20270421100000): impresión manual de la comanda (híbrida).
   'kitchen_tickets.manual_printed_at',
+  // QUI-1329 — tiempos de entrega y cancelación del ticket de cocina
+  'kitchen_tickets.delivered_at',
+  'kitchen_tickets.cancelled_at',
   'bookings.departure_id',
   'bookings.pax_adults',
   'bookings.pax_children',

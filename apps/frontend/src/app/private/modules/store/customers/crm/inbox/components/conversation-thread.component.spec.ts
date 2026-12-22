@@ -98,6 +98,22 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).toContain('Hola por WhatsApp');
   });
 
+  it('QUI-1337: a failed WhatsApp shows the Spanish reason, not the text of Meta', async () => {
+    await render([
+      message({
+        channel: 'whatsapp',
+        status: 'failed',
+        template_name: 'promo',
+        error_message: '[132001] template name does not exist in es',
+        status_reason: 'WhatsApp no encontró esa plantilla aprobada en ese idioma.',
+      }),
+    ]);
+    expect(host.querySelector('[data-testid="failure-reason"]')?.textContent).toBe(
+      'WhatsApp no encontró esa plantilla aprobada en ese idioma.',
+    );
+    expect(host.textContent).not.toContain('does not exist');
+  });
+
   it('an internal note renders the note, not the email card', async () => {
     await render([message({ channel: 'internal_note', body: 'Llamar mañana', subject: 'Nota' })]);
     expect(cards().length).toBe(0);
@@ -459,6 +475,50 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(trigger().textContent?.trim()).toBe('Acciones de la conversación');
     expect(menu.height).toBeGreaterThanOrEqual(40);
     expect(menu.width).toBeGreaterThanOrEqual(40);
+  });
+
+  it('QUI-1338 · writing with the on-screen keyboard leaves only the name row', async () => {
+    await render(PHONE);
+    const before = box('thread-header').height;
+    fixture.componentRef.setInput('condensed', true);
+    await settle();
+    expect(shown('thread-status')).toBeFalse();
+    expect(shown('thread-meta')).toBeFalse();
+    expect(nameBox().width).toBeGreaterThan(0);
+    expect(box('thread-header').height).toBeLessThan(before - 30);
+  });
+
+  it('QUI-1338 · the last message stays in view when the keyboard shortens the list', async () => {
+    await render(PHONE);
+    host.style.height = '600px';
+    fixture.componentRef.setInput(
+      'messages',
+      Array.from({ length: 30 }, (_, i) => ({
+        id: i + 1,
+        channel: 'whatsapp',
+        direction: 'inbound',
+        status: 'delivered',
+        body: `Mensaje ${i + 1}`,
+        media: [],
+        created_at: '2026-12-15T15:00:00.000Z',
+      })),
+    );
+    await settle();
+    const frame = () => new Promise((resolve) => setTimeout(resolve, 80));
+    await frame();
+    const list = host.querySelector('[aria-label="Mensajes"]') as HTMLElement;
+    const fromEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight;
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    expect(fromEnd()).toBeLessThan(2);
+    host.style.height = '350px';
+    await frame();
+    expect(fromEnd()).toBeLessThan(2);
+    // Whoever reads older messages is not moved.
+    list.scrollTop = 0;
+    await frame();
+    host.style.height = '300px';
+    await frame();
+    expect(list.scrollTop).toBe(0);
   });
 
   it('phone: chips go on their own row and the contact data below at full width, each text in one line', async () => {

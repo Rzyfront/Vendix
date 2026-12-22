@@ -68,7 +68,7 @@ export class CreateCustomerDto {
   @ApiPropertyOptional({
     example: 'Perez',
     description:
-      "Apellido. Requerido cuando `person_type === 'NATURAL'`; debe ser NULL/vacío para personas jurídicas.",
+      "Apellido. Opcional (solo el nombre es necesario); debe ser NULL/vacío para personas jurídicas.",
   })
   @IsOptional()
   @IsString()

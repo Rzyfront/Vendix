@@ -419,6 +419,20 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       expect(prisma.crm_messages.create).toHaveBeenCalledTimes(1);
     });
 
+    it('QUI-1279: the reason the sender already knows is the one stored, except for an invalid address', async () => {
+      const { recorder, prisma } = build();
+      const failed: EmailResult = { success: false, error: 'x', failureReason: 'store_account_error' };
+      await recorder.capture(snapshot({ context: flowContext, provider: 'smtp_email' }), failed);
+      expect(prisma.crm_messages.create.mock.calls[0][0].data).toMatchObject({
+        provider: 'smtp_email',
+        status: 'failed',
+        status_reason_code: 'store_account_error',
+        error_message: expect.stringContaining('la cuenta de correo de la tienda'),
+      });
+      await recorder.capture(snapshot({ context: flowContext, to: 'sin-arroba' }), failed);
+      expect(prisma.crm_messages.create.mock.calls[1][0].data).toMatchObject({ status_reason_code: 'invalid_address' });
+    });
+
     it('a row taken by another capture meanwhile (0 updated) is recorded as usual; other senders never look for a failed row', async () => {
       const prisma = prismaMock();
       prisma.crm_messages.findFirst.mockResolvedValueOnce({ id: 40, html_s3_key: 'k', storage_status: 'stored' });

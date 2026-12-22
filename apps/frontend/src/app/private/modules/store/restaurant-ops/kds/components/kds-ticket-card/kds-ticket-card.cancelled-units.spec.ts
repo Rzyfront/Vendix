@@ -43,7 +43,6 @@ describe('KdsTicketCardComponent — QUI-1333 unidades canceladas', () => {
     });
     const fixture = TestBed.createComponent(KdsTicketCardComponent);
     fixture.componentRef.setInput('ticket', t);
-    fixture.componentRef.setInput('now', Date.parse('2026-12-21T13:05:00Z'));
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }

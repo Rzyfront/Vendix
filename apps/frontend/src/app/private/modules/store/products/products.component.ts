@@ -50,6 +50,14 @@ import {
   ProductCreateModalComponent,
 } from './components/product-create-modal.component';
 import { BulkUploadModalComponent } from './components/bulk-upload-modal/bulk-upload-modal.component';
+import {
+  PRODUCT_LIST_DEFAULT_LIMIT,
+  ProductListUrlState,
+  readProductListParams,
+  sameProductListState,
+  toProductListMergeParams,
+  toProductListReturnParams,
+} from './utils/product-list-url.util';
 import { BulkImageUploadModalComponent } from './components/bulk-image-upload-modal/bulk-image-upload-modal.component';
 import { ArchiveWriteOffModalComponent } from './components/archive-write-off-modal/archive-write-off-modal.component';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
@@ -122,6 +130,7 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
         [categories]="categories()"
         [brands]="brands()"
         [paginationData]="pagination()"
+        [urlState]="urlState()"
         [canCreate]="canCreateProduct()"
         [canBulkEdit]="canBulkEditProducts()"
         [natureCounts]="stats().usage_nature_counts ?? null"
@@ -147,7 +156,7 @@ import { StatsComponent } from '../../../../shared/components/stats/stats.compon
         [(isOpen)]="isCreateModalOpen"
         [product]="null"
         [isSubmitting]="isCreatingProduct"
-        [currentPage]="pagination().page"
+        [listReturnParams]="listReturnParams"
         (cancel)="onModalClose()"
         (submit)="onSaveProduct($event)"
       ></app-product-create-modal>
@@ -201,7 +210,12 @@ export class ProductsComponent {
   storeId: string | null = null;
 
   // Pagination
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({
+    page: 1,
+    limit: PRODUCT_LIST_DEFAULT_LIMIT,
+    total: 0,
+    totalPages: 0,
+  });
 
   // FIX QUI-503: granular permissions derived from AuthFacade
   readonly canCreateProduct = computed(() =>
@@ -235,6 +249,12 @@ export class ProductsComponent {
   // (`ProductListComponent`) ya no necesita reemitir tras el render, asi
   // que no hay carrera contra esta carga.
   currentFilters: Partial<ProductQueryDto> = { ...PRODUCT_LIST_DEFAULT_QUERY };
+
+  /**
+   * QUI-1331 — último estado leído de la URL (al entrar, volver o recargar).
+   * El listado lo usa para pintar el buscador, el menú de filtros y la fila.
+   */
+  readonly urlState = signal<ProductListUrlState | null>(null);
 
   // Modal State
   isCreateModalOpen = false;
@@ -278,15 +298,13 @@ export class ProductsComponent {
     this.vexiHosts.register(this.vexiHostAdapter);
     this.destroyRef.onDestroy(() => this.vexiHosts.unregister(this.vexiHostAdapter));
 
-    // Subscribe to queryParams for pagination persistence
+    // QUI-1331: búsqueda, filtros y página salen de la URL. La primera emisión
+    // es síncrona, así que la carga inicial de abajo ya va filtrada. Las
+    // siguientes solo recargan si la URL cambió por fuera (atrás del navegador,
+    // menú lateral), no por los cambios que escribe esta misma pantalla.
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((params) => {
-        const page = params['page'];
-        if (page) {
-          this.pagination.update(p => ({ ...p, page: parseInt(page, 10) || 1 }));
-        }
-      });
+      .subscribe((params) => this.applyUrlState(readProductListParams(params)));
 
     // Subscribe to userStore$ observable to get the store ID
     this.authFacade.userStore$
@@ -303,6 +321,38 @@ export class ProductsComponent {
     this.loadCategories();
     this.loadTopCategories();
     this.loadBrands();
+  }
+
+  private currentListState(): ProductListUrlState {
+    const { page, limit } = this.pagination();
+    return { search: this.searchTerm, filters: this.currentFilters, page, limit };
+  }
+
+  /** Aplica lo que dice la URL; recarga solo si la lista ya estaba en pantalla. */
+  private applyUrlState(state: ProductListUrlState): void {
+    const isFirstRead = this.urlState() === null;
+    if (!isFirstRead && sameProductListState(state, this.currentListState())) {
+      return;
+    }
+    this.searchTerm = state.search;
+    this.currentFilters = state.filters;
+    this.pagination.update((p) => ({ ...p, page: state.page, limit: state.limit }));
+    this.urlState.set(state);
+    if (!isFirstRead) this.loadProducts();
+  }
+
+  /**
+   * Recarga tras un cambio de búsqueda, filtros o página y lo deja en la URL.
+   * `replaceUrl`: filtrar no debe llenar el historial del navegador.
+   */
+  private reloadAndSyncUrl(): void {
+    this.loadProducts();
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: toProductListMergeParams(this.currentListState()),
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   loadProducts(): void {
@@ -333,7 +383,7 @@ export class ProductsComponent {
           // Edge case: if current page is empty but not the first page, go back
           if (this.products().length === 0 && this.pagination().page > 1) {
             this.pagination.update(p => ({ ...p, page: p.page - 1 }));
-            this.loadProducts();
+            this.reloadAndSyncUrl();
             return;
           }
 
@@ -659,39 +709,45 @@ export class ProductsComponent {
   onSearch(term: string): void {
     this.searchTerm = term;
     this.pagination.update(p => ({ ...p, page: 1 }));
-    this.loadProducts();
+    this.reloadAndSyncUrl();
   }
 
   onFilter(filters: Partial<ProductQueryDto>): void {
     this.currentFilters = filters;
     this.pagination.update(p => ({ ...p, page: 1 }));
-    this.loadProducts();
+    this.reloadAndSyncUrl();
   }
 
   changePage(page: number): void {
     this.pagination.update(p => ({ ...p, page }));
-    this.loadProducts();
+    this.reloadAndSyncUrl();
   }
 
   /** Cambiar filas por página vuelve a la 1, igual que un cambio de filtro. */
   changeLimit(limit: number): void {
     this.pagination.update(p => ({ ...p, limit, page: 1 }));
-    this.loadProducts();
+    this.reloadAndSyncUrl();
   }
 
   openCreateModal(): void {
     this.isCreateModalOpen = true;
   }
 
+  /** Desde dónde se sale del listado, para volver igual (QUI-1331). */
+  readonly listReturnParams = () =>
+    toProductListReturnParams(this.currentListState());
+
   navigateToEditPage(product: Product): void {
     this.router.navigate(['/admin/products/edit', product.id], {
-      queryParams: { fromPage: this.pagination().page }
+      queryParams: this.listReturnParams(),
     });
   }
 
   /** QUI-567: único punto de entrada a la vista dedicada de edición masiva. */
   navigateToBulkEditPage(): void {
-    this.router.navigate(['/admin/products/bulk-edit']);
+    this.router.navigate(['/admin/products/bulk-edit'], {
+      queryParams: this.listReturnParams(),
+    });
   }
 
   onModalClose(): void {

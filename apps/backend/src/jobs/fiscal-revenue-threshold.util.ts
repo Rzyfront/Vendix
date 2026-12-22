@@ -8,8 +8,8 @@
  * - Art. 1.6.1.4.3 num. 3 del DUR 1625 de 2016: solo esas personas naturales
  *   no responsables de IVA están exentas de facturar. Al pasar el tope, la
  *   factura electrónica se vuelve obligatoria.
- * - UVT por año: art. 868 ET; valor fijado cada año por resolución DIAN
- *   (2026: Resolución DIAN 000238 de 15-dic-2025, $52.374).
+ * - UVT por año: art. 868 ET; valor fijado cada año por resolución DIAN. La
+ *   resuelve `common/services/uvt-resolver` (QUI-1207).
  *
  * Producto (Rafael, 17-dic-2026): el aviso se basa en el promedio de ingresos
  * proyectado al año. Además se respeta la norma: si el año anterior completo
@@ -22,20 +22,6 @@
 
 /** Tope del art. 437 par. 3 ET para personas naturales no responsables de IVA. */
 export const IVA_NON_RESPONSIBLE_UVT_CAP = 3500;
-
-/**
- * Valores oficiales de la UVT (COP) por año, usados cuando la organización no
- * registró el suyo en `uvt_values`.
- * - 2024: Resolución DIAN 000187 de 2023.
- * - 2025: Resolución DIAN 000193 de 2024.
- * - 2026: Resolución DIAN 000238 de 2025.
- * Al publicarse la resolución de un año nuevo, agréguelo aquí.
- */
-export const OFFICIAL_UVT_COP: Readonly<Record<number, number>> = {
-  2024: 47065,
-  2025: 49799,
-  2026: 52374,
-};
 
 /** Días mínimos de ventas observadas antes de proyectar el año. */
 export const MIN_PROJECTION_DAYS = 30;
@@ -52,17 +38,6 @@ export function bogotaYearStart(year: number): Date {
 /** Año calendario en Bogotá del instante dado. */
 export function bogotaYear(at: Date): number {
   return new Date(at.getTime() - BOGOTA_OFFSET_MS).getUTCFullYear();
-}
-
-/** UVT registrada por la organización; si no hay, la oficial; si no, null. */
-export function resolveUvtValue(
-  year: number,
-  configured: number | null | undefined,
-): number | null {
-  if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
-    return configured;
-  }
-  return OFFICIAL_UVT_COP[year] ?? null;
 }
 
 /** Tope en pesos del año, o null si no se conoce la UVT. */
@@ -100,9 +75,9 @@ export interface RevenueOverUvtInput {
   previousYearRevenue: number;
   /** Desde cuándo hay datos del negocio (creación de la tienda u organización). */
   observedFrom: Date;
-  /** UVT del año en curso (registrada u oficial), o null. */
+  /** UVT del año en curso (propia u oficial), o null. */
   currentUvt: number | null;
-  /** UVT del año anterior (registrada u oficial), o null. */
+  /** UVT del año anterior (propia u oficial), o null. */
   previousUvt: number | null;
 }
 

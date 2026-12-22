@@ -47,6 +47,9 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
 import { WhatsappTemplatesController } from './templates/whatsapp-templates.controller';
 import { WhatsappTemplatesService } from './templates/whatsapp-templates.service';
 import { WhatsappTemplatesGraphClient } from './templates/whatsapp-templates-graph.client';
+import { CrmAgentModule } from './agent/crm-agent.module';
+import { CrmInboxTemplatesController } from './conversations/crm-inbox-templates.controller';
+import { CrmInboxTemplatesService } from './conversations/crm-inbox-templates.service';
 import { WaTemplateDesignController } from './templates/vex-design/wa-template-design.controller';
 import { WaTemplateDesignService } from './templates/vex-design/wa-template-design.service';
 import type { AIChatModule } from '../../ai-chat/ai-chat.module';
@@ -90,6 +93,8 @@ function loadAIChatModule(): typeof AIChatModule {
     TemplateFlowsModule,
     TemplatesCoreModule,
     EmailModule,
+    // QUI-1337: conversación visible para quien elige la plantilla en la Bandeja.
+    CrmAgentModule,
   ],
   controllers: [
     CustomerCrmController,
@@ -102,6 +107,7 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmCampaignsController,
     CrmUnsubscribeController,
     WhatsappTemplatesController,
+    CrmInboxTemplatesController,
     WaTemplateDesignController,
     CrmOpenTrackingController,
     CrmAdsController,
@@ -128,6 +134,7 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmUnsubscribeService,
     WhatsappTemplatesService,
     WhatsappTemplatesGraphClient,
+    CrmInboxTemplatesService,
     WaTemplateDesignService,
     CrmCampaignEmailService,
     CrmAdsService,

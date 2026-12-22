@@ -108,6 +108,7 @@ import { customerDisplayName } from '../../../../shared/utils/customer-display-n
         [isOpen]="isModalOpen()"
         [customer]="selectedCustomer()"
         [loading]="actionLoading()"
+        [nameOnlyRequired]="true"
         [showPriceTier]="true"
         [deferAddressSave]="true"
         (closed)="closeModal()"
@@ -750,6 +751,9 @@ export class CustomersComponent {
   /** «Cancelar»: cierra el diálogo y deja el formulario como estaba. */
   onDuplicateCancel(): void {
     this.duplicateExisting.set(null);
+    // El formulario la vuelve a emitir al reintentar; guardada aquí, la
+    // recibiría el siguiente cliente que se cree sin dirección.
+    this.pendingAddress.set(null);
   }
 
   /**

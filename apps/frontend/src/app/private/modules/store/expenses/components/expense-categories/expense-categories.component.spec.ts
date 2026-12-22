@@ -1,4 +1,4 @@
-import { ElementRef, provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
@@ -186,15 +186,15 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
   });
 
   it('L49: al editar, el formulario se lleva a la vista y recibe foco', () => {
-    const { component } = setup();
-    const focus = jasmine.createSpy('focus');
-    const scrollIntoView = jasmine.createSpy('scrollIntoView');
-    component.formCard = {
-      nativeElement: { scrollIntoView, querySelector: () => ({ focus }) },
-    } as unknown as ElementRef<HTMLElement>;
+    const { component, fixture } = setup(undefined, [row]);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    const scrollIntoView = spyOn(HTMLElement.prototype, 'scrollIntoView');
+    const focus = spyOn(HTMLElement.prototype, 'focus');
     component.editCategory(row);
-    expect(scrollIntoView).toHaveBeenCalled();
-    expect(focus).toHaveBeenCalled();
+    const card = scrollIntoView.calls.mostRecent().object as HTMLElement;
+    expect(card.textContent).toContain('Nueva categoría');
+    expect(card.contains(focus.calls.mostRecent().object as HTMLElement)).toBeTrue();
   });
 
   it('R4: con el mapeo bloqueado el selector no hereda cuenta y el formulario avisa', () => {
@@ -209,9 +209,7 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     const render = (status?: string) => {
       const { fixture } = setup(status, list);
       fixture.componentRef.setInput('isOpen', true);
-      // El componente agrega la columna «Acciones» tras el primer pintado: la
-      // verificación de desarrollo lo marca (NG0100) solo en esa primera vuelta.
-      expect(() => fixture.detectChanges()).toThrowError(/NG0100/);
+      fixture.detectChanges();
       return accountDisplayColors(fixture, By.directive(type));
     };
     const colorOf = (colors: Record<string, string>, start: string) =>

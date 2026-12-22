@@ -1,3 +1,8 @@
+import { resolveUvt } from '@common/services/uvt-resolver';
+import {
+  localYear,
+  resolveStoreTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
@@ -15,7 +20,10 @@ export interface FiscalConfigChecklistItem {
   label: string;
   complete: boolean;
   detail: string;
-  /** Semantic navigation key — the frontend maps it to a concrete route. */
+  /**
+   * Semantic navigation key — the frontend maps it to a concrete route. Empty
+   * when the merchant has nothing to do: the item is shown as a plain notice.
+   */
   link_hint: string;
   /**
    * Severity of the requirement:
@@ -76,7 +84,10 @@ export class FiscalConfigChecklistService {
   async build(context: FiscalOperationsContext): Promise<FiscalConfigChecklist> {
     const { organization_id, store_id, accounting_entity_id } = context;
     const client = this.prisma.withoutScope();
-    const currentYear = new Date().getFullYear();
+    const currentYear = localYear(
+      new Date(),
+      await resolveStoreTimezoneOrDefault(client, store_id),
+    );
     const entityScope = {
       OR: [
         { accounting_entity_id: null },
@@ -89,7 +100,7 @@ export class FiscalConfigChecklistService {
       status,
       withholdingCount,
       resolutionCount,
-      uvtRow,
+      uvt,
       emission_pending,
     ] = await Promise.all([
         this.fiscalStatus.buildWizardPrefill({ organization_id, store_id }),
@@ -100,13 +111,15 @@ export class FiscalConfigChecklistService {
         client.invoice_resolutions.count({
           where: { accounting_entity_id, is_active: true },
         }),
-        client.uvt_values.findFirst({
-          where: { organization_id, year: currentYear, ...entityScope },
-          select: { id: true, value_cop: true },
+        resolveUvt(client, {
+          organization_id,
+          year: currentYear,
+          accounting_entity_id,
         }),
         this.pending.all({ organization_id, store_id }),
       ]);
 
+    const uvtComplete = Boolean(uvt && !uvt.is_fallback);
     const accountingActive =
       status.fiscal_status.accounting.state !== 'INACTIVE';
     const payrollActive = status.fiscal_status.payroll.state !== 'INACTIVE';
@@ -272,13 +285,17 @@ export class FiscalConfigChecklistService {
       {
         key: 'uvt_current_year',
         label: `Valor de la UVT ${currentYear} (unidad tributaria)`,
-        complete: Boolean(uvtRow),
-        detail: uvtRow
-          ? `UVT ${currentYear} registrada: ${uvtRow.value_cop}`
-          : `No hay valor UVT registrado para ${currentYear}`,
-        link_hint: 'fiscal/uvt',
+        complete: uvtComplete,
+        detail: !uvt
+          ? `No hay valor UVT registrado para ${currentYear}`
+          : uvt.is_fallback
+            ? `Falta la UVT ${currentYear}: se está usando la de ${uvt.year_used} (${uvt.value}). Vendix la carga para todas las tiendas; no tienes que registrarla.`
+            : `UVT ${currentYear}: ${uvt.value}${uvt.source === 'official' ? ' (valor oficial DIAN)' : ' (valor propio de la organización)'}`,
+        // Con la del año anterior en uso es solo un aviso: invitar a registrarla
+        // dejaría un valor propio provisional que después taparía al oficial.
+        link_hint: uvt?.is_fallback ? '' : 'fiscal/uvt',
         severity: 'required',
-        action: this.actionFor(Boolean(uvtRow), 'Registrar UVT', 'fiscal/uvt'),
+        action: this.actionFor(uvt !== null, 'Registrar UVT', 'fiscal/uvt'),
       },
       this.conditionalItem({
         key: 'payroll_config',

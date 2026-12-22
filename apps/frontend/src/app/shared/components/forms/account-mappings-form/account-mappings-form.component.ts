@@ -17,6 +17,7 @@ import { AccountSelectComponent } from '../../account-select/account-select.comp
 import { ChartAccountScope } from '../../../services/chart-account-lookup.service';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
+import { ToggleComponent } from '../../toggle/toggle.component';
 import { IconName } from '../../icon/icons.registry';
 import {
   MAPPING_GROUP_DEFINITIONS,
@@ -64,6 +65,7 @@ export interface AccountMappingsValue {
     AccountSelectComponent,
     ButtonComponent,
     IconComponent,
+    ToggleComponent,
   ],
   template: `
     <form [formGroup]="form" class="space-y-3">
@@ -84,15 +86,14 @@ export interface AccountMappingsValue {
 
       <label
         class="inline-flex items-center gap-2 text-sm text-text-secondary cursor-pointer"
-        for="only-pending-choice"
+        data-only-pending
       >
-        <input
-          id="only-pending-choice"
-          type="checkbox"
+        <app-toggle
           [checked]="onlyPending()"
-          (change)="onlyPending.set(!onlyPending())"
-        />
-        Solo las que requieren elección
+          [ariaLabel]="onlyPendingLabel()"
+          (toggled)="onlyPending.set($event)"
+        ></app-toggle>
+        <span>Solo las que requieren elección</span>
         @if (pendingCount() > 0) {
           <span class="text-xs font-medium text-warning">({{ pendingCount() }})</span>
         }
@@ -214,6 +215,12 @@ export class AccountMappingsFormComponent {
   );
 
   readonly pendingCount = computed(() => this.pendingKeys().length);
+
+  /** Nombre accesible del toggle: el mismo texto visible, con el contador. */
+  readonly onlyPendingLabel = computed(() => {
+    const count = this.pendingCount();
+    return `Solo las que requieren elección${count > 0 ? ` (${count})` : ''}`;
+  });
 
   /**
    * Filas que muestra el filtro, congeladas al encenderlo (`null` = apagado):

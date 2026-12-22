@@ -18,6 +18,13 @@ import { OutboundEmailReplyToService } from './outbound-log/outbound-email-reply
     OutboundEmailRecorderService,
     OutboundEmailReplyToService,
   ],
-  exports: [EmailService, EmailBrandingService, EmailTemplateService],
+  // QUI-1279: the recorder is exported for the flow connectors that send with
+  // the store's own account (SMTP, Resend, SendGrid), outside EmailService.
+  exports: [
+    EmailService,
+    EmailBrandingService,
+    EmailTemplateService,
+    OutboundEmailRecorderService,
+  ],
 })
 export class EmailModule {}

@@ -343,7 +343,7 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
     describe('R7 · el reverso del reembolso usa la transacción del reembolso', () => {
       it('createAutoEntry del reverso recibe el cliente transaccional', async () => {
         const ctx = prepare({ advance: 25, payable: 25 });
-        const tx = { tx: true } as any;
+        const tx = { tx: true, invoices: { findFirst: async () => null } } as any;
         jest
           .spyOn(ctx.service as any, 'findPostedPosCreditNoteReversal')
           .mockResolvedValue(null);

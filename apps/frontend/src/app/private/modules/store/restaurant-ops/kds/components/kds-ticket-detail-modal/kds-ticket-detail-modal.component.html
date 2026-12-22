@@ -8,10 +8,14 @@
 >
   <!-- Icono a la izquierda del título (slot header) -->
   <app-icon slot="header" name="receipt" [size]="20" class="text-primary" />
-  <!-- Tiempo transcurrido alineado a la derecha del título -->
-  <span slot="header-end" class="flex items-center gap-1 text-[11px] text-[var(--color-text-secondary)] whitespace-nowrap">
-    <app-icon name="clock" [size]="12" />
-    {{ elapsedLabel() }}
+  <!-- Conteo en vivo a la derecha del título; al detenerse, los tiempos
+       guardados quedan en la cuadrícula de datos. -->
+  <span slot="header-end">
+    @if (ticketDisplay(); as t) {
+      @if (closedTimes().length === 0) {
+        <app-kds-elapsed [ticket]="t" />
+      }
+    }
   </span>
 
   @if (ticketDisplay(); as t) {
@@ -51,6 +55,12 @@
           <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">Estado</p>
           <app-badge [variant]="statusVariant()" size="xs">{{ statusLabel() }}</app-badge>
         </div>
+        @for (time of closedTimes(); track time.key) {
+          <div [attr.data-testid]="'kds-detail-time-' + time.key">
+            <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">{{ time.title }}</p>
+            <p class="font-semibold text-[var(--color-text-primary)] tabular-nums">{{ time.value }}</p>
+          </div>
+        }
         <!-- QUI-887 + "las notas siempre se ven": la nota global de la orden
              vive DENTRO del bloque «Orden», a todo el ancho, para cualquier
              canal. Solo con nota no vacía: sin bloque residual. -->

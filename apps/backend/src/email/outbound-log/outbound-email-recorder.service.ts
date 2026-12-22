@@ -414,7 +414,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     });
     assertInTime(deadline);
 
-    const reason = result.success ? null : failureReason(address, result.error);
+    const reason = result.success ? null : failureReason(address, result);
     const isProtected = context.protected_content === true;
     if (
       await this.completeFlowRetry(snapshot, result, conversation.id, reason, ownsProviderMessageId, now)
@@ -571,7 +571,7 @@ export class OutboundEmailRecorderService implements OnApplicationShutdown {
     const now = new Date();
     const reason = result.success
       ? null
-      : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '', result.error);
+      : failureReason(parseRecipientAddresses(snapshot.to)[0] ?? '', result);
     // r4 H10: the CRM row may already name its library template (campaign):
     // a context without one never overwrites it with null.
     const { template_key, email_template_id, ...origin } = originColumns(context);
@@ -867,8 +867,9 @@ function originColumns(context: OutboundEmailLogContext) {
   };
 }
 
-function failureReason(address: string, error: string | undefined): DeliveryReasonCode {
-  return isValidEmailAddress(address) ? providerFailureReason(error) : 'invalid_address';
+function failureReason(address: string, result: EmailResult): DeliveryReasonCode {
+  if (!isValidEmailAddress(address)) return 'invalid_address';
+  return result.failureReason ?? providerFailureReason(result.error);
 }
 
 function failedEventRaw(error: string | undefined): { raw?: { provider_error: string } } {

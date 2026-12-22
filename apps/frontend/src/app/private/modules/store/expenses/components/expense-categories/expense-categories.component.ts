@@ -1,4 +1,4 @@
-import { Component, ElementRef, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, TemplateRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -22,7 +22,7 @@ import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../s
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
 import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
-import { DEFAULT_MAPPING_KEYS, defaultAccountLabelClass, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
+import { DEFAULT_MAPPING_KEYS, defaultAccountBlockedTextFor, defaultAccountLabelClass, defaultAccountProblemFor, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
 import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 @Component({
@@ -109,7 +109,7 @@ import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/util
         <div class="overflow-hidden">
           <app-responsive-data-view
             [data]="rows()"
-            [columns]="columns"
+            [columns]="columns()"
             [cardConfig]="cardConfig"
             [loading]="loading() || false"
             emptyMessage="No hay categorías"
@@ -172,12 +172,16 @@ export class ExpenseCategoriesComponent {
     defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
   );
 
+  private readonly defaultAccountBlockedText = computed(() =>
+    defaultAccountBlockedTextFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
+  );
+
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
   /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
   readonly rows = computed(() =>
-    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), !!this.defaultAccountProblem()) })),
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount(), this.defaultAccountBlockedText()) })),
   );
 
   /** Rojo solo si la categoría usa la cuenta por defecto y esa cuenta no sirve. */
@@ -194,14 +198,15 @@ export class ExpenseCategoriesComponent {
   /** Category being edited; null while the form creates a new one. */
   readonly editingId = signal<number | null>(null);
 
-  @ViewChild('actionsTemplate') actionsTemplate!: TemplateRef<any>;
-  @ViewChild('formCard') formCard?: ElementRef<HTMLElement>;
+  private readonly actionsTemplate = viewChild<TemplateRef<unknown>>('actionsTemplate');
+  private readonly formCard = viewChild<ElementRef<HTMLElement>>('formCard');
 
-  columns: TableColumn[] = [
+  readonly columns = computed<TableColumn[]>(() => [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
     { key: 'description', label: 'Descripción', priority: 2 },
     { key: 'account_display', label: 'Cuenta contable', priority: 2, cellClass: this.accountClass },
-  ];
+    { key: 'actions', label: 'Acciones', width: '96px', align: 'center', template: this.actionsTemplate() },
+  ]);
 
   cardConfig: ItemListCardConfig = {
     titleKey: 'name',
@@ -228,13 +233,6 @@ export class ExpenseCategoriesComponent {
       .subscribe(({ id }) => {
         if (this.editingId() === id) this.cancelEdit();
       });
-
-    afterNextRender(() => {
-      this.columns = [
-        ...this.columns,
-        { key: 'actions', label: 'Acciones', width: '96px', align: 'center', template: this.actionsTemplate }
-      ];
-    });
   }
 
   onSubmit() {
@@ -265,7 +263,7 @@ export class ExpenseCategoriesComponent {
 
   /** L49 — al editar (sobre todo en móvil, donde el formulario queda fuera de pantalla) lo lleva a la vista y le da foco. */
   private focusForm(): void {
-    const card = this.formCard?.nativeElement;
+    const card = this.formCard()?.nativeElement;
     if (!card) return;
     card.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     card.querySelector<HTMLElement>('input')?.focus({ preventScroll: true });

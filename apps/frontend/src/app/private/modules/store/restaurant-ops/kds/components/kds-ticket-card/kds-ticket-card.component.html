@@ -5,9 +5,9 @@
   (click)="onCardClick()"
   (keydown.enter)="onCardClick()"
   (keydown.space)="onCardClick()"
-  [class.kds-card--warning]="isWarning() && !isDanger()"
-  [class.kds-card--danger]="isDanger()"
-  [class.kds-card--urgent]="isWarning() && !isDanger()"
+  [class.kds-card--warning]="tier() === 'warning'"
+  [class.kds-card--danger]="tier() === 'danger'"
+  [class.kds-card--urgent]="tier() === 'warning'"
   [class.kds-card--delivered]="ticket().status === 'delivered'"
   [class.kds-card--cancelled]="ticket().status === 'cancelled'"
   [class.kds-card--mutating]="isMutating()"
@@ -67,14 +67,7 @@
       }
       {{ statusLabel() }}
     </app-badge>
-    <span
-      class="kds-card__elapsed"
-      [class.kds-card__elapsed--warning]="isWarning() && !isDanger()"
-      [class.kds-card__elapsed--danger]="isDanger()"
-      [class.kds-card__elapsed--urgent]="isWarning() && !isDanger()"
-    >
-      <app-icon name="clock" [size]="12" /> {{ elapsedLabel() }}
-    </span>
+    <app-kds-elapsed [ticket]="ticket()" [tier]="tier()" />
   </div>
 
   <!-- In-flight indicator while the parent processes a state change. -->
