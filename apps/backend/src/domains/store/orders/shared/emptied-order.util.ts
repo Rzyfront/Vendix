@@ -31,6 +31,32 @@ const PENDING_REFUND_STATES: ReadonlySet<string> = new Set([
  */
 export const REOPENED_EMPTIED_ORDER_KEY = 'reopened_emptied_order';
 
+/** Clave del mismo `payload` con la propina de la venta que se devolvió. */
+export const PREVIOUS_TIP_KEY = 'previous_tip_amount';
+
+/**
+ * Inicio de la venta actual de cada orden que se vació y se volvió a usar. Las
+ * que solo tuvieron una venta no salen en el mapa.
+ */
+export async function currentSaleStarts(
+  db: {
+    order_events: { findMany: (args: Prisma.order_eventsFindManyArgs) => Promise<unknown[]> };
+  },
+  order_ids: number[],
+): Promise<Map<number, Date>> {
+  if (order_ids.length === 0) return new Map();
+  const events = (await db.order_events.findMany({
+    where: {
+      order_id: { in: order_ids },
+      event_type: 'state_changed',
+      payload: { path: [REOPENED_EMPTIED_ORDER_KEY], equals: true },
+    },
+    orderBy: { id: 'asc' },
+    select: { order_id: true, created_at: true },
+  })) as Array<{ order_id: number; created_at: Date }>;
+  return new Map(events.map((event) => [event.order_id, event.created_at]));
+}
+
 type Money = Prisma.Decimal | number | string | null | undefined;
 
 interface EmptiedLine {

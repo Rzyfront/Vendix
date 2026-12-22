@@ -15,6 +15,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { AIEngineService } from '../../../../ai-engine/ai-engine.service';
+import { currentSaleStarts } from '../../orders/shared/emptied-order.util';
 import { OpenSessionDto } from '../dto/open-session.dto';
 import { CloseSessionDto } from '../dto/close-session.dto';
 import { QuerySessionDto } from '../dto/query-session.dto';
@@ -1360,6 +1361,13 @@ export class SessionsService {
       ),
     ];
     let order_ids: number[] = [];
+    // QUI-1311 — una orden que se volvió a usar pertenece a la sesión donde se
+    // cobró la venta actual, no a la de la venta anterior ya devuelta.
+    const sale_starts = await currentSaleStarts(this.prisma, candidate_ids);
+    const is_current_sale = (m: { order_id?: number | null; created_at?: Date | null }) => {
+      const start = m.order_id ? sale_starts.get(m.order_id) : undefined;
+      return !start || !m.created_at || m.created_at >= start;
+    };
     const sale_all_by_order = new Map<number, number>();
     if (candidate_ids.length) {
       const all_sales = await this.prisma.cash_register_movements.findMany({
@@ -1377,6 +1385,7 @@ export class SessionsService {
       const first_session = new Map<number, number>();
       for (const m of all_sales) {
         if (m.type !== undefined && m.type !== 'sale') continue;
+        if (!is_current_sale(m)) continue;
         sale_all_by_order.set(
           m.order_id!,
           (sale_all_by_order.get(m.order_id!) ?? 0) + toCents(m.amount),
@@ -1650,7 +1659,7 @@ export class SessionsService {
     for (const o of live_orders as any[]) {
       const total_c = toCents(o.grand_total);
       const session_c = sale_movements
-        .filter((m: any) => m.order_id === o.id)
+        .filter((m: any) => m.order_id === o.id && is_current_sale(m))
         .reduce((t: number, m: any) => t + toCents(m.amount), 0);
       const all_c = sale_all_by_order.get(o.id) ?? session_c;
       const label = o.order_number ? `#${o.order_number}` : `id ${o.id}`;

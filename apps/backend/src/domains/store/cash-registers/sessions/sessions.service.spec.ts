@@ -90,6 +90,7 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       orders: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       accounting_entry_failures: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -1734,6 +1735,36 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       const { outflows } = await service.getCloseReport(SESSION_ID);
       const w = outflows.find((o) => o.id === 10)!;
       expect(w).toMatchObject({ kind: 'withdrawal', reference: 'Taxi', notes: 'Mensajero', reason: ' Mensajero ' });
+    });
+
+    it('QUI-1311: la orden que se volvió a usar cuenta en el turno de la venta actual', async () => {
+      // Se cobró $50.000 a las 14, se devolvió, se reabrió a las 18 y se cobró $80.000.
+      const OTHER = SESSION_ID + 1;
+      const sale = (id: number, amount: number, session_id: number, hour: number) => ({
+        id, type: 'sale', amount, payment_method: 'cash', order_id: 1, session_id, created_at: T(hour),
+      });
+      const run = async (first_session: number, second_session: number) => {
+        wire(base, [ord(1, 80000)]);
+        const all = [sale(1, 50000, first_session, 14), sale(2, 80000, second_session, 19)];
+        prismaMock.cash_register_movements.findMany.mockImplementation(async ({ where }: any) =>
+          where.session_id ? all.filter((m) => m.session_id === where.session_id) : all,
+        );
+        prismaMock.orders.findMany.mockImplementation(async ({ where }: any) =>
+          where.id?.in?.includes(1) ? [ord(1, 80000)] : [],
+        );
+        prismaMock.order_events.findMany.mockResolvedValue([{ order_id: 1, created_at: T(18) }]);
+        return service.getCloseReport(SESSION_ID);
+      };
+      const second = await run(OTHER, SESSION_ID);
+      expect(second.sales_summary).toMatchObject({ orders_count: 1, orders_grand_total: 80000 });
+      expect(second.integrity).toEqual({ sales_match: true, notes: [] });
+
+      const first = await run(SESSION_ID, OTHER);
+      expect(first.sales_summary).toMatchObject({ orders_count: 0, grand_total: 50000 });
+
+      const same = await run(SESSION_ID, SESSION_ID);
+      expect(same.sales_summary).toMatchObject({ orders_count: 1, grand_total: 130000 });
+      expect(same.integrity.notes).toEqual([]);
     });
 
     it('anticipo de reserva con tarjeta: entra a la fila de su método como ingreso, no como venta (S14)', async () => {

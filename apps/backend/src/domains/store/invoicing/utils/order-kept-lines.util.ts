@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { CURRENT_SALE_REFUND_WHERE } from '../../orders/shared/emptied-order.util';
 import { prorateShippingTaxRefundCents } from '../../shipping/utils/shipping-tax.util';
 import {
   OrderInvoiceLineSource,
@@ -23,9 +24,13 @@ export const KEPT_LINE_REFUNDS = {
   },
 } satisfies Prisma.order_items$refund_itemsArgs;
 
-/** What it reads of the order: the shipping money returned (gross). */
+/**
+ * What it reads of the order: the shipping money returned (gross). QUI-1311:
+ * an order used again charges its shipping again, so the shipping returned in
+ * the previous sale does not lower the new invoice.
+ */
 export const KEPT_SHIPPING_REFUNDS = {
-  where: { ...LIVE_REFUND, shipping_refund: { gt: 0 } },
+  where: { ...LIVE_REFUND, shipping_refund: { gt: 0 }, ...CURRENT_SALE_REFUND_WHERE },
   orderBy: { id: 'asc' },
   select: { shipping_refund: true },
 } satisfies Prisma.orders$refundsArgs;

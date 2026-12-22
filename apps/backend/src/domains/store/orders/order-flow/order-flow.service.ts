@@ -18,9 +18,11 @@ import {
 } from '../shared/financial-split-policy';
 import {
   LIVE_CYCLE_REFUND_WHERE,
+  PREVIOUS_TIP_KEY,
   REOPENED_EMPTIED_ORDER_KEY,
   PaymentRemainder,
   RETAINED_TOLERANCE,
+  currentSaleStarts,
   hasPendingRefund,
   isEmptiedOrder,
   remaindersByPayment,
@@ -8649,16 +8651,31 @@ export class OrderFlowService {
       // QUI-1127 fase 2 — a replacement annexed to the order (shipped at $0
       // from a partial-delivery return) only shows in its detail: it never
       // holds or moves the order state.
+      // QUI-1311 — una orden que se volvió a usar solo sigue las remisiones de
+      // la venta actual: las anteriores entregaron productos ya devueltos.
+      const saleStart = (await currentSaleStarts(this.prisma, [order_id])).get(order_id);
+      const currentNotesWhere = {
+        order_id,
+        store_id,
+        ...(saleStart ? { created_at: { gte: saleStart } } : {}),
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      };
       const notes = await this.prisma.dispatch_notes.findMany({
-        where: {
-          order_id,
-          store_id,
-          status: { not: 'voided' },
-          ...NOT_ANNEXED_REPLACEMENT_WHERE,
-        },
+        where: { ...currentNotesWhere, status: { not: 'voided' } },
         select: { id: true, status: true },
       });
       if (notes.length === 0) {
+        // Un aviso de una remisión anterior no devuelve la orden: solo cuenta
+        // si se anuló una de la venta actual.
+        if (
+          saleStart &&
+          !(await this.prisma.dispatch_notes.findFirst({
+            where: { ...currentNotesWhere, status: 'voided' },
+            select: { id: true },
+          }))
+        ) {
+          return;
+        }
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
         // derivado-de-despacho (shipped/delivered/finished), la fuente-de-verdad
         // de despacho dice "no hay despacho" → revertir al piso pre-despacho.
@@ -10403,7 +10420,11 @@ export class OrderFlowService {
       type: 'state_changed',
       fromState: order.state === 'created' ? null : order.state,
       toState: 'created',
-      payload: { [REOPENED_EMPTIED_ORDER_KEY]: true },
+      payload: {
+        [REOPENED_EMPTIED_ORDER_KEY]: true,
+        // La orden ya no la guarda y el reporte de reembolsos la necesita.
+        [PREVIOUS_TIP_KEY]: Number(order.tip_amount ?? 0),
+      },
     });
   }
 

@@ -1700,6 +1700,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       dispatch_notes: {
         findMany: jest.fn().mockResolvedValue(opts.notes ?? []),
       },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       dispatch_route_stops: {
         findFirst: jest.fn().mockResolvedValue(opts.openRouteStop ?? null),
       },

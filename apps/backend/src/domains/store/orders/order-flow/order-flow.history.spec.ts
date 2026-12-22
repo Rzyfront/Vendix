@@ -1315,6 +1315,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — source listener', () =
           { id: 2, status: 'confirmed' },
         ]),
       },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       dispatch_route_stops: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };

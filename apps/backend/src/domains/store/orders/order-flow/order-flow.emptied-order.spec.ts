@@ -225,7 +225,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       'orders', 'order_items', 'payments', 'refunds', 'invoices', 'accounts_receivable',
       'order_installments', 'kitchen_tickets', 'kitchen_ticket_items', 'order_promotions',
       'promotions', 'cash_register_movements', 'inventory_transactions', 'table_sessions',
-      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes',
+      'dispatch_route_stops', 'withholding_calculations', 'dispatch_notes', 'order_events',
     ]) db[name] = model();
     db.orders.update.mockResolvedValue({ ...order, state: 'cancelled' });
     db.orders.findUnique.mockResolvedValue({ internal_notes: order.internal_notes });
@@ -513,6 +513,34 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       expect(await reconcile([REFUNDED])).toEqual(['delivered']);
       expect(await reconcile([{ ...REFUNDED, refunded_qty: 0 }])).toEqual(['delivered', 'finished']);
     });
+
+    it('reabierta: anular su remisión nueva no la finaliza por la remisión de la venta anterior', async () => {
+      const START = new Date('2026-12-20T10:00:00Z');
+      const reconcile = async (notes: { status: string; created_at: Date }[]) => {
+        const { service, db } = build();
+        db.orders.findFirst.mockResolvedValue({
+          id: ORDER_ID, state: 'shipped', delivery_type: 'home_delivery', remaining_balance: 0,
+          order_items: [CANCELLED, { ...REFUNDED, refunded_qty: 0 }],
+        });
+        db.order_events.findMany.mockResolvedValue([{ order_id: ORDER_ID, created_at: START }]);
+        const matching = (where: any) =>
+          notes.filter(
+            (n) =>
+              n.created_at >= (where.created_at?.gte ?? new Date(0)) &&
+              (where.status === 'voided' ? n.status === 'voided' : n.status !== 'voided'),
+          );
+        db.dispatch_notes.findMany.mockImplementation(async ({ where }: any) => matching(where));
+        db.dispatch_notes.findFirst.mockImplementation(async ({ where }: any) => matching(where)[0] ?? null);
+        const update = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({} as any);
+        await service.reconcileOrderFromDispatch(ORDER_ID, 4);
+        return update.mock.calls.map((c) => c[1]);
+      };
+      const old = { status: 'delivered', created_at: new Date('2026-12-19T10:00:00Z') };
+      const voided = { status: 'voided', created_at: new Date('2026-12-20T11:00:00Z') };
+      expect(await reconcile([old, voided])).toEqual(['processing']);
+      // Un aviso tardío de la remisión anterior no mueve la orden.
+      expect(await reconcile([old])).toEqual([]);
+    });
   });
 
   it('no cancela mientras haya una devolución en curso', async () => {
@@ -570,7 +598,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
   });
 
   it('reabrir una orden que ya estaba creada también deja el evento que separa las ventas', async () => {
-    const { service, db } = build({ state: 'created' });
+    const { service, db } = build({ state: 'created', tip_amount: D(7) });
     const record = jest.fn();
     (service as any).orderHistoryService = { record };
     await service.reopenEmptiedOrderInTx(db, ORDER_ID, 'Agregar productos');
@@ -578,7 +606,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       db,
       expect.objectContaining({
         type: 'state_changed', fromState: null, toState: 'created',
-        payload: { reopened_emptied_order: true },
+        payload: { reopened_emptied_order: true, previous_tip_amount: 7 },
       }),
     );
   });

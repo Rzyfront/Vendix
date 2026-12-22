@@ -86,6 +86,7 @@ function createService(overrides: Record<string, unknown> = {}) {
     refunds: { findFirst: jest.fn().mockResolvedValue(refundRow()) },
     invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     order_items: { findMany: jest.fn().mockResolvedValue([orderLine()]) },
+    order_events: { findMany: jest.fn().mockResolvedValue([]) },
     ...(overrides.prisma as object | undefined),
   };
   const service = new CreditNotesService(
@@ -488,6 +489,29 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     it('reembolso posterior a la factura: como siempre', async () => {
       await expect(run(2, new Date('2026-12-11T10:00:00Z'))).resolves.toMatchObject({ refund: { id: 55 } });
     });
+  });
+
+  it('QUI-1311: un reembolso de la venta anterior no acredita la factura de la venta nueva', async () => {
+    const run = (refunded_at: string) => {
+      const { service } = createService({
+        prisma: {
+          refunds: {
+            findFirst: jest.fn().mockResolvedValue(refundRow({ created_at: new Date(refunded_at) })),
+          },
+          order_events: {
+            findMany: jest.fn().mockResolvedValue([
+              { order_id: 1, created_at: new Date('2026-12-20T10:00:00Z') },
+            ]),
+          },
+        },
+      });
+      return resolve(service, guidedDto(), 'credit_note', invoiceOf(1));
+    };
+    await expect(run('2026-12-19T10:00:00Z')).rejects.toMatchObject({
+      errorCode: 'INVOICING_CREDIT_NOTE_001',
+      message: expect.stringContaining('venta anterior'),
+    });
+    await expect(run('2026-12-21T10:00:00Z')).resolves.toMatchObject({ refund: { id: 55 } });
   });
 
   it('empty refund cannot fall back to total note; the source mapper rejects it', () => {

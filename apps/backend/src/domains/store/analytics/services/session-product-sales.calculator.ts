@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
+import { REOPENED_EMPTIED_ORDER_KEY } from '../../orders/shared/emptied-order.util';
 
 /**
  * QUI-1288 · Productos vendidos por sesión de caja.
@@ -21,6 +22,10 @@ import { resolveOrderLineTaxTotal } from '../../taxes/utils/final-price.util';
  *     finalizada o reembolsada). Una cuenta abierta sin cobrar no es venta.
  *  4. Lo demás (ventas viejas sin sesión) no se atribuye: no se inventa.
  * Borradores y anuladas (`draft`, `cancelled`) nunca cuentan.
+ *
+ * QUI-1311 · Orden vaciada que se volvió a usar: las reglas anteriores miran
+ * solo los cobros de la venta actual. Los productos de la venta ya devuelta se
+ * quedan en la sesión donde se cobraron por primera vez.
  *
  * Devoluciones: cuentan en la sesión donde se hicieron, con la regla del
  * cierre (`refunds.cash_session_id`, el movimiento `refund:<id>` de la sesión
@@ -152,6 +157,11 @@ interface AttributionRow {
    * cobro que no es anticipo. Null si ningún cierre la cuenta.
    */
   close_session_id: number | null;
+  /**
+   * Orden vaciada que se volvió a usar: sesión del primer cobro de lo que ya
+   * se devolvió. Null en las demás.
+   */
+  previous_sale_session_id?: number | null;
   seller_id: number | null;
   subtotal_amount: Prisma.Decimal | null;
   discount_amount: Prisma.Decimal | null;
@@ -178,6 +188,8 @@ interface LineRow {
   price_unit_quantity: number | null;
   taxes: Prisma.Decimal | null;
   cancelled: boolean;
+  /** Línea de una venta anterior de la orden, ya devuelta. */
+  previous_sale?: boolean;
   refunded_valid_qty: number | null;
 }
 
@@ -433,12 +445,32 @@ export async function computeSessionProductSales(
         AND m.order_id IS NOT NULL
         AND m.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
     ),
+    ro AS (
+      -- Inicio de la venta actual, en UTC sin zona como las demás fechas.
+      SELECT oe.order_id, MAX(oe.created_at) AT TIME ZONE 'UTC' AS sale_start
+      FROM order_events oe
+      JOIN cand c ON c.id = oe.order_id
+      WHERE oe.event_type = 'state_changed'
+        AND oe.payload->>${REOPENED_EMPTIED_ORDER_KEY} = 'true'
+      GROUP BY oe.order_id
+    ),
+    ps AS (
+      SELECT DISTINCT ON (m.order_id) m.order_id, m.session_id
+      FROM cash_register_movements m
+      JOIN ro ON ro.order_id = m.order_id AND m.created_at < ro.sale_start
+      WHERE m.store_id = ${store_id}
+        AND m.type = 'sale'
+        AND m.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
+      ORDER BY m.order_id, m.created_at ASC, m.id ASC
+    ),
     fs AS (
       SELECT DISTINCT ON (m.order_id) m.order_id, m.session_id
       FROM cash_register_movements m
       JOIN cand c ON c.id = m.order_id
+      LEFT JOIN ro ON ro.order_id = m.order_id
       WHERE m.store_id = ${store_id}
         AND m.type = 'sale'
+        AND (ro.sale_start IS NULL OR m.created_at >= ro.sale_start)
         AND m.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
       ORDER BY m.order_id, m.created_at ASC, m.id ASC
     ),
@@ -449,8 +481,10 @@ export async function computeSessionProductSales(
       SELECT DISTINCT ON (m.order_id) m.order_id, m.session_id
       FROM cash_register_movements m
       JOIN cand c ON c.id = m.order_id
+      LEFT JOIN ro ON ro.order_id = m.order_id
       WHERE m.store_id = ${store_id}
         AND m.type = 'sale'
+        AND (ro.sale_start IS NULL OR m.created_at >= ro.sale_start)
       ORDER BY m.order_id, m.created_at ASC, m.id ASC
     )
     SELECT o.id AS order_id,
@@ -465,7 +499,9 @@ export async function computeSessionProductSales(
                AND m2.session_id = fa.session_id
                AND m2.type = 'sale'
                AND m2.source_type IS DISTINCT FROM ${SERVICE_DEPOSIT_SOURCE}
+               AND (ro.sale_start IS NULL OR m2.created_at >= ro.sale_start)
            ) THEN fa.session_id END AS close_session_id,
+           ps.session_id AS previous_sale_session_id,
            COALESCE(o.seller_user_id, o.created_by_user_id) AS seller_id,
            o.subtotal_amount,
            o.discount_amount,
@@ -474,6 +510,8 @@ export async function computeSessionProductSales(
     JOIN cand c ON c.id = o.id
     LEFT JOIN fs ON fs.order_id = o.id
     LEFT JOIN fa ON fa.order_id = o.id
+    LEFT JOIN ro ON ro.order_id = o.id
+    LEFT JOIN ps ON ps.order_id = o.id
     WHERE o.store_id = ${store_id}
   `;
 
@@ -488,6 +526,18 @@ export async function computeSessionProductSales(
     return s != null && sessionSet.has(s) && sellerOk(o);
   });
   const countedIds = new Set(counted.map((o) => o.order_id));
+  const previousIds = new Set(
+    attribution
+      .filter(
+        (o) =>
+          o.previous_sale_session_id != null &&
+          sessionSet.has(o.previous_sale_session_id) &&
+          !VOID_STATES.has(o.state) &&
+          sellerOk(o),
+      )
+      .map((o) => o.order_id),
+  );
+  const soldIds = new Set([...countedIds, ...previousIds]);
 
   // --- 2. Líneas vendidas ---
   const buckets = new Map<string, Bucket>();
@@ -519,19 +569,28 @@ export async function computeSessionProductSales(
           AND r.state::text IN (${Prisma.join(REFUND_STATES)}))
     END AS refunded_valid_qty
   `;
-  const lines = countedIds.size
+  const lines = soldIds.size
     ? await db.$queryRaw<LineRow[]>`
-        SELECT ${lineSelect}
+        SELECT ${lineSelect},
+               EXISTS (
+                 SELECT 1 FROM order_events oe
+                 WHERE oe.order_id = oi.order_id
+                   AND oe.event_type = 'state_changed'
+                   AND oe.payload->>${REOPENED_EMPTIED_ORDER_KEY} = 'true'
+                   AND oe.created_at > oi.created_at AT TIME ZONE 'UTC'
+               ) AS previous_sale
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
         LEFT JOIN products p ON p.id = oi.product_id
         LEFT JOIN product_variants pv ON pv.id = oi.product_variant_id
         WHERE o.store_id = ${store_id}
-          AND oi.order_id = ANY(${[...countedIds]}::int[])
+          AND oi.order_id = ANY(${[...soldIds]}::int[])
       `
     : [];
 
+  const previousSold = new Map<number, number>();
   for (const l of lines) {
+    if (!(l.previous_sale ? previousIds : countedIds).has(l.order_id)) continue;
     const qty = Number(l.quantity ?? 0);
     if (qty <= 0) continue;
     // Una línea cancelada solo cuenta si se cobró y se devolvió (reembolso
@@ -542,10 +601,19 @@ export async function computeSessionProductSales(
     const ratio = eff / qty;
     const { measure } = lineMeasure(l);
     const b = bucketFor(buckets, l);
+    const gross = Math.round(cents(l.total_price) * ratio);
+    const discount = Math.round(cents(l.discount_amount) * ratio);
+    const tax = Math.round(lineTaxCents(l) * ratio);
     b.sold_m += milli(measure * ratio);
-    b.sold_gross += Math.round(cents(l.total_price) * ratio);
-    b.sold_discount += Math.round(cents(l.discount_amount) * ratio);
-    b.sold_tax += Math.round(lineTaxCents(l) * ratio);
+    b.sold_gross += gross;
+    b.sold_discount += discount;
+    b.sold_tax += tax;
+    if (l.previous_sale) {
+      previousSold.set(
+        l.order_id,
+        (previousSold.get(l.order_id) ?? 0) + gross - discount + tax,
+      );
+    }
   }
 
   // --- 3. Devoluciones hechas en las sesiones ---
@@ -692,6 +760,8 @@ export async function computeSessionProductSales(
       addCause('collected_here_registered_elsewhere', -goods(o));
     }
   }
+  // La venta anterior de una orden que se volvió a usar se devolvió completa.
+  for (const amount of previousSold.values()) addCause('fully_refunded_orders', amount);
   const sold_c = cents(totals.sold_amount);
   const explained = [...causes.values()].reduce((s, c) => s + c.amount, 0);
   const residual = sold_c - close_c - explained;
@@ -700,7 +770,7 @@ export async function computeSessionProductSales(
   return {
     rows,
     totals,
-    orders_count: countedIds.size,
+    orders_count: soldIds.size,
     reconciliation: {
       close_sales_amount: fromCents(close_c),
       products_sold_amount: totals.sold_amount,

@@ -45,6 +45,26 @@ import {
   cashMethodLabel,
   computeSalesByMethod,
 } from '../../cash-registers/sessions/sales-by-method.util';
+import {
+  PREVIOUS_TIP_KEY,
+  REOPENED_EMPTIED_ORDER_KEY,
+} from '../../orders/shared/emptied-order.util';
+
+/**
+ * Tip of the sale a refund (`r`) of an order (`o`) belongs to. QUI-1311: an
+ * order used again drops its old tip, so a refund made before the reopening
+ * takes the tip that event kept. `refunds.created_at` is naive UTC.
+ */
+const REFUND_SALE_TIP_SQL = Prisma.sql`COALESCE((
+            SELECT (oe.payload->>${PREVIOUS_TIP_KEY})::numeric
+            FROM order_events oe
+            WHERE oe.order_id = o.id
+              AND oe.event_type = 'state_changed'
+              AND oe.payload->>${REOPENED_EMPTIED_ORDER_KEY} = 'true'
+              AND oe.created_at > r.created_at AT TIME ZONE 'UTC'
+            ORDER BY oe.id ASC
+            LIMIT 1
+          ), o.tip_amount, 0)`;
 
 // Aggregated P&L tolerates 1-2 min of staleness → short TTL (ms).
 const PROFIT_LOSS_CACHE_TTL_MS = 120_000;
@@ -1491,14 +1511,13 @@ export class FinancialAnalyticsService {
             + COALESCE(r.tax_refund, 0)
             + COALESCE(r.shipping_refund, 0)
           ) AS residue,
-          COALESCE(o.tip_amount, 0) AS tip
+          ${REFUND_SALE_TIP_SQL} AS tip
         FROM refunds r
         INNER JOIN orders o ON o.id = r.order_id
         WHERE o.store_id = ${storeId}
           AND r.state IN ('completed', 'approved')
           AND r.created_at >= ${startDate}
           AND r.created_at <= ${endDate}
-          AND COALESCE(o.tip_amount, 0) > 0
       ) t
       WHERE t.residue > 0 AND t.residue <= t.tip
     `;
@@ -2119,7 +2138,7 @@ export class FinancialAnalyticsService {
               COALESCE(r.subtotal_refund, 0)
               + COALESCE(r.tax_refund, 0)
               + COALESCE(r.shipping_refund, 0)
-            ) BETWEEN 0 AND COALESCE(o.tip_amount, 0)
+            ) BETWEEN 0 AND ${REFUND_SALE_TIP_SQL}
           )
       `),
       // Time series by the store's LOCAL period. `refunds.created_at` is an

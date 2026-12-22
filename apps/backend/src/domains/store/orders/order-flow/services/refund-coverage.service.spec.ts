@@ -98,6 +98,7 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
         ]),
       },
       refunds: { findMany: jest.fn().mockResolvedValue(refunds) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: {
         findFirst: jest.fn().mockResolvedValue(
           opts.fe === false
@@ -341,6 +342,26 @@ describe('RefundCoverageService — cobertura NC de reembolsos (nc-reembolso)', 
     const result = await service.getCoverage(ORDER_ID);
 
     expect(result.lines[0]).toMatchObject({ nc_covered_qty: 1, nc_covered_amount: 1000 });
+    expect(result.pending_nc_refund_ids).toEqual([12]);
+  });
+
+  it('QUI-1311: el reembolso de una venta anterior de la orden no pide nota crédito', async () => {
+    const { service, prisma } = harness({
+      itemQty: 2,
+      refunds: [
+        { id: 11, qty: 1 },
+        { id: 12, qty: 1 },
+      ],
+    });
+    const rows = await prisma.refunds.findMany();
+    rows[0].created_at = new Date('2026-12-19T10:00:00Z');
+    rows[1].created_at = new Date('2026-12-21T10:00:00Z');
+    prisma.order_events.findMany.mockResolvedValue([
+      { order_id: ORDER_ID, created_at: new Date('2026-12-20T10:00:00Z') },
+    ]);
+
+    const result = await service.getCoverage(ORDER_ID);
+
     expect(result.pending_nc_refund_ids).toEqual([12]);
   });
 

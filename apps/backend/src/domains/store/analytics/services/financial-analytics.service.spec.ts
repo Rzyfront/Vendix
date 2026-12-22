@@ -2198,7 +2198,10 @@ describe('FinancialAnalyticsService', () => {
       const inconsistentSql = prisma.$queryRaw.mock.calls.find((c) =>
         sqlText(c[0]).includes('ABS('),
       )![0] as Prisma.Sql;
-      expect(inconsistentSql.sql).toContain('BETWEEN 0 AND COALESCE(o.tip_amount, 0)');
+      expect(inconsistentSql.sql).toContain('), o.tip_amount, 0)');
+      // QUI-1311: a refund made before the order was used again keeps its tip.
+      expect(inconsistentSql.sql).toContain("oe.created_at > r.created_at AT TIME ZONE 'UTC'");
+      expect(inconsistentSql.values).toContain('previous_tip_amount');
       const tipCalls = prisma.$queryRaw.mock.calls.filter((c) =>
         sqlText(c[0]).includes('AS tip_refund'),
       );

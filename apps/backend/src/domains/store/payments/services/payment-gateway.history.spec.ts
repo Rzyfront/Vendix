@@ -181,6 +181,17 @@ describe('PaymentGatewayService.refundPayment — refund_resolved', () => {
     ]);
   });
 
+  it('QUI-1311: lo devuelto en una venta anterior no marca la orden como reembolsada', async () => {
+    const { prisma, service } = build(refunds_state_enum.completed);
+    const order = await prisma.orders.findUnique();
+    order.payments.push({ id: 1, state: 'cancelled', amount: 50000 });
+    order.refunds.push({ id: 2, payment_id: 1, state: 'completed', amount: 50000 });
+
+    await service.refundPayment('tx-1', 15000, 'cliente');
+
+    expect(prisma.orders.update).not.toHaveBeenCalled();
+  });
+
   it('orden ya refunded: no re-escribe ni duplica state_changed', async () => {
     const { prisma, orderHistory, service } = build(refunds_state_enum.completed, {
       refundAmount: 30000,
