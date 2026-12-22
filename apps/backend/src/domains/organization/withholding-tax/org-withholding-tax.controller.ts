@@ -155,6 +155,17 @@ export class OrgWithholdingTaxController {
     return this.responseService.success(result, 'UVT value saved successfully');
   }
 
+  @Delete('uvt-values/:year')
+  @Permissions('organization:withholding:write')
+  async removeUvt(
+    @Param('year', ParseIntPipe) year: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.removeUvt(year, store_id);
+    return this.responseService.success(result, 'UVT override removed');
+  }
+
   // ===== Calculate =====
 
   @Post('calculate')

@@ -645,6 +645,11 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.uvt_values;
   }
 
+  // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
+  get official_uvt_values() {
+    return this.baseClient.official_uvt_values;
+  }
+
   get fiscal_status_audit_log() {
     return (this.baseClient as any).fiscal_status_audit_log;
   }

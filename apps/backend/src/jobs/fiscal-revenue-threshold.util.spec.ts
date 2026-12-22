@@ -5,7 +5,6 @@ import {
   bogotaYearStart,
   evaluateRevenueOverUvt,
   projectAnnualRevenue,
-  resolveUvtValue,
   revenueCapCop,
 } from './fiscal-revenue-threshold.util';
 
@@ -16,11 +15,7 @@ describe('fiscal-revenue-threshold (QUI-1286)', () => {
   const cap2026 = 52374 * IVA_NON_RESPONSIBLE_UVT_CAP; // 183.309.000
   const cap2025 = 49799 * IVA_NON_RESPONSIBLE_UVT_CAP; // 174.296.500
 
-  it('usa 3.500 UVT y los valores oficiales cuando la organización no registró UVT', () => {
-    expect(resolveUvtValue(2026, null)).toBe(52374);
-    expect(resolveUvtValue(2025, undefined)).toBe(49799);
-    expect(resolveUvtValue(2026, 50000)).toBe(50000);
-    expect(resolveUvtValue(2031, null)).toBeNull();
+  it('el tope es de 3.500 UVT; sin UVT no hay tope', () => {
     expect(revenueCapCop(52374)).toBe(183_309_000);
     expect(revenueCapCop(null)).toBeNull();
   });
@@ -119,8 +114,8 @@ describe('fiscal-revenue-threshold (QUI-1286)', () => {
       currentYearRevenue: 900_000_000,
       previousYearRevenue: 0,
       observedFrom: longAgo,
-      currentUvt: resolveUvtValue(2031, null),
-      previousUvt: resolveUvtValue(2030, null),
+      currentUvt: null,
+      previousUvt: null,
     });
     expect(result.over).toBe(false);
   });

@@ -6,6 +6,7 @@ import { withStoreVisibility } from '../../../../common/helpers/store-visibility
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { resolveUvt } from '@common/services/uvt-resolver';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PayrollCalculationService } from '../calculation/payroll-calculation.service';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
@@ -731,23 +732,12 @@ export class PayrollFlowService {
       );
     }
 
-    // UVT for the period year: PayrollRules carry no UVT, so resolve from
-    // uvt_values (entity-specific first, org-level default fallback).
-    const uvt =
-      (await client.uvt_values.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: run.accounting_entity_id,
-          year,
-        },
-      })) ??
-      (await client.uvt_values.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: null,
-          year,
-        },
-      }));
+    // UVT of the period year, resolved by the same rule the calculation used.
+    const uvt = await resolveUvt(client, {
+      organization_id: run.organization_id,
+      year,
+      accounting_entity_id: run.accounting_entity_id ?? null,
+    });
 
     const booked_ids: number[] = [];
     for (const item of items) {
@@ -786,7 +776,7 @@ export class PayrollFlowService {
           base_amount: new Prisma.Decimal(base),
           withholding_rate: new Prisma.Decimal(rate),
           withholding_amount: new Prisma.Decimal(retention),
-          uvt_value_used: uvt ? uvt.value_cop : new Prisma.Decimal(0),
+          uvt_value_used: new Prisma.Decimal(uvt?.value ?? 0),
           year,
         },
       });

@@ -1939,6 +1939,11 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.uvt_values;
   }
 
+  // QUI-1207: UVT oficial de la plataforma (global, sin alcance de tienda)
+  get official_uvt_values() {
+    return this.baseClient.official_uvt_values;
+  }
+
   get fiscal_obligations() {
     return this.scoped_client.fiscal_obligations;
   }

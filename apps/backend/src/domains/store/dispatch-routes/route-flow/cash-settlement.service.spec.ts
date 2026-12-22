@@ -374,3 +374,45 @@ describe('CashSettlementService.emitRefundCompleted — vuelto en ruta (QUI-893)
     );
   });
 });
+
+describe('CashSettlementService.emitWithholding — año de la retención (QUI-1207)', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    ['31-dic 8 p. m. en Colombia', '2027-01-01T01:00:00Z', 'America/Bogota', 2026],
+    ['1-ene 12:30 a. m. en Colombia', '2027-01-01T05:30:00Z', 'America/Bogota', 2027],
+    ['tienda en Madrid', '2026-12-31T23:30:00Z', 'Europe/Madrid', 2027],
+  ])('%s: guarda el año de la tienda y el monto declarado', async (_name, now, timezone, year) => {
+    jest.useFakeTimers().setSystemTime(new Date(now));
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    const service = new CashSettlementService(
+      {
+        store_settings: {
+          findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone } }),
+        },
+        withholding_concepts: { findFirst: jest.fn().mockResolvedValue({ id: 4 }) },
+        withholding_calculations: { create },
+      } as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    await service.emitWithholding({
+      store_id: 12,
+      organization_id: 3,
+      route_id: 3,
+      stop_id: 5,
+      dispatch_note_id: 6,
+      customer_id: 8,
+      sales_order_id: null,
+      net_amount: 100000,
+      breakdown: { retefuente: 2500 },
+      user_id: 7,
+    });
+
+    expect(create.mock.calls[0][0].data).toMatchObject({
+      year,
+      withholding_amount: 2500,
+    });
+  });
+});

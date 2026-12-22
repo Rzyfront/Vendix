@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- UVT oficial por año (20270423120700, QUI-1207) ---
+  // Retenciones, nómina y el centro fiscal la leen: sin la migración dan 500.
+  'official_uvt_values.value_cop',
   // --- Vendedor y cobrador (20270410120000, QUI-1284) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, vender y
   // listar órdenes, pagos y usuarios dan 500.

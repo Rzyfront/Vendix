@@ -621,6 +621,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // Withholding Tax (Retención en la Fuente)
   WHT_CONCEPT_NOT_FOUND: 'No se encontró el concepto de retención.',
   WHT_UVT_NOT_FOUND: 'No se encontró el valor UVT para el año especificado.',
+  OFFICIAL_UVT_EXISTS:
+    'La UVT de ese año ya está registrada. Edítala para cambiar su valor.',
+  OFFICIAL_UVT_NOT_FOUND: 'La UVT de ese año no está registrada.',
+  OFFICIAL_UVT_YEAR_INVALID:
+    'Solo se puede registrar la UVT hasta el año siguiente.',
   WHT_CONCEPT_DUPLICATE: 'Ya existe un concepto con ese código.',
   WHT_CALCULATION_ERROR: 'Error al calcular la retención.',
   WHT_ORDER_WITHOUT_SUFFERED_WITHHOLDING:
