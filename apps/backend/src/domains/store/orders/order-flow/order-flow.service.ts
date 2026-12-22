@@ -8968,8 +8968,6 @@ export class OrderFlowService {
       select: {
         id: true,
         currency: true,
-        total_paid: true,
-        remaining_balance: true,
         customer_id: true,
         order_number: true,
         payment_form: true,
@@ -8987,7 +8985,6 @@ export class OrderFlowService {
     // Cuenta dividida: el recaudo de despacho no cobra la orden principal.
     assertNoActiveFinancialSplit(order);
 
-    const remaining = Number(order.remaining_balance);
     const isCreditSale = order.payment_form === '2';
     // A credit sale is only settled by a ROUTE collection (stopId present). Any
     // other caller (e.g. `dispatch_note.invoiced`) must not fake a payment: the
@@ -9000,30 +8997,7 @@ export class OrderFlowService {
       );
       return;
     }
-    let applied: number;
-    let withholdingApplied = 0;
-    let newRemaining: number;
-    if (isCreditSale) {
-      // Credit sale: the customer's withholding settles balance FIRST; the cash
-      // is then capped to what is left (any excess stays as route cash
-      // variance, like COD over-collection). Cash `applied` is the payment
-      // amount; the balance drops by cash + withholding.
-      withholdingApplied = Math.min(
-        Math.max(Number(input.withholdingAmount || 0), 0),
-        Math.max(remaining, 0),
-      );
-      applied = Math.min(
-        Math.max(input.amount, 0),
-        Math.max(remaining - withholdingApplied, 0),
-      );
-      newRemaining = Math.max(remaining - applied - withholdingApplied, 0);
-      if (!(applied > 0) && !(withholdingApplied > 0)) return;
-    } else {
-      if (!(input.amount > 0)) return;
-      applied = Math.min(input.amount, Math.max(remaining, 0));
-      newRemaining = Math.max(remaining - input.amount, 0);
-    }
-    const newTotalPaid = Number(order.total_paid) + applied;
+    if (!isCreditSale && !(input.amount > 0)) return;
 
     // 4. Record the payment row + decrement the balance, mirroring
     //    registerCreditPayment. payments has no store_id column (scoped via the
@@ -9039,8 +9013,51 @@ export class OrderFlowService {
     // (installments plan) and the receivable (AR), like `registerCreditPayment`
     // but WITHOUT the cash-session gate — route cash settles at planilla close.
     const isCreditOrder = isCreditSale;
-    const createdPayment: { id: number | null } = { id: null };
-    await this.prisma.$transaction(async (tx) => {
+    const settled = await this.prisma.$transaction(async (tx) => {
+      // El saldo que manda es el bloqueado: un pago en línea aprobado mientras se
+      // liquida la parada no se pierde. La llave se revisa otra vez con la orden
+      // bloqueada para que dos avisos simultáneos no la rebajen dos veces.
+      await tx.$queryRaw`
+        SELECT id FROM orders
+        WHERE id = ${order.id} AND store_id = ${input.storeId}
+        FOR UPDATE
+      `;
+      const registered = await tx.payments.findFirst({
+        where: { order_id: order.id, gateway_reference: input.correlationKey },
+        select: { id: true },
+      });
+      if (registered) return null;
+      const locked = await tx.orders.findFirst({
+        where: { id: order.id, store_id: input.storeId },
+        select: { total_paid: true, remaining_balance: true },
+      });
+      if (!locked) return null;
+      const remaining = Number(locked.remaining_balance);
+
+      let applied: number;
+      let withholdingApplied = 0;
+      let newRemaining: number;
+      if (isCreditSale) {
+        // Credit sale: the customer's withholding settles balance FIRST; the cash
+        // is then capped to what is left (any excess stays as route cash
+        // variance, like COD over-collection). Cash `applied` is the payment
+        // amount; the balance drops by cash + withholding.
+        withholdingApplied = Math.min(
+          Math.max(Number(input.withholdingAmount || 0), 0),
+          Math.max(remaining, 0),
+        );
+        applied = Math.min(
+          Math.max(input.amount, 0),
+          Math.max(remaining - withholdingApplied, 0),
+        );
+        newRemaining = Math.max(remaining - applied - withholdingApplied, 0);
+        if (!(applied > 0) && !(withholdingApplied > 0)) return null;
+      } else {
+        applied = Math.min(input.amount, Math.max(remaining, 0));
+        newRemaining = Math.max(remaining - input.amount, 0);
+      }
+      const newTotalPaid = Number(locked.total_paid) + applied;
+
       const payment = await tx.payments.create({
         data: {
           order_id: order.id,
@@ -9078,7 +9095,6 @@ export class OrderFlowService {
           applied + withholdingApplied,
         );
       }
-      createdPayment.id = payment.id;
 
       if (input.cashUserId != null && input.stopId == null) {
         await this.recordStandaloneCodCashSale(tx, {
@@ -9106,16 +9122,24 @@ export class OrderFlowService {
           stop_id: input.stopId ?? null,
         },
       });
+      return { paymentId: payment.id, applied, withholdingApplied, newRemaining };
     });
+    if (!settled) {
+      this.logger.debug(
+        `[applyDispatchCodPayment] nothing left to settle for ${input.correlationKey} — NO-OP`,
+      );
+      return;
+    }
+    const { applied, withholdingApplied, newRemaining } = settled;
 
     // Post-commit: the AR listener applies the payment to the order's
     // receivable (same event `registerCreditPayment` emits). Idempotent per
     // correlation key because we returned early above on a retry.
-    if (isCreditOrder && createdPayment.id != null) {
+    if (isCreditOrder) {
       this.eventEmitter.emit('installment_payment.received', {
         credit_id: order.id,
         installment_id: 0,
-        payment_id: createdPayment.id,
+        payment_id: settled.paymentId,
         amount: applied,
         store_id: input.storeId,
         organization_id: order.stores?.organization_id ?? null,
@@ -11403,6 +11427,12 @@ export class OrderFlowService {
     // vuelve a validarla y toma el lock canónico dentro del tx antes de pagos.
     const cashSession = await this.resolveCashSessionForSale();
 
+    // La Wallet se vuelve a validar al debitarla; revisarla aquí evita aplicar el
+    // anticipo de un abono que se va a rechazar.
+    if (heldDepositToApply > 0) {
+      await this.assertCreditWalletCovers(order, legs, heldDepositToApply);
+    }
+
     // QUI-1169 r4: every check that can reject this abono has passed; apply the
     // previewed deposit now (its own transaction, capped by the ledger).
     if (heldDepositToApply > 0) {
@@ -11748,6 +11778,55 @@ export class OrderFlowService {
     }
   }
 
+  private findCreditWallet(
+    client: Pick<Prisma.TransactionClient, 'wallets'>,
+    order: { store_id: number; customer_id: number | null; currency: string | null },
+  ) {
+    return client.wallets.findFirst({
+      where: {
+        store_id: order.store_id,
+        customer_id: order.customer_id!,
+        ...(order.currency ? { currency: order.currency } : {}),
+        is_active: true,
+      },
+      select: { id: true, balance: true, held_balance: true },
+    });
+  }
+
+  private creditWalletMissingError(): VendixHttpException {
+    return new VendixHttpException(
+      ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
+      'El cliente no tiene una Wallet activa en esta tienda. No se registró ningún pago.',
+    );
+  }
+
+  private creditWalletInsufficientError(): VendixHttpException {
+    return new VendixHttpException(
+      ErrorCodes.PAY_MULTI_TENDER_WALLET_INSUFFICIENT,
+      'El saldo de la Wallet no alcanza para este abono. No se registró ningún pago.',
+    );
+  }
+
+  /**
+   * Solo lectura: el saldo libre de la Wallet cubre los tramos y además el
+   * anticipo, que sale de esa misma Wallet.
+   */
+  private async assertCreditWalletCovers(
+    order: { store_id: number; customer_id: number | null; currency: string | null },
+    legs: CreditPaymentLeg[],
+    heldDeposit: number,
+  ): Promise<void> {
+    const walletCents = sumLegCents(legs.filter((leg) => leg.kind === 'wallet'));
+    if (walletCents === 0) return;
+    const wallet = await this.findCreditWallet(this.prisma, order);
+    if (!wallet) throw this.creditWalletMissingError();
+    const availableCents =
+      toCents(wallet.balance) - toCents(wallet.held_balance) - toCents(heldDeposit);
+    if (availableCents < walletCents) {
+      throw this.creditWalletInsufficientError();
+    }
+  }
+
   private async resolveCreditLegBankAccounts(
     legs: CreditPaymentLeg[],
     storeId: number,
@@ -11851,21 +11930,8 @@ export class OrderFlowService {
           gateway_response: { payment_type: 'direct_wallet', metadata },
         },
       });
-      const wallet = await tx.wallets.findFirst({
-        where: {
-          store_id: order.store_id,
-          customer_id: order.customer_id!,
-          ...(order.currency ? { currency: order.currency } : {}),
-          is_active: true,
-        },
-        select: { id: true },
-      });
-      if (!wallet) {
-        throw new VendixHttpException(
-          ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
-          'El cliente no tiene una Wallet activa en esta tienda. No se registró ningún pago.',
-        );
-      }
+      const wallet = await this.findCreditWallet(tx, order);
+      if (!wallet) throw this.creditWalletMissingError();
       try {
         const debit = await this.walletBalanceService!.debitInTransaction(
           tx,
@@ -11899,14 +11965,12 @@ export class OrderFlowService {
         return { payment, transactionId };
       } catch (error) {
         if (error instanceof BadRequestException) {
-          const insufficient = error.message.includes('Insufficient wallet balance');
+          if (error.message.includes('Insufficient wallet balance')) {
+            throw this.creditWalletInsufficientError();
+          }
           throw new VendixHttpException(
-            insufficient
-              ? ErrorCodes.PAY_MULTI_TENDER_WALLET_INSUFFICIENT
-              : ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
-            insufficient
-              ? 'El saldo de la Wallet no alcanza para este abono. No se registró ningún pago.'
-              : 'No se pudo usar la Wallet del cliente. No se registró ningún pago.',
+            ErrorCodes.PAY_MULTI_TENDER_METHOD_NOT_ALLOWED,
+            'No se pudo usar la Wallet del cliente. No se registró ningún pago.',
           );
         }
         throw error;

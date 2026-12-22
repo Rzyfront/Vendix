@@ -109,7 +109,7 @@ function build(overrides: Record<string, unknown> = {}) {
       update: jest.fn(async ({ where, data }: any) =>
         Object.assign(db.movements.find((row: any) => row.id === where.id), data)),
     },
-    wallets: { findFirst: jest.fn(async () => ({ id: db.wallet.id })) },
+    wallets: { findFirst: jest.fn(async () => ({ held_balance: 0, ...db.wallet })) },
   };
   prisma.$transaction = jest.fn(async (fn: any) => {
     const snapshot = structuredClone(db);
@@ -357,6 +357,50 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
     expect(h.db().payments[1]).toMatchObject({ state: 'succeeded', transaction_id: 'wallet_321' });
     expect(h.db().movements).toHaveLength(1);
     expect(h.db().order.remaining_balance).toBe(60000);
+  });
+
+  describe('con un anticipo retenido, que sale de la misma Wallet', () => {
+    const withDeposit = () => {
+      const h = build({ service_session_id: 77 });
+      h.prisma.service_budgets = { findFirst: jest.fn(async () => ({ amount: 100000, currency: 'COP', is_system: true })) };
+      jest.spyOn(h.service as any, 'previewServiceSessionHeldDeposit').mockResolvedValue(20000);
+      const apply = jest.spyOn(h.service as any, 'applyServiceSessionHeldDeposit').mockImplementation(async () => {
+        h.db().wallet.balance -= 20000;
+        h.db().order.remaining_balance -= 20000;
+        h.db().order.total_paid += 20000;
+        return 20000;
+      });
+      return { h, apply };
+    };
+
+    it('si la Wallet no cubre el anticipo y el abono, se rechaza sin aplicar el anticipo', async () => {
+      const { h, apply } = withDeposit();
+      // Wallet 30.000 − anticipo 20.000 = 10.000 libres.
+      const error = await h.pay(combined([leg(CASH, 5000), leg(WALLET, 10001)])).catch((e) => e);
+      expect(codeOf(error)).toBe('PAY_MULTI_TENDER_WALLET_INSUFFICIENT');
+      expect(apply).not.toHaveBeenCalled();
+      expect(h.db().wallet.balance).toBe(30000);
+      expect(h.db().order.remaining_balance).toBe(100000);
+      expect(h.db().payments).toEqual([]);
+    });
+
+    it('si alcanza justo, aplica el anticipo y registra el abono', async () => {
+      const { h, apply } = withDeposit();
+      await h.pay(combined([leg(CASH, 5000), leg(WALLET, 10000)]));
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(h.db().wallet.balance).toBe(0);
+      expect(h.db().order.remaining_balance).toBe(65000);
+    });
+
+    it('sin Wallet activa se rechaza sin aplicar el anticipo; sin tramo Wallet no se exige', async () => {
+      const { h, apply } = withDeposit();
+      h.prisma.wallets.findFirst.mockResolvedValue(null);
+      const error = await h.pay(combined([leg(CASH, 5000), leg(WALLET, 1000)])).catch((e) => e);
+      expect(error.message).toContain('no tiene una Wallet activa');
+      expect(apply).not.toHaveBeenCalled();
+      await h.pay(combined([leg(CASH, 5000), leg(TRANSFER, 1000)]));
+      expect(apply).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('rechaza con un mensaje claro una suma mayor al saldo, sin guardar nada', async () => {
