@@ -651,6 +651,19 @@ export class StoreOrdersService {
     );
   }
 
+  /** QUI-1287 — consulta en Wompi el pago en línea de un abono y aplica su estado. */
+  verifyOnlineAbono(paymentId: number): Observable<{ state: string; message?: string }> {
+    return this.http
+      .post<any>(
+        `${this.apiUrl}/store/payments/credit/confirm-wompi-payment/${paymentId}`,
+        {},
+      )
+      .pipe(
+        map((response: any) => response.data || response),
+        catchError((error) => throwError(() => this.buildApiError(error))),
+      );
+  }
+
   flowForgiveInstallment(orderId: string, installmentId: number): Observable<any> {
     return this.http.post<any>(
       `${this.apiUrl}/store/orders/${orderId}/flow/installments/${installmentId}/forgive`,

@@ -3799,6 +3799,39 @@
                     <p class="text-[10px] text-gray-400 mt-1">
                       {{ formatDate(payment.created_at) }}
                     </p>
+                    @if (isPendingOnlineAbono(payment)) {
+                      <div class="mt-2 space-y-2" data-testid="online-abono-pending">
+                        <p class="text-[11px] text-text-secondary">
+                          Pago en línea por confirmar: todavía no baja el saldo.
+                        </p>
+                        @let nextStep = onlineAbonoNextStep(payment);
+                        @if (nextStep.qrImage) {
+                          <img
+                            [src]="nextStep.qrImage"
+                            alt="Código QR para pagar"
+                            class="w-40 h-40"
+                          />
+                        }
+                        @if (nextStep.url) {
+                          <a
+                            [href]="nextStep.url"
+                            target="_blank"
+                            rel="noopener"
+                            class="block text-xs font-semibold text-primary underline"
+                            >Abrir la página del banco</a
+                          >
+                        }
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="verifyingPaymentId() === payment.id"
+                          [disabled]="verifyingPaymentId() !== null"
+                          (clicked)="verifyOnlineAbono(payment.id)"
+                        >
+                          Verificar pago
+                        </app-button>
+                      </div>
+                    }
                     @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
                       <div class="mt-2 space-y-2">
                       @if ($any(payment).receipt_s3_key) {

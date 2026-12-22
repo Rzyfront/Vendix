@@ -147,3 +147,51 @@ export function buildWithholdingDisplayLines(
   const linesTotal = round2(lines.reduce((sum, line) => sum + line.amount, 0));
   return Math.abs(linesTotal - total) <= 0.01 ? lines : generic;
 }
+
+/** QUI-1287 — pago en línea de un abono a crédito que todavía no se confirma. */
+export function isPendingOnlineAbono(
+  payment: SettlementPaymentLike | null | undefined,
+): boolean {
+  const response = payment?.gateway_response as
+    | { credit_payment_leg?: unknown }
+    | null
+    | undefined;
+  return (
+    (payment?.state === 'pending' || payment?.state === 'authorized') &&
+    response?.credit_payment_leg === true
+  );
+}
+
+/** Qué falta para terminar el pago en línea: página del banco o código QR. */
+export function onlineAbonoNextStep(payment: SettlementPaymentLike | null | undefined): {
+  url: string | null;
+  qrImage: string | null;
+} {
+  const response = payment?.gateway_response as {
+    nextAction?: { url?: string | null } | null;
+    provider_response?: {
+      payment_method?: { extra?: { async_payment_url?: string; qr_image?: string } };
+    } | null;
+  } | null | undefined;
+  const extra = response?.provider_response?.payment_method?.extra;
+  const qr = extra?.qr_image;
+  return {
+    url: extra?.async_payment_url ?? response?.nextAction?.url ?? null,
+    qrImage: !qr
+      ? null
+      : /^(data:|https?:)/.test(qr)
+        ? qr
+        : `data:image/svg+xml;base64,${qr}`,
+  };
+}
+
+/** Saldo apartado por abonos en línea sin confirmar (aún no baja la deuda). */
+export function sumPendingOnlineAbonos(
+  payments: readonly SettlementPaymentLike[] | null | undefined,
+): number {
+  return round2(
+    (payments ?? [])
+      .filter((payment) => isPendingOnlineAbono(payment))
+      .reduce((sum, payment) => sum + (toFiniteNumber(payment.amount) ?? 0), 0),
+  );
+}

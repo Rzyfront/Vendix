@@ -1,8 +1,10 @@
 import {
   buildWithholdingDisplayLines,
+  onlineAbonoNextStep,
   paymentSettledAmount,
   paymentWithheldAmount,
   summarizeOrderSettlement,
+  sumPendingOnlineAbonos,
   sumSettledPayments,
 } from './order-settlement.util';
 
@@ -96,5 +98,40 @@ describe('order-settlement.util — retención practicada por el cliente (M1)', 
         ]),
       ).toEqual(generic);
     });
+  });
+});
+
+describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', () => {
+  const leg = (state: string, amount: number, credit = true) => ({
+    state,
+    amount,
+    gateway_response: credit ? { credit_payment_leg: true } : {},
+  });
+
+  it('aparta solo los abonos en línea que siguen sin confirmar', () => {
+    const payments = [
+      leg('pending', 50000),
+      leg('succeeded', 20000),
+      leg('failed', 10000),
+      leg('pending', 7000, false),
+    ];
+    expect(sumPendingOnlineAbonos(payments)).toBe(50000);
+    expect(sumSettledPayments(payments)).toBe(20000);
+  });
+
+  it('expone la página del banco y el QR para terminar el pago', () => {
+    const extra = { async_payment_url: 'https://banco.example/pse', qr_image: 'PHN2Zz4=' };
+    const step = onlineAbonoNextStep({
+      state: 'pending',
+      gateway_response: {
+        credit_payment_leg: true,
+        provider_response: { payment_method: { extra } },
+      },
+    } as never);
+    expect(step).toEqual({
+      url: 'https://banco.example/pse',
+      qrImage: 'data:image/svg+xml;base64,PHN2Zz4=',
+    });
+    expect(onlineAbonoNextStep(null)).toEqual({ url: null, qrImage: null });
   });
 });
