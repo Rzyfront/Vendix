@@ -1453,6 +1453,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Customer does not belong to this store',
   },
+  ADDR_STORE_MANAGED_001: {
+    code: 'ADDR_STORE_MANAGED_001',
+    httpStatus: 403,
+    devMessage: 'Changing an address of the store itself requires store:settings:update',
+  },
 
   // Marketing
   MKT_AD_STORAGE_001: {

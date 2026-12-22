@@ -235,6 +235,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Selecciona un cliente antes de marcar su dirección como predeterminada.',
   ADDR_CUSTOMER_NOT_IN_STORE_001:
     'Este cliente no pertenece a la tienda. Verifica su ficha en Clientes o créala primero aquí.',
+  ADDR_STORE_MANAGED_001:
+    'Solo el dueño, un administrador o un gerente pueden cambiar las direcciones de la tienda.',
 
   // Marketing
   MKT_AD_STORAGE_001:
