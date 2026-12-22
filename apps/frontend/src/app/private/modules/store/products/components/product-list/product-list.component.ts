@@ -9,7 +9,6 @@ import {
   untracked,
 } from '@angular/core';
 import { RouterModule } from '@angular/router';
-import { FormsModule } from '@angular/forms';
 
 import {
   Product,
@@ -29,12 +28,11 @@ import { ProductListUrlState } from '../../utils/product-list-url.util';
 
 // Import shared components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -80,9 +78,7 @@ import './product-list.component.css';
   standalone: true,
   imports: [
     RouterModule,
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,

@@ -19,10 +19,9 @@ import {
 import { BudgetCreateModalComponent } from '../budget-create-modal/budget-create-modal.component';
 import {
   CardComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   StatsComponent,
   ResponsiveDataViewComponent,
-  OptionsDropdownComponent,
   PaginationComponent,
   TableColumn,
   TableAction,
@@ -45,10 +44,9 @@ interface BudgetStats {
   standalone: true,
   imports: [
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     StatsComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     BudgetCreateModalComponent
 ],

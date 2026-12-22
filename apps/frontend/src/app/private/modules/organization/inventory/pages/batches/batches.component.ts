@@ -7,15 +7,13 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
 
 import {
   CardComponent,
   AlertBannerComponent,
   EmptyStateComponent,
   StatsComponent,
-  InputsearchComponent,
-  OptionsDropdownComponent,
+  ListSearchBarComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   TableColumn,
@@ -72,13 +70,11 @@ const EXPIRY_STATUS_LABEL: Record<string, string> = {
   selector: 'vendix-org-batches',
   standalone: true,
   imports: [
-    FormsModule,
     CardComponent,
     AlertBannerComponent,
     EmptyStateComponent,
     StatsComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
   ],
@@ -131,39 +127,18 @@ const EXPIRY_STATUS_LABEL: Record<string, string> = {
       }
 
       <app-card [responsive]="true" [padding]="false">
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Lotes ({{ totalRows() }})
-            </h2>
-
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                size="sm"
-                placeholder="Buscar por número de lote..."
-                [debounceTime]="500"
-                [ngModel]="searchTerm()"
-                (ngModelChange)="onSearchChange($event)"
-              />
-
-              <app-options-dropdown
-                class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filterConfigs()"
-                [filterValues]="filterValues()"
-                [isLoading]="loading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Lotes"
+          placeholder="Buscar por número de lote..."
+          [debounceTime]="500"
+          [searchValue]="searchTerm()"
+          (termChange)="onSearchChange($event)"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [isLoading]="loading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+        />
 
         @if (loading()) {
           <div class="p-4 md:p-6 text-center">

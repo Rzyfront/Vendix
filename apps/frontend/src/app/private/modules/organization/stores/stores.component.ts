@@ -8,7 +8,6 @@ import {Component,
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
-  FormsModule,
   ReactiveFormsModule,
   FormBuilder,
   FormGroup,
@@ -59,7 +58,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
 
 // Import shared components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   ToastService,
   TableColumn,
   TableAction,
@@ -105,7 +104,6 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
   selector: 'app-stores',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     StatsComponent,
     IconComponent,
@@ -114,7 +112,7 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
     StoreEditModalComponent,
     StoreDeleteConfirmationComponent,
     StoreConfigurationModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     OptionsDropdownComponent,
     PaginationComponent,
@@ -234,40 +232,22 @@ const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
 
       <!-- Stores List -->
       <div class="bg-surface rounded-card shadow-card border border-border overflow-visible">
-        <div class="px-6 py-4 border-b border-border">
-          <div
-            class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4"
-          >
-            <div class="flex-1 min-w-0">
-              <h2 class="text-lg font-semibold text-text-primary">
-                Todas las tiendas ({{ pagination().total }})
-              </h2>
-            </div>
-
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto"
-            >
-              <!-- Input de búsqueda compacto -->
-              <app-inputsearch
-                class="w-full sm:w-64"
-                size="sm"
-                placeholder="Buscar tiendas..."
-                [debounceTime]="1000"
-                (searchChange)="onSearchChange($event)"
-              ></app-inputsearch>
-
-              <app-options-dropdown
-                [filters]="filterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                [isLoading]="isLoading()"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="clearFilters()"
-                (actionClick)="onActionClick($event)"
-              ></app-options-dropdown>
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          offset="none"
+          label="Tiendas"
+          [total]="pagination().total"
+          itemsName="tiendas"
+          placeholder="Buscar tiendas..."
+          [debounceTime]="1000"
+          (searchChange)="onSearchChange($event)"
+          [filters]="filterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          [isLoading]="isLoading()"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="clearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Loading State -->
         @if (isLoading()) {

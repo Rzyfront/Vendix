@@ -3,8 +3,7 @@ import { Component, computed, inject, input, output } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { CardComponent } from '../../../../../../shared/components/card/card.component';
 import { EmptyStateComponent } from '../../../../../../shared/components/empty-state/empty-state.component';
-import { InputsearchComponent } from '../../../../../../shared/components/inputsearch/inputsearch.component';
-import { OptionsDropdownComponent } from '../../../../../../shared/components/options-dropdown/options-dropdown.component';
+import { ListSearchBarComponent } from '../../../../../../shared/components/list-search-bar/list-search-bar.component';
 import {
   FilterConfig,
   FilterValues,
@@ -39,8 +38,7 @@ import {
   imports: [
     CardComponent,
     EmptyStateComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
   ],
   templateUrl: './novelties-list.component.html',

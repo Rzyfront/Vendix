@@ -9,7 +9,6 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable } from 'rxjs';
-import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
   CardComponent,
@@ -18,9 +17,8 @@ import {
   FilterConfig,
   FilterValues,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StickyHeaderComponent,
   StickyHeaderTab,
@@ -72,6 +70,15 @@ const SEARCH_PLACEHOLDERS: Record<RatesTab, string> = {
   seasons: 'Buscar temporadas...',
   policies: 'Buscar políticas...',
   allotments: 'Buscar cupos...',
+  calendar: '',
+};
+
+/** Plural name of the rows, for «Buscar en 12 planes…». */
+const ITEMS_NAMES: Record<RatesTab, string> = {
+  plans: 'planes',
+  seasons: 'temporadas',
+  policies: 'políticas',
+  allotments: 'cupos',
   calendar: '',
 };
 
@@ -163,14 +170,12 @@ interface SeasonRow extends Season {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    FormsModule,
     StatsComponent,
     EmptyStateComponent,
     CardComponent,
     ButtonComponent,
     IconComponent,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     StickyHeaderComponent,
     ResponsiveDataViewComponent,
     RatePlanFormModalComponent,
@@ -236,61 +241,39 @@ interface SeasonRow extends Season {
 
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Sticky search header -->
-        <div
-          class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+        @if (activeTab() !== 'calendar') {
+          <app-list-search-bar
+            offset="header-tabs"
+            [label]="title()"
+            [total]="count()"
+            [itemsName]="itemsName()"
+            [placeholder]="searchPlaceholder()"
+            [searchValue]="searchTerm()"
+            (termChange)="searchTerm.set($event)"
+            [filters]="filterConfigs()"
+            [filterValues]="filterValues()"
+            [isLoading]="activeLoading()"
+            (filterChange)="filterValues.set($event)"
+            (clearAllFilters)="filterValues.set({})"
           >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                     md:text-lg md:font-semibold md:text-text-primary"
-            >
-              {{ title() }}
-              @if (count() !== null) {
-                <span class="text-text-secondary font-normal">({{ count() }})</span>
-              }
-            </h2>
-
-            @if (activeTab() !== 'calendar') {
-              <div class="flex items-center gap-2 w-full md:w-auto">
-                <app-inputsearch
-                  class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  size="sm"
-                  [placeholder]="searchPlaceholder()"
-                  [debounceTime]="300"
-                  [ngModel]="searchTerm()"
-                  (ngModelChange)="searchTerm.set($event ?? '')"
-                />
-                <!-- R-CTA-01..03/08: the create button follows the active tab. -->
-                @if (canWrite() && createLabel(); as label) {
-                  <app-button
-                    variant="primary"
-                    size="md"
-                    [iconOnlyMobile]="true"
-                    customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
-                    class="shrink-0"
-                    [ariaLabel]="label"
-                    (clicked)="openCreate()"
-                    data-testid="rates-new"
-                  >
-                    <app-icon slot="icon" name="plus" [size]="18" />
-                    {{ label }}
-                  </app-button>
-                }
-                <app-options-dropdown
-                  class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                  [filters]="filterConfigs()"
-                  [filterValues]="filterValues()"
-                  [isLoading]="activeLoading()"
-                  (filterChange)="filterValues.set($event)"
-                  (clearAllFilters)="filterValues.set({})"
-                />
-              </div>
+            <!-- R-CTA-01..03/08: the create button follows the active tab. -->
+            @if (canWrite() && createLabel(); as label) {
+              <app-button
+                variant="primary"
+                size="md"
+                [iconOnlyMobile]="true"
+                customClasses="!h-11 !w-11 !px-0 md:!w-auto md:!px-4 !rounded-[10px]"
+                class="shrink-0"
+                [ariaLabel]="label"
+                (clicked)="openCreate()"
+                data-testid="rates-new"
+              >
+                <app-icon slot="icon" name="plus" [size]="18" />
+                {{ label }}
+              </app-button>
             }
-          </div>
-        </div>
+          </app-list-search-bar>
+        }
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @switch (activeTab()) {
@@ -507,6 +490,7 @@ export class HospitalityRatesPageComponent implements OnInit {
 
   readonly title = computed(() => TAB_TITLES[this.activeTab()]);
   readonly searchPlaceholder = computed(() => SEARCH_PLACEHOLDERS[this.activeTab()]);
+  readonly itemsName = computed(() => ITEMS_NAMES[this.activeTab()]);
 
   /** Rows shown in the active tab, or null for the calendar. */
   readonly count = computed<number | null>(() => {

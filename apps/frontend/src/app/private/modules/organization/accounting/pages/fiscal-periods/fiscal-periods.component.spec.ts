@@ -158,7 +158,11 @@ describe('OrgFiscalPeriodsComponent — reabrir y año cerrado (C1 Parte C)', ()
     const link = root.querySelector('[data-testid="close-checklist-link"]') as HTMLAnchorElement;
     expect(link.textContent!.trim()).toBe('Ver qué falta para cerrar en Operación fiscal');
     expect(link.getAttribute('href')).toBe('/admin/fiscal/close');
-    expect(root.querySelector('h2')!.textContent!.trim()).toBe('Meses contables (2)');
+    // QUI-1352: el nombre de la lista ya no se repite en pantalla; lo lee el lector de pantalla.
+    expect(root.querySelector('h2')).toBeNull();
+    expect(root.querySelector('app-list-search-bar')!.getAttribute('aria-label')).toBe(
+      'Meses contables',
+    );
   });
 
   it('H17: sin acceso a Cierre no se ofrece «Ver qué falta para cerrar»', async () => {

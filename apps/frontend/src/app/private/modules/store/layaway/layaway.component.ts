@@ -3,9 +3,8 @@ import { Router, RouterModule } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
 import { CardComponent } from '../../../../shared/components/card/card.component';
-import { InputsearchComponent } from '../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ResponsiveDataViewComponent } from '../../../../shared/components/responsive-data-view/responsive-data-view.component';
-import { OptionsDropdownComponent } from '../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
   DropdownAction,
 } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -35,9 +34,8 @@ import {
     RouterModule,
     StatsComponent,
     CardComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     PaginationComponent,
     CurrencyPipe,
   ],
