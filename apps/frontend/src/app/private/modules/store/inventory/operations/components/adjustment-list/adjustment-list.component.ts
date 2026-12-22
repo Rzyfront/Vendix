@@ -1,15 +1,13 @@
 import { Component, input, output, computed } from '@angular/core';
 
-import { FormsModule } from '@angular/forms';
 
 // Shared Components
 import {
-  InputsearchComponent,
+  ListSearchBarComponent,
   TableColumn,
   TableAction,
   ResponsiveDataViewComponent,
   ItemListCardConfig,
-  OptionsDropdownComponent,
   FilterConfig,
   DropdownAction,
   FilterValues,
@@ -27,9 +25,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../../interfaces';
   selector: 'app-adjustment-list',
   standalone: true,
 imports: [
-    FormsModule,
-    InputsearchComponent,
-    OptionsDropdownComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,

@@ -2,7 +2,7 @@ import { Component, inject, OnInit, signal } from '@angular/core';
 
 import { Store } from '@ngrx/store';
 import { StatsComponent } from '../../../../../shared/components/stats/stats.component';
-import { InputsearchComponent } from '../../../../../shared/components/inputsearch/inputsearch.component';
+import { ListSearchBarComponent } from '../../../../../shared/components/list-search-bar/list-search-bar.component';
 import { ResponsiveDataViewComponent } from '../../../../../shared/components/responsive-data-view/responsive-data-view.component';
 import {
   TableColumn,
@@ -10,7 +10,6 @@ import {
 } from '../../../../../shared/components/table/table.component';
 import { ItemListCardConfig } from '../../../../../shared/components/item-list/item-list.interfaces';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
-import { OptionsDropdownComponent } from '../../../../../shared/components/options-dropdown/options-dropdown.component';
 import {
   FilterConfig,
   DropdownAction,
@@ -36,9 +35,8 @@ import { StoreUser, StoreUserState } from './interfaces/store-user.interface';
   standalone: true,
   imports: [
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ResponsiveDataViewComponent,
-    OptionsDropdownComponent,
     CardComponent,
     PaginationComponent,
     StoreUserCreateModalComponent,
@@ -87,36 +85,17 @@ import { StoreUser, StoreUserState } from './interfaces/store-user.interface';
       <!-- Data Table -->
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <!-- Search Section -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                 md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
-        >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
-          >
-            <h2
-              class="text-[13px] font-semibold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary md:tracking-normal"
-            >
-              Usuarios <span class="font-normal text-text-secondary/50 md:font-semibold md:text-text-primary">({{ meta()?.total || users().length }})</span>
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar usuarios..."
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-              />
-              <app-options-dropdown
-                [filters]="stateFilterConfigs"
-                [filterValues]="filterValues()"
-                [actions]="dropdownActions"
-                (filterChange)="onFilterChange($event)"
-                (clearAllFilters)="onClearFilters()"
-                (actionClick)="onActionClick($event)"
-              />
-            </div>
-          </div>
-        </div>
+        <app-list-search-bar
+          label="Usuarios"
+          placeholder="Buscar usuarios..."
+          (searchChange)="onSearch($event)"
+          [filters]="stateFilterConfigs"
+          [filterValues]="filterValues()"
+          [actions]="dropdownActions"
+          (filterChange)="onFilterChange($event)"
+          (clearAllFilters)="onClearFilters()"
+          (actionClick)="onActionClick($event)"
+        />
 
         <!-- Loading State -->
         @if (loading()) {

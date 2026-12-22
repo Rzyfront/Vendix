@@ -8,7 +8,6 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { firstValueFrom, map } from 'rxjs';
@@ -16,7 +15,7 @@ import {
   ButtonComponent,
   EmptyStateComponent,
   IconComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   OptionsDropdownComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
@@ -94,11 +93,10 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
   selector: 'app-crm-sent-emails',
   standalone: true,
   imports: [
-    FormsModule,
     ButtonComponent,
     EmptyStateComponent,
     IconComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -133,78 +131,71 @@ export { SENT_EMAILS_EXPORT_MAX, SENT_EMAILS_MAX_PAGE };
     <div
       class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface"
     >
-      <div class="shrink-0 border-b border-border p-2 md:px-4">
-        <div
-          class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4"
-        >
-          <h2
-            class="text-xs font-semibold text-text-secondary md:text-sm"
-          >
-            Correos enviados ({{ total() }})
-          </h2>
-          <div class="flex w-full items-center gap-2 md:w-auto">
-            <app-inputsearch
-              class="flex-1 rounded-xl shadow-2xs md:w-72 md:shadow-none"
-              placeholder="Buscar por asunto o destinatario"
-              ariaLabel="Buscar correos enviados"
-              [debounceTime]="350"
-              [ngModel]="search()"
-              (searchChange)="search.set($event)"
-            ></app-inputsearch>
-            <app-options-dropdown
-              class="rounded-xl shadow-2xs md:shadow-none"
-              title="Filtrar correos"
-              triggerLabel="Filtros"
-              triggerIcon="filter"
-              [filters]="filterConfigs()"
-              [filterValues]="filterValues()"
-              [panelFit]="true"
-              (filterChange)="filters.set(toFilters($event))"
-              (clearAllFilters)="filters.set({})"
-            ></app-options-dropdown>
-          </div>
-        </div>
-
-        @if (activeFilters() > 0 || customerId() !== null) {
-          <div
-            class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary"
-          >
-            @if (customerId() !== null) {
-              <span
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3"
-              >
-                <app-icon name="user" [size]="14"></app-icon>
-                {{ customerLabel() }}
+      <app-list-search-bar
+        offset="none"
+        label="Correos enviados"
+        [total]="total()"
+        itemsName="correos"
+        placeholder="Buscar por asunto o destinatario"
+        searchLabel="Buscar correos enviados"
+        [debounceTime]="350"
+        [searchValue]="search()"
+        (searchChange)="search.set($event)"
+        [showOptions]="false"
+      >
+        <app-options-dropdown
+          class="rounded-xl shadow-2xs md:shadow-none"
+          title="Filtrar correos"
+          triggerLabel="Filtros"
+          triggerIcon="filter"
+          [filters]="filterConfigs()"
+          [filterValues]="filterValues()"
+          [panelFit]="true"
+          (filterChange)="filters.set(toFilters($event))"
+          (clearAllFilters)="filters.set({})"
+        ></app-options-dropdown>
+        <ng-container ngProjectAs="[barBelow]">
+          @if (activeFilters() > 0 || customerId() !== null) {
+            <div
+              class="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-secondary"
+            >
+              @if (customerId() !== null) {
+                <span
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3"
+                >
+                  <app-icon name="user" [size]="14"></app-icon>
+                  {{ customerLabel() }}
+                  <button
+                    type="button"
+                    class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-border"
+                    aria-label="Ver los correos de todos los clientes"
+                    (click)="clearCustomer()"
+                  >
+                    <app-icon name="x" [size]="14"></app-icon>
+                  </button>
+                </span>
+              }
+              @if (activeFilters() > 0) {
+                <span>
+                  {{
+                    activeFilters() === 1
+                      ? '1 filtro activo'
+                      : activeFilters() + ' filtros activos'
+                  }}
+                </span>
                 <button
                   type="button"
-                  class="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-border"
-                  aria-label="Ver los correos de todos los clientes"
-                  (click)="clearCustomer()"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3 font-semibold text-primary hover:bg-primary/5"
+                  (click)="filters.set({})"
                 >
                   <app-icon name="x" [size]="14"></app-icon>
+                  Limpiar
                 </button>
-              </span>
-            }
-            @if (activeFilters() > 0) {
-              <span>
-                {{
-                  activeFilters() === 1
-                    ? '1 filtro activo'
-                    : activeFilters() + ' filtros activos'
-                }}
-              </span>
-              <button
-                type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-border px-3 font-semibold text-primary hover:bg-primary/5"
-                (click)="filters.set({})"
-              >
-                <app-icon name="x" [size]="14"></app-icon>
-                Limpiar
-              </button>
-            }
-          </div>
-        }
-      </div>
+              }
+            </div>
+          }
+        </ng-container>
+      </app-list-search-bar>
 
       <div
         class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-3 md:p-4"

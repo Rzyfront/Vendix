@@ -13,7 +13,7 @@ import {
   ButtonComponent,
   IconComponent,
   StatsComponent,
-  InputsearchComponent,
+  ListSearchBarComponent,
   CardComponent,
   ModalComponent,
   SelectorComponent,
@@ -49,7 +49,7 @@ import {
     ButtonComponent,
     IconComponent,
     StatsComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     CardComponent,
     ModalComponent,
     SelectorComponent,
@@ -96,45 +96,29 @@ import {
         customClasses="md:min-h-[400px]"
       >
         <!-- Search Header -->
-        <div
-          class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px]
-                    md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+        <app-list-search-bar
+          label="Pagos sin asignar"
+          placeholder="Buscar pago / orden..."
+          (searchChange)="onSearch($event)"
+          [showOptions]="false"
         >
-          <div
-            class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4"
+          <app-button
+            variant="outline"
+            size="sm"
+            (clicked)="loadPayments()"
           >
-            <h2
-              class="text-[13px] font-bold text-gray-600 tracking-wide
-                       md:text-lg md:font-semibold md:text-text-primary"
-            >
-              Pagos Sin Asignar ({{ totalItems() }})
-            </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
-              <app-inputsearch
-                class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                placeholder="Buscar pago / orden..."
-                [debounceTime]="300"
-                (searchChange)="onSearch($event)"
-              ></app-inputsearch>
-              <app-button
-                variant="outline"
-                size="sm"
-                (clicked)="loadPayments()"
-              >
-                <app-icon name="refresh-cw" [size]="16" slot="icon"></app-icon>
-                <span class="hidden sm:inline">Actualizar</span>
-              </app-button>
-              <app-button
-                variant="outline"
-                size="sm"
-                (clicked)="navigateToAccounts()"
-              >
-                <app-icon name="arrow-left" [size]="16" slot="icon"></app-icon>
-                <span class="hidden sm:inline">Cuentas</span>
-              </app-button>
-            </div>
-          </div>
-        </div>
+            <app-icon name="refresh-cw" [size]="16" slot="icon"></app-icon>
+            <span class="hidden sm:inline">Actualizar</span>
+          </app-button>
+          <app-button
+            variant="outline"
+            size="sm"
+            (clicked)="navigateToAccounts()"
+          >
+            <app-icon name="arrow-left" [size]="16" slot="icon"></app-icon>
+            <span class="hidden sm:inline">Cuentas</span>
+          </app-button>
+        </app-list-search-bar>
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">

@@ -18,7 +18,7 @@ import {
   TableComponent,
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   StatsComponent,
   SelectorComponent,
@@ -32,7 +32,6 @@ import {
   CardComponent} from '../../../../shared/components/index';
 
 import {
-  FormsModule,
   ReactiveFormsModule,
   FormBuilder,
   FormGroup} from '@angular/forms';
@@ -41,13 +40,12 @@ import {
   selector: 'app-currencies',
   standalone: true,
   imports: [
-    FormsModule,
     ReactiveFormsModule,
     CurrencyCreateModalComponent,
     CurrencyEditModalComponent,
     EmptyStateComponent,
     ResponsiveDataViewComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ButtonComponent,
     StatsComponent,
     SelectorComponent,

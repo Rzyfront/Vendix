@@ -264,9 +264,9 @@ const STATUS_LABELS: Record<IcaStoreStatus, string> = {
               </p>
             </div>
 
-            <div class="flex w-full items-center gap-2 md:w-auto">
+            <div class="flex w-full items-center gap-2 md:flex-1">
               <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
+                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
                 size="sm"
                 placeholder="Buscar municipio, departamento o CIIU..."
                 [debounceTime]="300"

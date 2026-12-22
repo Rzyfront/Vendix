@@ -32,7 +32,7 @@ import {
 import {
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   DialogService,
   ToastService,
@@ -70,7 +70,7 @@ import {
     RoleEditModalComponent,
     EmptyStateComponent,
     RolePermissionsModalComponent,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ButtonComponent,
     StatsComponent,
     SelectorComponent,

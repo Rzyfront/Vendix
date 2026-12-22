@@ -29,7 +29,7 @@ import { UsersService } from '../users/services/users.service';
 import {
   TableColumn,
   TableAction,
-  InputsearchComponent,
+  ListSearchBarComponent,
   ButtonComponent,
   ToastService,
   StatsComponent,
@@ -48,7 +48,7 @@ import {
   imports: [
     FormsModule,
     ReactiveFormsModule,
-    InputsearchComponent,
+    ListSearchBarComponent,
     ButtonComponent,
     StatsComponent,
     SelectorComponent,
