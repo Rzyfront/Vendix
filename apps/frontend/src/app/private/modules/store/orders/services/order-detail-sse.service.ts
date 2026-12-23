@@ -38,6 +38,12 @@ export type OrderDetailConnectionState =
   | 'reconnecting'
   | 'closed';
 
+/** Avisos de cocina o Barra que cambian qué se puede entregar de la orden. */
+const KITCHEN_TICKET_EVENTS: ReadonlySet<string> = new Set([
+  'ticket.created', 'ticket.started', 'ticket.ready', 'ticket.updated',
+  'ticket.delivered', 'ticket.cancelled', 'ticket.reverted',
+]);
+
 /**
  * Backoff 1s -> 30s. Sin polling fallback (a diferencia del KDS): si el
  * SSE se cae, el detalle sigue mostrando los datos que cargo via REST.
@@ -82,6 +88,11 @@ export class OrderDetailSseService {
 
   readonly connectionState = signal<OrderDetailConnectionState>('idle');
   readonly lastRelevantEvent = signal<OrderDetailEvent | null>(null);
+  /**
+   * QUI-1368 — sube cuando la cocina o la Barra mueve un ticket de esta orden, y
+   * al volver de un corte (lo que pasó sin conexión no se reenvía). `0` = nada.
+   */
+  readonly kitchenChange = signal(0);
   /** Ultimo evento que vio el stream, sea relevante o no (debug/UI). */
   readonly lastEvent = signal<OrderDetailEvent | null>(null);
 
@@ -128,6 +139,8 @@ export class OrderDetailSseService {
     // El servicio es root: sin limpiar, el último evento de la orden A
     // dispararía una recarga extra al abrir la orden B.
     this.lastRelevantEvent.set(null);
+    this.kitchenChange.set(0);
+    this.reconnectAttempt = 0;
   }
 
   ngOnDestroy(): void {
@@ -174,8 +187,10 @@ export class OrderDetailSseService {
 
     es.onopen = () => {
       if (this.eventSource !== es) return;
+      const wasDown = this.reconnectAttempt > 0;
       this.reconnectAttempt = 0;
       this.connectionState.set('open');
+      if (wasDown) this.kitchenChange.update((n) => n + 1);
     };
 
     es.onmessage = (ev) => {
@@ -206,12 +221,19 @@ export class OrderDetailSseService {
         string,
         unknown
       >;
+      ticket?: { order_id?: number };
       created_at?: string;
     } | null = null;
     try {
       payload = JSON.parse(rawData);
     } catch {
       return; // payload binario o mal formado — ignoramos
+    }
+    if (payload?.type && KITCHEN_TICKET_EVENTS.has(payload.type)) {
+      if (this.currentOrderId != null && payload.ticket?.order_id === this.currentOrderId) {
+        this.kitchenChange.update((n) => n + 1);
+      }
+      return;
     }
     if (!payload || !payload.data || typeof payload.data !== 'object') return;
 

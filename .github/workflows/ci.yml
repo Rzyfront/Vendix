@@ -1153,6 +1153,8 @@ jobs:
           --include='**/orders/pages/order-details/lodging-order-deposit.util.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.item-menu.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.cancel-pill.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.kitchen-live.spec.ts'
+          --include='**/orders/services/order-detail-sse.service.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.print-ticket.spec.ts'
           --include='**/shared/utils/booking-note.util.spec.ts'
           --include='**/orders/pages/order-details/order-item-row-summary.util.spec.ts'

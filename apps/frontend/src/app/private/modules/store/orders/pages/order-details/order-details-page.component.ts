@@ -97,8 +97,8 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize, catchError, map } from 'rxjs/operators';
+import { EMPTY, forkJoin, firstValueFrom, Observable, of, Subject } from 'rxjs';
+import { debounceTime, switchMap, finalize, catchError, map } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -3965,6 +3965,11 @@ export class OrderDetailsPageComponent {
       }
     });
 
+    this.listenQuietRefresh();
+    effect(() => {
+      if (this.orderDetailSse.kitchenChange() > 0) this.quietRefresh$.next();
+    });
+
     // Cleanup: cierra el SSE cuando el componente se destruye (navegacion
     // fuera del detalle). `OrderDetailSseService` es providedIn:'root'
     // asi que sobrevive entre ordenes, pero igual cortamos la conexion.
@@ -4039,6 +4044,90 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
+  /** Montos y cantidades del API (cadenas decimales) como números. */
+  private normalizeOrder(orderData: any): Order {
+    return {
+      ...orderData,
+      grand_total: Number(orderData.grand_total),
+      subtotal_amount: Number(orderData.subtotal_amount),
+      tax_amount: Number(orderData.tax_amount),
+      shipping_cost: Number(orderData.shipping_cost),
+      discount_amount: Number(orderData.discount_amount),
+      tip_amount: Number(orderData.tip_amount ?? 0),
+      total_paid: Number(orderData.total_paid) || 0,
+      remaining_balance: Number(orderData.remaining_balance) || 0,
+      total_with_interest: orderData.total_with_interest
+        ? Number(orderData.total_with_interest)
+        : undefined,
+      interest_rate: orderData.interest_rate
+        ? Number(orderData.interest_rate)
+        : undefined,
+      order_installments: (orderData.order_installments || []).map(
+        (inst: any) => ({
+          ...inst,
+          amount: Number(inst.amount),
+          capital_amount: Number(inst.capital_amount),
+          interest_amount: Number(inst.interest_amount),
+          amount_paid: Number(inst.amount_paid),
+          remaining_balance: Number(inst.remaining_balance),
+        }),
+      ),
+      order_items: (orderData.order_items || []).map((item: any) => ({
+        ...item,
+        unit_price: Number(item.unit_price),
+        total_price: Number(item.total_price),
+        quantity: Number(item.quantity),
+        stock_units_consumed:
+          item.stock_units_consumed != null
+            ? Number(item.stock_units_consumed)
+            : null,
+      })),
+      // Persisted discount snapshots — numeric coercion only,
+      // never recalculated against current promotions/coupons.
+      order_promotions: (orderData.order_promotions || []).map(
+        (op: any) => ({
+          ...op,
+          discount_amount: Number(op.discount_amount || 0),
+        }),
+      ),
+      coupon_uses: (orderData.coupon_uses || []).map((cu: any) => ({
+        ...cu,
+        discount_applied: Number(cu.discount_applied || 0),
+      })),
+    };
+  }
+
+  /**
+   * QUI-1368 — relee la orden sin tapar la pantalla, para que «Entregar» aparezca
+   * cuando la cocina o la Barra marca listo. Varios avisos seguidos hacen una sola
+   * lectura; si otra carga cambió la orden mientras tanto, se vuelve a leer.
+   */
+  private readonly quietRefresh$ = new Subject<void>();
+
+  private listenQuietRefresh(): void {
+    this.quietRefresh$
+      .pipe(
+        debounceTime(300),
+        switchMap(() => {
+          const before = this.order();
+          if (!this.orderId || !before) return EMPTY;
+          return this.ordersService.getOrderById(this.orderId).pipe(
+            map((order) => ({ order, before })),
+            catchError(() => EMPTY),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ order, before }) => {
+        if (this.isLoading() || this.order() !== before) {
+          this.quietRefresh$.next();
+          return;
+        }
+        const data = (order as any)?.data ?? order;
+        if (data) this.order.set(this.normalizeOrder(data));
+      });
+  }
+
   loadData(): void {
     if (!this.orderId) return;
 
@@ -4066,55 +4155,7 @@ export class OrderDetailsPageComponent {
             order && typeof order === 'object' && 'success' in order
               ? ((order as any).data ?? order)
               : order;
-          this.order.set({
-            ...orderData,
-            grand_total: Number(orderData.grand_total),
-            subtotal_amount: Number(orderData.subtotal_amount),
-            tax_amount: Number(orderData.tax_amount),
-            shipping_cost: Number(orderData.shipping_cost),
-            discount_amount: Number(orderData.discount_amount),
-            tip_amount: Number(orderData.tip_amount ?? 0),
-            total_paid: Number(orderData.total_paid) || 0,
-            remaining_balance: Number(orderData.remaining_balance) || 0,
-            total_with_interest: orderData.total_with_interest
-              ? Number(orderData.total_with_interest)
-              : undefined,
-            interest_rate: orderData.interest_rate
-              ? Number(orderData.interest_rate)
-              : undefined,
-            order_installments: (orderData.order_installments || []).map(
-              (inst: any) => ({
-                ...inst,
-                amount: Number(inst.amount),
-                capital_amount: Number(inst.capital_amount),
-                interest_amount: Number(inst.interest_amount),
-                amount_paid: Number(inst.amount_paid),
-                remaining_balance: Number(inst.remaining_balance),
-              }),
-            ),
-            order_items: (orderData.order_items || []).map((item: any) => ({
-              ...item,
-              unit_price: Number(item.unit_price),
-              total_price: Number(item.total_price),
-              quantity: Number(item.quantity),
-              stock_units_consumed:
-                item.stock_units_consumed != null
-                  ? Number(item.stock_units_consumed)
-                  : null,
-            })),
-            // Persisted discount snapshots — numeric coercion only,
-            // never recalculated against current promotions/coupons.
-            order_promotions: (orderData.order_promotions || []).map(
-              (op: any) => ({
-                ...op,
-                discount_amount: Number(op.discount_amount || 0),
-              }),
-            ),
-            coupon_uses: (orderData.coupon_uses || []).map((cu: any) => ({
-              ...cu,
-              discount_applied: Number(cu.discount_applied || 0),
-            })),
-          });
+          this.order.set(this.normalizeOrder(orderData));
 
           // order-truth-and-invoice-tz plan, Step 7 — `getOrderTimeline`
           // normalizes to `{legacy, events}`. Defensive fallback (bare
