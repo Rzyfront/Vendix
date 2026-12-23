@@ -7,11 +7,14 @@ export interface UncreditedInvoice {
   invoice_number: string | null;
   /** Valor facturado que ninguna nota crédito aceptada cubre. */
   amount: number;
+  /** Numerada o enviada, sin respuesta de la DIAN: solo habrá nota crédito que
+   * emitir si la acepta. */
+  in_progress: boolean;
 }
 
 /**
- * QUI-1311 — facturas aceptadas de la orden que aún tienen valor sin nota
- * crédito. La usan la confirmación de «Cancelar» y el aviso de después. El
+ * QUI-1311 — facturas de la orden, aceptadas o en trámite con la DIAN, que aún
+ * tienen valor sin nota crédito. La usan la confirmación de «Cancelar» y el aviso de después. El
  * documento equivalente POS queda fuera: Vendix no le emite nota crédito.
  */
 export async function findUncreditedInvoices(
@@ -23,9 +26,9 @@ export async function findUncreditedInvoices(
       order_id: order.id,
       store_id: order.store_id,
       invoice_type: { in: ['sales_invoice', 'export_invoice'] },
-      status: 'accepted',
+      status: { in: ['accepted', 'validated', 'sent'] },
     },
-    select: { id: true, invoice_number: true, total_amount: true },
+    select: { id: true, invoice_number: true, total_amount: true, status: true },
   });
   if (invoices.length === 0) return [];
   const notes = await prisma.invoices.findMany({
@@ -44,6 +47,11 @@ export async function findUncreditedInvoices(
         new Prisma.Decimal(invoice.total_amount ?? 0),
       );
     if (open.lte(RETAINED_TOLERANCE)) return [];
-    return [{ id: invoice.id, invoice_number: invoice.invoice_number, amount: open.toNumber() }];
+    return [{
+      id: invoice.id,
+      invoice_number: invoice.invoice_number,
+      amount: open.toNumber(),
+      in_progress: invoice.status !== 'accepted',
+    }];
   });
 }

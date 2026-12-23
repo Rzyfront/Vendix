@@ -399,8 +399,13 @@ export interface Order {
     fully_reversed?: boolean;
   } | null;
   /** QUI-1311 — solo en el detalle de una orden sin ítems activos: facturas
-   * aceptadas y el valor que les falta por acreditar. */
-  uncredited_invoices?: { id: number; invoice_number: string | null; amount: number }[];
+   * y el valor que les falta por acreditar. `in_progress`: la DIAN aún no responde. */
+  uncredited_invoices?: {
+    id: number;
+    invoice_number: string | null;
+    amount: number;
+    in_progress: boolean;
+  }[];
   /** Table session if order was placed at a restaurant table */
   table_sessions?: OrderTableSession[];
   /** QUI-1169 r2: station session the order belongs to (scalar of the order row). */

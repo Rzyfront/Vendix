@@ -11306,8 +11306,9 @@ export class OrderFlowService {
   /**
    * QUI-1311 — cancelar una orden sin ítems activos devuelve el resto (envío,
    * propina) aunque a la factura le falte nota crédito, en parte o toda. No
-   * bloquea: avisa cuánto queda facturado sin acreditar. Corre después del
-   * commit, así que nunca falla la cancelación.
+   * bloquea: avisa cuánto queda facturado sin acreditar, también si la DIAN aún
+   * no responde (puede aceptarla después). Corre después del commit, así que nunca
+   * falla la cancelación.
    */
   private async uncreditedInvoiceWarnings(order: {
     id: number;
@@ -11315,8 +11316,11 @@ export class OrderFlowService {
   }): Promise<string[]> {
     try {
       const invoices = await findUncreditedInvoices(this.prisma, order);
-      return invoices.map(({ id, invoice_number, amount }) => {
+      return invoices.map(({ id, invoice_number, amount, in_progress }) => {
         const value = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 }).format(amount);
+        if (in_progress) {
+          return `La factura ${invoice_number ?? `#${id}`} por $${value} sigue en trámite con la DIAN. Si la acepta, emite su nota crédito desde Facturación.`;
+        }
         return `La factura ${invoice_number ?? `#${id}`} todavía tiene $${value} sin nota crédito. Emítela desde Facturación.`;
       });
     } catch (error) {

@@ -4756,9 +4756,15 @@
             @for (invoice of order()?.uncredited_invoices ?? []; track invoice.id) {
               <!-- QUI-1311: avisa cuánto falta por acreditar y deja cancelar. -->
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-uncredited-invoice">
-                La factura {{ invoice.invoice_number ?? '#' + invoice.id }} tiene
-                {{ invoice.amount | currency }} sin nota crédito. Puedes cancelar la orden y emitirla
-                después desde Facturación.
+                @if (invoice.in_progress) {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} por
+                  {{ invoice.amount | currency }} sigue en trámite con la DIAN. Puedes cancelar la
+                  orden; si la DIAN la acepta, emite su nota crédito desde Facturación.
+                } @else {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} tiene
+                  {{ invoice.amount | currency }} sin nota crédito. Puedes cancelar la orden y emitirla
+                  después desde Facturación.
+                }
               </p>
             }
           </div>

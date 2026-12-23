@@ -908,7 +908,7 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     db.invoices.findMany.mockImplementation(async ({ where }: any) =>
       where.invoice_type === 'credit_note'
         ? [{ related_invoice_id: 70, total_amount: D(credited) }]
-        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(110) }],
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, status: 'accepted', total_amount: D(110) }],
     );
     const partial: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
     expect(partial.warnings).toEqual([
@@ -926,15 +926,17 @@ describe('OrderFlowService — orden sin ítems activos', () => {
       where.invoice_type === 'credit_note'
         ? [{ related_invoice_id: 70, total_amount: D(40) }, { related_invoice_id: 71, total_amount: D(50) }]
         : [
-            { id: 70, invoice_number: 'FE-70', total_amount: D(100) },
-            { id: 71, invoice_number: 'EX-71', total_amount: D(50) },
+            { id: 70, invoice_number: 'FE-70', status: 'accepted', total_amount: D(100) },
+            { id: 71, invoice_number: 'EX-71', status: 'accepted', total_amount: D(50) },
+            { id: 72, invoice_number: 'FE-72', status: 'sent', total_amount: D(30) },
           ],
     );
     expect(await findUncreditedInvoices(db, { id: ORDER_ID, store_id: 4 })).toEqual([
-      { id: 70, invoice_number: 'FE-70', amount: 60 },
+      { id: 70, invoice_number: 'FE-70', amount: 60, in_progress: false },
+      { id: 72, invoice_number: 'FE-72', amount: 30, in_progress: true },
     ]);
     expect(db.invoices.findMany.mock.calls[0][0].where).toEqual({
-      order_id: ORDER_ID, store_id: 4, status: 'accepted',
+      order_id: ORDER_ID, store_id: 4, status: { in: ['accepted', 'validated', 'sent'] },
       invoice_type: { in: ['sales_invoice', 'export_invoice'] },
     });
   });
@@ -944,12 +946,26 @@ describe('OrderFlowService — orden sin ítems activos', () => {
     db.invoices.findMany.mockImplementation(async ({ where }: any) =>
       where.invoice_type === 'credit_note'
         ? []
-        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, total_amount: D(100) }],
+        : [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, status: 'accepted', total_amount: D(100) }],
     );
     const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
     expect(db.orders.updateMany).toHaveBeenCalled();
     expect(result.warnings).toEqual([
       'La factura FE-70 todavía tiene $100 sin nota crédito. Emítela desde Facturación.',
+    ]);
+  });
+
+  it.each(['validated', 'sent'])('factura %s sin respuesta de la DIAN: cancela y avisa que falta la nota crédito si la acepta', async (status) => {
+    const { service, db } = build();
+    db.invoices.findMany.mockImplementation(async ({ where }: any) =>
+      where.invoice_type !== 'credit_note' && where.status?.in?.includes(status)
+        ? [{ id: 70, invoice_number: 'FE-70', accounting_entity_id: 1, status, total_amount: D(100) }]
+        : [],
+    );
+    const result: any = await service.cancelOrder(ORDER_ID, { reason: 'Ya no va' } as any);
+    expect(db.orders.updateMany).toHaveBeenCalled();
+    expect(result.warnings).toEqual([
+      'La factura FE-70 por $100 sigue en trámite con la DIAN. Si la acepta, emite su nota crédito desde Facturación.',
     ]);
   });
 
