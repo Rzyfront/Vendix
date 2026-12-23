@@ -167,6 +167,8 @@ export class OperationalNoticesListener {
           'La venta también tiene un reembolso por otro medio: el cliente pudo recibir el dinero dos veces. Revísalo.',
         failed:
           'El reembolso figura «Fallido», pero el dinero sí salió: no lo devuelvas otra vez por otro medio.',
+        no_refund:
+          'Ese pago no tiene reembolso en Vendix: no lo devuelvas otra vez por otro medio. Si devuelves la venta completa, usa «Pago original».',
       }[event.outcome];
       await this.notify(
         event.store_id,

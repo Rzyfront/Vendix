@@ -134,6 +134,10 @@ function build(sold?: ReturnType<typeof sale>) {
           : payment.transaction_id === where.transaction_id));
         return row ? { ...row, orders: { store_id: db.order.store_id } } : null;
       }),
+      findUnique: jest.fn(async ({ where }: any) => {
+        const row = db.payments.find((payment: any) => payment.id === where.id);
+        return row ? { ...row } : null;
+      }),
       findMany: jest.fn(async ({ where }: any) =>
         db.payments.filter((row: any) => matches(row.state, where.state)).map((row: any) => ({ ...row }))),
       update: jest.fn(async ({ where, data }: any) =>
@@ -729,11 +733,13 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       h.db().payments.push({ ...h.db().payments[0], id: 101, transaction_id: 'wompi-tx-2' });
       await h.notice('wompi-tx-2');
       expect(h.db().refunds[0].state).toBe('failed');
-      expect(h.alerts()).toEqual([]);
+      expect(h.alerts()).toEqual([
+        expect.objectContaining({ payment_id: 101, refund_id: null, outcome: 'no_refund' }),
+      ]);
 
       await h.notice();
       expect(h.db().refunds[0].state).toBe('processing');
-      expect(h.alerts()).toEqual([expect.objectContaining({ payment_id: 100 })]);
+      expect(h.alerts()[1]).toMatchObject({ payment_id: 100, refund_id: 900, outcome: 'to_close' });
       untouched(h);
     });
 
@@ -746,11 +752,38 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
       untouched(h);
     });
 
-    it('sin ningún reembolso, el aviso no cambia nada', async () => {
+    it('sin ningún reembolso: avisa una vez, deja constancia y no cambia nada más', async () => {
       const h = build();
+      h.db().payments[0].gateway_response = { recognized_sale: { amount: TOTAL } };
+      await h.notice();
       await h.notice();
       untouched(h);
-      expect(h.alerts()).toEqual([]);
+      expect(h.db().refunds).toEqual([]);
+      expect(h.db().payments[0].gateway_response).toEqual({
+        recognized_sale: { amount: TOTAL }, void_noticed_at: expect.any(String),
+      });
+      expect(h.alerts()).toEqual([expect.objectContaining({
+        store_id: 10, order_id: 1, payment_id: 100, refund_id: null, amount: TOTAL, outcome: 'no_refund',
+      })]);
+
+      // Reembolsarla por «Pago original» la registra sin pedirla otra vez.
+      h.remote.status = 'VOIDED';
+      expect((await h.refund()).state).toBe('completed');
+      expect(h.voids).toEqual([]);
+      expect(h.db().order.state).toBe('refunded');
+    });
+
+    it.each([
+      ['devolvió toda la venta', TOTAL * 2, 'paid_twice'],
+      ['solo devolvió el otro pago', TOTAL, 'no_refund'],
+    ])('si el reembolso está enlazado a otro pago y %s, avisa según lo que ya salió', async (_name, amount, outcome) => {
+      const h = build();
+      h.db().payments.push({ ...h.db().payments[0], id: 101, transaction_id: 'efectivo-1' });
+      h.db().refunds.push({ id: 900, order_id: 1, payment_id: 101, amount, state: 'completed', refund_method: 'cash' });
+      await h.notice();
+      expect(h.db().refunds[0]).not.toHaveProperty('gateway_response');
+      expect(h.alerts()).toEqual([expect.objectContaining({ payment_id: 100, refund_id: null, outcome })]);
+      untouched(h);
     });
   });
 
@@ -945,6 +978,29 @@ describe('QUI-1359 — «Pago original» de una venta pagada toda por Wompi', ()
     expect(await h.refund()).toMatchObject({ state: 'completed', gateway_response: { gateway_reversed: true } });
     closedWithoutStock(h);
     await expect(h.refund(2, 'bank_transfer')).rejects.toThrow();
+  });
+
+  it('un fallo pasajero del inventario se reintenta: los productos vuelven una sola vez', async () => {
+    const h = build();
+    h.stock.updateStock.mockRejectedValueOnce(new Error('deadlock detected'));
+    await h.refund();
+    expect(h.db().refunds[0]).toMatchObject({ state: 'completed' });
+    expect(h.db().refunds[0].gateway_response).not.toHaveProperty('stock_pending');
+    expect(h.db().stockReturned).toBe(2);
+    expect(h.voids).toHaveLength(1);
+    expect(h.events('refund.completed')).toHaveLength(1);
+  });
+
+  it('al cerrarla a mano, un fallo pasajero del inventario también se reintenta', async () => {
+    const h = build();
+    h.remote.onVoid = () => new TypeError('socket hang up');
+    await h.refund();
+    h.remote.status = 'VOIDED';
+    h.stock.updateStock.mockRejectedValueOnce(new Error('deadlock detected'));
+    await h.resolve('completed');
+    expect(h.db().refunds[0]).toMatchObject({ state: 'completed', gateway_response: { stock_pending: false } });
+    expect(h.db().stockReturned).toBe(2);
+    expect(h.delivery.deliver).toHaveBeenCalledTimes(1);
   });
 
   it('sin confirmar y cerrada como «Completado», un inventario que nunca se puede mover tampoco la traba', async () => {

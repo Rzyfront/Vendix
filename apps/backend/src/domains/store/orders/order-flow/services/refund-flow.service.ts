@@ -190,6 +190,18 @@ interface OpenGatewayRefund {
   void_noticed_at?: string;
 }
 
+/** What a payment settled of the sale, in cents: its money plus what was withheld. */
+const settledCents = (p: { amount: unknown; withheld_amount?: unknown }): number =>
+  toCents(p.amount) + toCents(p.withheld_amount);
+
+/** Everything the order received, in cents, returned or not. */
+const receivedCents = (
+  payments: Array<{ state: string; amount: unknown; withheld_amount?: unknown }>,
+): number =>
+  payments
+    .filter((p) => ['succeeded', 'captured', 'partially_refunded', 'refunded'].includes(p.state))
+    .reduce((sum, p) => sum + settledCents(p), 0);
+
 function readOpenGatewayRefund(response: unknown): OpenGatewayRefund {
   return response && typeof response === 'object' && !Array.isArray(response)
     ? (response as OpenGatewayRefund)
@@ -1532,7 +1544,8 @@ export class RefundFlowService {
     //      so a second click is rejected) and returns. Nothing else moves.
     //   2. close, only if the gateway confirmed it: stock, payments, order.
     // Without a confirmation it stays claimed (`parkGatewayRefund`). If only the
-    // stock step fails, the close runs again without it: the money already left.
+    // stock step fails, the close is tried once more (it may be a passing lock) and
+    // then runs without it: the money already left.
     // Every other refund keeps doing everything in a single pass.
     let gatewayClaim: { id: number } | null = null;
     let reversal: GatewayReversalOutcome | null = null;
@@ -1920,6 +1933,12 @@ export class RefundFlowService {
     }
 
     return runRefundTx()
+      .catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        stockFailure = null;
+        clearDishPostCommit(dishPostCommit);
+        return runRefundTx();
+      })
       .catch((error: unknown) => {
         if (!stockFailure) throw error;
         this.logStockLeftPending(orderId, gatewayClaim?.id, error);
@@ -2774,6 +2793,7 @@ export class RefundFlowService {
    *  - «Fallido» → reopened, so it holds its balance and a second refund does not fit.
    *    Only if nothing else was returned meanwhile; otherwise it is just reported.
    *  - returned through another channel → the customer may have the money twice.
+   *  - no refund of that payment → the record stays in the payment's `gateway_response`.
    */
   async recordGatewayVoid(input: {
     paymentId: number;
@@ -2812,25 +2832,20 @@ export class RefundFlowService {
       const failed = own.find((r) => r.state === 'failed' && asksGateway(r));
       const elsewhere = own.find((r) => r.state === 'completed');
       const target = open ?? failed ?? elsewhere;
-      if (!target) return null;
+      if (!target) return this.noteVoidWithoutRefund(tx, order, payment);
 
       const saved = readOpenGatewayRefund(target.gateway_response);
       const answering =
         !!open && !!saved.answer_due_at && Date.parse(saved.answer_due_at) > Date.now();
-      const settled = (p: { amount: unknown; withheld_amount?: unknown }) =>
-        toCents(p.amount) + toCents(p.withheld_amount);
       const otherLive = order.refunds.filter(isLive);
       const reopens =
         target === failed &&
         ['succeeded', 'captured'].includes(payment.state) &&
         !['cancelled', 'refunded'].includes(locked.state) &&
         !otherLive.some((r) => r.payment_id === paymentId) &&
-        toCents(target.amount) === settled(payment) &&
+        toCents(target.amount) === settledCents(payment) &&
         otherLive.reduce((sum, r) => sum + toCents(r.amount), toCents(target.amount)) <=
-          order.payments
-            .filter((p) =>
-              ['succeeded', 'captured', 'partially_refunded', 'refunded'].includes(p.state))
-            .reduce((sum, p) => sum + settled(p), 0);
+          receivedCents(order.payments);
       // The request that asked for it is still running: it closes the refund itself,
       // and if it cannot, it finds this record and tells the store.
       const alreadyTold = !!saved.void_noticed_at;
@@ -2856,20 +2871,61 @@ export class RefundFlowService {
       return { order, payment, refundId: target.id, reopens, outcome, tell: !answering && !alreadyTold };
     });
     if (!noticed) return;
-    if (noticed.reopens) await this.refreshLineCacheBestEffort(orderId, noticed.refundId);
+    if (noticed.reopens && noticed.refundId) await this.refreshLineCacheBestEffort(orderId, noticed.refundId);
     if (noticed.tell) {
       this.announceGatewayVoid(noticed.order, noticed.payment, noticed.refundId, noticed.outcome);
     }
   }
 
+  /**
+   * The voided payment has no refund of its own (it was voided from the gateway's panel,
+   * or the refund is linked to another payment). Told once: the record in the payment
+   * silences repeated notices and changes nothing else of it.
+   */
+  private async noteVoidWithoutRefund<
+    O extends {
+      payments: Array<{ state: string; amount: unknown; withheld_amount?: unknown }>;
+      refunds: Array<{ state: string; amount: unknown }>;
+    },
+    P extends { id: number; amount: unknown; withheld_amount?: unknown },
+  >(tx: Prisma.TransactionClient, order: O, payment: P) {
+    // Its `gateway_response` also keeps the recognized sale: read it under the row lock.
+    await tx.$queryRaw`SELECT id FROM payments WHERE id = ${payment.id} FOR UPDATE`;
+    const row = await tx.payments.findUnique({
+      where: { id: payment.id },
+      select: { gateway_response: true },
+    });
+    const saved = row?.gateway_response;
+    const fields =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? saved
+        : saved == null ? {} : { message: saved };
+    if ('void_noticed_at' in fields) return null;
+    await tx.payments.update({
+      where: { id: payment.id },
+      data: {
+        gateway_response: {
+          ...fields, void_noticed_at: new Date().toISOString(),
+        } as Prisma.InputJsonObject,
+      },
+    });
+    // Another payment's refund already returned part of this one.
+    const returned = order.refunds
+      .filter((r) => r.state === 'completed')
+      .reduce((sum, r) => sum + toCents(r.amount), 0);
+    const outcome: GatewayVoidNoticedEvent['outcome'] =
+      returned + settledCents(payment) > receivedCents(order.payments) ? 'paid_twice' : 'no_refund';
+    return { order, payment, refundId: null, reopens: false, outcome, tell: true };
+  }
+
   private announceGatewayVoid(
     order: { id: number; store_id: number; order_number?: string | null },
     payment: { id: number; amount?: unknown },
-    refundId: number,
+    refundId: number | null,
     outcome: GatewayVoidNoticedEvent['outcome'],
   ): void {
     this.logger.warn(
-      `Refund #${refundId} (order #${order.id}): the gateway already returned payment ${payment.id} (${outcome})`,
+      `Refund ${refundId ? `#${refundId}` : '(none)'} (order #${order.id}): the gateway already returned payment ${payment.id} (${outcome})`,
     );
     const event: GatewayVoidNoticedEvent = {
       store_id: order.store_id,
@@ -4258,6 +4314,12 @@ export class RefundFlowService {
       }, { timeout: 20_000, maxWait: 5_000 });
     try {
       await runResolveTx().catch((error: unknown) => {
+        if (!stockFailure) throw error;
+        // It may be a passing lock: once more before closing without the stock.
+        stockFailure = null;
+        clearDishPostCommit(dishPostCommit);
+        return runResolveTx();
+      }).catch((error: unknown) => {
         if (!stockFailure) throw error;
         // QUI-1359 — the money left: stock that cannot move never blocks closing it.
         this.logStockLeftPending(orderId, refundId, error);

@@ -78,6 +78,7 @@ describe('OperationalNoticesListener', () => {
     ['to_close', 'Wompi ya devolvió un pago', 'completa el reembolso por «Pasarela de pago»'],
     ['paid_twice', 'Posible devolución doble', 'dos veces'],
     ['failed', 'Wompi ya devolvió un pago', 'no lo devuelvas otra vez'],
+    ['no_refund', 'Wompi ya devolvió un pago', 'no tiene reembolso en Vendix'],
   ] as const)('refund.gateway_void_noticed (%s) -> late payment notice linking the order', async (outcome, title, text) => {
     const n = make();
     await n.listener.handleGatewayVoidNoticed({

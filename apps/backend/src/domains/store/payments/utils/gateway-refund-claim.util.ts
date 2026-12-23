@@ -41,7 +41,7 @@ export async function lockRefundAndReadVoidNotice(
   return saved?.gateway_reversed === true;
 }
 
-/** La pasarela avisó que devolvió un pago cuyo reembolso no estaba cerrado por ella. */
+/** La pasarela avisó que devolvió un pago que Vendix no tenía cerrado como devuelto por ella. */
 export const GATEWAY_VOID_NOTICED_EVENT = 'refund.gateway_void_noticed';
 
 export interface GatewayVoidNoticedEvent {
@@ -49,11 +49,13 @@ export interface GatewayVoidNoticedEvent {
   order_id: number;
   order_number: string | null;
   payment_id: number;
-  refund_id: number;
+  /** `null`: ese pago no tiene ningún reembolso en Vendix. */
+  refund_id: number | null;
   amount: number;
   /**
    * `to_close`: falta completar el reembolso. `paid_twice`: la venta también tiene un
    * reembolso por otro medio. `failed`: figura «Fallido» y no se pudo reabrir.
+   * `no_refund`: nadie registró un reembolso de ese pago.
    */
-  outcome: 'to_close' | 'paid_twice' | 'failed';
+  outcome: 'to_close' | 'paid_twice' | 'failed' | 'no_refund';
 }
