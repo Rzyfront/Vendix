@@ -1808,7 +1808,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: extra.state ?? 'draft' }]),
       orders: {
         findFirst: jest.fn(() => Promise.resolve({ ...order })),
-        findUnique: jest.fn(() => Promise.resolve({ total_paid: order.total_paid, discount_amount: 0 })),
+        findUnique: jest.fn(() => Promise.resolve({ total_paid: order.total_paid, discount_amount: 0, tip_amount: order.tip_amount })),
         update: jest.fn(({ data }: any) => { Object.assign(order, data); return Promise.resolve({ store_id: 1, service_session_id: 30 }); }),
       },
       order_items: {
@@ -2603,6 +2603,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(Number(fee.final_unit_price)).toBe(270000);
       expect(result).toMatchObject({ already_settled: false, fee: 270000, invoice_total: 520000 });
       expect(order.grand_total).toBe(520000);
+    });
+
+    it('QUI-1362: la propina de un cobro anulado no cuenta para el consumo mínimo y queda por cobrar', async () => {
+      const { items, order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
+      order.tip_amount = 10000;
+      wireLedger(order, 400000);
+      const result: any = await service.settle(30, dto);
+      expect(Number(items.find((i) => i.service_line_kind === 'reservation_fee').final_unit_price)).toBe(150000);
+      expect(result).toMatchObject({ fee: 150000, invoice_total: 410000, applied: 400000, remaining_to_collect: 10000 });
     });
 
     it('sin líneas de alquiler (legacy) el consumo mínimo se calcula como siempre', async () => {

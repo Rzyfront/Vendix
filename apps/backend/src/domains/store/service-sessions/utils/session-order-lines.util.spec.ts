@@ -6,6 +6,7 @@ import {
   rentalBlocksPlanned,
   rentalUnitLabel,
   SessionRentalSnapshot,
+  writeSessionOrderTotals,
 } from './session-order-lines.util';
 
 const taxes = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
@@ -218,6 +219,32 @@ describe('addSessionExtensionLine (S10)', () => {
       taxes,
     );
     expect(taxes.taxRowsForCategory).toHaveBeenLastCalledWith(tx, { tax_category_id: 3, tax_is_inclusive: false, store_id: 1 });
+  });
+});
+
+// QUI-1362 — $100.000 de consumo y la propina de $10.000 de un cobro anulado.
+describe('writeSessionOrderTotals — propina guardada', () => {
+  const buildOrder = (order: Record<string, unknown>) => ({
+    order_items: { findMany: jest.fn().mockResolvedValue([{ total_price: 100000, tax_amount_item: 0, quantity: 1, order_item_taxes: [] }]) },
+    orders: { findUnique: jest.fn().mockResolvedValue(order), update: jest.fn().mockResolvedValue({ store_id: 1, service_session_id: 30 }) },
+  }) as any;
+
+  it('al preparar el cobro la conserva en el total y en el saldo', async () => {
+    const tx = buildOrder({ total_paid: 0, discount_amount: 0, tip_amount: 10000 });
+    const totals = await writeSessionOrderTotals(tx, 200, new Date());
+    expect(totals).toMatchObject({ subtotal: 100000, tip: 10000, grandTotal: 110000, remaining: 110000 });
+    expect(tx.orders.update.mock.calls[0][0].data).toMatchObject({ grand_total: 110000, remaining_balance: 110000 });
+    expect(tx.orders.findUnique.mock.calls[0][0].select).toMatchObject({ tip_amount: true });
+  });
+
+  it('una propina ya pagada no abre saldo a favor al recalcular', async () => {
+    const totals = await writeSessionOrderTotals(buildOrder({ total_paid: 110000, discount_amount: 0, tip_amount: 10000 }), 200, new Date());
+    expect(totals).toMatchObject({ grandTotal: 110000, remaining: 0 });
+  });
+
+  it('sin propina el total no cambia', async () => {
+    const totals = await writeSessionOrderTotals(buildOrder({ total_paid: 0, discount_amount: 20000, tip_amount: null }), 200, new Date());
+    expect(totals).toMatchObject({ tip: 0, grandTotal: 80000, remaining: 80000 });
   });
 });
 

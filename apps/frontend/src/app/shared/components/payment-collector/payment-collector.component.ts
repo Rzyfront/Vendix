@@ -169,6 +169,14 @@ export class PaymentCollectorComponent implements OnInit {
   /** Gross product amount for percentage tips; excludes discounts and shipping. */
   readonly tipBase = input<number | null>(null);
   /**
+   * QUI-1362 — propina de un cobro anulado que `amount` todavía incluye. Una
+   * propina nueva la reemplaza; sin propina nueva, el total no cambia salvo que
+   * el cajero la quite (`setPriorTipRemoved`).
+   */
+  readonly replaceableTip = input<number>(0);
+  /** El cajero quitó la propina que la cuenta ya traía. */
+  readonly priorTipRemoved = signal(false);
+  /**
    * Política de propinas de la tienda. `null` = comportamiento clásico (el
    * `allowTip` del contexto manda). Con política, `tipsOn` exige además que
    * esté activa (propina manual y/o sugerida).
@@ -406,7 +414,7 @@ export class PaymentCollectorComponent implements OnInit {
    */
   private syncLegsToTip(): void {
     if (!this.multiEnabled() || this.legsForm.length === 0) return;
-    const tipNow = this.tipAmount();
+    const tipNow = this.tipDelta();
     const delta = this.toCents(tipNow) - this.toCents(this.lastAppliedTipToLegs);
     this.lastAppliedTipToLegs = tipNow;
     if (delta === 0) return;
@@ -698,9 +706,30 @@ export class PaymentCollectorComponent implements OnInit {
     this.isAbonoMulti() ? this.legsTotal() : this.effectiveTotal(),
   );
 
-  readonly effectiveTotal = computed<number>(
-    () => this.effectiveBase() + (this.tipsOn() ? this.tipAmount() : 0),
-  );
+  /** Lo que la propina marcada le suma (o resta) a `effectiveBase()`. */
+  private readonly tipDelta = computed<number>(() => {
+    const tip = this.tipsOn() ? this.tipAmount() : 0;
+    if (tip > 0) return tip - this.replaceableTip();
+    return this.priorTipRemoved() ? -this.priorTip() : 0;
+  });
+
+  /**
+   * Propina que el total ya trae y que ninguna nueva reemplaza: se muestra para
+   * que el cajero sepa de dónde sale la diferencia. 0 = nada que mostrar.
+   */
+  readonly priorTip = computed<number>(() => {
+    if (this.mode() !== 'contado' || (this.tipsOn() && this.tipAmount() > 0)) return 0;
+    const tip = this.replaceableTip();
+    return tip > 0 && this.effectiveBase() > tip ? tip : 0;
+  });
+
+  /** Quita (o devuelve) la propina que la cuenta ya traía. */
+  setPriorTipRemoved(removed: boolean): void {
+    this.priorTipRemoved.set(removed);
+    this.syncLegsToTip();
+  }
+
+  readonly effectiveTotal = computed<number>(() => this.effectiveBase() + this.tipDelta());
 
   readonly isCashSelected = computed(() => this.selectedMethod()?.type === PaymentMethodType.CASH);
   readonly isWalletSelected = computed(() => this.selectedMethod()?.type === PaymentMethodType.WALLET);
@@ -1904,7 +1933,7 @@ export class PaymentCollectorComponent implements OnInit {
     if (rowId == null) return;
     const total = this.creditAbono() ? this.abonoSeed() : this.effectiveTotal();
     // El total sembrado ya incluye la propina vigente.
-    this.lastAppliedTipToLegs = this.tipAmount();
+    this.lastAppliedTipToLegs = this.tipDelta();
     this.suppressLegEdit = true;
     try {
       this.legsForm.push(
@@ -2174,6 +2203,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.resyncLegOneAfterAdd = false;
     this.legOneSyncedCents = null;
     this.suggestedTipAccepted.set(false);
+    this.priorTipRemoved.set(false);
     this.subStep.set(0);
     this.amountCollapsed.set(false);
     this.manuallyEditedCash.set(false);
@@ -2220,7 +2250,10 @@ export class PaymentCollectorComponent implements OnInit {
    * camelCase → snake_case al DTO.
    */
   private applyTip(out: PaymentSubmit): void {
-    if (!this.tipsOn() || !((this.tip() || 0) > 0)) return;
+    if (!this.tipsOn() || !((this.tip() || 0) > 0)) {
+      if (this.priorTipRemoved() && this.priorTip() > 0) out.removesPriorTip = true;
+      return;
+    }
     const tipResolved = this.tipAmount();
     out.tip = tipResolved;
     out.tipType = this.tipType();
