@@ -7921,6 +7921,20 @@ describe('OrderFlowService.payOrder — cobro multimétodo de contado (Paso 3)',
     };
   };
 
+  it('cada tramo anota la propina que entró con él', async () => {
+    const h = buildHarness();
+    const read = h.prismaMock.orders.findFirst.getMockImplementation();
+    h.prismaMock.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.select?.tip_amount ? { tip_amount: 10000, payments: [] } : read(args));
+
+    await h.service.payOrder(1, MULTI_DTO);
+
+    const tips = h.prismaMock.payments.create.mock.calls.map(
+      ([{ data }]: any) => data.gateway_response.charged_tip,
+    );
+    expect(tips).toEqual([2000, 8000]);
+  });
+
   it('2 tramos → 2 filas succeeded + finished + caja por tramo', async () => {
     const h = buildHarness();
 
@@ -7944,6 +7958,7 @@ describe('OrderFlowService.payOrder — cobro multimétodo de contado (Paso 3)',
       payment_type: 'direct',
       amount_received: 50000,
       change: 30000,
+      charged_tip: 0,
       metadata: { amount_received: 50000 },
     });
     expect(transferCall).toEqual(
@@ -7962,6 +7977,7 @@ describe('OrderFlowService.payOrder — cobro multimétodo de contado (Paso 3)',
       payment_type: 'direct',
       amount_received: undefined,
       change: 0,
+      charged_tip: 0,
     });
     expect(transferCall.gateway_response).not.toHaveProperty('metadata');
 

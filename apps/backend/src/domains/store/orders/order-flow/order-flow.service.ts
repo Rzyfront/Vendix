@@ -271,9 +271,15 @@ import {
   resolvePaymentReceivedSaleFields,
   type PaymentReceivedSaleFields,
 } from '../../payments/utils/payment-sale-share.util';
+import {
+  chargedTipField,
+  resolveChargedTips,
+  tipRemovedByVoid,
+} from '../../payments/utils/payment-charged-tip.util';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { resolvePaymentInvoiceBranch } from '../../accounting/auto-entries/payment-invoice-branch.util';
 import { buildOrderSaleTaxPayload } from '../../payments/utils/order-sale-tax-payload.util';
+import { totalRefundedTipCents } from './utils/refund-tip.util';
 import { buildPaymentReceivedEvents } from '../../payments/utils/payment-received-event.util';
 import { resolveOrderLineTaxTotal, roundMoney2 } from '../../taxes/utils/final-price.util';
 import {
@@ -5167,6 +5173,56 @@ export class OrderFlowService {
     }
   }
 
+  /** Propina que se va con los pagos que «Anular pago» acaba de anular. */
+  private async resolveTipRemovedByVoid(
+    tx: Prisma.TransactionClient,
+    order: Awaited<ReturnType<OrderFlowService['getOrder']>>,
+    voided: Array<{ id: number }>,
+    abonos: Prisma.Decimal,
+  ): Promise<Prisma.Decimal> {
+    if (!new Prisma.Decimal(order.tip_amount ?? 0).gt(0)) return new Prisma.Decimal(0);
+    const voidedIds = new Set(voided.map((payment) => payment.id));
+    // Lo que sigue vigente: por ejemplo, un pago con una devolución parcial.
+    const kept = order.payments.filter(
+      (payment) => !voidedIds.has(payment.id) && SETTLED_PAYMENT_STATES.has(payment.state),
+    );
+    const refunds = kept.length > 0
+      ? await tx.refunds.findMany({
+          where: { order_id: order.id, state: { notIn: ['failed', 'cancelled'] } },
+          select: {
+            amount: true,
+            subtotal_refund: true,
+            tax_refund: true,
+            shipping_refund: true,
+            refund_items: { select: { id: true } },
+          },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+    return tipRemovedByVoid({
+      tip_amount: order.tip_amount,
+      voided: order.payments.filter((payment) => voidedIds.has(payment.id)),
+      kept,
+      hasOtherMoney: abonos.gt(0),
+      refunded_tip_cents: totalRefundedTipCents(refunds, order.tip_amount),
+    });
+  }
+
+  /** Total y propina de la orden sin `removed`; la que quede es un monto fijo. */
+  private totalsWithoutTip(
+    order: { grand_total: Prisma.Decimal; tip_amount: Prisma.Decimal | null },
+    removed: Prisma.Decimal,
+  ) {
+    const left = new Prisma.Decimal(order.tip_amount ?? 0).minus(removed);
+    return {
+      grand_total: new Prisma.Decimal(order.grand_total).minus(removed),
+      tip_amount: left,
+      ...(left.gt(0)
+        ? { tip_type: 'fixed', tip_value: left }
+        : { tip_type: null, tip_value: null, tip_waiter_id: null }),
+    };
+  }
+
   /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
@@ -5369,13 +5425,22 @@ export class OrderFlowService {
         : null;
       const stillPaid =
         creditPaid?.total ?? (await this.sumReceivableAbonosInTx(tx, freshOrder));
+      // La propina se anula con su cobro. A crédito es parte de la deuda y de sus
+      // cuotas, no del abono: anular un abono no la quita.
+      const removedTip = isCreditOrder
+        ? new Prisma.Decimal(0)
+        : await this.resolveTipRemovedByVoid(tx, freshOrder, activePayments, stillPaid);
+      const tipTotals = removedTip.gt(0)
+        ? this.totalsWithoutTip(freshOrder, removedTip)
+        : {};
       const owed =
         isCreditOrder && freshOrder.remaining_balance != null
           ? new Prisma.Decimal(freshOrder.total_paid ?? 0).plus(
               freshOrder.remaining_balance,
             )
-          : new Prisma.Decimal(freshOrder.grand_total);
+          : new Prisma.Decimal(freshOrder.grand_total).minus(removedTip);
       const unpaidTotals = {
+        ...tipTotals,
         total_paid: stillPaid,
         remaining_balance: Prisma.Decimal.max(owed.minus(stillPaid), 0),
       };
@@ -5428,6 +5493,24 @@ export class OrderFlowService {
           type: 'state_changed',
           fromState: freshOrder.state,
           toState: 'created',
+        });
+      }
+
+      if (removedTip.gt(0)) {
+        const from = new Prisma.Decimal(freshOrder.tip_amount ?? 0);
+        const total = new Prisma.Decimal(freshOrder.grand_total);
+        await this.orderHistoryService?.record(tx, {
+          orderId,
+          storeId: freshOrder.store_id,
+          organizationId: freshOrder.stores?.organization_id,
+          type: 'order_updated',
+          payload: {
+            origin: 'payment_cancelled',
+            changes: [
+              { field: 'tip_amount', from: from.toNumber(), to: from.minus(removedTip).toNumber() },
+              { field: 'grand_total', from: total.toNumber(), to: total.minus(removedTip).toNumber() },
+            ],
+          },
         });
       }
 
@@ -14767,6 +14850,11 @@ export class OrderFlowService {
             : null,
         );
       }
+      const chargedTips = await resolveChargedTips(
+        tx,
+        orderId,
+        legs.map((leg) => Number(leg.amount)),
+      );
       for (const [legIndex, leg] of legs.entries()) {
         // Ausente ⇒ pago exacto (igual que el escalar de hoy); nunca falsy.
         const legReceived = leg.amount_received ?? leg.amount;
@@ -14817,6 +14905,7 @@ export class OrderFlowService {
                 payment_type: 'direct',
                 amount_received: leg.amount_received,
                 change: leg.is_cash ? change : 0,
+                ...chargedTipField(chargedTips[legIndex]),
                 metadata: {
                   ...previousMetadata,
                   ...(leg.is_cash ? { amount_received: legReceived } : {}),
@@ -14869,6 +14958,7 @@ export class OrderFlowService {
                 payment_type: 'direct',
                 amount_received: leg.amount_received,
                 change: leg.is_cash ? change : 0,
+                ...chargedTipField(chargedTips[legIndex]),
                 ...(leg.is_cash || settlementIds.length
                   ? { metadata: {
                       ...(leg.is_cash ? { amount_received: legReceived } : {}),

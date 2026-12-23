@@ -188,6 +188,7 @@ import {
   splitWithholdingLines,
 } from './utils/payment-sale-share.util';
 import type { PaymentReceivedSaleFields } from './utils/payment-sale-share.util';
+import { chargedTipField, resolveChargedTips } from './utils/payment-charged-tip.util';
 import {
   normalizePaymentLegs,
   type PaymentLegMethodInfo,
@@ -6715,6 +6716,7 @@ export class PaymentsService {
     );
     // QUI-1343 — the amount on the table screen already includes the tip stored
     // on the order (also after voiding its payment): charging it keeps that tip.
+    // Voiding a charge now removes its tip; orders voided before that still have it.
     // QUI-1362 — with no live payment, that tip belongs to a voided charge: a new
     // tip replaces it, and an explicit 0 removes it (the cashier took it off).
     // Tips only add up when the earlier one was really paid.
@@ -8891,6 +8893,16 @@ export class PaymentsService {
       methodsById[leg.store_payment_method_id]?.type === 'wallet',
     );
     let walletKeyClaimed = false;
+    const chargedTips = await resolveChargedTips(
+      tx,
+      order.id,
+      legs.map((leg, i) =>
+        (withholdingByLeg[i] ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          Number(leg.amount),
+        ),
+      ),
+    );
     for (const [legIndex, leg] of legs.entries()) {
       const isWallet = methodsById[leg.store_payment_method_id]?.type === 'wallet';
       const legWithholdingLines = withholdingByLeg[legIndex] ?? [];
@@ -8940,6 +8952,7 @@ export class PaymentsService {
             reference: leg.payment_reference,
             // El vuelto del acto vive sólo en el tramo en efectivo.
             change: leg.is_cash ? change : 0,
+            ...chargedTipField(chargedTips[legIndex]),
             metadata: {
               register_id: dto.register_id,
               seller_user_id: dto.seller_user_id,
@@ -9003,6 +9016,7 @@ export class PaymentsService {
                 wallet_transaction_id: debit.transaction.id,
                 balance_after: debit.balance_after,
                 change: 0,
+                ...chargedTipField(chargedTips[legIndex]),
                 metadata: {
                   register_id: dto.register_id,
                   seller_user_id: dto.seller_user_id,
@@ -9334,6 +9348,9 @@ export class PaymentsService {
       resolvedBankAccountId = account.id;
     }
 
+    const [chargedTip] = await resolveChargedTips(tx, order.id, [
+      netPayable + direct.withholding,
+    ]);
     // Create payment record
     const payment = await tx.payments.create({
       data: {
@@ -9351,6 +9368,7 @@ export class PaymentsService {
         gateway_response: {
           reference: dto.payment_reference,
           change: change,
+          ...chargedTipField(chargedTip),
           metadata: {
             register_id: dto.register_id,
             seller_user_id: dto.seller_user_id,

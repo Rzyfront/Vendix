@@ -10,6 +10,7 @@ import {
 } from 'src/testing/prisma-mock';
 import { buildOrder, buildPayment } from 'src/testing/money-fixtures';
 import { OrderHistoryService } from '../order-history/order-history.service';
+import { resolvePaymentReceivedSaleFields } from '../../payments/utils/payment-sale-share.util';
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 
 /**
@@ -728,6 +729,158 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       const { tables } = await run('59.50');
       expect(tables.clearSessionPaidMark).not.toHaveBeenCalled();
       expect(tables.emitSessionPaymentVoided).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('al anular un cobro también se anula su propina', () => {
+    /** Consumo 100.000 + propina 10.000; la orden y los pagos guardan lo que escribe el servicio. */
+    const setup = (payments: any[], overrides: Record<string, unknown> = {}) => {
+      const { service, orderHistoryService } = buildHarness();
+      const order: any = buildOrder({
+        id: ORDER_ID,
+        state: 'processing',
+        grand_total: new Prisma.Decimal(110000),
+        total_paid: new Prisma.Decimal(110000),
+        remaining_balance: new Prisma.Decimal(0),
+        stores: { organization_id: 1 },
+        payments,
+        ...overrides,
+      });
+      Object.assign(order, {
+        tip_amount: new Prisma.Decimal(10000),
+        tip_type: 'fixed',
+        tip_value: new Prisma.Decimal(10000),
+        tip_waiter_id: 8,
+      });
+      prismaMock.refunds = { findMany: jest.fn().mockResolvedValue([]) } as any;
+      prismaMock.orders.update.mockImplementation(async ({ data }: any) => Object.assign(order, data));
+      prismaMock.payments.update.mockImplementation(async ({ where, data }: any) =>
+        Object.assign(order.payments.find((p: any) => p.id === where.id), data));
+      prismaMock.$queryRaw = jest.fn(async () => [{ id: ORDER_ID, state: order.state }]) as any;
+      jest.spyOn(service as any, 'getOrder').mockImplementation(async () => ({
+        ...order, payments: order.payments.map((p: any) => ({ ...p })),
+      }));
+      const voidPayment = () => service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+      return { service, order, orderHistoryService, voidPayment };
+    };
+    const money = (order: any) => ({
+      total: Number(order.grand_total),
+      tip: Number(order.tip_amount),
+      due: Number(order.remaining_balance),
+    });
+    const cash = (id: number, amount: number, charged_tip?: number, state = 'succeeded') =>
+      directCashPayment({
+        id,
+        state,
+        amount: new Prisma.Decimal(amount),
+        gateway_response: charged_tip == null ? {} : { charged_tip },
+      });
+
+    it.each(['processing', 'delivered', 'shipped'])(
+      'un solo cobro (%s): la orden queda en 100.000, sin propina',
+      async (state) => {
+        const { order, orderHistoryService, voidPayment } = setup([cash(5001, 110000)], { state });
+        await voidPayment();
+
+        expect(money(order)).toEqual({ total: 100000, tip: 0, due: 100000 });
+        expect(order).toMatchObject({ tip_type: null, tip_value: null, tip_waiter_id: null });
+        expect(orderHistoryService.record).toHaveBeenCalledWith(prismaMock, expect.objectContaining({
+          type: 'order_updated',
+          payload: expect.objectContaining({ changes: [
+            { field: 'tip_amount', from: 10000, to: 0 },
+            { field: 'grand_total', from: 110000, to: 100000 },
+          ] }),
+        }));
+      },
+    );
+
+    it('cobro con varios métodos: se anulan todos y se va toda la propina', async () => {
+      const { order, voidPayment } = setup([cash(5001, 50000, 4545.45), cash(5002, 60000, 5454.55)]);
+      await voidPayment();
+      expect(money(order)).toEqual({ total: 100000, tip: 0, due: 100000 });
+    });
+
+    it('con otro cobro vigente, solo quita la propina del anulado', async () => {
+      const { order, voidPayment } = setup([
+        cash(5001, 56000, 6000, 'partially_refunded'),
+        cash(5002, 54000, 4000),
+      ]);
+      await voidPayment();
+      expect(order.payments.map((p: any) => p.state)).toEqual(['partially_refunded', 'cancelled']);
+      expect(money(order)).toMatchObject({ total: 106000, tip: 6000 });
+      expect(order).toMatchObject({ tip_type: 'fixed', tip_waiter_id: 8 });
+      expect(Number(order.tip_value)).toBe(6000);
+    });
+
+    it('al volver a cobrar con otro cobro vigente, las propinas asentadas suman la de la orden', async () => {
+      const { order, voidPayment } = setup(
+        [cash(5001, 55000, 5000, 'partially_refunded'), cash(5002, 55000, 5000)],
+        { subtotal_amount: new Prisma.Decimal(100000), tax_amount: new Prisma.Decimal(0) },
+      );
+      await voidPayment();
+      expect(money(order)).toMatchObject({ total: 105000, tip: 5000 });
+
+      const again = await resolvePaymentReceivedSaleFields(
+        {
+          orders: { findUnique: async () => order },
+          payments: {
+            findMany: async ({ where }: any) =>
+              order.payments.filter((p: any) => where.state.in.includes(p.state)),
+          },
+        },
+        { order_id: ORDER_ID, payment_id: 5003, amount: 50000 },
+      );
+      // El primer cobro ya asentó 50.000 de venta y 5.000 de propina.
+      expect(again).toMatchObject({ subtotal_amount: 50000, tip_amount: 0 });
+    });
+
+    it('abono de 5.000 con devolución parcial y saldo de 105.000: sale la propina del saldo', async () => {
+      const { order, voidPayment } = setup([
+        cash(5001, 5000, 454.55, 'partially_refunded'),
+        cash(5002, 105000, 9545.45),
+      ]);
+      await voidPayment();
+      expect(money(order)).toMatchObject({ total: 100454.55, tip: 454.55 });
+    });
+
+    it('con otro cobro vigente y sin saber de cuál era, la conserva', async () => {
+      const { order, voidPayment } = setup([
+        cash(5001, 56000, undefined, 'partially_refunded'),
+        cash(5002, 54000),
+      ]);
+      await voidPayment();
+      expect(money(order)).toMatchObject({ total: 110000, tip: 10000 });
+    });
+
+    it.each(['processing', 'delivered'])(
+      'anular dos veces (%s) no la resta dos veces ni reversa dos veces el asiento',
+      async (state) => {
+        const { service, order, voidPayment } = setup([cash(5001, 110000)], { state });
+        await voidPayment();
+        await expect(voidPayment()).rejects.toThrow();
+
+        expect(money(order)).toEqual({ total: 100000, tip: 0, due: 100000 });
+        const voided = (service as any).eventEmitter.emit.mock.calls
+          .filter(([name]: [string]) => name === 'payment.voided');
+        expect(voided).toHaveLength(1);
+        // El asiento del pago (con su propina) se reversa completo.
+        expect(voided[0][1]).toMatchObject({ payment_id: 5001, amount: 110000 });
+      },
+    );
+
+    it('a crédito la propina es parte de la deuda: anular el abono no la quita', async () => {
+      const { service, order, voidPayment } = setup([cash(5001, 30000)], {
+        payment_form: '2',
+        total_paid: new Prisma.Decimal(30000),
+        remaining_balance: new Prisma.Decimal(80000),
+      });
+      jest.spyOn(service as any, 'sumCreditStillPaidInTx').mockResolvedValue({
+        total: new Prisma.Decimal(0), receivableOnly: new Prisma.Decimal(0),
+      });
+      jest.spyOn(service as any, 'restoreInstallmentsAfterVoid').mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'restoreReceivableAfterVoid').mockResolvedValue(undefined);
+      await voidPayment();
+      expect(money(order)).toEqual({ total: 110000, tip: 10000, due: 110000 });
     });
   });
 });
