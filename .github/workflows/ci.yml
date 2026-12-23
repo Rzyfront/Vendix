@@ -1229,6 +1229,8 @@ jobs:
           --include='**/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts'
           --include='**/restaurant-ops/tables/pages/table-session-page/table-session-page.a11y.spec.ts'
           --include='**/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts'
+          --include='**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts'
+          --include='**/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts'
           --include='**/expenses/components/expense-receipt/expense-receipt.spec.ts'
           --include='**/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts'
           --include='**/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts'
