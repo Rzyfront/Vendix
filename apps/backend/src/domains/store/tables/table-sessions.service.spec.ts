@@ -393,6 +393,17 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(push()).toHaveBeenCalledWith(STORE_ID, expect.objectContaining({ type: 'session_paid' }));
     });
 
+    it('QUI-1360: a crédito, Wompi y un abono de Cartera saldan la cuenta: anula la transferencia pedida', async () => {
+      arrange([DINER], 60);
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 100, payment_form: '2', total_paid: 100, remaining_balance: 0, stores: { organization_id: 3 },
+      });
+      await service.projectOrderPaymentToTableSession(9001, 501);
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 8, state: 'pending' }, data: expect.objectContaining({ state: 'cancelled' }),
+      }));
+    });
+
     it('si todavía falta dinero no anula nada', async () => {
       arrange([DINER], 60);
       await service.projectOrderPaymentToTableSession(9001, 501);

@@ -137,7 +137,18 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           user_id: payload.user_id,
           request_id: `accounting-retry-${failure_id}`,
         },
-        () => this.auto_entry_service.postAutoEntry(payload),
+        async () => {
+          const posted = await this.auto_entry_service.postAutoEntry(payload);
+          // Before closing the failure, so an error here is retried too.
+          if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
+            await this.auto_entry_service.voidRetriedCreditSale({
+              order_id: payload.source_id,
+              organization_id: payload.organization_id,
+              user_id: payload.user_id,
+            });
+          }
+          return posted;
+        },
       );
       // CP-PURCHASE-TRANSPARENCY C.9 — `postAutoEntry` puede devolver `null`
       // sin lanzar (área contable inactiva, menos de dos líneas válidas). Antes

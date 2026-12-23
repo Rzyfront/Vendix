@@ -7173,6 +7173,25 @@ export class AutoEntryService {
     });
   }
 
+  /**
+   * QUI-1361 — the entry of a credit sale had failed and its retry has just
+   * posted it. If the sale was cancelled meanwhile, the cancellation found
+   * nothing to reverse: it is reversed now. The order is read after posting, so
+   * a cancellation that arrives later finds the entry by itself.
+   */
+  async voidRetriedCreditSale(data: { order_id: number; organization_id: number; user_id?: number }) {
+    const order = await this.prisma.withoutScope().orders.findFirst({
+      where: { id: data.order_id, stores: { organization_id: data.organization_id } },
+      select: { state: true, order_number: true, store_id: true },
+    });
+    if (order?.state !== 'cancelled') return null;
+    return this.onCreditSaleVoided({
+      ...data,
+      order_number: order.order_number,
+      store_id: order.store_id,
+    });
+  }
+
   /** QUI-1361 — credit_sale.reactivated: undoes the entry of the cancellation. */
   async onCreditSaleReactivated(data: CreditSaleLifecycleEvent) {
     return this.withOrderReturnLock(data.order_id, undefined, async () => {

@@ -9927,17 +9927,75 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
     expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it('webhook (source: "webhook") + pago manual pendiente → confirma sin cambios', async () => {
-    jest.spyOn(service as any, 'getOrder').mockResolvedValue(manualPendingOrder());
+  // QUI-1360 — mesa a crédito de 100.000: 40.000 abonados en Cuentas por cobrar,
+  // 60.000 pedidos por transferencia que nadie recibió y 60.000 pagados por Wompi.
+  describe('la pasarela saldó la cuenta y queda otro pago pedido sin recibir', () => {
+    const paidOnline = (order: Record<string, any>, extraPending: Record<string, any> = {}) => buildOrder({
+      id: ORDER_ID,
+      state: 'pending_payment',
+      grand_total: new Prisma.Decimal('100000'),
+      remaining_balance: new Prisma.Decimal('0'),
+      payments: [
+        {
+          ...buildPayment({ id: 5010, state: 'pending', amount: new Prisma.Decimal('60000') }),
+          store_payment_method: { system_payment_method: { type: 'bank_transfer', processing_mode: 'ONLINE' } },
+          ...extraPending,
+        },
+        buildPayment({ id: 5011, state: 'succeeded', amount: new Prisma.Decimal(order.payment_form === '2' ? '60000' : '100000') }),
+      ],
+      ...order,
+    });
 
-    const result: any = await service.confirmPayment(ORDER_ID, { source: 'webhook' });
+    /** `payments` y la orden viven en memoria: el saldo se calcula con lo que quede escrito. */
+    const run = async (order: any) => {
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+      const project = jest.spyOn(service as any, 'projectPaidOrderToTable').mockResolvedValue(undefined);
+      prismaMock.payments.updateMany.mockImplementation(async ({ where, data }: any) => {
+        const row = order.payments.find((payment: any) => payment.id === where.id && payment.state === where.state);
+        if (row) Object.assign(row, data);
+        return { count: row ? 1 : 0 };
+      });
+      prismaMock.payments.findMany.mockImplementation(async () =>
+        order.payments.filter((payment: any) => payment.state === 'succeeded'));
+      prismaMock.orders.findUnique.mockImplementation(async () => ({ ...order }));
+      prismaMock.orders.update.mockImplementation(async ({ data }: any) => Object.assign(order, data));
+      prismaMock.orders.updateMany.mockImplementation(async ({ data }: any) => {
+        Object.assign(order, data);
+        return { count: 1 };
+      });
+      (prismaMock as any).ar_payments = { findMany: jest.fn().mockResolvedValue([{ amount: 40000 }]) };
+      (prismaMock as any).order_installments = { findMany: jest.fn().mockResolvedValue([]) };
+      const result: any = await service.confirmPayment(ORDER_ID, { source: 'webhook' });
+      return { result, project };
+    };
+    const transfer = (order: any) => order.payments.find((payment: any) => payment.id === 5010);
 
-    expect(result.payment_confirmation_applied).toBe(true);
-    const flip = prismaMock.payments.updateMany.mock.calls.find(
-      (call: any[]) => call[0]?.data?.state === 'succeeded',
-    );
-    expect(flip).toBeDefined();
-    expect(flip[0].where).toMatchObject({ id: 5010, state: 'pending' });
+    it('a crédito: la orden queda con 100.000 pagados y la transferencia sigue sin recibirse', async () => {
+      const order: any = paidOnline({ payment_form: '2', total_paid: new Prisma.Decimal('100000') });
+      const { result, project } = await run(order);
+      expect(transfer(order).state).toBe('pending');
+      expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
+      expect(result.payment_confirmation_applied).toBe(true);
+      // La mesa se da por pagada con el pago de Wompi; ahí se anulan los pedidos.
+      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011);
+    });
+
+    it('a crédito: el pago en línea que otro comensal dejó abierto no la detiene', async () => {
+      const order: any = paidOnline({ payment_form: '2', total_paid: new Prisma.Decimal('100000') }, {
+        gateway_response: { payment_type: 'online' },
+        store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } },
+      });
+      await run(order);
+      expect(transfer(order).state).toBe('pending');
+      expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
+    });
+
+    it('de contado: tampoco recibe la transferencia', async () => {
+      const order: any = paidOnline({ payment_form: '1', total_paid: new Prisma.Decimal('100000') });
+      await run(order);
+      expect(transfer(order).state).toBe('pending');
+      expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
+    });
   });
 
   // Incidente orden 9117: pending_payment, 0 pagos, "Confirmar Pago" la movía a

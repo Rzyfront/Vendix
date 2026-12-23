@@ -351,6 +351,7 @@ jobs:
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.credit-sale-voided.spec.ts
+          src/domains/store/accounting/auto-entries/processors/accounting-entry-retry.processor.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.service.r4-c1.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
           src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts

@@ -1456,35 +1456,8 @@ export class TaxDeclarationDraftService {
       orderBy: { id: 'asc' },
     });
     for (const order of undocumentedOrders) {
-      let orderTax = new Prisma.Decimal(0);
-      let orderBase = new Prisma.Decimal(0);
-      const addRow = (
-        type: string | null,
-        rate: Prisma.Decimal.Value | null,
-        amount: Prisma.Decimal.Value | null,
-      ) => {
-        // Untyped rows mean IVA (vendix-tax-typing).
-        if (type != null && type !== 'iva') return;
-        const taxAmount = this.parseFiniteMoney(amount as never);
-        const taxRate = this.parseFiniteMoney(rate as never);
-        if (!taxAmount) return;
-        orderTax = orderTax.plus(taxAmount);
-        if (taxRate && taxRate.gt(0)) {
-          orderBase = orderBase.plus(taxAmount.div(taxRate));
-        }
-      };
-      for (const item of order.order_items) {
-        for (const row of item.order_item_taxes) {
-          addRow(row.tax_type as string | null, row.tax_rate, row.tax_amount);
-        }
-      }
-      addRow(
-        (order.shipping_tax_type as string | null) ?? 'iva',
-        order.shipping_tax_rate,
-        order.shipping_tax_amount,
-      );
+      const { tax: orderTax, base: orderBase } = this.saleVat(order);
       if (orderTax.isZero()) continue;
-      orderBase = orderBase.toDecimalPlaces(2);
       generated = generated.plus(orderTax);
       taxableBase = taxableBase.plus(orderBase);
       lines.push({
@@ -1595,6 +1568,109 @@ export class TaxDeclarationDraftService {
         base_amount: this.moneyNumber(saleBase),
         tax_amount: this.moneyNumber(saleTax),
         metadata: { without_electronic_document: true, later_refund_id: refund.id },
+      });
+    }
+
+    // QUI-1361 — a credit sale cancelled in a later period also takes back the
+    // part the customer never paid, which has no refund: it is subtracted where
+    // the sale was cancelled and, for that reason, still counts where it was made.
+    const cancelledCredits = await this.prisma.orders.findMany({
+      where: {
+        ...orderWhere,
+        state: 'cancelled',
+        payment_form: '2',
+        OR: [
+          { order_events: { some: { to_state: 'cancelled', created_at: periodRange } } },
+          {
+            OR: saleDateInPeriod,
+            order_events: { some: { to_state: 'cancelled', created_at: { gte: periodRange.lt } } },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        order_number: true,
+        customer_alias: true,
+        completed_at: true,
+        placed_at: true,
+        created_at: true,
+        shipping_tax_type: true,
+        shipping_tax_amount: true,
+        shipping_tax_rate: true,
+        ...SALE_RECOGNITION,
+        order_events: {
+          where: { OR: [...SALE_RECOGNITION.order_events.where.OR, { to_state: 'cancelled' }] },
+          select: { from_state: true, to_state: true, created_at: true },
+          orderBy: { id: 'asc' },
+        },
+        order_items: { select: SALE_LINE_TAXES },
+        refunds: {
+          where: { state: { notIn: ['failed', 'cancelled'] } },
+          select: {
+            subtotal_refund: true,
+            tax_refund: true,
+            refund_items: { select: { tax_amount: true, order_items: { select: SALE_LINE_TAXES } } },
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+    // What was written off is not reversed in the books either.
+    const writtenOff = new Set(
+      cancelledCredits.length
+        ? (
+            await this.prisma.accounts_receivable.findMany({
+              where: {
+                source_type: { in: ['credit_sale', 'order'] },
+                source_id: { in: cancelledCredits.map((order) => order.id) },
+                status: 'written_off',
+              },
+              select: { source_id: true },
+            })
+          ).map((row) => row.source_id)
+        : [],
+    );
+    const isRecognized = (state: string | null) =>
+      state != null && (RECOGNIZED_ORDER_STATES as readonly string[]).includes(state);
+    for (const order of cancelledCredits) {
+      if (order.state !== 'cancelled' || writtenOff.has(order.id)) continue;
+      const cancelledAt = order.order_events
+        .filter((event) => event.to_state === 'cancelled')
+        .at(-1)?.created_at;
+      const soldAt = resolveSaleDocumentDate(order);
+      const recognized = order.order_events.filter(
+        (event) => isRecognized(event.from_state) || isRecognized(event.to_state),
+      );
+      if (!cancelledAt || !soldAt || wasNeverRecognized({ ...order, order_events: recognized })) continue;
+      const inPeriod = (date: Date) => date >= periodRange.gte && date < periodRange.lt;
+      const soldHere = inPeriod(soldAt) && cancelledAt >= periodRange.lt;
+      const cancelledHere = inPeriod(cancelledAt) && soldAt < periodRange.gte;
+      if (!soldHere && !cancelledHere) continue;
+      const sale = this.saleVat(order);
+      let uncollectedTax = sale.tax;
+      let uncollectedBase = sale.base;
+      for (const refund of order.refunds) {
+        const returned = this.refundVat({ ...refund, orders: order });
+        uncollectedTax = uncollectedTax.minus(returned.tax);
+        uncollectedBase = uncollectedBase.minus(returned.base);
+      }
+      if (uncollectedTax.lte(0)) continue;
+      uncollectedBase = Prisma.Decimal.max(uncollectedBase, 0);
+      const sign = soldHere ? 1 : -1;
+      generated = generated.plus(uncollectedTax.mul(sign));
+      taxableBase = taxableBase.plus(uncollectedBase.mul(sign));
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: 'order',
+        source_id: order.id,
+        third_party_name: order.customer_alias ?? undefined,
+        description: soldHere
+          ? `Venta a crédito sin documento electrónico ${order.order_number}, cancelada en un período posterior`
+          : `Cancelación de venta a crédito sin documento electrónico ${order.order_number}`,
+        base_amount: this.moneyNumber(uncollectedBase.mul(sign)),
+        tax_amount: this.moneyNumber(uncollectedTax.mul(sign)),
+        metadata: { without_electronic_document: true, uncollected_credit: true },
       });
     }
 
@@ -1740,6 +1816,34 @@ export class TaxDeclarationDraftService {
     } catch {
       return null;
     }
+  }
+
+  /** IVA of a sale without electronic document: its lines and its shipping. */
+  private saleVat(order: {
+    shipping_tax_type: string | null;
+    shipping_tax_rate: Prisma.Decimal | null;
+    shipping_tax_amount: Prisma.Decimal | null;
+    order_items: Array<Pick<SaleLineTaxes, 'order_item_taxes'>>;
+  }): { tax: Prisma.Decimal; base: Prisma.Decimal } {
+    let tax = new Prisma.Decimal(0);
+    let base = new Prisma.Decimal(0);
+    for (const row of [
+      ...order.order_items.flatMap((item) => item.order_item_taxes),
+      {
+        tax_type: order.shipping_tax_type,
+        tax_rate: order.shipping_tax_rate,
+        tax_amount: order.shipping_tax_amount,
+      },
+    ]) {
+      // Untyped rows mean IVA (vendix-tax-typing).
+      if (row.tax_type != null && row.tax_type !== 'iva') continue;
+      const amount = this.parseFiniteMoney(row.tax_amount);
+      const rate = this.parseFiniteMoney(row.tax_rate);
+      if (!amount) continue;
+      tax = tax.plus(amount);
+      if (rate?.gt(0)) base = base.plus(amount.div(rate));
+    }
+    return { tax, base: base.toDecimalPlaces(2) };
   }
 
   /**

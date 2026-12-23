@@ -57,7 +57,7 @@ function build() {
   const t: Record<string, Row[]> = Object.fromEntries(
     ['invoices', 'refunds', 'return_orders', 'payments', 'invoice_data_requests', 'accounting_entries',
       'accounting_entry_failures', 'invoice_items', 'withholding_concepts', 'fiscal_transmissions',
-      'accounts_receivable'].map((name) => [name, [] as Row[]]),
+      'accounts_receivable', 'orders'].map((name) => [name, [] as Row[]]),
   );
   const db: any = Object.fromEntries(Object.keys(t).map((name) => [name, {
     findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((row) => matches(row, where))),
@@ -404,6 +404,46 @@ describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
       await retry(h);
       expect(h.entries('credit_sale.voided')).toHaveLength(1);
       h.expectNoSale();
+    });
+
+    describe('la venta misma había fallado', () => {
+      /** «Reintentar» sobre la venta, como lo hace la cola. */
+      const retrySale = async (h: ReturnType<typeof build>, state: string) => {
+        h.t.orders.push({ id: ORDER, state, order_number: 'CR-70', store_id: STORE, stores: { organization_id: ORG } });
+        await retry(h);
+        return h.service.voidRetriedCreditSale({ order_id: ORDER, organization_id: ORG });
+      };
+
+      it('cancelada antes del reintento: la venta entra y se reversa', async () => {
+        const h = build();
+        failNext(h, 'credit_sale.created');
+        await expect(h.sale()).rejects.toThrow();
+        expect(await h.cancel()).toBeNull();
+        await retrySale(h, 'cancelled');
+        expect(h.entries('credit_sale.created')).toHaveLength(1);
+        expect(h.entries('credit_sale.voided')).toHaveLength(1);
+        h.expectNoSale();
+      });
+
+      it('con un abono ya devuelto: solo reversa lo que falta', async () => {
+        const h = build();
+        failNext(h, 'credit_sale.created');
+        await expect(h.sale()).rejects.toThrow();
+        await h.abono(1, 40000);
+        h.refundRow(80, 40000, 6386.55);
+        await h.bookRefund(80);
+        await h.cancel();
+        expect((await retrySale(h, 'cancelled'))!.total_credit).toBe(79000);
+        h.expectNoSale();
+      });
+
+      it('si la venta sigue viva, el reintento no la reversa', async () => {
+        const h = build();
+        failNext(h, 'credit_sale.created');
+        await expect(h.sale()).rejects.toThrow();
+        expect(await retrySale(h, 'processing')).toBeNull();
+        expect(h.balance('130505')).toBe(119000);
+      });
     });
 
     it('volver a cancelar retira la reactivación pendiente', async () => {

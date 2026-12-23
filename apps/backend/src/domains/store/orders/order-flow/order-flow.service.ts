@@ -4253,9 +4253,15 @@ export class OrderFlowService {
           confirmedPaymentId: null as number | null,
         };
       }
+      // QUI-1360: el webhook ya dejó recibido el pago que aprobó la pasarela.
+      // Cualquier otro pago pendiente (una transferencia que pidió el comensal)
+      // sigue sin recibirse: aquí nunca se confirma.
+      const fromGateway = opts?.source === 'webhook';
       const pendingPayment = opts?.paymentId != null
         ? order.payments.find((p) => p.id === opts.paymentId && p.state === 'pending')
-        : order.payments.find((p) => p.state === 'pending');
+        : fromGateway
+          ? undefined
+          : order.payments.find((p) => p.state === 'pending');
       if (opts?.paymentId != null && !pendingPayment) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
@@ -4280,7 +4286,10 @@ export class OrderFlowService {
           throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
         }
       }
-      if (order.payments.some((payment) =>
+      // QUI-1360: una venta a crédito que la pasarela ya saldó no espera por los
+      // cobros que quedaron pendientes (otro comensal con su pago en línea abierto).
+      const settledCredit = fromGateway && order.payment_form === '2';
+      if (!settledCredit && order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
       )) {
@@ -4291,7 +4300,7 @@ export class OrderFlowService {
       // A reserved wallet/Wompi charge is not proof of money received.
       // Only its ledger settlement or provider webhook may change the payment
       // to succeeded; the generic staff confirmation must never bypass them.
-      if (order.payments.some((payment) =>
+      if (!settledCredit && order.payments.some((payment) =>
         payment.state === 'pending' &&
         (payment.gateway_response as Record<string, unknown> | null)?.payment_type === 'online' &&
         ['wallet', 'wompi'].includes(
@@ -4329,9 +4338,8 @@ export class OrderFlowService {
           throw new VendixHttpException(ErrorCodes.ORD_CONFIRM_PAYMENT_NO_PAYMENT_001);
         }
       }
-      // QUI-1360: Cartera pudo recibir abonos después de pedirse este pago. Lo
-      // que sobra de un pago en línea ya lo separó su webhook.
-      if (pendingPayment && opts?.source !== 'webhook') {
+      // QUI-1360: Cartera pudo recibir abonos después de pedirse este pago.
+      if (pendingPayment) {
         assertWithinCreditBalance(
           order,
           order.payments,
@@ -4377,22 +4385,22 @@ export class OrderFlowService {
       // full total". Recompute from `order.payments` (loaded before this
       // transaction) plus the leg just flipped above — same settled-states
       // definition as `payOrder`'s `settledBalanceMetadata`.
-      const settledAfterConfirm = order.payments.reduce((sum, payment) => {
-        const effectiveState =
-          payment.id === pendingPayment?.id ? 'succeeded' : payment.state;
-        // QUI-576: lo saldado incluye la retención sufrida del pago.
-        return ['succeeded', 'captured'].includes(effectiveState)
-          ? sum.plus(settledPaymentDecimal(payment))
-          : sum;
-      }, new Prisma.Decimal(0));
-      const remainingAfterConfirm = Prisma.Decimal.max(
-        new Prisma.Decimal(order.grand_total).minus(settledAfterConfirm),
-        new Prisma.Decimal(0),
-      );
       if (order.payment_form === '2') {
         // QUI-1360: a crédito también cuentan los abonos de Cuentas por cobrar.
         await syncOrderBalanceFromPayments(tx, orderId);
       } else {
+        const settledAfterConfirm = order.payments.reduce((sum, payment) => {
+          const effectiveState =
+            payment.id === pendingPayment?.id ? 'succeeded' : payment.state;
+          // QUI-576: lo saldado incluye la retención sufrida del pago.
+          return ['succeeded', 'captured'].includes(effectiveState)
+            ? sum.plus(settledPaymentDecimal(payment))
+            : sum;
+        }, new Prisma.Decimal(0));
+        const remainingAfterConfirm = Prisma.Decimal.max(
+          new Prisma.Decimal(order.grand_total).minus(settledAfterConfirm),
+          new Prisma.Decimal(0),
+        );
         await tx.orders.updateMany({
           where: { id: orderId, store_id: order.store_id },
           data: {
