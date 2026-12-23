@@ -19,7 +19,9 @@ Bases (QUI-1126, `SETTLEMENT_CALCULATION_VERSION = 2`):
 - **Integral salary** (CST 132): cesantías, interest and prima are 0; vacation and indemnification use the full salary; contributions use 70%.
 - **Vacation**: pending = accrued − taken, never negative, no subsidy. Taken = `vacation_days_taken` typed by the user, else the applied `vacation` novelties (`settlement-vacation-days.ts`).
 - **Legal values**: `settlement-legal-values.ts` floors SMMLV/subsidy with the decree of the termination year. A year without a decree there adds a warning: add its row when the decree is published.
-- `calculation_detail.steps/warnings` explain each amount (screen, PDF, AI tool). Approve/pay never recalculate; settlements without steps keep their stored values.
+- `calculation_detail.steps/warnings` explain each amount (screen, PDF, AI tool). Approve/pay never recalculate; `approve` refuses a previous formula version (`SETTLEMENT_STATUS_002`, recalculate first). Already approved ones keep their stored values.
+- **Three-month window** (CST 253): a termination on day 30, 31 or the last of February closes the commercial month, so the window starts on the 1st (`monthsBefore`).
+- `detail.pending_transport_subsidy` is included in `pending_salary`; the accrual books it with `payroll.approved.transport_subsidy`.
 - Reference cases: `settlement-cases.spec.ts`. Withholding tax and FSP are not deducted here (warning only).
 
 ## Key Models (schema.prisma)

@@ -384,6 +384,7 @@ export class SettlementCalculationService {
         days_in_year,
         days_in_semester,
         pending_salary_days,
+        pending_transport_subsidy: pending_subsidy,
         enjoyed_vacation_days,
         vacation_days_taken_input: null,
         vacation_days_taken,

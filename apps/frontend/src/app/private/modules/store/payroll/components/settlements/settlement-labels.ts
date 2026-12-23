@@ -1,4 +1,5 @@
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
+import type { PayrollSettlement } from '../../interfaces/payroll.interface';
 
 /** Estados posibles de una liquidacion laboral. */
 export type SettlementStatus =
@@ -85,4 +86,11 @@ export function getSettlementReasonLabel(reason: string): string {
 
 export function getSettlementContractLabel(type: string): string {
   return SETTLEMENT_CONTRACT_LABELS[type] || type || '-';
+}
+
+/** Calculada con la fórmula anterior: hay que recalcularla para aprobarla. */
+export function usesPreviousSettlementFormula(
+  settlement: PayrollSettlement | null,
+): boolean {
+  return (settlement?.calculation_detail?.calculation_version ?? 1) < 2;
 }

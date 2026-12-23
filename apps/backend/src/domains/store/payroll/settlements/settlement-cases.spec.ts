@@ -1,6 +1,6 @@
 import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
 import { SettlementCalculationService } from './settlement-calculation.service';
-import { SalaryPeriod } from './settlement-salary-base';
+import { monthsBefore, SalaryPeriod } from './settlement-salary-base';
 
 /**
  * QUI-1126 — banco de casos de la liquidación definitiva.
@@ -212,6 +212,47 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
     expect(calc.detail.severance_base).toBe(2_849_095);
   });
 
+  // El aumento cumple tres meses completos el día del retiro: no se promedia.
+  it.each([
+    ['30-abr', '2026-04-30', 2, 4, 949_698.33], // 2.849.095 × 120 ÷ 360
+    ['30-jun', '2026-06-30', 4, 6, 1_424_547.5], // × 180 ÷ 360
+    ['30-nov', '2026-11-30', 9, 11, 2_611_670.42], // × 330 ÷ 360
+  ])(
+    '13a. retiro el %s con un aumento de tres meses exactos: último salario',
+    (_name, end, raise, last, severance) => {
+      const calc = settle('2025-01-01', end, 2_600_000, {
+        salary_history: [
+          ...months(1, raise - 1, 2_000_000),
+          ...months(raise, last, 2_600_000),
+        ],
+      });
+      expect(calc.detail.severance_base).toBe(2_849_095);
+      expect(calc.severance).toBe(severance);
+    },
+  );
+
+  it('13a. un aumento un mes más reciente sí se promedia', () => {
+    const calc = settle('2025-01-01', '2026-06-30', 2_600_000, {
+      salary_history: [...months(1, 4, 2_000_000), ...months(5, 6, 2_600_000)],
+    });
+    // (4 × 2.000.000 + 2 × 2.600.000) ÷ 6 = 2.200.000 + 249.095
+    expect(calc.detail.severance_base).toBe(2_449_095);
+  });
+
+  it.each([
+    ['2026-02-28', 3, '2025-12-01'],
+    ['2028-02-29', 3, '2027-12-01'],
+    ['2028-02-28', 3, '2027-11-29'], // bisiesto: aún no es fin de mes
+    ['2026-01-30', 3, '2025-11-01'], // el día 30 cierra el mes comercial
+    ['2026-05-31', 3, '2026-03-01'],
+    ['2026-09-30', 3, '2026-07-01'],
+    ['2026-06-15', 3, '2026-03-16'],
+    ['2026-02-28', 12, '2025-03-01'],
+    ['2026-06-30', 12, '2025-07-01'],
+  ])('13a. los últimos meses hasta el %s (%i) empiezan el %s', (end, n, start) => {
+    expect(monthsBefore(date(end), n).toISOString().slice(0, 10)).toBe(start);
+  });
+
   it('13b. el aumento de enero no rebaja la liquidación del año nuevo', () => {
     const calc = settle('2025-01-01', '2026-01-31', SMMLV, {
       salary_history: [
@@ -261,6 +302,7 @@ describe('Liquidación definitiva — banco de casos (QUI-1126)', () => {
       pending_salary_days: 15,
     });
     expect(calc.pending_salary).toBe(1_000_000); // 875.452,50 + 124.547,50
+    expect(calc.detail.pending_transport_subsidy).toBe(124_547.5);
     expect(calc.detail.deductible_base).toBe(875_452.5);
     expect(calc.health_deduction).toBe(35_018.1);
     expect(calc.severance).toBe(916_666.67); // 165 días

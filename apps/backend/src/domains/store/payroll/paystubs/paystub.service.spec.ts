@@ -1,3 +1,4 @@
+import { PDFDocument } from '@common/pdf/pdfkit';
 import { PaystubService } from './paystub.service';
 import { PaystubPdfBuilder } from './paystub-pdf.builder';
 
@@ -147,6 +148,7 @@ describe('PaystubService PDF download (FQ3 · TQ3.3)', () => {
 
     const before = await service.getSettlementPdf(9);
     expect(spy.mock.calls[0][0].calculation_steps).toEqual([]);
+    expect(spy.mock.calls[0][0].calculation_warnings).toEqual([]);
 
     const step = {
       concept: 'severance',
@@ -157,10 +159,25 @@ describe('PaystubService PDF download (FQ3 · TQ3.3)', () => {
     const row = await prisma.payroll_settlements.findFirst();
     prisma.payroll_settlements.findFirst.mockResolvedValue({
       ...row,
-      calculation_detail: { calculation_version: 2, steps: [step] },
+      calculation_detail: {
+        calculation_version: 2,
+        steps: [step],
+        warnings: ['No se descuenta retención en la fuente.'],
+      },
     });
+    const text = jest.spyOn(PDFDocument.prototype as any, 'text');
     const after = await service.getSettlementPdf(9);
     expect(spy.mock.calls[1][0].calculation_steps).toEqual([step]);
+    expect(spy.mock.calls[1][0].calculation_warnings).toEqual([
+      'No se descuenta retención en la fuente.',
+    ]);
+    expect(text).toHaveBeenCalledWith(
+      '• No se descuenta retención en la fuente.',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    text.mockRestore();
     expect(pageCount(after.buffer)).toBe(pageCount(before.buffer) + 1);
     spy.mockRestore();
   });

@@ -8,7 +8,10 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
-import { SettlementCalculationService } from './settlement-calculation.service';
+import {
+  SETTLEMENT_CALCULATION_VERSION,
+  SettlementCalculationService,
+} from './settlement-calculation.service';
 import { SettlementCalculation } from './interfaces/settlement-calculation.interface';
 import {
   monthsBefore,
@@ -206,6 +209,20 @@ export class SettlementFlowService {
       );
     }
 
+    // Already paid in payroll, so the whole rest is subtracted; the days after
+    // the termination are the accountant's call, never a silent one.
+    if (
+      input.vacation_days_taken === null &&
+      applied_vacations.some(
+        (novelty: { date_end: Date | null }) =>
+          novelty.date_end !== null && novelty.date_end > termination_date,
+      )
+    ) {
+      calculation.detail.warnings.push(
+        'Hay vacaciones ya pagadas en la nómina que terminan después del retiro: se restaron completas. Si no corresponde, cancela esta liquidación y créala de nuevo indicando los días.',
+      );
+    }
+
     // Kept so a recalculation repeats what the user typed, and nothing else.
     calculation.detail.vacation_days_taken_input = input.vacation_days_taken;
     calculation.detail.contract_end_date = input.contract_end_date;
@@ -329,6 +346,14 @@ export class SettlementFlowService {
 
     this.validateTransition(settlement.status, 'approved');
 
+    // Amounts of a previous formula are wrong by law: recalculate first.
+    if (
+      (settlement.calculation_detail?.calculation_version ?? 1) <
+      SETTLEMENT_CALCULATION_VERSION
+    ) {
+      throw new VendixHttpException(ErrorCodes.SETTLEMENT_STATUS_002);
+    }
+
     const update_data: any = {
       status: 'approved',
       approved_by_user_id: context.user_id,
@@ -361,6 +386,10 @@ export class SettlementFlowService {
       bonus: Number(settlement.bonus),
       vacation: Number(settlement.vacation),
       pending_salary: Number(settlement.pending_salary),
+      // Included in pending_salary; the accrual books it on its own account.
+      pending_transport_subsidy: Number(
+        settlement.calculation_detail?.pending_transport_subsidy ?? 0,
+      ),
       indemnification: Number(settlement.indemnification),
       net_settlement: Number(settlement.net_settlement),
       approved_by: context.user_id,

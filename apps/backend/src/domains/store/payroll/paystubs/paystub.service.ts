@@ -313,6 +313,8 @@ export class PaystubService {
       }
     }
 
+    const calculation_detail =
+      settlement.calculation_detail as unknown as Partial<SettlementCalculationDetail> | null;
     const data: SettlementPaystubData = {
       company_name: org.name,
       company_nit: this.resolveCompanyNit(org),
@@ -341,12 +343,8 @@ export class PaystubService {
       gross_settlement: Number(settlement.gross_settlement),
       total_deductions: Number(settlement.total_deductions),
       net_settlement: Number(settlement.net_settlement),
-      calculation_steps:
-        (
-          settlement.calculation_detail as unknown as
-            | Partial<SettlementCalculationDetail>
-            | null
-        )?.steps ?? [],
+      calculation_steps: calculation_detail?.steps ?? [],
+      calculation_warnings: calculation_detail?.warnings ?? [],
     };
 
     const pdf_buffer = await PaystubPdfBuilder.generateSettlementPaystub(data);

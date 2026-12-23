@@ -35,6 +35,7 @@ import {
   getSettlementReasonLabel,
   getSettlementStatusBadgeVariant,
   getSettlementStatusLabel,
+  usesPreviousSettlementFormula,
 } from '../settlement-labels';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
@@ -147,7 +148,7 @@ interface BreakdownRow {
             </app-alert-banner>
           }
           @if (warnings().length > 0) {
-            <app-alert-banner variant="warning" tone="token" icon="alert-triangle" heading="Revisa antes de aprobar">
+            <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="canRecalculate() ? 'Revisa antes de aprobar' : 'Avisos del cálculo'">
               <ul class="list-disc pl-4 space-y-1">
                 @for (warning of warnings(); track $index) {
                   <li>{{ warning }}</li>
@@ -294,7 +295,7 @@ interface BreakdownRow {
               </app-button>
             }
 
-            @if (settlement()?.status === 'calculated') {
+            @if (settlement()?.status === 'calculated' && !usesPreviousFormula()) {
               <app-button variant="success" size="sm" (clicked)="onApprove()" [loading]="actionLoading()">
                 Aprobar
               </app-button>
@@ -390,11 +391,9 @@ export class SettlementDetailComponent {
     () => this.settlement()?.calculation_detail?.steps ?? [],
   );
 
-  /** Los avisos solo sirven mientras la liquidación se puede corregir. */
-  readonly warnings = computed<string[]>(() =>
-    this.canRecalculate()
-      ? (this.settlement()?.calculation_detail?.warnings ?? [])
-      : [],
+  /** Lo que el cálculo no cubre; también sirve al contador ya aprobada. */
+  readonly warnings = computed<string[]>(
+    () => this.settlement()?.calculation_detail?.warnings ?? [],
   );
 
   readonly canRecalculate = computed(() => {
@@ -403,7 +402,8 @@ export class SettlementDetailComponent {
   });
 
   readonly usesPreviousFormula = computed(
-    () => this.canRecalculate() && this.calculationSteps().length === 0,
+    () =>
+      this.canRecalculate() && usesPreviousSettlementFormula(this.settlement()),
   );
 
   formatNumber(value: number): string {

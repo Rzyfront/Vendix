@@ -17,6 +17,7 @@ import {
   SETTLEMENT_STATUS_COLOR_MAP,
   getSettlementReasonLabel,
   getSettlementStatusLabel,
+  usesPreviousSettlementFormula,
 } from '../settlement-labels';
 import {
   ListSearchBarComponent,
@@ -176,7 +177,8 @@ export class SettlementListComponent {
       label: 'Aprobar',
       icon: 'check-circle',
       variant: 'success',
-      show: (item: PayrollSettlement) => item.status === 'calculated',
+      show: (item: PayrollSettlement) =>
+        item.status === 'calculated' && !usesPreviousSettlementFormula(item),
       action: (item: PayrollSettlement) => this.approve.emit(item),
     },
     {

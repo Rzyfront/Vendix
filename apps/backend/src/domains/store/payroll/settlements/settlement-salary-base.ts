@@ -127,9 +127,21 @@ export function salaryChangedWithin(
   );
 }
 
-/** Start of the last `months` months of service, counting the end date. */
+/**
+ * Start of the last `months` months of service, counting the end date.
+ *
+ * A termination that closes its commercial month (day 30, 31 or the last of
+ * February) covers whole months, so the window starts on the 1st: June 30
+ * minus three months is April 1, never March 31.
+ */
 export function monthsBefore(date: Date, months: number): Date {
   const target_month = date.getUTCMonth() - months;
+  const closes_month =
+    date.getUTCDate() >= 30 ||
+    new Date(date.getTime() + DAY_MS).getUTCDate() === 1;
+  if (closes_month) {
+    return new Date(Date.UTC(date.getUTCFullYear(), target_month + 1, 1));
+  }
   const last_day = new Date(
     Date.UTC(date.getUTCFullYear(), target_month + 1, 0),
   ).getUTCDate();

@@ -35,6 +35,8 @@ export interface SettlementCalculationDetail {
   days_in_year: number;
   days_in_semester: number;
   pending_salary_days: number;
+  /** Part of `pending_salary` that is transport subsidy (own account). */
+  pending_transport_subsidy: number;
   enjoyed_vacation_days: number;
   /** Vacation days typed by the user; null when they come from the payroll. */
   vacation_days_taken_input: number | null;

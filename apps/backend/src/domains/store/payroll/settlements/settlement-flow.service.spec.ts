@@ -128,6 +128,38 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     );
   });
 
+  it('avisa cuando unas vacaciones ya pagadas terminan después del retiro', async () => {
+    const novelties = [
+      {
+        date_start: day('2026-06-22'),
+        date_end: day('2026-07-10'),
+        days: '15',
+        status: 'applied',
+      },
+    ];
+    const crossing = build({ novelties });
+    await crossing.service.createAndCalculate(dto);
+    const { calculation_detail } = saved(crossing.write);
+    expect(calculation_detail.vacation_days_taken).toBe(15);
+    expect(calculation_detail.warnings.join(' ')).toContain(
+      'terminan después del retiro',
+    );
+
+    const typed = build({ novelties });
+    await typed.service.createAndCalculate({ ...dto, vacation_days_taken: 7 });
+    expect(
+      saved(typed.write).calculation_detail.warnings.join(' '),
+    ).not.toContain('terminan después del retiro');
+
+    const on_time = build({
+      novelties: [{ ...novelties[0], date_end: day('2026-06-30') }],
+    });
+    await on_time.service.createAndCalculate(dto);
+    expect(
+      saved(on_time.write).calculation_detail.warnings.join(' '),
+    ).not.toContain('terminan después del retiro');
+  });
+
   it('los días de vacaciones escritos a mano mandan, también cuando son cero', async () => {
     const novelties = [
       {
@@ -262,6 +294,17 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     },
   );
 
+  it('no aprueba una liquidación con la fórmula anterior hasta recalcularla', async () => {
+    const { service, write, events } = build({
+      settlement: { ...old_settlement, status: 'calculated' },
+    });
+    await expect(service.approve(80)).rejects.toMatchObject({
+      errorCode: 'SETTLEMENT_STATUS_002',
+    });
+    expect(write).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
   it('pagar una aprobada antes del cambio usa sus valores guardados', async () => {
     const { service, write, events, prisma } = build({
       settlement: { ...old_settlement, status: 'approved' },
@@ -282,11 +325,11 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
   });
 
   it.each([
-    ['ordinario', {}],
-    ['integral', { salary_type: 'integral', base_salary: '25000000.00' }],
+    ['ordinario', {}, 58_122.17], // 249.095 ÷ 30 × 7
+    ['integral', { salary_type: 'integral', base_salary: '25000000.00' }, 0],
   ])(
     'los asientos del %s cuadran con los valores nuevos',
-    async (_n, extra) => {
+    async (_n, extra, subsidy) => {
       const { service, write, events, prisma } = build({ employee: extra });
       await service.createAndCalculate({ ...dto, pending_salary_days: 7 });
       const created = {
@@ -321,8 +364,19 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       );
       auto.createAutoEntry = jest.fn(async (entry: any) => entry);
 
+      const accrual = await auto.onSettlementApproved(
+        payload('settlement.approved'),
+      );
+      const debit = (key: string) =>
+        accrual.lines.find((line: any) => line.key === key)?.debit ?? 0;
+      expect(debit('payroll.approved.transport_subsidy')).toBe(subsidy);
+      expect(debit('settlement.approved.pending_salary')).toBeCloseTo(
+        Number(created.pending_salary) - subsidy,
+        2,
+      );
+
       for (const entry of [
-        await auto.onSettlementApproved(payload('settlement.approved')),
+        accrual,
         await auto.onSettlementPaid(payload('settlement.paid')),
       ]) {
         const sum = (side: 'debit' | 'credit') =>
