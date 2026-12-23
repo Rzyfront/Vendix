@@ -74,6 +74,7 @@ import {
   newestFirst,
   toTime,
 } from '../../utils/kds-closed-tickets.util';
+import { isDeliveryOnlyTicket, ticketDeliveryRank } from '../../utils/kds-item-progress.util';
 import { KdsTicketDetailModalComponent } from '../../components/kds-ticket-detail-modal/kds-ticket-detail-modal.component';
 import { UpdateNoticeComponent } from '../../../../../../../shared/components/update-notice/update-notice.component';
 
@@ -171,7 +172,14 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
    * se reparten el ancho vía `flex-grow` en el SCSS.
    */
   readonly display = inject(KdsDisplayService);
-  readonly visibleColumns = computed(() => this.display.visibleColumns());
+  readonly visibleColumns = computed(() => {
+    const columns = this.display.visibleColumns();
+    // QUI-1366 — una barra que ocultó Pendientes (antes todo le llegaba en
+    // Listos) la recupera mientras tenga algo por despachar: nada se pierde.
+    return !columns.includes('pending') && this.pendingTickets().some(isDeliveryOnlyTicket)
+      ? (['pending', ...columns] as KdsColumn[])
+      : columns;
+  });
   /**
    * Tickets en memoria (sin filtrar por día): todos los activos y los cerrados
    * recientes. Los demás cerrados solo están en `kdsSse.closed`.
@@ -279,7 +287,9 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     }
     return all.filter((t) =>
       (t.items ?? []).some(
-        (it) => it.is_delivery_only === true && it.status === 'ready',
+        (it) =>
+          it.is_delivery_only === true &&
+          (it.status === 'pending' || it.status === 'in_preparation' || it.status === 'ready'),
       ),
     );
   });
@@ -300,13 +310,21 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   /** Only cancelled/voided tickets (red column). */
   readonly cancelledTickets = this.closedColumn('cancelled');
 
-  /** Los activos, en orden de envío: el más viejo arriba. */
+  /**
+   * Los activos, en orden de envío: el más viejo arriba. R48: antes, lo que la
+   * estación ya puede entregar; al final, lo que espera al mesero.
+   */
   private activeColumn(status: 'pending' | 'in_preparation' | 'ready') {
     return computed(
       () =>
         this.boardTickets()
           .filter((t) => t.status === status)
-          .sort((a, b) => (toTime(a.fired_at) || 0) - (toTime(b.fired_at) || 0) || a.id - b.id),
+          .sort(
+            (a, b) =>
+              ticketDeliveryRank(a) - ticketDeliveryRank(b) ||
+              (toTime(a.fired_at) || 0) - (toTime(b.fired_at) || 0) ||
+              a.id - b.id,
+          ),
       { equal: sameTickets },
     );
   }
@@ -1392,7 +1410,8 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   /** QUI-1327 — toca un plato: queda listo; si ya lo estaba, se desmarca. */
   toggleTicketItem(item: KitchenTicketItem): void {
     const ticketId = item.kitchen_ticket_id;
-    const status = this.tickets().find((t) => t.id === ticketId)?.status;
+    const ticket = this.tickets().find((t) => t.id === ticketId);
+    const status = ticket?.status;
     const ready = item.status !== 'ready';
     const request = () => this.ticketsService.setItemReady(item.id, ready);
     // El primer plato de un ticket pendiente también lo inicia: ahí se bloquea
@@ -1408,7 +1427,7 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
     this.dialogService
       .confirm({
         title: 'Desmarcar plato',
-        message: `El ticket #${ticketId} ya está listo. Si desmarcas este plato, todo el ticket vuelve a preparación.`,
+        message: `El ticket #${ticketId} ya está listo. Si desmarcas este plato, todo el ticket vuelve a ${isDeliveryOnlyTicket(ticket) ? 'pendientes' : 'preparación'}.`,
         confirmText: 'Desmarcar plato',
         cancelText: 'Volver',
         confirmVariant: 'primary',
