@@ -10,6 +10,7 @@ import {
 } from 'src/testing/prisma-mock';
 import { buildOrder, buildPayment } from 'src/testing/money-fixtures';
 import { OrderHistoryService } from '../order-history/order-history.service';
+import { resolvePaymentReceivedSaleFields } from '../../payments/utils/payment-sale-share.util';
 jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 
 /**
@@ -809,6 +810,28 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       expect(money(order)).toMatchObject({ total: 106000, tip: 6000 });
       expect(order).toMatchObject({ tip_type: 'fixed', tip_waiter_id: 8 });
       expect(Number(order.tip_value)).toBe(6000);
+    });
+
+    it('al volver a cobrar con otro cobro vigente, las propinas asentadas suman la de la orden', async () => {
+      const { order, voidPayment } = setup(
+        [cash(5001, 55000, 5000, 'partially_refunded'), cash(5002, 55000, 5000)],
+        { subtotal_amount: new Prisma.Decimal(100000), tax_amount: new Prisma.Decimal(0) },
+      );
+      await voidPayment();
+      expect(money(order)).toMatchObject({ total: 105000, tip: 5000 });
+
+      const again = await resolvePaymentReceivedSaleFields(
+        {
+          orders: { findUnique: async () => order },
+          payments: {
+            findMany: async ({ where }: any) =>
+              order.payments.filter((p: any) => where.state.in.includes(p.state)),
+          },
+        },
+        { order_id: ORDER_ID, payment_id: 5003, amount: 50000 },
+      );
+      // El primer cobro ya asentó 50.000 de venta y 5.000 de propina.
+      expect(again).toMatchObject({ subtotal_amount: 50000, tip_amount: 0 });
     });
 
     it('abono de 5.000 con devolución parcial y saldo de 105.000: sale la propina del saldo', async () => {

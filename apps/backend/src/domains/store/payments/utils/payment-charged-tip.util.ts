@@ -8,10 +8,8 @@
  */
 import { Prisma } from '@prisma/client';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
-import { readRecognizedSale } from './payment-sale-share.util';
+import { CHARGED_TIP_KEY, readChargedTip, readRecognizedSale } from './payment-sale-share.util';
 import { settledPaymentAmount, type SettledPaymentRow } from './payment-settled-amount.util';
-
-const CHARGED_TIP_KEY = 'charged_tip';
 
 const toCents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
@@ -22,8 +20,8 @@ export const chargedTipField = (tip: number | undefined): { charged_tip?: number
 
 /** Propina del pago en centavos, o `null` si no quedó anotada. */
 function chargedTipCents(payment: SettledPaymentRow): number | null {
-  const noted = (payment.gateway_response as Record<string, unknown> | null)?.[CHARGED_TIP_KEY];
-  if (typeof noted === 'number') return toCents(noted);
+  const noted = readChargedTip(payment.gateway_response);
+  if (noted != null) return toCents(noted);
   // Los pagos confirmados en la mesa guardan la porción de venta que asentaron.
   const sale = readRecognizedSale(payment.gateway_response, settledPaymentAmount(payment));
   return sale ? toCents(sale.tip_amount) : null;
