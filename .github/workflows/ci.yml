@@ -931,6 +931,7 @@ jobs:
           src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
           src/domains/store/payments/services/webhook-handler.service.spec.ts
           src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
+          src/domains/store/payments/utils/payment-charged-tip.util.spec.ts
           src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

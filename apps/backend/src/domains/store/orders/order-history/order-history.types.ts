@@ -112,7 +112,8 @@ export type OrderAuditOrigin =
   | 'order_items_update'
   | 'order_editor'
   | 'order_item_changes'
-  | 'force_state';
+  | 'force_state'
+  | 'payment_cancelled';
 
 /**
  * Origen del cambio. Determina `actor_source` cuando el llamador no puede

@@ -6538,6 +6538,7 @@ describe('PaymentsService', () => {
         jest
           .spyOn(service as any, 'hasPendingKitchenItemsTx')
           .mockResolvedValue(false);
+        tx.orders.findFirst = jest.fn().mockResolvedValue({ tip_amount: 700, payments: [] });
 
         await expect(
           service.processPosPayment(buildPosDto(), posUser),
@@ -6545,7 +6546,11 @@ describe('PaymentsService', () => {
 
         expect(tx.payments.create).toHaveBeenCalledWith(
           expect.objectContaining({
-            data: expect.objectContaining({ state: 'succeeded' }),
+            data: expect.objectContaining({
+              state: 'succeeded',
+              // La propina que entró con este pago, para anularla con él.
+              gateway_response: expect.objectContaining({ charged_tip: 700 }),
+            }),
           }),
         );
         expect(tx.orders.update).toHaveBeenCalledWith(
