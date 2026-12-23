@@ -27,6 +27,7 @@ import {
 } from '../../../kitchen-fire/addon-consumption';
 import { StockValidatorService } from './stock-validator.service';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
+import { claimDeliveryRows, retryWhileStockBusy } from '../helpers/stock-lock.helper';
 
 /**
  * Options that drive a single delivery-commit run. The same contract is shared
@@ -793,13 +794,43 @@ export class OrderStockCommitService {
    * número. When the remisión links to an order (`order_id`), the matching
    * `order_items` are flagged `inventory_committed` (same product/variant
    * claim-once matching as POS).
+   *
+   * QUI-1365 — without `tx` the whole note is delivered in ONE transaction that
+   * first takes every row it will write ({@link claimDeliveryRows}): several
+   * notes of the same product (a route sheet) no longer overwrite each other's
+   * balance. Events are published after the commit.
    */
   async commitDispatchDelivery(
     dispatchNote: any,
     opts: CommitOpts,
     tx?: Prisma.TransactionClient,
   ): Promise<CommitResult> {
-    const db: any = tx ?? this.prisma;
+    if (tx) return this.runDispatchCommit(dispatchNote, opts, tx, false);
+
+    let afterCommit: Array<() => void> = [];
+    const result = await retryWhileStockBusy(() => {
+      afterCommit = [];
+      return this.prisma.$transaction(
+        (client: Prisma.TransactionClient) =>
+          this.runDispatchCommit(dispatchNote, { ...opts, afterCommit }, client, true),
+        { timeout: 20_000, maxWait: 15_000 },
+      ) as Promise<CommitResult>;
+    });
+    for (const publish of afterCommit) {
+      try { publish(); } catch (error) {
+        this.logger.warn(`Stock committed; notification failed: ${(error as Error).message}`);
+      }
+    }
+    return result;
+  }
+
+  private async runDispatchCommit(
+    dispatchNote: any,
+    opts: CommitOpts,
+    tx: Prisma.TransactionClient,
+    claimRows: boolean,
+  ): Promise<CommitResult> {
+    const db: any = tx;
 
     let items = dispatchNote?.dispatch_note_items as any[] | undefined;
     if (!items) {
@@ -875,6 +906,21 @@ export class OrderStockCommitService {
         })
       : [];
     const variantMap = new Map<number, any>(variants.map((v) => [v.id, v]));
+
+    // Before reading any balance or `inventory_committed` flag.
+    if (claimRows) {
+      await claimDeliveryRows(tx, {
+        orderId: dispatchNote.order_id ?? null,
+        reservedForType: reservationRefType,
+        reservedForId: reservationRefId,
+        productIds: [
+          ...new Set([
+            ...productIds,
+            ...[...comboLeavesById.values()].flat().map((leaf) => leaf.product_id),
+          ]),
+        ],
+      });
+    }
 
     // Only order-linked remisiones have order_items to flag as committed.
     // (sales_order-linked remisiones settle their own sales_order_items; there

@@ -1,3 +1,4 @@
+import { lockStockLevel } from '../helpers/stock-lock.helper';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, product_state_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -504,6 +505,16 @@ export class CostingService {
   ): Promise<CostCalculationResult> {
     const prisma = tx || this.prisma;
     const organizationId = this.getOrganizationId();
+
+    // QUI-1365 — el promedio parte del saldo: dos entradas a la vez no pueden
+    // calcularlo desde el mismo número.
+    if (tx) {
+      await lockStockLevel(tx, {
+        product_id: params.product_id,
+        product_variant_id: params.variant_id,
+        location_id: params.location_id,
+      });
+    }
 
     // Get current stock level for existing cost/quantity. Carga las relaciones
     // products/product_variants para el fallback de costo (mismo join, sin

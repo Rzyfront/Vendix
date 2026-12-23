@@ -1,3 +1,4 @@
+import { lockStockLevel } from '../shared/helpers/stock-lock.helper';
 import {
   Injectable,
   NotFoundException,
@@ -455,6 +456,13 @@ export class InventoryAdjustmentsService {
       });
     } else {
       // Ajuste a nivel de STOCK GENERAL (bodega)
+      // QUI-1365 — la diferencia sale del saldo: se lee con la fila bloqueada
+      // para que un conteo no se calcule sobre un número que otra venta mueve.
+      await lockStockLevel(prisma, {
+        product_id: productId,
+        product_variant_id: variantId,
+        location_id: locationId,
+      });
       // Usamos findFirst porque el índice único incluye product_variant_id que es nullable
       const currentStockLevel = await prisma.stock_levels.findFirst({
         where: {

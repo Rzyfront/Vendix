@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
@@ -6,8 +8,11 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { PaymentTimeoutCleanupJob } from '../../../../../jobs/payment-timeout-cleanup.job';
 import { DispatchNoteEventsListener } from '../../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { OrderFlowService } from '../../../orders/order-flow/order-flow.service';
+import { OrderItemChangesService } from '../../../orders/item-changes/order-item-changes.service';
+import { OrdersService } from '../../../orders/orders.service';
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
 import { InventoryTransactionsService } from '../../transactions/inventory-transactions.service';
 import { CostingMethodResolverService } from './costing-method-resolver.service';
@@ -174,6 +179,28 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     return { id: order.id, quantity };
   }
 
+  /** Remisión ya marcada como entregada, sin haber movido inventario todavía. */
+  async function createNote(shop: Shop, quantity: number, orderId?: number, productIds = [shop.productId]) {
+    sequence += 1;
+    const note = await db.dispatch_notes.create({
+      data: {
+        store_id: shop.storeId,
+        dispatch_number: `SV-${run}-N${sequence}`,
+        status: 'delivered',
+        delivered_at: new Date(),
+        order_id: orderId,
+        dispatch_note_items: {
+          create: productIds.map((product_id) => ({ product_id, dispatched_quantity: quantity })),
+        },
+      },
+    });
+    return {
+      dispatch_note_id: note.id,
+      dispatch_number: note.dispatch_number,
+      store_id: shop.storeId,
+    } as any;
+  }
+
   const deliver = (shop: Shop, order: { id: number; quantity: number }, how: Delivery) =>
     asStaff(shop, async () => {
       if (how === 'pago digital') {
@@ -188,23 +215,7 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
         userId,
       };
       if (how === 'con remisión') {
-        const note = await db.dispatch_notes.create({
-          data: {
-            store_id: shop.storeId,
-            dispatch_number: `SV-${run}-${order.id}`,
-            status: 'delivered',
-            delivered_at: new Date(),
-            order_id: order.id,
-            dispatch_note_items: {
-              create: [{ product_id: shop.productId, dispatched_quantity: order.quantity }],
-            },
-          },
-        });
-        await dispatchListener.handleDelivered({
-          dispatch_note_id: note.id,
-          dispatch_number: note.dispatch_number,
-          store_id: shop.storeId,
-        } as any);
+        await dispatchListener.handleDelivered(await createNote(shop, order.quantity, order.id));
         return;
       }
       await db.$transaction((tx) =>
@@ -586,6 +597,275 @@ describeDestructiveE2E('Disponible con sobreventa contra Postgres real (QUI-1365
     );
     await cancelling;
     expect(await balance(shop)).toEqual({ fisico: -3, reservado: 0, disponible: -3 });
+  });
+
+  // La hoja de ruta (`settleStopsAtomically`) avisa cada entrega en un bucle, sin
+  // esperar a que la anterior termine de mover el inventario.
+  describe('entregas simultáneas del mismo producto', () => {
+    const settleAll = (shop: Shop, events: any[]) =>
+      asStaff(shop, async () => {
+        const running: Array<Promise<void>> = [];
+        for (const event of events) running.push(dispatchListener.handleDelivered(event));
+        await Promise.all(running);
+      });
+
+    const movements = async (shop: Shop) =>
+      (
+        await db.inventory_transactions.aggregate({
+          where: { product_id: shop.productId },
+          _sum: { quantity_change: true },
+        })
+      )._sum.quantity_change;
+
+    it.each([
+      { count: 2, oversell: true, onHand: 0, left: -10 },
+      { count: 3, oversell: true, onHand: 0, left: -15 },
+      { count: 3, oversell: false, onHand: 100, left: 85 },
+      { count: 12, oversell: true, onHand: 0, left: -60 },
+    ])(
+      '$count remisiones de 5 desde $onHand dejan $left (sobreventa $oversell)',
+      async ({ count, oversell, onHand, left }) => {
+        const shop = await openShop(oversell, onHand);
+        const events: any[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const order = await placeOrder(shop, 5);
+          events.push(await createNote(shop, 5, order.id));
+        }
+        await settleAll(shop, events);
+        expect(await balance(shop)).toEqual({ fisico: left, reservado: 0, disponible: left });
+        expect(await movements(shop)).toBe(-5 * count);
+      },
+    );
+
+    it('remisiones sueltas, sin pedido, también descuentan todas', async () => {
+      const shop = await openShop(false, 100);
+      const events = [
+        await createNote(shop, 5),
+        await createNote(shop, 5),
+        await createNote(shop, 5),
+      ];
+      await settleAll(shop, events);
+      expect(await balance(shop)).toEqual({ fisico: 85, reservado: 0, disponible: 85 });
+    });
+
+    it('con los productos en orden cruzado no se bloquean entre sí ni con una venta', async () => {
+      const shop = await openShop(false, 100);
+      const second = await db.products.create({
+        data: {
+          store_id: shop.storeId,
+          name: `Otro ${run}-${sequence}`,
+          slug: `otro-sv-${run}-${sequence}`,
+          base_price: 1000,
+          track_inventory: true,
+          stock_levels: {
+            create: {
+              location_id: shop.locationId,
+              quantity_on_hand: 100,
+              quantity_available: 100,
+            },
+          },
+        },
+      });
+      const pair = [shop.productId, second.id];
+      const events: any[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        events.push(await createNote(shop, 5, undefined, i % 2 ? pair : [...pair].reverse()));
+      }
+      const take = (tx: any, product_id: number) =>
+        stock.updateStock(
+          {
+            product_id,
+            location_id: shop.locationId,
+            quantity_change: -1,
+            movement_type: 'sale',
+            user_id: userId,
+          },
+          tx,
+        );
+      // La venta tiene un producto tomado y pide el otro mientras salen las remisiones.
+      const sale = asStaff(shop, () =>
+        prisma.$transaction(async (tx: any) => {
+          await take(tx, second.id);
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          await take(tx, shop.productId);
+        }),
+      );
+      await Promise.all([sale, settleAll(shop, events)]);
+      expect(await balance(shop)).toEqual({ fisico: 69, reservado: 0, disponible: 69 });
+      expect(await balance({ ...shop, productId: second.id })).toEqual({
+        fisico: 69, reservado: 0, disponible: 69,
+      });
+    });
+
+    it('venta, remisión, producción, cocina, traslado, ajuste y devolución a la vez suman todas', async () => {
+      const shop = await openShop(true, 100);
+      const order = await placeOrder(shop, 5);
+      const event = await createNote(shop, 5, order.id);
+      const move = (quantity_change: number, movement_type: any) =>
+        stock.updateStock({
+          product_id: shop.productId,
+          location_id: shop.locationId,
+          quantity_change,
+          movement_type,
+          user_id: userId,
+        });
+      await asStaff(shop, () =>
+        Promise.all([
+          dispatchListener.handleDelivered(event),
+          move(-1, 'sale'),
+          move(-2, 'consumption'),
+          move(-3, 'transfer'),
+          move(10, 'production'),
+          move(-4, 'adjustment'),
+          move(6, 'return'),
+        ]),
+      );
+      expect(await balance(shop)).toEqual({ fisico: 101, reservado: 0, disponible: 101 });
+    });
+
+    it('cancelar un pedido por pago vencido no pisa la entrega de otro', async () => {
+      const shop = await openShop(true, 0);
+      const delivered = await placeOrder(shop, 5);
+      const stale = await placeOrder(shop, 3);
+      const job: any = Object.assign(Object.create(PaymentTimeoutCleanupJob.prototype), {
+        prisma: globalPrisma,
+        logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+        eventEmitter: { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) },
+        orderHistory: { record: jest.fn() },
+        orderLineBookings: { cancelOrderBookings: jest.fn().mockResolvedValue({ cancelled: [] }) },
+      });
+      let cancelling: Promise<void> | undefined;
+      await asStaff(shop, () =>
+        db.$transaction(async (tx) => {
+          await commit.commitOrderDelivery(
+            delivered.id,
+            {
+              blockOnInsufficient: false,
+              allowNegativeOnShortfall: true,
+              consumeSerials: false,
+              reason: 'entrega lenta',
+              userId,
+              movementType: 'sale',
+            },
+            tx as any,
+          );
+          cancelling = job.cancelStaleOrder({
+            id: stale.id, order_number: 'X', store_id: shop.storeId,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }),
+      );
+      await cancelling;
+      expect(await balance(shop)).toEqual({ fisico: -5, reservado: 0, disponible: -5 });
+    });
+
+    it('una reserva que ya se entregó no se devuelve otra vez al vencer', async () => {
+      const shop = await openShop(true, 10);
+      const order = await placeOrder(shop, 5);
+      const reservation = await db.stock_reservations.findFirstOrThrow({
+        where: { reserved_for_type: 'order', reserved_for_id: order.id },
+      });
+      await deliver(shop, order, 'con remisión');
+      const job: any = Object.assign(Object.create(PaymentTimeoutCleanupJob.prototype), {
+        prisma: globalPrisma,
+      });
+      await job.expireReservation(reservation);
+      expect(await balance(shop)).toEqual({ fisico: 5, reservado: 0, disponible: 5 });
+    });
+  });
+
+  describe('bajar la cantidad de un combo desde el editor de la orden', () => {
+    const editor: any = new OrderItemChangesService(
+      prisma,
+      // Totales, cocina y estado del pedido son de otro spec.
+      Object.assign(Object.create(orderFlow), {
+        recalcOrderTotalsFromActiveLinesInTx: async () => undefined,
+        syncOrderDeliveryAfterItemChange: async () => undefined,
+        runOrderItemCancelEffectsAfterCommit: async () => undefined,
+        getOrder: async (id: number) => ({ id }),
+      }),
+      Object.assign(Object.create(OrdersService.prototype), {
+        assertTableOrderEditable: async () => undefined,
+        assertSaleVatAllowed: async () => undefined,
+        findOne: async (id: number) => ({ id }),
+      }),
+      { emitDeliveryTicketsAfterCommit: async () => undefined } as any,
+      stock, validator, allocator,
+      { pushOrderEvent: jest.fn() } as any,
+      { logCustom: async () => undefined } as any,
+      { quoteDiscounts: async () => ({ total_discount: 0, order_promotions_snapshot: [] }) } as any,
+      {} as any, {} as any,
+    );
+
+    it('devuelve los productos que sobran y conserva los de la otra línea', async () => {
+      const shop = await openShop(false, 20);
+      const combo = await db.products.create({
+        data: {
+          store_id: shop.storeId,
+          name: `Combo ${run}-${sequence}`,
+          slug: `combo-editor-sv-${run}-${sequence}`,
+          base_price: 1000,
+          track_inventory: false,
+          is_combo: true,
+        },
+      });
+      await db.recipes.create({
+        data: {
+          store_id: shop.storeId,
+          product_id: combo.id,
+          yield_quantity: 1,
+          yield_unit: 'unidad',
+          is_active: true,
+          items: { create: [{ component_product_id: shop.productId, quantity: 2 }] },
+        },
+      });
+      const order = await placeOrder(shop, 3);
+      const line = await db.order_items.create({
+        data: {
+          order_id: order.id,
+          product_id: combo.id,
+          product_name: 'Combo',
+          quantity: 3,
+          unit_price: 1000,
+          total_price: 3000,
+        },
+      });
+      await cancel(shop, order);
+      await reactivate(shop, order);
+      await db.orders.update({ where: { id: order.id }, data: { state: 'created' } });
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 9, disponible: 11 });
+
+      const change = (quantity: number) =>
+        asStaff(shop, async () => {
+          const dto: any = { update: [{ order_item_id: line.id, quantity }] };
+          const preview = await editor.preview(order.id, dto);
+          await editor.apply(order.id, { ...dto, expected_version: preview.version });
+          return preview.lines[0];
+        });
+
+      expect(await change(1)).toMatchObject({ action: 'decrease', stock_effect: 'release' });
+      expect(await balance(shop)).toEqual({ fisico: 20, reservado: 5, disponible: 15 });
+    });
+  });
+
+  it('la consulta de detección encuentra el descuadre y nada más', async () => {
+    const shop = await openShop(true, 0);
+    await deliver(shop, await placeOrder(shop, 5), 'con remisión');
+    const sql = readFileSync(
+      join(__dirname, '../../../../../../scripts/detect-oversell-available-mismatch.sql'),
+      'utf8',
+    );
+    const query = sql.slice(sql.indexOf('WITH activas'), sql.indexOf('ROLLBACK;', sql.indexOf('WITH activas'))).trim().replace(/;$/, '');
+    const found = async () =>
+      ((await db.$queryRawUnsafe(query)) as any[]).filter((row) => row.producto_id === shop.productId);
+    expect(await found()).toEqual([]);
+    await db.stock_levels.updateMany({
+      where: { product_id: shop.productId },
+      data: { quantity_available: 2 },
+    });
+    expect(await found()).toEqual([
+      expect.objectContaining({ disponible_correcto: -5, unidades_de_mas: 7 }),
+    ]);
   });
 
   describe('sobreventa apagada: nada cambia', () => {

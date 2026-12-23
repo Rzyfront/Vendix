@@ -16,6 +16,7 @@ import type { StoreSettings } from '../../../settings/interfaces/store-settings.
 import { resolveStockLevelRowLowStockThreshold } from '../helpers/low-stock-threshold.helper';
 import { sellableLocationsWhere } from '../helpers/pos-stock-scope.helper';
 import { syncDenormalizedProductStock } from '../helpers/sync-product-stock.helper';
+import { lockActiveReservations, lockStockLevel } from '../helpers/stock-lock.helper';
 import { CostingService } from './costing.service';
 import {
   CostingMethodResolverService,
@@ -187,9 +188,16 @@ export class StockLevelManager {
       return this.executeStockUpdate(tx, params);
     }
 
-    return await this.prisma.$transaction(async (prisma) => {
-      return this.executeStockUpdate(prisma, params);
-    });
+    // QUI-1365 — los avisos salen después de confirmar, nunca con la fila tomada.
+    const afterCommit: Array<() => void> = [];
+    const result = await this.prisma.$transaction(async (prisma) =>
+      this.executeStockUpdate(prisma, {
+        ...params,
+        afterCommit: params.afterCommit ?? afterCommit,
+      }),
+    );
+    for (const publish of afterCommit) publish();
+    return result;
   }
 
   private async executeStockUpdate(
@@ -232,12 +240,29 @@ export class StockLevelManager {
     }
 
     // 1. Obtener o crear stock level
-    const stock_level = await this.getOrCreateStockLevel(
+    await this.getOrCreateStockLevel(
       prisma,
       params.product_id,
       params.variant_id,
       params.location_id,
     );
+    // QUI-1365 — el saldo se reescribe completo: se lee con la fila bloqueada,
+    // o dos salidas simultáneas descuentan una sola.
+    await lockStockLevel(prisma, {
+      product_id: params.product_id,
+      product_variant_id: params.variant_id,
+      location_id: params.location_id,
+    });
+    const stock_level = await prisma.stock_levels.findFirst({
+      where: {
+        product_id: params.product_id,
+        product_variant_id: params.variant_id || null,
+        location_id: params.location_id,
+      },
+    });
+    if (!stock_level) {
+      throw new VendixHttpException(ErrorCodes.INV_FIND_001);
+    }
 
     // 2. Validar stock disponible si es necesario
     if (
@@ -265,18 +290,7 @@ export class StockLevelManager {
     }
 
     // 4. Actualizar stock levels usando scoped client
-    const existing_stock_level = await prisma.stock_levels.findFirst({
-      where: {
-        product_id: params.product_id,
-        product_variant_id: params.variant_id || null,
-        location_id: params.location_id,
-      },
-    });
-
-    if (!existing_stock_level) {
-      throw new VendixHttpException(ErrorCodes.INV_FIND_001);
-    }
-
+    //
     // RECORTE A CERO — red residual, NO la política de sobreventa.
     //
     // La sobreventa se bloquea AGUAS ARRIBA, y con mensaje al usuario:
@@ -339,7 +353,7 @@ export class StockLevelManager {
       //       no deben tocar el costo (rama else-if ya excluye ese caso).
       //   (b) NUNCA clobberear un cost_per_unit ya válido (>0) existente.
       //   (c) Solo sembrar si hay un cost_price > 0 disponible.
-      const currentCost = Number(existing_stock_level.cost_per_unit) || 0;
+      const currentCost = Number(stock_level.cost_per_unit) || 0;
       if (currentCost <= 0) {
         let seedCost = 0;
         if (params.variant_id) {
@@ -360,7 +374,7 @@ export class StockLevelManager {
       }
     }
 
-    let updated_stock: typeof existing_stock_level;
+    let updated_stock: typeof stock_level;
     if (params.validate_availability && params.quantity_change < 0) {
       // The earlier availability read is only a helpful fast rejection.
       // Kitchen fire and delivery can race another stock exit, so the write
@@ -370,7 +384,7 @@ export class StockLevelManager {
       const amount = Math.abs(params.quantity_change);
       const claimed = await prisma.stock_levels.updateMany({
         where: {
-          id: existing_stock_level.id,
+          id: stock_level.id,
           quantity_available: { gte: amount },
           quantity_on_hand: { gte: amount },
         },
@@ -385,11 +399,11 @@ export class StockLevelManager {
         throw new ConflictException('Insufficient stock available');
       }
       updated_stock = await prisma.stock_levels.findUnique({
-        where: { id: existing_stock_level.id },
+        where: { id: stock_level.id },
       });
     } else {
       updated_stock = await prisma.stock_levels.update({
-        where: { id: existing_stock_level.id },
+        where: { id: stock_level.id },
         data: stockUpdateData,
       });
     }
@@ -476,7 +490,7 @@ export class StockLevelManager {
     );
     const low_threshold = resolveStockLevelRowLowStockThreshold(
       settings,
-      existing_stock_level,
+      stock_level,
       productForTracking,
     );
     if (
@@ -1050,7 +1064,9 @@ export class StockLevelManager {
     tx?: any,
   ): Promise<void> {
     const execute = async (prisma: any) => {
-      // 1. Obtener reservas activas
+      // 1. Obtener reservas activas (bloqueadas: otro cierre del mismo
+      // documento no puede volver a contarlas)
+      await lockActiveReservations(prisma, reserved_for_type, reserved_for_id);
       const reservations = await prisma.stock_reservations.findMany({
         where: {
           product_id: product_id,
@@ -1083,6 +1099,11 @@ export class StockLevelManager {
       });
 
       // 3. Actualizar stock level (use findFirst for nullable variant_id in composite key)
+      await lockStockLevel(prisma, {
+        product_id,
+        product_variant_id: variant_id,
+        location_id,
+      });
       const stock_level = await prisma.stock_levels.findFirst({
         where: {
           product_id: product_id,
@@ -1191,7 +1212,9 @@ export class StockLevelManager {
     options: { decrementOnHand?: boolean } = {},
   ): Promise<void> {
     const execute = async (prisma: any) => {
-      // 1. Buscar todas las reservas activas para esta referencia
+      // 1. Buscar todas las reservas activas para esta referencia (bloqueadas:
+      // una entrega y una cancelación a la vez no pueden soltarlas dos veces)
+      await lockActiveReservations(prisma, reserved_for_type, reserved_for_id);
       const reservations = await prisma.stock_reservations.findMany({
         where: {
           reserved_for_type,
@@ -1243,24 +1266,16 @@ export class StockLevelManager {
       const syncedProducts = new Set<string>();
 
       for (const group of groups.values()) {
-        const candidate = await prisma.stock_levels.findFirst({
+        // QUI-1365 — el saldo se reescribe completo: sin bloquear la fila antes
+        // de leerlo, otro pedido que se entrega a la vez quedaba pisado.
+        await lockStockLevel(prisma, group);
+        const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id: group.product_id,
             product_variant_id: group.product_variant_id,
             location_id: group.location_id,
           },
-          select: { id: true },
         });
-        // QUI-1365 — el saldo se reescribe completo: sin bloquear la fila antes
-        // de leerlo, otro pedido que se entrega a la vez quedaba pisado.
-        if (candidate) {
-          await prisma.$queryRaw`
-            SELECT id FROM stock_levels WHERE id = ${candidate.id} FOR UPDATE
-          `;
-        }
-        const stock_level = candidate
-          ? await prisma.stock_levels.findFirst({ where: { id: candidate.id } })
-          : null;
 
         if (stock_level) {
           const newReserved = Math.max(
@@ -1574,6 +1589,7 @@ export class StockLevelManager {
       }
 
       for (const group of groups.values()) {
+        await lockStockLevel(prisma, { product_id, ...group });
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id,
@@ -1757,6 +1773,7 @@ export class StockLevelManager {
       const syncedProducts = new Set<string>();
 
       for (const group of groups.values()) {
+        await lockStockLevel(prisma, group);
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id: group.product_id,

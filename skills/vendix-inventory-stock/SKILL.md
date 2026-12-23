@@ -46,6 +46,7 @@ Use `StockLevelManager` for stock writes. Do not update `stock_levels`, `product
 - Skips stock operations for products with `track_inventory = false` and returns null stock/transaction values.
 - Uses `getOrCreateStockLevel()` for missing location rows.
 - Validates availability only when requested.
+- Reads the balance with the row locked (`stock-lock.helper.ts`). Any code that computes from `stock_levels` and writes it back must call `lockStockLevel(tx, …)` BEFORE the read (reservations first, then levels); multi-product deliveries use `claimDeliveryRows` + `retryWhileStockBusy`.
 - Creates an `inventory_transactions` record.
 - Creates an `inventory_movements` record only when `create_movement: true`.
 - Calls `syncProductStock()` and emits `stock.updated` / `stock.low` as applicable.
