@@ -8,6 +8,7 @@ import {
   input,
   output,
   signal,
+  untracked,
 } from '@angular/core';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -304,14 +305,19 @@ export class GenerateDispatchWizardComponent {
   readonly showVehicleModal = signal<boolean>(false);
   readonly savingVehicle = signal<boolean>(false);
 
+  private readonly orderId = computed(() => this.order()?.id ?? null);
+
   constructor() {
-    // Reset + hydrate every time the wizard opens.
+    // Reset + hydrate when the wizard opens or the order changes. A live re-read
+    // of the same order keeps the step, quantities and form (QUI-1368).
     effect(() => {
-      if (this.isOpen()) {
+      this.orderId();
+      if (!this.isOpen()) return;
+      untracked(() => {
         this.resetWizard();
         this.hydrateItems();
         this.loadLocations();
-      }
+      });
     });
   }
 

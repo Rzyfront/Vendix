@@ -96,9 +96,9 @@ import {
   Validators,
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { EMPTY, forkJoin, firstValueFrom, Observable, of, Subject } from 'rxjs';
-import { debounceTime, switchMap, finalize, catchError, map } from 'rxjs/operators';
+import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { defer, EMPTY, forkJoin, firstValueFrom, Observable, of, Subject, timer } from 'rxjs';
+import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -2564,16 +2564,21 @@ export class OrderDetailsPageComponent {
   });
 
   /** Mesa con cuenta abierta de esta orden (origen de «Cambiar mesa»). */
-  readonly assignTableSource = computed<Table | null>(() => {
-    const session = this.tableSession();
-    if (!session || session.closed_at) return null;
-    return {
-      id: session.table_id,
-      name: session.table?.name || `Mesa #${session.table_id}`,
-      zone: session.table?.zone ?? null,
-      status: 'occupied',
-    } as Table;
-  });
+  readonly assignTableSource = computed<Table | null>(
+    () => {
+      const session = this.tableSession();
+      if (!session || session.closed_at) return null;
+      return {
+        id: session.table_id,
+        name: session.table?.name || `Mesa #${session.table_id}`,
+        zone: session.table?.zone ?? null,
+        status: 'occupied',
+      } as Table;
+    },
+    // Misma mesa = mismo valor: releer la orden no borra la mesa elegida en la
+    // ventana (QUI-1368).
+    { equal: (a, b) => a?.id === b?.id && a?.name === b?.name && a?.zone === b?.zone },
+  );
 
   onTableAssigned(result: AssignOrderToTableResult): void {
     const tableName = result.table_session?.table?.name;
@@ -4044,78 +4049,33 @@ export class OrderDetailsPageComponent {
     this.loadData();
   }
 
-  /** Montos y cantidades del API (cadenas decimales) como números. */
-  private normalizeOrder(orderData: any): Order {
-    return {
-      ...orderData,
-      grand_total: Number(orderData.grand_total),
-      subtotal_amount: Number(orderData.subtotal_amount),
-      tax_amount: Number(orderData.tax_amount),
-      shipping_cost: Number(orderData.shipping_cost),
-      discount_amount: Number(orderData.discount_amount),
-      tip_amount: Number(orderData.tip_amount ?? 0),
-      total_paid: Number(orderData.total_paid) || 0,
-      remaining_balance: Number(orderData.remaining_balance) || 0,
-      total_with_interest: orderData.total_with_interest
-        ? Number(orderData.total_with_interest)
-        : undefined,
-      interest_rate: orderData.interest_rate
-        ? Number(orderData.interest_rate)
-        : undefined,
-      order_installments: (orderData.order_installments || []).map(
-        (inst: any) => ({
-          ...inst,
-          amount: Number(inst.amount),
-          capital_amount: Number(inst.capital_amount),
-          interest_amount: Number(inst.interest_amount),
-          amount_paid: Number(inst.amount_paid),
-          remaining_balance: Number(inst.remaining_balance),
-        }),
-      ),
-      order_items: (orderData.order_items || []).map((item: any) => ({
-        ...item,
-        unit_price: Number(item.unit_price),
-        total_price: Number(item.total_price),
-        quantity: Number(item.quantity),
-        stock_units_consumed:
-          item.stock_units_consumed != null
-            ? Number(item.stock_units_consumed)
-            : null,
-      })),
-      // Persisted discount snapshots — numeric coercion only,
-      // never recalculated against current promotions/coupons.
-      order_promotions: (orderData.order_promotions || []).map(
-        (op: any) => ({
-          ...op,
-          discount_amount: Number(op.discount_amount || 0),
-        }),
-      ),
-      coupon_uses: (orderData.coupon_uses || []).map((cu: any) => ({
-        ...cu,
-        discount_applied: Number(cu.discount_applied || 0),
-      })),
-    };
-  }
-
   /**
    * QUI-1368 — relee la orden sin tapar la pantalla, para que «Entregar» aparezca
    * cuando la cocina o la Barra marca listo. Varios avisos seguidos hacen una sola
-   * lectura; si otra carga cambió la orden mientras tanto, se vuelve a leer.
+   * lectura; si otra carga cambió la orden mientras tanto, se vuelve a leer. Con
+   * una carga general en curso espera a que termine, y si la lectura falla (la
+   * red recién vuelve) reintenta dos veces.
    */
   private readonly quietRefresh$ = new Subject<void>();
+  private readonly isLoading$ = toObservable(this.isLoading);
 
   private listenQuietRefresh(): void {
     this.quietRefresh$
       .pipe(
         debounceTime(300),
-        switchMap(() => {
-          const before = this.order();
-          if (!this.orderId || !before) return EMPTY;
-          return this.ordersService.getOrderById(this.orderId).pipe(
-            map((order) => ({ order, before })),
+        switchMap(() => this.isLoading$.pipe(filter((loading) => !loading), take(1))),
+        switchMap(() =>
+          defer(() => {
+            const before = this.order();
+            if (!this.orderId || !before) return EMPTY;
+            return this.ordersService
+              .getOrderById(this.orderId)
+              .pipe(map((order) => ({ order, before })));
+          }).pipe(
+            retry({ count: 2, delay: (_, attempt) => timer(attempt * 2000) }),
             catchError(() => EMPTY),
-          );
-        }),
+          ),
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(({ order, before }) => {
@@ -4123,8 +4083,7 @@ export class OrderDetailsPageComponent {
           this.quietRefresh$.next();
           return;
         }
-        const data = (order as any)?.data ?? order;
-        if (data) this.order.set(this.normalizeOrder(data));
+        if (order) this.order.set(this.normalizeOrderPayload(order));
       });
   }
 
@@ -4155,7 +4114,7 @@ export class OrderDetailsPageComponent {
             order && typeof order === 'object' && 'success' in order
               ? ((order as any).data ?? order)
               : order;
-          this.order.set(this.normalizeOrder(orderData));
+          this.order.set(this.normalizeOrderPayload(orderData));
 
           // order-truth-and-invoice-tz plan, Step 7 — `getOrderTimeline`
           // normalizes to `{legacy, events}`. Defensive fallback (bare
@@ -4514,6 +4473,7 @@ export class OrderDetailsPageComponent {
     PAY_MULTI_TENDER_METHOD_NOT_ALLOWED: '',
   };
 
+  /** Montos y cantidades del API (cadenas decimales) como números. */
   private normalizeOrderPayload(raw: any): Order {
     const orderData =
       raw && typeof raw === 'object' && 'success' in raw

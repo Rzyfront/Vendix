@@ -879,26 +879,40 @@ export class OrderCompleteModalComponent {
       Math.round((this.amount() + Number.EPSILON) * 100) ===
         Math.round((this.amountDue() + Number.EPSILON) * 100),
   );
+  /** Lo último que se cargó en el formulario; `null` con la ventana cerrada. */
+  private loaded: { id: number; due: string; needsDelivery: boolean } | null = null;
+
   constructor() {
     effect(() => {
       const order = this.order();
       const open = this.isOpen();
-      if (!open || !order) return;
+      if (!open || !order) {
+        this.loaded = null;
+        return;
+      }
       untracked(() => {
         const methods = this.availablePaymentMethods();
         if (methods.length === 0 && !this.paymentMethodsLoading()) this.loadPaymentMethods();
-        // El cajero debe elegir explícitamente cómo recibió el pago.
-        this.paymentMethodId.set('');
-        this.amount.set(this.amountDue());
-        this.reference.set('');
-        this.carrier.set('');
-        this.trackingNumber.set('');
-        this.shippingNotes.set('');
-        this.deliveredTo.set('');
-        this.deliveryNotes.set('');
-        this.confirmDelivery.set(!this.needsDelivery());
-        this.shippingMethodId.set(Number(order.shipping_method_id ?? 0));
-        this.shippingCost.set(Number(order.shipping_cost ?? 0));
+        const previous = this.loaded?.id === order.id ? this.loaded : null;
+        const due = `${this.balance()}|${Number(order.shipping_cost ?? 0)}`;
+        const needsDelivery = this.needsDelivery();
+        this.loaded = { id: order.id, due, needsDelivery };
+        // Una relectura en vivo de la misma orden conserva lo escrito (QUI-1368);
+        // solo se pone al día lo que cambió de verdad: el saldo y la entrega.
+        if (!previous) {
+          // El cajero debe elegir explícitamente cómo recibió el pago.
+          this.paymentMethodId.set('');
+          this.reference.set('');
+          this.carrier.set('');
+          this.trackingNumber.set('');
+          this.shippingNotes.set('');
+          this.deliveredTo.set('');
+          this.deliveryNotes.set('');
+          this.shippingMethodId.set(Number(order.shipping_method_id ?? 0));
+          this.shippingCost.set(Number(order.shipping_cost ?? 0));
+        }
+        if (previous?.due !== due) this.amount.set(this.amountDue());
+        if (previous?.needsDelivery !== needsDelivery) this.confirmDelivery.set(!needsDelivery);
         if (
           this.needsShippingConfiguration() &&
           this.shippingMethods().length === 0 &&

@@ -1147,6 +1147,8 @@ jobs:
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
+          --include='**/orders/components/order-coupon-section/order-coupon-section.component.spec.ts'
+          --include='**/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'

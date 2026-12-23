@@ -42,7 +42,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
         </span>
 
         <!-- QUI-XXX: lock de estación. Cuando la sesión la abrió otro operador
-             el badge cambia de "desde HH:MM" a "Reclamada por X" y se pinta
+             aparece "Estación reclamada por X — sólo lectura" y se pinta
              la barra en ámbar. El board hace la mutación de tickets en modo
              SOLO LECTURA para este caller hasta que el dueño cierre, expire
              por inactividad (5min) o un admin tome el control. -->

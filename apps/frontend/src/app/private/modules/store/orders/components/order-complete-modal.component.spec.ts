@@ -126,4 +126,71 @@ describe('OrderCompleteModalComponent — retención practicada por el cliente (
       expect(c.isFreeServiceOrder()).toBe(true);
     });
   });
+
+  describe('QUI-1368 — la orden se relee con la ventana abierta', () => {
+    const base = {
+      id: 1, order_number: 'ORD-1', state: 'processing', grand_total: 100000, remaining_balance: 100000,
+      payment_form: '1', delivery_type: 'home_delivery', shipping_method_id: 3, shipping_cost: 0, payments: [],
+      order_items: [{ delivered_at: null }],
+    };
+
+    function open() {
+      const fixture = TestBed.createComponent(OrderCompleteModalComponent);
+      fixture.componentRef.setInput('paymentMethods', [{ id: 9, display_name: 'Efectivo', state: 'enabled' }]);
+      const reread = (over: object = {}) => {
+        fixture.componentRef.setInput('order', { ...base, ...over });
+        fixture.detectChanges();
+      };
+      fixture.componentRef.setInput('isOpen', true);
+      reread();
+      const c = fixture.componentInstance;
+      c.paymentMethodId.set('9');
+      c.reference.set('REF-1');
+      c.carrier.set('Servientrega');
+      c.trackingNumber.set('GUIA-1');
+      c.shippingNotes.set('Portería');
+      c.confirmDelivery.set(true);
+      c.deliveredTo.set('Ana');
+      return { c, reread, fixture };
+    }
+    const typed = (c: OrderCompleteModalComponent) => [
+      c.paymentMethodId(), c.reference(), c.carrier(), c.trackingNumber(), c.shippingNotes(), c.deliveredTo(),
+    ];
+    const kept = ['9', 'REF-1', 'Servientrega', 'GUIA-1', 'Portería', 'Ana'];
+
+    it('conserva lo escrito', () => {
+      const { c, reread } = open();
+      reread();
+      expect(typed(c)).toEqual(kept);
+      expect(c.confirmDelivery()).toBeTrue();
+      expect(c.amount()).toBe(100000);
+    });
+
+    it('si cambió el saldo, el monto se pone al día y lo demás se conserva', () => {
+      const { c, reread } = open();
+      reread({ grand_total: 120000, remaining_balance: 120000 });
+      expect(c.amount()).toBe(120000);
+      expect(typed(c)).toEqual(kept);
+      expect(c.canSubmit()).toBeTrue();
+    });
+
+    it('si vuelve a faltar la entrega, no queda confirmada sola', () => {
+      const { c, reread } = open();
+      reread({ order_items: [{ delivered_at: '2026-12-23T10:00:00Z' }] });
+      reread({ order_items: [{ delivered_at: '2026-12-23T10:00:00Z' }, { delivered_at: null }] });
+      expect(c.confirmDelivery()).toBeFalse();
+    });
+
+    it('otra orden, o cerrar y volver a abrir, empieza en blanco', () => {
+      const { c, reread, fixture } = open();
+      reread({ id: 2 });
+      expect(typed(c)).toEqual(['', '', '', '', '', '']);
+      c.reference.set('REF-2');
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.detectChanges();
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      expect(c.reference()).toBe('');
+    });
+  });
 });

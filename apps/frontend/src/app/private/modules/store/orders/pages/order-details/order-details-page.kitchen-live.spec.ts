@@ -181,4 +181,39 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
     t.paint();
     expect(t.deliver()).toBe('deliverable');
   });
+
+  it('si la lectura falla, reintenta sola aunque no llegue otro aviso', () => {
+    const t = open();
+    t.notify();
+    t.wait()[0].flush('x', { status: 503, statusText: 'error' });
+    expect(t.wait().length).toBe(0);
+    jasmine.clock().tick(2000);
+    const [retry] = t.wait();
+    retry.flush({ success: true, data: order(true) });
+    t.paint();
+    expect(t.deliver()).toBe('deliverable');
+  });
+
+  it('con una carga general en curso espera a que termine y lee una sola vez', () => {
+    const t = open();
+    t.page.isLoading.set(true);
+    t.notify();
+    expect(t.wait().length).toBe(0);
+    expect(t.wait().length).toBe(0);
+    t.page.isLoading.set(false);
+    t.paint();
+    expect(t.wait().length).toBe(1);
+  });
+
+  it('releer la orden no cambia el origen de «Cambiar mesa» si la mesa es la misma', () => {
+    const t = open();
+    const seated = (tableId: number) =>
+      order(false, { table_sessions: [{ table_id: tableId, table: { name: `Mesa ${tableId}`, zone: 'Sala' } }] }) as never;
+    t.page.order.set(seated(4));
+    const before = t.page.assignTableSource();
+    t.page.order.set(seated(4));
+    expect(t.page.assignTableSource()).toBe(before);
+    t.page.order.set(seated(5));
+    expect(t.page.assignTableSource()!.id).toBe(5);
+  });
 });
