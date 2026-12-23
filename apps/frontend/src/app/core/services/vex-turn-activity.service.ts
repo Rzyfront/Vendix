@@ -21,6 +21,10 @@ export interface VexTurnActivity {
   status: VexTurnStatus;
 }
 
+const VEX_ROUTE = '/admin/vex';
+const vexChatRoute = (conversation_id: number) =>
+  `${VEX_ROUTE}/c/${conversation_id}`;
+
 const POLL_MS = 5_000;
 /** A turn just sent takes a moment to appear on the server. */
 const EXPECT_MS = 20_000;
@@ -52,7 +56,8 @@ export class VexTurnActivityService {
   /** Turns to announce when they end: seen working, or left by this page. */
   private readonly awaited = new Map<number, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private active = false;
+  /** Who needs it now: the header of the panel, the Vex window. */
+  private users = 0;
   private generation = 0;
 
   private readonly elsewhere = computed(() =>
@@ -74,24 +79,40 @@ export class VexTurnActivityService {
         : null,
   );
 
+  /**
+   * Where the Vex buttons lead: the chat waiting for the person (an approval
+   * first, then an outcome, then the one still working), or Vex itself.
+   */
+  readonly target = computed(() => {
+    const turns = this.elsewhere();
+    const turn =
+      turns.find((item) => item.status === 'needs_approval') ??
+      turns.find((item) => item.status !== 'running') ??
+      turns[0];
+    return turn ? vexChatRoute(turn.conversation_id) : VEX_ROUTE;
+  });
+
   private readonly onVisible = () => {
     if (document.visibilityState === 'visible') void this.refresh();
   };
 
-  /** Called by the header while the Vex button is available. */
+  /**
+   * Called by the header while the Vex button is available and by the Vex
+   * window, which lives outside that layout. Each `start` needs its `stop`.
+   */
   start(): void {
-    if (this.active) return;
-    this.active = true;
+    if (++this.users > 1) return;
     document.addEventListener('visibilitychange', this.onVisible);
     void this.refresh();
   }
 
   stop(): void {
-    this.active = false;
+    if (this.users === 0 || --this.users > 0) return;
     this.generation++;
     document.removeEventListener('visibilitychange', this.onVisible);
     this.clearTimer();
-    this.awaited.clear();
+    // `awaited` stays: going from Vex to the panel stops one user before the
+    // other starts, and a turn just sent must still be followed.
     this._turns.set([]);
   }
 
@@ -129,17 +150,22 @@ export class VexTurnActivityService {
   /** The person saw how it ended. Best effort: worst case the mark stays. */
   markSeen(conversation_id: number, stream_id?: string | null): void {
     this.awaited.delete(conversation_id);
+    // A list asked before this would bring the mark back.
+    this.generation++;
+    this.clearTimer();
     this.drop(conversation_id);
     void firstValueFrom(
       this.http.post(
         `${this.base}/conversations/${conversation_id}/turn/seen`,
         stream_id ? { stream_id } : {},
       ),
-    ).catch(() => undefined);
+    )
+      .catch(() => undefined)
+      .then(() => this.refresh());
   }
 
   async refresh(): Promise<void> {
-    if (!this.active) return;
+    if (this.users === 0) return;
     this.clearTimer();
     const generation = ++this.generation;
     let failed = false;
@@ -190,7 +216,7 @@ export class VexTurnActivityService {
       action: {
         label: 'Ver',
         onClick: () =>
-          void this.router.navigateByUrl(`/admin/vex/c/${turn.conversation_id}`),
+          void this.router.navigateByUrl(vexChatRoute(turn.conversation_id)),
       },
     });
   }

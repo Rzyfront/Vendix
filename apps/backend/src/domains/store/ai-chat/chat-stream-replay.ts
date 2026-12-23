@@ -156,9 +156,12 @@ export class ChatStreamReplay<T extends Frame> {
     return sequence >= (first ?? session.sequence + 1) - 1;
   }
 
-  /** «Detener» on the process that runs the turn. */
-  stop(streamId: string): void {
-    this.sessions.get(streamId)?.abort.abort();
+  /** «Detener» on the process that runs the turn, only within its conversation. */
+  stop(streamId: string, conversationId: number): void {
+    const session = this.sessions.get(streamId);
+    if (!session) return;
+    const scope = JSON.parse(session.scope) as ChatReplayScope;
+    if (scope.conversation_id === conversationId) session.abort.abort();
   }
 
   async *open(

@@ -34,3 +34,4 @@
 - 23-dic · Segundo hallazgo: tras un reinicio, el arriendo del turno muerto bloqueaba la conversación unos 11 minutos. Se libera con cerca en el siguiente turno.
 - 23-dic · Los lotes esperan 24 h (antes 30 min); pasados 30 min se revalidan al aprobar.
 - 23-dic · Pruebas: specs del cambio en verde (backend y frontend), tipos y plantillas de los archivos tocados sin errores, scripts Lua validados contra Redis real. Sin recorrido en navegador: no había servidor de desarrollo.
+- 23-dic · **Corrección 1 (revisión r1):** la ventana de Vex también sigue a los otros chats (está fuera del layout del encabezado); los botones de Vex abren el chat que espera a la persona; «Detener» durante el arranque descarta el turno; la tarjeta explica si no se aplicó porque los datos cambiaron; un turno cortado por perder el acceso no se anuncia como terminado. Sigue pendiente el recorrido en navegador.

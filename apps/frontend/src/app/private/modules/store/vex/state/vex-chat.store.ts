@@ -590,11 +590,14 @@ export class VexChatStore {
   });
 
   constructor() {
+    // The Vex window has no panel header: it follows the other chats itself.
+    this.activity.start();
     effect(() => this.activity.setOpen(this.activeNumericId()));
     this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       this.activity.setOpen(null);
       this.watchFromOutside();
+      this.activity.stop();
       this.closeStream();
       this.stopAudio();
       this.voice.cancelRecording?.();

@@ -199,7 +199,7 @@ describe('ChatTurnJournalService', () => {
     expect(await journal.read(7, { store_id: 1, user_id: 99 })).toBeNull();
     expect(await journal.read(7, { store_id: 9, user_id: 3 })).toBeNull();
     await journal.forget(7);
-    expect(await journal.stopRequested('s')).toBe(true);
+    expect(await journal.stopRequested(7, 's')).toBe(true);
     expect(await journal.listForUser(scope)).toEqual([]);
     await turn.finish();
   });
@@ -422,6 +422,50 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
     });
   });
 
+  it.each(['the same process', 'the other process'])(
+    '«Detener» from %s while the turn is starting leaves no trace and spends nothing',
+    async (from) => {
+      const world = processes();
+      const blue = world.start();
+      const stopper = from === 'the same process' ? blue : world.start();
+      await inContext(async () => {
+        const id = await ask(blue);
+        // The intent is consumed; the conversation is still being read.
+        const read = blue.getConversation.bind(blue);
+        let resume!: () => void;
+        const held = new Promise<void>((resolve) => (resume = resolve));
+        let reads = 0;
+        jest
+          .spyOn(blue, 'getConversation')
+          .mockImplementation(async (conversationId) => {
+            if (++reads === 2) await held;
+            return read(conversationId);
+          });
+        const frames = collect(blue.sendMessageStream(7, id));
+        await until(() => reads === 2);
+        await stopper.stopTurn(7, id);
+        resume();
+        expect(text(await frames)).toBe('');
+        expect(world.agent).not.toHaveBeenCalled();
+        expect(world.messages).toEqual([]);
+        expect(await blue.listTurns()).toEqual([]);
+        // The conversation is free for the next message.
+        await openAndLeave(blue, await ask(blue));
+        expect(world.agent).toHaveBeenCalledTimes(1);
+        world.release();
+        await until(() => world.messages.length === 2);
+      });
+    },
+  );
+
+  it('a stream id never stops a turn of another conversation', async () => {
+    const redis = new FakeRedis();
+    const journal = redisOf(redis);
+    await journal.markStop(8, 's');
+    expect(await journal.stopRequested(7, 's')).toBe(false);
+    expect(await journal.stopRequested(8, 's')).toBe(true);
+  });
+
   it('refuses a second turn while the first works and leaves no trace of it', async () => {
     const world = processes();
     const blue = world.start();
@@ -481,6 +525,10 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
       world.user.state = 'suspended';
       await until(() => world.messages.length === 2);
       expect(world.messages[1].content).toContain('tu acceso cambió');
+      // Never announced as «Vex terminó».
+      await until(
+        async () => (await blue.listTurns())[0]?.status === 'failed',
+      );
     });
   });
 

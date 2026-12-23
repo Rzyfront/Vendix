@@ -213,6 +213,24 @@ describe('VexBatchCardComponent · continuación automática (QUI-1295)', () => 
     );
   });
 
+  it('si los datos cambiaron mientras esperaba, dice ese motivo y no que venció', () => {
+    const message = 'Los datos cambiaron mientras esto esperaba.';
+    const stale = {
+      ...batch([batchStep(1)], 'expired'),
+      summary: { applied: 0, failed: 0, unknown: 0, skipped: 0, message },
+    } as unknown as VexWriteBatch;
+    const { fixture, toast } = setup({
+      approveResult: { batch: stale, replayed: true },
+    });
+    (fixture.componentInstance as any).approve();
+    fixture.detectChanges();
+    expect(toast.warning).toHaveBeenCalledWith(message);
+    const shown = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(shown.split(message).length).toBe(2);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.expired);
+    expect(shown).not.toContain(VEX_COPY.blocks.write_batch.counts(0, 0, 0));
+  });
+
   it('una tarjeta vencida o replayed informa y no reactiva la continuación', () => {
     const expired = batch([batchStep(1)], 'expired');
     const { fixture, chatStore, toast } = setup({

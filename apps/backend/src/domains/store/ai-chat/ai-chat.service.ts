@@ -1166,6 +1166,10 @@ export class AIChatService {
     if (streamId) {
       if (this.autostarts.get(id)?.streamId === streamId)
         this.cancelAutostart(id);
+      // A turn that is just starting has no record yet: the mark waits for it.
+      const marked = this.turnJournal?.markStop(id, streamId);
+      this.streamReplay.stop(streamId, id);
+      await marked;
       await this.streamIntents.consume(streamId, owner.user_id);
     }
     const record = await this.turnJournal?.read(id, owner);
@@ -1177,7 +1181,7 @@ export class AIChatService {
       return { stopped: false, finished: true };
     // The mark is written first: the turn must end as «stopped», not «failed».
     const waiting = this.turnJournal.requestStop(record);
-    this.streamReplay.stop(record.stream_id);
+    this.streamReplay.stop(record.stream_id, id);
     return { stopped: true, ...(await waiting) };
   }
 
@@ -1438,6 +1442,15 @@ export class AIChatService {
       return;
     }
 
+    // «Detener» llegó mientras arrancaba: se descarta sin rastro ni consumo.
+    if (
+      turn &&
+      (await this.turnJournal?.stopRequested(conversationId, streamId))
+    ) {
+      yield { type: 'done' };
+      return;
+    }
+
     // Un solo turno por conversación, entre pestañas, equipos y procesos. Va
     // antes de guardar el mensaje y de reclamar el lote: el que no entra no
     // deja rastro.
@@ -1530,7 +1543,13 @@ export class AIChatService {
 
     const halt: TurnHalt = {};
     const watch = turn
-      ? this.watchTurn(streamId, this.turnAgentKey(conversation), halt, signal)
+      ? this.watchTurn(
+          conversationId,
+          streamId,
+          this.turnAgentKey(conversation),
+          halt,
+          signal,
+        )
       : null;
     // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
     let narratedBatchId: string | null = null;
@@ -1556,6 +1575,7 @@ export class AIChatService {
       );
     } finally {
       watch?.stop();
+      if (halt.notice) turn?.cutBy(halt.notice);
       // Released whenever the turn did not narrate the batch: it failed before
       // persisting, or it was cut before the model said or proposed anything.
       // A reload or a retry must be able to resume it (QUI-1295).
@@ -1579,6 +1599,7 @@ export class AIChatService {
    * infrastructure failure here leaves the turn running.
    */
   private watchTurn(
+    conversationId: number,
     streamId: string,
     agentKey: string | null,
     halt: TurnHalt,
@@ -1589,7 +1610,7 @@ export class AIChatService {
     let checking = false;
     let baseline: Awaited<ReturnType<AIChatService['currentAccess']>> = null;
     const check = async () => {
-      if (await this.turnJournal?.stopRequested(streamId)) {
+      if (await this.turnJournal?.stopRequested(conversationId, streamId)) {
         abort.abort();
         return;
       }

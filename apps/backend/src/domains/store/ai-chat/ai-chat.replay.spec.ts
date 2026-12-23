@@ -240,7 +240,7 @@ describe('H chat reattachment revalidates current access before transport lookup
       expect(prisma.ai_messages.create).toHaveBeenCalledTimes(1);
       (
         service as unknown as { streamReplay: ChatStreamReplay<never> }
-      ).streamReplay.stop('opaque');
+      ).streamReplay.stop('opaque', 7);
       const terminalFrames = await live;
       expect(terminalFrames.at(-1)).toMatchObject({
         type: 'done',

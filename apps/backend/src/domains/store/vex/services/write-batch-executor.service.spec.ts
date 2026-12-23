@@ -241,7 +241,10 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       expect(h.updateMany).toHaveBeenCalledTimes(1);
       expect(h.updateMany.mock.calls[0][0]).toMatchObject({
         where: { id: 'b1', status: 'proposed' },
-        data: { status: 'expired' },
+        data: {
+          status: 'expired',
+          summary: { applied: 0, message: BATCH_STEP_MESSAGES.stale },
+        },
       });
     });
 

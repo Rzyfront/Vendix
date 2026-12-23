@@ -34,6 +34,8 @@ describe('B4/M3 Vex plan store and own cards', () => {
         {
           provide: VexTurnActivityService,
           useValue: {
+            start: () => undefined,
+            stop: () => undefined,
             setOpen: () => undefined,
             watch: () => undefined,
             markSeen: () => undefined,

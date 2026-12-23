@@ -46,6 +46,8 @@ export const BATCH_STEP_MESSAGES = {
     'El cambio guardado no coincide con lo que aprobaste; no se aplicó.',
   confirmation: 'No se pudo autorizar este cambio. Propónlo de nuevo.',
   generic: 'No se pudo aplicar este cambio.',
+  stale:
+    'Los datos cambiaron mientras esto esperaba y no se aplicó nada. Pídele a Vex que lo proponga de nuevo.',
 } as const;
 
 /** Dedupe key of the batch's single metering unit (one turn, N4). */
@@ -299,13 +301,21 @@ export class WriteBatchExecutorService {
     steps: WriteBatchStepRecord[],
   ): Promise<void> {
     const now = new Date();
+    const cancelled = steps.map((step) =>
+      step.status === 'pending'
+        ? { ...step, status: 'cancelled' as const }
+        : step,
+    );
     await this.prisma.ai_agent_write_batches.updateMany({
       where: { id: batchId, status: 'proposed' },
       data: {
         status: 'expired',
-        steps: steps.map((step) =>
-          step.status === 'pending' ? { ...step, status: 'cancelled' } : step,
-        ) as any,
+        steps: cancelled as any,
+        // Tells it apart from a card nobody approved in time (no summary).
+        summary: {
+          ...summarizeWriteBatch(cancelled),
+          message: BATCH_STEP_MESSAGES.stale,
+        } as any,
         expires_at: now,
         version: { increment: 1 },
       },

@@ -294,7 +294,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
           }
           @if (show_vex_button()) {
             <a
-              routerLink="/admin/vex"
+              [routerLink]="vex_activity.target()"
               class="relative inline-flex items-center justify-center h-11 w-11 rounded-lg transition-all duration-200 hover:bg-black/5 dark:hover:bg-white/10"
               [attr.aria-label]="vex_activity.label() ? 'Abrir agente Vex. ' + vex_activity.label() : 'Abrir agente Vex'"
               [attr.title]="vex_activity.label() ?? 'Vex'"

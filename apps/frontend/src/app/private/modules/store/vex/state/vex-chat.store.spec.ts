@@ -1,6 +1,11 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
+import { provideHttpClient } from '@angular/common/http';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
@@ -173,6 +178,12 @@ class FakeTurnActivity {
   statuses = new Map<number, string>();
   finishStop: (() => void) | null = null;
   holdStop = false;
+  start(): void {
+    this.calls.push('start');
+  }
+  stop(): void {
+    this.calls.push('leave');
+  }
   setOpen(id: number | null): void {
     this.calls.push(`open:${id}`);
   }
@@ -1115,5 +1126,70 @@ describe('VexChatStore', () => {
       expect(spoken_streams).toEqual([]);
       expect(device_spoken).toEqual(['Subí el precio del café a $5.000.']);
     });
+  });
+});
+
+/** Vex is full screen, outside the panel header: nobody else starts the service. */
+describe('VexChatStore with the real turn activity', () => {
+  it('marks the chat left behind, announces it and stops asking when Vex closes', async () => {
+    jasmine.clock().install();
+    try {
+      const api = new FakeVexApi();
+      api.rows = [conversation(1, 'Ventas', []), conversation(2, 'Stock', [])];
+      const show = jasmine.createSpy('show');
+      TestBed.configureTestingModule({
+        providers: [
+          provideZonelessChangeDetection(),
+          provideHttpClient(),
+          provideHttpClientTesting(),
+          VexChatStore,
+          { provide: VexApiService, useValue: api },
+          {
+            provide: VexiVoicePipelineService,
+            useValue: { interrupt: () => undefined },
+          },
+          {
+            provide: VexiVoiceSafetyService,
+            useValue: { invalidate: () => undefined },
+          },
+          { provide: VexiApiService, useValue: {} },
+          { provide: ToastService, useValue: { show } },
+        ],
+      });
+      const http = TestBed.inject(HttpTestingController);
+      const store = TestBed.inject(VexChatStore);
+      const activity = TestBed.inject(VexTurnActivityService);
+      const asked = () => http.match((r) => r.url.endsWith('/ai-chat/turns'));
+      const answer = async (status: string) => {
+        const requests = asked().filter((request) => !request.cancelled);
+        expect(requests.length).toBeGreaterThan(0);
+        requests.at(-1)!.flush({
+          data: [{ conversation_id: 1, title: 'Ventas', stream_id: 's', status }],
+        });
+        await settle();
+      };
+      await settle();
+      store.selectConversation('1');
+      await settle();
+      store.sendMessage('Revisa mis ventas');
+      await settle();
+      store.selectConversation('2');
+      TestBed.tick();
+      await answer('running');
+      expect(activity.statusOf(1)).toBe('running');
+
+      jasmine.clock().tick(5_000);
+      await answer('needs_approval');
+      expect(activity.statusOf(1)).toBe('needs_approval');
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(show.calls.mostRecent().args[0].title).toBe(
+        'Vex necesita tu aprobación',
+      );
+
+      TestBed.resetTestingModule();
+      expect(activity.label()).toBeNull();
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 });

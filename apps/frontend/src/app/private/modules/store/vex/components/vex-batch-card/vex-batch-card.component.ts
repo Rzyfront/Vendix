@@ -206,7 +206,7 @@ interface StepGroup {
               {{ copy.progress(done_count(), run_total()) }}
             </p>
           }
-          @if (b.summary && !is_proposed() && b.status !== 'executing') {
+          @if (b.summary && !is_proposed() && b.status !== 'executing' && b.status !== 'expired') {
             <p class="text-sm font-semibold text-text-primary m-0">
               {{ b.summary.message }}
             </p>
@@ -226,7 +226,7 @@ interface StepGroup {
             </p>
           } @else if (b.status === 'expired') {
             <p class="text-sm text-text-secondary m-0" role="note">
-              {{ copy.expired }}
+              {{ b.summary?.message || copy.expired }}
             </p>
           } @else if (b.status === 'unknown_effect') {
             <p class="text-xs text-error m-0" role="alert">
@@ -628,7 +628,7 @@ export class VexBatchCardComponent {
 
   private informReplayed(batch: VexWriteBatch): void {
     if (batch.status === 'expired') {
-      this.toast.warning?.(this.copy.expired);
+      this.toast.warning?.(batch.summary?.message || this.copy.expired);
     } else if (batch.status === 'rejected') {
       this.toast.info?.(this.copy.rejected);
     } else if (batch.summary?.message) {

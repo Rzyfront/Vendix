@@ -50,6 +50,7 @@ describe('VexTurnActivityService', () => {
   });
   afterEach(() => {
     service.stop();
+    service.stop();
     jasmine.clock().uninstall();
   });
 
@@ -112,6 +113,64 @@ describe('VexTurnActivityService', () => {
     service.markSeen(7, 's');
     http.expectOne((r) => r.url.endsWith('/conversations/7/turn/seen')).flush({});
     service.setOpen(null);
+    expect(service.label()).toBeNull();
+  });
+
+  it('stays on while someone still needs it, whoever leaves first', async () => {
+    service.start(); // Panel header.
+    await answer(turn('running'));
+    service.start(); // Vex window.
+    idle();
+    service.stop();
+    expect(service.label()).toBe('Vex está trabajando');
+    jasmine.clock().tick(5_000);
+    await answer(turn('running'));
+    service.stop();
+    expect(service.label()).toBeNull();
+    jasmine.clock().tick(60_000);
+    idle();
+  });
+
+  it('going from Vex to the panel still announces a turn that had just been sent', async () => {
+    service.start();
+    await answer();
+    service.watch(7);
+    service.stop();
+    http.match((r) => r.url.endsWith('/ai-chat/turns'));
+    service.start();
+    await answer(turn('done'));
+    expect(toast.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Vex button leads to the approval, then the outcome, then the work, then Vex', async () => {
+    const running = turn('running', 1);
+    const done = turn('done', 2);
+    const approval = turn('needs_approval', 3);
+    service.start();
+    await answer();
+    expect(service.target()).toBe('/admin/vex');
+    for (const [turns, id] of [
+      [[running], 1],
+      [[running, done], 2],
+      [[running, done, approval], 3],
+    ] as const) {
+      void service.refresh();
+      await answer(...turns);
+      expect(service.target()).toBe(`/admin/vex/c/${id}`);
+    }
+  });
+
+  it('a list asked before the person saw the answer does not bring the mark back', async () => {
+    service.start();
+    await answer(turn('done'));
+    void service.refresh();
+    const [late] = http.match((r) => r.url.endsWith('/ai-chat/turns'));
+    service.markSeen(7, 's');
+    late.flush({ data: [turn('done')] });
+    http.expectOne((r) => r.url.endsWith('/conversations/7/turn/seen')).flush({});
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(service.label()).toBeNull();
+    await answer();
     expect(service.label()).toBeNull();
   });
 });

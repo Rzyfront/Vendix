@@ -133,6 +133,8 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
         {
           provide: VexTurnActivityService,
           useValue: {
+            start: () => undefined,
+            stop: () => undefined,
             setOpen: () => undefined,
             watch: () => undefined,
             markSeen: () => undefined,

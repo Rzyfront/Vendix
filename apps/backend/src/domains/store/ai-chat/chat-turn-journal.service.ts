@@ -114,7 +114,11 @@ const recordKey = (conversationId: number) => `vex:turn:conv:${conversationId}`;
 const aliveKey = (conversationId: number) => `vex:turn:alive:${conversationId}`;
 const framesKey = (streamId: string) => `vex:turn:frames:${streamId}`;
 const STOP_PREFIX = 'vex:turn:stop:';
-const stopKey = (streamId: string) => `${STOP_PREFIX}${streamId}`;
+/** Bound to its conversation: a stream id never stops a turn of another one. */
+const stopPrefix = (conversationId: number) =>
+  `${STOP_PREFIX}${conversationId}:`;
+const stopKey = (conversationId: number, streamId: string) =>
+  `${stopPrefix(conversationId)}${streamId}`;
 const userKey = (storeId: number, userId: number) =>
   `vex:turn:user:${storeId}:${userId}`;
 
@@ -194,19 +198,32 @@ export class ChatTurnJournalService {
   async isBusy(conversationId: number): Promise<boolean> {
     try {
       const owner = await this.redis.get(aliveKey(conversationId));
-      return !!owner && (await this.redis.exists(stopKey(owner))) === 0;
+      return !!owner && (await this.redis.exists(stopKey(conversationId, owner))) === 0;
     } catch (error) {
       this.warn('isBusy', error);
       return false;
     }
   }
 
-  async stopRequested(streamId: string): Promise<boolean> {
+  async stopRequested(
+    conversationId: number,
+    streamId: string,
+  ): Promise<boolean> {
     try {
-      return (await this.redis.exists(stopKey(streamId))) === 1;
+      return (await this.redis.exists(stopKey(conversationId, streamId))) === 1;
     } catch {
       return false;
     }
+  }
+
+  /** Leaves the «Detener» mark, even for a turn that has not started yet. */
+  async markStop(conversationId: number, streamId: string): Promise<void> {
+    await this.redis.set(
+      stopKey(conversationId, streamId),
+      '1',
+      'EX',
+      STOP_TTL_SECONDS,
+    );
   }
 
   /**
@@ -214,12 +231,7 @@ export class ChatTurnJournalService {
    * within a second. Waits a moment for it to save what it had.
    */
   async requestStop(record: ChatTurnRecord): Promise<{ finished: boolean }> {
-    await this.redis.set(
-      stopKey(record.stream_id),
-      '1',
-      'EX',
-      STOP_TTL_SECONDS,
-    );
+    await this.markStop(record.conversation_id, record.stream_id);
     const deadline = Date.now() + STOP_WAIT_MS;
     while (Date.now() < deadline) {
       const owner = await this.redis.get(aliveKey(record.conversation_id));
@@ -276,8 +288,7 @@ export class ChatTurnJournalService {
         this.redis.get(recordKey(conversationId)),
         this.redis.get(aliveKey(conversationId)),
       ]);
-      if (owner)
-        await this.redis.set(stopKey(owner), '1', 'EX', STOP_TTL_SECONDS);
+      if (owner) await this.markStop(conversationId, owner);
       const record = raw ? (JSON.parse(raw) as ChatTurnRecord) : null;
       if (!record) return;
       await this.redis.del(
@@ -393,6 +404,7 @@ export class ChatTurnHandle {
   private beatTimer?: ReturnType<typeof setInterval>;
   private readExecutor?: () => ChatTurnRecord['executor'];
   private needsApproval = false;
+  private cut?: string;
   private terminal?: { type: string; error?: string; error_code?: string };
   /** Executor left behind by a previous turn whose process died. */
   orphan?: ChatTurnRecord['executor'];
@@ -416,7 +428,7 @@ export class ChatTurnHandle {
         aliveKey(conversation_id),
         stream_id,
         TURN_ALIVE_SECONDS,
-        STOP_PREFIX,
+        stopPrefix(conversation_id),
       );
       if (Number(claimed) !== 1) return false;
       this.active = true;
@@ -497,6 +509,11 @@ export class ChatTurnHandle {
     this.schedule();
   }
 
+  /** The turn was cut for this reason: it did not finish, even if it closes well. */
+  cutBy(reason: string): void {
+    this.cut = reason;
+  }
+
   /** Writes the outcome and frees the conversation. Never throws. */
   async finish(): Promise<void> {
     if (this.beatTimer) clearInterval(this.beatTimer);
@@ -506,16 +523,18 @@ export class ChatTurnHandle {
     const { conversation_id, stream_id } = this.record;
     try {
       await this.flush();
-      const stopped = (await this.redis.exists(stopKey(stream_id))) === 1;
+      const stopped =
+        (await this.redis.exists(stopKey(conversation_id, stream_id))) === 1;
       this.record.status = stopped
         ? 'stopped'
-        : this.terminal?.type !== 'done'
+        : this.cut || this.terminal?.type !== 'done'
           ? 'failed'
           : this.needsApproval
             ? 'needs_approval'
             : 'done';
       if (this.record.status === 'failed') {
-        this.record.error = this.terminal?.error ?? TURN_FAILED_MESSAGE;
+        this.record.error =
+          this.cut ?? this.terminal?.error ?? TURN_FAILED_MESSAGE;
         this.record.error_code = this.terminal?.error_code;
       }
       this.record.finished_at = new Date().toISOString();
