@@ -1922,7 +1922,7 @@ export class OrderFlowService {
    * deducted) cannot take the reservation of a sibling line. Call it before the
    * line is rewritten; `unitsAfter` is 0 when the whole line goes.
    */
-  private async releaseComboLineReservationsInTx(
+  async releaseComboLineReservationsInTx(
     tx: any,
     params: {
       storeId: number;
@@ -11474,7 +11474,9 @@ export class OrderFlowService {
       if (missing.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.ORD_VALIDATE_001,
-          `Cannot reactivate order: insufficient stock for ${missing.length} product(s)`,
+          `No se puede reactivar el pedido: faltan unidades de ${missing
+            .map((m) => `${m.product_name} (necesita ${m.required}, hay ${m.available})`)
+            .join(', ')}.`,
           { missing },
         );
       }

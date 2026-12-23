@@ -211,7 +211,10 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
 
     await expect(
       service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any),
-    ).rejects.toMatchObject({ errorCode: 'ORD_VALIDATE_001' });
+    ).rejects.toMatchObject({
+      errorCode: 'ORD_VALIDATE_001',
+      message: 'No se puede reactivar el pedido: faltan unidades de Pollo (necesita 2, hay 0).',
+    });
     expect(stock.reserveStock).not.toHaveBeenCalled();
   });
 
