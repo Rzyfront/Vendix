@@ -98,6 +98,26 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1311: una orden que quedó sin ítems activos no se cierra
+            // sola; la tienda decide entre cancelarla y modificarla. Espejo de
+            // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un
+            // `every` diera por cerrada una línea vigente.
+            {
+              OR: [
+                { order_items: { none: {} } },
+                {
+                  order_items: {
+                    some: {
+                      cancelled_at: null,
+                      OR: [
+                        { refunded_qty: null },
+                        { refunded_qty: { lt: this.prisma.order_items.fields.quantity } },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de

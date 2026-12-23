@@ -10,6 +10,7 @@ import {
   buildRefundCoverageLedger,
   REFUND_LEDGER_STATES,
 } from './refund-calculation.service';
+import { awaitsGatewayConfirmation } from '../../../payments/utils/gateway-refund-claim.util';
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 7 — cobertura refund↔NC por línea.
@@ -223,6 +224,7 @@ export class RefundCoverageService {
         select: {
           id: true,
           state: true,
+          gateway_response: true,
           shipping_refund: true,
           refund_items: {
             select: {
@@ -535,6 +537,7 @@ export class RefundCoverageService {
    * ÚNICO cálculo de «reembolso pendiente de NC» (lo consumen el banner y
    * la sugerencia por reembolso del detalle de la orden).
    *
+   * - Reembolso que la pasarela todavía no confirma → aún no se pide su NC.
    * - Factura totalmente acreditada por NC vigentes → nada pendiente.
    * - Reembolso con NC ligada (`invoices.refund_id`) viva — mismo criterio
    *   que `resolveRefundLink` usa para impedir una segunda NC — o que ya
@@ -551,6 +554,7 @@ export class RefundCoverageService {
     refunds: Array<{
       id: number;
       state: string;
+      gateway_response?: unknown;
       shipping_refund: Prisma.Decimal | null;
       refund_items: Array<{
         id: number;
@@ -561,8 +565,10 @@ export class RefundCoverageService {
     fiscal: FiscalCredit | null,
   ): Promise<PendingRefund[]> {
     if (fiscal?.fully_credited) return [];
-    const suggestible = refunds.filter((r) =>
-      (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state),
+    const suggestible = refunds.filter(
+      (r) =>
+        (NC_SUGGESTIBLE_STATES as readonly string[]).includes(r.state) &&
+        !awaitsGatewayConfirmation(r),
     );
     if (suggestible.length === 0) return [];
 

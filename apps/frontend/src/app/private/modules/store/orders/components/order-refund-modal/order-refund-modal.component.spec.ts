@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import {
   OrderRefundModalComponent,
   parseCustomTipInput,
@@ -202,6 +202,46 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       expect(component.canSubmit()).toBeTrue();
     });
 
+    it('QUI-1359: al cambiar entre «Pago original» y otro método, el total por Wompi se cotiza otra vez', () => {
+      const component = open(1);
+      const quote = (total_refund: number, returns_whole_payment?: boolean) => ({
+        items: [], subtotal_refund: total_refund, tax_refund: 0, shipping_refund: 0, total_refund,
+        is_full_refund: true, already_refunded: 0, max_refundable: 18000, returns_whole_payment,
+      } as RefundCalculationResult);
+      component.refundMethod.set('original_payment');
+      component.preview.set(quote(18000, true));
+      previewRefund.calls.reset();
+      previewRefund.and.returnValue(of(quote(17999.99, true)));
+      component.selectRefundMethod('cash');
+      expect((previewRefund.calls.argsFor(0)[1] as CreateRefundRequest).refund_method).toBe('cash');
+      expect(component.effectiveTotalRefund()).toBe(17999.99);
+      component.selectRefundMethod('bank_transfer');
+      expect(previewRefund).toHaveBeenCalledTimes(1);
+
+      // Una venta sin Wompi vale lo mismo por cualquier método.
+      component.preview.set(quote(18000));
+      component.selectRefundMethod('original_payment');
+      expect(previewRefund).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1359: una cotización que llega tarde no pisa a la última ni al modal ya cerrado', () => {
+      const component = open(1);
+      const quote = (total_refund: number) => ({ items: [], total_refund } as unknown as RefundCalculationResult);
+      const [first, second, third] = [1, 2, 3].map(() => new Subject<RefundCalculationResult>());
+      previewRefund.and.returnValues(first, second, third);
+      component.loadPreview();
+      component.loadPreview();
+      second.next(quote(200));
+      first.next(quote(100));
+      expect(component.preview()?.total_refund).toBe(200);
+      expect(component.isLoadingPreview()).toBeFalse();
+
+      component.loadPreview();
+      component.onModalClosed();
+      third.next(quote(300));
+      expect(component.preview()).toBeNull();
+    });
+
     describe('el paso 3 nunca queda sin salida cuando la cotización rechaza la propina', () => {
       const quote = (over: Partial<RefundCalculationResult> = {}): RefundCalculationResult => ({
         items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
@@ -330,6 +370,109 @@ describe('OrderRefundModalComponent — reusar por defecto y propina (QUI-1300)'
       } finally {
         jasmine.clock().uninstall();
       }
+    });
+
+    describe('QUI-1359 — respuesta de la pasarela', () => {
+      const submit = (response: Observable<unknown>) => {
+        const component = open(1);
+        component.toggleSelectAll();
+        component.preview.set({
+          items: [], subtotal_refund: 56500, tax_refund: 0, shipping_refund: 0,
+          tip_total: 0, tip_already_refunded: 0, tip_pending: 0,
+          tip_refund: 0, tip_refundable: 0, total_refund: 56500,
+          is_full_refund: false, already_refunded: 0, max_refundable: 124300,
+        });
+        component.reason.set('Producto equivocado');
+        (TestBed.inject(StoreOrdersService) as unknown as { createRefund: jasmine.Spy }).createRefund =
+          jasmine.createSpy('createRefund').and.returnValue(response);
+        const submitted: Array<string | undefined> = [];
+        component.refundSubmitted.subscribe((state) => submitted.push(state));
+        const stale = jasmine.createSpy('orderStale');
+        component.orderStale.subscribe(stale);
+        component.submitRefund();
+        return { component, submitted, stale };
+      };
+
+      it('avisa a la orden que la devolución quedó en proceso', () => {
+        const { submitted, stale } = submit(of({ state: 'processing' }));
+        expect(submitted).toEqual(['processing']);
+        expect(stale).not.toHaveBeenCalled();
+      });
+
+      it('avisa a la orden que el dinero salió pero los productos no volvieron', () => {
+        const { submitted } = submit(
+          of({ state: 'completed', gateway_response: { stock_pending: true } }),
+        );
+        expect(submitted).toEqual(['stock_pending']);
+      });
+
+      it('un rechazo deja el modal abierto con el motivo para reintentar', () => {
+        const { component, submitted } = submit(
+          throwError(() => new Error('La pasarela no aceptó la devolución. El pago sigue vigente.')),
+        );
+        expect(submitted).toEqual([]);
+        expect(component.submitError()).toContain('El pago sigue vigente');
+        expect(component.canSubmit()).toBeTrue();
+      });
+
+      it('avisa antes de enviar que «Pago original» solo devuelve el pago completo', () => {
+        const { component } = submit(throwError(() => new Error('x')));
+        component.preview.update((preview) => ({
+          ...preview!,
+          original_payment_block: { code: 'REFUND_GATEWAY_FULL_ONLY_001', message: 'Solo completa' },
+        }));
+
+        component.refundMethod.set('original_payment');
+        expect(component.originalPaymentWarning()).toContain('solo sirve para devolver el pago completo');
+        expect(component.canSubmit()).toBeFalse();
+
+        // Con otro método no estorba.
+        component.refundMethod.set('cash');
+        expect(component.originalPaymentWarning()).toBeNull();
+        expect(component.canSubmit()).toBeTrue();
+      });
+
+      it('si Wompi ya anuló un pago, por otro medio no deja enviar sin confirmarlo', () => {
+        const { component } = submit(throwError(() => new Error('x')));
+        component.preview.update((preview) => ({
+          ...preview!, voided_payment: { amount: 56500, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Ya devuelto' },
+        }));
+        component.selectRefundMethod('original_payment');
+        expect(component.voidedPaymentWarning()).toBeNull();
+        expect(component.canSubmit()).toBeTrue();
+
+        component.selectRefundMethod('cash');
+        expect(component.voidedPaymentWarning()?.amount).toBe(56500);
+        expect(component.canSubmit()).toBeFalse();
+        expect(component['buildDto']().confirm_voided_payment).toBeUndefined();
+        component.voidedPaymentConfirmed.set(true);
+        expect(component.canSubmit()).toBeTrue();
+        expect(component['buildDto']().confirm_voided_payment).toBeTrue();
+
+        // Cambiar de método exige confirmarlo otra vez.
+        component.selectRefundMethod('bank_transfer');
+        expect(component.canSubmit()).toBeFalse();
+      });
+
+      it('si el aviso de Wompi llegó después del resumen, vuelve a cotizar para pedir la confirmación', () => {
+        previewRefund.calls.reset();
+        const { component } = submit(
+          throwError(() => Object.assign(new Error('Ya devuelto'), { errorCode: 'REFUND_PAYMENT_VOIDED_001' })),
+        );
+        expect(previewRefund).toHaveBeenCalledTimes(1);
+        expect(component.submitError()).toContain('Ya devuelto');
+      });
+
+      it('tras un error, al cerrar pide recargar la orden una sola vez', () => {
+        const { component, stale } = submit(
+          throwError(() => new Error('No se pudo terminar de registrar en Vendix.')),
+        );
+        // Con el modal abierto no: recargar la orden borraría el motivo.
+        expect(stale).not.toHaveBeenCalled();
+        component.onModalClosed();
+        component.onModalClosed();
+        expect(stale).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('sin propina, la sección no aplica y el pedido no envía campos de propina', () => {
@@ -632,5 +775,48 @@ describe('OrderRefundModalComponent — plantilla real (QUI-1300)', () => {
     input.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(component.customTipError()).toContain('pesos enteros');
+  });
+
+  it('QUI-1359: el resumen muestra el aviso al elegir «Pago original» con una parte de la venta', async () => {
+    const component = await openTipped();
+    previewRefund.and.returnValue(of({
+      items: [], subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      tip_total: 11300, tip_already_refunded: 5000, tip_pending: 6300,
+      tip_refund: 6300, tip_refundable: 6300, total_refund: 6300,
+      is_full_refund: true, already_refunded: 118000, max_refundable: 6300,
+      original_payment_block: { code: 'REFUND_GATEWAY_FULL_ONLY_001', message: 'Solo completa' },
+    } as RefundCalculationResult));
+    component.reason.set('Propina pendiente');
+    component.nextStep();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).not.toContain('solo sirve para devolver el pago completo');
+
+    component.refundMethod.set('original_payment');
+    fixture.detectChanges();
+    expect(text()).toContain('solo sirve para devolver el pago completo');
+  });
+
+  it('QUI-1359: el resumen muestra el pago ya anulado y la casilla para confirmarlo', async () => {
+    const component = await openTipped();
+    previewRefund.and.returnValue(of({
+      items: [], subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      tip_total: 11300, tip_already_refunded: 5000, tip_pending: 6300,
+      tip_refund: 6300, tip_refundable: 6300, total_refund: 6300,
+      is_full_refund: true, already_refunded: 118000, max_refundable: 6300,
+      voided_payment: { amount: 124300, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Puede recibir el dinero dos veces.' },
+    } as RefundCalculationResult));
+    component.reason.set('Propina pendiente');
+    component.refundMethod.set('cash');
+    component.nextStep();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).toContain('Pago ya devuelto por Wompi');
+    expect(component.canSubmit()).toBeFalse();
+    (fixture.nativeElement as HTMLElement).ownerDocument
+      .querySelector<HTMLInputElement>('[data-testid="refund-voided-payment-confirm"]')!.click();
+    expect(component.canSubmit()).toBeTrue();
   });
 });

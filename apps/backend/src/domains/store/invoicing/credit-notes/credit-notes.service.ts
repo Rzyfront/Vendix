@@ -45,6 +45,7 @@ import {
   localDateString,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { awaitsGatewayConfirmation } from '../../payments/utils/gateway-refund-claim.util';
 import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
 import { prorateShippingTaxRefundCents } from '../../shipping/utils/shipping-tax.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
@@ -953,6 +954,11 @@ export class CreditNotesService {
     if (!(REFUND_LEDGER_STATES as readonly string[]).includes(refund.state)) {
       throw new VendixHttpException(ErrorCodes.INVOICING_CALC_001, undefined, {
         refund_id: refund.id, refund_state: refund.state,
+      });
+    }
+    if (awaitsGatewayConfirmation(refund)) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_REFUND_UNCONFIRMED_001, undefined, {
+        refund_id: refund.id,
       });
     }
     if (related_invoice.order_id == null) {

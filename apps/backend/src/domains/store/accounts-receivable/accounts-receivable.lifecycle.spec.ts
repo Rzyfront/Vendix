@@ -35,6 +35,7 @@ function setup() {
       update: jest.fn().mockResolvedValue({ id: 55 }),
     },
     orders: { findFirst: jest.fn().mockResolvedValue(order) },
+    order_items: { findMany: jest.fn().mockResolvedValue([]) },
     order_installments: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     agreement_installments: { findFirst: jest.fn().mockResolvedValue(null) },
     ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
@@ -114,6 +115,30 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
   });
 
+  it('QUI-1311: no recibe un abono de una orden cuyos ítems están todos cancelados', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await expect(service.registerPayment(55, { amount: 20 }, 1)).rejects.toMatchObject({
+      errorCode: 'ORD_EMPTIED_NO_ITEMS_001',
+    });
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    expect(tx.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1311: un pago en línea que ya entró a esa orden sí baja la deuda en Cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.order_items.findMany.mockResolvedValue([{ quantity: 1, refunded_qty: 0, cancelled_at: new Date() }]);
+    await service.registerPayment(55, { amount: 20, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+    expect(tx.accounts_receivable.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ paid_amount: 20, balance: 80 }),
+    }));
+  });
+
   it('rechecks AR after the locks instead of using a stale pre-transaction balance', async () => {
     const { service, tx } = setup();
     lifecycleLock.mockResolvedValue({ id: 42, state: 'processing' });
@@ -152,6 +177,25 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     tx.payments.findFirst.mockResolvedValue({ state: 'cancelled' });
     await expect(service.registerPayment(55, { amount: 40, payment_id: 9 }, 1)).rejects.toThrow('ya fue anulado');
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1361: una venta reembolsada no recibe abonos a mano; el aviso de un pago ya registrado sí baja la cartera', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'refunded' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    await expect(service.registerPayment(55, { amount: 40 }, 1)).rejects.toThrow('reembolsada');
+    expect(tx.ar_payments.create).not.toHaveBeenCalled();
+    tx.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
+    await service.registerPayment(55, { amount: 40, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1361: una cuenta cancelada no se puede castigar: «Reactivar» no le devolvería la deuda', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'cancelled' });
+    tx.accounts_receivable.findFirst.mockResolvedValue({ ...creditAr, balance: 0, cancelled_amount: 100, status: 'cancelled' });
+    await expect(service.writeOff(55, 1)).rejects.toThrow('cuenta cancelada');
     expect(tx.accounts_receivable.update).not.toHaveBeenCalled();
   });
 

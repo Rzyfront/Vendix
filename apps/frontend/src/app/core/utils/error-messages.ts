@@ -353,12 +353,37 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1063 — la orden nace de una reserva de hotel: su ciclo lo manda la reserva.
   ORD_RESERVATION_LOCKED_001:
     'Esta orden pertenece a una reserva de hotel. Gestiónala desde la reserva en Hotelería; no se reactiva desde Órdenes.',
+  // QUI-1361 — solo «Reactivar» devuelve la deuda a Cartera, cuotas y libros.
+  ORD_CREDIT_REACTIVATE_REQUIRED_001:
+    'Esta venta a crédito está cancelada. Para volver a usarla, abre la orden y elige «Reactivar»: así su deuda vuelve también a Cartera y a la contabilidad.',
+  ORD_CREDIT_CLOSED_001:
+    'Esta venta a crédito está cancelada o reembolsada: no se le pueden registrar abonos.',
   ORD_CANCEL_STOCK_COMMITTED_001:
     'Esta orden tiene inventario consumido o evidencia de entrega. No se puede anular: revisa la entrega y tramita una devolución real; si es un caso anterior sin entrega, requiere conciliación de inventario.',
   ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001:
     'Esta orden tiene un pago confirmado que requiere reversión o conciliación. Usa el flujo de reembolso cuando corresponda; anular la orden no devuelve el dinero de la pasarela.',
   ORD_CANCEL_OPEN_TABLE_001:
     'Esta cuenta pertenece a una mesa abierta. Cierra o cobra la cuenta desde Mesas antes de cancelar la orden.',
+  ORD_EMPTIED_REFUND_PENDING_001:
+    'Esta orden tiene una devolución en curso. Termínala antes de cancelar o modificar la orden.',
+  ORD_EMPTIED_MONEY_RETAINED_001:
+    'Queda dinero cobrado sin devolver en esta orden. Devuélvelo antes de agregarle productos, o cancela la orden para devolverlo.',
+  ORD_EMPTIED_DRAFT_INVOICE_001:
+    'Esta orden tiene una factura en borrador con los productos anteriores. Elimina el borrador en Facturación antes de modificar la orden.',
+  ORD_EMPTIED_DISPATCH_PENDING_001:
+    'Esta orden tiene una remisión sin entregar. Anúlala antes de cancelar o modificar la orden; si está en una planilla de despacho, también sale de ella.',
+  ORD_EMPTIED_NO_ITEMS_001:
+    'Esta orden ya no tiene productos activos, así que no recibe abonos ni condonaciones, ni se puede finalizar. Cancélala para anular la deuda o devolver el dinero.',
+  ORD_EMPTIED_CONTINUED_001:
+    'Esta orden ya continúa en otra orden. Abre el enlace del detalle y agrega los productos allí. Si esa orden está cancelada, reactívala primero.',
+  ORD_EMPTIED_NEW_ORDER_001:
+    'Esta orden ya no tiene productos activos y ya tuvo un cobro, así que lo nuevo va en otra orden. Abre el detalle de la orden y usa Modificar.',
+  TABLE_SESSION_MONEY_RETAINED_001:
+    'Esta cuenta se quedó sin productos y conserva un pago sin devolver, así que no recibe productos nuevos. El personal debe cerrar la mesa y abrir una cuenta nueva; el pago se devuelve cancelando la orden anterior.',
+  ORD_EMPTIED_SERVICE_SESSION_001:
+    'Esta orden tiene una atención de estación abierta. Ciérrala en Estaciones de Servicio antes de agregarle productos, o cancela la orden.',
+  ORD_EMPTIED_CREDIT_001:
+    'Esta venta es a crédito: la deuda y las cuotas no se ajustarían a los productos nuevos. Cancela la orden para anular la deuda y registra lo nuevo en otra venta.',
   ORD_CANCEL_CREDIT_NOTE_REQUIRED_001:
     'Esta orden tiene una factura electrónica aceptada por la DIAN. Emite primero la nota crédito correspondiente y luego cancela la orden.',
   ORD_FISCAL_NOTE_IN_PROGRESS_001:
@@ -403,6 +428,40 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
   REFUND_ORIGINAL_MIXED_ONLINE_001:
     'Esta venta tiene un pago en línea que «Pago original» no puede devolver. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_FULL_ONLY_001:
+    'Wompi solo devuelve el pago completo. Para devolver una parte, elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_CARD_ONLY_001:
+    'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_NOT_FOUND_001:
+    'No encontramos este pago en la pasarela, así que no se le puede pedir la devolución. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_REJECTED_001:
+    'La pasarela no aceptó la devolución. El pago sigue vigente: puedes reintentar o elegir efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_IN_PROGRESS_001:
+    'Ya hay una devolución en proceso para esta venta. Actualiza la orden y revísala en el historial de reembolsos.',
+  ORD_CANCEL_GATEWAY_REFUND_001:
+    'Esta orden tiene una devolución por la pasarela «En proceso» y no se puede cancelar todavía. Revísala en el historial de reembolsos de la orden: cuando quede «Completado» o «Fallido», podrás continuar.',
+  REFUND_GATEWAY_ANSWERING_001:
+    'La pasarela todavía está respondiendo esta devolución. Espera unos minutos, actualiza la orden y revisa cómo quedó.',
+  REFUND_GATEWAY_NOT_CLOSED_001:
+    'La devolución ya se pidió a la pasarela, pero no se pudo terminar de registrar en Vendix. No la pidas otra vez: revísala en el historial de reembolsos de la orden y usa «Resolver manualmente».',
+  REFUND_GATEWAY_PAYMENT_STATE_001:
+    '«Pago original» no puede devolver este pago: ya tuvo una devolución o no está confirmado. Elige efectivo, transferencia o billetera del cliente.',
+  REFUND_GATEWAY_SERIAL_001:
+    'Todavía no se devolvió dinero: un serial de esta venta ya no figura como vendido y no puede volver al inventario. Elige «No devolver» en ese producto o corrige el estado del serial.',
+  REFUND_GATEWAY_REVERSED_001:
+    'La pasarela ya devolvió este dinero: no se puede marcar como «Fallido». Márcalo como «Completado».',
+  REFUND_GATEWAY_UNCHECKED_001:
+    'No pudimos consultar en la pasarela si este dinero ya salió, así que todavía no se puede marcar como «Fallido». Inténtalo de nuevo en unos minutos. Si ya lo devolviste por otro medio, márcalo como «Completado» con ese canal.',
+  REFUND_GATEWAY_STILL_APPROVED_001:
+    'Wompi responde que este pago sigue aprobado: todavía no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Si ya lo devolviste por otro medio, elige ese canal. Si no, márcalo como «Fallido» y vuelve a intentarlo.',
+  REFUND_GATEWAY_STILL_APPROVED_002:
+    'Wompi responde que este pago sigue aprobado: no ha devuelto el dinero, así que no se puede completar por «Pasarela de pago». Devuélveselo al cliente por otro medio y elige ese canal, o anúlalo en Wompi y vuelve a completarlo.',
+  REFUND_GATEWAY_WAIT_001:
+    'Wompi todavía puede confirmar esta devolución. Espera antes de marcarla como «Fallido» o de completarla por otro medio: si Wompi la confirma después, el cliente recibiría el dinero dos veces.',
+  REFUND_PAYMENT_VOIDED_001:
+    'Wompi avisó que ya le devolvió al cliente un pago de esta venta. Si lo reembolsas por otro medio, puede recibir el dinero dos veces. Revísalo en Wompi y confirma en el resumen del reembolso que quieres continuar.',
+  REFUND_GATEWAY_CHANNEL_001:
+    'La pasarela ya devolvió este dinero: complétalo con el canal «Pasarela de pago».',
   REFUND_WRITE_OFF_STOCK_001:
     'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001:
@@ -1489,6 +1548,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.
   POS_TABLE_PAYMENT_CONFIRM_FORBIDDEN_001:
     'Solo quien maneja la caja puede confirmar este pago. Pídele a caja que lo confirme.',
+  // El backend manda el texto con el monto que falta; este es el respaldo.
+  PAYVAL_EXCEEDS_CREDIT_BALANCE:
+    'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:
@@ -1769,6 +1831,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
   INVOICING_FISCAL_COVERAGE_001:
     'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_REFUND_UNCONFIRMED_001:
+    'La pasarela todavía no confirma este reembolso, así que aún no se puede crear su nota crédito. Cuando lo confirme, o lo resuelvas en la orden, vuelve a intentarlo.',
   INVOICING_NOTE_LIMIT_001:
     'La nota crédito supera lo que aún se puede acreditar de la línea o de la factura original.',
   INVOICING_NOTE_SOURCE_001:

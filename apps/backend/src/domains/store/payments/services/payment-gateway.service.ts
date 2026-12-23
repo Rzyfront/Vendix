@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import * as crypto from 'crypto';
 import { Prisma, refunds_state_enum } from '@prisma/client';
@@ -24,12 +24,37 @@ import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from 'src/common/
 import { isBankAccountAvailableInStore } from '@common/helpers/bank-account-availability.helper';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
-import { readCreditOnlineLeg } from '../utils/credit-payment-legs.util';
+import { fromCents, readCreditOnlineLeg, toCents } from '../utils/credit-payment-legs.util';
+import {
+  OPEN_GATEWAY_REFUND_STATES,
+  gatewayRefundClaim,
+  lateVoidWait,
+  lockRefundAndReadVoidNotice,
+} from '../utils/gateway-refund-claim.util';
+import { knownWompiTransactionId, saveWompiTransactionId } from '../utils/wompi-transaction-id.util';
+import { isCancelledCreditSale } from '../../orders/order-flow/credit-sale-closed.util';
+import { creditAbonoRefund } from '../utils/order-balance-sync.util';
 import { serviceBudgetBlocks, serviceOrderTxOptions } from '../../orders/utils/service-budget-cap.util';
 import { ProcessReservedPosPaymentDto } from '../dto/create-payment.dto';
 
+/** Consulta de si la pasarela ya devolvió: hay una persona esperando la respuesta. */
+const REVERSAL_QUERY_TIMEOUT_MS = 10_000;
+
+/** Devolución ya reservada en `refunds`, a la espera de la pasarela. */
+interface RefundClaim {
+  id: number;
+  order_id: number;
+  store_id: number;
+  payment_id: number;
+  reason: string | null;
+  /** Dinero que se le pide a la pasarela. */
+  cash_cents: number;
+  withheld_cents: number;
+}
+
 @Injectable()
 export class PaymentGatewayService {
+  private readonly logger = new Logger(PaymentGatewayService.name);
   private processors: Map<string, BasePaymentProcessor> = new Map();
 
   constructor(
@@ -516,36 +541,78 @@ export class PaymentGatewayService {
     }
   }
 
+  /**
+   * QUI-1359 — devolución directa de un pago (la ruta de Vexi). Igual que la de la
+   * orden: primero reserva el reembolso bajo el bloqueo de la orden, luego llama a
+   * la pasarela sin transacción abierta y al final guarda lo que respondió. Así las
+   * dos rutas no pueden pedir a la vez la devolución del mismo pago.
+   */
   async refundPayment(
     paymentId: string,
     amount?: number,
     reason?: string,
   ): Promise<RefundResult> {
     try {
-      const result = await this.reversePaymentWithProcessor(
-        paymentId,
-        amount,
-      );
-
-      if (result.success) {
-        const payment = await this.prisma.payments.findFirst({
-          where: { transaction_id: paymentId },
-          select: { id: true, order_id: true },
-        });
-
-        if (payment) {
-          const refund = await this.createRefundRecord(payment, result, reason);
-          await this.updateOrderAfterRefund(payment.order_id, refund);
-        }
+      const payment = await this.prisma.payments.findFirst({
+        where: { transaction_id: paymentId },
+        select: {
+          id: true,
+          order_id: true,
+          transaction_id: true,
+          gateway_reference: true,
+          gateway_response: true,
+          orders: { select: { store_id: true } },
+          store_payment_method: {
+            select: { system_payment_method: { select: { type: true } } },
+          },
+        },
+      });
+      if (!payment) {
+        throw new PaymentError(PaymentErrorCodes.INVALID_ORDER, 'Payment not found');
       }
 
+      const transactionId =
+        payment.store_payment_method?.system_payment_method?.type === 'wompi'
+          ? await this.ensureWompiTransactionId(payment)
+          : paymentId;
+      const claim = await this.claimRefund(payment, amount, reason);
+      let result: RefundResult;
+      try {
+        result = await this.reversePaymentWithProcessor(transactionId, amount);
+      } catch (error) {
+        await this.closeRefundClaim(claim, {
+          success: false,
+          amount: fromCents(claim.cash_cents),
+          status: 'failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+      await this.closeRefundClaim(claim, result);
       return result;
     } catch (error) {
-      if (error instanceof PaymentError) {
+      if (error instanceof PaymentError || error instanceof VendixHttpException) {
         throw error;
       }
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, error.message);
     }
+  }
+
+  /**
+   * QUI-1359 — antes de pedirle la devolución a Wompi, deja guardado en el pago el
+   * identificador de su transacción: los de la tienda en línea se aprobaban sin él.
+   */
+  async ensureWompiTransactionId(payment: {
+    id: number;
+    transaction_id?: string | null;
+    gateway_reference?: string | null;
+    gateway_response?: unknown;
+  }): Promise<string> {
+    const transactionId = knownWompiTransactionId(payment);
+    if (!transactionId || !(await saveWompiTransactionId(this.prisma, payment, transactionId))) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_FOUND_001);
+    }
+    return transactionId;
   }
 
   /**
@@ -558,7 +625,7 @@ export class PaymentGatewayService {
    * Separated from the public `refundPayment()` flow (ADR-1, CP-refund-gateway-
    * dispatch-fix) so callers that already own the `refunds` row in their own
    * transaction (e.g. `RefundFlowService.dispatchRefundProcessor`) can call
-   * the processor without triggering a duplicate `createRefundRecord`.
+   * the processor without a second claim in `refunds`.
    *
    * Errors thrown:
    * - `PaymentError(INVALID_ORDER)` — payment not found.
@@ -599,7 +666,7 @@ export class PaymentGatewayService {
     return await processor.refundPayment(transactionId, amount);
   }
 
-  async getPaymentStatus(transactionId: string): Promise<PaymentStatus> {
+  async getPaymentStatus(transactionId: string, timeoutMs?: number): Promise<PaymentStatus> {
     try {
       const payment = await this.prisma.payments.findFirst({
         where: { transaction_id: transactionId },
@@ -618,12 +685,32 @@ export class PaymentGatewayService {
       const processor = this.getProcessor(
         payment.store_payment_method?.system_payment_method?.type || 'card',
       );
-      return await processor.getPaymentStatus(transactionId);
+      return await processor.getPaymentStatus(transactionId, timeoutMs);
     } catch (error) {
       if (error instanceof PaymentError) {
         throw error;
       }
       throw new PaymentError(PaymentErrorCodes.PROCESSOR_ERROR, error.message);
+    }
+  }
+
+  /**
+   * QUI-1359 — ¿la pasarela ya devolvió este pago? `null`: no se pudo saber.
+   * Solo Wompi, que es la única que anula el pago y responde su estado real.
+   */
+  async wasPaymentReversed(transactionId: string): Promise<boolean | null> {
+    try {
+      const { gatewayResponse } = await this.getPaymentStatus(
+        transactionId,
+        REVERSAL_QUERY_TIMEOUT_MS,
+      );
+      const status = (gatewayResponse as { status?: unknown } | undefined)?.status;
+      return typeof status === 'string' ? status === 'VOIDED' : null;
+    } catch (error) {
+      this.logger.warn(
+        `Payment ${transactionId}: reversal status could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
     }
   }
 
@@ -1070,47 +1157,251 @@ export class PaymentGatewayService {
   }
 
   /**
-   * Persiste el reembolso devuelto por la pasarela.
-   *
-   * Este método escribía cuatro campos que no existen en `refunds` y omitía dos
-   * obligatorios, así que TODO reembolso con éxito en la pasarela moría después
-   * con un `PrismaClientValidationError`: el dinero se devolvía al cliente y
-   * Vendix no guardaba el registro. El mapeo correcto es:
-   *
-   * | lo que se escribía | columna real            |
-   * |--------------------|-------------------------|
-   * | `status`           | `state` (`refunds_state_enum`) |
-   * | `refund_id`        | `refund_transaction_id` |
-   * | `gateway_response` | `gateway_response` (columna nueva, `Json?`) |
-   * | —                  | `order_id` (obligatorio) |
-   *
-   * `RefundResult.status` es `'succeeded' | 'failed' | 'pending'`, que NO son
-   * valores de `refunds_state_enum`; escribirlo tal cual habría seguido
-   * fallando aun con el nombre de columna corregido.
+   * QUI-1359 — reserva en `processing` la devolución de un pago, bajo el bloqueo de
+   * la orden: valida ahí que siga vigente, que no haya otra en curso y que no se
+   * devuelva más de lo cobrado. `amount` guarda el valor documental (dinero + la
+   * retención que saldó el pago), como en los reembolsos de la orden.
    */
-  private async createRefundRecord(
-    payment: { id: number; order_id: number },
-    result: RefundResult,
-    reason?: string,
-  ) {
-    const REFUND_STATE: Record<RefundResult['status'], refunds_state_enum> = {
-      succeeded: refunds_state_enum.completed,
-      failed: refunds_state_enum.failed,
-      pending: refunds_state_enum.processing,
-    };
+  private async claimRefund(
+    payment: {
+      id: number;
+      order_id: number;
+      orders: { store_id: number };
+      store_payment_method?: { system_payment_method?: { type: string } | null } | null;
+    },
+    amount: number | undefined,
+    reason: string | undefined,
+  ): Promise<RefundClaim> {
+    return this.prisma.$transaction(async (tx) => {
+      const { order_id } = payment;
+      const { store_id } = payment.orders;
+      await lockOrderLifecycle(tx, order_id, store_id);
+      const payments = await tx.payments.findMany({
+        where: {
+          order_id,
+          state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] },
+        },
+        select: { id: true, state: true, amount: true, withheld_amount: true },
+      });
+      const fresh = payments.find((row) => row.id === payment.id);
+      if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
+        throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
+      }
+      const refunds = await tx.refunds.findMany({
+        where: {
+          order_id,
+          state: { in: [refunds_state_enum.completed, ...OPEN_GATEWAY_REFUND_STATES] },
+        },
+        select: { state: true, amount: true, payment_id: true, refund_method: true },
+      });
+      if (
+        refunds.some(
+          (row) =>
+            row.state !== refunds_state_enum.completed &&
+            (row.payment_id === payment.id || row.refund_method === 'original_payment'),
+        )
+      ) {
+        throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_IN_PROGRESS_001);
+      }
 
-    return await this.prisma.refunds.create({
-      data: {
-        order_id: payment.order_id,
-        payment_id: payment.id,
-        amount: result.amount,
-        reason: reason || 'Customer request',
-        state: REFUND_STATE[result.status] ?? refunds_state_enum.processing,
-        refund_transaction_id: result.refundId ?? null,
-        gateway_response: result.gatewayResponse ?? Prisma.JsonNull,
-        processed_at: result.status === 'succeeded' ? new Date() : null,
-      },
+      const paid_cents = toCents(fresh.amount);
+      const cash_cents = amount == null ? paid_cents : toCents(amount);
+      const whole = cash_cents === paid_cents;
+      if (payment.store_payment_method?.system_payment_method?.type === 'wompi' && !whole) {
+        throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
+      }
+      const withheld_cents = whole ? toCents(fresh.withheld_amount) : 0;
+      const settled = (row: { amount: unknown; withheld_amount?: unknown }) =>
+        toCents(row.amount) + toCents(row.withheld_amount);
+      const sum = (rows: { amount: unknown }[]) =>
+        rows.reduce((total, row) => total + toCents(row.amount), 0);
+      const refunded_cents = sum(refunds);
+      if (refunded_cents > 0) {
+        const receivable = await tx.ar_payments.findMany({
+          where: {
+            payment_id: null,
+            accounts_receivable: {
+              store_id,
+              source_type: { in: ['credit_sale', 'order'] },
+              source_id: order_id,
+            },
+          },
+          select: { amount: true },
+        });
+        const requested_cents = cash_cents + withheld_cents;
+        const order_paid_cents =
+          payments.reduce((total, row) => total + settled(row), 0) + sum(receivable);
+        const refunded_here_cents = sum(refunds.filter((row) => row.payment_id === payment.id));
+        if (
+          refunded_here_cents + requested_cents > settled(fresh) ||
+          refunded_cents + requested_cents > order_paid_cents
+        ) {
+          throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001);
+        }
+      }
+
+      const refund = await tx.refunds.create({
+        data: {
+          order_id,
+          payment_id: payment.id,
+          amount: fromCents(cash_cents + withheld_cents),
+          withholding_reversed: fromCents(withheld_cents),
+          reason: reason || 'Customer request',
+          refund_method: 'original_payment',
+          state: refunds_state_enum.processing,
+          gateway_response: gatewayRefundClaim(),
+        },
+        select: { id: true, reason: true },
+      });
+      return { ...refund, order_id, store_id, payment_id: payment.id, cash_cents, withheld_cents };
     });
+  }
+
+  /**
+   * QUI-1359 — guarda lo que respondió la pasarela en el reembolso reservado. Sin
+   * confirmación sigue `processing`: se revisa y se cierra desde la orden. Si la
+   * pasarela ya devolvió y no se pudo registrar, queda `processing` con la constancia
+   * (`gateway_reversed`), nunca libre para pedirlo otra vez.
+   */
+  private async closeRefundClaim(claim: RefundClaim, result: RefundResult): Promise<void> {
+    const state: refunds_state_enum =
+      result.status === 'succeeded'
+        ? refunds_state_enum.completed
+        : result.status === 'failed'
+          ? refunds_state_enum.failed
+          : refunds_state_enum.processing;
+    const completed = state === refunds_state_enum.completed;
+    // Mientras siga abierto queda libre: al cerrarlo a mano se escribe la referencia real.
+    const refund_transaction_id =
+      state === refunds_state_enum.processing ? null : (result.refundId ?? null);
+    const where = { id: claim.id, state: refunds_state_enum.processing };
+    const cash_cents = completed && result.amount > 0 ? toCents(result.amount) : claim.cash_cents;
+    const amount = fromCents(cash_cents + claim.withheld_cents);
+    const save = async (db: Prisma.TransactionClient | StorePrismaService) => {
+      const { count } = await (db as Prisma.TransactionClient).refunds.updateMany({
+        where,
+        data: {
+          state,
+          amount,
+          refund_transaction_id,
+          gateway_response:
+            state === refunds_state_enum.processing
+              ? {
+                  awaiting_gateway: true,
+                  ...lateVoidWait(),
+                  message: result.message ?? null,
+                  gateway: result.gatewayResponse ?? null,
+                }
+              : (result.gatewayResponse ?? { message: result.message ?? null }),
+          processed_at: completed ? new Date() : null,
+          updated_at: new Date(),
+        },
+      });
+      if (count !== 1) throw new Error(`Refund #${claim.id} is no longer open`);
+      await this.updateOrderAfterRefund(
+        claim.order_id,
+        {
+          id: claim.id,
+          payment_id: claim.payment_id,
+          amount,
+          state,
+          refund_transaction_id,
+          reason: claim.reason,
+        },
+        db,
+      );
+    };
+    let returned = false;
+    try {
+      if (completed) {
+        // El reembolso y la orden se cierran juntos: si la orden no se puede marcar,
+        // el reembolso sigue abierto y se puede resolver a mano.
+        await this.prisma.$transaction(
+          async (tx) => {
+            await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+            await save(tx);
+          },
+          { timeout: 20_000, maxWait: 5_000 },
+        );
+      } else {
+        returned = await this.prisma.$transaction(async (tx) => {
+          await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+          if (!(await lockRefundAndReadVoidNotice(tx, claim.id))) {
+            await save(tx);
+            return false;
+          }
+          // El aviso de la pasarela llegó antes que esta respuesta: sí devolvió.
+          await tx.refunds.updateMany({
+            where,
+            data: {
+              gateway_response: {
+                gateway_reversed: true,
+                message: result.message ?? null,
+                gateway: result.gatewayResponse ?? null,
+              },
+              updated_at: new Date(),
+            },
+          });
+          return true;
+        });
+      }
+    } catch (error) {
+      this.logger.error(
+        `Refund #${claim.id} (order #${claim.order_id}): gateway answered '${result.status}' but it could not be saved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      if (!completed) {
+        // No money is known to have left; a rejection is reported as such.
+        if (state === refunds_state_enum.failed) return;
+      } else {
+        const data = {
+          gateway_response: {
+            gateway_reversed: true,
+            message: result.message ?? null,
+            gateway_refund_id: result.refundId ?? null,
+            gateway: result.gatewayResponse ?? null,
+          },
+          updated_at: new Date(),
+        };
+        const keepRecord = async (db: Prisma.TransactionClient): Promise<number> => {
+          // «Fallido» mientras respondía: se reabre, el dinero sí salió.
+          const open = await db.refunds.updateMany({
+            where: {
+              id: claim.id,
+              state: { in: [refunds_state_enum.processing, refunds_state_enum.failed] },
+            },
+            data: { ...data, state: refunds_state_enum.processing },
+          });
+          if (open.count > 0) return open.count;
+          // Completado a mano: con la constancia, la orden avisa si salió dos veces.
+          const closed = await db.refunds.updateMany({
+            where: { id: claim.id, state: refunds_state_enum.completed },
+            data,
+          });
+          return closed.count;
+        };
+        const kept = await this.prisma
+          .$transaction(async (tx) => {
+            await lockOrderLifecycle(tx, claim.order_id, claim.store_id);
+            return keepRecord(tx);
+          })
+          // Sin el bloqueo también se guarda: importa más la constancia.
+          .catch(() => keepRecord(this.prisma as unknown as Prisma.TransactionClient))
+          .catch(() => 0);
+        if (kept === 0) {
+          this.logger.error(
+            `Refund #${claim.id} (order #${claim.order_id}): the gateway returned the money and no record could be saved`,
+          );
+        }
+      }
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
+        refund_id: claim.id,
+      });
+    }
+    if (returned) {
+      throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_NOT_CLOSED_001, undefined, {
+        refund_id: claim.id,
+      });
+    }
   }
 
   private async updateOrderAfterRefund(
@@ -1123,8 +1414,10 @@ export class PaymentGatewayService {
       refund_transaction_id: string | null;
       reason?: string | null;
     },
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ) {
-    const order = await this.prisma.orders.findUnique({
+    const db = client as Prisma.TransactionClient;
+    const order = await db.orders.findUnique({
       where: { id: orderId },
       include: {
         payments: true,
@@ -1141,7 +1434,7 @@ export class PaymentGatewayService {
     // `RefundFlowService.recordCancellationPendingRefunds`: el reembolso vuelve
     // por el riel original del pago (`refund_method: 'original_payment'`).
     if (refund) {
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,
@@ -1169,7 +1462,7 @@ export class PaymentGatewayService {
       (refund.state === refunds_state_enum.completed ||
         refund.state === refunds_state_enum.failed)
     ) {
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,
@@ -1199,9 +1492,27 @@ export class PaymentGatewayService {
 
     const netAmount = totalPaid - totalRefunded;
 
-    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded') {
+    // QUI-1361 — un crédito que todavía debe sigue activo: «Reembolsada» ya no
+    // recibe abonos y su saldo quedaría sin forma de cobrarse. El pago devuelto
+    // sí se cierra, para que cancelar la venta después no lo devuelva otra vez.
+    if (refund?.state === refunds_state_enum.completed) {
+      const abono = await creditAbonoRefund(db, order, refund);
+      if (abono) {
+        if (abono.paymentReturned) {
+          await db.payments.update({
+            where: { id: refund.payment_id! },
+            data: { state: 'refunded', updated_at: new Date() },
+          });
+        }
+        return;
+      }
+    }
+
+    // QUI-1361 — devolver lo abonado no saca de «Cancelada» a un crédito.
+    if (netAmount <= 0 && totalRefunded > 0 && order.state !== 'refunded' &&
+        !isCancelledCreditSale(order)) {
       const previousState = order.state;
-      await this.prisma.orders.update({
+      await db.orders.update({
         where: { id: orderId },
         data: {
           state: 'refunded',
@@ -1210,7 +1521,7 @@ export class PaymentGatewayService {
       });
       // Plan order-truth-and-invoice-tz (Step 6) — mismo criterio de
       // origen que `updateOrderStatus`: confirmación de pasarela.
-      await this.orderHistory?.record(this.prisma, {
+      await this.orderHistory?.record(db, {
         orderId,
         storeId: order.store_id,
         organizationId: (order as any).stores?.organization_id ?? undefined,

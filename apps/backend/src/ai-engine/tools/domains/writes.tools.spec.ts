@@ -1,6 +1,7 @@
 import {
   createCustomerWriteTools,
   createInventoryWriteTools,
+  createOrderWriteTools,
   createProductWriteTools,
 } from './writes.tools';
 
@@ -621,5 +622,41 @@ describe('writes.tools · create_product insumo y unidad (QUI-1296)', () => {
     );
     expect(preview.status).toBe('ok');
     expect(productsService.listActiveStockUomsForAgent).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * QUI-1361 — Como administrador, quiero que el asistente no reactive a medias un
+ * crédito cancelado, para que Cartera y los libros muestren la misma deuda.
+ */
+describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1361)', () => {
+  const build = (payment_form: string) => {
+    const orderFlowService = {
+      findOrderForStatusTransitionForAgent: jest.fn(async () => ({
+        id: 7, order_number: 'CR-7', state: 'cancelled', remaining_balance: 119000, payment_form,
+      })),
+      forceOrderState: jest.fn(async () => ({})),
+    } as any;
+    const tool = createOrderWriteTools({ orderFlowService, dispatchNotesService: {} as any })
+      .find((item) => item.name === 'update_order_status')!;
+    return { orderFlowService, tool };
+  };
+  const args = { order_id: 7, new_state: 'processing' };
+  const ctx = { store_id: 10, organization_id: 6 } as any;
+
+  it('la propuesta sale bloqueada y lleva a «Reactivar»; confirmarla tampoco la cambia', async () => {
+    const { tool, orderFlowService } = build('2');
+    const preview = await tool.preview!(args, ctx);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('«Reactivar»');
+    expect(String(await tool.handler!(args, ctx))).toContain('Reactivar');
+    expect(orderFlowService.forceOrderState).not.toHaveBeenCalled();
+  });
+
+  it('una venta de contado cancelada sigue igual', async () => {
+    const { tool, orderFlowService } = build('1');
+    expect((await tool.preview!(args, ctx)).status).toBe('ok');
+    await tool.handler!(args, ctx);
+    expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(7, 'processing', expect.anything());
   });
 });

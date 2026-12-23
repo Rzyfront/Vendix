@@ -91,6 +91,8 @@ export function readCreditOnlineLeg(
 
 /** `gateway_event.source` del pago en línea que el personal descartó a mano. */
 export const CREDIT_DISCARD_SOURCE = 'manual_discard';
+/** `reconciliation_reason` del pago aprobado con el cobro o la venta ya anulados. */
+export const LATE_APPROVAL_REASON = 'approved_after_local_cancellation';
 /** `gateway_event.source` del pago en línea que venció sin confirmarse. */
 export const CREDIT_EXPIRED_SOURCE = 'credit_online_expired';
 
@@ -151,6 +153,33 @@ export function creditUnappliedAmount(
   );
 }
 
+/**
+ * REGLA ÚNICA del dinero en línea que no es de la venta (QUI-1311). Todo el que
+ * cancele, avise o devuelva sale de aquí o de `unbookedPaymentAmount`:
+ *   · Sobrante de un ABONO A CRÉDITO: al entrar quedó en libros como saldo a
+ *     favor del cliente (2805, `installment_payment.unapplied`). Es del cliente,
+ *     no de la venta: cancelar no lo devuelve ni lo cuenta como retenido. Igual
+ *     el de una MESA A CRÉDITO (QUI-1360), que se reconoce por `applied_amount`.
+ *   · Cualquier otro dinero «por conciliar» (contado, mesa de contado u orden vacía) no
+ *     tiene asiento: cancelar lo devuelve y tampoco asienta la salida.
+ * Un pago está en un grupo o en el otro, nunca en los dos.
+ */
+export function customerCreditAmount(
+  payment: { amount?: unknown; gateway_response?: unknown } | null | undefined,
+): number {
+  return isCreditOnlineMoney(payment) ? creditUnappliedAmount(payment) : 0;
+}
+
+/** Pago en línea a crédito cuyo sobrante, si lo hay, ya está en libros. */
+export function isCreditOnlineMoney(
+  payment: { gateway_response?: unknown } | null | undefined,
+): boolean {
+  return (
+    readCreditOnlineLeg(payment) !== null ||
+    asRecord(payment?.gateway_response).applied_amount != null
+  );
+}
+
 /** El pago en línea ya se aprobó alguna vez, aunque después se haya devuelto. */
 export function wasCreditOnlineApproved(
   payment: { paid_at?: unknown; gateway_response?: unknown } | null | undefined,
@@ -171,9 +200,33 @@ export function saleMoneyCents(payment: {
   paid_at?: unknown;
   gateway_response?: unknown;
 }): number {
-  if (!readCreditOnlineLeg(payment)) return toCents(payment.amount);
+  if (!readCreditOnlineLeg(payment)) {
+    // Pago en línea de una mesa a crédito que pasó del saldo (QUI-1360).
+    return asRecord(payment.gateway_response).applied_amount == null
+      ? toCents(payment.amount)
+      : toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+  }
   if (!wasCreditOnlineApproved(payment)) return 0;
   return toCents(payment.amount) - toCents(creditUnappliedAmount(payment));
+}
+
+/**
+ * QUI-1360 — pago en línea aprobado cuando su cobro ya estaba anulado: se recibe
+ * sin tocar la orden ni Cartera. A crédito no es un abono hasta que se aplique
+ * (`applied_amount`) o se resuelva su conciliación.
+ */
+export function isLateUnappliedPayment(payment: { gateway_response?: unknown }): boolean {
+  const response = asRecord(payment.gateway_response);
+  return (
+    response.reconciliation_required === true &&
+    response.reconciliation_reason === LATE_APPROVAL_REASON &&
+    response.applied_amount == null
+  );
+}
+
+/** Dinero (en centavos) que un pago le abonó a una venta A CRÉDITO. */
+export function creditMoneyCents(payment: Parameters<typeof saleMoneyCents>[0]): number {
+  return isLateUnappliedPayment(payment) ? 0 : saleMoneyCents(payment);
 }
 
 /** El pago no es un tramo en línea sin aprobar ni uno que quedó entero por conciliar. */

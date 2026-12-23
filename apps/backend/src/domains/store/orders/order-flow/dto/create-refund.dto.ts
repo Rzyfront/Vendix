@@ -93,6 +93,15 @@ export class CreateRefundDto {
   @MaxLength(500)
   reason: string;
 
+  /**
+   * QUI-1359 — la persona sabe que Wompi ya anuló un pago de esta venta y aun así
+   * devuelve dinero por otro medio. Sin esto, el servidor lo rechaza
+   * (`REFUND_PAYMENT_VOIDED_001`). No cambia nada si no hay un pago anulado.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirm_voided_payment?: boolean;
+
   @IsOptional()
   @IsString()
   notes?: string;

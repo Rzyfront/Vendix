@@ -397,6 +397,16 @@ export class KdsTicketCardComponent {
     return this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item);
   }
 
+  /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */
+  canReadyDelivery(item: KitchenTicketItem): boolean {
+    return (
+      !this.isDeliveryOnlyTicket() &&
+      !isDishDone(item) &&
+      this.deliveryTurn(item) === 'act' &&
+      this.canToggleItem(item)
+    );
+  }
+
   isItemBusy(item: KitchenTicketItem): boolean {
     return this.isMutating() || this.mutatingItemIds().has(item.id);
   }

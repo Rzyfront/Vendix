@@ -41,6 +41,9 @@ export interface OrderCancellationPolicy {
     | 'ORD_CANCEL_STOCK_COMMITTED_001'
     | 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001'
     | 'ORD_CANCEL_OPEN_TABLE_001'
+    | 'ORD_EMPTIED_REFUND_PENDING_001'
+    | 'ORD_EMPTIED_DISPATCH_PENDING_001'
+    | 'ORD_RESERVATION_LOCKED_001'
     | null;
 }
 
@@ -169,6 +172,8 @@ export interface Order {
   order_number: string;
   state: OrderState;
   cancellation_policy?: OrderCancellationPolicy;
+  /** QUI-1311 — solo en el listado y sin productos activos: lo que devolverá la cancelación. */
+  retained_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -287,12 +292,18 @@ export interface Order {
   refunds?: {
     state: string;
     amount: number | string;
+    /** Pago que devolvió (null si se repartió entre varios). */
+    payment_id?: number | null;
+    notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
     shipping_refund?: number | string | null;
     refund_items?: { refund_amount: number | string | null }[];
   }[];
   payments?: Payment[];
+  /** QUI-1311 — orden vaciada con dinero: la que siguió y la anterior. */
+  continues_in?: { id: number; order_number: string } | null;
+  continues_from?: { id: number; order_number: string } | null;
   /** QUI-1284 — quién vendió la orden (null si no se registró). */
   seller?: OrderPerson | null;
   /** QUI-1284 — quién registró la orden. */
@@ -387,6 +398,14 @@ export interface Order {
     status: string;
     fully_reversed?: boolean;
   } | null;
+  /** QUI-1311 — solo en el detalle de una orden sin ítems activos: facturas
+   * y el valor que les falta por acreditar. `in_progress`: la DIAN aún no responde. */
+  uncredited_invoices?: {
+    id: number;
+    invoice_number: string | null;
+    amount: number;
+    in_progress: boolean;
+  }[];
   /** Table session if order was placed at a restaurant table */
   table_sessions?: OrderTableSession[];
   /** QUI-1169 r2: station session the order belongs to (scalar of the order row). */
@@ -863,6 +882,8 @@ export interface Payment {
     payment_reference?: string;
     /** QUI-1287 — tramo en línea de un abono a crédito. */
     credit_payment_leg?: boolean;
+    /** QUI-1359 — cuándo avisó Wompi que anuló este pago. */
+    void_noticed_at?: string;
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1473,6 +1494,8 @@ export type OrderEventType =
   // payload {product_name, previous_price, charged_price, reason, origin}.
   | 'item_price_overridden'
   | 'order_scheduled'
+  // QUI-1311 — la orden siguió en otra: payload {to_order_*} o {from_order_*}.
+  | 'order_continued'
   // Orden anterior al historial inmutable: fila previa de `audit_logs`
   // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
   | 'legacy_audit'
@@ -1591,6 +1614,8 @@ export interface CreateRefundRequest {
   tip_amount?: number;
   refund_method: RefundMethod;
   reason: string;
+  /** QUI-1359 — confirma devolver por otro medio aunque Wompi ya anuló un pago. */
+  confirm_voided_payment?: boolean;
   notes?: string;
   bank_account_id?: number;
 }
@@ -1642,6 +1667,12 @@ export interface RefundCalculationResult {
   cash_refund?: number;
   /** QUI-576 — `withholding_reversal` por concepto (`[]` sin retención). */
   withholding_reversal_lines?: WithholdingLine[];
+  /** QUI-1359 — pago por Wompi: la selección devuelve el pago completo. */
+  returns_whole_payment?: boolean;
+  /** QUI-1359 — por qué «Pago original» no puede devolver esta selección. */
+  original_payment_block?: { code: string; message: string };
+  /** QUI-1359 — Wompi ya anuló un pago de la venta: por otro medio hay que confirmarlo. */
+  voided_payment?: { amount: number; code: string; message: string };
 }
 
 export interface RefundTicketResponse {
@@ -1661,8 +1692,18 @@ export interface RefundRecord {
   notes?: string;
   state: string;
   refund_method?: string;
-  /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
-  gateway_response?: { manual_payout_required?: boolean } | null;
+  gateway_response?: {
+    /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
+    manual_payout_required?: boolean;
+    /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
+    awaiting_gateway?: boolean;
+    /** QUI-1359: hasta entonces no se puede cerrar como «Fallido» ni por otro canal. */
+    late_void_until?: string;
+    /** QUI-1359: la pasarela devolvió el dinero, falta cerrarlo en Vendix. */
+    gateway_reversed?: boolean;
+    /** QUI-1359: sus productos no han vuelto al inventario. */
+    stock_pending?: boolean;
+  } | null;
   processed_at?: string;
   created_at: string;
   refund_items: RefundItemRecord[];
@@ -1879,7 +1920,11 @@ export interface ItemChangesApplyResult {
   /** `null` cuando el guardado hizo commit pero falló la relectura (`reload_required`). */
   order: Order | null;
   reload_required?: boolean;
-  summary: ItemChangesPreview;
+  summary?: ItemChangesPreview;
+  /** QUI-1311 — la orden ya tuvo dinero: los productos quedaron en esta. */
+  new_order?: { id: number; order_number: string };
+  /** QUI-1311 — ya continuaba en `order`: este guardado no agregó nada. */
+  already_continued?: boolean;
   /** Efectos de cocina del apply (misma forma que `POST /store/kitchen-fire`). */
   kitchen?: {
     kitchen_ticket_ids?: number[];

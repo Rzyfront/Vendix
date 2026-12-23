@@ -1807,6 +1807,57 @@ describe('orders.tools · contrato T4', () => {
       );
     });
 
+    it.each([
+      ['en proceso', { state: 'processing' }, 'EN PROCESO'],
+      ['devuelto sin mover inventario', { state: 'completed', gateway_response: { stock_pending: true } }, 'NO volvieron al inventario'],
+    ])('QUI-1359: la nota no da por terminado un reembolso %s', async (_name, created, text) => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(FINISHED);
+      deps.refundFlowService.previewRefund.mockResolvedValue(CALC);
+      deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, ...created });
+      expect((await run(tools, 'refund_order', ARGS)).nota).toContain(text);
+    });
+
+    describe('QUI-1359: Wompi ya anuló un pago de la venta', () => {
+      const VOIDED = { ...CALC, voided_payment: { amount: 59500, code: 'REFUND_PAYMENT_VOIDED_001', message: 'Wompi ya le devolvió al cliente un pago.' } };
+      const setup = () => {
+        const { deps, tools } = buildTools();
+        deps.ordersService.findOne.mockResolvedValue(FINISHED);
+        deps.refundFlowService.previewRefund.mockResolvedValue(VOIDED);
+        return { deps, tools };
+      };
+
+      it('la cotización lo cuenta', async () => {
+        const { tools } = setup();
+        const answer = await run(tools, 'preview_refund', { order_id: 301, items: ARGS.items });
+        expect(answer.pago_ya_anulado).toEqual({ monto: 59500, aviso: VOIDED.voided_payment.message });
+      });
+
+      it('sin la confirmación de la persona no propone el reembolso; con ella, la tarjeta lo advierte', async () => {
+        const { tools } = setup();
+        const blocked = await preview(tools, 'refund_order', ARGS);
+        expect(blocked.status).toBe('error');
+        expect(blocked.message).toContain('confirm_voided_payment');
+        const allowed = await preview(tools, 'refund_order', { ...ARGS, confirm_voided_payment: true });
+        expect(allowed.status).toBe('ok');
+        expect(allowed.changes.map((change) => change.field)).toContain('pago_ya_anulado');
+      });
+
+      it('la regla es del servidor: pasa la confirmación solo si vino y explica el rechazo', async () => {
+        const { deps, tools } = setup();
+        deps.refundFlowService.createRefund.mockRejectedValueOnce(
+          new VendixHttpException(ErrorCodes.REFUND_PAYMENT_VOIDED_001),
+        );
+        const answer = await run(tools, 'refund_order', ARGS);
+        expect(answer.next_step).toContain('solo si confirma');
+        expect(deps.refundFlowService.createRefund.mock.calls[0][1].confirm_voided_payment).toBeUndefined();
+
+        deps.refundFlowService.createRefund.mockResolvedValue({ id: 9, state: 'completed' });
+        await run(tools, 'refund_order', { ...ARGS, confirm_voided_payment: true });
+        expect(deps.refundFlowService.createRefund.mock.calls[1][1].confirm_voided_payment).toBe(true);
+      });
+    });
+
     it('(e) preview cita cobertura y método (lo que porta el AI_AGENT_005)', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue(FINISHED);

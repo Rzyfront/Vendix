@@ -24,6 +24,11 @@ const METHODS: Record<number, any> = {
   [COD]: { id: COD, state: 'enabled', system_payment_method: { type: 'cash_on_delivery', processing_mode: 'ON_DELIVERY', is_active: true } },
 };
 
+/** Los Decimal se guardan como número: `structuredClone` no los copia. */
+const plain = (data: any) => Object.fromEntries(
+  Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
+);
+
 const NEQUI = { type: 'NEQUI', phone_number: '3001234567' };
 
 function build(overrides: Record<string, unknown> = {}) {
@@ -77,10 +82,7 @@ function build(overrides: Record<string, unknown> = {}) {
     orders: {
       findFirst: jest.fn(async () => orderView()),
       update: jest.fn(async ({ data }: any) =>
-        // Los Decimal se guardan como número: `structuredClone` no los copia.
-        Object.assign(db.order, Object.fromEntries(
-          Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
-        ))),
+        Object.assign(db.order, plain(data))),
     },
     store_payment_methods: {
       findFirst: jest.fn(async ({ where }: any) => METHODS[where.id] ?? null),
@@ -104,7 +106,10 @@ function build(overrides: Record<string, unknown> = {}) {
     },
     order_installments: {
       findFirst: jest.fn(async ({ where }: any) => db.installments.find((row: any) => matches(row, where)) ?? null),
-      findMany: jest.fn(async ({ where }: any) => db.installments.filter((row: any) => matches(row, where))),
+      findMany: jest.fn(async ({ where, orderBy }: any) => {
+        const rows = db.installments.filter((row: any) => matches(row, where));
+        return orderBy?.installment_number === 'desc' ? rows.reverse() : rows;
+      }),
       update: jest.fn(async ({ where, data }: any) =>
         Object.assign(db.installments.find((row: any) => row.id === where.id), data)),
     },
@@ -120,11 +125,12 @@ function build(overrides: Record<string, unknown> = {}) {
       findFirst: jest.fn(async ({ where }: any) =>
         db.receivables.find((ar: any) => where.status.in.includes(ar.status)) ?? null),
       update: jest.fn(async ({ where, data }: any) =>
-        Object.assign(db.receivables.find((ar: any) => ar.id === where.id), data)),
+        Object.assign(db.receivables.find((ar: any) => ar.id === where.id), plain(data))),
     },
     ar_payments: {
-      // Los dos flujos que la consultan buscan abonos de Cuentas por cobrar.
-      findMany: jest.fn(async () => db.arPayments.filter((row: any) => row.payment_id == null)),
+      // Sin `payment_id` en el filtro se piden todas las filas de la cartera.
+      findMany: jest.fn(async ({ where }: any) =>
+        db.arPayments.filter((row: any) => (!('payment_id' in where) && !where.OR) || row.payment_id == null)),
       findFirst: jest.fn(async () => db.arPayments.find((row: any) => row.payment_id == null) ?? null),
       deleteMany: jest.fn(async ({ where }: any) => {
         const before = db.arPayments.length;
@@ -218,6 +224,7 @@ function build(overrides: Record<string, unknown> = {}) {
     refundSale: (amount: number, full = false, method = 'cash'): Promise<any> => {
       prisma.refunds = {
         create: jest.fn(async ({ data }: any) => ({ id: 800, ...data })),
+        findFirst: jest.fn(async () => ({ id: 800 })),
         update: jest.fn(async ({ data }: any) => ({ id: 800, ...data, refund_items: [] })),
       };
       prisma.ar_payments ??= { findFirst: jest.fn(async () => null) };
@@ -235,7 +242,7 @@ function build(overrides: Record<string, unknown> = {}) {
       });
       const calculation = {
         items: [], subtotal_refund: amount, tax_refund: 0, shipping_refund: 0, tip_refund: amount,
-        total_refund: amount, is_full_refund: full,
+        total_refund: amount, is_full_refund: full, returns_whole_payment: full,
       };
       const refundFlow = new RefundFlowService(
         prisma, emitter, { calculate: jest.fn(async () => ({ ...calculation })) } as any,
@@ -256,10 +263,14 @@ function build(overrides: Record<string, unknown> = {}) {
         return { ...order, grand_total: new Prisma.Decimal(order.grand_total), payments: order.payments.map(withMethod), order_items: [] };
       });
       const empty = () => ({ findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), updateMany: jest.fn(async () => ({ count: 0 })) });
-      for (const model of ['order_items', 'kitchen_ticket_items', 'kitchen_tickets', 'accounts_receivable', 'ar_payments', 'invoices', 'table_sessions', 'order_promotions']) {
+      for (const model of ['order_items', 'kitchen_ticket_items', 'kitchen_tickets', 'accounts_receivable', 'ar_payments', 'invoices', 'table_sessions', 'order_promotions', 'refunds']) {
         prisma[model] ??= empty();
       }
-      prisma.order_installments.updateMany = jest.fn(async () => ({ count: 0 }));
+      prisma.order_installments.updateMany = jest.fn(async ({ where, data }: any) => {
+        const rows = db.installments.filter((row: any) => matches(row, where));
+        rows.forEach((row: any) => Object.assign(row, data));
+        return { count: rows.length };
+      });
       prisma.orders.updateMany = jest.fn(async ({ where, data }: any) => {
         if (!where.state.in.includes(db.order.state)) return { count: 0 };
         Object.assign(db.order, data);
@@ -286,6 +297,13 @@ function build(overrides: Record<string, unknown> = {}) {
       emitter.emitAsync = jest.fn(async () => []);
       flow.refundFlowService = refunds;
       return run(() => service.cancelOrder(1, { reason: 'El cliente desistió' } as any));
+    },
+    /** `reactivateOrder` real, sin productos que reservar. */
+    reactivate: (): Promise<any> => {
+      prisma.lodging_folios = { findFirst: jest.fn(async () => null) };
+      prisma.orders.findFirst.mockImplementation(async () => ({ ...orderView(), order_items: [] }));
+      finish.mockImplementation(async (_id: number, state: string) => Object.assign(db.order, { state }));
+      return run(() => service.reactivateOrder(1, { reason: 'El cliente volvió' } as any));
     },
     refunds,
     forgive: (installmentId: number): Promise<any> => run(() => service.forgiveInstallment(1, installmentId)),
@@ -736,6 +754,16 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.events('credit.online_payment_unapplied')).toEqual([]);
     });
 
+    it('QUI-1311: aprobado cuando la orden ya no tiene ítems: guarda el dinero y no la cierra', async () => {
+      const h = build();
+      await h.pay(combined([leg(CASH, 50000), leg(WOMPI, 50000)], { wompi_payment_method: NEQUI }));
+      h.db().order.order_items = [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }];
+      await h.settle('succeeded', 502);
+      expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+      expect(h.finish).not.toHaveBeenCalled();
+      expect(h.project).not.toHaveBeenCalled();
+    });
+
     it('venta cancelada mientras tanto: registra el dinero sin reabrir el crédito', async () => {
       const h = build();
       await h.pay(dto);
@@ -820,6 +848,67 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().arPayments.map((row: any) => row.id)).toEqual([399]);
     });
 
+    it('después de un reembolso parcial, orden, cuotas y cartera quedan debiendo lo mismo', async () => {
+      const h = build({ state: 'delivered' });
+      await h.pay(combined([leg(CASH, 40000), leg(TRANSFER, 60000)]));
+      h.openReceivable();
+      expect(h.db().order.remaining_balance).toBe(0);
+      // Reembolso de 30.000 sobre el efectivo: ese pago ya no se puede anular.
+      h.db().payments[0].state = 'partially_refunded';
+      h.db().order.state = 'delivered';
+
+      await h.voidPayments();
+      expect(h.db().payments.map((p: any) => p.state)).toEqual(['partially_refunded', 'cancelled']);
+      expect(h.db().order).toMatchObject({ total_paid: 40000, remaining_balance: 60000 });
+      expect(cuotas(h)).toEqual([[40000, 10000, 'partial'], [0, 50000, 'pending']]);
+      expect(cartera(h)).toMatchObject({ paid_amount: 40000, balance: 60000, status: 'partial' });
+      expect(h.events('payment.voided').map((e: any) => [e.payment_id, e.amount])).toEqual([[502, 60000]]);
+    });
+
+    it('un pago con reembolso parcial que no está en la cartera sigue contando en la orden', async () => {
+      const h = build({ state: 'delivered' });
+      h.db().installments.forEach((i: any) => { i.remaining_balance = 40000; });
+      // 20.000 de inicial, sin espejo en cartera, con reembolso parcial; luego un abono de 40.000.
+      await h.pay({ store_payment_method_id: CASH, amount: 20000 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount_paid: 0, remaining_balance: 40000, state: 'pending' }));
+      await h.pay({ store_payment_method_id: TRANSFER, amount: 40000 });
+      h.openReceivable();
+      h.db().arPayments.shift();
+      Object.assign(h.db().receivables[0], { original_amount: 80000, paid_amount: 40000, balance: 40000 });
+      h.db().payments[0].state = 'partially_refunded';
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 20000, remaining_balance: 80000 });
+      expect(cuotas(h)).toEqual([[0, 40000, 'pending'], [0, 40000, 'pending']]);
+      expect(cartera(h)).toMatchObject({ paid_amount: 0, balance: 80000, status: 'open' });
+    });
+
+    it.each([
+      ['processing', 0, 100000],
+      ['completed', 0, 100000],
+      ['failed', 40000, 60000],
+    ])('en una venta reactivada, un abono de Cartera con devolución %s deja %d abonado', async (state, total_paid, remaining_balance) => {
+      const h = build({ state: 'delivered' });
+      Object.assign(h.db().order, { total_paid: 40000, remaining_balance: 60000 });
+      await h.pay({ store_payment_method_id: CASH, amount: 30000 });
+      h.openReceivable(40000);
+      h.db().arPayments.find((row: any) => row.id === 399).refunds = { state };
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid, remaining_balance });
+    });
+
+    it('en una venta reactivada, un pago devuelto al cancelar tampoco cuenta aunque siga en la cartera', async () => {
+      const h = build({ state: 'delivered' });
+      await h.pay({ store_payment_method_id: CASH, amount: 40000 });
+      await h.pay({ store_payment_method_id: TRANSFER, amount: 30000 });
+      h.openReceivable();
+      h.db().payments[0].state = 'cancelled';
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 100000 });
+    });
+
     it('la cuota inicial anulada vuelve a la orden y a la cartera; las cuotas no cambian', async () => {
       const h = build({ state: 'delivered' });
       // Venta de 100.000: 20.000 de inicial (no está en ninguna cuota) y dos cuotas de 40.000.
@@ -847,6 +936,73 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 60000 });
       expect(cuotas(h)).toEqual([[0, 60000, 'pending'], [0, 0, 'forgiven']]);
       expect(cartera(h)).toMatchObject({ paid_amount: 0, cancelled_amount: 50000, balance: 60000 });
+    });
+  });
+
+  it('QUI-1360: el recaudo en ruta que espera a Wompi solo cobra lo que quedó debiendo', async () => {
+    const h = build({ state: 'shipped' });
+    await h.pay({ store_payment_method_id: WOMPI, amount: 70000, wompi_payment_method: NEQUI });
+    let approved = false;
+    h.prisma.$queryRaw.mockImplementation(async () => {
+      if (!approved) {
+        approved = true;
+        await h.settle('succeeded', 501);
+      }
+      return [{ id: 1, state: h.db().order.state }];
+    });
+    h.prisma.orders.updateMany = jest.fn(async ({ data }: any) => {
+      Object.assign(h.db().order, data);
+      return { count: 1 };
+    });
+    h.prisma.dispatch_notes = { findFirst: jest.fn(async () => ({ order_id: 1 })) };
+    const collect = () => h.service.applyDispatchCodPayment({
+      storeId: 4, dispatchNoteId: 60, stopId: 7, amount: 100000, correlationKey: 'route-stop-7',
+    });
+    await collect();
+    expect(approved).toBe(true);
+    expect(h.db().order).toMatchObject({ total_paid: 100000, remaining_balance: 0 });
+    expect(h.db().payments.map((p: any) => p.amount)).toEqual([70000, 30000]);
+    expect(h.db().installments.map((i: any) => i.remaining_balance)).toEqual([0, 0]);
+
+    // El mismo recaudo repetido no cobra otra vez.
+    await collect();
+    expect(h.db().payments).toHaveLength(2);
+    expect(h.db().order.total_paid).toBe(100000);
+  });
+
+  describe('QUI-1361: abono sobre una venta cerrada', () => {
+    it.each(['cancelled', 'refunded'])('en %s se rechaza sin aplicar el anticipo ni mover la caja', async (state) => {
+      const h = build({ state, service_session_id: null });
+      const before = structuredClone(h.db());
+      expect(codeOf(await h.pay({ store_payment_method_id: CASH, amount: 40000 }).catch((e: any) => e)))
+        .toBe('ORD_CREDIT_CLOSED_001');
+      expect(h.db()).toEqual(before);
+      expect(h.prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancelled', 'refunded'])('si pasa a %s mientras se cobra, deshace el abono y su movimiento de caja', async (state) => {
+      const h = build();
+      // La otra persona termina justo antes de que este cobro tome el bloqueo.
+      h.prisma.$queryRaw.mockImplementation(async () => {
+        h.db().order.state = state;
+        return [{ id: 1, state }];
+      });
+      expect(codeOf(await h.pay(combined([leg(CASH, 20000), leg(TRANSFER, 10000)])).catch((e: any) => e)))
+        .toBe('ORD_CREDIT_CLOSED_001');
+      expect(h.movements.recordSaleMovement).toHaveBeenCalled();
+      expect(h.db().payments).toEqual([]);
+      expect(h.db().movements).toEqual([]);
+      expect(h.db().order.remaining_balance).toBe(100000);
+      expect(h.events('payment.received')).toEqual([]);
+    });
+
+    it('reintentar un abono que ya quedó, con la venta cancelada después, no cobra otra vez', async () => {
+      const h = build();
+      const dto = { store_payment_method_id: TRANSFER, amount: 40000, idempotency_key: 'a-1' };
+      await h.pay(dto);
+      h.db().order.state = 'cancelled';
+      expect(await h.pay(dto)).toMatchObject({ idempotent_replay: true });
+      expect(h.db().payments).toHaveLength(1);
     });
   });
 
@@ -882,6 +1038,22 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['condonar', (h: ReturnType<typeof build>) => h.forgive(12)],
+      ['abonar', (h: ReturnType<typeof build>) => h.pay({ store_payment_method_id: CASH, amount: 1000 })],
+    ])('QUI-1311: %s mientras se cancela el último ítem: se rechaza con la orden bloqueada', async (_name, act) => {
+      const h = build({ state: 'delivered' });
+      h.openReceivable();
+      h.prisma.$queryRaw.mockImplementation(async () => {
+        h.db().order.order_items = [{ cancelled_at: new Date(), quantity: 1, refunded_qty: 0 }];
+        return [{ id: 1, state: 'delivered' }];
+      });
+      expect(codeOf(await act(h).catch((e) => e))).toBe('ORD_EMPTIED_NO_ITEMS_001');
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 100000 });
+      expect(h.db().payments).toEqual([]);
+      expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
+    });
+
     it('condonar todo deja la cartera en cero y cierra la orden', async () => {
       const h = build({ state: 'delivered' });
       h.openReceivable();
@@ -901,6 +1073,190 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
       expect(h.db().order.remaining_balance).toBe(0);
       expect(h.finish).not.toHaveBeenCalled();
     });
+  });
+
+  it('QUI-1361: cancelar la venta a crédito avisa a contabilidad una vez, después de los reembolsos', async () => {
+    const h = build();
+    await h.pay({ store_payment_method_id: WOMPI, amount: 30000, wompi_payment_method: NEQUI });
+    await h.settle('succeeded', 501);
+    let refunded = false;
+    h.refunds.completeCancellationNonCashRefunds.mockImplementation(async () => {
+      expect(h.events('credit_sale.voided')).toHaveLength(0);
+      refunded = true;
+    });
+    await h.cancelSale();
+    expect(refunded).toBe(true);
+    expect(h.events('credit_sale.voided')).toEqual([
+      { order_id: 1, order_number: 'CR-1', organization_id: 9, store_id: 4, user_id: 33 },
+    ]);
+  });
+
+  describe('QUI-1361: reactivar un crédito cancelado', () => {
+    const cartera = (h: any) => h.db().receivables[0];
+    const cuotas = (h: any) => h.db().installments.map((i: any) => [i.amount_paid, i.remaining_balance, i.state]);
+    const legsOf = (h: any, call: number) => h.refunds.recordCancellationPendingRefunds.mock.calls[call]?.[2] ?? [];
+    /** Venta de 119.000 en dos cuotas de 59.500, con un abono de 40.000. */
+    const sale = async (via: 'cartera' | 'orden') => {
+      const h = build({ grand_total: 119000, remaining_balance: 119000 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount: 59500, remaining_balance: 59500 }));
+      if (via === 'orden') {
+        await h.pay({ store_payment_method_id: TRANSFER, amount: 40000 });
+        h.openReceivable(0, 119000);
+      } else {
+        Object.assign(h.db().order, { total_paid: 40000, remaining_balance: 79000 });
+        Object.assign(h.db().installments[0], { amount_paid: 40000, remaining_balance: 19500, state: 'partial' });
+        h.openReceivable(40000, 119000);
+      }
+      return h;
+    };
+    /** Cancela y deja el abono de Cartera con su reembolso, como en la base. */
+    const cancel = async (h: any) => {
+      await h.cancelSale();
+      for (const call of h.refunds.recordCancellationPendingRefunds.mock.calls) {
+        for (const leg of call[2]) {
+          const row = h.db().arPayments.find((abono: any) => abono.id === leg.ar_payment_id);
+          if (row) row.refunds = { state: 'completed' };
+        }
+      }
+    };
+
+    it.each(['cartera', 'orden'] as const)(
+      'con 40.000 devueltos (abono desde %s): orden, cuotas y Cartera deben 79.000, una sola vez',
+      async (via) => {
+        const h = await sale(via);
+        await cancel(h);
+        expect(cartera(h)).toMatchObject({ balance: 0, cancelled_amount: 79000, status: 'cancelled' });
+        expect(cuotas(h)).toEqual([[40000, 0, 'cancelled'], [0, 0, 'cancelled']]);
+
+        await h.reactivate();
+        expect(h.db().order).toMatchObject({ state: 'processing', total_paid: 0, remaining_balance: 79000 });
+        expect(cartera(h)).toMatchObject({
+          original_amount: 119000, paid_amount: 40000, cancelled_amount: 0, balance: 79000,
+          status: 'partial', cancelled_at: null, cancellation_reason: null, due_date: new Date('2027-01-15'),
+        });
+        expect(cuotas(h)).toEqual([[40000, 19500, 'partial'], [0, 59500, 'pending']]);
+        expect(h.events('credit_sale.reactivated')).toHaveLength(1);
+
+        // Doble clic: el segundo no suma otra vez.
+        const before = structuredClone(h.db());
+        expect(codeOf(await h.reactivate().catch((e: any) => e))).toBe('ORD_STATUS_001');
+        expect(h.db()).toEqual(before);
+      },
+    );
+
+    it.each(['cartera', 'orden'] as const)(
+      'volver a cancelar no devuelve otra vez el abono (desde %s) y Cartera queda en cero',
+      async (via) => {
+        const h = await sale(via);
+        await cancel(h);
+        expect(legsOf(h, 0)).toHaveLength(1);
+        await h.reactivate();
+        await cancel(h);
+        expect(legsOf(h, 1)).toEqual([]);
+        expect(cartera(h)).toMatchObject({ balance: 0, cancelled_amount: 79000, status: 'cancelled' });
+        await h.reactivate();
+        expect(h.db().order.remaining_balance).toBe(79000);
+        expect(cartera(h).balance).toBe(79000);
+      },
+    );
+
+    it('un abono que la pasarela ya devolvió no se devuelve otra vez al cancelar', async () => {
+      const h = await sale('orden');
+      h.db().payments[0].state = 'refunded';
+      await cancel(h);
+      expect(legsOf(h, 0)).toEqual([]);
+      expect(cartera(h)).toMatchObject({ balance: 0, status: 'cancelled' });
+    });
+
+    it('abonar y anular ese pago después deja la misma deuda en las tres', async () => {
+      const h = await sale('cartera');
+      await cancel(h);
+      await h.reactivate();
+      h.db().order.state = 'delivered';
+      await h.pay({ store_payment_method_id: CASH, amount: 30000 });
+      expect(h.db().order).toMatchObject({ total_paid: 30000, remaining_balance: 49000 });
+      const paid = h.db().payments.at(-1);
+      h.db().arPayments.push({ id: 400, payment_id: paid.id, amount: 30000, accounts_receivable_id: 90, payment_date: new Date() });
+      Object.assign(cartera(h), { paid_amount: 70000, balance: 49000 });
+
+      await h.voidPayments();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+      expect(cuotas(h).reduce((sum: number, row: any[]) => sum + row[1], 0)).toBe(79000);
+    });
+
+    it('pagado del todo desde Cartera y devuelto al cancelar: deja de aparecer como pagado', async () => {
+      const h = build({ total_paid: 100000, remaining_balance: 0 });
+      h.db().installments.forEach((i: any) => Object.assign(i, { amount: 50000, amount_paid: 50000, remaining_balance: 0, state: 'paid' }));
+      h.openReceivable(100000);
+      h.db().receivables[0].status = 'paid';
+      await cancel(h);
+      expect(legsOf(h, 0)).toEqual([expect.objectContaining({ ar_payment_id: 399 })]);
+      const before = structuredClone(cuotas(h));
+
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ state: 'processing', total_paid: 0, remaining_balance: 0 });
+      expect(cartera(h).balance).toBe(0);
+      expect(cuotas(h)).toEqual(before);
+    });
+
+    it('una cuota condonada antes de cancelar no revive', async () => {
+      const h = await sale('cartera');
+      await h.forgive(12);
+      await cancel(h);
+      await h.reactivate();
+      expect(h.db().order.remaining_balance).toBe(19500);
+      expect(cartera(h)).toMatchObject({ balance: 19500, cancelled_amount: 59500 });
+      expect(cuotas(h)).toEqual([[40000, 19500, 'partial'], [0, 0, 'forgiven']]);
+    });
+
+    it('una cuenta castigada sigue castigada, con su mismo saldo', async () => {
+      const h = await sale('cartera');
+      cartera(h).status = 'written_off';
+      await cancel(h);
+      await h.reactivate();
+      expect(cartera(h)).toMatchObject({ status: 'written_off', balance: 79000, cancelled_amount: 0 });
+      expect(h.db().order.remaining_balance).toBe(79000);
+    });
+
+    it('un pago en línea aprobado mientras estaba cancelada sigue por conciliar', async () => {
+      const h = await sale('cartera');
+      await h.pay({ store_payment_method_id: WOMPI, amount: 30000, wompi_payment_method: NEQUI });
+      const online = h.db().payments.at(-1).id;
+      await cancel(h);
+      await h.settle('succeeded', online);
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+    });
+
+    it('si la pasarela repite la aprobación de un pago ya devuelto, no vuelve a contar', async () => {
+      const h = await sale('orden');
+      await cancel(h);
+      Object.assign(h.db().payments[0], {
+        state: 'succeeded',
+        gateway_response: { reconciliation_required: true, reconciliation_reason: 'approved_after_local_cancellation' },
+      });
+      await h.reactivate();
+      expect(h.db().order).toMatchObject({ total_paid: 0, remaining_balance: 79000 });
+      expect(cartera(h).balance).toBe(79000);
+    });
+
+    it('una venta de contado no toca Cartera ni cuotas', async () => {
+      const h = build({ payment_form: '1' });
+      await h.cancelSale();
+      h.prisma.accounts_receivable.update.mockClear();
+      await h.reactivate();
+      expect(h.prisma.accounts_receivable.update).not.toHaveBeenCalled();
+      expect(h.prisma.order_installments.update).not.toHaveBeenCalled();
+      expect(h.events('credit_sale.reactivated')).toEqual([]);
+    });
+  });
+
+  it('QUI-1361: cancelar una venta de contado no avisa de ninguna venta a crédito', async () => {
+    const h = build({ payment_form: '1' });
+    await h.cancelSale();
+    expect(h.events('credit_sale.voided')).toEqual([]);
   });
 
   it('cancelar avisa cuánto hay que devolver a mano si la pasarela no lo hizo', async () => {
@@ -1073,7 +1429,8 @@ describe('Abono a crédito con varios métodos (QUI-1287)', () => {
         // Un pago de contado no lleva las marcas de abono a crédito.
         h.db().payments[0].gateway_response = { id: 'w-1', status: 'APPROVED' };
         h.gateway.reversePaymentWithProcessor = jest.fn(async () => ({ success: true, status: 'succeeded', refundId: 'r-1' }));
-        await h.refundSale(50000, false, 'original_payment');
+        h.gateway.ensureWompiTransactionId = jest.fn(async (payment: any) => payment.transaction_id);
+        await h.refundSale(50000, true, 'original_payment');
         expect(h.prisma.refunds.create).toHaveBeenCalledTimes(1);
         expect(h.gateway.reversePaymentWithProcessor).toHaveBeenCalledTimes(1);
       });

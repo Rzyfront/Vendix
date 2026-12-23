@@ -36,6 +36,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     };
 
     prismaMock = {
+      accounts_receivable: { findMany: jest.fn().mockResolvedValue([]) },
       tables: {
         findFirst: jest.fn(),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ status: 'available' }),
@@ -130,6 +131,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       cancelTicketInTx: jest.fn(),
       emitTicketCancelledEvent: jest.fn(),
       emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
+      emitOpenDeliveryTicketsOfOrder: jest.fn().mockResolvedValue(undefined),
       // QUI-1278: con la entrega por KDS en «No» no se envía nada.
       sendDeliveryLinesInTx: jest
         .fn()
@@ -272,6 +274,25 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
 
       expect(prismaMock.table_sessions.updateMany).not.toHaveBeenCalled();
       expect((service as any).notificationsSseService.push).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['con el abono de Cartera queda saldada', 100, 0, true],
+      ['aún debe', 80, 20, false],
+    ])('QUI-1360: mesa a crédito ya cerrada, %s', async (_case, total_paid, remaining_balance, settles) => {
+      prismaMock.table_sessions.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 76 });
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 100, payment_form: '2', total_paid, remaining_balance,
+      });
+      prismaMock.payments.findMany.mockResolvedValue([
+        { id: paymentId, state: 'succeeded', amount: total_paid - 40, withheld_amount: 0 },
+      ]);
+
+      const projection = service.projectOrderPaymentToTableSession(orderId, paymentId);
+      if (settles) await expect(projection).resolves.toBeNull();
+      else await expect(projection).rejects.toMatchObject({ errorCode: 'POS_TABLE_SESSION_PROJECTION_FAILED_001' });
     });
 
     it('S01.4: closed table session but the order is not settled: keeps the typed rejection', async () => {
@@ -425,6 +446,17 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
       projection?.emitAfterCommit();
       expect(push()).toHaveBeenCalledWith(STORE_ID, expect.objectContaining({ type: 'session_paid' }));
+    });
+
+    it('QUI-1360: a crédito, Wompi y un abono de Cartera saldan la cuenta: anula la transferencia pedida', async () => {
+      arrange([DINER], 60);
+      prismaMock.orders.findUnique.mockResolvedValue({
+        grand_total: 100, payment_form: '2', total_paid: 100, remaining_balance: 0, stores: { organization_id: 3 },
+      });
+      await service.projectOrderPaymentToTableSession(9001, 501);
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 8, state: 'pending' }, data: expect.objectContaining({ state: 'cancelled' }),
+      }));
     });
 
     it('si todavía falta dinero no anula nada', async () => {
@@ -614,6 +646,62 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
       }));
       expect(orderFlowService.settlePaidTableOrder).toHaveBeenCalledWith(orderId, USER_ID);
+    });
+
+    describe('QUI-1360: mesa a crédito con un abono hecho en Cuentas por cobrar', () => {
+      const credit = (amount: number) => {
+        const row = payment('pending', 0, amount);
+        Object.assign(row.orders, { payment_form: '2', total_paid: 40, remaining_balance: 60 });
+        prismaMock.payments.findFirst.mockResolvedValue(row);
+        prismaMock.payments.findMany.mockImplementation(async ({ where }: any) =>
+          prismaMock.payments.updateMany.mock.calls.length && where?.id?.not !== paymentId
+            ? [{ id: paymentId, state: 'succeeded', amount, withheld_amount: 0 }]
+            : [],
+        );
+        prismaMock.orders.findUnique.mockResolvedValue({
+          grand_total: 100, payment_form: '2', store_id: STORE_ID, total_paid: 40, remaining_balance: 60,
+        });
+        prismaMock.ar_payments = { findMany: jest.fn().mockResolvedValue([{ amount: 40 }]) };
+        prismaMock.order_installments = { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() };
+        prismaMock.table_sessions.findFirst.mockResolvedValue({ id: sessionId, paid_at: null });
+        prismaMock.table_sessions.findUnique.mockResolvedValue({ id: sessionId, paid_at: new Date(), order_id: orderId });
+      };
+
+      it('confirmar un pago parcial conserva el abono y no da la cuenta por pagada', async () => {
+        credit(30);
+        await service.confirmPayment(sessionId, paymentId);
+        expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ total_paid: 70, remaining_balance: 30 }),
+        }));
+        expect(prismaMock.table_sessions.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('confirmar lo que falta deja el saldo en cero y la mesa pagada', async () => {
+        credit(60);
+        await service.confirmPayment(sessionId, paymentId);
+        expect(prismaMock.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ total_paid: 100, remaining_balance: 0 }),
+        }));
+        expect(prismaMock.table_sessions.updateMany).toHaveBeenCalled();
+      });
+
+      it.each(['cancelled', 'refunded'])('QUI-1361: con la venta a crédito en %s no se confirma el pago', async (state) => {
+        credit(30);
+        const row = await prismaMock.payments.findFirst();
+        row.orders.state = state;
+        prismaMock.payments.findFirst.mockResolvedValue(row);
+        const error: any = await service.confirmPayment(sessionId, paymentId).catch((failure) => failure);
+        expect(error.errorCode).toBe('ORD_CREDIT_CLOSED_001');
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+        expect(prismaMock.orders.update).not.toHaveBeenCalled();
+      });
+
+      it('un pago pedido por el total, antes del abono, no se confirma: solo faltan 60', async () => {
+        credit(100);
+        const error: any = await service.confirmPayment(sessionId, paymentId).catch((failure) => failure);
+        expect(error.errorCode).toBe('POS_TABLE_BALANCE_CHANGED_001');
+        expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+      });
     });
 
     it('does not bump the balance when the cash movement fails (same transaction)', async () => {
@@ -1234,6 +1322,37 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         .rejects.toMatchObject({ errorCode: 'INV_STOCK_INSUFFICIENT_LINES' });
       expect(prismaMock.order_items.create).not.toHaveBeenCalled();
       expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1311 — cuenta que se quedó sin productos', () => {
+      const PAID = { id: 9, state: 'succeeded', amount: 8000, withheld_amount: 0, gateway_response: null };
+      const closedLine = { cancelled_at: new Date(), quantity: 1, refunded_qty: 0 };
+      const add = (check: Record<string, unknown>) => {
+        prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+        prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+        prismaMock.order_items.create.mockResolvedValue({ id: 707 });
+        prismaMock.orders.update.mockResolvedValue({});
+        prismaMock.orders.findFirst.mockResolvedValue({
+          state: 'draft', payment_form: '1', total_paid: 0,
+          order_items: [closedLine], payments: [PAID], refunds: [], ...check,
+        });
+        return service.addItems(1, { items: [{ product_id: 51, quantity: 1 }] } as any);
+      };
+
+      it('con un pago sin devolver no recibe productos: ese dinero no paga lo nuevo', async () => {
+        await expect(add({})).rejects.toMatchObject({ errorCode: 'TABLE_SESSION_MONEY_RETAINED_001' });
+        expect(prismaMock.order_items.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['sin pagos', { payments: [] }],
+        ['con el cobro en línea todavía pendiente', { payments: [{ ...PAID, state: 'pending' }] }],
+        ['con el pago ya devuelto', { refunds: [{ state: 'completed', amount: 8000, payment_id: 9, notes: null }] }],
+        ['con pago, pero con un producto activo', { order_items: [closedLine, { ...closedLine, cancelled_at: null }] }],
+      ])('%s sigue recibiendo productos', async (_name, check) => {
+        await add(check);
+        expect(prismaMock.order_items.create).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('reserves a physical item in the table transaction', async () => {
@@ -2392,6 +2511,26 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       // La sesión y la mesa sí deben haberse actualizado.
       expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
       expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; repetir el cierre no', async () => {
+      const resend = (service as any).kitchenFireService.emitOpenDeliveryTicketsOfOrder;
+      prismaMock.tables.update.mockResolvedValue({});
+      // El aviso sale con la mesa ya cerrada: si no, la barra seguiría sin botón.
+      prismaMock.table_sessions.update.mockImplementation(async () => {
+        expect(resend).not.toHaveBeenCalled();
+        return {};
+      });
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(mockSession());
+      await service.closeSession(77);
+      expect(resend).toHaveBeenCalledTimes(1);
+      expect(resend).toHaveBeenCalledWith(10);
+
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+        mockSession({ closed_at: new Date() }),
+      );
+      await service.closeSession(77);
+      expect(resend).toHaveBeenCalledTimes(1);
     });
 
     it('does NOT touch the order state when the order is in "created" (option 2)', async () => {
@@ -3900,6 +4039,28 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         // Productos agregados después del pago: manda el saldo, no `paid_at`.
         expect((await viewWith([pay('succeeded', 35000)])).balance_due).toBe(15000);
         expect((await viewWith([pay('pending', 50000)])).balance_due).toBe(50000);
+      });
+
+      it('QUI-1360: a crédito, el saldo por cobrar descuenta lo abonado en Cuentas por cobrar', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: {
+            ...findOneRow().order, grand_total: 50000, payment_form: '2', total_paid: 20000, remaining_balance: 30000, payments: [],
+          },
+        });
+        expect(((await service.findOne(83)).order as any).balance_due).toBe(30000);
+      });
+
+      it.each([
+        ['pagada, devuelta y reactivada: no debe nada', [{ paid_amount: 50000, balance: 0 }], 0],
+        ['sin saldo guardado todavía: debe el total, como en el celular del comensal', [], 50000],
+      ])('QUI-1361: a crédito %s', async (_case, receivables, due) => {
+        prismaMock.accounts_receivable.findMany.mockResolvedValue(receivables);
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: { ...findOneRow().order, grand_total: 50000, payment_form: '2', total_paid: 0, remaining_balance: 0, payments: [] },
+        });
+        expect(((await service.findOne(83)).order as any).balance_due).toBe(due);
       });
 
       it('QUI-1362: expone la propina incluida en el total', async () => {

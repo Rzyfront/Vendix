@@ -74,6 +74,25 @@ describe('OperationalNoticesListener', () => {
     expect(data).toEqual(expect.objectContaining({ flow_variant: 'late_payment', payment_id: 77 }));
   });
 
+  it.each([
+    ['to_close', 'Wompi ya devolvió un pago', 'completa el reembolso por «Pasarela de pago»'],
+    ['paid_twice', 'Posible devolución doble', 'dos veces'],
+    ['failed', 'Wompi ya devolvió un pago', 'no lo devuelvas otra vez'],
+    ['no_refund', 'Wompi ya devolvió un pago', 'no tiene reembolso en Vendix'],
+  ] as const)('refund.gateway_void_noticed (%s) -> late payment notice linking the order', async (outcome, title, text) => {
+    const n = make();
+    await n.listener.handleGatewayVoidNoticed({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', payment_id: 77, refund_id: 9, amount: 30000, outcome,
+    });
+    const [store, type, noticeTitle, body, data] = call(n);
+    expect([store, type, noticeTitle]).toEqual([3, 'payment_received', title]);
+    expect(body).toContain('Wompi devolvió $30.000 del pedido ORD-12');
+    expect(body).toContain(text);
+    expect(data).toEqual(expect.objectContaining({
+      flow_variant: 'late_payment', refund_id: 9, route: '/admin/orders/sales/12',
+    }));
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });

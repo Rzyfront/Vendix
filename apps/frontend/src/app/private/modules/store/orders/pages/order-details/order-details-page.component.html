@@ -86,6 +86,23 @@
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
     <div class="max-w-[1600px] mx-auto mt-3">
+      <!-- QUI-1311: enlace entre la orden devuelta y la que siguió. -->
+      @if (orderData.continues_in || orderData.continues_from) {
+        <p class="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-text-secondary" data-testid="order-continuation">
+          @if (orderData.continues_from; as previous) {
+            <span>
+              Viene de la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', previous.id]">{{ previous.order_number }}</a>
+            </span>
+          }
+          @if (orderData.continues_in; as next) {
+            <span>
+              Continúa en la orden
+              <a class="font-semibold text-primary hover:underline" [routerLink]="['/admin/orders', next.id]">{{ next.order_number }}</a>
+            </span>
+          }
+        </p>
+      }
   <!-- C.9 CP-pos-exclusive-tax-double-charge — banner de alerta fiscal derivado
        del diccionario (`orders/utils/fiscal-alert-dictionary.ts`), nunca copy
        fijo: `fiscal_alert_code` lo fija el auto-envío del webhook cuando la
@@ -2876,7 +2893,7 @@
                         Resolver manualmente
                       </button>
                     }
-                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required) {
+                    @if (refund.state === "processing" && refund.gateway_response?.manual_payout_required && !refund.gateway_response?.gateway_reversed) {
                       <p
                         class="mt-2 mb-1 text-xs font-semibold text-warning"
                         role="status"
@@ -2885,16 +2902,65 @@
                         La pasarela no devolvió este dinero. Devuélvelo a mano al cliente y luego pulsa «Resolver manualmente».
                       </p>
                     }
+                    @if (refund.state === "processing" && refund.gateway_response?.awaiting_gateway) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-awaiting-gateway"
+                      >
+                        La pasarela todavía no confirma esta devolución. No la pidas otra vez: revisa el pago en la pasarela y, según lo que veas allí, pulsa «Resolver manualmente». Los productos vuelven al inventario solo si la marcas como completada.
+                        @if (refund.gateway_response?.late_void_until; as waitUntil) {
+                          Podrás marcarla como «Fallido» o completarla por otro medio desde: {{ storeDateTime(waitUntil) }}.
+                        }
+                      </p>
+                    }
+                    @if (refund.state === "processing" && refund.gateway_response?.gateway_reversed) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-gateway-reversed"
+                      >
+                        La pasarela ya devolvió este dinero, pero falta cerrarlo en Vendix. Pulsa «Resolver manualmente» y márcala como completada{{ refund.gateway_response?.stock_pending ? ': ahí vuelven los productos al inventario' : '' }}.
+                      </p>
+                    }
+                    @if (refund.gateway_response?.gateway_reversed && refund.state === "failed") {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-failed-gateway-reversed"
+                      >
+                        Wompi avisó que sí devolvió este dinero. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
+                    @if (
+                      refund.gateway_response?.gateway_reversed &&
+                      refund.state === "completed" &&
+                      refund.refund_method !== "gateway" &&
+                      refund.refund_method !== "original_payment"
+                    ) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="refund-paid-twice"
+                      >
+                        Wompi también devolvió este pago: el cliente pudo recibir el dinero dos veces. Revísalo con el cliente.
+                      </p>
+                    }
+                    @if (refund.state === "completed" && refund.gateway_response?.stock_pending) {
+                      <p
+                        class="mt-2 mb-1 text-xs font-semibold text-warning"
+                        role="status"
+                        data-testid="refund-stock-pending"
+                      >
+                        El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.
+                      </p>
+                    }
                     @if (refund.reason) {
                       <p class="text-xs text-gray-500 mb-1">
                         {{ refund.reason }}
                       </p>
                     }
-                    @if (
-                      refund.state === "completed" ||
-                      refund.state === "processing" ||
-                      refund.state === "pending_approval"
-                    ) {
+                    @if (canPrintRefundTicket(refund)) {
                       <div class="mt-2 flex flex-wrap items-center gap-2">
                         <app-button
                           variant="outline"
@@ -3824,6 +3890,15 @@
                         Motivo: {{ cancelLabel }}
                       </p>
                     }
+                    @if (isVoidedByGateway(payment)) {
+                      <p
+                        class="mt-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="payment-voided-by-gateway"
+                      >
+                        Wompi avisó que ya le devolvió este pago al cliente. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
                     <p class="text-[10px] text-gray-400 mt-1">
                       {{ formatDate(payment.created_at) }}
                     </p>
@@ -4125,7 +4200,7 @@
       <app-order-items-edit-modal
         [(isOpen)]="showItemsEditModal"
         [order]="orderData"
-        (saved)="loadData()"
+        (saved)="onItemsSaved($event)"
         (orderReloaded)="loadData()"
       />
     }
@@ -4622,7 +4697,9 @@
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
           >
             <option value="completed">Completado (el dinero salió)</option>
-            <option value="failed">Fallido (cerrar sin reversión)</option>
+            @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+              <option value="failed">Fallido (cerrar sin reversión)</option>
+            }
           </select>
         </div>
 
@@ -4636,9 +4713,11 @@
               class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
             >
               <option value="" disabled>Selecciona el canal...</option>
-              <option value="cash">Efectivo</option>
-              <option value="bank_transfer">Transferencia bancaria</option>
-              <option value="store_credit">Crédito en tienda</option>
+              @if (!resolveRefundContext()?.gateway_response?.gateway_reversed) {
+                <option value="cash">Efectivo</option>
+                <option value="bank_transfer">Transferencia bancaria</option>
+                <option value="store_credit">Crédito en tienda</option>
+              }
               <option value="gateway">Pasarela de pago</option>
             </select>
           </div>
@@ -4724,6 +4803,34 @@
               <!-- QUI-1151: la cancelación también cancela sus citas. -->
               <p class="text-xs font-semibold text-red-700 mt-1">
                 También se cancelarán sus citas agendadas.
+              </p>
+            }
+            @if (cancelRetainedMoney() > 0) {
+              <!-- QUI-1311: lo cobrado que no se ha devuelto nunca se pierde. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-retained-money">
+                Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
+                se registra su devolución al cliente. Si el pago en línea no se puede devolver
+                automáticamente, queda pendiente y te avisamos para devolverlo a mano.
+              </p>
+            }
+            @if (cancelCustomerCredit() > 0) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-customer-credit">
+                El cliente conserva {{ cancelCustomerCredit() | currency }} a favor: es lo que pagó de
+                más en línea y no se devuelve al cancelar.
+              </p>
+            }
+            @for (invoice of order()?.uncredited_invoices ?? []; track invoice.id) {
+              <!-- QUI-1311: avisa cuánto falta por acreditar y deja cancelar. -->
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-uncredited-invoice">
+                @if (invoice.in_progress) {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} por
+                  {{ invoice.amount | currency }} sigue en trámite con la DIAN. Puedes cancelar la
+                  orden; si la DIAN la acepta, emite su nota crédito desde Facturación.
+                } @else {
+                  La factura {{ invoice.invoice_number ?? '#' + invoice.id }} tiene
+                  {{ invoice.amount | currency }} sin nota crédito. Puedes cancelar la orden y emitirla
+                  después desde Facturación.
+                }
               </p>
             }
           </div>
@@ -5023,7 +5130,8 @@
         [order]="orderData"
         (isOpenChange)="showRefundModal.set($event)"
         (closed)="showRefundModal.set(false)"
-        (refundSubmitted)="onRefundSubmitted()"
+        (refundSubmitted)="onRefundSubmitted($event)"
+        (orderStale)="loadData()"
       />
     }
 

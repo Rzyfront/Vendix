@@ -77,9 +77,9 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
       ],
     }) as unknown as Order;
 
-  const create = () => {
+  const create = (order: Order = buildOrder()) => {
     const fixture = TestBed.createComponent(OrderItemsEditModalComponent);
-    fixture.componentRef.setInput('order', buildOrder());
+    fixture.componentRef.setInput('order', order);
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     return { fixture, component: fixture.componentInstance };
@@ -116,6 +116,18 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
         set: { template: '', imports: [] },
       })
       .compileComponents();
+  });
+
+  it('QUI-1311: sin ítems activos arranca vacío, sin ofrecer lo ya reembolsado', () => {
+    const base = buildOrder();
+    const { component } = create({
+      ...base,
+      id: 99,
+      state: 'refunded',
+      order_items: base.order_items!.map((item) => ({ ...item, refunded_qty: item.quantity })),
+    } as Order);
+    expect(component.draft()).toEqual([]);
+    expect(component.isEmpty()).toBeTrue();
   });
 
   it('only sends the edited line as update; untouched lines do not travel', () => {
@@ -444,6 +456,22 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     expect(toast.success).toHaveBeenCalledWith('Productos de la orden actualizados');
     expect(emitted).toEqual([updated]);
     expect(component.isOpen()).toBeFalse();
+  });
+
+  it('orden sin ítems que ya tuvo dinero: avisa el número de la orden nueva y la entrega para abrirla', async () => {
+    const created = { id: 90 } as Order;
+    ordersService.applyItemChanges.and.returnValue(
+      of({ order: created, summary: previewOf(), new_order: { id: 90, order_number: 'POS-90' } }),
+    );
+    const { fixture, component } = create();
+    const emitted: Order[] = [];
+    component.saved.subscribe((o) => emitted.push(o));
+    component.remove(component.draft()[0]);
+    component.reason.set('Motivo válido');
+    await settle(fixture);
+    component.save();
+    expect(toast.success.calls.mostRecent().args[0]).toContain('POS-90');
+    expect(emitted).toEqual([created]);
   });
 
   it('adds a searched product as add[] with its variant', () => {

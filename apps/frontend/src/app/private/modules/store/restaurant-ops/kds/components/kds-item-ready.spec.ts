@@ -184,6 +184,8 @@ describe('KDS — plato por plato', () => {
         fixture.componentInstance.readyClicked.subscribe((e: unknown) => ready.push(e));
         const button = all(document, id)[0] ?? all(fixture.nativeElement, id)[0];
         expect(button.textContent).withContext(id).toContain('Listo');
+        // Un solo «Listo» por acción: el del pie ya cubre la comanda de puras entregas.
+        expect(all(fixture.nativeElement, 'kds-item-delivery-ready').length).withContext(id).toBe(0);
         const target = button.querySelector('button')!;
         // R48: la acción principal nunca queda aplastada por el texto de ayuda.
         expect(target.scrollWidth).withContext(id).toBeLessThanOrEqual(target.clientWidth + 1);
@@ -223,12 +225,25 @@ describe('KDS — plato por plato', () => {
       ]),
       order: { served_in_place: true } as KitchenTicket['order'],
     };
-    const el = render(KdsTicketCardComponent, t).fixture.nativeElement as HTMLElement;
+    const card = render(KdsTicketCardComponent, t);
+    const opened = jasmine.createSpy('cardClicked');
+    card.fixture.componentInstance.cardClicked.subscribe(opened);
+    const el = card.fixture.nativeElement as HTMLElement;
     const names = Array.from(el.querySelectorAll('.kds-card__name')).map((n) => n.textContent!.trim());
     expect(names).toEqual(['Plato 3', 'Plato 4', 'Plato 2', 'Plato 1']);
     expect(el.querySelector('.kds-card--dispatch')).not.toBeNull();
     const deliver = all(el, 'kds-item-deliver')[0].querySelector('button')!;
     expect(deliver.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+
+    // En una comanda con platos, solo la bebida sin despachar lleva «Listo» grande.
+    const readyButtons = all(el, 'kds-item-delivery-ready');
+    expect(readyButtons.length).toBe(1);
+    const ready = readyButtons[0].querySelector('button')!;
+    expect(ready.textContent).toContain('Listo');
+    expect(ready.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    ready.click();
+    expect(card.toggled).toEqual([4]);
+    expect(opened).not.toHaveBeenCalled();
 
     const { fixture } = render(KdsTicketDetailModalComponent, t);
     expect(fixture.componentInstance.orderedItems().map((it) => it.id)).toEqual([3, 4, 2, 1]);

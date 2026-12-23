@@ -155,6 +155,12 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import {
+  canModifyEmptiedOrder,
+  isEmptiedOrder,
+  customerCreditMoney,
+  retainedOrderMoney,
+} from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
@@ -1298,6 +1304,12 @@ export function orderEventLabel(
     const method = typeof rawMethod === 'string' ? rawMethod : '';
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
+  }
+  if (evt.event_type === 'order_continued') {
+    const to = evt.payload?.['to_order_number'];
+    return to
+      ? `Continúa en la orden ${to}`
+      : `Viene de la orden ${evt.payload?.['from_order_number'] ?? ''}`.trim();
   }
   if (evt.event_type === 'invoice_issued') {
     const number = evt.payload?.['invoice_number'];
@@ -3160,28 +3172,21 @@ export class OrderDetailsPageComponent {
       } as OrderActionConfig);
     }
 
-    // Con división activa la orden principal es solo informativa: se ocultan
-    // las acciones de cobro/factura (el backend las rechaza con
-    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
-    const SPLIT_HIDDEN_BUTTONS = new Set([
-      'pay',
-      'credit-payment',
-      'confirm-payment',
-      'cancel-payment',
-      'ship', // collect_payment ("Pasar a Cobro")
-      'cancel',
-    ]);
-    const invoiceLocked = this.invoiceLocked();
-    const buttons = hideDeadDispatchButton(
-      buildOrderActionButtons(order),
-      this.canGenerateRemision(),
-      this.requiresDispatchFlow(),
-    ).filter(
-      (b) =>
-        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
-        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
-        !(invoiceLocked && b.id === 'edit-order'),
-    );
+    // QUI-1311 — sin ítems activos la orden no se cierra sola: se explica qué
+    // puede hacer la persona con los botones de abajo.
+    if (this.isEmptied() && !order.active_financial_split_id) {
+      alerts.push({
+        id: 'emptied-order-info',
+        type: 'alert',
+        color: 'info',
+        icon: 'info',
+        label: canModifyEmptiedOrder(order)
+          ? 'Todos los productos de esta orden están cancelados o reembolsados. Puedes cancelar la orden, o modificarla para agregar productos y seguir vendiendo.'
+          : 'Todos los productos de esta orden están cancelados o reembolsados. Revisa abajo qué puedes hacer con ella.',
+      } as OrderActionConfig);
+    }
+
+    const buttons = this.orderButtons(order);
 
     // QUI-885 — "Dividir cuenta" explícito: solo cuando la orden NO tiene
     // reparto activo pero sí es elegible. El panel ya no se abre solo.
@@ -3213,6 +3218,32 @@ export class OrderDetailsPageComponent {
 
     return [...alerts, ...visibleButtons];
   });
+
+  /** Botones del backend que esta pantalla muestra para la orden. */
+  private orderButtons(order: Order): OrderActionConfig[] {
+    // Con división activa la orden principal es solo informativa: se ocultan
+    // las acciones de cobro/factura (el backend las rechaza con
+    // SPLIT_ACCOUNT_LOCKED); todo se cobra por las cuentas.
+    const SPLIT_HIDDEN_BUTTONS = new Set([
+      'pay',
+      'credit-payment',
+      'confirm-payment',
+      'cancel-payment',
+      'ship', // collect_payment ("Pasar a Cobro")
+      'cancel',
+    ]);
+    const editLocked = this.editLockedByInvoice();
+    return hideDeadDispatchButton(
+      buildOrderActionButtons(order),
+      this.canGenerateRemision(),
+      this.requiresDispatchFlow(),
+    ).filter(
+      (b) =>
+        !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
+        // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
+        !(editLocked && b.id === 'edit-order'),
+    );
+  }
 
   /**
    * order-truth-and-invoice-tz plan — texto del tooltip para un botón con
@@ -5505,12 +5536,36 @@ export class OrderDetailsPageComponent {
    * de cancelación queda intacto (solo motivo).
    */
   readonly cancelKdsItems = computed<OrderItem[]>(() =>
-    (this.order()?.order_items ?? []).filter(
+    // QUI-1311 — sin ítems activos cada plato ya tuvo su decisión de insumos.
+    (this.isEmptied() ? [] : (this.order()?.order_items ?? [])).filter(
       (it) =>
         it.inventory_consumed_at_fire === true &&
         it.cancelled_at == null &&
         this.kitchenStateFor(it) != null,
     ),
+  );
+
+  /** QUI-1311 — la orden sigue abierta pero ya no tiene ítems activos. */
+  readonly isEmptied = computed(() => isEmptiedOrder(this.order()));
+
+  /** QUI-1311 — si la orden ya tuvo dinero, los productos quedan en una nueva:
+   * se abre esa. La ruta recarga el detalle por su cuenta. */
+  onItemsSaved(saved: Order): void {
+    if (String(saved.id) === this.orderId) {
+      this.loadData();
+      return;
+    }
+    this.router.navigate(['/admin/orders', saved.id]);
+  }
+
+  /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
+  readonly cancelRetainedMoney = computed(() =>
+    this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
+  );
+
+  /** QUI-1311 — lo pagado de más en línea: no se devuelve, queda a favor. */
+  readonly cancelCustomerCredit = computed(() =>
+    this.isEmptied() ? customerCreditMoney(this.order()) : 0,
   );
 
   /** Disparados aún en `pending`: se auto-cancelan, sin decisión. */
@@ -5804,7 +5859,8 @@ export class OrderDetailsPageComponent {
       target_state: 'completed',
       resolution_notes: '',
       payout_reference: '',
-      payout_channel: '',
+      // La pasarela ya devolvió: es el único canal que ofrece el formulario.
+      payout_channel: refund.gateway_response?.gateway_reversed ? 'gateway' : '',
     });
     this.syncResolvePayoutValidators('completed');
     this.resolveRefundContext.set(refund);
@@ -5868,6 +5924,8 @@ export class OrderDetailsPageComponent {
           // Mirrors `onRefundSubmitted`'s post-create refresh path:
           // re-fetch only the refund list (cheaper than full `loadData()`).
           this.loadRefunds();
+          // Ya confirmado, puede faltar su nota crédito: el aviso vuelve a salir.
+          this.loadRefundCoverage();
           // Patch the freshly-persisted row into the local cache too, so the
           // badge + button state update before `loadRefunds()` resolves.
           if (updated) {
@@ -5875,6 +5933,10 @@ export class OrderDetailsPageComponent {
               r.id === updated.id ? { ...r, ...updated } : r,
             );
             this.orderRefunds.set(next);
+          }
+          if (updated?.state === 'completed' && updated.gateway_response?.stock_pending) {
+            this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+            return;
           }
           this.toastService.success(
             payload.target_state === 'completed'
@@ -5892,6 +5954,12 @@ export class OrderDetailsPageComponent {
             (err as { message?: string })?.message ||
             'No se pudo resolver el reembolso';
           this.toastService.error(message);
+          // QUI-1359: al consultarla, la pasarela dijo que ya devolvió. El historial
+          // recargado lo avisa y solo deja completarlo por ese canal.
+          if (code === 'REFUND_GATEWAY_REVERSED_001' || code === 'REFUND_GATEWAY_CHANNEL_001') {
+            this.closeResolveRefundModal();
+            this.loadRefunds();
+          }
         },
       });
   }
@@ -6021,10 +6089,34 @@ export class OrderDetailsPageComponent {
     void this.router.navigate(['/admin/help/support']);
   }
 
-  onRefundSubmitted(): void {
+  private readonly REFUND_STOCK_PENDING_TEXT =
+    'El dinero ya se devolvió, pero los productos no pudieron volver al inventario. Ajusta las existencias a mano.';
+
+  onRefundSubmitted(state?: string): void {
     this.showRefundModal.set(false);
-    this.toastService.success('Reembolso procesado exitosamente');
+    if (state === 'processing') {
+      this.toastService.warning(
+        'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+      );
+    } else if (state === 'stock_pending') {
+      this.toastService.warning(this.REFUND_STOCK_PENDING_TEXT);
+    } else {
+      this.toastService.success('Reembolso procesado exitosamente');
+    }
     this.loadData();
+  }
+
+  /**
+   * QUI-1359 — sin tiquete mientras la pasarela no confirme: el cliente se llevaría el
+   * comprobante de un dinero que quizá no salió. Un reembolso ya completado puede
+   * conservar la marca `awaiting_gateway`: solo cuenta mientras siga abierto.
+   */
+  canPrintRefundTicket(refund: RefundRecord): boolean {
+    if (refund.state === 'completed') return true;
+    return (
+      (refund.state === 'processing' || refund.state === 'pending_approval') &&
+      refund.gateway_response?.awaiting_gateway !== true
+    );
   }
 
   /** QUI-1300 — imprime el tiquete individual de un reembolso (58 mm / 80 mm). */
@@ -6775,11 +6867,19 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /**
+   * La factura emitida bloquea «Modificar», salvo en una orden sin ítems
+   * activos que el backend deja seguir en una orden nueva (QUI-1311).
+   */
+  editLockedByInvoice(): boolean {
+    return this.invoiceLocked() && !canModifyEmptiedOrder(this.order());
+  }
+
   /** QUI-650: editar ítems en el mismo detalle (sin navegar al POS). */
   openItemsEditModal(): void {
     const order = this.order();
     if (!order || order.active_financial_split_id) return;
-    if (this.invoiceLocked()) {
+    if (this.editLockedByInvoice()) {
       this.toastService.info(this.invoiceLockedMessage);
       return;
     }
@@ -6833,6 +6933,14 @@ export class OrderDetailsPageComponent {
    * F2 de cocina). Solo presentación. Sin motivo (o código desconocido)
    * devuelve `null` y el template deja el badge actual intacto.
    */
+  /** QUI-1359 — Wompi anuló este pago y Vendix todavía lo cuenta como recibido. */
+  isVoidedByGateway(payment: Payment): boolean {
+    return (
+      !!payment.gateway_response?.void_noticed_at &&
+      ['succeeded', 'captured', 'partially_refunded'].includes(payment.state)
+    );
+  }
+
   paymentCancellationLabel(payment: Payment): string | null {
     if (payment?.state !== 'cancelled') return null;
     const code = (
@@ -6987,6 +7095,11 @@ export class OrderDetailsPageComponent {
   readonly singleReceivedDeposit = singleReceivedDeposit;
   readonly hasReceivedLodgingDeposit = hasReceivedLodgingDeposit;
   readonly isLodgingOrderClosed = isLodgingOrderClosed;
+
+  /** QUI-1359 — fecha y hora en la zona horaria de la tienda. */
+  storeDateTime(value: string): string {
+    return formatStoreDateTime(value, this.settingsFacade.timezone());
+  }
 
   /** QUI-1063 — fecha del anticipo en la zona horaria de la tienda. */
   lodgingDepositDate(value: string | Date | null | undefined): string {
@@ -7448,6 +7561,7 @@ export class OrderDetailsPageComponent {
     const order = this.order();
     return (
       !!order &&
+      !this.isEmptied() &&
       (order.available_actions ?? []).some(
         (action) => action.code === 'edit_order' && action.enabled !== false,
       ) &&

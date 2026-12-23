@@ -482,5 +482,41 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         expect.objectContaining({ id: 11 }),
       );
     });
+
+    describe('QUI-1359: solo dice «reembolsado» si la pasarela confirmó', () => {
+      const run = async (refundPayment: jest.Mock) => {
+        const { tools } = buildTools({
+          paymentsService: {
+            getPaymentStatus: jest.fn().mockResolvedValue(STATUS),
+            refundPayment,
+          },
+        });
+        return JSON.parse(
+          await getTool(tools, 'refund_payment').handler!({ payment_id: 'TX-100' }, CONTEXT),
+        );
+      };
+
+      it('sin confirmar: informa que quedó en proceso y que no se pida otra vez', async () => {
+        const answer = await run(
+          jest.fn().mockResolvedValue({ success: false, data: { success: true, status: 'pending' } }),
+        );
+
+        expect(answer.resumen).toContain('EN PROCESO');
+        expect(answer.resumen).not.toMatch(/reembolsado/i);
+        expect(answer.confirmado).toBe(false);
+        expect(answer.nota).toContain('No la pidas otra vez');
+      });
+
+      it('rechazada: responde el error con el motivo', async () => {
+        const answer = await run(
+          jest.fn().mockRejectedValue(
+            new VendixHttpException(ErrorCodes.REFUND_GATEWAY_REJECTED_001, 'Motivo: fondos'),
+          ),
+        );
+
+        expect(answer.error_code ?? answer.code).toBe('REFUND_GATEWAY_REJECTED_001');
+        expect(JSON.stringify(answer)).not.toMatch(/Pago TX-100 reembolsado/);
+      });
+    });
   });
 });

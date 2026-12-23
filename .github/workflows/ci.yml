@@ -361,6 +361,8 @@ jobs:
           src/domains/organization/accounting/fiscal-periods/fiscal-periods.service.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
           src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.credit-sale-voided.spec.ts
+          src/domains/store/accounting/auto-entries/processors/accounting-entry-retry.processor.spec.ts
           src/domains/fiscal-operations/services/fiscal-close.service.r4-c1.spec.ts
           src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
           src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
@@ -834,6 +836,7 @@ jobs:
           src/domains/store/inventory/movements/movements.safe-user-select.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
+          src/domains/store/invoicing/credit-notes/credit-notes.refund-link.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.service.createnote.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.tax-type.spec.ts
           src/domains/store/invoicing/credit-notes/credit-notes.validator-integration.spec.ts
@@ -843,6 +846,10 @@ jobs:
           src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts
+          src/domains/store/kitchen-fire/kitchen-fire-table-note.spec.ts
+          src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
+          src/domains/store/tables/utils/table-line-remove-block.util.spec.ts
           src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
           src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
           src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
@@ -851,6 +858,14 @@ jobs:
           src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
           src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
           src/domains/store/orders/order-flow/order-flow.cancel-item-in-tx.spec.ts
+          src/domains/store/orders/order-flow/order-flow.emptied-order.spec.ts
+          src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
+          src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
+          src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
+          src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+          src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+          src/domains/store/analytics/services/financial-analytics.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.partial-cancel.spec.ts
           src/domains/store/orders/order-flow/order-flow.history.spec.ts
           src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
@@ -858,8 +873,15 @@ jobs:
           src/domains/store/orders/order-flow/order-flow.kitchen-sync.spec.ts
           src/domains/store/orders/order-flow/order-flow.service.spec.ts
           src/domains/store/orders/order-flow/order-flow.credit-payment-legs.spec.ts
+          src/domains/store/orders/order-flow/order-flow.payment-validation.spec.ts
+          src/domains/store/orders/order-flow/order-flow.reactivate.spec.ts
+          src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
+          src/domains/store/payments/utils/order-balance-sync.util.spec.ts
           src/domains/store/orders/order-flow/services/refund-calculation.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+          src/domains/store/orders/order-flow/services/refund-original-wompi.spec.ts
+          src/domains/store/notifications/operational-notices.listener.spec.ts
           src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
           src/domains/store/orders/order-flow/services/refund-resolve.spec.ts
           src/domains/store/orders/order-flow/services/refund-ticket.service.spec.ts
@@ -868,11 +890,14 @@ jobs:
           src/domains/ecommerce/account/account.service.spec.ts
           src/domains/store/orders/order-history/item-price-override.util.spec.ts
           src/domains/store/orders/orders.editor-discount.spec.ts
+          src/domains/store/orders/orders-bulk.service.spec.ts
           src/domains/store/orders/orders.service.spec.ts
+          src/ai-engine/tools/domains/writes.tools.spec.ts
           src/domains/store/orders/services/order-sse.service.spec.ts
           src/domains/store/tables/table-sessions.controller.spec.ts
           src/domains/store/payments/guards/payment-confirm.guard.spec.ts
           src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
+          src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
           src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
           src/domains/store/tables/table-sessions.service.spec.ts
           src/domains/store/dispatch-notes/listeners/dispatch-fulfillment.listener.spec.ts
@@ -891,14 +916,23 @@ jobs:
           src/domains/store/expenses/expense-scan.processor.spec.ts
           src/domains/store/inventory/adjustments/inventory-count-scanner.service.spec.ts
           src/domains/store/dispatch-routes/route-flow/route-sheet-scanner.service.spec.ts
+          src/domains/store/dispatch-routes/route-flow/route-flow.service.spec.ts
+          src/domains/store/dispatch-routes/route-flow/route-flow.partial-delivery.spec.ts
           src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
           src/domains/store/dispatch-notes/receipt-scan.processor.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
           src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
           src/domains/store/payments/payments.service.spec.ts
+          src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
           src/domains/store/payments/payments.service.table-promo.spec.ts
           src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
+          src/domains/store/payments/services/webhook-credit-table.spec.ts
+          src/domains/store/payments/webhook-handler.service.spec.ts
+          src/domains/store/payments/services/payment-gateway.history.spec.ts
+          src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+          src/domains/store/payments/services/webhook-handler.service.spec.ts
+          src/domains/store/payments/utils/emptied-order-payment.util.spec.ts
           src/jobs/payment-timeout-cleanup.job.spec.ts
           src/domains/store/payroll/employees/employees.service.email.spec.ts
           src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
@@ -954,6 +988,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/inventory/shared/services/oversell-available.postgres.integration.spec.ts
+      # QUI-1311: doble clic sobre una orden sin productos activos; solo con el
+      # bloqueo real se ve que nace una sola orden y sale un solo reembolso.
+      - name: Jest — orden sin ítems activos contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
       # QUI-1269: los límites del cambio de modo operativo los aplica la base;
       # solo con esperas reales se ve que cortan y que no queda nada a medias.
       - name: Jest — límites del cambio de modo operativo contra Postgres
@@ -1091,6 +1132,9 @@ jobs:
           --include='**/analytics/config/analytics-registry.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
+          --include='**/orders/utils/emptied-order.util.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.emptied-invoiced.spec.ts'
+          --include='**/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts'
           --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
           --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
           --include='**/shared/utils/account-mapping-defaults.util.spec.ts'
@@ -1098,6 +1142,7 @@ jobs:
           --include='**/shared/services/account-mapping-defaults.service.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/pages/order-details/order-details-page.credit-abono.spec.ts'
+          --include='**/orders/pages/order-details/order-details-page.resolve-refund.spec.ts'
           --include='**/orders/utils/order-settlement.util.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts'

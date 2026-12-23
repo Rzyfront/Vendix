@@ -124,6 +124,30 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(USER_ID);
     });
 
+    it.each(['cancelled', 'refunded'])(
+      'QUI-1361 — contra entrega a crédito en «%s»: no se cobra ni se cierra la remisión',
+      async (state) => {
+        const { service, sessionsService } = build({
+          order: { payment_form: '2', state },
+          onDeliveryPayment: { id: 3 },
+        });
+        await expect(gate(service)).rejects.toMatchObject({
+          errorCode: 'ORD_CREDIT_CLOSED_001',
+        });
+        expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
+      },
+    );
+
+    it('QUI-1361 — crédito puro cancelado: la remisión no cobra nada, sin bloqueo', async () => {
+      const { service } = build({ order: { payment_form: '2', state: 'cancelled' } });
+      await expect(gate(service)).resolves.toBe(false);
+    });
+
+    it('QUI-1361 — contado cancelado: sin cambios', async () => {
+      const { service } = build({ order: { state: 'cancelled' } });
+      await expect(gate(service)).resolves.toBe(true);
+    });
+
     it('active financial split: rejected with a clear message before the remisión changes, no drawer', async () => {
       const { service, sessionsService } = build({ order: { active_financial_split_id: 77 } });
       await expect(gate(service)).rejects.toMatchObject({

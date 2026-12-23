@@ -180,4 +180,14 @@ describe('order-settlement.util — abono en línea por confirmar (QUI-1287)', (
     expect(onlineAbonoUnapplied(payment('cancelled'))).toBe(10000);
     expect(onlineAbonoUnapplied(payment('refunded'))).toBe(0);
   });
+
+  it('mesa a crédito pagada de más en línea: el sobrante es saldo a favor; en contado no', () => {
+    const payment = (response: object) => ({
+      state: 'succeeded',
+      amount: 60000,
+      gateway_response: { reconciliation_required: true, overpaid_amount: 10000, ...response },
+    });
+    expect(onlineAbonoUnapplied(payment({ applied_amount: 50000 }))).toBe(10000);
+    expect(onlineAbonoUnapplied(payment({}))).toBe(0);
+  });
 });

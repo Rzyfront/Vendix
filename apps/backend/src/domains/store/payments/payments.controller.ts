@@ -161,10 +161,7 @@ export class PaymentsController {
       refundPaymentDto,
       req.user,
     );
-    return this.responseService.success(
-      result,
-      'Payment refunded successfully',
-    );
+    return this.responseService.success(result, result.message);
   }
 
   @Get(':paymentId/status')
