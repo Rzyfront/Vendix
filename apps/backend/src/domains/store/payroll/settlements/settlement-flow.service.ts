@@ -9,6 +9,12 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
 import { SettlementCalculationService } from './settlement-calculation.service';
+import { SettlementCalculation } from './interfaces/settlement-calculation.interface';
+import {
+  monthsBefore,
+  salaryPeriodFromPayrollItem,
+} from './settlement-salary-base';
+import { countVacationDaysTaken } from './settlement-vacation-days';
 import { SettlementsService } from './settlements.service';
 import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { ApproveSettlementDto } from './dto/approve-settlement.dto';
@@ -27,6 +33,14 @@ const VALID_TRANSITIONS: Record<SettlementStatus, SettlementStatus[]> = {
   paid: [],
   cancelled: [],
 };
+
+/** Payroll runs whose figures are final enough to average a salary. */
+const SETTLED_PAYROLL_STATUSES = [
+  'approved',
+  'sent',
+  'accepted',
+  'paid',
+] as const;
 
 const SETTLEMENT_DETAIL_INCLUDE = {
   employee: {
@@ -104,6 +118,101 @@ export class SettlementFlowService {
   }
 
   /**
+   * Gathers what the calculation needs (rules of the year, vacation already
+   * enjoyed, payrolls of the last year) and runs it. Creation and
+   * recalculation share it, so both always liquidate the same way.
+   */
+  private async calculateFor(
+    employee: {
+      id: number;
+      base_salary: unknown;
+      salary_type: string;
+      hire_date: Date;
+      contract_type: string;
+      contract_end_date: Date | null;
+    },
+    input: {
+      termination_date: Date;
+      termination_reason: string;
+      store_id: number | null | undefined;
+      pending_salary_days: number;
+      /** Typed by the user; null = use the vacation recorded in payroll. */
+      vacation_days_taken: number | null;
+      /** Typed for this settlement; null = use the employee record. */
+      contract_end_date: string | null;
+    },
+  ): Promise<SettlementCalculation> {
+    const { termination_date } = input;
+    const rules = await this.payroll_rules_service.getRulesForYear(
+      termination_date.getUTCFullYear(),
+      input.store_id,
+    );
+
+    const [vacations, payroll_items] = await Promise.all([
+      this.prisma.payroll_novelties.findMany({
+        where: {
+          employee_id: employee.id,
+          novelty_type: 'vacation',
+          status: { in: ['applied', 'pending'] },
+          date_start: { gte: employee.hire_date, lte: termination_date },
+        },
+        select: { date_start: true, date_end: true, days: true, status: true },
+      }),
+      this.prisma.payroll_items.findMany({
+        where: {
+          employee_id: employee.id,
+          payroll_run: {
+            status: { in: [...SETTLED_PAYROLL_STATUSES] },
+            period_end: { gte: monthsBefore(termination_date, 12) },
+            period_start: { lte: termination_date },
+          },
+        },
+        select: {
+          base_salary: true,
+          earnings: true,
+          payroll_run: { select: { period_start: true, period_end: true } },
+        },
+      }),
+    ]);
+
+    const applied_vacations = vacations.filter(
+      (novelty: { status: string }) => novelty.status === 'applied',
+    );
+    const calculation = this.calculation_service.calculateSettlement({
+      base_salary: Number(employee.base_salary),
+      salary_type: employee.salary_type,
+      hire_date: employee.hire_date,
+      termination_date,
+      termination_reason: input.termination_reason,
+      contract_type: employee.contract_type,
+      rules,
+      pending_salary_days: input.pending_salary_days,
+      vacation_days_taken:
+        input.vacation_days_taken ?? countVacationDaysTaken(applied_vacations),
+      // Art. 64 CST: la indemnización de contrato a término fijo / obra-labor
+      // necesita la fecha de fin de contrato para liquidar el tiempo faltante.
+      contract_end_date: input.contract_end_date
+        ? new Date(input.contract_end_date)
+        : (employee.contract_end_date ?? undefined),
+      salary_history: payroll_items.map(salaryPeriodFromPayrollItem),
+    });
+
+    if (
+      input.vacation_days_taken === null &&
+      applied_vacations.length < vacations.length
+    ) {
+      calculation.detail.warnings.push(
+        'Hay vacaciones registradas que todavía no se han pagado en una nómina: no se restaron. Si ya se disfrutaron, cancela esta liquidación y créala de nuevo indicando los días.',
+      );
+    }
+
+    // Kept so a recalculation repeats what the user typed, and nothing else.
+    calculation.detail.vacation_days_taken_input = input.vacation_days_taken;
+    calculation.detail.contract_end_date = input.contract_end_date;
+    return calculation;
+  }
+
+  /**
    * Create and calculate a settlement for an employee.
    * The settlement is created in 'calculated' status directly.
    */
@@ -141,27 +250,14 @@ export class SettlementFlowService {
       throw new VendixHttpException(ErrorCodes.SETTLEMENT_CALC_002);
     }
 
-    // Get rules for the termination year
     const termination_date = new Date(dto.termination_date);
-    const year = termination_date.getFullYear();
-    const rules = await this.payroll_rules_service.getRulesForYear(
-      year,
-      context.store_id,
-    );
-
-    // Calculate settlement
-    const calculation = this.calculation_service.calculateSettlement({
-      base_salary: Number(employee.base_salary),
-      hire_date: employee.hire_date,
+    const calculation = await this.calculateFor(employee, {
       termination_date,
       termination_reason: dto.termination_reason,
-      contract_type: employee.contract_type,
-      rules,
+      store_id: context.store_id,
       pending_salary_days: dto.pending_salary_days || 0,
-      // Art. 64 CST: la indemnización de contrato a término fijo / obra-labor
-      // necesita la fecha de fin de contrato para liquidar el tiempo faltante.
-      // Sin esto el cálculo devolvía 0 aunque el empleado tuviera la fecha.
-      contract_end_date: employee.contract_end_date ?? undefined,
+      vacation_days_taken: dto.vacation_days_taken ?? null,
+      contract_end_date: dto.contract_end_date ?? null,
     });
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
@@ -359,26 +455,14 @@ export class SettlementFlowService {
       throw new VendixHttpException(ErrorCodes.PAYROLL_FIND_001);
     }
 
-    const year = settlement.termination_date.getFullYear();
-    const rules = await this.payroll_rules_service.getRulesForYear(
-      year,
-      settlement.store_id,
-    );
-
-    const pending_salary_days =
-      settlement.calculation_detail?.pending_salary_days || 0;
-
-    const calculation = this.calculation_service.calculateSettlement({
-      base_salary: Number(employee.base_salary),
-      hire_date: employee.hire_date,
+    const previous_detail = settlement.calculation_detail;
+    const calculation = await this.calculateFor(employee, {
       termination_date: settlement.termination_date,
       termination_reason: settlement.termination_reason,
-      contract_type: employee.contract_type,
-      rules,
-      pending_salary_days,
-      // Art. 64 CST: propagar la fecha de fin de contrato para la
-      // indemnización de término fijo / obra-labor (ver createAndCalculate).
-      contract_end_date: employee.contract_end_date ?? undefined,
+      store_id: settlement.store_id,
+      pending_salary_days: previous_detail?.pending_salary_days || 0,
+      vacation_days_taken: previous_detail?.vacation_days_taken_input ?? null,
+      contract_end_date: previous_detail?.contract_end_date ?? null,
     });
 
     const updated = await this.prisma.payroll_settlements.update({

@@ -1,0 +1,339 @@
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
+import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
+import { SettlementCalculationService } from './settlement-calculation.service';
+import { SettlementFlowService } from './settlement-flow.service';
+
+/** QUI-1126 — qué datos llegan al cálculo y qué liquidaciones no se tocan. */
+describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
+  const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
+  const employee = {
+    id: 7,
+    status: 'active',
+    base_salary: '3000000.00',
+    salary_type: 'ordinary',
+    hire_date: day('2022-04-01'),
+    contract_type: 'indefinite',
+    contract_end_date: null as Date | null,
+  };
+
+  const build = (
+    options: {
+      employee?: Partial<typeof employee>;
+      novelties?: any[];
+      items?: any[];
+      settlement?: any;
+    } = {},
+  ) => {
+    let stored: any = options.settlement ?? null;
+    const write = jest.fn(async ({ data }: any) => {
+      stored = { id: 80, ...stored, ...data };
+      return stored;
+    });
+    const prisma: any = {
+      employees: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ ...employee, ...options.employee }),
+        update: jest.fn(),
+      },
+      payroll_novelties: {
+        findMany: jest.fn().mockResolvedValue(options.novelties ?? []),
+      },
+      payroll_items: {
+        findMany: jest.fn().mockResolvedValue(options.items ?? []),
+      },
+      payroll_settlements: {
+        findFirst: jest.fn(async () => options.settlement ?? null),
+        create: write,
+        update: write,
+      },
+      $transaction: jest.fn(async (run: any) => run(prisma)),
+    };
+    const rules = {
+      getRulesForYear: jest
+        .fn()
+        .mockResolvedValue(COLOMBIAN_PAYROLL_DEFAULTS_2026),
+    };
+    const events = { emit: jest.fn() };
+    const fiscalScope = {
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }),
+      getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+    };
+    const service = new SettlementFlowService(
+      prisma,
+      new SettlementCalculationService(),
+      {
+        generateSettlementNumber: jest.fn().mockResolvedValue('LIQ-2026-0001'),
+      } as any,
+      rules as any,
+      events as any,
+      fiscalScope as any,
+    );
+    return { service, prisma, rules, events, write };
+  };
+
+  beforeEach(() => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      organization_id: 1,
+      store_id: 70,
+      user_id: 5,
+    } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const dto = {
+    employee_id: 7,
+    termination_date: '2026-06-30',
+    termination_reason: 'without_just_cause',
+  };
+  const saved = (write: jest.Mock) => write.mock.calls[0][0].data;
+
+  it('resta las vacaciones ya pagadas en nómina y solo esas', async () => {
+    const { service, write, prisma } = build({
+      novelties: [
+        // 15 días hábiles (lunes a sábado, sin festivos)
+        {
+          date_start: day('2025-02-03'),
+          date_end: day('2025-02-19'),
+          days: '15',
+          status: 'applied',
+        },
+        // 21 días corridos = 18 hábiles: el domingo no gasta saldo
+        {
+          date_start: day('2024-02-05'),
+          date_end: day('2024-02-25'),
+          days: '21',
+          status: 'applied',
+        },
+        {
+          date_start: day('2026-06-01'),
+          date_end: null,
+          days: '6',
+          status: 'pending',
+        },
+      ],
+    });
+    await service.createAndCalculate(dto);
+    const data = saved(write);
+    // 63,75 causados − 33 = 30,75 días × 100.000
+    expect(Number(data.vacation)).toBe(3_075_000);
+    expect(data.calculation_detail.vacation_days_taken).toBe(33);
+    expect(data.calculation_detail.vacation_days_taken_input).toBeNull();
+    expect(data.calculation_detail.warnings.join(' ')).toContain(
+      'todavía no se han pagado',
+    );
+    expect(prisma.payroll_novelties.findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ employee_id: 7, novelty_type: 'vacation' }),
+    );
+  });
+
+  it('los días de vacaciones escritos a mano mandan, también cuando son cero', async () => {
+    const novelties = [
+      {
+        date_start: day('2025-02-03'),
+        date_end: null,
+        days: '15',
+        status: 'applied',
+      },
+    ];
+    const typed = build({ novelties });
+    await typed.service.createAndCalculate({ ...dto, vacation_days_taken: 45 });
+    expect(Number(saved(typed.write).vacation)).toBe(1_875_000);
+
+    const zero = build({ novelties });
+    await zero.service.createAndCalculate({ ...dto, vacation_days_taken: 0 });
+    expect(Number(saved(zero.write).vacation)).toBe(6_375_000);
+  });
+
+  it('pasa el tipo de salario: el integral no recibe cesantías ni prima', async () => {
+    const { service, write } = build({
+      employee: { salary_type: 'integral', base_salary: '25000000.00' },
+    });
+    await service.createAndCalculate(dto);
+    const data = saved(write);
+    expect(Number(data.severance)).toBe(0);
+    expect(Number(data.severance_interest)).toBe(0);
+    expect(Number(data.bonus)).toBe(0);
+    expect(Number(data.vacation)).toBeGreaterThan(0);
+  });
+
+  it('promedia con las nóminas aprobadas del último año', async () => {
+    const { service, write, prisma } = build({
+      employee: { hire_date: day('2026-01-01'), base_salary: '2000000.00' },
+      items: [1, 2, 3, 4, 5, 6].map((month) => ({
+        base_salary: '2000000.00',
+        earnings: { commissions: 500_000, bonuses: [{ taxable: 100_000 }] },
+        payroll_run: {
+          period_start: new Date(Date.UTC(2026, month - 1, 1)),
+          period_end: new Date(Date.UTC(2026, month, 0)),
+        },
+      })),
+    });
+    await service.createAndCalculate(dto);
+    expect(Number(saved(write).severance)).toBe(1_424_547.5);
+    expect(
+      prisma.payroll_items.findMany.mock.calls[0][0].where.payroll_run.status,
+    ).toEqual({ in: ['approved', 'sent', 'accepted', 'paid'] });
+  });
+
+  it('usa la fecha de fin de contrato enviada; sin ella, la de la ficha', async () => {
+    const fixed = {
+      contract_type: 'fixed_term',
+      contract_end_date: day('2026-07-30'),
+    };
+    const sent = build({ employee: fixed });
+    await sent.service.createAndCalculate({
+      ...dto,
+      contract_end_date: '2026-08-30',
+    });
+    expect(Number(saved(sent.write).indemnification)).toBe(6_000_000);
+
+    const own = build({ employee: fixed });
+    await own.service.createAndCalculate(dto);
+    expect(Number(saved(own.write).indemnification)).toBe(3_000_000);
+  });
+
+  it('un retiro del 1 de enero usa las reglas de ese año', async () => {
+    const { service, rules } = build();
+    await service.createAndCalculate({
+      ...dto,
+      termination_date: '2026-01-01',
+    });
+    expect(rules.getRulesForYear).toHaveBeenCalledWith(2026, 70);
+  });
+
+  it('recalcular conserva los días escritos al crear', async () => {
+    const { service, write } = build({
+      settlement: {
+        id: 80,
+        status: 'calculated',
+        employee_id: 7,
+        store_id: 70,
+        termination_date: day('2026-06-30'),
+        termination_reason: 'voluntary_resignation',
+        calculation_detail: {
+          pending_salary_days: 10,
+          vacation_days_taken_input: 45,
+        },
+      },
+    });
+    await service.recalculate(80);
+    const data = saved(write);
+    expect(Number(data.vacation)).toBe(1_875_000);
+    expect(data.calculation_detail.pending_salary_days).toBe(10);
+    expect(data.calculation_detail.vacation_days_taken_input).toBe(45);
+  });
+
+  // Liquidación calculada con las reglas anteriores (sin auxilio en la base).
+  const old_settlement = {
+    id: 80,
+    settlement_number: 'LIQ-2026-0001',
+    organization_id: 1,
+    store_id: 70,
+    accounting_entity_id: 10,
+    employee_id: 7,
+    employee: { first_name: 'Ana', last_name: 'Prueba' },
+    termination_date: day('2026-06-30'),
+    termination_reason: 'without_just_cause',
+    severance: '1500000.00',
+    severance_interest: '90000.00',
+    bonus: '1500000.00',
+    vacation: '6375000.00',
+    pending_salary: '0.00',
+    indemnification: '11000000.00',
+    health_deduction: '0.00',
+    pension_deduction: '0.00',
+    gross_settlement: '20465000.00',
+    net_settlement: '20465000.00',
+    calculation_detail: { pending_salary_days: 0 },
+  };
+
+  it.each(['approved', 'paid', 'cancelled'])(
+    'una liquidación %s no se puede recalcular',
+    async (status) => {
+      const { service, write } = build({
+        settlement: { ...old_settlement, status },
+      });
+      await expect(service.recalculate(80)).rejects.toMatchObject({
+        errorCode: 'SETTLEMENT_STATUS_001',
+      });
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it('pagar una aprobada antes del cambio usa sus valores guardados', async () => {
+    const { service, write, events, prisma } = build({
+      settlement: { ...old_settlement, status: 'approved' },
+    });
+    await service.pay(80);
+    expect(saved(write)).toEqual({ status: 'paid' });
+    expect(events.emit).toHaveBeenCalledWith(
+      'settlement.paid',
+      expect.objectContaining({
+        severance: 1_500_000,
+        vacation: 6_375_000,
+        indemnification: 11_000_000,
+        gross_settlement: 20_465_000,
+        net_settlement: 20_465_000,
+      }),
+    );
+    expect(prisma.payroll_novelties.findMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ordinario', {}],
+    ['integral', { salary_type: 'integral', base_salary: '25000000.00' }],
+  ])(
+    'los asientos del %s cuadran con los valores nuevos',
+    async (_n, extra) => {
+      const { service, write, events, prisma } = build({ employee: extra });
+      await service.createAndCalculate({ ...dto, pending_salary_days: 7 });
+      const created = {
+        ...old_settlement,
+        ...saved(write),
+        status: 'calculated',
+      };
+      prisma.payroll_settlements.findFirst.mockResolvedValue(created);
+      await service.approve(80);
+      prisma.payroll_settlements.findFirst.mockResolvedValue({
+        ...created,
+        status: 'approved',
+      });
+      await service.pay(80);
+
+      const payload = (name: string) =>
+        events.emit.mock.calls.find(([event]) => event === name)![1];
+      const auto: any = Object.create(AutoEntryService.prototype);
+      auto.getProvisionAvailableBalance = jest.fn().mockResolvedValue(500_000);
+      auto.resolveAccountLine = jest.fn(
+        async (
+          _o: number,
+          key: string,
+          _d: string,
+          debit: number,
+          credit: number,
+        ) => ({
+          key,
+          debit,
+          credit,
+        }),
+      );
+      auto.createAutoEntry = jest.fn(async (entry: any) => entry);
+
+      for (const entry of [
+        await auto.onSettlementApproved(payload('settlement.approved')),
+        await auto.onSettlementPaid(payload('settlement.paid')),
+      ]) {
+        const sum = (side: 'debit' | 'credit') =>
+          entry.lines.reduce(
+            (total: number, line: any) => total + line[side],
+            0,
+          );
+        expect(sum('debit')).toBeGreaterThan(0);
+        expect(sum('debit')).toBeCloseTo(sum('credit'), 2);
+        expect(sum('debit')).toBeCloseTo(Number(created.gross_settlement), 2);
+      }
+    },
+  );
+});

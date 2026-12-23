@@ -6,12 +6,21 @@ Service: `settlements/settlement-calculation.service.ts` (`calculateSettlement`)
 
 Indemnification (Art.64 CST, `calculateIndemnification`) only when `termination_reason === 'without_just_cause'`, branched by `contract_type`:
 
-- **fixed_term**: salaries for the remaining time up to `contract_end_date` (returns 0 + warn if the date is missing).
+- **fixed_term**: salaries from the day AFTER the termination up to `contract_end_date` (0 + warning when the date is missing or already past).
 - **obra_labor**: remaining time, minimum 15 days.
 - **apprentice / service**: 0.
-- **indefinite / default**: `≤10 SMMLV` → 30 days first year + 20/year; `>10 SMMLV` → 20 + 15/year.
+- **indefinite / default**: `<10 SMMLV` → 30 days first year + 20/year; `≥10 SMMLV` → 20 + 15/year, both proportional for the fraction of a year (never rounded up).
 
 All day math is 30/360 (`calculateWorkedDays360`).
+
+Bases (QUI-1126, `SETTLEMENT_CALCULATION_VERSION = 2`):
+
+- **Cesantías / prima**: salary + transport subsidy when it is ≤ 2 SMMLV (Ley 1/1963 art. 7). Average of the period when the salary is variable or changed (`settlement-salary-base.ts`, reads settled payroll items).
+- **Integral salary** (CST 132): cesantías, interest and prima are 0; vacation and indemnification use the full salary; contributions use 70%.
+- **Vacation**: pending = accrued − taken, never negative, no subsidy. Taken = `vacation_days_taken` typed by the user, else the applied `vacation` novelties (`settlement-vacation-days.ts`).
+- **Legal values**: `settlement-legal-values.ts` floors SMMLV/subsidy with the decree of the termination year. A year without a decree there adds a warning: add its row when the decree is published.
+- `calculation_detail.steps/warnings` explain each amount (screen, PDF, AI tool). Approve/pay never recalculate; settlements without steps keep their stored values.
+- Reference cases: `settlement-cases.spec.ts`. Withholding tax and FSP are not deducted here (warning only).
 
 ## Key Models (schema.prisma)
 

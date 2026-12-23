@@ -1,0 +1,172 @@
+import { commercialDaysInclusive } from '../calculation/colombian-rules';
+
+const DAY_MS = 86_400_000;
+
+/** One payroll period already approved or paid to the employee. */
+export interface SalaryPeriod {
+  start: Date;
+  end: Date;
+  /** Monthly salary in force in the period. */
+  base_salary: number;
+  /** Overtime and surcharges paid in the period. */
+  overtime: number;
+  /** Commissions and salary bonuses paid in the period. */
+  commissions: number;
+}
+
+export interface SalaryAverage {
+  /** Average monthly fixed salary in the window. */
+  fixed: number;
+  /** Average monthly overtime and surcharges. */
+  overtime: number;
+  /** Average monthly commissions and salary bonuses. */
+  commissions: number;
+}
+
+/**
+ * Average monthly salary earned between two dates, from the payroll history.
+ *
+ * - Only days backed by a payroll are averaged: the Supreme Court (SL1659-2025)
+ *   allows computing only time actually earned, so a gap is not a zero month.
+ * - Days after the last payroll (the month of the termination) count with the
+ *   current salary, which is what the employee is earning then.
+ *
+ * Returns null when no payroll touches the window.
+ */
+export function averageSalary(
+  history: SalaryPeriod[],
+  window_start: Date,
+  window_end: Date,
+  current_salary: number,
+): SalaryAverage | null {
+  const clipped = history
+    .map((period) => {
+      const start = period.start > window_start ? period.start : window_start;
+      const end = period.end < window_end ? period.end : window_end;
+      if (start > end) return null;
+      const days = commercialDaysInclusive(start, end);
+      const period_days = commercialDaysInclusive(period.start, period.end);
+      if (days <= 0 || period_days <= 0) return null;
+      return { ...period, start, end, days, share: days / period_days };
+    })
+    .filter((period) => period !== null)
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+
+  if (clipped.length === 0) return null;
+
+  // Two payrolls over the same dates (e.g. two stores) count those days once.
+  let covered_days = 0;
+  let merged_start = clipped[0].start;
+  let merged_end = clipped[0].end;
+  for (const period of clipped.slice(1)) {
+    if (period.start.getTime() <= merged_end.getTime()) {
+      if (period.end > merged_end) merged_end = period.end;
+      continue;
+    }
+    covered_days += commercialDaysInclusive(merged_start, merged_end);
+    merged_start = period.start;
+    merged_end = period.end;
+  }
+  covered_days += commercialDaysInclusive(merged_start, merged_end);
+
+  const tail_days = Math.max(
+    commercialDaysInclusive(merged_start, window_end) -
+      commercialDaysInclusive(merged_start, merged_end),
+    0,
+  );
+
+  const sum = (pick: (period: (typeof clipped)[number]) => number) =>
+    clipped.reduce((total, period) => total + pick(period), 0);
+  const salary_days = sum((period) => period.days);
+
+  return {
+    fixed:
+      (sum((period) => period.base_salary * period.days) +
+        current_salary * tail_days) /
+      (salary_days + tail_days),
+    overtime:
+      (sum((period) => period.overtime * period.share) / covered_days) * 30,
+    commissions:
+      (sum((period) => period.commissions * period.share) / covered_days) * 30,
+  };
+}
+
+/**
+ * Trims every payroll to the days the contract was in force, keeping its
+ * variable pay whole: what a payroll paid in the month of hire or termination
+ * was earned entirely inside the contract, so it must not be prorated.
+ */
+export function withinContract(
+  history: SalaryPeriod[],
+  hire_date: Date,
+  termination_date: Date,
+): SalaryPeriod[] {
+  return history
+    .filter(
+      (period) => period.end >= hire_date && period.start <= termination_date,
+    )
+    .map((period) => ({
+      ...period,
+      start: period.start > hire_date ? period.start : hire_date,
+      end: period.end < termination_date ? period.end : termination_date,
+    }));
+}
+
+/** True when a payroll inside the window used a salary other than the current. */
+export function salaryChangedWithin(
+  history: SalaryPeriod[],
+  window_start: Date,
+  window_end: Date,
+  current_salary: number,
+): boolean {
+  return history.some(
+    (period) =>
+      period.end >= window_start &&
+      period.start <= window_end &&
+      Math.abs(period.base_salary - current_salary) >= 0.01,
+  );
+}
+
+/** Start of the last `months` months of service, counting the end date. */
+export function monthsBefore(date: Date, months: number): Date {
+  const target_month = date.getUTCMonth() - months;
+  const last_day = new Date(
+    Date.UTC(date.getUTCFullYear(), target_month + 1, 0),
+  ).getUTCDate();
+  const same_day = Date.UTC(
+    date.getUTCFullYear(),
+    target_month,
+    Math.min(date.getUTCDate(), last_day),
+  );
+  return new Date(same_day + DAY_MS);
+}
+
+/** Salary period built from a payroll item (earnings is the stored JSON). */
+export function salaryPeriodFromPayrollItem(item: {
+  base_salary: unknown;
+  earnings: unknown;
+  payroll_run: { period_start: Date; period_end: Date };
+}): SalaryPeriod {
+  const earnings = (item.earnings ?? {}) as {
+    overtime?: Array<{ amount?: number }>;
+    bonuses?: Array<{ taxable?: number }>;
+    commissions?: number;
+  };
+  const list = <T>(value: T[] | undefined): T[] =>
+    Array.isArray(value) ? value : [];
+  return {
+    start: item.payroll_run.period_start,
+    end: item.payroll_run.period_end,
+    base_salary: Number(item.base_salary),
+    overtime: list(earnings.overtime).reduce(
+      (total, entry) => total + (Number(entry.amount) || 0),
+      0,
+    ),
+    commissions:
+      (Number(earnings.commissions) || 0) +
+      list(earnings.bonuses).reduce(
+        (total, entry) => total + (Number(entry.taxable) || 0),
+        0,
+      ),
+  };
+}

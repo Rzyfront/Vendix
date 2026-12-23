@@ -19,7 +19,8 @@ describe('SettlementCalculationService — final settlement (N-09)', () => {
   it('deducts health+pension only on the salary base, never on prestaciones', () => {
     const calc = service.calculateSettlement(base);
 
-    expect(calc.pending_salary).toBe(2_000_000);
+    // 2,000,000 of salary + 249,095 / 30 x 20 of transport subsidy.
+    expect(calc.pending_salary).toBe(2_166_063.33);
     // Salary base = 2,000,000 -> 4% health + 4% pension.
     expect(calc.detail.deductible_base).toBe(2_000_000);
     expect(calc.health_deduction).toBe(80_000);
@@ -32,10 +33,11 @@ describe('SettlementCalculationService — final settlement (N-09)', () => {
     const calc = service.calculateSettlement(base);
 
     // Jan 1 - Jun 30 = 180 days, not the 2,326 days of seniority.
-    expect(calc.severance).toBe(1_500_000);
-    expect(calc.severance_interest).toBe(90_000); // 1.5M x 180 x 12% / 360
-    // Prima of the semester and vacation compensated keep their formulas.
-    expect(calc.bonus).toBe(1_500_000);
+    // Base = 3,000,000 + 249,095 of transport subsidy (up to 2 SMMLV).
+    expect(calc.severance).toBe(1_624_547.5);
+    expect(calc.severance_interest).toBe(97_472.85); // x 180 x 12% / 360
+    expect(calc.bonus).toBe(1_624_547.5);
+    // Vacation never carries the subsidy.
     expect(calc.vacation).toBe(9_691_666.67);
   });
 
@@ -47,8 +49,8 @@ describe('SettlementCalculationService — final settlement (N-09)', () => {
     });
 
     // Apr 1 - Jun 30 = 90 days.
-    expect(calc.severance).toBe(750_000);
-    expect(calc.severance_interest).toBe(22_500);
+    expect(calc.severance).toBe(812_273.75);
+    expect(calc.severance_interest).toBe(24_368.21);
     expect(calc.total_deductions).toBe(0);
   });
 
@@ -74,12 +76,13 @@ describe('SettlementCalculationService — final settlement (N-09)', () => {
 
     expect(calc.indemnification).toBeGreaterThan(0);
     expect(calc.total_deductions).toBe(0);
-    expect(calc.gross_settlement).toBe(
+    expect(calc.gross_settlement).toBeCloseTo(
       calc.severance +
         calc.severance_interest +
         calc.bonus +
         calc.vacation +
         calc.indemnification,
+      2,
     );
   });
 
@@ -92,6 +95,6 @@ describe('SettlementCalculationService — final settlement (N-09)', () => {
     });
 
     // Jan 1 - Feb 28 = 60 commercial days.
-    expect(calc.severance).toBe(500_000);
+    expect(calc.severance).toBe(541_515.83);
   });
 });
