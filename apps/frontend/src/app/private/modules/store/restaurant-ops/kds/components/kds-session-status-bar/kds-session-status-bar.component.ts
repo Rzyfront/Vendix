@@ -52,11 +52,6 @@ import type { KdsSession, KdsStation } from '../../interfaces';
             <app-icon name="lock" [size]="12" />
             Estación reclamada por {{ operatorName() }} — sólo lectura
           </span>
-        } @else {
-          <span class="kds-bar__sep">·</span>
-          <span class="kds-bar__muted">
-            desde {{ s.opened_at | date: 'shortTime' }}
-          </span>
         }
 
         <span class="kds-bar__sep">·</span>
@@ -241,7 +236,7 @@ import type { KdsSession, KdsStation } from '../../interfaces';
            que los botones NO deriven su alto del contenido: uno con texto lo saca
            del line-height (19.2px) y uno de solo icono lo saca del icono (12px), y
            quedaban desalineados 7px en la misma fila. */
-        --kds-bar-btn-h: 1.625rem;
+        --kds-bar-btn-h: 2.75rem;
 
         display: flex;
         align-items: center;
