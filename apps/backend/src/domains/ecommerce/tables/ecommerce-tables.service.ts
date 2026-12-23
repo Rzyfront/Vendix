@@ -106,6 +106,11 @@ export interface ResolveByTokenResult {
    * carril `session_closed`, cuyo mensaje al comensal es distinto).
    */
   session_moved?: boolean;
+  /**
+   * Solo en recargas (`resume`): la cuenta de esa visita ya no está abierta. No
+   * se vuelve a abrir ni se entrega la de quien ocupe la mesa ahora.
+   */
+  session_closed?: boolean;
 }
 
 /**
@@ -453,10 +458,13 @@ export class EcommerceTablesService {
    *   tener persistida para este token. Su ausencia preserva exactamente el
    *   comportamiento anterior; cuando llega, habilita el marcador
    *   `session_moved` (ver `ResolveByTokenResult`).
+   * @param resume El comensal recargó la página de una visita en curso: solo se
+   *   lee el estado, sin abrir cuenta, marcar la mesa ni avisar al mesero.
    */
   async resolveByToken(
     token: string,
     knownSessionId?: number,
+    resume = false,
   ): Promise<ResolveByTokenResult> {
     if (!token || typeof token !== 'string') {
       throw new VendixHttpException(
@@ -491,7 +499,18 @@ export class EcommerceTablesService {
 
     let session_id: number | undefined;
 
-    switch (behavior) {
+    // La cuenta que el comensal ya tenía sigue abierta en esta mesa: reescanear
+    // lo devuelve a ella, sin efectos nuevos.
+    let activeSession =
+      resume || knownSessionId != null
+        ? await this.tablesService.getActiveSession(table.id)
+        : null;
+    const same_session =
+      knownSessionId != null && activeSession?.id === knownSessionId;
+    if (same_session) session_id = knownSessionId;
+    const is_new_scan = !resume && !same_session;
+
+    switch (is_new_scan ? behavior : null) {
       case 'menu_only':
         // No-op — the diner sees the digital menu only.
         break;
@@ -524,7 +543,7 @@ export class EcommerceTablesService {
         break;
 
       default:
-        // Unknown behavior — fall back to menu_only (safest).
+        // Reload / same account, or unknown behavior (menu_only, safest).
         break;
     }
 
@@ -533,7 +552,9 @@ export class EcommerceTablesService {
     // Works for every mode: `open_tab` just opened one; the others may still
     // have a POS-opened session. Derived SERVER-SIDE from `orders.customer_id`.
     let customer: { id: number; name: string } | null = null;
-    const activeSession = await this.tablesService.getActiveSession(table.id);
+    if (is_new_scan) {
+      activeSession = await this.tablesService.getActiveSession(table.id);
+    }
     if (activeSession) {
       customer = await this.resolveOrderCustomer(activeSession.order_id);
     }
@@ -569,6 +590,11 @@ export class EcommerceTablesService {
       session_moved =
         !!previousSession && previousSession.table_id !== table.id;
     }
+    const session_closed =
+      resume &&
+      !same_session &&
+      !session_moved &&
+      (knownSessionId != null || behavior === 'open_tab');
 
     return {
       store_id,
@@ -581,6 +607,7 @@ export class EcommerceTablesService {
       customer,
       ...(session_id !== undefined && { session_id }),
       ...(session_moved && { session_moved: true }),
+      ...(session_closed && { session_closed: true }),
     };
   }
 
