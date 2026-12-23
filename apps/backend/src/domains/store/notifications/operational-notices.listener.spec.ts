@@ -93,6 +93,23 @@ describe('OperationalNoticesListener', () => {
     }));
   });
 
+  it.each([
+    [false, 'Falta devolver un pago', 'no devolvió $30.000'],
+    [true, 'Devolución sin confirmar', 'todavía no confirma la devolución de $30.000'],
+  ])('refund.cancellation_unreturned (awaiting: %s) -> late payment notice linking the order', async (awaiting_gateway, title, text) => {
+    const n = make();
+    await n.listener.handleCancellationUnreturned({
+      store_id: 3, order_id: 12, order_number: 'ORD-12', refund_id: 9, amount: 30000, awaiting_gateway,
+    });
+    const [store, type, noticeTitle, body, data] = call(n);
+    expect([store, type, noticeTitle]).toEqual([3, 'payment_received', title]);
+    expect(body).toContain('ORD-12');
+    expect(body).toContain(text);
+    expect(data).toEqual(expect.objectContaining({
+      flow_variant: 'late_payment', refund_id: 9, route: '/admin/orders/sales/12',
+    }));
+  });
+
   it('stock.out -> out_of_stock naming the product and the location of the same store', async () => {
     const n = make();
     await n.listener.handleStockOut({ store_id: 3, location_id: 9, product_id: 40, product_name: 'Cable HDMI' });

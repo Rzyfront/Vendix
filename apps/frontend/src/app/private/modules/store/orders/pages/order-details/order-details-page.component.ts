@@ -1232,29 +1232,50 @@ export function orderStateLabel(status: string | null | undefined): string {
   return labels[status] || status;
 }
 
+/** Pagos por Wompi vigentes: cancelar la orden le pide a Wompi devolverlos completos. */
+export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undefined): number {
+  return (order?.payments ?? [])
+    .filter(
+      (p) =>
+        (p.state === 'succeeded' || p.state === 'captured') &&
+        p.store_payment_method?.system_payment_method?.type === 'wompi',
+    )
+    .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+}
+
 /**
  * Texto veraz del «Cancelar pago» según el estado en que se anula (espejo de
  * `OrderFlowService.cancelPayment`): `shipped`/`delivered` conservan su
  * estado; `pending_payment`/`processing` vuelven a «Creada». En ningún caso
- * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Pura, para
- * spec sin TestBed.
+ * se vuelve a descontar el stock ya entregado al cobrar de nuevo. Con propina
+ * avisa que también se quita: el backend anula la que entró con el pago. Pura,
+ * para spec sin TestBed.
  */
-export function cancelPaymentCopy(state: string | null | undefined): {
+export function cancelPaymentCopy(
+  state: string | null | undefined,
+  tipAmount?: number | string | null,
+): {
   confirm: string;
   success: string;
 } {
   const keepsState = state === 'shipped' || state === 'delivered';
+  const tip =
+    Number(tipAmount ?? 0) > 0
+      ? ' También se quitará la propina de este pago; si el cliente la mantiene, agrégala al cobrar de nuevo.'
+      : '';
   if (keepsState) {
     return {
       confirm:
-        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.',
+        '¿Estás seguro de cancelar el pago de esta orden? La orden conserva su estado y podrás registrar el pago de nuevo.' +
+        tip,
       success:
         'Pago cancelado exitosamente. La orden conserva su estado; registra el pago de nuevo.',
     };
   }
   return {
     confirm:
-      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.',
+      '¿Estás seguro de cancelar el pago de esta orden? La orden volverá al estado "Creada" y podrás registrar el pago de nuevo. Los productos ya entregados no se vuelven a descontar del inventario.' +
+      tip,
     success:
       'Pago cancelado exitosamente. La orden ha vuelto a estado "Creada".',
   };
@@ -5563,6 +5584,11 @@ export class OrderDetailsPageComponent {
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
   );
 
+  /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
+  readonly cancelWompiMoney = computed(() =>
+    this.isEmptied() ? 0 : wompiMoneyToReturn(this.order()),
+  );
+
   /** QUI-1311 — lo pagado de más en línea: no se devuelve, queda a favor. */
   readonly cancelCustomerCredit = computed(() =>
     this.isEmptied() ? customerCreditMoney(this.order()) : 0,
@@ -5960,6 +5986,60 @@ export class OrderDetailsPageComponent {
             this.closeResolveRefundModal();
             this.loadRefunds();
           }
+        },
+      });
+  }
+
+  /**
+   * Venta cancelada cuya devolución sigue pendiente en la pasarela: se le puede
+   * pedir otra vez. Si ya consta que devolvió, solo falta cerrarla.
+   */
+  canRetryGatewayRefund(refund: RefundRecord): boolean {
+    const gateway = refund.gateway_response;
+    return (
+      refund.state === 'processing' &&
+      this.order()?.state === 'cancelled' &&
+      !gateway?.gateway_reversed &&
+      (gateway?.manual_payout_required === true || gateway?.awaiting_gateway === true)
+    );
+  }
+
+  /** Confirma antes: si la tienda ya lo devolvió por su cuenta, saldría dos veces. */
+  async confirmRetryGatewayRefund(refund: RefundRecord): Promise<void> {
+    if (this.isProcessingAction()) return;
+    const confirmed = await this.dialogService.confirm({
+      title: 'Pedir la devolución otra vez',
+      message:
+        'La pasarela le devolverá el dinero al cliente. Si ya se lo devolviste por otro medio, no la pidas: usa «Resolver manualmente».',
+      confirmText: 'Pedir devolución',
+      cancelText: 'Volver',
+    });
+    if (confirmed) this.retryGatewayRefund(refund);
+  }
+
+  retryGatewayRefund(refund: RefundRecord): void {
+    if (!this.orderId || this.isProcessingAction()) return;
+    this.isProcessingAction.set(true);
+    this.ordersFlowService
+      .retryGatewayRefund(this.orderId, String(refund.id))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          this.isProcessingAction.set(false);
+          if (updated?.state === 'completed') {
+            this.toastService.success('La pasarela devolvió el dinero');
+          } else {
+            this.toastService.warning(
+              'La pasarela todavía no confirma la devolución. Revísala en el historial de reembolsos.',
+            );
+          }
+          this.loadRefunds();
+          this.loadRefundCoverage();
+        },
+        error: (err: unknown) => {
+          this.isProcessingAction.set(false);
+          this.toastService.error(extractApiErrorMessage(err), undefined, 10000);
+          this.loadRefunds();
         },
       });
   }
@@ -6822,14 +6902,21 @@ export class OrderDetailsPageComponent {
     return order.payments.some((p) => p.state === 'succeeded');
   }
 
+  /** Un pago por Wompi no se anula a mano, aunque la orden sí se pueda cancelar. */
+  private cancelPaymentBlockedMessage(): string {
+    return wompiMoneyToReturn(this.order()) > 0
+      ? ERROR_MESSAGES['ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001']
+      : this.cancellationPolicyMessage(this.order());
+  }
+
   cancelPayment(): void {
     if (!this.orderId) return;
     if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-      this.toastService.warning(this.cancellationPolicyMessage(this.order()));
+      this.toastService.warning(this.cancelPaymentBlockedMessage());
       return;
     }
 
-    const copy = cancelPaymentCopy(this.order()?.state);
+    const copy = cancelPaymentCopy(this.order()?.state, this.order()?.tip_amount);
     this.dialogService
       .confirm({
         title: 'Cancelar Pago',
@@ -6841,9 +6928,7 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
         if (this.order()?.cancellation_policy?.can_cancel_payment !== true) {
-          this.toastService.warning(
-            this.cancellationPolicyMessage(this.order()),
-          );
+          this.toastService.warning(this.cancelPaymentBlockedMessage());
           return;
         }
 

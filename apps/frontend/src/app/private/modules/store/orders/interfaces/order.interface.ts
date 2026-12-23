@@ -1695,6 +1695,8 @@ export interface RefundRecord {
   gateway_response?: {
     /** QUI-1287: la pasarela no devolvió el dinero; hay que devolverlo a mano. */
     manual_payout_required?: boolean;
+    /** Por qué la pasarela no devolvió, si lo dijo. */
+    message?: string | null;
     /** QUI-1359: se pidió la devolución y la pasarela aún no la confirma. */
     awaiting_gateway?: boolean;
     /** QUI-1359: hasta entonces no se puede cerrar como «Fallido» ni por otro canal. */

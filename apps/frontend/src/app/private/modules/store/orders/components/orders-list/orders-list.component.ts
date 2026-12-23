@@ -2266,8 +2266,11 @@ export class OrdersListComponent {
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.toastService.success('Nota crédito emitida y orden cancelada');
+          for (const warning of cancellationWarnings({ data: res })) {
+            this.toastService.warning(warning, undefined, 10000);
+          }
           this.loadOrders();
           this.refresh.emit();
         },

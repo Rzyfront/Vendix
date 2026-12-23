@@ -1238,7 +1238,7 @@ describe('OrdersService', () => {
         .toEqual({ processing_mode: true, type: true });
     });
 
-    it('publishes the same monetary blocker on detail without an extra payment lookup', async () => {
+    it('publishes the same policy on detail (Wompi: order yes, payment alone no) without an extra payment lookup', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValueOnce({
         id: 7,
         state: 'processing',
@@ -1252,9 +1252,9 @@ describe('OrdersService', () => {
       const result = await service.findOne(7);
 
       expect(result.cancellation_policy).toEqual({
-        can_cancel: false,
+        can_cancel: true,
         can_cancel_payment: false,
-        reason_code: 'ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001',
+        reason_code: null,
       });
       expect(mockPrismaService.orders.findFirst).toHaveBeenCalledTimes(1);
       expect(mockPrismaService.payments.findFirst).not.toHaveBeenCalled();
