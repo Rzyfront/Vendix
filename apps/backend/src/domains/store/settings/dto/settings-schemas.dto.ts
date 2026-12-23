@@ -28,6 +28,8 @@ import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { StoreIndustry } from '../../stores/dto/index';
 import {
+  LAYOUT_MODES,
+  LayoutMode,
   PRINT_FORMATS,
   PrintDocument,
   PrintDocumentConfig,
@@ -202,6 +204,12 @@ export class InventorySettingsDto {
   @IsOptional()
   @IsIn(['main_location', 'all_locations'])
   low_stock_alerts_scope?: 'main_location' | 'all_locations';
+
+  /** QUI-1224 — «Diseño del punto de compra»: solo cambia la pantalla. */
+  @ApiProperty({ enum: LAYOUT_MODES, example: 'table', required: false })
+  @IsOptional()
+  @IsIn(LAYOUT_MODES)
+  purchase_layout_mode?: LayoutMode;
 }
 
 export class CheckoutSettingsDto {
@@ -856,6 +864,12 @@ export class PosSettingsDto {
   @IsOptional()
   @IsBoolean()
   show_onscreen_keypad?: boolean;
+
+  /** QUI-1224 — «Diseño del punto de venta»: solo cambia la pantalla. */
+  @ApiProperty({ enum: LAYOUT_MODES, example: 'graphic', required: false })
+  @IsOptional()
+  @IsIn(LAYOUT_MODES)
+  layout_mode?: LayoutMode;
 
   @ApiProperty({
     enum: ['contado', 'credito'],

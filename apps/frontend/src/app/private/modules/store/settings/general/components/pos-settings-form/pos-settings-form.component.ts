@@ -27,10 +27,12 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import {
   PosSettings,
   BusinessHours,
+  LayoutMode,
   ScaleSettings,
   ScaleDeviceConfig,
   VariableBarcodeFormat,
 } from '../../../../../../../core/models/store-settings.interface';
+import { resolvePosLayout } from '../../../../../../../core/utils/layout-mode.util';
 import { PosScaleService } from '../../../../pos/services/pos-scale.service';
 import { PosCashRegisterService } from '../../../../pos/services/pos-cash-register.service';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -140,6 +142,7 @@ export class PosSettingsForm implements OnInit {
             business_hours: current.business_hours || this.getDefaultBusinessHours(),
             seller_code_enabled: current.seller_code_enabled ?? false,
             seller_code_required: current.seller_code_required ?? false,
+            layout_mode: resolvePosLayout(current),
             barcode_scanner: {
               enabled: current.barcode_scanner?.enabled ?? null,
               variable_barcodes: {
@@ -185,6 +188,7 @@ export class PosSettingsForm implements OnInit {
     schedule_mode: new FormControl<'continuous' | 'custom'>('continuous'),
     enable_schedule_validation: new FormControl<boolean | null>(null),
     show_onscreen_keypad: new FormControl<boolean | null>(null),
+    layout_mode: new FormControl<LayoutMode>('graphic'),
     auto_print_receipt: new FormControl<boolean | null>(null),
     allow_price_edit: new FormControl<boolean | null>(null),
     allow_discount: new FormControl<boolean | null>(null),
@@ -233,6 +237,12 @@ export class PosSettingsForm implements OnInit {
     }),
   });
 
+  /** QUI-1224 — vista con la que abre el POS de esta tienda. */
+  readonly layoutOptions: SelectorOption[] = [
+    { value: 'graphic', label: 'POS gráfico (con fotos)' },
+    { value: 'table', label: 'POS no gráfico (orden y tabla)' },
+  ];
+
   tipTypeOptions: SelectorOption[] = [
     { value: 'percentage', label: 'Porcentaje' },
     { value: 'fixed', label: 'Monto fijo' },
@@ -261,6 +271,10 @@ export class PosSettingsForm implements OnInit {
 
   get showOnscreenKeypadControl(): FormControl<boolean> {
     return this.form.get('show_onscreen_keypad') as FormControl<boolean>;
+  }
+
+  get layoutModeControl(): FormControl<LayoutMode> {
+    return this.form.get('layout_mode') as FormControl<LayoutMode>;
   }
 
   get barcodeScannerEnabledControl(): FormControl<boolean> {
